@@ -414,3 +414,77 @@ fn listed_files_survive_a_pc_without_them() {
     setup::ensure_blocks(&fx.ws, false).unwrap();
     assert!(!fx.read(".gitignore").contains("/big/large.bin"), "{}", fx.read(".gitignore"));
 }
+
+/// M1: rules like a real team's (an avatar folder kept in git ahead of a video
+/// exclusion, upper-case extensions, a whole `resources/` folder) give
+/// blocks that git reads the same way, and a file committed before the rules
+/// stays tracked: doctor reports it, nothing untracks it.
+#[test]
+fn team_like_rules_agree_with_git_and_keep_tracked_files() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    fx.write("resources/old/committed.png", "committed before the rules");
+    git(fx.root(), &["add", "-A"]);
+    git(fx.root(), &["commit", "-q", "-m", "init"]);
+    fx.write(
+        ".seogo/setup.toml",
+        r#"schema_version = 1
+min_seogo = "0.1.0"
+rooms = ["HR"]
+
+[[resources.tracking]]
+path = "personas/*/chat-avatar/**"
+store = "git"
+
+[[resources.tracking]]
+ext = ["mp4", "mov", "webm", "m4v", "mkv"]
+store = "exclude"
+
+[[resources.tracking]]
+path = "resources/**"
+store = "exclude"
+"#,
+    );
+    let files = [
+        ("personas/00000001-a/chat-avatar/avatar-512.webp", false),
+        ("personas/00000001-a/chat-avatar/intro.mp4", false),
+        ("personas/00000001-a/clip.MP4", true),
+        ("docs/talk.Mov", true),
+        ("resources/personas/00000001-a/face.png", true),
+        ("resources/photos/INDEX.md", true),
+        ("personas/00000001-a/SOUL.md", false),
+    ];
+    for (f, _) in files {
+        fx.write(f, "x");
+    }
+    setup::ensure_blocks(&fx.ws, false).unwrap();
+    let s = setup::load(fx.root()).unwrap().unwrap();
+    let classes: std::collections::HashMap<String, String> = setup::classify(&fx.ws, &s).into_iter().map(|(f, st, _)| (f, st)).collect();
+    for (f, excluded) in files {
+        assert_eq!(classes[f] == "exclude", excluded, "{f} is {}", classes[f]);
+        assert_eq!(ignored(fx.root(), f), excluded, "git check-ignore for {f}:\n{}", fx.read(".gitignore"));
+    }
+    // already tracked: still tracked after the blocks, and doctor says so
+    assert_eq!(git(fx.root(), &["ls-files", "resources/old/committed.png"]), "resources/old/committed.png");
+    let d = setup::doctor(&fx.ws).to_string();
+    assert!(d.contains("excluded by the rules but committed") && d.contains("resources/old/committed.png"), "{d}");
+    assert_eq!(git(fx.root(), &["ls-files", "resources/old/committed.png"]), "resources/old/committed.png");
+}
+
+/// M1: a .gitignore that cannot be read as text is an error, never replaced
+/// by the block alone.
+#[test]
+fn unreadable_git_files_are_not_replaced() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    with_setup(&fx, "");
+    let raw = b"# rules a person wrote\n/secret-\xff-folder/\n".to_vec();
+    std::fs::write(fx.root().join(".gitignore"), &raw).unwrap();
+    let e = setup::ensure_blocks(&fx.ws, false).unwrap_err();
+    assert!(e.contains("not UTF-8"), "{e}");
+    assert_eq!(std::fs::read(fx.root().join(".gitignore")).unwrap(), raw);
+    let d = setup::doctor(&fx.ws).to_string();
+    assert!(d.contains("not UTF-8"), "{d}");
+    let stray: Vec<_> = std::fs::read_dir(fx.root()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("seogo-tmp")).collect();
+    assert!(stray.is_empty());
+}
