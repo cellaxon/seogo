@@ -79,10 +79,23 @@ every file it will change. Then it applies the plan:
   not touched: every write (and `seogo commit`) stops with an error naming
   it until a person compares and removes it. `seogo serve` still starts and
   serves reads.
-- **A failed rollback needs a person.** `seogo check` lists the leftovers
-  in `.seogo/local/txn/`. Each folder holds `journal.json` and the old
-  contents, named `0`, `1` and so on in journal order. Restore or delete them
-  by hand. Later writes do not retry them.
+- **A failed rollback needs a person, and blocks writes until then.** A
+  rollback that cannot finish (a person edited a file after the crash, or a
+  file cannot be replaced) marks the journal `rollback_failed`. From then on
+  every write, `seogo commit` and each server start stop with an error naming
+  the folder, until a person resolves it; reads keep working. If several
+  journals were waiting, the error also lists the ones that were finished
+  before it stopped. To resolve it: `seogo check` and `seogo doctor` list the
+  folders in `.seogo/local/txn/`. Each holds `journal.json` (the file list) and
+  the old contents, named `0`, `1` and so on in journal order. Compare them
+  with the current files, restore what you need by hand, then delete the
+  folder. seogo does not retry or delete it by itself.
+- **Temporary files are always new.** Staged files, restore copies and
+  journal saves are created under names that do not exist yet (restore copies
+  and journal saves under a random name) and never open an existing file, so
+  a file or hard link placed at that name is not written through. Backups and
+  `journal.json` are read only if they are plain files, not links (on Unix
+  also not hard links).
 
 ## Protected paths
 

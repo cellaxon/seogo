@@ -263,3 +263,71 @@ fn linked_backup_or_journal_is_not_followed() {
     assert!(e.contains("not a plain file"), "{e}");
     assert!(d.path().join("n.md").exists());
 }
+
+// ------------------------------------------------------------------ B: a failed rollback blocks writes
+
+/// Re-review B: a rollback that cannot finish during recovery blocks writes,
+/// right away and after a restart, until a person removes the journal.
+#[test]
+fn a_failed_rollback_blocks_writes_now_and_after_restart() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let dir = crash(root, "n.md", "seogo\n");
+    std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
+    let e = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    assert!(e.contains("rollback incomplete") && e.contains("writes are blocked"), "{e}");
+    let e = next_write(root).unwrap_err();
+    assert!(e.contains("did not finish"), "{e}");
+    assert!(!root.join("next.md").exists());
+    // a restart (another recovery) still refuses
+    let e = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    assert!(e.contains("did not finish"), "{e}");
+    assert_eq!(std::fs::read_to_string(root.join("n.md")).unwrap(), "a person typed this\n");
+    // a person compares, then removes the folder: writes work again
+    std::fs::remove_dir_all(&dir).unwrap();
+    next_write(root).unwrap();
+}
+
+/// Re-review B: a rollback that fails inside the write itself blocks the next write.
+#[test]
+fn a_rollback_that_fails_during_a_write_blocks_the_next_write() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    let mut plan = Plan::default();
+    plan.put(root, "a.md", Some(b"new\n".to_vec())).unwrap();
+    let path = root.join("a.md");
+    let e = plan
+        .apply(&ctx(root), || {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("x"), "x").unwrap();
+            Err("boom".into())
+        })
+        .unwrap_err();
+    assert!(e.contains("backup kept"), "{e}");
+    let e = next_write(root).unwrap_err();
+    assert!(e.contains("writes are blocked"), "{e}");
+}
+
+/// Re-review B: when some journals were finished before another one stopped
+/// the run, the error says what was done instead of "nothing was changed".
+#[test]
+fn the_blocking_error_lists_what_was_already_done() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    let first = crash(root, "a.md", "new\n");
+    // a second, failed rollback in a folder sorted after the first
+    let second = root.join(".seogo/local/txn/99999999-1-1");
+    std::fs::create_dir(&second).unwrap();
+    std::fs::write(root.join("b.md"), "a person typed this\n").unwrap();
+    std::fs::write(second.join("0"), "old b\n").unwrap();
+    let j = serde_json::json!({"txn": "99999999-1-1", "state": "rollback_failed", "files": [{"path": "b.md", "tmp": null, "backup": "0", "after": null}], "new_dirs": []});
+    std::fs::write(second.join("journal.json"), j.to_string()).unwrap();
+    let e = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    assert!(!e.contains("nothing was changed"), "{e}");
+    assert!(e.contains("finished before stopping") && e.contains("rolled back"), "{e}");
+    assert!(!first.exists());
+    assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "old\n");
+}

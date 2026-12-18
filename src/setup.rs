@@ -790,6 +790,14 @@ pub fn doctor(ws: &Workspace) -> Value {
         Ok(c) => items.push(item("workspace", "error", format!("check: {}", c["errors"]))),
         Err(e) => items.push(item("workspace", "error", e)),
     }
+    // a journal left by an interrupted write or a failed rollback blocks every write
+    for d in crate::txn::leftovers(&ws.root) {
+        items.push(item(
+            "writes",
+            "error",
+            format!("writes are blocked by {d}: compare the backups (0, 1, ... in journal order) with the current files, restore what you need, then delete the folder"),
+        ));
+    }
     let Some(setup) = setup else {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));
         return finish_doctor(items);

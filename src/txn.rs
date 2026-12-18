@@ -770,8 +770,9 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>
             }
             "committing" => match roll_back(root, audit_log, &dir, &mut j, true) {
                 Ok(()) => out.push(format!("{}: rolled back", j.txn)),
-                Err(e) => out.push(format!("{}: {e}", j.txn)),
+                Err(e) => bad.push(format!("{}: {e}", j.txn)),
             },
+            "rollback_failed" => bad.push(format!("{}: an earlier rollback did not finish; backup kept in {}", j.txn, util::display_path(&dir))),
             "committed" => match remove_txn_dir(&dir) {
                 Ok(()) => out.push(format!("{}: already committed; journal removed", j.txn)),
                 Err(e) => out.push(format!("{}: already committed; journal folder not removed yet ({e})", j.txn)),
@@ -780,8 +781,9 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>
         }
     }
     if !bad.is_empty() {
+        let done = if out.is_empty() { "nothing else was changed".to_string() } else { format!("finished before stopping: {}", out.join("; ")) };
         return Err(format!(
-            "an interrupted write left a journal seogo will not act on ({}); nothing was changed. Compare the backups in that folder with the current files, then delete it",
+            "writes are blocked: an interrupted write left a journal seogo will not act on ({}); {done}. Compare the backups in that folder with the current files and restore what you need, then delete the folder (`seogo check` lists it; see docs/write-guarantees.md)",
             bad.join("; ")
         ));
     }

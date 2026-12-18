@@ -422,14 +422,15 @@ fn recovery_keeps_files_changed_after_the_crash() {
     plan.put(root, "n.md", Some(b"seogo\n".to_vec())).unwrap();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || panic!("crash"))));
     std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
-    let r = txn::recover(root, ".seogo/audit.jsonl").unwrap();
-    assert!(r[0].contains("rollback incomplete"), "{r:?}");
+    let r = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    assert!(r.contains("rollback incomplete"), "{r}");
     assert_eq!(std::fs::read_to_string(root.join("n.md")).unwrap(), "a person typed this\n");
     assert_eq!(txn::leftovers(root).len(), 1, "left for a person");
-    // a failed rollback is not retried by later writes
+    // a failed rollback blocks later writes until a person removes it
     let mut next = Plan::default();
     next.put(root, "m.md", Some(b"m\n".to_vec())).unwrap();
-    next.apply(&ctx(root), || Ok(())).unwrap();
+    assert!(next.apply(&ctx(root), || Ok(())).is_err());
+    assert!(!root.join("m.md").exists());
     assert_eq!(std::fs::read_to_string(root.join("n.md")).unwrap(), "a person typed this\n");
 }
 
@@ -444,8 +445,8 @@ fn recovery_keeps_edits_of_existing_files() {
     plan.put(root, "e.md", Some(b"seogo\n".to_vec())).unwrap();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || panic!("crash"))));
     std::fs::write(root.join("e.md"), "a person typed this\n").unwrap();
-    let r = txn::recover(root, ".seogo/audit.jsonl").unwrap();
-    assert!(r[0].contains("rollback incomplete"), "{r:?}");
+    let r = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    assert!(r.contains("rollback incomplete"), "{r}");
     assert_eq!(std::fs::read_to_string(root.join("e.md")).unwrap(), "a person typed this\n");
     assert_eq!(txn::leftovers(root).len(), 1, "left for a person");
 }

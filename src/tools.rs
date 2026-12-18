@@ -299,7 +299,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         }
     }
     for d in crate::txn::leftovers(&ws.root) {
-        warnings.push(format!("an interrupted write left backups in {d}; compare them with the current files, then delete the folder"));
+        warnings.push(format!(
+            "an interrupted write left backups in {d}; writes stay blocked until it is gone (a finished crash recovery removes it by itself). Compare the backups with the current files, restore what you need, then delete the folder"
+        ));
     }
     Ok(
         json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64, "local_config": crate::util::display_path(&local)}),
