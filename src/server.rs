@@ -33,11 +33,11 @@ pub fn random_token() -> String {
 
 pub fn load_or_create_token(token_file: &str) -> Result<String, String> {
     let path = perms::expand(token_file);
-    if let Ok(t) = std::fs::read_to_string(&path) {
-        let t = t.trim().to_string();
-        if t.len() >= 16 {
-            return Ok(t);
-        }
+    match std::fs::read_to_string(&path) {
+        Ok(t) if t.trim().len() >= 16 => return Ok(t.trim().to_string()),
+        // never replace a file someone put there; it may be in use
+        Ok(t) if !t.trim().is_empty() => return Err(format!("{path}: the token is shorter than 16 characters; put a longer one there or delete the file")),
+        _ => {}
     }
     let t = random_token();
     perms::write_private(Path::new(&path), t.as_bytes())?;
@@ -1571,7 +1571,8 @@ pub fn render_init(a: &InitAnswers) -> String {
     };
     s.push_str(&format!("[permissions]\ndefault_role = \"{default_role}\"\n"));
     if !a.rooms.is_empty() {
-        s.push_str("require_room = true\nroom_tokens_file = \"%APPDATA%/seogo/rooms.toml\"\n");
+        // room tokens: a file of this workspace in the per-user config folder (the default)
+        s.push_str("require_room = true\n");
     }
     if a.confirm {
         s.push_str("confirm = [\"node_update:replace\", \"node_end\", \"node_end:purge\", \"resource_delete:purge\", \"wiki_page_archive\"]\n");
@@ -1580,7 +1581,8 @@ pub fn render_init(a: &InitAnswers) -> String {
     for (room, role) in &a.rooms {
         s.push_str(&format!("\n[[permissions.rooms]]\nroom = \"{}\"\nrole = \"{role}\"\n", room.replace('"', "")));
     }
-    s.push_str(&format!("\n[server]\nport = {}\ntoken_file = \"%APPDATA%/seogo/token\"\n", a.port));
+    // token_file defaults to a file of this workspace in the per-user config folder
+    s.push_str(&format!("\n[server]\nport = {}\n", a.port));
     s
 }
 

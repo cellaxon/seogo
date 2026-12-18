@@ -51,7 +51,15 @@ impl Workspace {
         {
             return Ok(cfg.clone());
         }
-        let cfg = Arc::new(Config::load(&self.config_path)?);
+        let mut cfg = Config::load(&self.config_path)?;
+        // token files default to files of this workspace only
+        if cfg.server.token_file.trim().is_empty() {
+            cfg.server.token_file = util::display_path(&crate::local::workspace_file(&self.root, "token"));
+        }
+        if cfg.permissions.room_tokens_file.is_none() {
+            cfg.permissions.room_tokens_file = Some(util::display_path(&crate::local::workspace_file(&self.root, "rooms.toml")));
+        }
+        let cfg = Arc::new(cfg);
         *c = Some((st, cfg.clone()));
         Ok(cfg)
     }

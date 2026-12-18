@@ -72,7 +72,8 @@ pub struct Permissions {
     #[serde(default)]
     pub rooms: Vec<RoomGrant>,
     /// File (outside the workspace) mapping room tokens to room names:
-    /// one `token = "room"` line per room (TOML).
+    /// one `token = "room"` line per room (TOML). Default: a file of this
+    /// workspace only, `<config dir>/workspaces/<folder>-<hash>.rooms.toml`.
     #[serde(default)]
     pub room_tokens_file: Option<String>,
     /// Write tools must name the calling room.
@@ -242,7 +243,9 @@ pub struct ServerConfig {
     #[serde(default = "default_port")]
     pub port: u16,
     /// Token file; `%APPDATA%`, `$HOME`-style variables are expanded (`%APPDATA%`
-    /// is `$XDG_CONFIG_HOME` or `~/.config` on Linux and macOS).
+    /// is `$XDG_CONFIG_HOME` or `~/.config` on Linux and macOS). Default: a
+    /// file of this workspace only, `<config dir>/workspaces/<folder>-<hash>.token`
+    /// (filled in when the workspace is opened).
     #[serde(default = "default_token_file")]
     pub token_file: String,
 }
@@ -257,7 +260,7 @@ fn default_port() -> u16 {
     47821
 }
 fn default_token_file() -> String {
-    "%APPDATA%/seogo/token".into()
+    String::new()
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]

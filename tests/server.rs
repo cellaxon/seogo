@@ -371,3 +371,36 @@ fn init_full_access_without_rooms_can_write() {
     let e = server::init_with(d.path(), &mut std::io::Cursor::new(b"wiki\nmemory\n".to_vec()), &mut Vec::new()).unwrap_err();
     assert!(e.contains("no memory store"), "{e}");
 }
+
+/// `seogo init` writes no shared token path: each workspace gets its own
+/// token file in the per-user config folder, so two workspaces never share
+/// a token, and nothing is written to %APPDATA%/seogo/token.
+#[test]
+fn token_files_are_per_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conf = tmp.path().join("conf");
+    let appdata = tmp.path().join("appdata");
+    std::fs::create_dir_all(&appdata).unwrap();
+    let mut urls = Vec::new();
+    for name in ["a", "b"] {
+        let ws = tmp.path().join(name).join("same-name");
+        std::fs::create_dir_all(&ws).unwrap();
+        let answers = "notes\nmemory\nmarkdown\n47998\n";
+        let p = server::init_with(&ws, &mut std::io::Cursor::new(answers.as_bytes().to_vec()), &mut Vec::new()).unwrap();
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(!text.contains("token_file") && !text.contains("seogo/rooms.toml"), "{text}");
+        let o = Command::new(env!("CARGO_BIN_EXE_seogo"))
+            .args(["--workspace", ws.to_str().unwrap(), "token"])
+            .env("SEOGO_CONFIG_DIR", &conf)
+            .env("APPDATA", &appdata)
+            .env("XDG_CONFIG_HOME", &appdata)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        urls.push(String::from_utf8_lossy(&o.stdout).trim().to_string());
+    }
+    assert_ne!(urls[0], urls[1], "two workspaces, two tokens");
+    let files: Vec<String> = std::fs::read_dir(conf.join("workspaces")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    assert_eq!(files.iter().filter(|f| f.starts_with("same-name-") && f.ends_with(".token")).count(), 2, "{files:?}");
+    assert!(!appdata.join("seogo").exists(), "nothing in the shared folder");
+}

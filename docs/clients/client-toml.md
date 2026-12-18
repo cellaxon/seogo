@@ -9,7 +9,7 @@ workspace = "../notes"        # seogo workspace; relative to this project folder
 room = "Support"              # default bundle target (a room or session name)
 bundle = "room"               # default bundle name
 # port = 47821                # default: the workspace's [server] port
-# token_file = "%APPDATA%/seogo/token"          # default: the workspace's [server] token_file
+# token_file = "%APPDATA%/seogo/my.token"      # default: the workspace's [server] token_file
 room_token_file = "%APPDATA%/seogo/rooms/support.token"   # this room's write token, if it writes
 ```
 

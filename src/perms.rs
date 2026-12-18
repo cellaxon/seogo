@@ -72,8 +72,17 @@ pub fn issue_room_token(cfg: &Config, room: &str) -> Result<String, String> {
 }
 
 /// Write a secret file readable only by its owner (0600 on Unix; per-user
-/// folders such as %APPDATA% are already private on Windows).
+/// folders such as %APPDATA% are already private on Windows). The new
+/// content goes to a temporary file that replaces the old one in one rename,
+/// so a reader never sees a half-written token.
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    let tmp = path.with_file_name(format!(".{}.seogo-tmp", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+    write_private_at(&tmp, data).and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn write_private_at(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
     use std::io::Write as _;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;

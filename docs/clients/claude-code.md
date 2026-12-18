@@ -5,8 +5,16 @@
 Shared HTTP server:
 
 ```sh
-export SEOGO_TOKEN="$(cat "$APPDATA/seogo/token")"      # or ~/.config/seogo/token
+# `seogo token` prints this workspace's MCP URL; the token is the last part
+export SEOGO_TOKEN="$(seogo --workspace /path/to/workspace token | sed 's#.*/mcp/##')"
 claude mcp add --scope project --transport http seogo "http://127.0.0.1:47821/mcp/\${SEOGO_TOKEN}"
+```
+
+PowerShell:
+
+```powershell
+$env:SEOGO_TOKEN = (seogo --workspace <workspace folder> token) -replace '.*/mcp/', ''
+claude mcp add --scope project --transport http seogo 'http://127.0.0.1:47821/mcp/${SEOGO_TOKEN}'
 ```
 
 This writes `.mcp.json` like [adapters/claude-code/.mcp.json](../../adapters/claude-code/.mcp.json);

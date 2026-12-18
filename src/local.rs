@@ -38,12 +38,19 @@ pub fn config_dir() -> PathBuf {
 
 /// This workspace's local config file (it may not exist).
 pub fn path(root: &Path) -> PathBuf {
+    workspace_file(root, "toml")
+}
+
+/// A per-PC file of this workspace in the config folder:
+/// `<config dir>/workspaces/<folder name>-<hash>.<ext>`. Two workspaces never
+/// share one, even with the same folder name.
+pub fn workspace_file(root: &Path, ext: &str) -> PathBuf {
     let canon = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
     let key = crate::util::display_path(&canon);
     let key = if cfg!(windows) { key.to_lowercase() } else { key };
     let name = canon.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "workspace".into());
     let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    config_dir().join("workspaces").join(format!("{name}-{}.toml", &crate::txn::sha256(key.as_bytes())[..12]))
+    config_dir().join("workspaces").join(format!("{name}-{}.{ext}", &crate::txn::sha256(key.as_bytes())[..12]))
 }
 
 /// Load the local config; a missing file is an empty config.
