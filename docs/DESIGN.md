@@ -34,7 +34,9 @@ Design rules:
   an audit log, archive-instead-of-delete.
 - **No surprises.** The server never runs a shell, never uses the network beyond its own
   loopback listener, and touches git only for the opt-in daily commit (`[commit.schedule]`).
-  Hooks (`[hooks]`) are opt-in argv commands. Everything else that changes a repository is a
+  Hooks are opt-in argv commands read only from the per-PC local config outside the workspace
+  (`seogo check` prints its path), so `git pull` can never add a command this PC runs; a
+  `[hooks]` table in `seogo.toml` is ignored with a warning. Everything else that changes a repository is a
   separate CLI command.
 - **Client-neutral core.** The crate, server and CLI know no client by name; client
   integrations are templates and documents under `adapters/` and `docs/clients/` (section 8).
@@ -169,7 +171,7 @@ someone else afterwards (hash differs from the audit log), refuses during merge/
 detached HEAD, and writes a message summarised from the audit log. It never pushes.
 
 Daily run, pick one: `[commit.schedule] enabled = true, at = "HH:MM"` (the HTTP server runs it,
-logs `scheduled_commit` in the audit log, then runs `[hooks] on_commit`), an OS scheduler (Task
+logs `scheduled_commit` in the audit log, then runs the local `on_commit` hook), an OS scheduler (Task
 Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's automation.
 
 ## 3. Context layer
@@ -294,7 +296,7 @@ identity (room/session), scheduling.
 | Write permissions | roles, room grants, confirmation gates | `[permissions]` | same | same | yes |
 | Memory | memory tools, two backends | `seogo import/export/migrate`, `memory review` | weekly review in an automation | OS scheduler or by hand | yes |
 | Daily commit | `seogo commit` | `[commit.schedule]`, OS scheduler | Orca automation (schedule off) | Task Scheduler, cron, launchd | yes |
-| Notifications | — | `[hooks] on_commit`, `on_change` (argv) | automation posts the result to a chat | any command (notify-send, mail script) | yes |
+| Notifications | — | local config `[hooks] on_commit`, `on_change` (argv) | automation posts the result to a chat | any command (notify-send, mail script) | yes |
 | Autostart | — | `seogo service install` prints the OS command | same | same | yes |
 | Protected folders | `settings.protected_paths` | config | lists the client's own state folders | same | yes |
 

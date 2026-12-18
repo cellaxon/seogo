@@ -8,8 +8,8 @@ const USAGE: &str = "seogo - context server, multi-persona manager and LLM wiki 
 
 USAGE: seogo [--workspace DIR] [--config FILE] <command> [args]
 
-  serve [--http | --stdio] [--port N] [--allow-hooks]
-                                         run the MCP server (default: --stdio); [hooks] run only with --allow-hooks
+  serve [--http | --stdio] [--port N]   run the MCP server (default: --stdio); hooks come only from the
+                                         per-PC local config (`seogo check` shows its path)
   status                                 query a running HTTP server's /health
   check                                  load everything and run all checks (exit 1 on errors)
   bundle [name] [target] [--room R] [--people a,b] [--include DOC,...] [--format markdown|json] [--direct] [--time]
@@ -107,11 +107,10 @@ fn run() -> Result<i32, String> {
         "serve" => {
             let http = a.flag("--http");
             a.flag("--stdio");
-            let allow_hooks = a.flag("--allow-hooks");
             let port = a.opt("--port").map(|p| p.parse::<u16>().map_err(|e| e.to_string())).transpose()?;
             let mut ws = workspace(&mut a)?;
             ws.hold_memory = true;
-            server::run_with(ws, http, port, allow_hooks)?;
+            server::run_with(ws, http, port)?;
             Ok(0)
         }
         "status" => {

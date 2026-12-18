@@ -242,7 +242,9 @@ pub struct CommitConfig {
     pub schedule: Option<CommitSchedule>,
 }
 
-/// Notification commands (argv) run by the HTTP server. Off unless set.
+/// Notification commands (argv) run by the HTTP server. Read only from the
+/// per-PC local config (see `local`); a `[hooks]` table in the repository
+/// config is ignored with a warning.
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct HooksConfig {

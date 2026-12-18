@@ -1,8 +1,10 @@
 //! Built-in daily commit scheduler and notification hooks.
 //!
 //! Both are off unless configured (`[commit.schedule]` with `enabled = true`,
-//! `[hooks]`). Only the long-running HTTP server runs them.
+//! and hooks in the per-PC local config, see `local`). Only the long-running
+//! HTTP server runs them.
 
+use crate::config::HooksConfig;
 use crate::store::Workspace;
 use crate::util;
 use serde_json::{Value, json};
@@ -86,11 +88,11 @@ fn state_path(root: &Path) -> std::path::PathBuf {
 
 /// One scheduler tick: commit if due. Returns the result when a run happened.
 pub fn tick(ws: &Workspace, now_secs: i64) -> Option<Value> {
-    tick_with(ws, now_secs, false)
+    tick_with(ws, now_secs, &HooksConfig::default())
 }
 
-/// Like `tick`; `allow_hooks` runs `[hooks] on_commit` afterwards.
-pub fn tick_with(ws: &Workspace, now_secs: i64, allow_hooks: bool) -> Option<Value> {
+/// Like `tick`; runs the local `on_commit` hook afterwards.
+pub fn tick_with(ws: &Workspace, now_secs: i64, hooks: &HooksConfig) -> Option<Value> {
     let cfg = ws.config().ok()?;
     let sc = cfg.commit.schedule.as_ref().filter(|s| s.enabled)?;
     let at = parse_hhmm(&sc.at).ok()?;
@@ -107,17 +109,15 @@ pub fn tick_with(ws: &Workspace, now_secs: i64, allow_hooks: bool) -> Option<Val
     let _ = std::fs::write(&sp, json!({"last_day": day, "result": result}).to_string());
     let entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
     let _ = crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry);
-    if allow_hooks {
-        spawn_hook(&ws.root, cfg.hooks.on_commit.clone(), "SEOGO_COMMIT_RESULT", result.to_string());
-    }
+    spawn_hook(&ws.root, hooks.on_commit.clone(), "SEOGO_COMMIT_RESULT", result.to_string());
     Some(result)
 }
 
 /// Background scheduler thread (checks every 30 seconds).
-pub fn start(ws: Arc<Workspace>, allow_hooks: bool) {
+pub fn start(ws: Arc<Workspace>, hooks: HooksConfig) {
     std::thread::spawn(move || {
         loop {
-            let _ = tick_with(&ws, util::now_secs(), allow_hooks);
+            let _ = tick_with(&ws, util::now_secs(), &hooks);
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
     });

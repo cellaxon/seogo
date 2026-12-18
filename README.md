@@ -77,7 +77,8 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   templates are defined in `seogo.toml`.
 - **Local and private** — one shared server per workspace on `127.0.0.1` (Streamable HTTP) or
   stdio; no outbound network. Git runs only in `seogo commit` (by hand, from an OS scheduler,
-  or from the opt-in built-in daily schedule); notification hooks are opt-in commands.
+  or from the opt-in built-in daily schedule); notification hooks are opt-in commands
+  from a per-PC file outside the workspace, never from the repository.
 - **Client-neutral** — the core knows no client; integrations are templates in `adapters/`.
 
 ## Commands

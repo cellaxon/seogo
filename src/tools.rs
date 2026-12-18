@@ -225,11 +225,21 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     errors.sort();
     let mut warnings = g.warnings.clone();
+    let local = crate::local::path(&ws.root);
+    if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() {
+        warnings.push(format!(
+            "[hooks] in the workspace config is ignored (a pulled change must not add commands); put hooks in {}",
+            crate::util::display_path(&local)
+        ));
+    }
+    if let Err(e) = crate::local::load(&ws.root) {
+        errors.push(format!("local config: {e}"));
+    }
     for d in crate::txn::leftovers(&ws.root) {
         warnings.push(format!("an interrupted write left backups in {d}; compare them with the current files, then delete the folder"));
     }
     Ok(
-        json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64}),
+        json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64, "local_config": crate::util::display_path(&local)}),
     )
 }
 

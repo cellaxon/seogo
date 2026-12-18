@@ -6,6 +6,7 @@ pub mod client;
 pub mod config;
 pub mod filter;
 pub mod graph;
+pub mod local;
 pub mod memory;
 pub mod migrate;
 pub mod perms;

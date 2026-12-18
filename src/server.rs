@@ -3,8 +3,8 @@
 //!
 //! The server never opens network connections; HTTP listens on 127.0.0.1
 //! only and checks the Host header. It runs commands only when the owner
-//! opts in: `[commit.schedule]` runs git, and `[hooks]` run only with
-//! `serve --allow-hooks` (argv, no shell, in the workspace, with a timeout).
+//! opts in: `[commit.schedule]` runs git, and hooks run only from the per-PC
+//! local config (argv, no shell, in the workspace, with a timeout).
 
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
@@ -395,7 +395,7 @@ pub struct IngestReq {
 #[derive(Clone)]
 pub struct Seogo {
     ws: Arc<Workspace>,
-    allow_hooks: bool,
+    hooks: crate::config::HooksConfig,
     tool_router: ToolRouter<Self>,
 }
 
@@ -405,12 +405,12 @@ fn out(v: Result<Value, String>) -> Result<String, String> {
 
 impl Seogo {
     pub fn new(ws: Arc<Workspace>) -> Self {
-        Self::with_hooks(ws, false)
+        Self::with_hooks(ws, Default::default())
     }
 
-    /// `allow_hooks`: run `[hooks] on_change` (only with `serve --allow-hooks`).
-    pub fn with_hooks(ws: Arc<Workspace>, allow_hooks: bool) -> Self {
-        Seogo { ws, allow_hooks, tool_router: Self::tool_router() }
+    /// `hooks`: commands from the per-PC local config (never from the repository).
+    pub fn with_hooks(ws: Arc<Workspace>, hooks: crate::config::HooksConfig) -> Self {
+        Seogo { ws, hooks, tool_router: Self::tool_router() }
     }
 
     /// Reads need the "read" group in the caller's role (the default role here).
@@ -440,12 +440,9 @@ impl Seogo {
 
     /// on_change hook after a successful write.
     fn changed(&self, caller: &Caller, tool: &str, detail: &Value) {
-        if let Ok(cfg) = self.ws.config()
-            && !cfg.hooks.on_change.is_empty()
-            && self.allow_hooks
-        {
+        if !self.hooks.on_change.is_empty() {
             let v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
-            crate::schedule::spawn_hook(&self.ws.root, cfg.hooks.on_change.clone(), "SEOGO_CHANGE", v.to_string());
+            crate::schedule::spawn_hook(&self.ws.root, self.hooks.on_change.clone(), "SEOGO_CHANGE", v.to_string());
         }
     }
 
@@ -740,7 +737,7 @@ fn instance_paths(ws: &Workspace) -> (PathBuf, PathBuf) {
 }
 
 pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
-    run_with(ws, http, port, false)
+    run_with(ws, http, port)
 }
 
 /// Largest MCP or HTTP request body accepted (bytes).
@@ -761,8 +758,13 @@ fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
         .is_some_and(|t| perms::same_secret(t.trim(), token))
 }
 
-pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, allow_hooks: bool) -> Result<(), String> {
+pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
     let cfg = ws.config()?;
+    // commands come only from this PC's local config, never from the repository
+    let hooks = crate::local::load(&ws.root)?.hooks;
+    if !cfg.hooks.on_change.is_empty() || !cfg.hooks.on_commit.is_empty() {
+        eprintln!("seogo: [hooks] in the workspace config is ignored; put hooks in {}", crate::util::display_path(&crate::local::path(&ws.root)));
+    }
     let port = port.unwrap_or(cfg.server.port);
     // finish transactions a crash left behind (only when writes are on)
     if cfg.write.enabled {
@@ -778,7 +780,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, allow_hooks: bool)
     if !http {
         return rt.block_on(async move {
             use rmcp::ServiceExt;
-            let svc = Seogo::with_hooks(ws, allow_hooks).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
+            let svc = Seogo::with_hooks(ws, hooks).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
             svc.waiting().await.map_err(|e| e.to_string())?;
             Ok(())
         });
@@ -799,8 +801,9 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, allow_hooks: bool)
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
         let ws2 = ws.clone();
+        let hooks2 = hooks.clone();
         let service =
-            StreamableHttpService::new(move || Ok(Seogo::with_hooks(ws2.clone(), allow_hooks)), Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
+            StreamableHttpService::new(move || Ok(Seogo::with_hooks(ws2.clone(), hooks2.clone())), Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
         let ws3 = ws.clone();
         let health = move || {
             let ws = ws3.clone();
@@ -857,7 +860,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, allow_hooks: bool)
                 }
             }));
         if cfg.commit.schedule.as_ref().is_some_and(|s| s.enabled) {
-            crate::schedule::start(ws.clone(), allow_hooks);
+            crate::schedule::start(ws.clone(), hooks.clone());
             eprintln!("seogo: daily commit scheduled at {}", cfg.commit.schedule.as_ref().unwrap().at);
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
