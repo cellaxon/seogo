@@ -3,7 +3,7 @@ mod common;
 use seogo::txn::{self, Context, Plan};
 
 fn ctx(root: &std::path::Path) -> Context<'_> {
-    Context { root, audit_log: ".seogo/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![] }
+    Context { root, audit_log: ".seogo/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![], protected: &[] }
 }
 
 /// a diff over 20 KB of Korean text must not panic on a char boundary.
@@ -422,7 +422,7 @@ fn recovery_keeps_files_changed_after_the_crash() {
     plan.put(root, "n.md", Some(b"seogo\n".to_vec())).unwrap();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || panic!("crash"))));
     std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
-    let r = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    let r = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
     assert!(r.contains("rollback incomplete"), "{r}");
     assert_eq!(std::fs::read_to_string(root.join("n.md")).unwrap(), "a person typed this\n");
     assert_eq!(txn::leftovers(root).len(), 1, "left for a person");
@@ -445,7 +445,7 @@ fn recovery_keeps_edits_of_existing_files() {
     plan.put(root, "e.md", Some(b"seogo\n".to_vec())).unwrap();
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || panic!("crash"))));
     std::fs::write(root.join("e.md"), "a person typed this\n").unwrap();
-    let r = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    let r = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
     assert!(r.contains("rollback incomplete"), "{r}");
     assert_eq!(std::fs::read_to_string(root.join("e.md")).unwrap(), "a person typed this\n");
     assert_eq!(txn::leftovers(root).len(), 1, "left for a person");
@@ -736,7 +736,7 @@ fn commit_recovers_crashed_transactions_first() {
     let mut plan = Plan::default();
     plan.put(&root, "people/0001-ada/NOTES.md", Some(b"half done\n".to_vec())).unwrap();
     plan.put(&root, "people/0002-bora/NOTES.md", Some(b"half done too\n".to_vec())).unwrap();
-    let ctx = Context { root: &root, audit_log: ".seogo/local/audit.jsonl", actor: "t", room: "HR", tool: "node_update", targets: vec![] };
+    let ctx = Context { root: &root, audit_log: ".seogo/local/audit.jsonl", actor: "t", room: "HR", tool: "node_update", targets: vec![], protected: &[] };
     let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx, || panic!("power cut"))));
     assert!(crash.is_err());
     assert_eq!(fx.read("people/0001-ada/NOTES.md"), "half done\n");
@@ -813,4 +813,73 @@ fn state_files_are_replaced_not_written_through_links() {
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
     let stray: Vec<_> = std::fs::read_dir(d.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
     assert!(stray.is_empty());
+}
+
+// ------------------------------------------------------------------ 0.1.1: review round 4
+
+/// Make `link` a directory link (a junction on Windows) to `target`.
+fn dir_link(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().is_ok_and(|o| o.status.success())
+    }
+}
+
+/// Review 4, M1: a dry run of a gated operation does not write its pending
+/// approval (with the preview of the change) through an approvals folder
+/// that is a link or junction to a place outside the workspace.
+#[test]
+fn pending_approvals_are_not_written_through_a_linked_folder() {
+    let fx = common::fixture();
+    let sink = fx.dir.path().join("sink");
+    std::fs::create_dir(&sink).unwrap();
+    let local = fx.root().join(".seogo").join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    if !dir_link(&sink, &local.join("approvals")) {
+        eprintln!("directory links not permitted here; skipping");
+        return;
+    }
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_end", dry_run: true, confirm: None, date: None };
+    let e = write::node_delete(&fx.ws, "0001", None, "test", false, &o).unwrap_err();
+    assert!(e.contains("is a link"), "{e}");
+    assert_eq!(std::fs::read_dir(&sink).unwrap().count(), 0, "no preview outside the workspace");
+    assert!(seogo::approval::list(fx.root()).is_empty());
+    assert!(seogo::approval::approve(fx.root(), "0123abcd").unwrap_err().contains("is a link"));
+}
+
+/// Review 4, M2: a write in a workspace with `[write] protected` does not
+/// roll back a crashed journal that names a protected path; it stops and
+/// keeps the backup.
+#[test]
+fn recovery_in_a_workspace_uses_its_protected_paths() {
+    let fx = common::fixture();
+    let rel = "people/0001-ada/NOTES.md";
+    let before = fx.read(rel);
+    // a write that crashes after its renames
+    let mut plan = Plan::default();
+    plan.put(fx.root(), rel, Some(b"crashed\n".to_vec())).unwrap();
+    let cfg = fx.ws.config().unwrap();
+    let c = Context { audit_log: &cfg.write.audit_log, ..ctx(fx.root()) };
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&c, || panic!("power cut"))));
+    assert!(r.is_err());
+    // afterwards the folder becomes protected
+    set_config(&fx, "[write]\nenabled = true", "[write]\nenabled = true\nprotected = [\"people/0001-ada\"]");
+    fx.ws.invalidate();
+    let hr = common::hr();
+    let o = opts(&hr, "node_update");
+    let docs = serde_json::json!({"NOTES.md": "other\n"}).as_object().unwrap().clone();
+    let e = write::node_update(&fx.ws, "0003", None, serde_json::Map::new(), docs, &o).unwrap_err();
+    assert!(e.contains("protected path people/0001-ada"), "{e}");
+    assert_eq!(fx.read(rel), "crashed\n", "not restored over the protected path");
+    let left = txn::leftovers(fx.root());
+    assert_eq!(left.len(), 1);
+    assert_eq!(std::fs::read_to_string(std::path::Path::new(&left[0]).join("0")).unwrap(), before, "backup kept");
+    // `seogo check` says a person is needed
+    let chk = seogo::tools::check(&fx.ws).unwrap();
+    assert!(chk["warnings"].to_string().contains("until a person resolves it"), "{chk}");
 }

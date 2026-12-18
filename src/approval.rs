@@ -40,33 +40,37 @@ pub struct Pending {
     pub approved_at: Option<String>,
 }
 
-fn dir(root: &Path) -> PathBuf {
-    crate::txn::local_dir(root).join("approvals")
+/// The approvals folder. It and the folders above it inside the workspace
+/// (`.seogo`, `.seogo/local`) must be real folders, not links or
+/// junctions: a pending approval holds a preview of the change and is never
+/// written to (or read from) a place outside the workspace.
+fn dir(root: &Path, create: bool) -> Result<PathBuf, String> {
+    crate::txn::local_folder(root, &["approvals"], create)
 }
 
-fn file(root: &Path, confirm: &str) -> Result<PathBuf, String> {
+fn file(root: &Path, confirm: &str, create: bool) -> Result<PathBuf, String> {
     if confirm.is_empty() || !confirm.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(format!("{confirm:?} is not a confirmation code"));
     }
-    Ok(dir(root).join(format!("{confirm}.json")))
+    Ok(dir(root, create)?.join(format!("{confirm}.json")))
 }
 
 /// Remember a dry run that needs approval. A dry run of the same change keeps
 /// an approval already given.
 pub fn record(root: &Path, p: Pending) -> Result<(), String> {
-    let path = file(root, &p.confirm)?;
+    file(root, &p.confirm, false)?;
     if let Ok(old) = load(root, &p.confirm)
         && old.approved_at.is_some()
     {
         return Ok(());
     }
-    std::fs::create_dir_all(dir(root)).map_err(|e| format!("{}: {e}", util::display_path(&dir(root))))?;
+    let path = file(root, &p.confirm, true)?;
     util::replace_file(&path, serde_json::to_string_pretty(&p).unwrap().as_bytes())
 }
 
 /// A pending approval that has not expired.
 pub fn load(root: &Path, confirm: &str) -> Result<Pending, String> {
-    let path = file(root, confirm)?;
+    let path = file(root, confirm, false)?;
     let text = std::fs::read_to_string(&path).map_err(|_| format!("no pending approval {confirm}; run the dry run again"))?;
     let p: Pending = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
     if util::now_secs() > p.expires_at {
@@ -79,7 +83,7 @@ pub fn load(root: &Path, confirm: &str) -> Result<Pending, String> {
 /// All pending approvals (expired ones are removed).
 pub fn list(root: &Path) -> Vec<Pending> {
     let mut out = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(dir(root)) {
+    if let Ok(rd) = dir(root, false).and_then(|d| std::fs::read_dir(d).map_err(|e| e.to_string())) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             if let Some(c) = name.strip_suffix(".json")
@@ -98,7 +102,7 @@ pub fn list(root: &Path) -> Vec<Pending> {
 pub fn approve(root: &Path, confirm: &str) -> Result<Pending, String> {
     let mut p = load(root, confirm)?;
     p.approved_at = Some(util::now_rfc3339());
-    let path = file(root, confirm)?;
+    let path = file(root, confirm, false)?;
     util::replace_file(&path, serde_json::to_string_pretty(&p).unwrap().as_bytes())?;
     Ok(p)
 }
@@ -118,5 +122,5 @@ pub fn take(root: &Path, confirm: &str, gate: &str) -> Result<(), String> {
     if p.approved_at.is_none() {
         return Err(format!("{gate} is not approved yet: the owner must run `seogo approve {confirm}` in a terminal first"));
     }
-    std::fs::remove_file(file(root, confirm)?).map_err(|e| format!("approval {confirm}: {e}"))
+    std::fs::remove_file(file(root, confirm, false)?).map_err(|e| format!("approval {confirm}: {e}"))
 }

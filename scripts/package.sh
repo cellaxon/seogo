@@ -4,13 +4,16 @@
 # releases/latest/download/<name> always works).
 set -eu
 target="$1"; kind="$2"; out="$3"
-bin=seogo
-case "$target" in *windows*) bin=seogo.exe ;; esac
-src="target/$target/release/$bin"
-[ -f "$src" ] || src="target/release/$bin"
+# Windows also gets seogow.exe, which runs seogo without a console window
+# (for the autostart and daily commit tasks).
+bins=seogo
+case "$target" in *windows*) bins="seogo.exe seogow.exe" ;; esac
+dir="target/$target/release"
+[ -f "$dir/${bins%% *}" ] || dir="target/release"
 stage="$(mktemp -d)/seogo-$target"
 mkdir -p "$stage" "$out"
-cp "$src" README.md LICENSE-MIT LICENSE-APACHE "$stage/"
+for b in $bins; do cp "$dir/$b" "$stage/"; done
+cp README.md LICENSE-MIT LICENSE-APACHE "$stage/"
 out_abs="$(cd "$out" && pwd)"
 ( cd "$(dirname "$stage")"
   if [ "$kind" = zip ]; then

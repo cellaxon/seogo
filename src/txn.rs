@@ -40,6 +40,10 @@ pub struct Context<'a> {
     pub room: &'a str,
     pub tool: &'a str,
     pub targets: Vec<String>,
+    /// The workspace's own protected paths (`[write] protected` and the
+    /// config file; see `write::protected_paths`). Recovery refuses a journal
+    /// that names one of them, like a write does.
+    pub protected: &'a [String],
 }
 
 /// Refuse absolute paths, `..`, and symlinks anywhere on the way.
@@ -269,9 +273,14 @@ impl Plan {
         if changed.is_empty() {
             return Ok(json!({"changed": []}));
         }
+        for f in &changed {
+            if let Some(p) = protected(&f.rel, ctx.protected) {
+                return Err(format!("{} is inside protected path {p}", f.rel));
+            }
+        }
         let _lock = write_lock(ctx.root)?;
         // a journal that cannot be finished blocks every write
-        recover_locked(ctx.root, ctx.audit_log)?;
+        recover_locked(ctx.root, ctx.audit_log, ctx.protected)?;
         // conflict check
         for f in &changed {
             let now = Self::read(ctx.root, &f.rel)?;
@@ -439,26 +448,51 @@ pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::F
 /// The workspace write lock (`.seogo/local/write.lock`), shared by writes and commits.
 pub fn write_lock(root: &Path) -> Result<std::fs::File, String> {
     check_local_chain(root)?;
-    lock_file(&local_dir(root).join("write.lock"), LOCK_TIMEOUT)
+    let dir = local_folder(root, &[], true)?;
+    lock_file(&dir.join("write.lock"), LOCK_TIMEOUT)
 }
 
 /// `.seogo`, `.seogo/local` and `.seogo/local/txn` must be real folders
 /// (not links or junctions), so journals and locks stay inside the workspace.
 pub fn check_local_chain(root: &Path) -> Result<(), String> {
+    local_folder(root, &["txn"], false).map(|_| ())
+}
+
+/// The folder `.seogo/local/<sub...>`. Every folder on the way (`.seogo`,
+/// `local` and each of `sub`) must be a real folder, not a link or a
+/// junction, so per-PC state (journals, locks, approvals, setup and
+/// schedule state) is never read from or written to a place outside the
+/// workspace. With `create`, missing folders are made (and checked again);
+/// without it a missing folder ends the check and its path is returned.
+pub fn local_folder(root: &Path, sub: &[&str], create: bool) -> Result<PathBuf, String> {
     let mut cur = root.to_path_buf();
-    for seg in [".seogo", "local", "txn"] {
+    let mut missing = false;
+    for seg in [".seogo", "local"].iter().chain(sub) {
         cur.push(seg);
-        match std::fs::symlink_metadata(&cur) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(format!("{} is a link; seogo keeps its local state only in real folders", util::display_path(&cur)));
+        if missing {
+            continue;
+        }
+        let mut made = false;
+        loop {
+            match std::fs::symlink_metadata(&cur) {
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(format!("{} is a link; seogo keeps its local state only in real folders", util::display_path(&cur)));
+                }
+                Ok(m) if !m.is_dir() => return Err(format!("{} is not a folder", util::display_path(&cur))),
+                Ok(_) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && create && !made => match std::fs::create_dir(&cur) {
+                    Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(format!("{}: {e}", util::display_path(&cur))),
+                    _ => made = true,
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => {
+                    missing = true;
+                    break;
+                }
+                Err(e) => return Err(format!("{}: {e}", util::display_path(&cur))),
             }
-            Ok(m) if !m.is_dir() => return Err(format!("{} is not a folder", util::display_path(&cur))),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(format!("{}: {e}", util::display_path(&cur))),
         }
     }
-    Ok(())
+    Ok(cur)
 }
 
 /// Failure injection for seogo's own tests (thread-local, so parallel tests
@@ -610,7 +644,7 @@ fn valid_stamp(s: &str) -> bool {
 /// name, every path is a safe workspace path (no `..`, no link on the way,
 /// not protected), staged and backup names are the ones seogo itself gives,
 /// and each new folder is a parent of one of its files.
-fn validate(root: &Path, dir: &Path, j: &Journal) -> Result<(), String> {
+fn validate(root: &Path, dir: &Path, j: &Journal, extra: &[String]) -> Result<(), String> {
     let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if j.txn != name || !valid_stamp(&j.txn) {
         return Err(format!("journal id {:?} does not match its folder {name:?}", j.txn));
@@ -623,7 +657,7 @@ fn validate(root: &Path, dir: &Path, j: &Journal) -> Result<(), String> {
         if !seen.insert(f.path.to_lowercase()) {
             return Err(format!("{} is listed twice", f.path));
         }
-        if let Some(p) = protected(&f.path, &[]) {
+        if let Some(p) = protected(&f.path, extra) {
             return Err(format!("{} is inside protected path {p}", f.path));
         }
         safe_path(root, &f.path)?;
@@ -641,7 +675,7 @@ fn validate(root: &Path, dir: &Path, j: &Journal) -> Result<(), String> {
     for d in &j.new_dirs {
         safe_path(root, d)?;
         let prefix = format!("{d}/");
-        if protected(d, &[]).is_some() || !j.files.iter().any(|f| f.path.starts_with(&prefix)) {
+        if protected(d, extra).is_some() || !j.files.iter().any(|f| f.path.starts_with(&prefix)) {
             return Err(format!("new folder {d} is not a parent of a file in the journal"));
         }
     }
@@ -718,13 +752,15 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
 /// folder. Failed rollbacks are left for a person (`seogo check` lists them).
 /// A journal that cannot be read or does not pass [`validate`] is not
 /// touched and is an error, so no write runs until a person looks at it.
-/// Returns what was done.
-pub fn recover(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
+/// `protected` are the workspace's own protected paths
+/// (`write::protected_paths`): a journal that names one is not acted on
+/// either. Returns what was done.
+pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     let _lock = write_lock(root)?;
-    recover_locked(root, audit_log)
+    recover_locked(root, audit_log, protected)
 }
 
-pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
+pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     check_local_chain(root)?;
     let txns = txn_root(root);
@@ -751,13 +787,13 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // created but nothing staged yet (the journal comes first),
-                // or a cleanup that already removed the journal
-                let only_tmp =
-                    std::fs::read_dir(&dir).is_ok_and(|rd| rd.filter_map(|e| e.ok()).all(|e| e.file_name().to_string_lossy().starts_with(JOURNAL_TMP)));
-                if only_tmp && remove_txn_dir(&dir).is_ok() {
-                    continue;
+                // or a cleanup that already removed the journal: only
+                // journal save files may be left, and only they are removed
+                match remove_journal_leftover(&dir) {
+                    Ok(true) => {}
+                    Ok(false) => bad.push(format!("{}: no journal", util::display_path(&dir))),
+                    Err(e) => bad.push(format!("{}: no journal ({e})", util::display_path(&dir))),
                 }
-                bad.push(format!("{}: no journal", util::display_path(&dir)));
                 continue;
             }
             Err(e) => {
@@ -772,7 +808,7 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>
                 continue;
             }
         };
-        if let Err(e) = validate(root, &dir, &j) {
+        if let Err(e) = validate(root, &dir, &j, protected) {
             bad.push(format!("{}: {e}", util::display_path(&jp)));
             continue;
         }
@@ -796,11 +832,44 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>
     if !bad.is_empty() {
         let done = if out.is_empty() { "nothing else was changed".to_string() } else { format!("finished before stopping: {}", out.join("; ")) };
         return Err(format!(
-            "writes are blocked: an interrupted write left a journal seogo will not act on ({}); {done}. Compare the backups in that folder with the current files and restore what you need, then delete the folder (`seogo check` lists it; see docs/write-guarantees.md)",
+            "{BLOCKED}: an interrupted write left a journal seogo will not act on ({}); {done}. Compare the backups in that folder with the current files and restore what you need, then delete the folder (`seogo check` lists it; see docs/write-guarantees.md)",
             bad.join("; ")
         ));
     }
     Ok(out)
+}
+
+/// A journal save file: `journal.json.tmp-` and 16 lowercase hex digits
+/// ([`util::random_hex`]), or `journal.json.tmp` from development builds
+/// before 0.1.0.
+fn journal_tmp_name(name: &str) -> bool {
+    name == "journal.json.tmp"
+        || name.strip_prefix(JOURNAL_TMP).is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// Remove a journal folder that has no `journal.json`, if it is one seogo
+/// left: its name is a transaction id and it holds nothing but plain files
+/// with journal save names. Those files and then the empty folder are
+/// removed one by one (never recursively). Ok(false): the folder is not
+/// such a leftover and nothing was removed; an error listing it stops too.
+fn remove_journal_leftover(dir: &Path) -> std::io::Result<bool> {
+    if !dir.file_name().is_some_and(|n| valid_stamp(&n.to_string_lossy())) {
+        return Ok(false);
+    }
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let ft = e.file_type()?;
+        if !ft.is_file() || ft.is_symlink() || !e.file_name().to_str().is_some_and(journal_tmp_name) {
+            return Ok(false);
+        }
+        files.push(e.path());
+    }
+    for f in files {
+        std::fs::remove_file(f)?;
+    }
+    std::fs::remove_dir(dir)?;
+    Ok(true)
 }
 
 fn unique_stamp() -> String {
@@ -828,7 +897,7 @@ fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
     }
     let mut f = o.open(path)?;
     let m = f.metadata()?;
-    if !m.file_type().is_file() || util::link_count(&f).is_some_and(|n| n != 1) {
+    if !m.file_type().is_file() || !util::one_name(&f) {
         return Err(not_plain());
     }
     #[cfg(unix)]
@@ -842,6 +911,50 @@ fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
     let mut buf = Vec::new();
     f.read_to_end(&mut buf)?;
     Ok(buf)
+}
+
+/// What a journal folder stops. Memory entries are not in this list: they
+/// use their own per-owner lock and no journal (docs/write-guarantees.md).
+pub const BLOCKED: &str =
+    "file writes are blocked (node, resource and wiki writes, event-log changes and `seogo commit`; memory entries use their own lock and are not)";
+
+/// What a folder in `.seogo/local/txn/` means for the next write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Leftover {
+    /// A write that finished; only its folder is left. The next write (or
+    /// server start) removes it; nothing is blocked.
+    CleanupPending,
+    /// An interrupted write with a journal seogo can act on: the next write
+    /// (or server start) drops or rolls it back by itself.
+    Recoverable,
+    /// A failed rollback, or a journal seogo will not act on: file writes
+    /// stay blocked until a person resolves it. The text says why.
+    NeedsPerson(String),
+}
+
+/// Each folder in `.seogo/local/txn/` with what it means ([`Leftover`]),
+/// judged by the same checks recovery uses (`protected` as in [`recover`]).
+/// Nothing is changed.
+pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftover)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return out };
+    for e in rd.filter_map(|e| e.ok()) {
+        let dir = e.path();
+        let status = (|| {
+            let text = read_regular(&dir.join("journal.json")).map_err(|e| format!("journal: {e}"))?;
+            let j: Journal = serde_json::from_slice(&text).map_err(|e| format!("journal: {e}"))?;
+            validate(root, &dir, &j, protected)?;
+            Ok(match j.state.as_str() {
+                "committed" => Leftover::CleanupPending,
+                "rollback_failed" => Leftover::NeedsPerson("an earlier rollback did not finish".into()),
+                _ => Leftover::Recoverable,
+            })
+        })()
+        .unwrap_or_else(Leftover::NeedsPerson);
+        out.push((util::display_path(&dir), status));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// Transactions left by a crash or a failed rollback (`.seogo/local/txn/*`).
@@ -870,7 +983,7 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
     }
     let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
     // never append through a second name of a file elsewhere
-    if !f.metadata().is_ok_and(|m| m.is_file()) || util::link_count(&f).is_some_and(|n| n != 1) {
+    if !f.metadata().is_ok_and(|m| m.is_file()) || !util::one_name(&f) {
         return Err(format!("audit: {} is not a plain file with one name (a hard link?); seogo does not append to it", util::display_path(&path)));
     }
     writeln!(f, "{}", serde_json::to_string(&entry).unwrap()).map_err(|e| format!("audit: {e}"))

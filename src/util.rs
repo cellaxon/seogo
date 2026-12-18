@@ -423,6 +423,9 @@ pub fn replace_file(path: &Path, data: &[u8]) -> Result<(), String> {
 /// told. seogo refuses to read its own backups and journals, or to append
 /// to its audit log, through a file that also has another name.
 pub fn link_count(f: &std::fs::File) -> Option<u64> {
+    if crate::txn::fault::hit("link_count") {
+        return None;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
@@ -443,5 +446,20 @@ pub fn link_count(f: &std::fs::File) -> Option<u64> {
     {
         let _ = f;
         None
+    }
+}
+
+/// Whether an open file has exactly one name (no second hard link). On Unix
+/// and Windows a count that cannot be read counts as "no", so a failed
+/// lookup never lets a hard link through; elsewhere, where the count cannot
+/// be told at all, it is "yes".
+pub fn one_name(f: &std::fs::File) -> bool {
+    #[cfg(any(unix, windows))]
+    {
+        link_count(f) == Some(1)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        link_count(f).is_none_or(|n| n == 1)
     }
 }

@@ -484,7 +484,7 @@ recorded steps again.
 | key | type | default | meaning |
 |---|---|---|---|
 | `port` | integer | none | Must equal `[server] port` of `seogo.toml` when set. |
-| `autostart` | bool | `false` | Start the HTTP server at login (Windows Task Scheduler; elsewhere `seogo service install` prints the command). |
+| `autostart` | bool | `false` | Start the HTTP server at login (Windows Task Scheduler, a task for the current user that needs no administrator rights and opens no console window; an existing task with the name is kept; elsewhere `seogo service install` prints the command). |
 
 `[[clients]]`: seogo knows no client by name; everything is argv lists (see `adapters/`).
 

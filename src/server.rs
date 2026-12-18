@@ -1361,13 +1361,13 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
     if cfg.write.enabled {
         // a journal seogo will not act on blocks writes (each write reports
         // it), not reading
-        match crate::txn::recover(&ws.root, &cfg.write.audit_log) {
+        match crate::txn::recover(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(&ws, &cfg)) {
             Ok(done) => {
                 for r in done {
                     eprintln!("seogo: recovered transaction {r}");
                 }
             }
-            Err(e) => eprintln!("seogo: writes are blocked: {e}"),
+            Err(e) => eprintln!("seogo: {e}"),
         }
     }
     let ws = Arc::new(ws);
@@ -1558,11 +1558,17 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
     }
     println!("# seogo does not change your system; run the command below yourself.");
     if cfg!(windows) {
+        // PowerShell, for this user only: no administrator rights needed
+        let task =
+            crate::setup::WindowsTask { name: &name, exe: &exe, workspace: &root, args: &["serve", "--http"], trigger: crate::setup::WindowsTrigger::Logon };
+        println!("# in PowerShell (a standard user is enough):");
         if install {
-            println!("schtasks /Create /F /SC ONLOGON /RL LIMITED /TN \"{name}\" /TR \"\\\"{exe}\\\" --workspace \\\"{root}\\\" serve --http\"");
-            println!("schtasks /Run /TN \"{name}\"");
+            for l in task.script_lines() {
+                println!("{l}");
+            }
+            println!("Start-ScheduledTask -TaskName '{name}'");
         } else {
-            println!("schtasks /End /TN \"{name}\"\nschtasks /Delete /F /TN \"{name}\"");
+            println!("Stop-ScheduledTask -TaskName '{name}' -ErrorAction SilentlyContinue\nUnregister-ScheduledTask -TaskName '{name}' -Confirm:$false");
         }
     } else if cfg!(target_os = "macos") {
         let plist = format!("~/Library/LaunchAgents/dev.seogo.{name}.plist");

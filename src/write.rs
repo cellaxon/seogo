@@ -102,7 +102,8 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
     if gated && terminal {
         crate::approval::take(&ws.root, &code, gate)?;
     }
-    let ctx = Context { root: &ws.root, audit_log: &cfg.write.audit_log, actor: &o.caller.actor, room: &o.caller.room, tool: o.tool, targets };
+    let ctx =
+        Context { root: &ws.root, audit_log: &cfg.write.audit_log, actor: &o.caller.actor, room: &o.caller.room, tool: o.tool, targets, protected: &extra };
     // lines that could not be applied before this write are not its fault;
     // a new one is, and rolls the write back
     let known: Vec<String> = ws.snapshot().map(|s| s.graph.load_errors.clone()).unwrap_or_default();
@@ -761,7 +762,8 @@ fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, 
 /// committed stays LF on disk while checkout would give CRLF, and both mean
 /// "unchanged since HEAD" to git.
 fn matches_head(root: &Path, path: &str, before: &Option<String>) -> bool {
-    let spec = format!("HEAD:{path}");
+    // `./`: relative to the workspace, also in a subfolder of the repository
+    let spec = format!("HEAD:./{path}");
     let Ok(raw) = git_run(root, &["cat-file", "blob", &spec], &[]) else {
         return before.is_none();
     };
@@ -868,25 +870,35 @@ pub(crate) struct Committed {
 
 /// Commit exactly these workspace-relative files with `msg`. Each file comes
 /// with the content that was checked (None = deleted); the commit is built
-/// in a temporary index (HEAD + these files) and is made only if what git
-/// added is exactly that content, so an edit between the check and `git
-/// add` is never committed. Afterwards the real index follows the new HEAD
-/// only for paths whose entry nobody changed in the meantime.
+/// in a temporary index (the HEAD seen at the start + these files) and is
+/// made only if what git added is exactly that content and nothing else in
+/// the whole repository differs from that HEAD (also outside a workspace in
+/// a subfolder), so an edit between the check and `git add` is never
+/// committed. The new commit must have that HEAD as its parent: if another
+/// commit landed in between, the branch is put back (compare-and-swap) and
+/// nothing is committed. Afterwards the real index follows the new HEAD only
+/// for paths whose entry nobody changed in the meantime, checked and reset
+/// while seogo holds git's index lock.
 pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg: &str) -> Result<Committed, String> {
-    std::fs::create_dir_all(txn::local_dir(root)).map_err(|e| e.to_string())?;
+    let local = txn::local_folder(root, &[], true)?;
     let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
     let old_head = git(root, &["rev-parse", "HEAD"])?;
+    // repository-relative names of these paths (the workspace may be a
+    // subfolder of the repository)
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
     let mut expected = std::collections::HashMap::new();
     for (p, data) in files {
         expected.insert(p.to_string(), expected_blob(root, p, data.as_deref())?);
     }
     let before_index = index_blobs(root, &paths, &[])?;
-    // relative: git runs in the workspace (a \\?\ path breaks git on Windows)
-    let index = txn::local_dir(root).join("commit-index");
+    let index = local.join("commit-index");
     let _ = std::fs::remove_file(&index);
-    let env = [("GIT_INDEX_FILE", Path::new(".seogo/local/commit-index"))];
+    // a full path: git reads a relative one from the top of the repository,
+    // not from the workspace (and a \\?\ path breaks git on Windows)
+    let index_env = std::path::PathBuf::from(util::display_path(&index));
+    let env = [("GIT_INDEX_FILE", index_env.as_path())];
     let result = (|| {
-        git_env(root, &["read-tree", "HEAD"], &env)?;
+        git_env(root, &["read-tree", &old_head], &env)?;
         txn::fault::run("commit_before_add");
         let mut add = vec!["add", "-A", "--"];
         add.extend(paths.iter().copied());
@@ -900,36 +912,114 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
             }
         }
         // nothing else changed: no path under these (a deleted file that
-        // became a folder), no other path in the temporary index
+        // became a folder), no other path anywhere in the repository
         let wanted: std::collections::HashSet<&str> = paths.iter().copied().collect();
         if let Some(extra) = added.keys().find(|k| !wanted.contains(k.as_str())) {
             return Err(format!("{extra} appeared while the commit was built; nothing committed"));
         }
-        let raw = git_run(root, &["diff-index", "--cached", "--relative", "--no-renames", "--name-only", "-z", "HEAD"], &env)?;
-        if let Some(extra) = String::from_utf8_lossy(&raw).split('\0').find(|s| !s.is_empty() && !wanted.contains(s)) {
-            return Err(format!("{extra} appeared while the commit was built; nothing committed"));
+        let full: std::collections::HashSet<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
+        let raw = git_run(root, &["diff-index", "--cached", "--no-renames", "--name-only", "-z", &old_head], &env)?;
+        if let Some(extra) = String::from_utf8_lossy(&raw).split('\0').find(|s| !s.is_empty() && !full.contains(*s)) {
+            return Err(format!("{extra} (repository path) appeared while the commit was built; nothing committed"));
         }
+        if git(root, &["rev-parse", "HEAD"])? != old_head {
+            return Err("HEAD moved while the commit was built (another commit); nothing committed".into());
+        }
+        txn::fault::run("commit_before_commit");
         // the message goes on standard input: no file is written
-        git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes())).map(|_| ())
+        git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))?;
+        let new_head = git(root, &["rev-parse", "HEAD"])?;
+        let parent = git(root, &["rev-parse", "HEAD^"])?;
+        if parent != old_head {
+            // built on the old HEAD: it would undo the other commit. Put the
+            // branch back, only if it still points at our commit.
+            git(root, &["update-ref", "-m", "seogo: undo a commit built on an older HEAD", "HEAD", &parent, &new_head])
+                .map_err(|e| format!("HEAD moved while the commit was built and the commit {new_head} could not be undone ({e}); check `git log`"))?;
+            return Err("HEAD moved while the commit was built (another commit); nothing committed".into());
+        }
+        Ok(())
     })();
     let _ = std::fs::remove_file(&index);
     result?;
-    // the real index follows the new HEAD for these files, unless someone
-    // staged something for them meanwhile (that stays as it is)
     let old_tree = tree_blobs(root, &old_head, &paths)?;
-    let now_index = index_blobs(root, &paths, &[])?;
     let new_tree = tree_blobs(root, "HEAD", &paths)?;
-    let (reset, index_kept): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| {
+    let index_kept = reset_index_locked(root, &local, &paths, |p, now| {
         // mode and blob: an index entry whose mode alone changed is kept
-        let now = now_index.get(**p);
-        now == before_index.get(**p) && (now == old_tree.get(**p) || now == new_tree.get(**p))
-    });
-    if !reset.is_empty() {
+        now == before_index.get(p) && (now == old_tree.get(p) || now == new_tree.get(p))
+    })?;
+    Ok(Committed { head: git(root, &["rev-parse", "--short", "HEAD"])?, index_kept })
+}
+
+/// Let the real index follow HEAD (`git reset -- <path>`) for the paths
+/// `nobody_changed` accepts, and return the others. The check and the reset
+/// run on a copy of the index while seogo holds git's own `index.lock`, and
+/// the copy then replaces the index, so a `git add` cannot slip in between
+/// (it waits for or fails on the lock). If the lock is held by someone else
+/// for long, every path is kept as it is.
+fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed: impl Fn(&str, Option<&Entry>) -> bool) -> Result<Vec<String>, String> {
+    let real = root.join(git(root, &["rev-parse", "--git-path", "index"])?);
+    let mut lock_name = real.clone().into_os_string();
+    lock_name.push(".lock");
+    let lock_path = std::path::PathBuf::from(lock_name);
+    let start = std::time::Instant::now();
+    let mut lock = loop {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_path) {
+            Ok(f) => break f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && start.elapsed() < std::time::Duration::from_secs(5) => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            Err(_) => return Ok(paths.iter().map(|p| p.to_string()).collect()),
+        }
+    };
+    let copy = local.join("commit-index-real");
+    let copy_env = std::path::PathBuf::from(util::display_path(&copy));
+    let env = [("GIT_INDEX_FILE", copy_env.as_path())];
+    // (kept paths, whether the copy was written to the lock file)
+    let result = (|| -> Result<(Vec<String>, bool), String> {
+        let _ = std::fs::remove_file(&copy);
+        match std::fs::copy(&real, &copy) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", util::display_path(&real))),
+        }
+        txn::fault::run("index_locked");
+        let now = index_blobs(root, paths, &env)?;
+        let (reset, kept): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| nobody_changed(p, now.get(**p)));
+        let kept = kept.into_iter().map(String::from).collect();
+        if reset.is_empty() {
+            return Ok((kept, false));
+        }
         let mut args = vec!["reset", "-q", "--"];
         args.extend(reset);
-        git(root, &args)?;
+        git_env(root, &args, &env)?;
+        use std::io::Write as _;
+        let data = std::fs::read(&copy).map_err(|e| format!("{}: {e}", util::display_path(&copy)))?;
+        lock.write_all(&data).and_then(|_| lock.sync_all()).map_err(|e| format!("{}: {e}", util::display_path(&lock_path)))?;
+        Ok((kept, true))
+    })();
+    drop(lock);
+    let _ = std::fs::remove_file(&copy);
+    // the lock file becomes the index (as git itself does); otherwise it goes
+    let done = match result {
+        Ok((kept, true)) => std::fs::rename(&lock_path, &real).map(|_| kept).map_err(|e| format!("{}: {e}", util::display_path(&real))),
+        other => other.map(|(kept, _)| kept),
+    };
+    if std::fs::symlink_metadata(&lock_path).is_ok() {
+        let _ = std::fs::remove_file(&lock_path);
     }
-    Ok(Committed { head: git(root, &["rev-parse", "--short", "HEAD"])?, index_kept: index_kept.into_iter().map(String::from).collect() })
+    done
+}
+
+/// Whether a staged index entry (that differs from HEAD) is exactly what
+/// seogo wrote: for a deletion, no entry at all (`git add -A` of the
+/// deletion); otherwise the expected blob with the mode HEAD has (100644
+/// for a new file).
+fn staged_as_written(index: Option<&Entry>, head: Option<&Entry>, want: Option<String>) -> bool {
+    match (index, want) {
+        (None, None) => true,
+        (Some((mode, blob)), Some(want)) => *blob == want && Some(mode) == head.map(|(m, _)| m).or(Some(&"100644".to_string())),
+        _ => false,
+    }
 }
 
 fn commit_state_path(root: &Path) -> std::path::PathBuf {
@@ -951,7 +1041,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let _lock = txn::write_lock(&ws.root)?;
     // a write a crash left half done is rolled back before anything is
     // committed; one that could not be rolled back needs a person
-    let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log)? };
+    let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log, &protected_paths(ws, &cfg))? };
     let left = txn::leftovers(&ws.root);
     if !left.is_empty() {
         return Ok(json!({
@@ -1066,8 +1156,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             Some("had uncommitted changes before seogo wrote it")
         } else if let Some((index, head)) = &staged_before
             && index.get(path) != head.get(path)
-            && (index.get(path).map(|(_, b)| b) != expected_blob(&ws.root, path, data.as_deref())?.as_ref()
-                || index.get(path).map(|(m, _)| m) != head.get(path).map(|(m, _)| m).or(Some(&"100644".to_string())))
+            && !staged_as_written(index.get(path), head.get(path), expected_blob(&ws.root, path, data.as_deref())?)
         {
             Some("other content is staged for it in the index")
         } else {
@@ -1105,7 +1194,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             Some(id) => json!({"last_id": id, "pending": pending, "commit": head}),
             None => json!({"last_line": entries.len(), "first_line": first_sha, "pending": pending, "commit": head}),
         };
-        std::fs::create_dir_all(txn::local_dir(&ws.root)).map_err(|e| e.to_string())?;
+        txn::local_folder(&ws.root, &[], true)?;
         util::replace_file(&state_path, st.to_string().as_bytes())?;
         let _ = std::fs::remove_file(ws.root.join(".seogo/commit-state.json"));
         Ok(())

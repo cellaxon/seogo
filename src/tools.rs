@@ -298,10 +298,16 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             errors.push(format!("memory: {p}"));
         }
     }
-    for d in crate::txn::leftovers(&ws.root) {
-        warnings.push(format!(
-            "an interrupted write left backups in {d}; writes stay blocked until it is gone (a finished crash recovery removes it by itself). Compare the backups with the current files, restore what you need, then delete the folder"
-        ));
+    for (d, status) in crate::txn::leftover_status(&ws.root, &crate::write::protected_paths(ws, &s.cfg)) {
+        use crate::txn::Leftover;
+        warnings.push(match status {
+            Leftover::CleanupPending => format!("{d}: a finished write left its journal folder; the next write removes it (nothing is blocked)"),
+            Leftover::Recoverable => format!("{d}: an interrupted write; the next write or server start rolls it back by itself"),
+            Leftover::NeedsPerson(why) => format!(
+                "{d}: {why}; {} until a person resolves it. Compare the backups with the current files, restore what you need, then delete the folder",
+                crate::txn::BLOCKED
+            ),
+        });
     }
     Ok(
         json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64, "local_config": crate::util::display_path(&local)}),

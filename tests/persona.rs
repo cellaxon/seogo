@@ -165,7 +165,7 @@ fn concurrent_change_is_a_conflict() {
     let mut plan = Plan::default();
     plan.append_line(fx.root(), "people.jsonl", "{\"x\": 1}").unwrap();
     fx.write("people.jsonl", &(fx.read("people.jsonl") + "\n"));
-    let ctx = Context { root: fx.root(), audit_log: ".seogo/local/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![] };
+    let ctx = Context { root: fx.root(), audit_log: ".seogo/local/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![], protected: &[] };
     let e = plan.apply(&ctx, || Ok(())).unwrap_err();
     assert!(e.contains("conflict"), "{e}");
     assert!(!fx.read("people.jsonl").contains("{\"x\": 1}"));

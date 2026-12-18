@@ -70,23 +70,35 @@ every file it will change. Then it applies the plan:
   as a conflict; one that lands after step 3 is not.
 - **Journals are checked before recovery acts on them.** `.seogo`,
   `.seogo/local` and `.seogo/local/txn` must be real folders, not links or
-  junctions. Each journal must be named after its folder, every path in it
-  must be a workspace path without `..` or a link on the way and outside the
-  protected paths, staged and backup names must be the ones seogo gives
+  junctions (the same holds for every other per-PC state folder: pending
+  approvals, setup and schedule state). Each journal must be named after its
+  folder, every path in it must be a workspace path without `..` or a link
+  on the way and outside the protected paths (the built-in ones and this
+  workspace's own: `[write] protected` and the config file, as for a
+  write), staged and backup names must be the ones seogo gives
   (they are rebuilt, not taken from the file), and each new folder must be a
   parent of one of its files. A staged file is removed only if it holds what
   the journal says. A journal that cannot be read or fails these checks is
   not touched: every write (and `seogo commit`) stops with an error naming
   it until a person compares and removes it. `seogo serve` still starts and
-  serves reads.
-- **A failed rollback needs a person, and blocks writes until then.** A
-  rollback that cannot finish (a person edited a file after the crash, or a
-  file cannot be replaced) marks the journal `rollback_failed`. From then on
-  every write, `seogo commit` and each server start stop with an error naming
-  the folder, until a person resolves it; reads keep working. If several
+  serves reads. A journal folder without `journal.json` (a crash before the
+  journal was first saved) is removed only when its name is a transaction id
+  and it holds nothing but plain journal save files
+  (`journal.json.tmp-` and 16 hex digits); those files and the empty folder
+  are removed one by one, never recursively. Anything else in it blocks
+  writes like an unreadable journal.
+- **A failed rollback needs a person, and blocks file writes until then.**
+  A rollback that cannot finish (a person edited a file after the crash, or
+  a file cannot be replaced) marks the journal `rollback_failed`. From then
+  on every transaction write (node, resource and wiki writes, event-log
+  changes), `seogo commit` and each server start stop with an error naming
+  the folder, until a person resolves it; reads keep working. Memory entries
+  are not blocked: they use their own lock and no journal (see below). If several
   journals were waiting, the error also lists the ones that were finished
   before it stopped. To resolve it: `seogo check` and `seogo doctor` list the
-  folders in `.seogo/local/txn/`. Each holds `journal.json` (the file list) and
+  folders in `.seogo/local/txn/` and say which need a person (a finished
+  write whose folder is still there, or an interrupted write the next write
+  rolls back, need nothing). Each holds `journal.json` (the file list) and
   the old contents, named `0`, `1` and so on in journal order. Compare them
   with the current files, restore what you need by hand, then delete the
   folder. seogo does not retry or delete it by itself.
@@ -95,7 +107,9 @@ every file it will change. Then it applies the plan:
   and journal saves under a random name) and never open an existing file, so
   a file or hard link placed at that name is not written through. Backups and
   `journal.json` are read, and the audit log is appended to, only if they
-  are plain files with one name (not a link, not a second hard link).
+  are plain files with one name (not a link, not a second hard link). On
+  Windows and Unix a link count that cannot be read counts as a second
+  name.
 
 ## Protected paths
 

@@ -623,24 +623,113 @@ fn run(root: &Path, argv: &[String]) -> Result<(i32, String), String> {
 /// Autostart commands for this OS: (check argv, install argvs). The task name
 /// is derived from the workspace folder.
 fn autostart(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
-    let task = v.task.clone();
     if cfg!(windows) {
-        let tr = format!("\"{}\" --workspace \"{}\" serve --http", v.exe, v.workspace);
-        let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        Some((s(&["schtasks", "/Query", "/TN", &task]), vec![s(&["schtasks", "/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", &task, "/TR", &tr])]))
+        let task = WindowsTask { name: &v.task, exe: &v.exe, workspace: &v.workspace, args: &["serve", "--http"], trigger: WindowsTrigger::Logon };
+        Some((task.check(), vec![task.install()]))
     } else {
         None
     }
 }
 
 fn os_schedule(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
-    let task = format!("seogo-commit-{}", v.name);
     if cfg!(windows) {
-        let tr = format!("\"{}\" --workspace \"{}\" commit", v.exe, v.workspace);
-        let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<_>>();
-        Some((s(&["schtasks", "/Query", "/TN", &task]), vec![s(&["schtasks", "/Create", "/F", "/SC", "DAILY", "/ST", &v.time, "/TN", &task, "/TR", &tr])]))
+        let name = format!("seogo-commit-{}", v.name);
+        let task = WindowsTask { name: &name, exe: &v.exe, workspace: &v.workspace, args: &["commit"], trigger: WindowsTrigger::Daily(&v.time) };
+        Some((task.check(), vec![task.install()]))
     } else {
         None
+    }
+}
+
+/// When a Windows task runs.
+pub enum WindowsTrigger<'a> {
+    /// When this user logs on (the server; no time limit).
+    Logon,
+    /// Every day at "HH:MM" (the commit; at most one hour).
+    Daily(&'a str),
+}
+
+/// A Windows Task Scheduler task that runs `seogo --workspace <ws> <args>`
+/// as the current user. It is registered through PowerShell's
+/// `Register-ScheduledTask` with a trigger for this user only and the
+/// `Limited` run level, which needs no administrator rights (`schtasks
+/// /SC ONLOGON` creates a trigger for every user and is refused with
+/// "Access is denied" for a standard user). A task that already has the
+/// name is kept as it is. The program started is `seogow.exe` next to
+/// seogo when it is there: it runs seogo without a console window.
+pub struct WindowsTask<'a> {
+    pub name: &'a str,
+    /// Full path of seogo.exe.
+    pub exe: &'a str,
+    pub workspace: &'a str,
+    pub args: &'a [&'a str],
+    pub trigger: WindowsTrigger<'a>,
+}
+
+impl WindowsTask<'_> {
+    /// The program the task starts: `seogow.exe` next to seogo (no console
+    /// window), or seogo itself when there is none.
+    pub fn program(&self) -> String {
+        let p = Path::new(self.exe);
+        match p.parent().map(|d| d.join("seogow.exe")) {
+            Some(w) if w.is_file() => crate::util::display_path(&w),
+            _ => self.exe.to_string(),
+        }
+    }
+
+    /// `schtasks /Query`: exit 0 when a task with this name exists.
+    pub fn check(&self) -> Vec<String> {
+        ["schtasks", "/Query", "/TN", self.name].iter().map(|a| a.to_string()).collect()
+    }
+
+    /// The PowerShell script that registers the task (one line).
+    pub fn script(&self) -> String {
+        self.script_lines().join("; ")
+    }
+
+    /// The PowerShell statements that register the task.
+    pub fn script_lines(&self) -> Vec<String> {
+        // PowerShell single-quoted strings: only ' needs escaping (doubled)
+        let ps = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        // each argument in double quotes ($q, so no " reaches the command
+        // line of powershell.exe); a trailing backslash is doubled so it
+        // does not escape the closing quote
+        let arg = |s: &str| {
+            let trailing = s.len() - s.trim_end_matches('\\').len();
+            format!("$q + {} + $q", ps(&format!("{s}{}", "\\".repeat(trailing))))
+        };
+        let mut argv = vec![arg("--workspace"), arg(self.workspace)];
+        argv.extend(self.args.iter().map(|a| arg(a)));
+        let (trigger, limit) = match self.trigger {
+            WindowsTrigger::Logon => ("-AtLogOn -User $u".to_string(), "([TimeSpan]::Zero)"),
+            WindowsTrigger::Daily(at) => (format!("-Daily -At {}", ps(at)), "(New-TimeSpan -Hours 1)"),
+        };
+        [
+            "$ErrorActionPreference = 'Stop'".to_string(),
+            format!("$n = {}", ps(self.name)),
+            "if (Get-ScheduledTask -TaskName $n -TaskPath '\\' -ErrorAction SilentlyContinue) { Write-Output ('task ' + $n + ' already exists; kept as it is'); exit 0 }".to_string(),
+            "$u = [Security.Principal.WindowsIdentity]::GetCurrent().Name".to_string(),
+            "$q = [char]34".to_string(),
+            format!(
+                "$a = New-ScheduledTaskAction -Execute {} -Argument ({}) -WorkingDirectory {}",
+                ps(&self.program()),
+                argv.join(" + ' ' + "),
+                ps(self.workspace)
+            ),
+            format!("$t = New-ScheduledTaskTrigger {trigger}"),
+            "$p = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive -RunLevel Limited".to_string(),
+            format!(
+                "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit {limit}"
+            ),
+            "Register-ScheduledTask -TaskName $n -TaskPath '\\' -Action $a -Trigger $t -Principal $p -Settings $s | Out-Null".to_string(),
+            "Write-Output ('registered task ' + $n)".to_string(),
+        ]
+        .to_vec()
+    }
+
+    /// The install command: Windows PowerShell running [`Self::script`].
+    pub fn install(&self) -> Vec<String> {
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", &self.script()].iter().map(|a| a.to_string()).collect()
     }
 }
 
@@ -661,17 +750,23 @@ fn item(name: &str, status: &str, detail: impl Into<String>) -> Value {
 
 const STATE_FILE: &str = "setup-state.json";
 
-fn state_path(root: &Path) -> PathBuf {
-    crate::txn::local_dir(root).join(STATE_FILE)
+/// `.seogo/local/setup-state.json`; the folders on the way must be real
+/// folders (`txn::local_folder`).
+fn state_path(root: &Path, create: bool) -> Result<PathBuf, String> {
+    crate::txn::local_folder(root, &[], create).map(|d| d.join(STATE_FILE))
 }
 
 fn load_state(root: &Path) -> serde_json::Map<String, Value> {
-    std::fs::read_to_string(state_path(root)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+    state_path(root, false)
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
 }
 
 fn save_state(root: &Path, state: &serde_json::Map<String, Value>) -> Result<(), String> {
-    let p = state_path(root);
-    std::fs::create_dir_all(crate::txn::local_dir(root)).map_err(|e| e.to_string())?;
+    let p = state_path(root, true)?;
     crate::util::replace_file(&p, serde_json::to_string_pretty(state).unwrap_or_default().as_bytes())
 }
 
@@ -790,13 +885,23 @@ pub fn doctor(ws: &Workspace) -> Value {
         Ok(c) => items.push(item("workspace", "error", format!("check: {}", c["errors"]))),
         Err(e) => items.push(item("workspace", "error", e)),
     }
-    // a journal left by an interrupted write or a failed rollback blocks every write
-    for d in crate::txn::leftovers(&ws.root) {
-        items.push(item(
-            "writes",
-            "error",
-            format!("writes are blocked by {d}: compare the backups (0, 1, ... in journal order) with the current files, restore what you need, then delete the folder"),
-        ));
+    // a journal left by an interrupted write or a failed rollback: only one
+    // seogo will not act on needs a person
+    let protected = ws.config().map(|c| crate::write::protected_paths(ws, &c)).unwrap_or_default();
+    for (d, status) in crate::txn::leftover_status(&ws.root, &protected) {
+        use crate::txn::Leftover;
+        items.push(match status {
+            Leftover::CleanupPending => item("writes", "info", format!("{d}: a finished write left its journal folder; the next write removes it")),
+            Leftover::Recoverable => item("writes", "warn", format!("{d}: an interrupted write; the next write or server start rolls it back by itself")),
+            Leftover::NeedsPerson(why) => item(
+                "writes",
+                "error",
+                format!(
+                    "{d}: {why}; {}. Compare the backups (0, 1, ... in journal order) with the current files, restore what you need, then delete the folder",
+                    crate::txn::BLOCKED
+                ),
+            ),
+        });
     }
     let Some(setup) = setup else {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));

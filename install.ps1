@@ -5,8 +5,9 @@
 #
 # Downloads seogo-x86_64-pc-windows-msvc.zip and SHA256SUMS from GitHub Releases
 # (or from -BaseUrl, which may be a local folder), verifies the checksum, installs
-# seogo.exe into -InstallDir (default %LOCALAPPDATA%\Programs\seogo\bin) and adds
-# it to the user PATH.
+# seogo.exe (and seogow.exe, which runs it without a console window for the
+# autostart and commit tasks) into -InstallDir (default
+# %LOCALAPPDATA%\Programs\seogo\bin) and adds it to the user PATH.
 param(
     [string]$Version = $(if ($env:SEOGO_VERSION) { $env:SEOGO_VERSION } else { "latest" }),
     [string]$InstallDir = $(if ($env:SEOGO_INSTALL_DIR) { $env:SEOGO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\seogo\bin" }),
@@ -40,13 +41,18 @@ try {
     Write-Host "seogo: checksum ok"
     Expand-Archive -LiteralPath (Join-Path $tmp $asset) -DestinationPath $tmp -Force
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    $dest = Join-Path $InstallDir "seogo.exe"
-    Copy-Item -LiteralPath (Join-Path $tmp "seogo-$target\seogo.exe") -Destination "$dest.new" -Force
-    # A running seogo.exe cannot be overwritten, but it can be renamed: move it
+    # A running program cannot be overwritten, but it can be renamed: move it
     # aside first; the old copy is removed on the next install.
-    Remove-Item -LiteralPath "$dest.old" -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $dest) { Move-Item -LiteralPath $dest -Destination "$dest.old" -Force }
-    Move-Item -LiteralPath "$dest.new" -Destination $dest -Force
+    foreach ($exe in @("seogo.exe", "seogow.exe")) {
+        $src = Join-Path $tmp "seogo-$target\$exe"
+        if (-not (Test-Path -LiteralPath $src)) { continue }
+        $to = Join-Path $InstallDir $exe
+        Copy-Item -LiteralPath $src -Destination "$to.new" -Force
+        Remove-Item -LiteralPath "$to.old" -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $to) { Move-Item -LiteralPath $to -Destination "$to.old" -Force }
+        Move-Item -LiteralPath "$to.new" -Destination $to -Force
+    }
+    $dest = Join-Path $InstallDir "seogo.exe"
     $v = & $dest --version
     Write-Host "seogo: installed $v to $dest"
     if (-not $NoPath) {

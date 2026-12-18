@@ -488,3 +488,80 @@ fn unreadable_git_files_are_not_replaced() {
     let stray: Vec<_> = std::fs::read_dir(fx.root()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("seogo-tmp")).collect();
     assert!(stray.is_empty());
 }
+
+// ------------------------------------------------------------------ 0.1.1: Windows tasks
+
+/// Windows autostart and the daily commit register a task for the current
+/// user only (`Register-ScheduledTask`, a logon trigger for this user,
+/// `Limited`), never `schtasks /SC ONLOGON`, which a standard user cannot
+/// use; an existing task with the name is kept; no `"` reaches the
+/// PowerShell command line; a trailing backslash cannot escape a quote.
+#[test]
+fn windows_tasks_need_no_administrator() {
+    let t = setup::WindowsTask {
+        name: "seogo-ws-0a1b2c",
+        exe: r"no-such-dir\seogo.exe",
+        workspace: r"ws\it's here\",
+        args: &["serve", "--http"],
+        trigger: setup::WindowsTrigger::Logon,
+    };
+    let s = t.script();
+    assert!(!s.contains("schtasks") && !s.contains('"'), "{s}");
+    assert!(s.contains("-AtLogOn -User $u") && s.contains("-RunLevel Limited") && s.contains("-LogonType Interactive"), "{s}");
+    assert!(s.contains("already exists; kept as it is"), "{s}");
+    assert!(s.contains(r"'ws\it''s here\\'"), "quote doubled, trailing backslash doubled: {s}");
+    assert!(s.contains("-ExecutionTimeLimit ([TimeSpan]::Zero)"), "the server is not stopped after 72 hours: {s}");
+    assert_eq!(t.install()[0], "powershell.exe");
+    assert_eq!(t.check(), vec!["schtasks", "/Query", "/TN", "seogo-ws-0a1b2c"]);
+    let daily = setup::WindowsTask { trigger: setup::WindowsTrigger::Daily("23:30"), args: &["commit"], ..t };
+    assert!(daily.script().contains("-Daily -At '23:30'"));
+}
+
+/// Registers a real task as the user running the tests, starts nothing,
+/// and removes it again. Opt-in (it changes the Task Scheduler):
+/// `SEOGO_TEST_WINDOWS_TASK=1 cargo test windows_task_registers`.
+#[cfg(windows)]
+#[test]
+fn windows_task_registers_for_this_user() {
+    if std::env::var("SEOGO_TEST_WINDOWS_TASK").as_deref() != Ok("1") {
+        eprintln!("set SEOGO_TEST_WINDOWS_TASK=1 to register a real task; skipping");
+        return;
+    }
+    let ws = tempfile::tempdir().unwrap();
+    let name = format!("seogo-test-{}", seogo::util::random_hex());
+    let wsp = seogo::util::display_path(ws.path());
+    let t = setup::WindowsTask {
+        name: &name,
+        exe: env!("CARGO_BIN_EXE_seogo"),
+        workspace: &wsp,
+        args: &["serve", "--http"],
+        trigger: setup::WindowsTrigger::Logon,
+    };
+    let run = |argv: Vec<String>| std::process::Command::new(&argv[0]).args(&argv[1..]).output().unwrap();
+    assert!(!run(t.check()).status.success(), "no such task yet");
+    let o = run(t.install());
+    let out = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+    let registered = o.status.success() && run(t.check()).status.success();
+    let again = run(t.install());
+    let again_out = String::from_utf8_lossy(&again.stdout).to_string();
+    let xml = run(vec!["schtasks".into(), "/Query".into(), "/TN".into(), name.clone(), "/XML".into()]);
+    let xml = String::from_utf8_lossy(&xml.stdout).to_string();
+    let _ = run(vec!["powershell.exe".into(), "-NoProfile".into(), "-Command".into(), format!("Unregister-ScheduledTask -TaskName '{name}' -Confirm:$false")]);
+    assert!(registered, "{out}");
+    assert!(again.status.success() && again_out.contains("already exists"), "{again_out}");
+    // a logon trigger for this user, the default (least) run level, no time limit
+    let trigger = xml.split("<LogonTrigger>").nth(1).unwrap_or_default();
+    assert!(trigger.split("</LogonTrigger>").next().unwrap_or_default().contains("<UserId>"), "{xml}");
+    assert!(xml.contains("seogow.exe") && !xml.contains("HighestAvailable") && xml.contains("PT0S"), "{xml}");
+    assert!(!run(t.check()).status.success(), "removed again");
+}
+
+/// `seogow` runs the seogo next to it with the same arguments and passes
+/// its exit code on.
+#[test]
+fn seogow_runs_seogo_and_passes_the_exit_code() {
+    let ok = std::process::Command::new(env!("CARGO_BIN_EXE_seogow")).arg("--version").status().unwrap();
+    assert!(ok.success());
+    let bad = std::process::Command::new(env!("CARGO_BIN_EXE_seogow")).arg("no-such-command").status().unwrap();
+    assert!(!bad.success());
+}

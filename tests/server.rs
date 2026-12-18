@@ -552,7 +552,7 @@ fn commit_refuses_paths_that_appear_under_a_deleted_file() {
     let rel = "people/0001-ada/NOTES.md";
     let mut plan = seogo::txn::Plan::default();
     plan.put(fx.root(), rel, None).unwrap();
-    let ctx = seogo::txn::Context { root: fx.root(), audit_log: &cfg.write.audit_log, actor: "t", room: "r", tool: "test", targets: vec![] };
+    let ctx = seogo::txn::Context { root: fx.root(), audit_log: &cfg.write.audit_log, actor: "t", room: "r", tool: "test", targets: vec![], protected: &[] };
     plan.apply(&ctx, || Ok(())).unwrap();
     let p = fx.root().join(rel);
     seogo::txn::fault::on("commit_before_add", move || {
@@ -562,4 +562,127 @@ fn commit_refuses_paths_that_appear_under_a_deleted_file() {
     let e = write::commit(&fx.ws, false).unwrap_err();
     assert!(e.contains("appeared while the commit was built"), "{e}");
     assert_eq!(git(fx.root(), &["rev-parse", "HEAD"]), head);
+}
+
+// ------------------------------------------------------------------ 0.1.1: review round 4
+
+/// A repository one folder above the workspace (the workspace is `ws/`),
+/// with a README outside the workspace.
+fn parent_repo(fx: &common::Fx) -> std::path::PathBuf {
+    let r = fx.dir.path().to_path_buf();
+    git(&r, &["init", "-q", "-b", "work"]);
+    git(&r, &["config", "user.name", "Test"]);
+    git(&r, &["config", "user.email", "test@example.com"]);
+    git(&r, &["config", "core.autocrlf", "false"]);
+    std::fs::write(r.join(".gitignore"), ".seogo/\nsecrets/\n").unwrap();
+    std::fs::write(r.join("README.md"), "outside the workspace\n").unwrap();
+    git(&r, &["add", "-A"]);
+    git(&r, &["commit", "-q", "-m", "init"]);
+    r
+}
+
+/// Review 4, M4: in a workspace that is a subfolder of the repository, a
+/// change outside the workspace in the temporary index is not committed
+/// (the check covers the whole repository).
+#[test]
+fn commit_in_a_subfolder_checks_the_whole_repository() {
+    let fx = common::fixture();
+    let repo = parent_repo(&fx);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    notes(&fx, "0001", "seogo\n");
+    let root = fx.root().to_path_buf();
+    seogo::txn::fault::on("commit_before_add", move || {
+        let o = Command::new("git")
+            .args(["update-index", "--force-remove", "--", "../README.md"])
+            .env("GIT_INDEX_FILE", seogo::util::display_path(&root.join(".seogo/local/commit-index")))
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    });
+    let e = write::commit(&fx.ws, false).unwrap_err();
+    assert!(e.contains("README.md") && e.contains("appeared while the commit was built"), "{e}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
+    // without the interference the same change is committed, from the subfolder
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+    assert_eq!(git(&repo, &["show", "--name-only", "--format=", "HEAD"]), "ws/people/0001-ada/NOTES.md");
+    assert_eq!(git(&repo, &["show", "HEAD:README.md"]), "outside the workspace");
+}
+
+/// Review 4, M4: a commit that lands while seogo builds its own (another
+/// process, any path) is never undone: seogo's tree was built on the older
+/// HEAD, so seogo commits nothing and the other commit stays.
+#[test]
+fn commit_never_undoes_a_commit_made_meanwhile() {
+    for point in ["commit_before_add", "commit_before_commit"] {
+        let fx = common::fixture();
+        let repo = parent_repo(&fx);
+        notes(&fx, "0001", "seogo\n");
+        let r2 = repo.clone();
+        seogo::txn::fault::on(point, move || {
+            std::fs::write(r2.join("README.md"), "changed by someone else\n").unwrap();
+            git(&r2, &["commit", "-q", "-m", "someone else", "--", "README.md"]);
+        });
+        let e = write::commit(&fx.ws, false).unwrap_err();
+        assert!(e.contains("HEAD moved"), "{point}: {e}");
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "someone else", "{point}");
+        assert_eq!(git(&repo, &["show", "HEAD:README.md"]), "changed by someone else", "{point}");
+        // the next run commits seogo's change on top
+        let r = write::commit(&fx.ws, false).unwrap();
+        assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{point}: {r}");
+        assert_eq!(git(&repo, &["show", "HEAD:README.md"]), "changed by someone else", "{point}");
+        assert_eq!(git(&repo, &["rev-parse", "HEAD^"]), git(&repo, &["rev-parse", "HEAD~1"]));
+    }
+}
+
+/// Review 4, low: a deletion seogo made that a person already staged
+/// (`git add -A`) is committed, not held as "other content staged".
+#[test]
+fn commit_takes_a_deletion_that_is_already_staged() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let cfg = fx.ws.config().unwrap();
+    let rel = "people/0001-ada/NOTES.md";
+    let mut plan = seogo::txn::Plan::default();
+    plan.put(fx.root(), rel, None).unwrap();
+    let ctx = seogo::txn::Context { root: fx.root(), audit_log: &cfg.write.audit_log, actor: "t", room: "r", tool: "test", targets: vec![], protected: &[] };
+    plan.apply(&ctx, || Ok(())).unwrap();
+    git(fx.root(), &["add", "-A", "--", rel]);
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([rel]), "{r}");
+    assert!(r["skipped"].as_array().unwrap().is_empty(), "{r}");
+    assert_eq!(git(fx.root(), &["status", "--porcelain", "--", rel]), "");
+    assert!(git(fx.root(), &["ls-tree", "HEAD", "--", rel]).is_empty());
+}
+
+/// Review 4, M4: the real index is checked and reset while seogo holds
+/// git's index lock, so a `git add` cannot land in between (it fails on the
+/// lock instead of being overwritten).
+#[test]
+fn the_real_index_is_reset_under_the_index_lock() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    notes(&fx, "0001", "seogo\n");
+    let root = fx.root().to_path_buf();
+    seogo::txn::fault::on("index_locked", move || {
+        std::fs::write(root.join("people/0001-ada/NOTES.md"), "a person\n").unwrap();
+        let o = Command::new("git").args(["add", "people/0001-ada/NOTES.md"]).current_dir(&root).output().unwrap();
+        assert!(!o.status.success(), "git add waits for the lock");
+        assert!(String::from_utf8_lossy(&o.stderr).contains("index.lock"), "{}", String::from_utf8_lossy(&o.stderr));
+    });
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+    assert!(!fx.root().join(".git/index.lock").exists(), "the lock is released");
+    assert!(!fx.root().join(".seogo/local/commit-index-real").exists());
+    // the index follows the new HEAD for that path; the person's edit stays in the working tree
+    assert_eq!(git(fx.root(), &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(fx.read("people/0001-ada/NOTES.md"), "a person\n");
+    // someone else holding the lock: the commit is made, the index is left alone
+    notes(&fx, "0003", "seogo again\n");
+    std::fs::write(fx.root().join(".git/index.lock"), "").unwrap();
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["commit"].is_string(), "{r}");
+    assert_eq!(r["index_kept"], serde_json::json!(["people/0003-cy/NOTES.md"]), "{r}");
+    assert!(fx.root().join(".git/index.lock").exists(), "not ours to remove");
 }

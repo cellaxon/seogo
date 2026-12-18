@@ -4,7 +4,7 @@ use seogo::txn::{self, Context, Plan};
 use std::path::{Path, PathBuf};
 
 fn ctx(root: &Path) -> Context<'_> {
-    Context { root, audit_log: ".seogo/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![] }
+    Context { root, audit_log: ".seogo/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![], protected: &[] }
 }
 
 /// A write that crashes after its renames, leaving a `committing` journal.
@@ -54,7 +54,7 @@ fn journal_paths_outside_the_workspace_are_refused() {
     std::fs::write(&outside, "new\n").unwrap();
     let dir = crash(&root, "n.md", "new\n");
     edit_journal(&dir, |j| j["files"][0]["path"] = "../outside.md".into());
-    let e = txn::recover(&root, ".seogo/audit.jsonl").unwrap_err();
+    let e = txn::recover(&root, ".seogo/audit.jsonl", &[]).unwrap_err();
     assert!(e.contains("will not act"), "{e}");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "new\n");
     let e = next_write(&root).unwrap_err();
@@ -75,7 +75,7 @@ fn journal_staged_names_are_rebuilt_not_trusted() {
         j["state"] = "staging".into();
         j["files"][0]["tmp"] = "victim.md".into();
     });
-    assert!(txn::recover(root, ".seogo/audit.jsonl").is_err());
+    assert!(txn::recover(root, ".seogo/audit.jsonl", &[]).is_err());
     assert_eq!(std::fs::read_to_string(root.join("victim.md")).unwrap(), "keep\n");
     for (key, val) in [("backup", "../../../victim.md"), ("txn", "1-2-3")] {
         let d = tempfile::tempdir().unwrap();
@@ -87,14 +87,14 @@ fn journal_staged_names_are_rebuilt_not_trusted() {
                 j["txn"] = val.into();
             }
         });
-        assert!(txn::recover(d.path(), ".seogo/audit.jsonl").is_err(), "{key}");
+        assert!(txn::recover(d.path(), ".seogo/audit.jsonl", &[]).is_err(), "{key}");
     }
     // a new folder that is not a parent of a journal file
     let d = tempfile::tempdir().unwrap();
     std::fs::create_dir(d.path().join("keep")).unwrap();
     let dir = crash(d.path(), "n.md", "new\n");
     edit_journal(&dir, |j| j["new_dirs"] = serde_json::json!(["keep"]));
-    assert!(txn::recover(d.path(), ".seogo/audit.jsonl").is_err());
+    assert!(txn::recover(d.path(), ".seogo/audit.jsonl", &[]).is_err());
     assert!(d.path().join("keep").is_dir());
 }
 
@@ -114,7 +114,7 @@ fn recovery_does_not_follow_a_parent_replaced_by_a_link() {
         eprintln!("links not permitted here; skipping");
         return;
     }
-    assert!(txn::recover(&root, ".seogo/audit.jsonl").is_err());
+    assert!(txn::recover(&root, ".seogo/audit.jsonl", &[]).is_err());
     assert_eq!(std::fs::read_to_string(outside.join("a.md")).unwrap(), "new\n");
 }
 
@@ -162,7 +162,7 @@ fn a_committed_write_is_not_rolled_back_when_cleanup_fails() {
     let r = plan.apply(&ctx(root), || Ok(())).unwrap();
     assert!(r["note"].as_str().unwrap().contains("committed"), "{r}");
     assert_eq!(txn::leftovers(root).len(), 1);
-    let done = txn::recover(root, ".seogo/audit.jsonl").unwrap();
+    let done = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap();
     assert!(done[0].contains("already committed"), "{done:?}");
     assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "new\n");
     assert!(txn::leftovers(root).is_empty());
@@ -203,7 +203,7 @@ fn restore_does_not_write_through_a_planted_hard_link() {
     let dir = crash(&root, "probe.md", "new\n");
     let txn_id = dir.file_name().unwrap().to_string_lossy().to_string();
     std::fs::hard_link(&outside, root.join(format!(".seogo-tmp-{txn_id}-{}", usize::MAX))).unwrap();
-    let done = txn::recover(&root, ".seogo/audit.jsonl").unwrap();
+    let done = txn::recover(&root, ".seogo/audit.jsonl", &[]).unwrap();
     assert!(done[0].contains("rolled back"), "{done:?}");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
     assert_eq!(std::fs::read_to_string(root.join("probe.md")).unwrap(), "backup\n");
@@ -223,7 +223,7 @@ fn journal_save_does_not_write_through_a_planted_hard_link() {
     std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
     std::fs::hard_link(&outside, dir.join("journal.json.tmp")).unwrap();
     // the rollback does not finish; the journal is saved as rollback_failed
-    let _ = txn::recover(&root, ".seogo/audit.jsonl");
+    let _ = txn::recover(&root, ".seogo/audit.jsonl", &[]);
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
     let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("journal.json")).unwrap()).unwrap();
     assert_eq!(j["state"], "rollback_failed");
@@ -248,7 +248,7 @@ fn linked_backup_or_journal_is_not_followed() {
         eprintln!("symlinks not permitted here; skipping");
         return;
     }
-    assert!(txn::recover(&root, ".seogo/audit.jsonl").is_err());
+    assert!(txn::recover(&root, ".seogo/audit.jsonl", &[]).is_err());
     assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "new\n", "outside content not copied in");
     // a linked journal is refused too
     let d = tempfile::tempdir().unwrap();
@@ -259,7 +259,7 @@ fn linked_backup_or_journal_is_not_followed() {
     std::os::unix::fs::symlink(&real, dir.join("journal.json")).unwrap();
     #[cfg(windows)]
     std::os::windows::fs::symlink_file(&real, dir.join("journal.json")).unwrap();
-    let e = txn::recover(d.path(), ".seogo/audit.jsonl").unwrap_err();
+    let e = txn::recover(d.path(), ".seogo/audit.jsonl", &[]).unwrap_err();
     assert!(e.contains("not a plain file"), "{e}");
     assert!(d.path().join("n.md").exists());
 }
@@ -274,13 +274,13 @@ fn a_failed_rollback_blocks_writes_now_and_after_restart() {
     let root = d.path();
     let dir = crash(root, "n.md", "seogo\n");
     std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
-    let e = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    let e = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
     assert!(e.contains("rollback incomplete") && e.contains("writes are blocked"), "{e}");
     let e = next_write(root).unwrap_err();
     assert!(e.contains("did not finish"), "{e}");
     assert!(!root.join("next.md").exists());
     // a restart (another recovery) still refuses
-    let e = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    let e = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
     assert!(e.contains("did not finish"), "{e}");
     assert_eq!(std::fs::read_to_string(root.join("n.md")).unwrap(), "a person typed this\n");
     // a person compares, then removes the folder: writes work again
@@ -325,7 +325,7 @@ fn the_blocking_error_lists_what_was_already_done() {
     std::fs::write(second.join("0"), "old b\n").unwrap();
     let j = serde_json::json!({"txn": "99999999-1-1", "state": "rollback_failed", "files": [{"path": "b.md", "tmp": null, "backup": "0", "after": null}], "new_dirs": []});
     std::fs::write(second.join("journal.json"), j.to_string()).unwrap();
-    let e = txn::recover(root, ".seogo/audit.jsonl").unwrap_err();
+    let e = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
     assert!(!e.contains("nothing was changed"), "{e}");
     assert!(e.contains("finished before stopping") && e.contains("rolled back"), "{e}");
     assert!(!first.exists());
@@ -345,7 +345,7 @@ fn hard_linked_backup_is_not_read() {
     let dir = crash(&root, "a.md", "new\n");
     std::fs::remove_file(dir.join("0")).unwrap();
     std::fs::hard_link(&secret, dir.join("0")).unwrap();
-    let e = txn::recover(&root, ".seogo/audit.jsonl").unwrap_err();
+    let e = txn::recover(&root, ".seogo/audit.jsonl", &[]).unwrap_err();
     assert!(e.contains("not a plain file"), "{e}");
     assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "new\n", "outside content not copied in");
 }
@@ -363,4 +363,159 @@ fn audit_log_is_not_appended_through_a_hard_link() {
     assert!(e.contains("hard link"), "{e}");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
     assert!(!root.join("next.md").exists());
+}
+
+// ------------------------------------------------------------------ 0.1.1: review round 4
+
+/// Review 4, M2: recovery honours the workspace's own protected paths
+/// (`[write] protected`, the config file), not only the built-in ones. A
+/// journal that names one is not acted on: the file and the backup stay as
+/// they are and writes are blocked until a person looks.
+#[test]
+fn recovery_honours_the_workspace_protected_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    std::fs::write(root.join("guard.md"), "old\n").unwrap();
+    let dir = crash(root, "guard.md", "new\n");
+    let protected = vec!["guard.md".to_string()];
+    let e = txn::recover(root, ".seogo/audit.jsonl", &protected).unwrap_err();
+    assert!(e.contains("protected path guard.md") && e.contains("will not act"), "{e}");
+    assert_eq!(std::fs::read_to_string(root.join("guard.md")).unwrap(), "new\n", "not restored");
+    assert_eq!(std::fs::read_to_string(dir.join("0")).unwrap(), "old\n", "backup kept");
+    // a new file the crashed write created is not removed either
+    let d2 = tempfile::tempdir().unwrap();
+    let dir2 = crash(d2.path(), "keep/new.md", "new\n");
+    let e = txn::recover(d2.path(), ".seogo/audit.jsonl", &["keep".to_string()]).unwrap_err();
+    assert!(e.contains("protected path keep"), "{e}");
+    assert!(d2.path().join("keep/new.md").exists() && dir2.exists());
+    // the same journal without the protection is rolled back as usual
+    assert!(txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap()[0].contains("rolled back"));
+    assert_eq!(std::fs::read_to_string(root.join("guard.md")).unwrap(), "old\n");
+    // and a write never touches a protected path given in the context
+    let mut plan = Plan::default();
+    plan.put(root, "guard.md", Some(b"x\n".to_vec())).unwrap();
+    let c = Context { protected: &protected, ..ctx(root) };
+    assert!(plan.apply(&c, || Ok(())).unwrap_err().contains("protected"));
+}
+
+/// Review 4, M3: a journal folder without `journal.json` is removed only
+/// when its name is a transaction id and it holds nothing but plain journal
+/// save files; anything else (a folder at a save name, an unknown name, a
+/// folder that is not a transaction id) stays and blocks writes.
+#[test]
+fn folders_without_a_journal_are_removed_only_when_they_hold_save_files() {
+    let txn_dir = |root: &Path| root.join(".seogo/local/txn");
+    // the reviewer's case: a person's folder with a sub-folder at a save name
+    let d = tempfile::tempdir().unwrap();
+    let keep = txn_dir(d.path()).join("manual/journal.json.tmp-human/keep");
+    std::fs::create_dir_all(&keep).unwrap();
+    let e = txn::recover(d.path(), ".seogo/audit.jsonl", &[]).unwrap_err();
+    assert!(e.contains("no journal"), "{e}");
+    assert!(keep.exists(), "nothing below it was deleted");
+    for (folder, name, removed) in [
+        ("1-2-3", "journal.json.tmp-0123456789abcdef", true),
+        // the save name of development builds before 0.1.0
+        ("2-3-4", "journal.json.tmp", true),
+        ("3-4-5", "journal.json.tmp-human", false),
+        ("4-5-6", "journal.json.tmp-0123456789ABCDEF", false),
+        ("5-6-7", "journal.json.tmp-0123456789abcdef0", false),
+        ("manual", "journal.json.tmp-0123456789abcdef", false),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let dir = txn_dir(d.path()).join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), "{}").unwrap();
+        let r = txn::recover(d.path(), ".seogo/audit.jsonl", &[]);
+        assert_eq!(r.is_ok(), removed, "{folder}/{name}: {r:?}");
+        assert_eq!(dir.exists(), !removed, "{folder}/{name}");
+    }
+    // a save file next to anything else: kept
+    let d = tempfile::tempdir().unwrap();
+    let dir = txn_dir(d.path()).join("6-7-8");
+    std::fs::create_dir_all(dir.join("journal.json.tmp-0123456789abcdef")).unwrap();
+    assert!(txn::recover(d.path(), ".seogo/audit.jsonl", &[]).is_err());
+    assert!(dir.join("journal.json.tmp-0123456789abcdef").is_dir());
+}
+
+/// Review 4, M5: when the link count of a file cannot be read, seogo does
+/// not read a backup or journal through it and does not append to the audit
+/// log (the lookup failure is injected).
+#[test]
+fn an_unreadable_link_count_is_not_a_single_name() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    txn::append_audit(root, ".seogo/audit.jsonl", &serde_json::json!({"n": 1})).unwrap();
+    txn::fault::set("link_count");
+    let e = txn::append_audit(root, ".seogo/audit.jsonl", &serde_json::json!({"n": 2})).unwrap_err();
+    assert!(e.contains("not a plain file with one name"), "{e}");
+    assert_eq!(std::fs::read_to_string(root.join(".seogo/audit.jsonl")).unwrap().lines().count(), 1);
+    // a journal is not read either: recovery stops, nothing is rolled back
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    let dir = crash(root, "a.md", "new\n");
+    txn::fault::set("link_count");
+    let e = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
+    assert!(e.contains("not a plain file"), "{e}");
+    assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "new\n");
+    assert!(dir.exists());
+    // backups go through the same check (`read_regular`) as the journal
+    let jp = dir.join("journal.json");
+    assert!(seogo::util::one_name(&std::fs::File::open(&jp).unwrap()));
+    txn::fault::set("link_count");
+    assert!(!seogo::util::one_name(&std::fs::File::open(&jp).unwrap()), "a failed lookup is not one name");
+}
+
+/// Review 4, low: what each leftover folder means. A finished write whose
+/// folder could not be removed blocks nothing; an interrupted write is
+/// rolled back by the next write; a failed rollback needs a person. The
+/// blocking error says memory entries are not blocked.
+#[test]
+fn leftover_folders_are_told_apart() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    let mut plan = Plan::default();
+    plan.put(root, "a.md", Some(b"new\n".to_vec())).unwrap();
+    txn::fault::set("cleanup");
+    plan.apply(&ctx(root), || Ok(())).unwrap();
+    let s = txn::leftover_status(root, &[]);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].1, txn::Leftover::CleanupPending);
+    txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap();
+    let dir = crash(root, "n.md", "seogo\n");
+    assert_eq!(txn::leftover_status(root, &[])[0].1, txn::Leftover::Recoverable);
+    assert!(matches!(&txn::leftover_status(root, &["n.md".to_string()])[0].1, txn::Leftover::NeedsPerson(w) if w.contains("protected")));
+    std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
+    let e = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
+    assert!(e.contains("memory entries use their own lock and are not"), "{e}");
+    assert!(matches!(&txn::leftover_status(root, &[])[0].1, txn::Leftover::NeedsPerson(w) if w.contains("did not finish")));
+    assert!(dir.exists());
+}
+
+/// Review 4, M1: every local state folder on the way must be a real folder.
+#[test]
+fn local_state_folders_must_not_be_links() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ws");
+    let sink = base.path().join("sink");
+    std::fs::create_dir_all(root.join(".seogo/local")).unwrap();
+    std::fs::create_dir(&sink).unwrap();
+    assert!(txn::local_folder(&root, &["approvals"], false).is_ok(), "a missing folder is fine without create");
+    let made = txn::local_folder(&root, &["approvals"], true).unwrap();
+    assert!(made.is_dir());
+    std::fs::remove_dir(&made).unwrap();
+    if !dir_link(&sink, &made) {
+        eprintln!("directory links not permitted here; skipping");
+        return;
+    }
+    for create in [false, true] {
+        let e = txn::local_folder(&root, &["approvals"], create).unwrap_err();
+        assert!(e.contains("is a link"), "{e}");
+    }
+    std::fs::remove_dir(&made).unwrap();
+    // `.seogo/local` itself
+    std::fs::remove_dir(root.join(".seogo").join("local")).unwrap();
+    assert!(dir_link(&sink, &root.join(".seogo").join("local")));
+    assert!(txn::local_folder(&root, &[], true).unwrap_err().contains("is a link"));
+    assert!(txn::write_lock(&root).is_err());
+    assert_eq!(std::fs::read_dir(&sink).unwrap().count(), 0, "nothing was written outside");
 }
