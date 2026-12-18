@@ -730,9 +730,22 @@ fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, 
     git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())
 }
 
-/// Hash of a file as `git checkout` would write it from HEAD (None = not in HEAD).
-fn head_hash(root: &Path, path: &str) -> Option<String> {
-    git_run(root, &["cat-file", "--filters", &format!("HEAD:{path}")], &[]).ok().map(|b| txn::sha256(&b))
+/// Whether content with this hash (None = no file) is what HEAD has for
+/// `path`. Both forms count: the blob as stored and the file as `git
+/// checkout` writes it. They differ under `core.autocrlf=true` (the Git for
+/// Windows default) or other filters: a file seogo wrote with LF and
+/// committed stays LF on disk while checkout would give CRLF, and both mean
+/// "unchanged since HEAD" to git.
+fn matches_head(root: &Path, path: &str, before: &Option<String>) -> bool {
+    let spec = format!("HEAD:{path}");
+    let Ok(raw) = git_run(root, &["cat-file", "blob", &spec], &[]) else {
+        return before.is_none();
+    };
+    let Some(b) = before else { return false };
+    if &txn::sha256(&raw) == b {
+        return true;
+    }
+    git_run(root, &["cat-file", "--filters", &spec], &[]).is_ok_and(|f| &txn::sha256(&f) == b)
 }
 
 /// Paths (workspace-relative) that `git status` reports as changed or untracked.
@@ -899,7 +912,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         let now = std::fs::read(ws.root.join(path)).ok().map(|d| txn::sha256(&d));
         let why = if &now != after {
             Some("changed by someone else after seogo wrote it")
-        } else if in_git && &head_hash(&ws.root, path) != before {
+        } else if in_git && !matches_head(&ws.root, path, before) {
             Some("had uncommitted changes before seogo wrote it")
         } else {
             None

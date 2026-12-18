@@ -17,28 +17,37 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn identity(dir: &Path) {
+    identity_crlf(dir, "false");
+}
+
+fn identity_crlf(dir: &Path, autocrlf: &str) {
     git(dir, &["config", "user.name", "Test"]);
     git(dir, &["config", "user.email", "test@example.com"]);
-    git(dir, &["config", "core.autocrlf", "false"]);
+    git(dir, &["config", "core.autocrlf", autocrlf]);
 }
 
 /// (fixture, second clone root). The fixture is PC A; B is a clone.
 fn two_pcs() -> (common::Fx, PathBuf, tempfile::TempDir) {
+    two_pcs_crlf("false")
+}
+
+/// Two PCs with the given `core.autocrlf` (Git for Windows sets `true`).
+fn two_pcs_crlf(autocrlf: &str) -> (common::Fx, PathBuf, tempfile::TempDir) {
     let fx = common::fixture();
     let a = fx.root().to_path_buf();
     let tmp = tempfile::tempdir().unwrap();
     let remote = tmp.path().join("remote.git");
     git(tmp.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
     git(&a, &["init", "-q", "-b", "main"]);
-    identity(&a);
+    identity_crlf(&a, autocrlf);
     std::fs::write(a.join(".gitignore"), "/.seogo/local/\n").unwrap();
     git(&a, &["add", "-A"]);
     git(&a, &["commit", "-q", "-m", "init"]);
     git(&a, &["remote", "add", "origin", remote.to_str().unwrap()]);
     git(&a, &["push", "-q", "-u", "origin", "main"]);
     let b = tmp.path().join("b");
-    git(tmp.path(), &["clone", "-q", "-c", "core.autocrlf=false", remote.to_str().unwrap(), b.to_str().unwrap()]);
-    identity(&b);
+    git(tmp.path(), &["clone", "-q", "-c", &format!("core.autocrlf={autocrlf}"), remote.to_str().unwrap(), b.to_str().unwrap()]);
+    identity_crlf(&b, autocrlf);
     (fx, b, tmp)
 }
 
@@ -264,4 +273,43 @@ fn sync_in_a_subfolder_workspace() {
     std::fs::write(ws_dir.join("rooms/02-ops.md"), "edited\n").unwrap();
     let r = sync::sync(&ws, true).unwrap();
     assert_eq!(r["dirty"], json!(["rooms/02-ops.md"]), "{r}");
+}
+
+/// With `core.autocrlf=true` (the Git for Windows default) git hands back
+/// HEAD with CRLF line ends while seogo writes LF. A file seogo wrote and
+/// committed, then changed again, is still committed, and a sync on the
+/// other PC goes through.
+#[test]
+fn commit_and_sync_work_with_autocrlf() {
+    let (fx, b, _t) = two_pcs_crlf("true");
+    let wb = Workspace::open(&b, None).unwrap();
+    let v = tools::memory_add(&fx.ws, tools::NewMemory { owner: "0001", text: "First.", source: "t", ..Default::default() }).unwrap();
+    let id = v["item"]["id"].as_str().unwrap().to_string();
+    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0001", &[&id], &Default::default()).unwrap();
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");
+    let before = tools::memory_files_before(&fx.ws, &[&id]);
+    tools::memory_forget(&fx.ws, &id, "test", false).unwrap();
+    tools::audit_memory(&fx.ws, &common::hr(), "memory_forget", "0001", &[&id], &before).unwrap();
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");
+    assert_eq!(c["skipped"], json!([]), "{c}");
+    // the event log, changed twice on A and once on B
+    let c2 = common::hr();
+    let o = write::Opts { caller: &c2, tool: "node_update", dry_run: false, confirm: None, date: None };
+    write::node_update(&fx.ws, "0001", None, json!({"note": "one"}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
+    let ra = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!(ra["ok"], true, "{ra}");
+    write::node_update(&fx.ws, "0001", None, json!({"note": "two"}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
+    let ra = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!(ra["ok"], true, "{ra}");
+    assert_eq!(ra["commit"]["skipped"], json!([]), "{ra}");
+    sync::push(&fx.ws).unwrap();
+    let rb = sync::sync(&wb, false).unwrap();
+    assert_eq!(rb["ok"], true, "{rb}");
+    write::node_update(&wb, "0002", None, json!({"note": "from B"}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
+    let rb = sync::sync(&wb, false).unwrap();
+    assert_eq!(rb["ok"], true, "{rb}");
+    assert_eq!(rb["commit"]["skipped"], json!([]), "{rb}");
+    assert_eq!(git(&b, &["status", "--porcelain", "--untracked-files=no"]), "");
 }
