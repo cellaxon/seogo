@@ -133,11 +133,44 @@ fn event_lines_appended_on_both_pcs_merge_and_a_duplicate_id_fails_check() {
     let ra = sync::sync(&fx.ws, false).unwrap();
     assert!(ra["check"]["errors"].to_string().contains("Ann Lee"), "{ra}");
     sync::push(&fx.ws).unwrap();
+    let head_b = git(&b, &["rev-parse", "HEAD"]);
     let rb = sync::sync(&wb, false).unwrap();
     assert_eq!(rb["ok"], false, "{rb}");
-    let errs = rb["check"]["errors"].to_string();
+    let errs = rb["new_errors"].to_string();
     assert!(errs.contains("0005 is created again") && errs.contains("two PCs"), "{errs}");
-    assert!(rb["message"].as_str().unwrap().contains("Nothing was pushed"));
+    assert!(rb["message"].as_str().unwrap().contains("nothing was pushed"), "{rb}");
+    // B is back where it was: its own 0005 and every read tool work
+    assert_eq!(rb["rolled_back"], true, "{rb}");
+    // (sync committed B's own hire first; the merge is undone)
+    let ancestor =
+        |a: &str, b2: &str| std::process::Command::new("git").args(["merge-base", "--is-ancestor", a, b2]).current_dir(&b).status().unwrap().success();
+    assert!(ancestor(&head_b, "HEAD"));
+    assert!(!ancestor("origin/main", "HEAD"), "the merge is undone");
+    assert_eq!(rb["head"].as_str().unwrap(), git(&b, &["rev-parse", "HEAD"]));
+    assert_eq!(git(&b, &["status", "--porcelain", "--untracked-files=no"]), "");
+    let v = tools::get(&wb, "0005", Some("person"), &["name".into()], &[]).unwrap();
+    assert_eq!(v["fields"]["name"], "Bob Kim", "{v}");
+    assert!(git(&b, &["rev-parse", "origin/main"]) != head_b, "the fetched branch stays");
+}
+
+/// A bad line in an event log (here: an id created twice, as after a hand
+/// merge) is skipped and reported by check; every read tool keeps working,
+/// and a write that would add a new bad line is rolled back.
+#[test]
+fn a_bad_event_line_does_not_stop_the_read_tools() {
+    let fx = common::fixture();
+    let first = fx.read("people.jsonl").lines().next().unwrap().to_string();
+    fx.write("people.jsonl", &format!("{}{first}\nnot json\n", fx.read("people.jsonl")));
+    fx.ws.invalidate();
+    let v = tools::get(&fx.ws, "0001", Some("person"), &["name".into()], &[]).unwrap();
+    assert!(v["fields"]["name"].is_string(), "{v}");
+    let c = tools::check(&fx.ws).unwrap();
+    let errs = c["errors"].to_string();
+    assert!(errs.contains("is created again") && errs.contains("people.jsonl"), "{errs}");
+    // writes still work and are checked against the problems already there
+    let c2 = common::hr();
+    let o = write::Opts { caller: &c2, tool: "node_update", dry_run: false, confirm: None, date: None };
+    write::node_update(&fx.ws, "0002", None, json!({"note": "fine"}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
 }
 
 #[test]

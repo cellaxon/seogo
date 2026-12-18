@@ -100,9 +100,14 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
         crate::approval::take(&ws.root, &code, gate)?;
     }
     let ctx = Context { root: &ws.root, audit_log: &cfg.write.audit_log, actor: &o.caller.actor, room: &o.caller.room, tool: o.tool, targets };
+    // lines that could not be applied before this write are not its fault;
+    // a new one is, and rolls the write back
+    let known: Vec<String> = ws.snapshot().map(|s| s.graph.load_errors.clone()).unwrap_or_default();
     let res = plan.apply(&ctx, || {
         ws.invalidate();
-        ws.snapshot().map(|_| ())
+        let s = ws.snapshot()?;
+        let new: Vec<&String> = s.graph.load_errors.iter().filter(|e| !known.contains(e)).collect();
+        if new.is_empty() { Ok(()) } else { Err(new.iter().map(|e| e.as_str()).collect::<Vec<_>>().join("; ")) }
     })?;
     ws.invalidate();
     let mut out = json!({"ok": true, "changed": res["changed"]});

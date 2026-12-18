@@ -20,8 +20,12 @@ every file it will change. Then it applies the plan:
    nothing.
 6. Mark the journal `committing`. Replace each file with one atomic rename,
    or remove it.
-7. Reload the workspace and run its checks. If they fail, roll back every file
-   from the backups.
+7. Reload the workspace. If it no longer loads, or a line of an event log or
+   the resource registry can no longer be applied that could before, roll back
+   every file from the backups. Relation and bundle checks are not part of
+   this step: a write can succeed and leave a `seogo check` error (for
+   example a new person that no room lists yet); run `workspace_check` or
+   `seogo check` after a batch of writes.
 8. Delete the journal folder. This is the commit point.
 
 ## What you can rely on

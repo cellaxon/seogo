@@ -196,7 +196,16 @@ upstream:
 4. fetch the upstream branch (no tags) and rebase onto it; on a conflict the rebase is aborted,
    HEAD is left as it was and the conflicting files are listed;
 5. run `check` on the result (an id created on two PCs, the same event twice, broken memory
-   files and so on are reported here). If it fails, nothing is pushed.
+   files and so on are reported here). If the result has errors this PC did not have before
+   the rebase, HEAD goes back to where it was (`git reset --keep`; the fetched remote branch
+   stays), the new errors are listed under `new_errors` and nothing is pushed. Fix them on
+   this PC (for an id created on two PCs, give the one made here a new id), commit and sync
+   again. Errors that were already there before the rebase do not stop the sync.
+
+A line of an event log or the resource registry that cannot be applied (bad JSON, an id
+created twice, an op not allowed in the current state) is skipped and reported by `check`;
+it does not stop the other tools. Numbered ids (`write.id_width`) are "largest + 1" and can
+collide when two PCs add a node before a sync: let one PC issue them, or use ULIDs.
 
 Pushing is a separate, confirmed step: `--push` asks on the terminal (no terminal means no) or
 takes `--yes`; it pushes the current branch to its upstream without force and without tags.

@@ -226,8 +226,11 @@ fn suspend_and_resume_carry_no_fields_and_dormant_cannot_be_reopened() {
         let fx = common::fixture();
         let d = last_date(&fx);
         fx.write("people.jsonl", &(fx.read("people.jsonl") + &extra.replace("\"D\"", &format!("\"{d}\"")) + "\n"));
-        let e = fx.ws.snapshot().err().unwrap_or_default();
+        // the bad line is skipped and reported; the rest stays readable
+        let e = fx.ws.snapshot().unwrap().graph.load_errors.join("; ");
         assert!(e.contains(why), "{extra}: {e}");
+        let c = seogo::tools::check(&fx.ws).unwrap();
+        assert!(c["errors"].to_string().contains(why), "{c}");
     }
 }
 

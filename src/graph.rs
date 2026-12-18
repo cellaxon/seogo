@@ -93,6 +93,11 @@ pub struct Graph {
     pub files: HashMap<String, String>,
     /// Non-fatal check results.
     pub warnings: Vec<String>,
+    /// Lines of event logs and the resource registry that could not be
+    /// applied (bad JSON, an id created twice, ...). They are skipped so the
+    /// rest of the workspace stays readable; `check` reports them as errors
+    /// and a write that adds one is rolled back.
+    pub load_errors: Vec<String>,
 }
 
 pub enum Lookup {
@@ -270,6 +275,12 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
         return Ok(());
     }
     let text = read_text(&path)?;
+    macro_rules! skip {
+        ($e:expr) => {{
+            g.load_errors.push($e);
+            continue;
+        }};
+    }
     let mut order: Vec<String> = Vec::new();
     let mut map: HashMap<String, Map<String, Value>> = HashMap::new();
     // replay in (date, recorded, line) order so lines merged from several PCs
@@ -279,8 +290,11 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
         if line.trim().is_empty() {
             continue;
         }
-        let v: Value = serde_json::from_str(line).map_err(|e| format!("{}:{}: {e}", r.registry, n + 1))?;
-        let Value::Object(o) = v else { return Err(format!("{}:{}: not an object", r.registry, n + 1)) };
+        let o = match serde_json::from_str::<Value>(line) {
+            Ok(Value::Object(o)) => o,
+            Ok(_) => skip!(format!("{}:{}: not an object", r.registry, n + 1)),
+            Err(e) => skip!(format!("{}:{}: {e}", r.registry, n + 1)),
+        };
         let key = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         lines.push((key("date"), key("recorded"), n, o));
     }
@@ -293,7 +307,7 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
         match op.as_str() {
             "register" => {
                 if map.contains_key(&id) {
-                    return Err(format!("{}:{}: resource {id} registered twice", r.registry, n + 1));
+                    skip!(format!("{}:{}: resource {id} registered twice", r.registry, n + 1));
                 }
                 let mut f = o.clone();
                 f.remove("op");
@@ -303,7 +317,7 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
                 map.insert(id, f);
             }
             "update" | "archive" | "purge" => {
-                let f = map.get_mut(&id).ok_or_else(|| format!("{}:{}: unknown resource {id}", r.registry, n + 1))?;
+                let Some(f) = map.get_mut(&id) else { skip!(format!("{}:{}: unknown resource {id}", r.registry, n + 1)) };
                 for (k, v) in o {
                     if k != "op" && k != "id" {
                         f.insert(k.clone(), v.clone());
@@ -313,7 +327,7 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
                     f.insert("status".into(), Value::String(if op == "purge" { "purged" } else { "archived" }.into()));
                 }
             }
-            other => return Err(format!("{}:{}: unknown op {other}", r.registry, n + 1)),
+            other => skip!(format!("{}:{}: unknown op {other}", r.registry, n + 1)),
         }
     }
     for id in order {
@@ -495,7 +509,9 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                 }
             }
             SourceDef::Events(ev) => {
-                for (k, fields) in replay(cfg, root, ev)? {
+                let (records, problems) = replay(cfg, root, ev)?;
+                g.load_errors.extend(problems);
+                for (k, fields) in records {
                     upsert(g, &t.name, k, fields, Vec::new());
                 }
             }
@@ -507,7 +523,8 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
     if t.require_all_sources {
         let bad: Vec<String> = g.nodes[range.clone()].iter().filter(|n| n.sources != n_src).map(|n| n.id.clone()).collect();
         if !bad.is_empty() {
-            return Err(format!("type {}: nodes missing from some source {bad:?}", t.name));
+            // reported, not fatal: the rest of the workspace stays readable
+            g.load_errors.push(format!("type {}: nodes missing from some source, or found twice in one {bad:?}", t.name));
         }
     }
     // derived fields
@@ -722,7 +739,16 @@ pub fn split_sections(text: &str, levels: &[usize]) -> Vec<(String, usize, Strin
 pub type Replayed = Vec<(String, Map<String, Value>)>;
 
 /// Replay an append-only event log into (key, fields) in first-seen order.
-pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, String> {
+/// A line that cannot be applied is skipped and its problem returned in the
+/// second list; only an unreadable file is an error.
+pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<(Replayed, Vec<String>), String> {
+    let mut problems: Vec<String> = Vec::new();
+    macro_rules! skip {
+        ($e:expr) => {{
+            problems.push($e);
+            continue;
+        }};
+    }
     let path = root.join(&ev.path);
     let text = read_text(&path)?;
     let today = util::today(cfg.settings.utc_offset_hours);
@@ -741,17 +767,17 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
         }
         let obj: Map<String, Value> = match serde_json::from_str::<Value>(line) {
             Ok(Value::Object(o)) => o,
-            Ok(_) => return Err(format!("{at} event must be an object")),
-            Err(e) => return Err(format!("{at} {e}")),
+            Ok(_) => skip!(format!("{at} event must be an object")),
+            Err(e) => skip!(format!("{at} {e}")),
         };
         if has_duplicate_keys(line) {
-            return Err(format!("{at} duplicate JSON key"));
+            skip!(format!("{at} duplicate JSON key"));
         }
         let mut sort = String::new();
         if let Some(of) = &ev.order {
             let d = obj.get(of).and_then(Value::as_str).unwrap_or("");
             if !util::is_date(d) || (ev.no_future && d > today.as_str()) {
-                return Err(format!("{at} invalid {of} {d:?}"));
+                skip!(format!("{at} invalid {of} {d:?}"));
             }
             sort.push_str(d);
         }
@@ -764,7 +790,7 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
             && let Some(id) = obj.get(f).map(value_str).filter(|s| !s.is_empty())
         {
             if let Some(prev) = seen_ids.insert(id.clone(), at.clone()) {
-                return Err(format!("{at} event {f} {id} also at {prev} (the same event twice)"));
+                skip!(format!("{at} event {f} {id} also at {prev} (the same event twice)"));
             }
             sort.push_str(&id);
         }
@@ -775,11 +801,11 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
         events.sort_by(|a, b| a.0.cmp(&b.0));
     }
     for (_, at, obj) in events {
-        let op = obj.get(&ev.op).and_then(Value::as_str).ok_or_else(|| format!("{at} missing {}", ev.op))?.to_string();
+        let Some(op) = obj.get(&ev.op).and_then(Value::as_str).map(String::from) else { skip!(format!("{at} missing {}", ev.op)) };
         if ev.skip.contains(&op) {
             continue;
         }
-        let key = obj.get(&ev.key).map(value_str).filter(|s| !s.is_empty()).ok_or_else(|| format!("{at} missing {}", ev.key))?;
+        let Some(key) = obj.get(&ev.key).map(value_str).filter(|s| !s.is_empty()) else { skip!(format!("{at} missing {}", ev.key)) };
         let mut data = obj.clone();
         data.remove(&ev.op);
         for f in [&ev.order, &ev.event_id, &ev.recorded].into_iter().flatten() {
@@ -803,7 +829,7 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
         if ev.create.contains(&op) {
             if active.is_some() {
                 let first = created_at.get(&key).cloned().unwrap_or_default();
-                return Err(format!(
+                skip!(format!(
                     "{at} {} {key} is created again (first at {first}); if two PCs added it before a sync, give one of them a new {}",
                     ev.key, ev.key
                 ));
@@ -816,31 +842,31 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
             order.push(key.clone());
             state.insert(key, f);
         } else if ev.suspend.contains(&op) || ev.resume.contains(&op) {
-            let f = state.get_mut(&key).ok_or_else(|| format!("{at} unknown {} {key}", ev.key))?;
+            let Some(f) = state.get_mut(&key) else { skip!(format!("{at} unknown {} {key}", ev.key)) };
             let cur = f.get(status).and_then(Value::as_str).unwrap_or("").to_string();
             let (need, next) = if ev.suspend.contains(&op) { (&ev.active_value, &ev.dormant_value) } else { (&ev.dormant_value, &ev.active_value) };
             if &cur != need {
-                return Err(format!("{at} {op} not allowed while {cur}"));
+                skip!(format!("{at} {op} not allowed while {cur}"));
             }
             // suspend/resume only change the state (a reason is allowed via exclude_fields)
             if !data.is_empty() {
-                return Err(format!("{at} {op} must not change fields"));
+                skip!(format!("{at} {op} must not change fields"));
             }
             f.insert(status.clone(), Value::String(next.clone()));
         } else if ev.update.contains(&op) || ev.end.contains(&op) || ev.reopen.contains(&op) {
             let cur = state.get(&key).map(|f| f.get(status).and_then(Value::as_str).unwrap_or("").to_string());
-            let cur = cur.ok_or_else(|| format!("{at} unknown {} {key}", ev.key))?;
+            let Some(cur) = cur else { skip!(format!("{at} unknown {} {key}", ev.key)) };
             // update and end: while active or dormant; reopen: only once ended
             let current = cur == ev.active_value || cur == ev.dormant_value;
             let reopen = ev.reopen.contains(&op);
             if current == reopen {
-                return Err(format!("{at} {op} not allowed while {}", if current { cur.as_str() } else { "inactive" }));
+                skip!(format!("{at} {op} not allowed while {}", if current { cur.as_str() } else { "inactive" }));
             }
             if ev.update.contains(&op) && data.is_empty() {
-                return Err(format!("{at} empty {op}"));
+                skip!(format!("{at} empty {op}"));
             }
             if ev.end.contains(&op) && !data.is_empty() {
-                return Err(format!("{at} {op} must not change fields"));
+                skip!(format!("{at} {op} must not change fields"));
             }
             let f = state.get_mut(&key).unwrap();
             apply(f, data);
@@ -854,16 +880,17 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
             };
             f.insert(status.clone(), Value::String(new_status));
         } else {
-            return Err(format!("{at} unknown op {op}"));
+            skip!(format!("{at} unknown op {op}"));
         }
     }
-    Ok(order
+    let records = order
         .into_iter()
         .map(|k| {
             let f = state.remove(&k).unwrap();
             (k, f)
         })
-        .collect())
+        .collect();
+    Ok((records, problems))
 }
 
 /// Detect duplicate keys at the top level of a single-line JSON object.

@@ -232,7 +232,7 @@ pub fn bundle_with(ws: &Workspace, req: &bundle::Request) -> Result<String, Stri
 pub fn check(ws: &Workspace) -> Result<Value, String> {
     let s = snap(ws)?;
     let g = &s.graph;
-    let mut errors: Vec<String> = Vec::new();
+    let mut errors: Vec<String> = g.load_errors.clone();
     for ((rel, i), errs) in &g.rel_errors {
         for e in errs {
             errors.push(format!("{rel} {}: {e}", g.nodes[*i].id));

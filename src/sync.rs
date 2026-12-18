@@ -4,7 +4,9 @@
 //! changes (`seogo commit`), refuse if other uncommitted changes are left,
 //! fetch and rebase onto the upstream branch (on a conflict the rebase is
 //! aborted and the conflicting files are reported), then run `check` on the
-//! result. Pushing is a separate step that the caller confirms (`push`).
+//! result. If the merged result has check errors this PC did not have
+//! before, HEAD goes back to where it was (the fetched remote branch stays)
+//! and the new errors are reported. Pushing is a separate step that the caller confirms (`push`).
 //! Tags are never pushed.
 
 use crate::store::Workspace;
@@ -97,6 +99,15 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     }
     let _lock = crate::txn::write_lock(&root)?;
     let before = git(&root, &["rev-parse", "HEAD"])?;
+    // errors this PC already had are not the merge's fault
+    let check_errors = |ws: &Workspace| -> (Value, Vec<String>) {
+        ws.invalidate();
+        let v = crate::tools::check(ws).unwrap_or_else(|e| json!({"ok": false, "errors": [e]}));
+        let errs =
+            v["errors"].as_array().map(|a| a.iter().map(|e| e.as_str().map(String::from).unwrap_or_else(|| e.to_string())).collect()).unwrap_or_default();
+        (v, errs)
+    };
+    let known = if incoming > 0 { check_errors(ws).1 } else { Vec::new() };
     if incoming > 0
         && let Err(e) = git(&root, &["rebase", "--no-autostash", &up])
     {
@@ -112,11 +123,28 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         ));
         return Ok(report);
     }
-    ws.invalidate();
-    let check = match crate::tools::check(ws) {
-        Ok(v) => v,
-        Err(e) => json!({"ok": false, "errors": [e]}),
-    };
+    let (check, errs) = check_errors(ws);
+    let new_errors: Vec<&String> = errs.iter().filter(|e| !known.contains(e)).collect();
+    if incoming > 0 && !new_errors.is_empty() {
+        // the merged result breaks the workspace: go back to where this PC
+        // was, so every tool keeps working; the fetched remote branch stays
+        let reset = git(&root, &["reset", "-q", "--keep", &before]);
+        ws.invalidate();
+        report["ok"] = json!(false);
+        report["rolled_back"] = json!(reset.is_ok());
+        report["new_errors"] = json!(new_errors);
+        report["check"] = check;
+        report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
+        report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
+        report["message"] = json!(match reset {
+            Ok(_) => format!(
+                "the changes from {up} together with this PC's commits do not pass check (see new_errors; for an id created on two PCs, give the one made here a new id). This PC is back at {} and nothing was pushed; fix it here, commit, and sync again",
+                &before[..before.len().min(12)]
+            ),
+            Err(e) => format!("the merged workspace does not pass check and going back to {before} failed ({e}); run `git reset --keep {before}` by hand"),
+        });
+        return Ok(report);
+    }
     let outgoing = count(&root, &format!("{up}..HEAD"))?;
     report["outgoing"] = json!(outgoing);
     report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
