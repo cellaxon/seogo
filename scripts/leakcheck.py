@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Refuse files that would leak private data into this public repository.
+
+Usage:
+    python scripts/leakcheck.py            # scan every tracked + untracked (not ignored) file
+    python scripts/leakcheck.py --staged   # scan files staged for commit (pre-commit hook)
+    python scripts/leakcheck.py FILE...    # scan given files
+
+Checks (all files except LICENSE texts and Cargo.lock):
+  * absolute local paths (drive letters, /Users/<name>, /home/<name>)
+  * credentials (GitHub/OpenAI/AWS/Slack tokens, private keys)
+  * e-mail addresses other than example/noreply domains
+  * Hangul text outside tests/fixtures/ (the project is English; fixtures may use
+    fake CJK names for search tests)
+  * the organisation name outside the repository URL
+  * every literal in a private deny-list file, case-insensitive:
+    $SEOGO_LEAK_DENYLIST or .leak-denylist.txt (git-ignored; one entry per line,
+    e.g. real names generated with `seogo aliases`)
+Standard library only. Exit 1 on findings.
+"""
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SKIP = {"LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock"}
+ORG = "cell" + "axon"  # split so this file does not flag itself
+RULES = [
+    ("local path", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])|/Users/[A-Za-z]|/home/[a-z]")),
+    ("credential", re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("e-mail", re.compile(r"[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net|invalid)\b|users\.noreply\.github\.com\b|noreply\.)[A-Za-z0-9-]+\.[A-Za-z.]{2,}")),
+]
+HANGUL = re.compile("[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
+ORG_RE = re.compile(ORG, re.I)
+ORG_OK = re.compile(r"github\.com/" + ORG + r"/seogo", re.I)
+
+
+def files(argv):
+    if argv and argv[0] == "--staged":
+        out = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], cwd=ROOT)
+    elif argv:
+        return [Path(a).resolve() for a in argv]
+    else:
+        out = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT)
+    return [ROOT / p for p in out.decode("utf8").split("\0") if p]
+
+
+def denylist():
+    path = os.environ.get("SEOGO_LEAK_DENYLIST") or str(ROOT / ".leak-denylist.txt")
+    p = Path(path)
+    if not p.is_file():
+        return []
+    return [w.strip().lower() for w in p.read_text("utf8").splitlines() if len(w.strip()) >= 2 and not w.startswith("#")]
+
+
+def main(argv):
+    deny = denylist()
+    findings = []
+    for path in files(argv):
+        if not path.is_file() or path.name in SKIP:
+            continue
+        rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+        if rel == ".leak-denylist.txt":
+            continue
+        try:
+            text = path.read_text("utf8")
+        except (UnicodeDecodeError, OSError):
+            continue  # binary
+        fixture = rel.startswith("tests/fixtures/")
+        for n, line in enumerate(text.splitlines(), 1):
+            for name, rule in RULES:
+                if rule.search(line):
+                    findings.append((rel, n, name, line))
+            if HANGUL.search(line) and not fixture:
+                findings.append((rel, n, "non-fixture Hangul", line))
+            if ORG_RE.search(ORG_OK.sub("", line)):
+                findings.append((rel, n, "organisation name", line))
+            low = line.lower()
+            for w in deny:
+                if w in low:
+                    findings.append((rel, n, "deny-list entry", "(hidden)"))
+                    break
+    for rel, n, name, line in findings:
+        print(f"{rel}:{n}: {name}: {line.strip()[:100]}")
+    print(f"leakcheck: {len(findings)} finding(s), deny-list entries: {len(deny)}")
+    return 1 if findings else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

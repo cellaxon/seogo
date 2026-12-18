@@ -1,0 +1,269 @@
+# seogo design
+
+Status: draft for review. Nothing here is final until the maintainers approve it.
+
+## 1. Product definition
+
+**seogo is a general-purpose context server, multi-persona manager and LLM wiki over plain files.**
+
+It loads a workspace of Markdown (with frontmatter), JSONL, TOML and YAML files into an
+in-memory graph and serves it to agents over MCP. The files stay the source of truth: seogo
+reads them, keeps an index, and (when allowed) writes them back safely.
+
+```
++--------------------------------------------------------------------------+
+|  Context layer      bundle: everything a session/agent needs, one call   |
+|  Persona layer      personas: identity, voice, memory, groups, states    |
+|  Wiki layer         LLM-maintained pages: ingest, links, index, log, lint|
++--------------------------------------------------------------------------+
+|  Core: graph | index | search | write safety | history | backends        |
++--------------------------------------------------------------------------+
+|  Files: Markdown, JSONL, TOML, YAML  (+ optional SQLite memory store)    |
++--------------------------------------------------------------------------+
+```
+
+Design rules:
+
+- **Files are the source.** No hidden database is authoritative. The optional SQLite memory
+  backend can always be exported to Markdown and back without loss.
+- **Configuration, not code, describes a workspace.** Folder layout, file names, node types,
+  relations, roster rules, templates and bundles live in `seogo.toml`. Presets ship common
+  shapes (persona team, wiki); nothing workspace-specific is compiled in.
+- **Read-only by default.** Every write path is opt-in per type, per document and per caller.
+- **Safe writes.** Dry run, allow-lists, atomic multi-file transactions, conflict detection,
+  an audit log, archive-instead-of-delete.
+- **No surprises.** The server never runs shell commands, never touches git, never uses the
+  network beyond its own loopback listener. Git commits are a separate CLI command.
+
+## 2. Core
+
+### 2.1 Graph model
+
+- **Node**: `type`, `id`, `fields` (JSON values), `docs` (named text documents with their file
+  path), `label`, aliases.
+- **Edge**: `relation`, `from`, `to`. Traversal works in both directions (`name` outgoing,
+  `<-name` incoming).
+- System fields: `_path`, `_name`, `_stem` (where the node came from).
+
+### 2.2 Sources (how files become nodes)
+
+| kind | one node per | notes |
+|---|---|---|
+| `files` | matching file | Markdown frontmatter / TOML / YAML / JSON become fields; the text is the `body` doc; regex `extract` adds fields |
+| `dirs` | matching folder | listed files become docs (`IDENTITY.md`, ...), `detail` globs add more docs; `extract` can read fields from docs |
+| `records` | record in a JSONL/JSON/TOML/YAML file | optional `where` filter and key template |
+| `events` | key in an append-only event log | replayed in order: `create` / `update` / `end` / `reopen` ops, status field, `clear_value`, date order and no-future checks |
+| `sections` | heading section of a Markdown file | turns long rule documents into addressable nodes |
+| `inline` | record written in the config | for small fixed things (e.g. a virtual "home" room) |
+
+Several sources can feed one type; nodes are merged by id, and `require_all_sources` checks
+that, e.g., every roster record has a folder and vice versa.
+
+### 2.3 Fields, aliases, checks
+
+- `derive`: regex-replace one field into another (e.g. a short label).
+- `aliases`: fields used for lookup; `alias_split` adds parts (e.g. text in parentheses).
+  Lookup = exact id, then normalised alias, then unique substring; ambiguous lookups return
+  candidates instead of guessing.
+- `maps`: small lookup tables usable in templates (`{map.dept[team]}`).
+- `checks`: `pattern`, `unique`, `count_per_group` (optionally at every date boundary of an
+  event log), `equal_fields`, `require_files`, `doc_size`. `seogo check` runs them all.
+
+### 2.4 Relations
+
+| kind | meaning |
+|---|---|
+| `field` | `from.field` value(s) point at the `to` node whose `target_field` matches |
+| `same_field` | nodes sharing a field value (teammates, reports-to-lead with filters) |
+| `table` | rows of a Markdown table in a doc; `strict` validates every row (cell count, unique, target exists and passes `to_where`, `verify` cells against templates) |
+| `links` | Markdown links `[text](path)` and wiki links `[[Page]]` |
+| `parent` | folder hierarchy |
+| `cross` | every `from` (filtered) to every `to` (filtered), e.g. "all active members are in the all-hands room" |
+
+### 2.5 Filters
+
+One structure everywhere (config, `query`, `search`, bundle cases):
+
+```toml
+{ field = "status", eq = "active" }
+{ field = "team", in = ["01", "02"] }
+{ field = "id", matches = "^0[1-8]$" }
+{ field = "advisor", exists = true }
+{ all = [ ... ] }  { any = [ ... ] }  { not = { ... } }
+```
+
+### 2.6 Index, search and refresh
+
+- All sources are read at start. Before each call the server compares a cheap signature
+  (path, mtime, size of every source file and folder listing); if anything changed it reloads.
+  No watcher thread is needed.
+- Search: in-memory, case-insensitive, all terms must match; results are grouped by node with
+  the matching passages (doc, line, snippet). Memory search uses SQLite FTS5 (trigram) when the
+  SQLite backend is selected and an equivalent scan for Markdown; final matching is shared so
+  both backends return the same results.
+- `as_of` (planned): replay event logs only up to a date for point-in-time questions.
+
+### 2.7 Write safety (applies to every write tool)
+
+- Disabled unless `[write] enabled = true`; per-type, per-doc, per-caller allow-lists.
+- `dry_run`: returns the list of files and a unified diff; nothing is written.
+- Atomic transaction: stage every file as a temp file next to the target, re-check each
+  target's mtime and hash right before commit, then rename all; if anything fails, restore from
+  the staged backups. All-or-nothing across files.
+- Conflict detection: a target changed since it was read -> the write is refused.
+- Audit log (JSONL): time, actor, caller tag, tool, target ids, files with before/after hash.
+- Delete means archive (status change or archive section); real removal needs `purge = true`,
+  a type that allows it, and the confirmation token returned by the dry run.
+- Event logs are only ever appended to.
+- Paths are resolved inside the workspace; `..`, absolute paths and symlinks are refused.
+
+### 2.8 Memory store and backends
+
+Memory entries: `id, owner, text, tags, date, created, updated, status (active|archived),
+source, reason, expires?`. Owners are graph nodes (any configured owner type).
+
+| backend | storage | good for | trade-offs |
+|---|---|---|---|
+| `markdown` | one file per owner in a configured folder; entries as `- DATE text` with a JSON comment holding the metadata; Active and Archived sections | review in git, human reading, small to medium volume | slower search on very large stores; file-level locking |
+| `sqlite` | one table + FTS5 trigram index, WAL mode, transactions | large volume, fast search, many writers | binary file (export for review), not diff-friendly |
+
+- Switching: `seogo migrate --from markdown:./memories --to sqlite:./memories.db` (and back).
+  Refuses a non-empty target unless `--merge` (by id, newer `updated` wins, conflicts reported)
+  or `--force`; `--dry-run` shows counts and differences; the source is never deleted; after
+  writing, counts and per-entry hashes are verified. Refuses while a server holds the store.
+- Round trip markdown -> sqlite -> markdown is byte-identical after normalisation: entries sorted
+  by (date, created, id), Active before Archived, LF line endings, metadata JSON with fixed key
+  order.
+- `seogo import`: reads legacy Markdown memory files (bullets under `##` sections, optional
+  `YYYY-MM-DD` prefix, placeholder lines skipped by regex) and records `source = <path>:<line>`
+  for every entry. `--dry-run` reports per-owner counts and unparsed lines.
+- `seogo export`: writes the configured store as Markdown to a folder.
+
+### 2.9 Server runtime
+
+- Transports: Streamable HTTP on `127.0.0.1` (shared, one per machine and workspace) and stdio
+  (development, tests, single-client setups).
+- Auth: random token generated on first start, stored outside the workspace; accepted as a URL
+  path segment (`/mcp/<token>`) for clients that can only store a URL, or as a Bearer header.
+- Single instance per workspace: exclusive lock file + port bind check.
+- Concurrency: one process; reads use an immutable snapshot, writes go through one queue.
+  File locks and hash checks remain for writers outside the server (CLI, humans).
+- `seogo status` / `GET /health/<token>`: version, workspace, uptime, last reload, node counts,
+  last error.
+- Autostart helpers print the OS command (Task Scheduler, launchd, systemd user unit); seogo
+  does not change system settings itself.
+
+### 2.10 Git
+
+`seogo commit [--dry-run]` (CLI only): commits exactly the paths seogo changed since the last
+commit point (from the audit log) with `git commit --only`, skips files that were edited by
+someone else afterwards (hash differs from the audit log), refuses during merge/rebase or on a
+detached HEAD, and writes a message summarised from the audit log. It never pushes.
+
+## 3. Context layer
+
+**bundle(name, target, people?, include?)** returns one Markdown text with everything a
+session needs, defined in config:
+
+- a target node (e.g. a room) and its main doc;
+- members reached through relations (`members = ["<-in_room"]`) or all nodes of a type,
+  filtered (`member_where`), optionally picked by the caller (`pick = true` + `people`);
+- per-member docs in order, optional docs on request, active memories;
+- rule sections (`sections` nodes) to prepend;
+- validation: `require_docs`, `min_members`, `count_pattern`, `consistent_with` (the members
+  listed in a file must equal the members computed from the source of truth; otherwise the
+  bundle fails with "regenerate needed" instead of serving stale context);
+- exact output templates (`intro`, `item_heading`, `doc_heading`, `footer`) so a bundle can
+  reproduce an existing script's output byte for byte.
+
+Cases inside a bundle are chosen by a filter on the target (`when`), so one bundle name can
+serve different kinds of rooms.
+
+## 4. Persona layer
+
+Personas are first-class, but their shape is still configuration (a preset ships a default).
+
+| concept | generic definition |
+|---|---|
+| identity | docs named in the preset (e.g. `IDENTITY.md`), fields from frontmatter/regex |
+| personality and voice | docs (e.g. `SOUL.md`); optional extracted fields (language, emoji) |
+| memory | memory store entries owned by the persona; legacy memory docs readable during migration |
+| membership | groups (team, room, class) via relations; leads and reports-to via filters |
+| relations | any configured relation: teammates, advisors, authored wiki pages |
+| resources | registered files (avatar, photos, attachments) with hash, size, type, description |
+| state | `active`, `dormant`, `left`, `returned` - mapped from event-log ops or a status field |
+| templates | files rendered on create (`{id}`, `{name}`, ...) |
+
+Persona tools:
+
+| tool | args | returns |
+|---|---|---|
+| `persona_get_many` | `ids?` or `where`, `fields?`, `docs?` | personas with selected fields/docs |
+| `node_create` | `type, fields, docs?, actor, dry_run?` | new id, changed files, diff |
+| `node_update` | `id, fields?, docs?, actor, dry_run?` | changed files, diff |
+| `node_replace` | `id, fields, docs, actor, dry_run?` | changed files, diff |
+| `node_delete` | `id, reason, purge?, confirm?, actor, dry_run?` | archived (default) or purged |
+| `node_restore` | `id, fields?, actor, dry_run?` | restored |
+| `resource_register` | `owner, kind, path or source+mode(copy/link), description?, actor, dry_run?` | metadata |
+| `resource_update` | `id, description?, replace_with?, actor, dry_run?` | metadata |
+| `resource_delete` | `id, reason, purge?, confirm?, actor, dry_run?` | archived or purged |
+| `resource_list` / `resource_get` | `owner?, kind?, status?` / `id` | metadata and absolute path (no binary) |
+
+For event-sourced persona types, create/update/delete/restore append the configured ops
+(`hire`/`change`/`leave`/`rehire` in a typical roster) instead of editing records. Cascading
+updates of generated views (marker blocks rendered from a row template) run inside the same
+transaction.
+
+## 5. Wiki layer
+
+An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> index.
+
+| part | design |
+|---|---|
+| raw sources | `wiki_ingest(path or text, title, origin)` stores the original under `raw/` unchanged, with `origin`, hash and date in frontmatter. Raw files are never edited |
+| pages | `wiki/<slug>.md` with frontmatter (`title`, `sources`, `updated`, `authors`, `tags`) |
+| links | `[[Page title]]` or `[[slug]]`, resolved by title/alias; backlinks are computed |
+| index | `wiki/index.md` regenerated on every page write (title, one-line summary, tags) |
+| log | `wiki/log.md` appended on every write (date, actor, page, action) |
+| history | audit log + git; `wiki_history(page)` lists entries with before/after hashes |
+| lint | broken links, orphan pages, stale pages (older than their sources, or `review_after` passed), claims without sources (sentences or bullets in sections marked as claims without a `[^src]` footnote), contradiction candidates (same subject with differing numbers/dates across pages) |
+
+Wiki tools: `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_delete` (archive),
+`wiki_page_get` (with backlinks), `wiki_lint`, `wiki_history`; search and related are the core
+tools.
+
+Personas and the wiki share the graph: pages record `authors` (persona ids) -> relation
+`authored`; memory entries can cite pages (`source = wiki:<slug>`) -> relation `cites`; pages can
+link to personas with `[[persona name]]`.
+
+## 6. Tool summary
+
+| tool | args | returns | writes |
+|---|---|---|---|
+| `list_types` | - | types, counts, fields, relations, bundles | |
+| `get` | `id, type?, fields?, docs?` | node, requested docs, relation summary; candidates if ambiguous | |
+| `query` | `type, where?, fields?, limit?, as_of?` | nodes | |
+| `search` | `text, type?, where?, limit?` | nodes with passages | |
+| `related` | `id, relation?, depth?` | connected nodes with relation, direction and depth | |
+| `bundle` | `name, target, people?, include?` | Markdown | |
+| `check` | - | errors and warnings | |
+| `memory_add` | `owner, text, tags?, date?, expires?, actor, dry_run?` | entry | yes |
+| `memory_update` | `id, text, actor, dry_run?` | new entry + archived old (append mode) | yes |
+| `memory_forget` | `id, reason, actor, dry_run?` | archived entry | yes |
+| `memory_list` | `owner?, status?, tag?, since?` | entries | |
+| `memory_search` | `text, owner?, include_archived?` | entries | |
+| persona / resource tools | see section 4 | | yes |
+| wiki tools | see section 5 | | yes |
+
+CLI: `seogo serve [--http|--stdio]`, `seogo check`, `seogo bundle`, `seogo import`,
+`seogo export`, `seogo migrate`, `seogo memory review`, `seogo commit`, `seogo status`,
+`seogo service install|uninstall` (prints commands), `seogo aliases` (helper for leak checks).
+
+## 7. Repository hygiene
+
+- License: MIT OR Apache-2.0.
+- Tests use small fake fixtures only. Comparisons against a real workspace live in a separate
+  test that is disabled unless an environment variable points at that workspace.
+- A leak check (local paths, tokens, e-mail addresses, non-fixture non-English text, and an
+  optional private deny-list file) runs in CI and before every commit.
+- CI builds and tests on Windows, macOS and Linux.

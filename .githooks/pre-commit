@@ -1,0 +1,9 @@
+#!/bin/sh
+# Enable with: git config core.hooksPath .githooks
+if command -v uv >/dev/null 2>&1; then
+  exec uv run --no-project python scripts/leakcheck.py --staged
+fi
+for p in python3 python; do
+  if "$p" -c "import sys" >/dev/null 2>&1; then exec "$p" scripts/leakcheck.py --staged; fi
+done
+echo "pre-commit: python not found (install uv or python 3)"; exit 1
