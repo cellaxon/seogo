@@ -440,10 +440,12 @@ pub struct WriteOpts<'a> {
 }
 
 fn run(ws: &Workspace, cfg: &Config, plan: Plan, o: &WriteOpts, tool: &str, target: String) -> Result<Value, String> {
+    // the global switch applies to the wiki too ([wiki] read_only is checked by each tool)
+    if !cfg.write.enabled {
+        return Err("writes are disabled ([write] enabled = false)".into());
+    }
     let wo = crate::write::Opts { caller: o.caller, tool, dry_run: o.dry_run, confirm: o.confirm };
-    let mut cfg2 = cfg.clone();
-    cfg2.write.enabled = true;
-    crate::write::finish(ws, &cfg2, plan, &wo, tool, vec![target], None)
+    crate::write::finish(ws, cfg, plan, &wo, tool, vec![target], None)
 }
 
 pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, o: &WriteOpts) -> Result<Value, String> {

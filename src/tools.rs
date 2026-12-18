@@ -60,6 +60,13 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     if let Some(m) = &s.cfg.memory {
         names.push(m.node_type.clone());
     }
+    if let Some(w) = &s.cfg.wiki {
+        names.push(w.node_type.clone());
+    }
+    if let Some(r) = &s.cfg.resources {
+        names.push(r.node_type.clone());
+    }
+    names.dedup();
     for name in names {
         let nodes: Vec<&Node> = s.graph.of_type(&name).map(|(_, n)| n).collect();
         let mut fields: Vec<String> = nodes.iter().flat_map(|n| n.fields.keys().cloned()).collect();
@@ -68,7 +75,15 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         let desc = s.cfg.types.iter().find(|t| t.name == name).map(|t| t.description.clone()).unwrap_or_default();
         types.push(json!({"name": name, "description": desc, "count": nodes.len(), "fields": fields}));
     }
-    let rels: Vec<Value> = s.cfg.relations.iter().map(|r| json!({"name": r.name(), "from": r.ends().0, "to": r.ends().1})).collect();
+    let mut rels: Vec<Value> = s.cfg.relations.iter().map(|r| json!({"name": r.name(), "from": r.ends().0, "to": r.ends().1})).collect();
+    // relations seogo adds by itself
+    if let Some(w) = &s.cfg.wiki {
+        rels.push(json!({"name": "links_to", "from": w.node_type, "to": w.node_type, "builtin": true}));
+    }
+    if let Some(r) = &s.cfg.resources {
+        let owners: Vec<String> = r.kinds.iter().flat_map(|k| k.owner_types.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        rels.push(json!({"name": "resource_of", "from": r.node_type, "to": owners, "builtin": true}));
+    }
     let bundles: Vec<Value> = s.cfg.bundles.iter().map(|b| json!({"name": b.name, "target": b.target, "description": b.description})).collect();
     Ok(json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64}))
 }
@@ -142,23 +157,33 @@ pub fn related(ws: &Workspace, id: &str, relation: Option<&str>, depth: usize) -
     let s = snap(ws)?;
     let g = &s.graph;
     let start = bundle::resolve(g, id, &[])?;
-    let mut seen = vec![start];
+    // "name" = outgoing edges of that relation, "<-name" = incoming, none = both
+    let (rel, dir) = match relation {
+        Some(r) => match r.strip_prefix("<-") {
+            Some(x) => (Some(x), Some(false)),
+            None => (Some(r), Some(true)),
+        },
+        None => (None, None),
+    };
+    let mut seen = std::collections::HashSet::from([start]);
     let mut frontier = vec![start];
     let mut out = Vec::new();
-    for d in 1..=depth.max(1) {
+    for d in 1..=depth.clamp(1, 10) {
+        if frontier.is_empty() {
+            break;
+        }
         let mut next = Vec::new();
         for &n in &frontier {
             let edges = g.out[n].iter().map(|e| (e, true)).chain(g.inc[n].iter().map(|e| (e, false)));
             for (&e, outgoing) in edges {
                 let ed = &g.edges[e];
-                if relation.is_some_and(|r| r != ed.rel) {
+                if rel.is_some_and(|r| r != ed.rel) || dir.is_some_and(|o| o != outgoing) {
                     continue;
                 }
                 let other = if outgoing { ed.to } else { ed.from };
-                if seen.contains(&other) {
+                if !seen.insert(other) {
                     continue;
                 }
-                seen.push(other);
                 next.push(other);
                 let o = &g.nodes[other];
                 out.push(json!({"type": o.ty, "id": o.id, "label": o.label, "status": o.get_str("status"), "relation": ed.rel, "direction": if outgoing {"out"} else {"in"}, "depth": d, "via": g.nodes[n].id}));
@@ -256,19 +281,12 @@ pub fn memory_add(
     if let Some(m) = svc.list(Some(&owner), &ListFilter::default())?.into_iter().find(|m| m.date == day && norm(&m.text) == norm(text)) {
         return Ok(json!({"duplicate": true, "item": m}));
     }
+    // the same checks for dry runs and real writes; one write with the expiry
+    let item = svc.plan_add(&owner, text, tags, Some(&day), expires, source)?;
     if dry_run {
-        return Ok(json!({"dry_run": true, "would_add": {"owner": owner, "text": text.trim(), "tags": tags, "date": day}}));
+        return Ok(json!({"dry_run": true, "would_add": item}));
     }
-    let mut item = svc.add(&owner, text, tags, Some(&day), source)?;
-    if let Some(x) = expires.filter(|x| !x.is_empty()) {
-        if !crate::util::is_date(x) {
-            return Err("expires must be YYYY-MM-DD".into());
-        }
-        let mut upd = item.clone();
-        upd.expires = x.to_string();
-        svc.backend.apply(&owner, &[crate::memory::Change::Replace { item: upd.clone(), expected_updated: item.updated.clone() }])?;
-        item = upd;
-    }
+    svc.insert(&item)?;
     ws.invalidate();
     Ok(json!({"item": item}))
 }
@@ -276,22 +294,20 @@ pub fn memory_add(
 pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool) -> Result<Value, String> {
     refuse_secrets(text, &secret_patterns(ws))?;
     let svc = memsvc(ws)?;
+    let (new, old) = svc.update_opt(id, text, dry_run)?;
     if dry_run {
-        let old = svc.backend.get(id)?.ok_or_else(|| format!("memory {id} not found"))?;
-        return Ok(json!({"dry_run": true, "mode": svc.update_mode, "old": old, "new_text": text.trim()}));
+        return Ok(json!({"dry_run": true, "mode": svc.update_mode, "item": new, "archived": old}));
     }
-    let (new, old) = svc.update(id, text)?;
     ws.invalidate();
     Ok(json!({"item": new, "archived": old}))
 }
 
 pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool) -> Result<Value, String> {
     let svc = memsvc(ws)?;
+    let item = svc.forget_opt(id, reason, dry_run)?;
     if dry_run {
-        let old = svc.backend.get(id)?.ok_or_else(|| format!("memory {id} not found"))?;
-        return Ok(json!({"dry_run": true, "would_archive": old, "reason": reason}));
+        return Ok(json!({"dry_run": true, "would_archive": item}));
     }
-    let item = svc.forget(id, reason)?;
     ws.invalidate();
     Ok(json!({"archived": item}))
 }

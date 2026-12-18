@@ -29,23 +29,54 @@ pub fn due(now_secs: i64, offset_hours: i32, at_min: u32, window_min: u32, last_
     if min >= at_min && min < at_min + window_min.max(1) && last_day != Some(day.as_str()) { Some(day) } else { None }
 }
 
-/// Run a hook command (argv) with one environment variable; never through a shell.
-pub fn run_hook(argv: &[String], var: &str, value: &str) -> Result<i32, String> {
+/// Longest a hook may run before it is stopped.
+pub const HOOK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// Hooks running at the same time; more are dropped with a warning.
+const MAX_HOOKS: usize = 2;
+static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Run a hook command (argv) in the workspace with one environment variable;
+/// never through a shell; stopped after `HOOK_TIMEOUT`. Ok(exit code).
+pub fn run_hook(root: &Path, argv: &[String], var: &str, value: &str) -> Result<i32, String> {
     let Some((cmd, args)) = argv.split_first() else { return Ok(0) };
-    let status =
-        std::process::Command::new(cmd).args(args).env(var, value).stdin(std::process::Stdio::null()).status().map_err(|e| format!("hook {cmd}: {e}"))?;
-    Ok(status.code().unwrap_or(-1))
+    let mut child = std::process::Command::new(cmd)
+        .args(args)
+        .current_dir(root)
+        .env(var, value)
+        .stdin(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("hook {cmd}: {e}"))?;
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(st) = child.try_wait().map_err(|e| format!("hook {cmd}: {e}"))? {
+            return Ok(st.code().unwrap_or(-1));
+        }
+        if start.elapsed() > HOOK_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("hook {cmd}: stopped after {}s", HOOK_TIMEOUT.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
 }
 
-/// Fire-and-forget hook in a background thread.
-pub fn spawn_hook(argv: Vec<String>, var: &'static str, value: String) {
+/// Fire-and-forget hook in a background thread (at most `MAX_HOOKS` at once).
+pub fn spawn_hook(root: &Path, argv: Vec<String>, var: &'static str, value: String) {
+    use std::sync::atomic::Ordering;
     if argv.is_empty() {
         return;
     }
+    if RUNNING.fetch_add(1, Ordering::SeqCst) >= MAX_HOOKS {
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
+        eprintln!("seogo: hook {} skipped: {MAX_HOOKS} hooks are already running", argv[0]);
+        return;
+    }
+    let root = root.to_path_buf();
     std::thread::spawn(move || {
-        if let Err(e) = run_hook(&argv, var, &value) {
+        if let Err(e) = run_hook(&root, &argv, var, &value) {
             eprintln!("seogo: {e}");
         }
+        RUNNING.fetch_sub(1, Ordering::SeqCst);
     });
 }
 
@@ -55,6 +86,11 @@ fn state_path(root: &Path) -> std::path::PathBuf {
 
 /// One scheduler tick: commit if due. Returns the result when a run happened.
 pub fn tick(ws: &Workspace, now_secs: i64) -> Option<Value> {
+    tick_with(ws, now_secs, false)
+}
+
+/// Like `tick`; `allow_hooks` runs `[hooks] on_commit` afterwards.
+pub fn tick_with(ws: &Workspace, now_secs: i64, allow_hooks: bool) -> Option<Value> {
     let cfg = ws.config().ok()?;
     let sc = cfg.commit.schedule.as_ref().filter(|s| s.enabled)?;
     let at = parse_hhmm(&sc.at).ok()?;
@@ -71,15 +107,17 @@ pub fn tick(ws: &Workspace, now_secs: i64) -> Option<Value> {
     let _ = std::fs::write(&sp, json!({"last_day": day, "result": result}).to_string());
     let entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
     let _ = crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry);
-    spawn_hook(cfg.hooks.on_commit.clone(), "SEOGO_COMMIT_RESULT", result.to_string());
+    if allow_hooks {
+        spawn_hook(&ws.root, cfg.hooks.on_commit.clone(), "SEOGO_COMMIT_RESULT", result.to_string());
+    }
     Some(result)
 }
 
 /// Background scheduler thread (checks every 30 seconds).
-pub fn start(ws: Arc<Workspace>) {
+pub fn start(ws: Arc<Workspace>, allow_hooks: bool) {
     std::thread::spawn(move || {
         loop {
-            let _ = tick(&ws, util::now_secs());
+            let _ = tick_with(&ws, util::now_secs(), allow_hooks);
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
     });

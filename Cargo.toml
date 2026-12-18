@@ -11,6 +11,7 @@ repository = "https://github.com/cellaxon/seogo"
 
 [dependencies]
 axum = "0.8.9"
+getrandom = "0.3"
 regex = "1.13.2"
 rmcp = { version = "3.16.0", features = ["server", "transport-io", "macros", "transport-streamable-http-server"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }

@@ -67,11 +67,37 @@ pub fn issue_room_token(cfg: &Config, room: &str) -> Result<String, String> {
     }
     let token = crate::server::random_token();
     map.insert(token.clone(), room.to_string());
-    if let Some(d) = std::path::Path::new(&path).parent() {
+    write_private(std::path::Path::new(&path), toml::to_string(&map).map_err(|e| e.to_string())?.as_bytes())?;
+    Ok(token)
+}
+
+/// Write a secret file readable only by its owner (0600 on Unix; per-user
+/// folders such as %APPDATA% are already private on Windows).
+pub fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    std::fs::write(&path, toml::to_string(&map).map_err(|e| e.to_string())?).map_err(|e| format!("{path}: {e}"))?;
-    Ok(token)
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    let mut f = o.open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    f.write_all(data).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Compare secrets without an early exit on the first differing byte.
+pub fn same_secret(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 pub fn authorize(cfg: &Config, r: &Request) -> Result<Caller, String> {
@@ -86,7 +112,9 @@ pub fn authorize(cfg: &Config, r: &Request) -> Result<Caller, String> {
         match r.room_token {
             Some(t) if tokens.get(t).is_some_and(|x| x == &room) => role = grant.role.clone(),
             Some(_) => return Err(format!("room token does not match room {room}")),
-            None if r.write && r.group != "memory" => return Err(format!("room {room} must send its room_token for this tool")),
+            None if r.write && !grant.token_optional.iter().any(|g| g == r.group) => {
+                return Err(format!("room {room} must send its room_token for this tool"));
+            }
             None => {}
         }
     }

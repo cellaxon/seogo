@@ -40,6 +40,23 @@ impl Filter {
             Value::Array(items) => return Ok(Filter::All(items.iter().map(Self::from_value).collect::<Result<_, _>>()?)),
             _ => return Err(format!("filter must be an object, got {v}")),
         };
+        const KEYS: [&str; 11] = ["field", "all", "any", "not", "eq", "ne", "in", "matches", "exists", "contains", "_"];
+        // short form: {"status": "active", "team": {"in": ["a", "b"]}}
+        if !obj.is_empty() && obj.keys().all(|k| !KEYS.contains(&k.as_str())) {
+            let mut list = Vec::new();
+            for (field, val) in obj {
+                list.push(match val {
+                    Value::Object(ops) => {
+                        let mut o = ops.clone();
+                        o.insert("field".into(), Value::String(field.clone()));
+                        Self::from_value(&Value::Object(o))?
+                    }
+                    Value::Array(items) => Filter::In(field.clone(), items.clone()),
+                    v => Filter::Eq(field.clone(), v.clone()),
+                });
+            }
+            return Ok(if list.len() == 1 { list.pop().unwrap() } else { Filter::All(list) });
+        }
         let mut parts = Vec::new();
         let field = obj.get("field").map(value_str);
         for (k, val) in obj {

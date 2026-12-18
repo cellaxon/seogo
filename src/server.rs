@@ -1,8 +1,10 @@
 //! MCP server (stdio or shared loopback HTTP), token, status, autostart
 //! service commands and the interactive `seogo init`.
 //!
-//! The server never runs shell commands and never opens network
-//! connections; HTTP listens on 127.0.0.1 only.
+//! The server never opens network connections; HTTP listens on 127.0.0.1
+//! only and checks the Host header. It runs commands only when the owner
+//! opts in: `[commit.schedule]` runs git, and `[hooks]` run only with
+//! `serve --allow-hooks` (argv, no shell, in the workspace, with a timeout).
 
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
@@ -11,38 +13,21 @@ use crate::{tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{ServerCapabilities, ServerConfig},
+    model::{Implementation, ServerCapabilities, ServerConfig},
     schemars, tool, tool_handler, tool_router,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use std::io::{BufRead, Read as _};
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 // ------------------------------------------------------------------ tokens
 
+/// 24 random bytes from the operating system's CSPRNG, as hex.
 pub fn random_token() -> String {
     let mut buf = [0u8; 24];
-    let filled = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).is_ok();
-    if !filled {
-        // Windows: mix several high-entropy sources through SHA-256.
-        let mut seed = String::new();
-        for _ in 0..4 {
-            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            let addr = &seed as *const String as usize;
-            let rs = std::collections::hash_map::RandomState::new();
-            use std::hash::{BuildHasher, Hasher};
-            let mut h = rs.build_hasher();
-            h.write_u128(t);
-            seed.push_str(&format!("{t}-{}-{addr}-{}-", std::process::id(), h.finish()));
-            std::thread::yield_now();
-        }
-        let d = crate::txn::sha256(seed.as_bytes());
-        for (i, b) in buf.iter_mut().enumerate() {
-            *b = u8::from_str_radix(&d[i * 2..i * 2 + 2], 16).unwrap_or(0);
-        }
-    }
+    getrandom::fill(&mut buf).expect("the operating system random number generator failed");
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -55,10 +40,7 @@ pub fn load_or_create_token(token_file: &str) -> Result<String, String> {
         }
     }
     let t = random_token();
-    if let Some(d) = Path::new(&path).parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    std::fs::write(&path, &t).map_err(|e| format!("{path}: {e}"))?;
+    perms::write_private(Path::new(&path), t.as_bytes())?;
     Ok(t)
 }
 
@@ -100,7 +82,9 @@ pub struct GetManyReq {
     pub ids: Vec<String>,
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
-    /// Filter object, e.g. {"status": "active", "team": {"in": ["a", "b"]}}.
+    /// Filter. Short form: {"status": "active", "team": {"in": ["a", "b"]}} (all must hold).
+    /// Long form: {"all": [{"field": "status", "eq": "active"}, {"any": [...]}, {"not": {...}}]};
+    /// operators eq, ne, in, matches (regex), exists, contains.
     #[serde(default)]
     pub filter: Option<Value>,
     #[serde(default)]
@@ -115,6 +99,7 @@ pub struct GetManyReq {
 pub struct QueryReq {
     #[serde(rename = "type")]
     pub ty: String,
+    /// Filter, e.g. {"status": "active"} or {"all": [{"field": "team", "in": ["a"]}]} (see get_many).
     #[serde(default)]
     pub filter: Option<Value>,
     #[serde(default)]
@@ -128,6 +113,7 @@ pub struct SearchReq {
     pub text: String,
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
+    /// Filter on the matching nodes (see get_many).
     #[serde(default)]
     pub filter: Option<Value>,
     #[serde(default)]
@@ -137,9 +123,10 @@ pub struct SearchReq {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RelatedReq {
     pub id: String,
-    /// Relation name; "<-name" follows it backwards. Default: all relations.
+    /// Relation name (outgoing edges); "<-name" follows it backwards. Default: all relations, both directions.
     #[serde(default)]
     pub relation: Option<String>,
+    /// Steps to follow (1-10, default 1).
     #[serde(default)]
     pub depth: Option<usize>,
 }
@@ -289,7 +276,7 @@ pub struct ResRegisterReq {
     /// Workspace-relative path (link kinds).
     #[serde(default)]
     pub path: Option<String>,
-    /// Absolute source file to copy (copy kinds).
+    /// File to copy (copy kinds): workspace-relative, or absolute inside `[resources] import_roots`.
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
@@ -408,6 +395,7 @@ pub struct IngestReq {
 #[derive(Clone)]
 pub struct Seogo {
     ws: Arc<Workspace>,
+    allow_hooks: bool,
     tool_router: ToolRouter<Self>,
 }
 
@@ -417,7 +405,17 @@ fn out(v: Result<Value, String>) -> Result<String, String> {
 
 impl Seogo {
     pub fn new(ws: Arc<Workspace>) -> Self {
-        Seogo { ws, tool_router: Self::tool_router() }
+        Self::with_hooks(ws, false)
+    }
+
+    /// `allow_hooks`: run `[hooks] on_change` (only with `serve --allow-hooks`).
+    pub fn with_hooks(ws: Arc<Workspace>, allow_hooks: bool) -> Self {
+        Seogo { ws, allow_hooks, tool_router: Self::tool_router() }
+    }
+
+    /// Reads need the "read" group in the caller's role (the default role here).
+    fn read(&self, node_type: Option<&str>) -> Result<(), String> {
+        self.auth("read", node_type, &Who::default(), false).map(|_| ())
     }
 
     fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
@@ -444,9 +442,10 @@ impl Seogo {
     fn changed(&self, caller: &Caller, tool: &str, detail: &Value) {
         if let Ok(cfg) = self.ws.config()
             && !cfg.hooks.on_change.is_empty()
+            && self.allow_hooks
         {
             let v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
-            crate::schedule::spawn_hook(cfg.hooks.on_change.clone(), "SEOGO_CHANGE", v.to_string());
+            crate::schedule::spawn_hook(&self.ws.root, cfg.hooks.on_change.clone(), "SEOGO_CHANGE", v.to_string());
         }
     }
 
@@ -464,31 +463,37 @@ impl Seogo {
 impl Seogo {
     #[tool(description = "List node types, relations, bundles and counts. Start here.")]
     fn list_types(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
+        self.read(None)?;
         out(tools::list_types(&self.ws))
     }
 
     #[tool(description = "Get one node by id or alias, with fields, relations and selected docs.")]
     fn get(&self, Parameters(r): Parameters<GetReq>) -> Result<String, String> {
+        self.read(r.ty.as_deref())?;
         out(tools::get(&self.ws, &r.id, r.ty.as_deref(), &r.fields, &r.docs))
     }
 
     #[tool(description = "Get several nodes by ids or by a filter.")]
     fn get_many(&self, Parameters(r): Parameters<GetManyReq>) -> Result<String, String> {
+        self.read(r.ty.as_deref())?;
         out(tools::get_many(&self.ws, &r.ids, r.ty.as_deref(), r.filter.as_ref(), &r.fields, &r.docs, r.limit.unwrap_or(50)))
     }
 
     #[tool(description = "Filter nodes of a type by fields.")]
     fn query(&self, Parameters(r): Parameters<QueryReq>) -> Result<String, String> {
+        self.read(Some(&r.ty))?;
         out(tools::query(&self.ws, &r.ty, r.filter.as_ref(), &r.fields, r.limit.unwrap_or(100)))
     }
 
     #[tool(description = "Full-text search over all docs (every term must match); returns passages with line numbers.")]
     fn search(&self, Parameters(r): Parameters<SearchReq>) -> Result<String, String> {
+        self.read(r.ty.as_deref())?;
         out(tools::search(&self.ws, &r.text, r.ty.as_deref(), r.filter.as_ref(), r.limit.unwrap_or(10)))
     }
 
     #[tool(description = "Nodes related to a node (both directions), optionally one relation and depth.")]
     fn related(&self, Parameters(r): Parameters<RelatedReq>) -> Result<String, String> {
+        self.read(None)?;
         out(tools::related(&self.ws, &r.id, r.relation.as_deref(), r.depth.unwrap_or(1)))
     }
 
@@ -496,11 +501,13 @@ impl Seogo {
         description = "Render a context bundle (e.g. everything a room needs before speaking) as one text. Use once per session instead of reading files one by one."
     )]
     fn bundle(&self, Parameters(r): Parameters<BundleReq>) -> Result<String, String> {
+        self.read(None)?;
         tools::bundle(&self.ws, &r.name, &r.target, &r.people, &r.include)
     }
 
     #[tool(description = "Load everything and run all consistency checks.")]
     fn check(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
+        self.read(None)?;
         out(tools::check(&self.ws))
     }
 
@@ -537,11 +544,13 @@ impl Seogo {
 
     #[tool(description = "List memory entries (active by default) of one owner or all.")]
     fn memory_list(&self, Parameters(r): Parameters<MemListReq>) -> Result<String, String> {
+        self.read(None)?;
         out(tools::memory_list(&self.ws, r.owner.as_deref(), &r.filter))
     }
 
     #[tool(description = "Search memory entries.")]
     fn memory_search(&self, Parameters(r): Parameters<MemSearchReq>) -> Result<String, String> {
+        self.read(None)?;
         out(tools::memory_search(&self.ws, &r.text, r.owner.as_deref(), r.include_archived))
     }
 
@@ -624,31 +633,37 @@ impl Seogo {
 
     #[tool(description = "List resources (absolute paths, existence) by owner/kind/status.")]
     fn resource_list(&self, Parameters(r): Parameters<ResListReq>) -> Result<String, String> {
+        self.read(None)?;
         out(write::resource_list(&self.ws, r.owner.as_deref(), r.kind.as_deref(), r.status.as_deref()))
     }
 
     #[tool(description = "One resource with hash verification.")]
     fn resource_get(&self, Parameters(r): Parameters<IdReq>) -> Result<String, String> {
+        self.read(None)?;
         out(write::resource_get(&self.ws, &r.id))
     }
 
     #[tool(description = "Wiki page with links and backlinks.")]
     fn wiki_page_get(&self, Parameters(r): Parameters<IdReq>) -> Result<String, String> {
+        self.read(None)?;
         out(wiki::page_get(&self.ws, &r.id))
     }
 
     #[tool(description = "List wiki pages.")]
     fn wiki_page_list(&self, Parameters(r): Parameters<PageListReq>) -> Result<String, String> {
+        self.read(None)?;
         out(wiki::page_list(&self.ws, r.prefix.as_deref()))
     }
 
     #[tool(description = "Lint the wiki: broken links, orphans, stale pages, contradiction candidates, unsourced numbers.")]
     fn wiki_lint(&self, Parameters(r): Parameters<LintReq>) -> Result<String, String> {
+        self.read(None)?;
         out(wiki::lint_ws(&self.ws, r.limit.unwrap_or(50)))
     }
 
     #[tool(description = "Changes seogo made to a wiki page.")]
     fn wiki_history(&self, Parameters(r): Parameters<IdReq>) -> Result<String, String> {
+        self.read(None)?;
         out(wiki::history(&self.ws, &r.id))
     }
 
@@ -693,7 +708,9 @@ impl Seogo {
 impl ServerHandler for Seogo {
     fn get_info(&self) -> ServerConfig {
         let extra = self.ws.config().map(|c| c.settings.instructions.clone()).unwrap_or_default();
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(format!(
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("seogo", env!("CARGO_PKG_VERSION")))
+            .with_instructions(format!(
             "seogo: context, personas, memory and wiki over plain files. Start with list_types; use bundle for a room or session context in one call. Writes take room, room_token, actor and support dry_run.\n{extra}"
         ))
     }
@@ -712,6 +729,28 @@ fn instance_paths(ws: &Workspace) -> (PathBuf, PathBuf) {
 }
 
 pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
+    run_with(ws, http, port, false)
+}
+
+/// Largest MCP or HTTP request body accepted (bytes).
+pub const MAX_BODY: usize = 4 * 1024 * 1024;
+
+/// Refuse requests whose Host is not this loopback server (DNS rebinding).
+fn host_ok(headers: &axum::http::HeaderMap, port: u16) -> bool {
+    let Some(h) = headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok()) else { return false };
+    let h = h.to_ascii_lowercase();
+    ["127.0.0.1", "localhost", "[::1]"].iter().any(|n| h == *n || h == format!("{n}:{port}"))
+}
+
+fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| perms::same_secret(t.trim(), token))
+}
+
+pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, allow_hooks: bool) -> Result<(), String> {
     let cfg = ws.config()?;
     let port = port.unwrap_or(cfg.server.port);
     let ws = Arc::new(ws);
@@ -722,7 +761,7 @@ pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
     if !http {
         return rt.block_on(async move {
             use rmcp::ServiceExt;
-            let svc = Seogo::new(ws).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
+            let svc = Seogo::with_hooks(ws, allow_hooks).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
             svc.waiting().await.map_err(|e| e.to_string())?;
             Ok(())
         });
@@ -743,7 +782,8 @@ pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
         let ws2 = ws.clone();
-        let service = StreamableHttpService::new(move || Ok(Seogo::new(ws2.clone())), Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
+        let service =
+            StreamableHttpService::new(move || Ok(Seogo::with_hooks(ws2.clone(), allow_hooks)), Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
         let ws3 = ws.clone();
         let health = move || {
             let ws = ws3.clone();
@@ -761,12 +801,46 @@ pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
             let ws = ws4.clone();
             async move { bundle_endpoint(&ws, &q) }
         };
+        // the same endpoints with the token in an Authorization: Bearer header
+        let bearer_token = token.clone();
+        let bearer = axum::Router::new()
+            .route("/health", axum::routing::get(health.clone()))
+            .route("/bundle", axum::routing::get(bundle.clone()))
+            .nest_service("/mcp", service.clone())
+            .route_layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let ok = bearer_ok(req.headers(), &bearer_token);
+                async move {
+                    use axum::response::IntoResponse;
+                    if ok { next.run(req).await } else { (axum::http::StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response() }
+                }
+            }));
         let app = axum::Router::new()
             .route(&format!("/health/{token}"), axum::routing::get(health))
             .route(&format!("/bundle/{token}"), axum::routing::get(bundle))
-            .nest_service(&format!("/mcp/{token}"), service);
+            .nest_service(&format!("/mcp/{token}"), service)
+            .merge(bearer)
+            .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
+            .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let host = host_ok(req.headers(), port);
+                let too_big = req
+                    .headers()
+                    .get(axum::http::header::CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .is_some_and(|n| n > MAX_BODY);
+                async move {
+                    use axum::response::IntoResponse;
+                    if !host {
+                        (axum::http::StatusCode::FORBIDDEN, "unexpected Host header").into_response()
+                    } else if too_big {
+                        (axum::http::StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response()
+                    } else {
+                        next.run(req).await
+                    }
+                }
+            }));
         if cfg.commit.schedule.as_ref().is_some_and(|s| s.enabled) {
-            crate::schedule::start(ws.clone());
+            crate::schedule::start(ws.clone(), allow_hooks);
             eprintln!("seogo: daily commit scheduled at {}", cfg.commit.schedule.as_ref().unwrap().at);
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;

@@ -83,6 +83,10 @@ pub struct RoleDef {
 pub struct RoomGrant {
     pub room: String,
     pub role: String,
+    /// Tool groups this room may use without its token (with the default role).
+    /// Empty (default): every write from this room needs the token.
+    #[serde(default)]
+    pub token_optional: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, Default)]

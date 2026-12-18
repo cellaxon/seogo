@@ -278,6 +278,14 @@ impl MemoryService {
     }
 
     pub fn add(&self, owner: &str, text: &str, tags: &[String], date: Option<&str>, source: &str) -> Result<MemoryItem, String> {
+        let item = self.plan_add(owner, text, tags, date, None, source)?;
+        self.backend.apply(owner, &[Change::Insert(item.clone())])?;
+        Ok(item)
+    }
+
+    /// Validate everything an add needs (writable store, text, tags, dates)
+    /// and return the entry that would be stored. Dry runs stop here.
+    pub fn plan_add(&self, owner: &str, text: &str, tags: &[String], date: Option<&str>, expires: Option<&str>, source: &str) -> Result<MemoryItem, String> {
         self.writable()?;
         safe_owner(owner)?;
         let text = self.check_text(text)?;
@@ -303,10 +311,19 @@ impl MemoryService {
             status: ACTIVE.into(),
             source: source.to_string(),
             reason: String::new(),
-            expires: String::new(),
+            expires: match expires.filter(|x| !x.is_empty()) {
+                Some(x) if util::is_date(x) => x.to_string(),
+                Some(x) => return Err(format!("expires must be YYYY-MM-DD, got {x}")),
+                None => String::new(),
+            },
         };
-        self.backend.apply(owner, &[Change::Insert(item.clone())])?;
         Ok(item)
+    }
+
+    /// Store a planned entry in one write.
+    pub fn insert(&self, item: &MemoryItem) -> Result<(), String> {
+        self.writable()?;
+        self.backend.apply(&item.owner, &[Change::Insert(item.clone())])
     }
 
     fn existing(&self, id: &str) -> Result<MemoryItem, String> {
@@ -319,6 +336,11 @@ impl MemoryService {
 
     /// Returns (current entry, archived previous entry if append mode).
     pub fn update(&self, id: &str, text: &str) -> Result<(MemoryItem, Option<MemoryItem>), String> {
+        self.update_opt(id, text, false)
+    }
+
+    /// `dry_run`: validate and return the result without writing.
+    pub fn update_opt(&self, id: &str, text: &str, dry_run: bool) -> Result<(MemoryItem, Option<MemoryItem>), String> {
         self.writable()?;
         let text = self.check_text(text)?;
         let old = self.existing(id)?;
@@ -327,7 +349,9 @@ impl MemoryService {
             let mut item = old.clone();
             item.text = text;
             item.updated = now;
-            self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated.clone() }])?;
+            if !dry_run {
+                self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated.clone() }])?;
+            }
             return Ok((item, None));
         }
         let new = MemoryItem {
@@ -344,12 +368,20 @@ impl MemoryService {
         archived.status = ARCHIVED.into();
         archived.reason = format!("superseded by {}", new.id);
         archived.updated = now;
-        self.backend.apply(&old.owner, &[Change::Replace { item: archived.clone(), expected_updated: old.updated.clone() }, Change::Insert(new.clone())])?;
+        if !dry_run {
+            self.backend
+                .apply(&old.owner, &[Change::Replace { item: archived.clone(), expected_updated: old.updated.clone() }, Change::Insert(new.clone())])?;
+        }
         Ok((new, Some(archived)))
     }
 
     /// Archive (never delete) an entry.
     pub fn forget(&self, id: &str, reason: &str) -> Result<MemoryItem, String> {
+        self.forget_opt(id, reason, false)
+    }
+
+    /// `dry_run`: validate and return the archived entry without writing.
+    pub fn forget_opt(&self, id: &str, reason: &str, dry_run: bool) -> Result<MemoryItem, String> {
         self.writable()?;
         let reason = reason.trim();
         if reason.is_empty() || reason.contains('\n') {
@@ -360,7 +392,9 @@ impl MemoryService {
         item.status = ARCHIVED.into();
         item.reason = reason.to_string();
         item.updated = util::now_rfc3339();
-        self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated }])?;
+        if !dry_run {
+            self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated }])?;
+        }
         Ok(item)
     }
 
