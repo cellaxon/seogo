@@ -400,7 +400,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             let mut ws = workspace()?;
             ws.hold_memory = false;
             let (is_err, text) = server::call_tool(ws, &tool, args)?;
-            println!("{text}");
+            // the tool's text exactly (a bundle ends with its own newline)
+            if text.ends_with('\n') {
+                print!("{text}");
+            } else {
+                println!("{text}");
+            }
             Ok(if is_err { 1 } else { 0 })
         }
         Cmd::Get { id, ty, docs } => {

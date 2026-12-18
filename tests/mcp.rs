@@ -529,6 +529,12 @@ fn cli_refuses_unknown_options_and_calls_tools() {
     let (code, out, _) = cli(&fx, &["call", "no_such_tool"]);
     assert_eq!(code, 1);
     assert!(serde_json::from_str::<Value>(out.trim()).unwrap()["error"]["code"].is_string(), "{out}");
+    // a bundle through the MCP tool is byte for byte the CLI bundle
+    let (_, via_cli, _) = cli(&fx, &["bundle", "room", "01"]);
+    let (code, via_mcp, err) = cli(&fx, &["call", "context_bundle", "--json", r#"{"name": "room", "id": "01", "max_bytes": 0}"#]);
+    assert_eq!(code, 0, "{err}");
+    assert!(via_cli.len() > 100);
+    assert_eq!(via_mcp, via_cli);
     // query lists nodes of one type
     let (code, out, err) = cli(&fx, &["query", "room", "--fields", "name"]);
     assert_eq!(code, 0, "{err}");
