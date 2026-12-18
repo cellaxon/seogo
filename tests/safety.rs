@@ -1,0 +1,195 @@
+//! Regression tests for release blockers: write safety, paths and transactions.
+mod common;
+use seogo::txn::{self, Context, Plan};
+
+fn ctx(root: &std::path::Path) -> Context<'_> {
+    Context { root, audit_log: ".seogo/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![] }
+}
+
+/// C-2: a diff over 20 KB of Korean text must not panic on a char boundary.
+#[test]
+fn long_multibyte_diff_does_not_panic() {
+    // 3-byte characters; 20000 is not a multiple of 3 so a byte cut lands mid-char
+    let before = "\u{AC00}".repeat(9000) + "\n";
+    let after = "\u{B098}".repeat(9000) + "\n";
+    let d = txn::diff(Some(before.as_bytes()), Some(after.as_bytes()));
+    assert!(d.ends_with("(diff truncated)\n"), "{}", &d[d.len() - 40..]);
+    assert!(d.len() <= 20100);
+}
+
+/// H-2: when rollback cannot restore a file, the backup is kept and named.
+#[test]
+fn failed_rollback_keeps_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    let mut plan = Plan::default();
+    plan.put(root, "a.md", Some(b"new\n".to_vec())).unwrap();
+    let path = root.join("a.md");
+    let err = plan
+        .apply(&ctx(root), || {
+            // make the restore impossible: a non-empty folder where the file was
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            std::fs::write(path.join("x"), "x").unwrap();
+            Err("boom".into())
+        })
+        .unwrap_err();
+    assert!(err.contains("backup kept"), "{err}");
+    let txn_dir = root.join(".seogo/txn");
+    let kept: Vec<_> = std::fs::read_dir(&txn_dir).unwrap().collect();
+    assert_eq!(kept.len(), 1, "backup folder must survive");
+    let backup = kept[0].as_ref().unwrap().path().join("0");
+    assert_eq!(std::fs::read_to_string(backup).unwrap(), "old\n");
+    // leftovers are reported
+    assert_eq!(txn::leftovers(root).len(), 1);
+}
+
+/// H-2: the audit entry is written before files change, and a rollback is audited.
+#[test]
+fn rollback_is_audited() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut plan = Plan::default();
+    plan.put(root, "b.md", Some(b"x\n".to_vec())).unwrap();
+    plan.apply(&ctx(root), || Err("no".into())).unwrap_err();
+    let log = std::fs::read_to_string(root.join(".seogo/audit.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert_eq!(lines[1]["rolled_back"], true);
+    assert!(!root.join("b.md").exists());
+}
+
+// ------------------------------------------------------------------ resources (C-1)
+
+use seogo::perms::Caller;
+use seogo::write;
+use serde_json::{Map, Value, json};
+
+fn opts<'a>(c: &'a Caller, tool: &'a str) -> write::Opts<'a> {
+    write::Opts { caller: c, tool, dry_run: false, confirm: None }
+}
+
+fn copy_args<'a>(src: &'a str) -> write::RegisterArgs<'a> {
+    write::RegisterArgs { owner: "0003", kind: "file", path: None, source: Some(src), description: "" }
+}
+
+fn set_config(fx: &common::Fx, from: &str, to: &str) {
+    let cfg = fx.read("seogo.toml");
+    assert!(cfg.contains(from), "{from}");
+    fx.write("seogo.toml", &cfg.replacen(from, to, 1));
+}
+
+#[test]
+fn copy_from_outside_the_workspace_is_refused() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let secret = fx.dir.path().join("token");
+    std::fs::write(&secret, "s3cret").unwrap();
+    let e = write::resource_register(&fx.ws, &copy_args(secret.to_str().unwrap()), &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("import_roots"), "{e}");
+    let e = write::resource_register(&fx.ws, &copy_args("../token"), &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("not allowed") || e.contains("import_roots"), "{e}");
+    assert!(!fx.root().join("people/0003-cy/files").exists());
+}
+
+#[test]
+fn copy_inside_workspace_or_import_root_works() {
+    let fx = common::fixture();
+    let c = common::hr();
+    fx.write("inbox/report.txt", "hello");
+    write::resource_register(&fx.ws, &copy_args("inbox/report.txt"), &opts(&c, "resource_register")).unwrap();
+    assert_eq!(fx.read("people/0003-cy/files/report.txt"), "hello");
+    // an explicit import root outside the workspace
+    let imports = fx.dir.path().join("imports");
+    std::fs::create_dir_all(&imports).unwrap();
+    std::fs::write(imports.join("scan.txt"), "scan").unwrap();
+    let root = imports.to_string_lossy().replace('\\', "/");
+    set_config(&fx, "[resources]\n", &format!("[resources]\nimport_roots = [\"{root}\"]\nmax_bytes = 10\n"));
+    write::resource_register(&fx.ws, &copy_args(imports.join("scan.txt").to_str().unwrap()), &opts(&c, "resource_register")).unwrap();
+    // size limit
+    std::fs::write(imports.join("big.txt"), "x".repeat(11)).unwrap();
+    let e = write::resource_register(&fx.ws, &copy_args(imports.join("big.txt").to_str().unwrap()), &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("max_bytes"), "{e}");
+    // a folder next to the import root with a common prefix is not inside it
+    let sibling = fx.dir.path().join("imports-evil");
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(sibling.join("x.txt"), "x").unwrap();
+    let e = write::resource_register(&fx.ws, &copy_args(sibling.join("x.txt").to_str().unwrap()), &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("import_roots"), "{e}");
+}
+
+#[test]
+fn copy_through_a_symlink_is_refused() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let outside = fx.dir.path().join("outside.txt");
+    std::fs::write(&outside, "secret").unwrap();
+    std::fs::create_dir_all(fx.root().join("inbox")).unwrap();
+    let link = fx.root().join("inbox/link.txt");
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&outside, &link).is_ok();
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&outside, &link).is_ok();
+    if !made {
+        eprintln!("symlinks not permitted here; skipping");
+        return;
+    }
+    let e = write::resource_register(&fx.ws, &copy_args("inbox/link.txt"), &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("symlink"), "{e}");
+    let e = write::resource_register(&fx.ws, &copy_args(link.to_str().unwrap()), &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("symlink") || e.contains("import_roots"), "{e}");
+}
+
+#[test]
+fn replace_with_is_only_for_copies_and_checked() {
+    let fx = common::fixture();
+    let c = common::hr();
+    fx.write("people/0001-ada/avatar.webp", "img");
+    let a = write::RegisterArgs { owner: "0001", kind: "avatar", path: Some("people/0001-ada/avatar.webp"), source: None, description: "" };
+    let id = write::resource_register(&fx.ws, &a, &opts(&c, "resource_register")).unwrap()["id"].as_str().unwrap().to_string();
+    fx.write("inbox/new.webp", "new");
+    let e = write::resource_update(&fx.ws, &id, None, Some("inbox/new.webp"), &opts(&c, "resource_update")).unwrap_err();
+    assert!(e.contains("copied"), "{e}");
+    fx.write("inbox/report.txt", "v1");
+    let id2 = write::resource_register(&fx.ws, &copy_args("inbox/report.txt"), &opts(&c, "resource_register")).unwrap()["id"].as_str().unwrap().to_string();
+    let outside = fx.dir.path().join("o.txt");
+    std::fs::write(&outside, "o").unwrap();
+    let e = write::resource_update(&fx.ws, &id2, None, Some(outside.to_str().unwrap()), &opts(&c, "resource_update")).unwrap_err();
+    assert!(e.contains("import_roots"), "{e}");
+    fx.write("inbox/report2.txt", "v2");
+    write::resource_update(&fx.ws, &id2, None, Some("inbox/report2.txt"), &opts(&c, "resource_update")).unwrap();
+    assert_eq!(fx.read("people/0003-cy/files/report.txt"), "v2");
+}
+
+// ------------------------------------------------------------------ node writes (H-1.4, H-2.4)
+
+fn obj(v: Value) -> Map<String, Value> {
+    v.as_object().unwrap().clone()
+}
+
+#[test]
+fn create_only_writes_allowed_docs() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let p = obj(json!({"team": "02", "lead": false, "tag": "🦉 [Ops·Eng] Eve Moss", "name": "Eve Moss", "slug": "eve"}));
+    for bad in ["evil.sh", "sub/PROFILE.md", "../x.md"] {
+        let docs = obj(json!({ bad: "x" }));
+        let e = write::node_create(&fx.ws, "person", p.clone(), docs, &opts(&c, "node_create")).unwrap_err();
+        assert!(e.contains("not writable") || e.contains("not allowed"), "{bad}: {e}");
+    }
+    assert!(!fx.root().join("people/0005-eve").exists());
+    let docs = obj(json!({"NOTES.md": "hi\n"}));
+    write::node_create(&fx.ws, "person", p, docs, &opts(&c, "node_create")).unwrap();
+    assert_eq!(fx.read("people/0005-eve/NOTES.md"), "hi\n");
+}
+
+#[test]
+fn event_sourced_nodes_are_never_purged() {
+    let fx = common::fixture();
+    set_config(&fx, "[write]\nenabled = true\n", "[write]\nenabled = true\npurge = [\"person\"]\n");
+    let c = common::hr();
+    let e = write::node_delete(&fx.ws, "0003", None, "gone", true, &opts(&c, "node_delete")).unwrap_err();
+    assert!(e.contains("event"), "{e}");
+    assert!(fx.root().join("people/0003-cy/PROFILE.md").exists());
+}

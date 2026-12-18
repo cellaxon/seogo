@@ -165,8 +165,8 @@ impl Plan {
                 let _ = std::fs::remove_dir(d);
             }
         };
-        // stage
-        let stamp = format!("{}-{}", std::process::id(), util::now_secs());
+        // stage (unique per process and call, so two transactions never share a name)
+        let stamp = unique_stamp();
         let mut staged: Vec<(PathBuf, Option<PathBuf>, &FileChange)> = Vec::new();
         let cleanup = |staged: &Vec<(PathBuf, Option<PathBuf>, &FileChange)>| {
             for (_, tmp, _) in staged {
@@ -186,7 +186,7 @@ impl Plan {
                         return Err(format!("{}: {e}", dir.display()));
                     }
                     let t = dir.join(format!(".seogo-tmp-{stamp}-{n}"));
-                    if let Err(e) = std::fs::write(&t, data) {
+                    if let Err(e) = write_synced(&t, data) {
                         cleanup(&staged);
                         remove_new_dirs(&new_dirs);
                         return Err(format!("{}: {e}", t.display()));
@@ -197,20 +197,37 @@ impl Plan {
             };
             staged.push((path, tmp, f));
         }
+        // audit first: if the log cannot be written nothing changes
+        let files: Vec<Value> = changed
+            .iter()
+            .map(|f| json!({"path": f.rel, "before": f.before.as_ref().map(|b| sha256(b)), "after": f.after.as_ref().map(|b| sha256(b))}))
+            .collect();
+        let entry =
+            json!({"time": util::now_rfc3339(), "txn": stamp, "actor": ctx.actor, "room": ctx.room, "tool": ctx.tool, "targets": ctx.targets, "files": files});
+        if let Err(e) = append_audit(ctx.root, ctx.audit_log, &entry) {
+            cleanup(&staged);
+            remove_new_dirs(&new_dirs);
+            return Err(e);
+        }
         // commit (keep backups for rollback)
         let backup_dir = seogo_dir.join("txn").join(&stamp);
         let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-        let rollback = |done: &Vec<(PathBuf, Option<PathBuf>)>| {
+        // returns the paths that could not be restored
+        let rollback = |done: &Vec<(PathBuf, Option<PathBuf>)>| -> Vec<String> {
+            let mut failed = Vec::new();
             for (path, backup) in done.iter().rev() {
-                match backup {
-                    Some(b) => {
-                        let _ = std::fs::rename(b, path);
-                    }
-                    None => {
-                        let _ = std::fs::remove_file(path);
-                    }
+                let r = match backup {
+                    Some(b) => std::fs::rename(b, path),
+                    None => match std::fs::remove_file(path) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        r => r,
+                    },
+                };
+                if let Err(e) = r {
+                    failed.push(format!("{}: {e}", util::display_path(path)));
                 }
             }
+            failed
         };
         let mut failure: Option<String> = None;
         for (i, (path, tmp, f)) in staged.iter().enumerate() {
@@ -238,22 +255,46 @@ impl Plan {
             failure = Some(format!("verification failed, rolled back: {e}"));
         }
         if let Some(err) = failure {
-            rollback(&done);
+            let failed = rollback(&done);
             cleanup(&staged);
+            let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": failed.is_empty()});
+            let _ = append_audit(ctx.root, ctx.audit_log, &note);
+            if !failed.is_empty() {
+                // never delete the only copy of the old content
+                return Err(format!("{err}; rollback incomplete ({}), backup kept in {}", failed.join("; "), util::display_path(&backup_dir)));
+            }
             remove_new_dirs(&new_dirs);
             let _ = std::fs::remove_dir_all(&backup_dir);
             return Err(err);
         }
         let _ = std::fs::remove_dir_all(&backup_dir);
-        // audit
-        let files: Vec<Value> = changed
-            .iter()
-            .map(|f| json!({"path": f.rel, "before": f.before.as_ref().map(|b| sha256(b)), "after": f.after.as_ref().map(|b| sha256(b))}))
-            .collect();
-        let entry = json!({"time": util::now_rfc3339(), "actor": ctx.actor, "room": ctx.room, "tool": ctx.tool, "targets": ctx.targets, "files": files});
-        append_audit(ctx.root, ctx.audit_log, &entry)?;
+        let _ = std::fs::remove_dir(seogo_dir.join("txn"));
         Ok(json!({"changed": files}))
     }
+}
+
+fn unique_stamp() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static N: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{}-{nanos}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Write a file and flush it to disk before it is renamed into place.
+fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(data)?;
+    f.sync_all()
+}
+
+/// Backup folders left by an interrupted or failed rollback (`.seogo/txn/*`).
+/// `seogo check` reports them; the files inside are the old contents.
+pub fn leftovers(root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(root.join(".seogo").join("txn"))
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| util::display_path(&e.path())).collect())
+        .unwrap_or_default();
+    out.sort();
+    out
 }
 
 pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), String> {
@@ -294,7 +335,7 @@ pub fn diff(before: Option<&[u8]>, after: Option<&[u8]>) -> String {
         out.push_str(&format!(" {l}\n"));
     }
     if out.len() > 20000 {
-        out.truncate(20000);
+        out.truncate(out.floor_char_boundary(20000));
         out.push_str("\n…(diff truncated)\n");
     }
     out

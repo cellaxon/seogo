@@ -119,6 +119,17 @@ pub struct ResourcesConfig {
     pub kinds: Vec<ResourceKind>,
     #[serde(default = "default_res_type")]
     pub node_type: String,
+    /// Folders outside the workspace that `copy` resources may read from.
+    /// Empty (default) = sources must be inside the workspace. Symlinks are never followed.
+    #[serde(default)]
+    pub import_roots: Vec<String>,
+    /// Largest file a `copy` resource may import (bytes, default 100 MiB).
+    #[serde(default = "default_max_bytes")]
+    pub max_bytes: u64,
+}
+
+fn default_max_bytes() -> u64 {
+    100 * 1024 * 1024
 }
 
 fn default_res_type() -> String {

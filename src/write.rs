@@ -89,9 +89,13 @@ fn folder_of(n: &Node) -> String {
 }
 
 fn doc_plan(ws: &Workspace, cfg: &Config, plan: &mut Plan, ty: &str, folder: &str, docs: &Map<String, Value>, creating: bool) -> Result<(), String> {
-    let allowed = cfg.write.docs.get(ty).cloned().unwrap_or_default();
+    let mut allowed = cfg.write.docs.get(ty).cloned().unwrap_or_default();
+    if creating {
+        // on create, the type's templates may be written too
+        allowed.extend(cfg.write.templates.get(ty).map(|t| t.keys().cloned().collect::<Vec<_>>()).unwrap_or_default());
+    }
     for (name, text) in docs {
-        if !creating && !allowed.contains(name) {
+        if !allowed.contains(name) {
             return Err(format!("doc {name} of {ty} is not writable (allowed: {})", allowed.join(", ")));
         }
         let text = text.as_str().ok_or_else(|| format!("doc {name} must be a string"))?;
@@ -273,6 +277,9 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
         if !s.cfg.write.purge.contains(&n.ty) {
             return Err(format!("purging {} is not allowed by configuration; nodes are archived instead", n.ty));
         }
+        if events_of(type_def(&s.cfg, &n.ty)?).is_some() {
+            return Err(format!("{} nodes come from an event log and are never purged; archive them instead", n.ty));
+        }
         let mut plan = Plan::default();
         for d in &n.docs {
             if !d.path.is_empty() {
@@ -316,6 +323,43 @@ fn mime(path: &str) -> &'static str {
     }
 }
 
+/// Read a file to import into the workspace. Relative sources are
+/// workspace-relative (no `..`, no symlinks). Absolute sources must be inside
+/// one of `[resources] import_roots`. Only regular files up to `max_bytes`.
+pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Vec<u8>, String> {
+    let p = Path::new(src);
+    let path = if p.is_absolute() || src.contains(':') {
+        let canon = p.canonicalize().map_err(|e| format!("{src}: {e}"))?;
+        if util::has_symlink(p) {
+            return Err(format!("{src} goes through a symlink"));
+        }
+        let inside = |root: &Path| root.canonicalize().map(|r| canon.starts_with(&r)).unwrap_or(false);
+        let mut ok = inside(&ws.root);
+        for r in &rc.import_roots {
+            let r = perms::expand(r);
+            let rp = if Path::new(&r).is_absolute() { std::path::PathBuf::from(&r) } else { ws.root.join(&r) };
+            ok |= inside(&rp);
+        }
+        if !ok {
+            return Err(format!("{src} is outside the workspace and every [resources] import_roots folder"));
+        }
+        canon
+    } else {
+        txn::safe_path(&ws.root, &src.replace('\\', "/"))?
+    };
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{src}: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{src} is a symlink"));
+    }
+    if !meta.is_file() {
+        return Err(format!("{src} is not a regular file"));
+    }
+    if meta.len() > rc.max_bytes {
+        return Err(format!("{src} is {} bytes, over [resources] max_bytes = {}", meta.len(), rc.max_bytes));
+    }
+    std::fs::read(&path).map_err(|e| format!("{src}: {e}"))
+}
+
 pub struct RegisterArgs<'a> {
     pub owner: &'a str,
     pub kind: &'a str,
@@ -341,7 +385,7 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
         }
         "copy" => {
             let src = a.source.ok_or("copy resources need `source`")?;
-            let data = std::fs::read(src).map_err(|e| format!("{src}: {e}"))?;
+            let data = read_import(ws, rc, src)?;
             let file = Path::new(src).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
             let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
             let rel = util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) });
@@ -378,7 +422,10 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
         ev["description"] = json!(d);
     }
     if let Some(src) = replace_with {
-        let data = std::fs::read(src).map_err(|e| format!("{src}: {e}"))?;
+        if n.get_str("mode") != "copy" {
+            return Err("only copied resources can be replaced; linked files belong to their owner".into());
+        }
+        let data = read_import(ws, rc, src)?;
         plan.put(&ws.root, &n.get_str("path"), Some(data.clone()))?;
         ev["sha256"] = json!(txn::sha256(&data));
         ev["bytes"] = json!(data.len());

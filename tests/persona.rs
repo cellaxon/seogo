@@ -133,7 +133,9 @@ fn invalid_write_is_rolled_back() {
     let v = write::node_update(&fx.ws, "0002", None, obj(json!({"lead": true})), Map::new(), &opts(&c, "node_update", false, None));
     assert!(v.unwrap_err().contains("rolled back"));
     assert_eq!(fx.read("people.jsonl"), before);
-    assert!(!fx.root().join(".seogo/audit.jsonl").exists() || !fx.read(".seogo/audit.jsonl").contains("node_update"));
+    // the attempt is audited and marked as rolled back
+    let log = fx.read(".seogo/audit.jsonl");
+    assert!(log.contains("node_update") && log.lines().last().unwrap().contains("\"rolled_back\":true"), "{log}");
 }
 
 #[test]
@@ -183,9 +185,8 @@ fn resources_link_copy_archive() {
     assert_eq!(r["hash_ok"], true);
     assert!(r["absolute_path"].as_str().unwrap().ends_with("people/0001-ada/avatar.webp"));
     // copy into the owner's folder
-    let src = fx.dir.path().join("report.txt");
-    std::fs::write(&src, "hello").unwrap();
-    let a = write::RegisterArgs { owner: "0003", kind: "file", path: None, source: Some(src.to_str().unwrap()), description: "" };
+    fx.write("inbox/report.txt", "hello");
+    let a = write::RegisterArgs { owner: "0003", kind: "file", path: None, source: Some("inbox/report.txt"), description: "" };
     write::resource_register(&fx.ws, &a, &opts(&c, "resource_register", false, None)).unwrap();
     assert_eq!(fx.read("people/0003-cy/files/report.txt"), "hello");
     assert_eq!(write::resource_list(&fx.ws, None, None, None).unwrap()["count"], 2);

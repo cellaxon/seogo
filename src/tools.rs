@@ -185,15 +185,12 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     // every bundle on every target must render
     for b in &s.cfg.bundles {
-        for (i, n) in g.of_type(&b.target) {
-            let _ = i;
-            let picks = b.cases.iter().any(|c| c.pick);
+        for (_, n) in g.of_type(&b.target) {
             if let Err(e) = bundle::render(&s.cfg, g, &bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[] })
                 && !e.contains("no case for")
             {
                 errors.push(format!("bundle {} {}: {e}", b.name, n.id));
             }
-            let _ = picks;
         }
     }
     let mut wiki_total = 0;
@@ -202,8 +199,12 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         wiki_total = lint.get("total").and_then(Value::as_u64).unwrap_or(0);
     }
     errors.sort();
+    let mut warnings = g.warnings.clone();
+    for d in crate::txn::leftovers(&ws.root) {
+        warnings.push(format!("an interrupted write left backups in {d}; compare them with the current files, then delete the folder"));
+    }
     Ok(
-        json!({"ok": errors.is_empty(), "errors": errors, "warnings": g.warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64}),
+        json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64}),
     )
 }
 
