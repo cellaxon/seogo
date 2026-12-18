@@ -658,6 +658,38 @@ fn copies_never_read_protected_paths_and_custom_configs_are_protected() {
     }
 }
 
+/// Windows 8.3 short names (`GIT~1`, `SEOGO~1.TOM`) and names with
+/// characters some file systems ignore (`.g\u{200c}it`) can name a
+/// protected path under another spelling. They are refused everywhere a
+/// tool takes a path.
+#[test]
+fn short_names_and_ignorable_characters_never_reach_protected_paths() {
+    let fx = common::fixture();
+    let c = common::hr();
+    fx.write(".git/config", "[remote \"origin\"]\n\turl = https://user:secret@example.com/x.git\n");
+    fx.write(".seogo/local/approvals/x.json", "{}");
+    let short_exists = fx.root().join("GIT~1").join("config").is_file();
+    eprintln!("8.3 short names on this volume: {short_exists}");
+    for src in ["GIT~1/config", "SEOGO~1.TOM", "SEOGO~1/local/approvals/x.json", "people/../GIT~1/config", ".g\u{200c}it/config"] {
+        let e = write::resource_register(&fx.ws, &copy_args(src), &opts(&c, "resource_register")).unwrap_err();
+        assert!(e.contains("protected") || e.contains("short name") || e.contains("not allowed") || e.contains("invisible"), "{src}: {e}");
+        let mut o = opts(&c, "resource_register");
+        o.dry_run = true;
+        assert!(write::resource_register(&fx.ws, &copy_args(src), &o).is_err(), "dry run {src}");
+        let e = write::resource_register(&fx.ws, &link_args(src), &opts(&c, "resource_register")).unwrap_err();
+        assert!(e.contains("protected") || e.contains("short name") || e.contains("not allowed") || e.contains("invisible"), "{src}: {e}");
+    }
+    assert!(!fx.root().join("people/0003-cy/files").exists());
+    for rel in ["GIT~1/config", "a/SEOGO~2/x", "SEOGO~1.TOM", "docs/a\u{200b}b.md", "x\u{feff}"] {
+        assert!(txn::protected(rel, &[]).is_some(), "{rel}");
+        assert!(txn::safe_path(fx.root(), rel).is_err(), "{rel}");
+    }
+    for ok in ["notes/a~b.md", "notes/~draft.md", "notes/x~.md"] {
+        assert!(txn::protected(ok, &[]).is_none(), "{ok}");
+        assert!(txn::safe_path(fx.root(), ok).is_ok(), "{ok}");
+    }
+}
+
 /// `seogo commit` rolls back a write a crash left half done before it
 /// commits anything, so a half-applied transaction never reaches git
 /// (Neon N-6).

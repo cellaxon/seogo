@@ -521,12 +521,9 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
         txn::safe_path(&ws.root, &src.replace('\\', "/"))?
     };
     // a file inside the workspace: never from a protected path
-    if let Ok(rel) = path.strip_prefix(&ws.root) {
-        let rel = rel.to_string_lossy().replace('\\', "/");
-        let cfg = ws.config()?;
-        if let Some(pp) = txn::protected(&rel, &protected_paths(ws, &cfg)) {
-            return Err(format!("{src} is inside protected path {pp}"));
-        }
+    let cfg = ws.config()?;
+    if let Some(pp) = protected_on_disk(ws, &path, &protected_paths(ws, &cfg)) {
+        return Err(format!("{src} is inside protected path {pp}"));
     }
     let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{src}: {e}"))?;
     if meta.file_type().is_symlink() {
@@ -539,6 +536,17 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
         return Err(format!("{src} is {} bytes, over [resources] max_bytes = {}", meta.len(), rc.max_bytes));
     }
     std::fs::read(&path).map_err(|e| format!("{src}: {e}"))
+}
+
+/// The protected path a file inside the workspace is in, checked on the
+/// name as given and on its real name on disk (which resolves Windows short
+/// names and case), or None.
+fn protected_on_disk(ws: &Workspace, path: &Path, extra: &[String]) -> Option<String> {
+    let mut rels = vec![path.strip_prefix(&ws.root).ok().map(Path::to_path_buf)];
+    if let (Ok(r), Ok(c)) = (ws.root.canonicalize(), path.canonicalize()) {
+        rels.push(c.strip_prefix(&r).ok().map(Path::to_path_buf));
+    }
+    rels.into_iter().flatten().find_map(|rel| txn::protected(&rel.to_string_lossy().replace('\\', "/"), extra))
 }
 
 pub struct RegisterArgs<'a> {
@@ -565,6 +573,9 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
                 return Err(format!("{rel} is inside protected path {p}"));
             }
             let p = txn::safe_path(&ws.root, rel)?;
+            if let Some(pp) = protected_on_disk(ws, &p, &protected_paths(ws, cfg)) {
+                return Err(format!("{rel} is inside protected path {pp}"));
+            }
             if !std::fs::symlink_metadata(&p).map(|m| m.is_file()).unwrap_or(false) {
                 return Err(format!("{rel} is not a regular file"));
             }

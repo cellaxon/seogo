@@ -53,6 +53,9 @@ pub fn safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
         match c {
             Component::Normal(x) => {
                 portable_name(&x.to_string_lossy()).map_err(|e| format!("path {rel:?}: {e}"))?;
+                if let Some(why) = alias_name(&x.to_string_lossy()) {
+                    return Err(format!("path {rel:?} is not allowed: {why}"));
+                }
                 cur.push(x);
                 if std::fs::symlink_metadata(&cur).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
                     return Err(format!("path {rel:?} goes through a symlink"));
@@ -80,11 +83,32 @@ pub fn portable_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Paths that write tools never touch (Fable H2): `.git` anywhere, `.seogo`
-/// and `seogo.toml` at the top, and each `extra` path (whole segments). Case
-/// is ignored so the check also holds on case-insensitive file systems.
+/// A name that can be a second spelling of another name: a Windows 8.3
+/// short name (`GIT~1`, `SEOGO~1.TOM`: `~` and a digit) or a name with a
+/// character that some file systems ignore (zero-width and direction marks,
+/// the byte order mark). Such names could reach a protected path under
+/// another spelling, so they are refused.
+pub fn alias_name(name: &str) -> Option<&'static str> {
+    let b = name.as_bytes();
+    if b.windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit()) {
+        return Some("it looks like a Windows 8.3 short name (`~` followed by a digit)");
+    }
+    if name.chars().any(|c| matches!(c, '\u{00ad}' | '\u{034f}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fe00}'..='\u{fe0f}')) {
+        return Some("it has an invisible character that some file systems ignore");
+    }
+    None
+}
+
+/// Paths that write tools never touch: `.git` anywhere, `.seogo` and
+/// `seogo.toml` at the top, and each `extra` path (whole segments). Case
+/// is ignored so the check also holds on case-insensitive file systems; a
+/// segment that may be another spelling of a name ([`alias_name`]) counts
+/// as protected too.
 pub fn protected(rel: &str, extra: &[String]) -> Option<String> {
     let parts: Vec<String> = rel.split('/').filter(|s| !s.is_empty() && *s != ".").map(|s| s.to_lowercase()).collect();
+    if let Some(p) = parts.iter().find(|s| alias_name(s).is_some()) {
+        return Some(format!("{p} (a possible short name or invisible character)"));
+    }
     if parts.iter().any(|s| s == ".git") {
         return Some(".git".into());
     }
