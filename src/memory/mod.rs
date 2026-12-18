@@ -84,6 +84,11 @@ pub trait Backend: Send + Sync {
     fn problems(&self) -> Vec<String> {
         Vec::new()
     }
+    /// Every entry and the entries that could not be read, from one read of
+    /// the store (so the two always describe the same state).
+    fn all_checked(&self) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
+        Ok((self.all()?, self.problems()))
+    }
     /// Convert an older storage layout in place (Markdown only).
     fn upgrade(&self, _dry_run: bool) -> Result<Value, String> {
         Err(format!("the {} backend has nothing to upgrade", self.kind()))

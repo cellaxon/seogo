@@ -104,39 +104,78 @@ impl MarkdownStore {
         crate::txn::lock_file(&d.join(format!("{owner}.lock")), crate::txn::LOCK_TIMEOUT)
     }
 
-    /// (owner, path) of every legacy owner file.
-    fn legacy_files(&self) -> Vec<(String, PathBuf)> {
-        let mut out = Vec::new();
-        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            // file_type() does not follow symlinks: a link is never read
-            if name.starts_with('.') || !name.ends_with(".md") || !e.file_type().is_ok_and(|t| t.is_file()) {
-                continue;
+    /// Every legacy owner file and entry file, with every folder or entry
+    /// that could not be listed, from one walk (a listing error must never
+    /// look like an empty folder, and a second walk could see something else).
+    fn listing(&self) -> Listing {
+        let mut l = Listing::default();
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return l,
+            Err(e) => {
+                l.errors.push(format!("{}: {e}", self.dir.display()));
+                return l;
             }
-            out.push((name.trim_end_matches(".md").to_string(), e.path()));
-        }
-        out.sort();
-        out
-    }
-
-    /// (owner, path) of every entry file.
-    fn item_files(&self) -> Vec<(String, PathBuf)> {
-        let mut out = Vec::new();
-        for d in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
-            let owner = d.file_name().to_string_lossy().to_string();
-            if owner.starts_with('.') || !d.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
-                let name = f.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') || !name.ends_with(".md") || !f.file_type().is_ok_and(|t| t.is_file()) {
+        };
+        for e in rd {
+            let e = match e {
+                Ok(e) => e,
+                Err(err) => {
+                    l.errors.push(format!("{}: {err}", self.dir.display()));
                     continue;
                 }
-                out.push((owner.clone(), f.path()));
+            };
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            // file_type() does not follow symlinks: a link is never read
+            let ft = match e.file_type() {
+                Ok(t) => t,
+                Err(err) => {
+                    l.errors.push(format!("{name}: {err}"));
+                    continue;
+                }
+            };
+            if ft.is_file() {
+                if name.ends_with(".md") {
+                    l.legacy.push((name.trim_end_matches(".md").to_string(), e.path()));
+                }
+                continue;
+            }
+            if !ft.is_dir() {
+                continue;
+            }
+            let inner = if crate::txn::fault::hit("memory_list_owner") { Err(std::io::Error::other("injected failure")) } else { std::fs::read_dir(e.path()) };
+            let inner = match inner {
+                Ok(rd) => rd,
+                Err(err) => {
+                    l.errors.push(format!("{name}: {err}"));
+                    continue;
+                }
+            };
+            for f in inner {
+                let f = match f {
+                    Ok(f) => f,
+                    Err(err) => {
+                        l.errors.push(format!("{name}: {err}"));
+                        continue;
+                    }
+                };
+                let fname = f.file_name().to_string_lossy().to_string();
+                if fname.starts_with('.') || !fname.ends_with(".md") {
+                    continue;
+                }
+                match f.file_type() {
+                    Ok(t) if t.is_file() => l.items.push((name.clone(), f.path())),
+                    Ok(_) => {}
+                    Err(err) => l.errors.push(format!("{name}/{fname}: {err}")),
+                }
             }
         }
-        out.sort();
-        out
+        l.items.sort();
+        l.legacy.sort();
+        l
     }
 
     /// Every entry, and a description of each file that could not be read.
@@ -144,7 +183,9 @@ impl MarkdownStore {
         let mut items: Vec<MemoryItem> = Vec::new();
         let mut problems = Vec::new();
         let rel = |p: &Path| p.strip_prefix(&self.dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.display().to_string());
-        for (owner, path) in self.item_files() {
+        let listing = self.listing();
+        problems.extend(listing.errors);
+        for (owner, path) in listing.items {
             match util::read_text(&path).and_then(|t| parse_item(&t)) {
                 Ok(m) if m.owner != owner => problems.push(format!("{}: owner {} does not match its folder", rel(&path), m.owner)),
                 Ok(m) if path.file_stem().is_none_or(|s| s.to_string_lossy() != m.id) => {
@@ -154,7 +195,6 @@ impl MarkdownStore {
                 Err(e) => problems.push(format!("{}: {e}", rel(&path))),
             }
         }
-        problems.extend(self.walk_errors());
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut dup = Vec::new();
         for m in &items {
@@ -163,7 +203,7 @@ impl MarkdownStore {
             }
         }
         problems.extend(dup);
-        for (owner, path) in self.legacy_files() {
+        for (owner, path) in listing.legacy {
             match util::read_text(&path).and_then(|t| self.parse(&owner, &t)) {
                 Ok(list) => {
                     for m in list {
@@ -178,41 +218,6 @@ impl MarkdownStore {
             }
         }
         (items, problems)
-    }
-
-    /// Folders that exist but could not be listed (a listing error would
-    /// otherwise look like an empty store).
-    fn walk_errors(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let rd = match std::fs::read_dir(&self.dir) {
-            Ok(rd) => rd,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return out,
-            Err(e) => return vec![format!("{}: {e}", self.dir.display())],
-        };
-        for d in rd {
-            let d = match d {
-                Ok(d) => d,
-                Err(e) => {
-                    out.push(format!("{}: {e}", self.dir.display()));
-                    continue;
-                }
-            };
-            let name = d.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || !d.file_type().is_ok_and(|t| t.is_dir()) {
-                continue;
-            }
-            match std::fs::read_dir(d.path()) {
-                Ok(rd) => {
-                    for f in rd {
-                        if let Err(e) = f {
-                            out.push(format!("{name}: {e}"));
-                        }
-                    }
-                }
-                Err(e) => out.push(format!("{name}: {e}")),
-            }
-        }
-        out
     }
 
     /// Files that could not be read at the last scan.
@@ -367,8 +372,9 @@ impl MarkdownStore {
     pub fn upgrade(&self, dry_run: bool) -> Result<Value, String> {
         let mut owners = Vec::new();
         let mut entries = 0;
-        let mut problems = Vec::new();
-        for (owner, path) in self.legacy_files() {
+        let listing = self.listing();
+        let mut problems = listing.errors;
+        for (owner, path) in listing.legacy {
             let items = match util::read_text(&path).and_then(|t| self.parse(&owner, &t)) {
                 Ok(v) => v,
                 Err(e) => {
@@ -402,6 +408,17 @@ impl MarkdownStore {
 }
 
 /// One file change of a [`MarkdownStore::write_all`].
+/// What one walk of the memory folder found.
+#[derive(Default)]
+struct Listing {
+    /// (owner, path) of every entry file.
+    items: Vec<(String, PathBuf)>,
+    /// (owner, path) of every legacy owner file.
+    legacy: Vec<(String, PathBuf)>,
+    /// Folders or entries that could not be listed.
+    errors: Vec<String>,
+}
+
 struct Op {
     path: PathBuf,
     /// Content when it was read (None = did not exist).
@@ -616,6 +633,11 @@ impl Backend for MarkdownStore {
     fn problems(&self) -> Vec<String> {
         MarkdownStore::problems(self)
     }
+    fn all_checked(&self) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
+        let (items, problems) = self.scan();
+        *self.problems.lock().unwrap_or_else(|e| e.into_inner()) = problems.clone();
+        Ok((items, problems))
+    }
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
         safe_owner(owner)?;
         let _lock = self.lock(owner)?;
@@ -671,14 +693,19 @@ impl Backend for MarkdownStore {
                 ops.push(Op { path: p, before, after: Some(text) });
             }
         }
-        for (owner, path) in self.item_files() {
+        // the deletions come from a complete listing only
+        let listing = self.listing();
+        if !listing.errors.is_empty() {
+            return Err(format!("the memory folder could not be listed completely ({}); nothing changed", listing.errors.join("; ")));
+        }
+        for (owner, path) in listing.items {
             let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             if !keep.contains(&(owner, id)) {
                 let before = std::fs::read(&path).ok();
                 ops.push(Op { path, before, after: None });
             }
         }
-        for (_, path) in self.legacy_files() {
+        for (_, path) in listing.legacy {
             let before = std::fs::read(&path).ok();
             ops.push(Op { path, before, after: None });
         }
@@ -686,7 +713,8 @@ impl Backend for MarkdownStore {
     }
     fn signature(&self) -> String {
         let mut s = String::new();
-        for (o, p) in self.legacy_files().into_iter().chain(self.item_files()) {
+        let l = self.listing();
+        for (o, p) in l.legacy.into_iter().chain(l.items) {
             let (t, l) = util::stamp(&p);
             s.push_str(&format!("{o}/{}:{t}:{l};", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
         }

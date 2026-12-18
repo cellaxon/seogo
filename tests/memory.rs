@@ -538,3 +538,26 @@ fn migrate_refuses_unreadable_or_missing_sources_and_keeps_the_target() {
     assert!(e.contains("target") && e.contains("could not be read"), "{e}");
     assert!(tgt.path().join("m/alice/one.md").exists());
 }
+
+/// Re-review E: the files read and the listing errors come from one walk.
+/// When only the first listing of an owner folder fails, that failure is
+/// reported with the entries it hid, and a forced migration stops instead
+/// of copying an incomplete store.
+#[test]
+fn a_listing_error_in_the_only_walk_is_reported() {
+    let d1 = tempfile::tempdir().unwrap();
+    fill("markdown", d1.path());
+    let b = memory::open("markdown", &memory::parse_spec(&spec("markdown", d1.path())).unwrap().1).unwrap();
+    let total = b.all().unwrap().len();
+    seogo::txn::fault::set("memory_list_owner");
+    let (items, problems) = b.all_checked().unwrap();
+    assert!(items.len() < total, "the failed folder's entries are missing");
+    assert!(problems.iter().any(|p| p.contains("injected failure")), "{problems:?}");
+    // the same through a forced migration: nothing is written
+    let d2 = tempfile::tempdir().unwrap();
+    seogo::txn::fault::set("memory_list_owner");
+    let e = migrate::migrate(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), false, true, false, &[]).unwrap_err();
+    assert!(e.contains("could not be read"), "{e}");
+    let dst = memory::open("sqlite", &memory::parse_spec(&spec("sqlite", d2.path())).unwrap().1).unwrap();
+    assert!(dst.all().unwrap().is_empty());
+}

@@ -236,8 +236,7 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     let _l2 = memory::exclusive_presence(&tk, &tp)?;
     // every entry of both stores must read: a file that does not parse would
     // otherwise be left out and, on the target, deleted
-    let items = src.all()?;
-    let bad = src.problems();
+    let (items, bad) = src.all_checked()?;
     if !bad.is_empty() {
         return Err(format!("source {from} has entries that could not be read ({}); nothing changed", bad.join("; ")));
     }
@@ -245,8 +244,7 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     if let Some(m) = items.iter().find(|m| !ids.insert(m.id.as_str())) {
         return Err(format!("source {from} has the id {} more than once; nothing changed", m.id));
     }
-    let current = dst.all()?;
-    let bad = dst.problems();
+    let (current, bad) = dst.all_checked()?;
     if !bad.is_empty() {
         return Err(format!("target {to} has entries that could not be read ({}); nothing changed", bad.join("; ")));
     }
@@ -287,8 +285,7 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     dst.replace_all(&result)?;
     // verify: every written entry reads back identical, and nothing else
     let verify = || -> Result<(), String> {
-        let all = dst.all()?;
-        let problems = dst.problems();
+        let (all, problems) = dst.all_checked()?;
         let back: HashMap<String, String> = all.iter().map(|m| (m.id.clone(), m.digest())).collect();
         let bad = result.iter().filter(|m| back.get(&m.id) != Some(&m.digest())).count();
         if all.len() != result.len() || back.len() != result.len() || bad > 0 || !problems.is_empty() {
