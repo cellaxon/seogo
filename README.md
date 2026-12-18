@@ -21,6 +21,13 @@ irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
 Or build from source: `cargo install --locked --path .`
 
 Release files carry GitHub build attestations: `gh attestation verify <file> --repo github.com/cellaxon/seogo`.
+The installers check the binary against `SHA256SUMS`; to check the installer
+itself first, download it and verify it before running it:
+
+```sh
+curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
+gh attestation verify install.sh --repo github.com/cellaxon/seogo && sh install.sh
+```
 
 **2. Describe your folder** (asks a few questions, writes `seogo.toml`; read-only by default)
 
@@ -41,6 +48,18 @@ seogo check                       # loads everything and runs the checks
   ```
 
 * stdio (the client starts seogo itself): `seogo --workspace <folder> serve`
+
+The client examples below read the token from `SEOGO_TOKEN`. Set it in the
+shell that starts the client (only the part after `/mcp/`; it is a secret, so
+keep it out of files you commit and out of shared shell history):
+
+```sh
+export SEOGO_TOKEN="$(seogo token | sed 's#.*/mcp/##')"           # macOS / Linux
+```
+
+```powershell
+$env:SEOGO_TOKEN = (seogo token) -replace '.*/mcp/', ''          # Windows (this session)
+```
 
 **4. Connect a client** — Claude Code, Codex, Gemini CLI, Antigravity, Cursor,
 VS Code, Claude Desktop, Orca: see [docs/clients](docs/clients/README.md) and the
