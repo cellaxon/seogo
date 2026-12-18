@@ -815,9 +815,14 @@ pub(crate) fn expected_blob(root: &Path, path: &str, data: Option<&[u8]>) -> Res
     Ok(Some(String::from_utf8_lossy(&out).trim().to_string()))
 }
 
-/// path -> blob id of the stage-0 entries of an index (the real one, or the
-/// one in `env`), for workspace-relative paths.
-fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std::collections::HashMap<String, String>, String> {
+/// An index or tree entry: (mode, blob id). The mode counts too: a change of
+/// only the mode (`git add --chmod=+x`) or a link in place of a file is a
+/// different entry.
+type Entry = (String, String);
+
+/// path -> (mode, blob id) of the stage-0 entries of an index (the real one,
+/// or the one in `env`), for workspace-relative paths.
+fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std::collections::HashMap<String, Entry>, String> {
     let mut args = vec!["ls-files", "-s", "-z", "--"];
     args.extend(paths);
     let raw = git_run(root, &args, env)?;
@@ -827,15 +832,15 @@ fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std
         if let Some((meta, p)) = rec.split_once('\t') {
             let f: Vec<&str> = meta.split(' ').collect();
             if f.len() == 3 && f[2] == "0" {
-                out.insert(p.to_string(), f[1].to_string());
+                out.insert(p.to_string(), (f[0].to_string(), f[1].to_string()));
             }
         }
     }
     Ok(out)
 }
 
-/// path -> blob id in a commit, for workspace-relative paths.
-fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<std::collections::HashMap<String, String>, String> {
+/// path -> (mode, blob id) in a commit, for workspace-relative paths.
+fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<std::collections::HashMap<String, Entry>, String> {
     let mut args = vec!["ls-tree", "-z", commit, "--"];
     args.extend(paths);
     let raw = git_run(root, &args, &[])?;
@@ -845,7 +850,7 @@ fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<std::collecti
         if let Some((meta, p)) = rec.split_once('\t') {
             let f: Vec<&str> = meta.split(' ').collect();
             if f.len() == 3 && f[1] == "blob" {
-                out.insert(p.to_string(), f[2].to_string());
+                out.insert(p.to_string(), (f[0].to_string(), f[2].to_string()));
             }
         }
     }
@@ -888,9 +893,21 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         git_env(root, &add, &env)?;
         let added = index_blobs(root, &paths, &env)?;
         for p in &paths {
-            if added.get(*p) != expected[*p].as_ref() {
+            // a plain file (not a link or a submodule) with the checked content
+            let got = added.get(*p).filter(|(mode, _)| mode == "100644" || mode == "100755").map(|(_, b)| b);
+            if got != expected[*p].as_ref() || (got.is_none() && added.contains_key(*p)) {
                 return Err(format!("{p} changed while it was being committed; nothing committed"));
             }
+        }
+        // nothing else changed: no path under these (a deleted file that
+        // became a folder), no other path in the temporary index
+        let wanted: std::collections::HashSet<&str> = paths.iter().copied().collect();
+        if let Some(extra) = added.keys().find(|k| !wanted.contains(k.as_str())) {
+            return Err(format!("{extra} appeared while the commit was built; nothing committed"));
+        }
+        let raw = git_run(root, &["diff-index", "--cached", "--relative", "--no-renames", "--name-only", "-z", "HEAD"], &env)?;
+        if let Some(extra) = String::from_utf8_lossy(&raw).split('\0').find(|s| !s.is_empty() && !wanted.contains(s)) {
+            return Err(format!("{extra} appeared while the commit was built; nothing committed"));
         }
         // the message goes on standard input: no file is written
         git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes())).map(|_| ())
@@ -901,9 +918,11 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     // staged something for them meanwhile (that stays as it is)
     let old_tree = tree_blobs(root, &old_head, &paths)?;
     let now_index = index_blobs(root, &paths, &[])?;
+    let new_tree = tree_blobs(root, "HEAD", &paths)?;
     let (reset, index_kept): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| {
+        // mode and blob: an index entry whose mode alone changed is kept
         let now = now_index.get(**p);
-        now == before_index.get(**p) && (now == old_tree.get(**p) || now == expected[**p].as_ref())
+        now == before_index.get(**p) && (now == old_tree.get(**p) || now == new_tree.get(**p))
     });
     if !reset.is_empty() {
         let mut args = vec!["reset", "-q", "--"];
@@ -1047,7 +1066,8 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             Some("had uncommitted changes before seogo wrote it")
         } else if let Some((index, head)) = &staged_before
             && index.get(path) != head.get(path)
-            && index.get(path) != expected_blob(&ws.root, path, data.as_deref())?.as_ref()
+            && (index.get(path).map(|(_, b)| b) != expected_blob(&ws.root, path, data.as_deref())?.as_ref()
+                || index.get(path).map(|(m, _)| m) != head.get(path).map(|(m, _)| m).or(Some(&"100644".to_string())))
         {
             Some("other content is staged for it in the index")
         } else {

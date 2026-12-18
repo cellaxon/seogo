@@ -518,3 +518,48 @@ fn commit_does_not_write_through_files_at_fixed_names() {
     assert_eq!(std::fs::read_to_string(local.join("commit-msg.txt")).unwrap(), "a person's file\n");
     assert!(git(fx.root(), &["log", "-1", "--format=%s"]).starts_with("seogo"), "the message reached git");
 }
+
+/// Re-review F: a person who changes only the mode of a seogo file in the
+/// real index while the commit runs keeps that change (the index reset
+/// compares mode and blob).
+#[test]
+fn commit_keeps_a_mode_only_change_staged_meanwhile() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+    let docs = serde_json::json!({"NOTES.md": "seogo\n"}).as_object().unwrap().clone();
+    write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
+    git(fx.root(), &["add", "people/0001-ada/NOTES.md"]);
+    let root = fx.root().to_path_buf();
+    seogo::txn::fault::on("commit_before_add", move || {
+        git(&root, &["update-index", "--chmod=+x", "people/0001-ada/NOTES.md"]);
+    });
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+    let staged = git(fx.root(), &["ls-files", "-s", "people/0001-ada/NOTES.md"]);
+    assert!(staged.starts_with("100755"), "the person's mode change is kept: {staged}");
+}
+
+/// Re-review F: a file seogo deleted that becomes a folder before `git add`
+/// does not bring the files inside it into the commit.
+#[test]
+fn commit_refuses_paths_that_appear_under_a_deleted_file() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let head = git(fx.root(), &["rev-parse", "HEAD"]);
+    let cfg = fx.ws.config().unwrap();
+    let rel = "people/0001-ada/NOTES.md";
+    let mut plan = seogo::txn::Plan::default();
+    plan.put(fx.root(), rel, None).unwrap();
+    let ctx = seogo::txn::Context { root: fx.root(), audit_log: &cfg.write.audit_log, actor: "t", room: "r", tool: "test", targets: vec![] };
+    plan.apply(&ctx, || Ok(())).unwrap();
+    let p = fx.root().join(rel);
+    seogo::txn::fault::on("commit_before_add", move || {
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("smuggled.md"), "not checked\n").unwrap();
+    });
+    let e = write::commit(&fx.ws, false).unwrap_err();
+    assert!(e.contains("appeared while the commit was built"), "{e}");
+    assert_eq!(git(fx.root(), &["rev-parse", "HEAD"]), head);
+}
