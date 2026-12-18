@@ -31,7 +31,9 @@ pub struct ClientConfig {
     pub room_token_file: Option<String>,
 }
 
-/// Find `.seogo/client.toml` from `start` upwards. Returns (config, folder holding `.seogo`).
+/// Find `.seogo/client.toml` from `start` upwards, stopping at the top of
+/// the git repository (a folder with `.git`), so a file above the project
+/// never applies. Returns (config, folder holding `.seogo`).
 pub fn find(start: &Path) -> Result<Option<(ClientConfig, PathBuf)>, String> {
     let mut dir = Some(start);
     while let Some(d) = dir {
@@ -41,13 +43,22 @@ pub fn find(start: &Path) -> Result<Option<(ClientConfig, PathBuf)>, String> {
             let c: ClientConfig = toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?;
             return Ok(Some((c, d.to_path_buf())));
         }
+        if d.join(".git").exists() {
+            break;
+        }
         dir = d.parent();
     }
     Ok(None)
 }
 
+/// A token from a file: one line of letters, digits, `-` or `_`, 16 to 256
+/// characters. Anything else (a file that is not a token) is not used, so
+/// its content never ends up in a bundle or a URL.
 pub fn read_token(file: &str) -> Option<String> {
-    std::fs::read_to_string(crate::perms::expand(file)).ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    std::fs::read_to_string(crate::perms::expand(file))
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| (16..=256).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
 fn enc(s: &str) -> String {

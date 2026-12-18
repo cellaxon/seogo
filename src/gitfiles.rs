@@ -58,50 +58,66 @@ pub fn attribute_lines(cfg: &Config) -> Vec<String> {
 }
 
 /// `text` with the managed block replaced (or appended, or removed when empty).
-/// A begin line without its end line is an error: everything after it would
-/// otherwise be taken for the block and replaced.
+/// Everything outside the block is kept byte for byte (line endings, blank
+/// lines); the block uses the file's line ending. A begin line without its
+/// end line is an error: everything after it would otherwise be taken for
+/// the block and replaced.
 pub fn with_block(text: &str, lines: &[String]) -> Result<String, String> {
     let begins = text.lines().filter(|l| l.trim() == BEGIN).count();
     let ends = text.lines().filter(|l| l.trim() == END).count();
     if begins != ends || begins > 1 {
         return Err(format!("the seogo block markers are damaged ({begins} begin, {ends} end lines); fix them by hand (`{BEGIN}` ... `{END}`)"));
     }
-    let mut out: Vec<&str> = Vec::new();
-    let mut inside = false;
-    for l in text.lines() {
-        if l.trim() == BEGIN {
-            inside = true;
-            continue;
-        }
-        if inside {
-            if l.trim() == END {
-                inside = false;
-            }
-            continue;
-        }
-        out.push(l);
-    }
-    while out.last().is_some_and(|l| l.trim().is_empty()) {
-        out.pop();
-    }
-    let mut s = out.join("\n");
-    if !s.is_empty() {
-        s.push('\n');
-    }
+    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut block = String::new();
     if !lines.is_empty() {
-        if !s.is_empty() {
-            s.push('\n');
-        }
-        s.push_str(BEGIN);
-        s.push('\n');
+        block.push_str(BEGIN);
+        block.push_str(nl);
         for l in lines {
-            s.push_str(l);
-            s.push('\n');
+            block.push_str(l);
+            block.push_str(nl);
         }
-        s.push_str(END);
-        s.push('\n');
+        block.push_str(END);
+        block.push_str(nl);
     }
-    Ok(s)
+    // byte ranges of the lines, with their line ends
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    for piece in text.split_inclusive('\n') {
+        spans.push((at, at + piece.len()));
+        at += piece.len();
+    }
+    let line = |i: usize| text[spans[i].0..spans[i].1].trim();
+    let b = (0..spans.len()).find(|&i| line(i) == BEGIN);
+    let e = (0..spans.len()).find(|&i| line(i) == END);
+    if let (Some(b), Some(e)) = (b, e) {
+        let (from, to) = (spans[b].0, spans[e].1);
+        let mut out = String::from(&text[..from]);
+        if block.is_empty() {
+            // drop the blank line that separated the block from the rest
+            if out.ends_with(&format!("{nl}{nl}")) {
+                out.truncate(out.len() - nl.len());
+            }
+        } else {
+            out.push_str(&block);
+        }
+        out.push_str(&text[to..]);
+        return Ok(out);
+    }
+    if block.is_empty() {
+        return Ok(text.to_string());
+    }
+    let mut out = text.to_string();
+    if !out.is_empty() {
+        if !out.ends_with('\n') {
+            out.push_str(nl);
+        }
+        if !out.ends_with(&format!("{nl}{nl}")) {
+            out.push_str(nl);
+        }
+    }
+    out.push_str(&block);
+    Ok(out)
 }
 
 /// Bring the seogo block of `<root>/<file>` to `lines`. Returns whether it
@@ -110,7 +126,7 @@ pub fn ensure(root: &Path, file: &str, lines: &[String], dry_run: bool) -> Resul
     let p = root.join(file);
     let old = std::fs::read_to_string(&p).unwrap_or_default();
     let new = with_block(&old, lines).map_err(|e| format!("{file}: {e}"))?;
-    if new == old.replace("\r\n", "\n") || (old.is_empty() && new.is_empty()) {
+    if new == old {
         return Ok(false);
     }
     if !dry_run {

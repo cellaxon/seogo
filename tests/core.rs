@@ -124,3 +124,37 @@ fn confirmation_codes_ignore_new_ids_in_paths() {
     };
     assert_eq!(code("01AAAAAAAAAAAAAAAAAAAAAAAA"), code("01BBBBBBBBBBBBBBBBBBBBBBBB"));
 }
+
+/// client.toml is looked up only inside the repository, and a token file
+/// must hold a token (never arbitrary text).
+#[test]
+fn client_lookup_stops_at_the_repository_and_tokens_are_checked() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join(".seogo")).unwrap();
+    std::fs::write(d.path().join(".seogo/client.toml"), "workspace = \".\"\n").unwrap();
+    let repo = d.path().join("repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    assert!(seogo::client::find(&repo.join("sub")).unwrap().is_none(), "a file above the repository is ignored");
+    let t = d.path().join("tok");
+    std::fs::write(&t, "0123456789abcdef0123\n").unwrap();
+    assert_eq!(seogo::client::read_token(t.to_str().unwrap()).as_deref(), Some("0123456789abcdef0123"));
+    std::fs::write(&t, "[remote]\nurl = https://example.com\n").unwrap();
+    assert!(seogo::client::read_token(t.to_str().unwrap()).is_none());
+}
+
+/// The managed block is replaced in place: lines outside it, their line
+/// ends and blank lines stay byte for byte.
+#[test]
+fn managed_block_leaves_the_rest_of_the_file_alone() {
+    use seogo::gitfiles::{BEGIN, END, with_block};
+    let lines = vec!["/a merge=union".to_string()];
+    let crlf = format!("*.psd binary\r\n\r\n\r\n{BEGIN}\r\n/old\r\n{END}\r\n# tail\r\n\r\n");
+    let out = with_block(&crlf, &lines).unwrap();
+    assert_eq!(out, format!("*.psd binary\r\n\r\n\r\n{BEGIN}\r\n/a merge=union\r\n{END}\r\n# tail\r\n\r\n"));
+    assert_eq!(with_block(&out, &lines).unwrap(), out, "stable");
+    let appended = with_block("x\n", &lines).unwrap();
+    assert_eq!(appended, format!("x\n\n{BEGIN}\n/a merge=union\n{END}\n"));
+    assert_eq!(with_block(&appended, &[]).unwrap(), "x\n");
+    assert_eq!(with_block("", &lines).unwrap(), format!("{BEGIN}\n/a merge=union\n{END}\n"));
+}

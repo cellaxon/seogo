@@ -541,9 +541,14 @@ fn copy_new(src: &Path, dst: &Path) -> Result<(), String> {
     if let Some(d) = dst.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    let tmp = dst.with_extension("seogo-tmp");
-    std::fs::copy(src, &tmp).map_err(|e| format!("{}: {e}", src.display()))?;
-    std::fs::rename(&tmp, dst).map_err(|e| format!("{}: {e}", dst.display()))
+    // the whole name goes into the temporary name: a.mp4 and a.mov never share one
+    let tmp = dst.with_file_name(format!(".{}.seogo-tmp", dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+    std::fs::copy(src, &tmp)
+        .map_err(|e| format!("{}: {e}", src.display()))
+        .and_then(|_| std::fs::rename(&tmp, dst).map_err(|e| format!("{}: {e}", dst.display())))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 // ------------------------------------------------------------------ commands
