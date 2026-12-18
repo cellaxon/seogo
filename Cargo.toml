@@ -26,6 +26,10 @@ tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "io-std",
 toml = "1.2.3"
 yaml-rust2 = "0.13.2"
 
+[target.'cfg(windows)'.dependencies]
+# the link count of an open file (util::link_count); std has no stable API for it
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [features]
 # Failure injection for seogo's own tests (`txn::fault`). Not part of the
 # public API; off in every build except the test suite.

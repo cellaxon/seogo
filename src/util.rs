@@ -418,3 +418,30 @@ pub fn replace_file(path: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_hex()));
     replace_via(&tmp, path, data).map_err(|e| format!("{}: {e}", display_path(path)))
 }
+
+/// How many names (hard links) an open file has; None where it cannot be
+/// told. seogo refuses to read its own backups and journals, or to append
+/// to its audit log, through a file that also has another name.
+pub fn link_count(f: &std::fs::File) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        f.metadata().ok().map(|m| m.nlink())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle as _;
+        use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+        // SAFETY: an all-zero BY_HANDLE_FILE_INFORMATION (plain integers) is
+        // valid; the handle stays open for the whole call because `f` is
+        // borrowed, and the call only fills in `info`.
+        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) };
+        (ok != 0).then_some(u64::from(info.nNumberOfLinks))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = f;
+        None
+    }
+}

@@ -94,8 +94,8 @@ every file it will change. Then it applies the plan:
   journal saves are created under names that do not exist yet (restore copies
   and journal saves under a random name) and never open an existing file, so
   a file or hard link placed at that name is not written through. Backups and
-  `journal.json` are read only if they are plain files, not links (on Unix
-  also not hard links).
+  `journal.json` are read, and the audit log is appended to, only if they
+  are plain files with one name (not a link, not a second hard link).
 
 ## Protected paths
 

@@ -1077,6 +1077,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml",
+ "windows-sys",
  "yaml-rust2",
 ]
 

@@ -331,3 +331,36 @@ fn the_blocking_error_lists_what_was_already_done() {
     assert!(!first.exists());
     assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "old\n");
 }
+
+/// Re-review A: a backup that is a hard link to a file elsewhere is not read
+/// (its content would be copied into the workspace), on Windows too.
+#[test]
+fn hard_linked_backup_is_not_read() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ws");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    let secret = base.path().join("secret.md");
+    std::fs::write(&secret, "outside content\n").unwrap();
+    let dir = crash(&root, "a.md", "new\n");
+    std::fs::remove_file(dir.join("0")).unwrap();
+    std::fs::hard_link(&secret, dir.join("0")).unwrap();
+    let e = txn::recover(&root, ".seogo/audit.jsonl").unwrap_err();
+    assert!(e.contains("not a plain file"), "{e}");
+    assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "new\n", "outside content not copied in");
+}
+
+/// The audit log is never appended to through a hard link to a file elsewhere.
+#[test]
+fn audit_log_is_not_appended_through_a_hard_link() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ws");
+    std::fs::create_dir_all(root.join(".seogo")).unwrap();
+    let outside = base.path().join("outside.log");
+    std::fs::write(&outside, "keep\n").unwrap();
+    std::fs::hard_link(&outside, root.join(".seogo/audit.jsonl")).unwrap();
+    let e = next_write(&root).unwrap_err();
+    assert!(e.contains("hard link"), "{e}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    assert!(!root.join("next.md").exists());
+}

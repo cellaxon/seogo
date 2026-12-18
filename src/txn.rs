@@ -811,8 +811,7 @@ fn unique_stamp() -> String {
 }
 
 /// Read a file seogo wrote itself (a backup or a journal) without following
-/// a link: it must be a plain file. On Unix it must also have no second
-/// hard link.
+/// a link: it must be a plain file with no second hard link.
 fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read as _;
     let not_plain = || std::io::Error::other("not a plain file (a link or a folder); seogo does not follow it");
@@ -829,14 +828,14 @@ fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
     }
     let mut f = o.open(path)?;
     let m = f.metadata()?;
-    if !m.file_type().is_file() {
+    if !m.file_type().is_file() || util::link_count(&f).is_some_and(|n| n != 1) {
         return Err(not_plain());
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
         let l = std::fs::symlink_metadata(path)?;
-        if m.nlink() != 1 || l.ino() != m.ino() || l.dev() != m.dev() {
+        if l.ino() != m.ino() || l.dev() != m.dev() {
             return Err(not_plain());
         }
     }
@@ -870,6 +869,10 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
         *o = m;
     }
     let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
+    // never append through a second name of a file elsewhere
+    if !f.metadata().is_ok_and(|m| m.is_file()) || util::link_count(&f).is_some_and(|n| n != 1) {
+        return Err(format!("audit: {} is not a plain file with one name (a hard link?); seogo does not append to it", util::display_path(&path)));
+    }
     writeln!(f, "{}", serde_json::to_string(&entry).unwrap()).map_err(|e| format!("audit: {e}"))
 }
 

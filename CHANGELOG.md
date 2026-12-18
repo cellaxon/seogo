@@ -110,7 +110,8 @@ First public version.
   open an existing file: temporary files are created new under a random
   name and renamed into place, so a file or hard link placed at a
   temporary name is not written through. Backups and `journal.json` are
-  read only if they are plain files.
+  read, and the audit log is appended to, only if they are plain files
+  with one name (no link, no second hard link; on Windows too).
 - A rollback that cannot finish (during a write or during recovery) and any
   journal already marked `rollback_failed` block every write, `seogo
   commit` and the recovery at server start until a person removes the
@@ -222,9 +223,6 @@ First public version.
   (mode and blob) during the commit; there is still a short window between
   that check and `git reset` in which a `git add` of the same path is
   overwritten, and between the last temporary-index check and `git commit`.
-- On Windows a backup or journal that is a second hard link to another
-  file is read like a plain file (std has no stable link count there); it
-  is never written through. The audit log is appended in place.
 - A wiki workspace serves every `**/*.md` file in its sources to its
   readers; keep private drafts out of a served folder.
 - The memory group in `[permissions.roles]` gives add, update and forget
