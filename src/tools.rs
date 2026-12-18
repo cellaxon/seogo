@@ -262,16 +262,20 @@ fn secret_patterns(ws: &Workspace) -> Vec<String> {
     ws.config().map(|c| c.settings.secret_patterns.clone()).unwrap_or_default()
 }
 
-pub fn memory_add(
-    ws: &Workspace,
-    owner: &str,
-    text: &str,
-    tags: &[String],
-    date: Option<&str>,
-    expires: Option<&str>,
-    source: &str,
-    dry_run: bool,
-) -> Result<Value, String> {
+/// Arguments of [`memory_add`].
+#[derive(Default)]
+pub struct NewMemory<'a> {
+    pub owner: &'a str,
+    pub text: &'a str,
+    pub tags: &'a [String],
+    pub date: Option<&'a str>,
+    pub expires: Option<&'a str>,
+    pub source: &'a str,
+    pub dry_run: bool,
+}
+
+pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
+    let NewMemory { owner, text, tags, date, expires, source, dry_run } = m;
     refuse_secrets(text, &secret_patterns(ws))?;
     let svc = memsvc(ws)?;
     let owner = memory_owner(ws, owner)?;

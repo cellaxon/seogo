@@ -394,7 +394,7 @@ pub enum SourceDef {
         levels: Vec<usize>,
     },
     /// Append-only event log (JSONL). Events are replayed in order.
-    Events(EventsDef),
+    Events(Box<EventsDef>),
 }
 
 fn default_body() -> String {

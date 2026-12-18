@@ -235,11 +235,18 @@ fn import_is_lossless_and_idempotent() {
 #[test]
 fn review_lists_recent_changes() {
     let fx = common::fixture();
-    seogo::tools::memory_add(&fx.ws, "Cy Young", "Runs the on-call rota.", &[], None, None, "t", false).unwrap();
-    let dup = seogo::tools::memory_add(&fx.ws, "Cy Young", "Runs  the on-call rota.", &[], None, None, "t", false).unwrap();
+    seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "Cy Young", text: "Runs the on-call rota.", source: "t", ..Default::default() }).unwrap();
+    let dup =
+        seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "Cy Young", text: "Runs  the on-call rota.", source: "t", ..Default::default() })
+            .unwrap();
     assert_eq!(dup["duplicate"], true);
-    assert!(seogo::tools::memory_add(&fx.ws, "Cy Young", "password: hunter2", &[], None, None, "t", false).is_err());
-    assert!(seogo::tools::memory_add(&fx.ws, "Cy Young", "passcode = 1234", &[], None, None, "t", false).is_err(), "configured pattern");
+    assert!(
+        seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "Cy Young", text: "password: hunter2", source: "t", ..Default::default() }).is_err()
+    );
+    assert!(
+        seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "Cy Young", text: "passcode = 1234", source: "t", ..Default::default() }).is_err(),
+        "configured pattern"
+    );
     let r = migrate::review(&fx.ws, None, 7).unwrap();
     assert_eq!(r["owners"]["0003"]["added"].as_array().unwrap().len(), 1, "{r}");
 }

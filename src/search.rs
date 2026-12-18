@@ -71,7 +71,7 @@ pub fn search(g: &Graph, text: &str, types: &[String], filter: &Filter, limit: u
                 line_no += para.matches('\n').count() + 2;
             }
         }
-        passages.sort_by(|a, b| b.0.cmp(&a.0));
+        passages.sort_by_key(|p| std::cmp::Reverse(p.0));
         let score = passages.iter().map(|p| p.0).sum::<usize>() + terms.iter().filter(|t| fields_text.contains(t.as_str())).count() * 2;
         hits.push(Hit {
             ty: n.ty.clone(),

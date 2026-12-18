@@ -666,8 +666,11 @@ pub fn split_sections(text: &str, levels: &[usize]) -> Vec<(String, usize, Strin
     out
 }
 
+/// Replayed records: (key, fields) in first-seen order.
+pub type Replayed = Vec<(String, Map<String, Value>)>;
+
 /// Replay an append-only event log into (key, fields) in first-seen order.
-pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Vec<(String, Map<String, Value>)>, String> {
+pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, String> {
     let path = root.join(&ev.path);
     let text = read_text(&path)?;
     let today = util::today(cfg.settings.utc_offset_hours);

@@ -431,7 +431,7 @@ fn relative(from_dir: &str, to: &str) -> String {
 
 /// Append "- <date> <verb> [label](link)<rest>" to the log; the link is
 /// relative to the log's own folder.
-fn log_line(plan: &mut Plan, w: &WikiConfig, root: &Path, cfg: &Config, verb: &str, label: &str, path: &str, rest: &str) -> Result<(), String> {
+fn log_line(plan: &mut Plan, w: &WikiConfig, root: &Path, cfg: &Config, verb: &str, (label, path): (&str, &str), rest: &str) -> Result<(), String> {
     if let Some(log) = &w.log {
         if Plan::read(root, log)?.is_none() && plan.content(root, log)?.is_none() {
             plan.put(root, log, Some(b"# Log\n\n".to_vec()))?;
@@ -504,7 +504,7 @@ pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, 
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(text.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title.to_string())], &[])?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "create", title, &path, "")?;
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "create", (title, &path), "")?;
     let mut r = run(ws, &s.cfg, plan, o, "page_create", path.clone())?;
     r["path"] = json!(path);
     Ok(r)
@@ -524,7 +524,7 @@ pub fn page_update(ws: &Workspace, key: &str, text: &str, o: &WriteOpts) -> Resu
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(util::normalize_newlines(text).into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title_of(text, &n.get_str("_stem")))], &[])?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "update", &n.label, &path, "")?;
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "update", (&n.label, &path), "")?;
     run(ws, &s.cfg, plan, o, "page_update", path)
 }
 
@@ -548,7 +548,7 @@ pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> R
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(new.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[], std::slice::from_ref(&path))?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "archive", &n.label, &path, &format!(": {reason}"))?;
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "archive", (&n.label, &path), &format!(": {reason}"))?;
     run(ws, &s.cfg, plan, o, "page_archive", path)
 }
 
@@ -572,7 +572,7 @@ pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&st
     let mut plan = Plan::default();
     let header = source_url.map(|u| format!("source: {}\n", yaml_str(u))).unwrap_or_default();
     plan.put(&ws.root, &raw_path, Some(format!("---\ntitle: {}\ningested: {today}\n{header}---\n\n{}\n", yaml_str(title), content.trim_end()).into_bytes()))?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "ingest", title, &raw_path, "")?;
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "ingest", (title, &raw_path), "")?;
     let mut r = run(ws, &s.cfg, plan, o, "wiki_ingest", raw_path.clone())?;
     r["raw_path"] = json!(raw_path);
     r["next"] = json!("summarise the source into new or existing pages with page_create/page_update and link back to the raw file");

@@ -314,7 +314,18 @@ fn run() -> Result<i32, String> {
                             &cfg,
                             &seogo::perms::Request { group: "memory", node_type: None, room: Some(&room), room_token: None, actor: Some(&actor), write: true },
                         )?;
-                        let v = tools::memory_add(&ws, &owner, &text, &tags, date.as_deref(), None, &format!("cli:{room}:{actor}"), dry)?;
+                        let v = tools::memory_add(
+                            &ws,
+                            tools::NewMemory {
+                                owner: &owner,
+                                text: &text,
+                                tags: &tags,
+                                date: date.as_deref(),
+                                source: &format!("cli:{room}:{actor}"),
+                                dry_run: dry,
+                                ..Default::default()
+                            },
+                        )?;
                         if let Some(o) = v["item"]["owner"].as_str().filter(|_| !dry && v.get("duplicate").is_none()) {
                             tools::audit_memory(&ws, &caller, "memory_add", o)?;
                         }

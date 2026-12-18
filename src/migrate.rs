@@ -101,7 +101,9 @@ pub fn import(ws: &Workspace, owner: Option<&str>, file: Option<&str>, dry_run: 
     let dated = Regex::new(&format!("(?s){}", ic.dated)).map_err(|e| format!("import.dated: {e}"))?;
     let snap = ws.snapshot()?;
     let g = &snap.graph;
-    let mut targets: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
+    // (owner id, [(file, dated section)])
+    type Targets = Vec<(String, Vec<(String, Option<String>)>)>;
+    let mut targets: Targets = Vec::new();
     if let Some(f) = file {
         let o = owner.ok_or("--file needs --owner")?;
         let i = crate::bundle::resolve(g, o, &m.owner_types)?;

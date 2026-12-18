@@ -96,9 +96,9 @@ impl MarkdownStore {
         let mut items = Vec::new();
         let mut section: Option<&str> = None;
         let mut entry: Option<Vec<String>> = None;
-        let mut lines = text.lines().enumerate().peekable();
+        let lines = text.lines().enumerate();
         let header = format!("# {owner}");
-        while let Some((i, line)) = lines.next() {
+        for (i, line) in lines {
             let at = || format!("{owner}.md:{}", i + 1);
             if let Some(cur) = &mut entry {
                 if let Some(rest) = line.strip_prefix("  ") {

@@ -29,7 +29,7 @@ fn type_def<'a>(cfg: &'a Config, ty: &str) -> Result<&'a TypeDef, String> {
 
 fn events_of(t: &TypeDef) -> Option<&EventsDef> {
     t.sources.iter().find_map(|s| match s {
-        SourceDef::Events(e) => Some(e),
+        SourceDef::Events(e) => Some(&**e),
         _ => None,
     })
 }
@@ -203,8 +203,7 @@ fn lifecycle(
     id: &str,
     ty: Option<&str>,
     which: &str,
-    fields: Map<String, Value>,
-    docs: Map<String, Value>,
+    (fields, docs): (Map<String, Value>, Map<String, Value>),
     o: &Opts,
     gate: &str,
 ) -> Result<Value, String> {
@@ -250,7 +249,7 @@ fn lifecycle(
 }
 
 pub fn node_update(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    lifecycle(ws, id, ty, "update", fields, docs, o, "node_update")
+    lifecycle(ws, id, ty, "update", (fields, docs), o, "node_update")
 }
 
 pub fn node_replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
@@ -264,7 +263,7 @@ pub fn node_replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<Stri
             }
         }
     }
-    lifecycle(ws, id, ty, "update", fields, docs, o, "node_replace")
+    lifecycle(ws, id, ty, "update", (fields, docs), o, "node_replace")
 }
 
 pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
@@ -290,11 +289,11 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
     }
     let mut f = Map::new();
     f.insert("reason".into(), json!(reason));
-    lifecycle(ws, id, ty, "end", f, Map::new(), o, "node_delete")
+    lifecycle(ws, id, ty, "end", (f, Map::new()), o, "node_delete")
 }
 
 pub fn node_restore(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    lifecycle(ws, id, ty, "reopen", fields, Map::new(), o, "node_restore")
+    lifecycle(ws, id, ty, "reopen", (fields, Map::new()), o, "node_restore")
 }
 
 pub fn node_suspend(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, resume: bool, o: &Opts) -> Result<Value, String> {
@@ -302,7 +301,7 @@ pub fn node_suspend(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, re
     if !reason.is_empty() {
         f.insert("reason".into(), json!(reason));
     }
-    lifecycle(ws, id, ty, if resume { "resume" } else { "suspend" }, f, Map::new(), o, if resume { "node_resume" } else { "node_suspend" })
+    lifecycle(ws, id, ty, if resume { "resume" } else { "suspend" }, (f, Map::new()), o, if resume { "node_resume" } else { "node_suspend" })
 }
 
 // ------------------------------------------------------------------ resources

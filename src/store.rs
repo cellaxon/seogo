@@ -15,12 +15,14 @@ pub struct Snapshot {
     pub loaded_at: String,
 }
 
+type Cached<K, V> = Mutex<Option<(K, V)>>;
+
 pub struct Workspace {
     pub root: PathBuf,
     pub config_path: PathBuf,
-    cache: Mutex<Option<(u64, Result<Arc<Snapshot>, String>)>>,
-    cfg_cache: Mutex<Option<((u128, u64), Arc<Config>)>>,
-    memory: Mutex<Option<(String, Arc<MemoryService>)>>,
+    cache: Cached<u64, Result<Arc<Snapshot>, String>>,
+    cfg_cache: Cached<(u128, u64), Arc<Config>>,
+    memory: Cached<String, Arc<MemoryService>>,
     /// Hold the memory store presence lock (servers do, CLI tools do not).
     pub hold_memory: bool,
 }

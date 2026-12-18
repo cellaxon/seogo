@@ -515,7 +515,18 @@ impl Seogo {
     fn memory_add(&self, Parameters(r): Parameters<MemAddReq>) -> Result<String, String> {
         let c = self.auth("memory", None, &r.who, !r.dry_run)?;
         let src = format!("mcp:{}:{}", c.room, c.actor);
-        let v = tools::memory_add(&self.ws, &r.owner, &r.text, &r.tags, r.date.as_deref(), r.expires.as_deref(), &src, r.dry_run)?;
+        let v = tools::memory_add(
+            &self.ws,
+            tools::NewMemory {
+                owner: &r.owner,
+                text: &r.text,
+                tags: &r.tags,
+                date: r.date.as_deref(),
+                expires: r.expires.as_deref(),
+                source: &src,
+                dry_run: r.dry_run,
+            },
+        )?;
         if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run && v.get("duplicate").is_none()) {
             self.audit_memory(&c, "memory_add", o);
         }
