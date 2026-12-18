@@ -501,3 +501,40 @@ fn memory_service_follows_changed_settings() {
     let m = fx.ws.memory().unwrap().unwrap();
     assert!(m.plan_add("0001", "x", &["episodes".into()], None, None, "t").is_ok());
 }
+
+/// H3: an entry the source cannot read is not "verified" away, and the
+/// target keeps what it had; a missing source is not an empty store.
+#[test]
+fn migrate_refuses_unreadable_or_missing_sources_and_keeps_the_target() {
+    let good = tempfile::tempdir().unwrap();
+    svc("sqlite", good.path(), false).add("alice", "Kept.", &[], None, "t").unwrap();
+    let count = |d: &Path| svc("sqlite", d, true).list(None, &ListFilter { status: Some("all".into()), ..Default::default() }).unwrap().len();
+    assert_eq!(count(good.path()), 1);
+    // a source entry in a newer format
+    let bad = tempfile::tempdir().unwrap();
+    let f = bad.path().join("m/alice");
+    std::fs::create_dir_all(&f).unwrap();
+    std::fs::write(f.join("one.md"), "---\nformat: seogo-memory/2\nid: one\nowner: alice\n---\nnew format\n").unwrap();
+    for dry in [true, false] {
+        let e = migrate::migrate(&spec("markdown", bad.path()), &spec("sqlite", good.path()), false, true, dry, &[]).unwrap_err();
+        assert!(e.contains("could not be read") && e.contains("nothing changed"), "{e}");
+    }
+    assert_eq!(count(good.path()), 1, "target untouched");
+    // a source that does not exist
+    let none = tempfile::tempdir().unwrap();
+    let e = migrate::migrate(&spec("markdown", none.path()), &spec("sqlite", good.path()), false, true, false, &[]).unwrap_err();
+    assert!(e.contains("does not exist"), "{e}");
+    let e = migrate::migrate(&spec("sqlite", none.path()), &spec("markdown", good.path()), false, false, false, &[]).unwrap_err();
+    assert!(e.contains("does not exist"), "{e}");
+    assert!(!none.path().join("m.db").exists(), "a missing SQLite source is not created");
+    assert_eq!(count(good.path()), 1);
+    // an unreadable target entry is not deleted by --force
+    let src = tempfile::tempdir().unwrap();
+    svc("markdown", src.path(), false).add("bob", "New.", &[], None, "t").unwrap();
+    let tgt = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(tgt.path().join("m/alice")).unwrap();
+    std::fs::write(tgt.path().join("m/alice/one.md"), "---\nformat: seogo-memory/2\nid: one\nowner: alice\n---\nx\n").unwrap();
+    let e = migrate::migrate(&spec("markdown", src.path()), &spec("markdown", tgt.path()), false, true, false, &[]).unwrap_err();
+    assert!(e.contains("target") && e.contains("could not be read"), "{e}");
+    assert!(tgt.path().join("m/alice/one.md").exists());
+}

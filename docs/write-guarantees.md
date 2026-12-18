@@ -105,3 +105,11 @@ content back. `seogo memory upgrade` converts one owner at a time this way, and
 change. A crash in the middle of the switches is not recovered automatically
 (the staged `.*.tmp<pid>` files show it); `seogo check` reports entries that do
 not parse.
+
+`seogo migrate` reads both stores strictly before it changes anything: the
+source must exist (a missing folder or database is not an empty store), and
+an entry file that does not parse, a folder that cannot be listed or an id
+used twice, in the source or the target, stops it with nothing changed, even
+with `--force`. After the switch every entry must read back identical and
+nothing else may be there; if not, the target is put back to the entries it
+had before and the command fails.

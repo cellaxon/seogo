@@ -154,7 +154,15 @@ impl MarkdownStore {
                 Err(e) => problems.push(format!("{}: {e}", rel(&path))),
             }
         }
-        let mut seen: std::collections::HashSet<String> = items.iter().map(|m| m.id.clone()).collect();
+        problems.extend(self.walk_errors());
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut dup = Vec::new();
+        for m in &items {
+            if !seen.insert(m.id.clone()) {
+                dup.push(format!("{}/{}.md: id {} is used by more than one entry", m.owner, m.id, m.id));
+            }
+        }
+        problems.extend(dup);
         for (owner, path) in self.legacy_files() {
             match util::read_text(&path).and_then(|t| self.parse(&owner, &t)) {
                 Ok(list) => {
@@ -170,6 +178,41 @@ impl MarkdownStore {
             }
         }
         (items, problems)
+    }
+
+    /// Folders that exist but could not be listed (a listing error would
+    /// otherwise look like an empty store).
+    fn walk_errors(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let rd = match std::fs::read_dir(&self.dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return out,
+            Err(e) => return vec![format!("{}: {e}", self.dir.display())],
+        };
+        for d in rd {
+            let d = match d {
+                Ok(d) => d,
+                Err(e) => {
+                    out.push(format!("{}: {e}", self.dir.display()));
+                    continue;
+                }
+            };
+            let name = d.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || !d.file_type().is_ok_and(|t| t.is_dir()) {
+                continue;
+            }
+            match std::fs::read_dir(d.path()) {
+                Ok(rd) => {
+                    for f in rd {
+                        if let Err(e) = f {
+                            out.push(format!("{name}: {e}"));
+                        }
+                    }
+                }
+                Err(e) => out.push(format!("{name}: {e}")),
+            }
+        }
+        out
     }
 
     /// Files that could not be read at the last scan.

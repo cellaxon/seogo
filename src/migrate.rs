@@ -217,6 +217,16 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     if merge && force {
         return Err("--merge and --force are exclusive".into());
     }
+    // the source must exist: a missing folder or file is not an empty store
+    // (and opening a missing SQLite file would create it)
+    let (sk, sp) = memory::parse_spec(from)?;
+    let exists = match sk.as_str() {
+        "markdown" => sp.is_dir(),
+        _ => sp.is_file(),
+    };
+    if !exists {
+        return Err(format!("source {from} does not exist; nothing changed"));
+    }
     let (fk, fp, src) = open_spec(from, protected, owner_type)?;
     let (tk, tp, dst) = open_spec(to, protected, owner_type)?;
     if fk == tk && fp == tp {
@@ -224,8 +234,22 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     }
     let _l1 = memory::exclusive_presence(&fk, &fp)?;
     let _l2 = memory::exclusive_presence(&tk, &tp)?;
+    // every entry of both stores must read: a file that does not parse would
+    // otherwise be left out and, on the target, deleted
     let items = src.all()?;
+    let bad = src.problems();
+    if !bad.is_empty() {
+        return Err(format!("source {from} has entries that could not be read ({}); nothing changed", bad.join("; ")));
+    }
+    let mut ids = std::collections::HashSet::new();
+    if let Some(m) = items.iter().find(|m| !ids.insert(m.id.as_str())) {
+        return Err(format!("source {from} has the id {} more than once; nothing changed", m.id));
+    }
     let current = dst.all()?;
+    let bad = dst.problems();
+    if !bad.is_empty() {
+        return Err(format!("target {to} has entries that could not be read ({}); nothing changed", bad.join("; ")));
+    }
     let mut conflicts = Vec::new();
     let result: Vec<MemoryItem> = if current.is_empty() || force {
         items.clone()
@@ -261,11 +285,28 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
         return Ok(report);
     }
     dst.replace_all(&result)?;
-    // verify: every written entry reads back identical
-    let back: HashMap<String, String> = dst.all()?.into_iter().map(|m| (m.id.clone(), m.digest())).collect();
-    let bad: Vec<&String> = result.iter().filter(|m| back.get(&m.id) != Some(&m.digest())).map(|m| &m.id).collect();
-    if back.len() != result.len() || !bad.is_empty() {
-        return Err(format!("verification failed: {} entries expected, {} read back, {} differ", result.len(), back.len(), bad.len()));
+    // verify: every written entry reads back identical, and nothing else
+    let verify = || -> Result<(), String> {
+        let all = dst.all()?;
+        let problems = dst.problems();
+        let back: HashMap<String, String> = all.iter().map(|m| (m.id.clone(), m.digest())).collect();
+        let bad = result.iter().filter(|m| back.get(&m.id) != Some(&m.digest())).count();
+        if all.len() != result.len() || back.len() != result.len() || bad > 0 || !problems.is_empty() {
+            return Err(format!(
+                "verification failed: {} entries expected, {} read back, {bad} differ, {} unreadable",
+                result.len(),
+                all.len(),
+                problems.len()
+            ));
+        }
+        Ok(())
+    };
+    if let Err(e) = verify() {
+        // put the target back as it was read (all of it read cleanly above)
+        return Err(match dst.replace_all(&current) {
+            Ok(()) => format!("{e}; the target was put back to its {} earlier entries", current.len()),
+            Err(r) => format!("{e}; putting the target back also failed ({r})"),
+        });
     }
     let mut r = report;
     r["verified"] = json!(true);
