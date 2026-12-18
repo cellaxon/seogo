@@ -43,6 +43,16 @@ fn dir_link(target: &Path, link: &Path) -> bool {
     }
 }
 
+/// Removes a link made by `dir_link`, not what it points to. A Unix
+/// symlink is a file (`rmdir` on it fails with "Not a directory"); a Windows
+/// junction is removed as a folder.
+fn remove_dir_link(link: &Path) {
+    #[cfg(unix)]
+    std::fs::remove_file(link).unwrap();
+    #[cfg(windows)]
+    std::fs::remove_dir(link).unwrap();
+}
+
 /// A journal path that leaves the workspace is refused; nothing outside is
 /// touched and writes stay blocked until a person looks.
 #[test]
@@ -515,7 +525,8 @@ fn local_state_folders_must_not_be_links() {
         let e = txn::local_folder(&root, &["approvals"], create).unwrap_err();
         assert!(e.contains("is a link"), "{e}");
     }
-    std::fs::remove_dir(&made).unwrap();
+    remove_dir_link(&made);
+    assert!(sink.is_dir(), "only the link was removed");
     // `.seogo/local` itself
     std::fs::remove_dir(root.join(".seogo").join("local")).unwrap();
     assert!(dir_link(&sink, &root.join(".seogo").join("local")));
