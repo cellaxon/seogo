@@ -75,6 +75,18 @@ enum Cmd {
         #[arg(long, value_delimiter = ',')]
         docs: Vec<String>,
     },
+    /// Nodes of one type as JSON (optionally filtered, only some fields).
+    Query {
+        #[arg(value_name = "TYPE")]
+        ty: String,
+        /// Filter as JSON, e.g. '{"field": "status", "eq": "active"}'.
+        #[arg(long)]
+        filter: Option<String>,
+        #[arg(long, value_delimiter = ',')]
+        fields: Vec<String>,
+        #[arg(long, default_value_t = 1000)]
+        limit: usize,
+    },
     /// Full-text search.
     Search {
         #[arg(required = true)]
@@ -393,6 +405,11 @@ fn run(cli: Cli) -> Result<i32, String> {
         }
         Cmd::Get { id, ty, docs } => {
             print(&tools::get(&workspace()?, &id, ty.as_deref(), &[], &docs)?);
+            Ok(0)
+        }
+        Cmd::Query { ty, filter, fields, limit } => {
+            let f = filter.map(|f| serde_json::from_str::<serde_json::Value>(&f).map_err(|e| format!("--filter: {e}"))).transpose()?;
+            print(&tools::query(&workspace()?, &ty, f.as_ref(), &fields, limit)?);
             Ok(0)
         }
         Cmd::Search { text, ty, limit } => {

@@ -529,6 +529,16 @@ fn cli_refuses_unknown_options_and_calls_tools() {
     let (code, out, _) = cli(&fx, &["call", "no_such_tool"]);
     assert_eq!(code, 1);
     assert!(serde_json::from_str::<Value>(out.trim()).unwrap()["error"]["code"].is_string(), "{out}");
+    // query lists nodes of one type
+    let (code, out, err) = cli(&fx, &["query", "room", "--fields", "name"]);
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    assert!(v["count"].as_u64().unwrap() >= 2, "{v}");
+    // .seogo is never read as workspace content
+    fx.write(".seogo/stray.md", "# Stray\n\nqwertyuniq\n");
+    fx.ws.invalidate();
+    let (_, out, _) = cli(&fx, &["search", "qwertyuniq"]);
+    assert_eq!(serde_json::from_str::<Value>(out.trim()).unwrap()["count"], 0, "{out}");
     // check prints JSON even when the workspace cannot load
     fx.write("seogo.toml", "this is = not [valid toml");
     let (code, out, _) = cli(&fx, &["check"]);

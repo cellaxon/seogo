@@ -328,7 +328,8 @@ impl Default for Settings {
 }
 
 fn default_exclude() -> Vec<String> {
-    vec![".git".into(), "target".into(), "node_modules".into()]
+    // .seogo holds seogo's own state and setup, never workspace content
+    vec![".git".into(), ".seogo".into(), "target".into(), "node_modules".into()]
 }
 fn default_snippet() -> usize {
     240
