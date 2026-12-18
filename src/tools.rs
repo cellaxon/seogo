@@ -249,6 +249,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         if !ignored {
             warnings.push("add `/.seogo/local/` to .gitignore: it holds per-PC locks, journals, approvals and the audit log".into());
         }
+        if crate::gitfiles::ensure_attributes(&ws.root, &s.cfg, true).unwrap_or(false) {
+            warnings.push("the seogo block in .gitattributes is missing or out of date (append-only logs need merge=union to sync without conflicts); `seogo sync` updates it".into());
+        }
     }
     if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() {
         warnings.push(format!(

@@ -77,7 +77,8 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   templates are defined in `seogo.toml`.
 - **Local and private** — one shared server per workspace on `127.0.0.1` (Streamable HTTP) or
   stdio; no outbound network. Git runs only in `seogo commit` (by hand, from an OS scheduler,
-  or from the opt-in built-in daily schedule); notification hooks are opt-in commands
+  or from the opt-in built-in daily schedule) and `seogo sync` (by hand; pushes only when
+  confirmed, never tags); notification hooks are opt-in commands
   from a per-PC file outside the workspace, never from the repository.
 - **Client-neutral** — the core knows no client; integrations are templates in `adapters/`.
 
@@ -89,7 +90,8 @@ seogo [--workspace DIR] [--config FILE] <command>
   bundle [name] [target] [--room R] [--format markdown|json] [--direct]
   get <id>   search <text>   aliases
   import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
-  memory review [--days N]   commit [--dry-run]   init   service install|uninstall
+  memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes]]
+  approve <code>   call <tool> --json ARGS   init   service install|uninstall
 ```
 
 Design: [docs/DESIGN.md](docs/DESIGN.md).

@@ -659,7 +659,7 @@ pub fn resource_get(ws: &Workspace, id: &str) -> Result<Value, String> {
 pub const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Run git in the workspace with a time limit. Errors carry the exit code and stderr.
-fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, String> {
+pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, String> {
     use std::io::Read as _;
     let mut cmd = std::process::Command::new("git");
     cmd.args(args).current_dir(root).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
@@ -700,7 +700,7 @@ fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>,
     Ok(stdout)
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     git_env(root, args, &[])
 }
 

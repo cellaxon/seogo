@@ -138,6 +138,19 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Share with other PCs: commit seogo's changes, pull with rebase, check;
+    /// push only with --push after confirmation. Tags are never pushed.
+    Sync {
+        /// Show what would happen (fetches, but changes nothing else).
+        #[arg(long)]
+        dry_run: bool,
+        /// Push afterwards (asks for confirmation unless --yes).
+        #[arg(long)]
+        push: bool,
+        /// Confirm the push without asking.
+        #[arg(long, requires = "push")]
+        yes: bool,
+    },
     /// Interactive seogo.toml generator.
     Init,
     /// Print the OS command for autostart at login.
@@ -480,6 +493,17 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
+        Cmd::Sync { dry_run, push, yes } => {
+            let ws = workspace()?;
+            let mut r = seogo::sync::sync(&ws, dry_run)?;
+            let ok = r["ok"] == true;
+            if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
+                let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")))?;
+                r["push"] = if go { seogo::sync::push(&ws)? } else { serde_json::json!({"pushed": false, "note": "not confirmed"}) };
+            }
+            print(&r);
+            Ok(if ok { 0 } else { 1 })
+        }
         Cmd::Init => {
             server::init_interactive(&root_of(&ws_arg))?;
             Ok(0)
@@ -489,4 +513,18 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(0)
         }
     }
+}
+
+/// Ask a yes/no question on the terminal. Without a terminal the answer is no.
+fn confirm(question: &str) -> Result<bool, String> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        eprintln!("{question} (no terminal; pass --yes to confirm)");
+        return Ok(false);
+    }
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush().ok();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok(matches!(line.trim(), "y" | "Y" | "yes"))
 }

@@ -186,6 +186,26 @@ commit point (from the audit log) with `git commit --only`, skips files that wer
 someone else afterwards (hash differs from the audit log), refuses during merge/rebase or on a
 detached HEAD, and writes a message summarised from the audit log. It never pushes.
 
+`seogo sync [--dry-run] [--push [--yes]]` shares a workspace between PCs through the branch's
+upstream:
+
+1. update the seogo block in `.gitattributes` (append-only logs — event logs and the resource
+   registry — get `merge=union`, so lines appended on two PCs both survive a merge) and commit
+   it if it changed;
+2. `seogo commit`;
+3. stop if tracked files still have uncommitted changes (a person's edits are never swept in);
+4. fetch the upstream branch (no tags) and rebase onto it; on a conflict the rebase is aborted,
+   HEAD is left as it was and the conflicting files are listed;
+5. run `check` on the result (an id created on two PCs, the same event twice, broken memory
+   files and so on are reported here). If it fails, nothing is pushed.
+
+Pushing is a separate, confirmed step: `--push` asks on the terminal (no terminal means no) or
+takes `--yes`; it pushes the current branch to its upstream without force and without tags.
+Per-PC state stays out of git: `.seogo/local/` (audit log, commit position, locks, journals,
+approvals) is ignored, so each PC keeps its own audit history. Memory entries are one file each,
+so two PCs adding memories never touch the same file. A sqlite memory store must be exported
+(`seogo export`) and the Markdown committed before syncing.
+
 Daily run, pick one: `[commit.schedule] enabled = true, at = "HH:MM"` (the HTTP server runs it,
 logs `scheduled_commit` in the audit log, then runs the local `on_commit` hook), an OS scheduler (Task
 Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's automation.

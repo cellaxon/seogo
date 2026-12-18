@@ -1,0 +1,93 @@
+//! The seogo-managed block in `.gitattributes`.
+//!
+//! Append-only logs (event logs, the resource registry) are merged with
+//! `merge=union`: when two PCs append lines before a sync, git keeps both
+//! instead of reporting a conflict, and replay orders them (see
+//! `graph::replay`). The block is generated from the configuration; lines
+//! outside it are never touched.
+
+use crate::config::{Config, SourceDef};
+use std::path::Path;
+
+pub const BEGIN: &str = "# >>> seogo (generated from seogo.toml; edits here are replaced) >>>";
+pub const END: &str = "# <<< seogo <<<";
+
+/// A gitattributes pattern anchored at the workspace root.
+fn pattern(rel: &str) -> String {
+    let p = format!("/{}", rel.trim_start_matches("./").trim_start_matches('/'));
+    if p.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\') { format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\"")) } else { p }
+}
+
+/// Lines of the managed block for this configuration.
+pub fn attribute_lines(cfg: &Config) -> Vec<String> {
+    let mut logs: Vec<String> = Vec::new();
+    for t in &cfg.types {
+        for s in &t.sources {
+            if let SourceDef::Events(e) = s {
+                logs.push(e.path.clone());
+            }
+        }
+    }
+    if let Some(r) = &cfg.resources {
+        logs.push(r.registry.clone());
+    }
+    logs.sort();
+    logs.dedup();
+    logs.iter().map(|p| format!("{} merge=union", pattern(p))).collect()
+}
+
+/// `text` with the managed block replaced (or appended, or removed when empty).
+pub fn with_block(text: &str, lines: &[String]) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    let mut inside = false;
+    for l in text.lines() {
+        if l.trim() == BEGIN {
+            inside = true;
+            continue;
+        }
+        if inside {
+            if l.trim() == END {
+                inside = false;
+            }
+            continue;
+        }
+        out.push(l);
+    }
+    while out.last().is_some_and(|l| l.trim().is_empty()) {
+        out.pop();
+    }
+    let mut s = out.join("\n");
+    if !s.is_empty() {
+        s.push('\n');
+    }
+    if !lines.is_empty() {
+        if !s.is_empty() {
+            s.push('\n');
+        }
+        s.push_str(BEGIN);
+        s.push('\n');
+        for l in lines {
+            s.push_str(l);
+            s.push('\n');
+        }
+        s.push_str(END);
+        s.push('\n');
+    }
+    s
+}
+
+/// Bring `.gitattributes` up to date. Returns whether it changed (or would).
+pub fn ensure_attributes(root: &Path, cfg: &Config, dry_run: bool) -> Result<bool, String> {
+    let p = root.join(".gitattributes");
+    let old = std::fs::read_to_string(&p).unwrap_or_default();
+    let new = with_block(&old, &attribute_lines(cfg));
+    if new == old.replace("\r\n", "\n") || (old.is_empty() && new.is_empty()) {
+        return Ok(false);
+    }
+    if !dry_run {
+        let tmp = p.with_extension("seogo-tmp");
+        std::fs::write(&tmp, new.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(true)
+}
