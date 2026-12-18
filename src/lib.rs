@@ -2,6 +2,7 @@
 //! over plain files, served over MCP.
 
 pub mod bundle;
+pub mod client;
 pub mod config;
 pub mod filter;
 pub mod graph;
@@ -10,7 +11,6 @@ pub mod migrate;
 pub mod perms;
 pub mod schedule;
 pub mod search;
-pub mod client;
 pub mod server;
 pub mod store;
 pub mod tools;

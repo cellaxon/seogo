@@ -121,7 +121,8 @@ pub fn import(ws: &Workspace, owner: Option<&str>, file: Option<&str>, dry_run: 
             if dir.is_empty() {
                 continue;
             }
-            let split: Vec<(String, Option<String>)> = ic.split_docs.iter().filter(|d| ws.root.join(&dir).join(d).is_file()).map(|d| (format!("{dir}/{d}"), ic.doc_tags.get(d).cloned())).collect();
+            let split: Vec<(String, Option<String>)> =
+                ic.split_docs.iter().filter(|d| ws.root.join(&dir).join(d).is_file()).map(|d| (format!("{dir}/{d}"), ic.doc_tags.get(d).cloned())).collect();
             let docs = if split.is_empty() { ic.docs.iter().map(|d| (format!("{dir}/{d}"), ic.doc_tags.get(d).cloned())).collect() } else { split };
             targets.push((n.id.clone(), docs));
         }
@@ -224,7 +225,9 @@ pub fn migrate(from: &str, to: &str, merge: bool, force: bool, dry_run: bool, pr
                 Some(old) if old == m => {}
                 Some(old) => {
                     let keep_new = m.updated > old.updated;
-                    conflicts.push(json!({"id": m.id, "kept": if keep_new { "source" } else { "target" }, "source_updated": m.updated, "target_updated": old.updated}));
+                    conflicts.push(
+                        json!({"id": m.id, "kept": if keep_new { "source" } else { "target" }, "source_updated": m.updated, "target_updated": old.updated}),
+                    );
                     if keep_new {
                         map.insert(m.id.clone(), m.clone());
                     }
@@ -299,5 +302,7 @@ pub fn review(ws: &Workspace, since: Option<&str>, days: i64) -> Result<Value, S
         }
     }
     owners.retain(|_, v| !v["added"].as_array().unwrap().is_empty() || !v["archived"].as_array().unwrap().is_empty());
-    Ok(json!({"since": since, "owners": owners, "expired": expired, "duplicates": duplicates, "total_active": all.iter().filter(|m| m.status == ACTIVE).count()}))
+    Ok(
+        json!({"since": since, "owners": owners, "expired": expired, "duplicates": duplicates, "total_active": all.iter().filter(|m| m.status == ACTIVE).count()}),
+    )
 }

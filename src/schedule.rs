@@ -32,7 +32,8 @@ pub fn due(now_secs: i64, offset_hours: i32, at_min: u32, window_min: u32, last_
 /// Run a hook command (argv) with one environment variable; never through a shell.
 pub fn run_hook(argv: &[String], var: &str, value: &str) -> Result<i32, String> {
     let Some((cmd, args)) = argv.split_first() else { return Ok(0) };
-    let status = std::process::Command::new(cmd).args(args).env(var, value).stdin(std::process::Stdio::null()).status().map_err(|e| format!("hook {cmd}: {e}"))?;
+    let status =
+        std::process::Command::new(cmd).args(args).env(var, value).stdin(std::process::Stdio::null()).status().map_err(|e| format!("hook {cmd}: {e}"))?;
     Ok(status.code().unwrap_or(-1))
 }
 
@@ -59,7 +60,8 @@ pub fn tick(ws: &Workspace, now_secs: i64) -> Option<Value> {
     let at = parse_hhmm(&sc.at).ok()?;
     let offset = sc.utc_offset_hours.unwrap_or(cfg.settings.utc_offset_hours);
     let sp = state_path(&ws.root);
-    let last: Option<String> = std::fs::read_to_string(&sp).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["last_day"].as_str().map(String::from));
+    let last: Option<String> =
+        std::fs::read_to_string(&sp).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["last_day"].as_str().map(String::from));
     let day = due(now_secs, offset, at, sc.window_minutes, last.as_deref())?;
     let result = match crate::write::commit(ws, false) {
         Ok(v) => v,

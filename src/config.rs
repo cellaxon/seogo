@@ -280,7 +280,14 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { utc_offset_hours: 0, exclude: default_exclude(), secret_patterns: Vec::new(), protected_paths: Vec::new(), snippet_chars: default_snippet(), instructions: String::new() }
+        Settings {
+            utc_offset_hours: 0,
+            exclude: default_exclude(),
+            secret_patterns: Vec::new(),
+            protected_paths: Vec::new(),
+            snippet_chars: default_snippet(),
+            instructions: String::new(),
+        }
     }
 }
 
@@ -912,7 +919,12 @@ impl Config {
                 }
             }
         }
-        let known = |n: &str| names.contains(n) || self.memory.as_ref().is_some_and(|m| m.node_type == n) || self.resources.as_ref().is_some_and(|r| r.node_type == n) || self.wiki.as_ref().is_some_and(|w| w.node_type == n);
+        let known = |n: &str| {
+            names.contains(n)
+                || self.memory.as_ref().is_some_and(|m| m.node_type == n)
+                || self.resources.as_ref().is_some_and(|r| r.node_type == n)
+                || self.wiki.as_ref().is_some_and(|w| w.node_type == n)
+        };
         for r in &self.relations {
             let (f, t) = r.ends();
             if !known(f) || !known(t) {

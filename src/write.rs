@@ -194,7 +194,16 @@ fn existing<'a>(s: &'a crate::store::Snapshot, id: &str, ty: Option<&str>) -> Re
 }
 
 /// Change, end, reopen, suspend or resume through the event log.
-fn lifecycle(ws: &Workspace, id: &str, ty: Option<&str>, which: &str, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts, gate: &str) -> Result<Value, String> {
+fn lifecycle(
+    ws: &Workspace,
+    id: &str,
+    ty: Option<&str>,
+    which: &str,
+    fields: Map<String, Value>,
+    docs: Map<String, Value>,
+    o: &Opts,
+    gate: &str,
+) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -405,7 +414,10 @@ pub fn resource_list(ws: &Workspace, owner: Option<&str>, kind: Option<&str>, st
     let status = status.unwrap_or("active");
     let mut out = Vec::new();
     for (_, n) in s.graph.of_type(&rc.node_type) {
-        if owner_id.as_ref().is_some_and(|o| &n.get_str("owner") != o) || kind.is_some_and(|k| n.get_str("kind") != k) || (status != "all" && n.get_str("status") != status) {
+        if owner_id.as_ref().is_some_and(|o| &n.get_str("owner") != o)
+            || kind.is_some_and(|k| n.get_str("kind") != k)
+            || (status != "all" && n.get_str("status") != status)
+        {
             continue;
         }
         out.push(resource_json(ws, n, false));
@@ -451,7 +463,9 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
     let audit = ws.root.join(&cfg.write.audit_log);
     let state_path = ws.root.join(".seogo/commit-state.json");
-    let last: usize = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["last_line"].as_u64()).unwrap_or(0) as usize;
+    let last: usize =
+        std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["last_line"].as_u64()).unwrap_or(0)
+            as usize;
     let mut text = std::fs::read_to_string(&audit).unwrap_or_default();
     // memory writes are logged by the memory store's files; include its folder too
     let lines: Vec<String> = text.lines().map(String::from).collect();
@@ -461,7 +475,14 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let mut latest: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
     let mut summary = Vec::new();
     for e in &new {
-        summary.push(format!("- {} {} {} {} {}", e["time"].as_str().unwrap_or(""), e["actor"].as_str().unwrap_or(""), e["room"].as_str().unwrap_or(""), e["tool"].as_str().unwrap_or(""), e["targets"].as_array().map(|a| a.iter().map(value_str).collect::<Vec<_>>().join(",")).unwrap_or_default()));
+        summary.push(format!(
+            "- {} {} {} {} {}",
+            e["time"].as_str().unwrap_or(""),
+            e["actor"].as_str().unwrap_or(""),
+            e["room"].as_str().unwrap_or(""),
+            e["tool"].as_str().unwrap_or(""),
+            e["targets"].as_array().map(|a| a.iter().map(value_str).collect::<Vec<_>>().join(",")).unwrap_or_default()
+        ));
         for f in e["files"].as_array().cloned().unwrap_or_default() {
             latest.insert(value_str(&f["path"]), f["after"].as_str().map(String::from));
         }

@@ -92,12 +92,19 @@ pub fn authorize(cfg: &Config, r: &Request) -> Result<Caller, String> {
     }
     let def = p.roles.iter().find(|x| x.name == role);
     let allowed = match def {
-        Some(d) => d.groups.iter().any(|g| g == r.group) && (r.node_type.is_none() || d.types.is_empty() || d.types.iter().any(|t| Some(t.as_str()) == r.node_type)),
+        Some(d) => {
+            d.groups.iter().any(|g| g == r.group) && (r.node_type.is_none() || d.types.is_empty() || d.types.iter().any(|t| Some(t.as_str()) == r.node_type))
+        }
         // no roles configured: reads only
         None => r.group == "read",
     };
     if !allowed {
-        return Err(format!("role {role} (room {}) may not use {} tools{}", if room.is_empty() { "-" } else { &room }, r.group, r.node_type.map(|t| format!(" on {t}")).unwrap_or_default()));
+        return Err(format!(
+            "role {role} (room {}) may not use {} tools{}",
+            if room.is_empty() { "-" } else { &room },
+            r.group,
+            r.node_type.map(|t| format!(" on {t}")).unwrap_or_default()
+        ));
     }
     let actor = r.actor.unwrap_or("").trim();
     if r.write && actor.is_empty() {

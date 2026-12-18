@@ -123,7 +123,12 @@ pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> R
             f.insert("_path".into(), json!(r));
             f.insert("_stem".into(), json!(stem));
             f.insert("title".into(), json!(title));
-            let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(now);
+            let mtime = std::fs::metadata(&path)
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(now);
             let updated = front_field(&text, "updated").filter(|d| util::is_date(d));
             let age_days = match &updated {
                 Some(d) => days_since(d, now),
@@ -264,7 +269,10 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
             }
             // Claims are "key: value" lines; inline code and keys without two letters are not claims.
             // Link definitions ("[1]: https://...") and URLs are not claims either.
-            if let Some(c) = claim_re().captures(line).filter(|c| !line.contains('`') && !c[1].contains(['[', ']']) && !c[2].trim_start().starts_with("//") && !c[2].trim_start().starts_with("http")) {
+            if let Some(c) = claim_re()
+                .captures(line)
+                .filter(|c| !line.contains('`') && !c[1].contains(['[', ']']) && !c[2].trim_start().starts_with("//") && !c[2].trim_start().starts_with("http"))
+            {
                 let key = util::norm(c[1].trim_start_matches(|ch: char| !ch.is_alphanumeric()));
                 if key.chars().filter(|ch| ch.is_alphanumeric()).count() >= 2 {
                     claims.entry(key).or_default().push((d.path.clone(), c[2].trim().to_string(), ln + 1));
@@ -287,7 +295,8 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
         let pages: HashSet<&String> = v.iter().map(|x| &x.0).collect();
         let values: HashSet<String> = v.iter().map(|x| util::norm(&x.1)).collect();
         if pages.len() >= 2 && values.len() >= 2 {
-            contradictions.push(json!({"key": k, "claims": v.iter().take(6).map(|(p, val, l)| json!({"page": p, "line": l, "value": val})).collect::<Vec<_>>()}));
+            contradictions
+                .push(json!({"key": k, "claims": v.iter().take(6).map(|(p, val, l)| json!({"page": p, "line": l, "value": val})).collect::<Vec<_>>()}));
         }
     }
     let cut = |v: Vec<Value>| -> Value {
@@ -539,5 +548,7 @@ pub fn history(ws: &Workspace, key: &str) -> Result<Value, String> {
         }
     }
     let n = &s.graph.nodes[i];
-    Ok(json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| txn::sha256(d.text.as_bytes())), "changes_by_seogo": out, "note": "edits made outside seogo are in git history"}))
+    Ok(
+        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| txn::sha256(d.text.as_bytes())), "changes_by_seogo": out, "note": "edits made outside seogo are in git history"}),
+    )
 }

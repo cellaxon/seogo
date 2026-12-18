@@ -139,7 +139,8 @@ fn migrate_round_trip_both_directions() {
         // and back again into a fresh store: identical
         let d3 = tempfile::tempdir().unwrap();
         migrate::migrate(&spec(to, d2.path()), &spec(from, d3.path()), false, false, false, &[]).unwrap();
-        let mut c: Vec<String> = memory::open(from, &memory::parse_spec(&spec(from, d3.path())).unwrap().1).unwrap().all().unwrap().iter().map(|m| m.digest()).collect();
+        let mut c: Vec<String> =
+            memory::open(from, &memory::parse_spec(&spec(from, d3.path())).unwrap().1).unwrap().all().unwrap().iter().map(|m| m.digest()).collect();
         c.sort();
         assert_eq!(a, c);
     }
@@ -215,7 +216,10 @@ fn import_is_lossless_and_idempotent() {
     migrate::import(&fx.ws, None, None, false).unwrap();
     let items = fx.ws.memory().unwrap().unwrap().list(Some("0001"), &ListFilter::default()).unwrap();
     let texts: Vec<(&str, &str, &str)> = items.iter().map(|m| (m.date.as_str(), m.text.as_str(), m.source.as_str())).collect();
-    assert!(texts.contains(&("2026-01-05", "Chose plain files over a database.\nThe second line of the same entry.", "people/0001-ada/MEMORY.md:10")), "{texts:?}");
+    assert!(
+        texts.contains(&("2026-01-05", "Chose plain files over a database.\nThe second line of the same entry.", "people/0001-ada/MEMORY.md:10")),
+        "{texts:?}"
+    );
     assert!(texts.contains(&("", "Undated note about the analytical engine.", "people/0001-ada/MEMORY.md:7")), "{texts:?}");
     assert!(items.iter().any(|m| m.tags == vec!["decisions".to_string()]));
     let again = migrate::import(&fx.ws, None, None, false).unwrap();

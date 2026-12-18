@@ -422,7 +422,10 @@ impl Seogo {
 
     fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
         let cfg = self.ws.config()?;
-        perms::authorize(&cfg, &perms::Request { group, node_type, room: who.room.as_deref(), room_token: who.room_token.as_deref(), actor: who.actor.as_deref(), write })
+        perms::authorize(
+            &cfg,
+            &perms::Request { group, node_type, room: who.room.as_deref(), room_token: who.room_token.as_deref(), actor: who.actor.as_deref(), write },
+        )
     }
 
     fn node_type_of(&self, id: &str, ty: Option<&str>) -> Result<String, String> {
@@ -489,7 +492,9 @@ impl Seogo {
         out(tools::related(&self.ws, &r.id, r.relation.as_deref(), r.depth.unwrap_or(1)))
     }
 
-    #[tool(description = "Render a context bundle (e.g. everything a room needs before speaking) as one text. Use once per session instead of reading files one by one.")]
+    #[tool(
+        description = "Render a context bundle (e.g. everything a room needs before speaking) as one text. Use once per session instead of reading files one by one."
+    )]
     fn bundle(&self, Parameters(r): Parameters<BundleReq>) -> Result<String, String> {
         tools::bundle(&self.ws, &r.name, &r.target, &r.people, &r.include)
     }
@@ -650,13 +655,21 @@ impl Seogo {
     #[tool(description = "Store a raw source in the wiki's raw folder (then summarise it into pages).")]
     fn wiki_ingest(&self, Parameters(r): Parameters<IngestReq>) -> Result<String, String> {
         let c = self.auth("wiki", None, &r.who, true)?;
-        self.wrote(&c, "ingest", wiki::ingest(&self.ws, &r.title, &r.content, r.source_url.as_deref(), &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: None }))
+        self.wrote(
+            &c,
+            "ingest",
+            wiki::ingest(&self.ws, &r.title, &r.content, r.source_url.as_deref(), &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: None }),
+        )
     }
 
     #[tool(description = "Create a wiki page (index and log are updated).")]
     fn wiki_page_create(&self, Parameters(r): Parameters<PageCreateReq>) -> Result<String, String> {
         let c = self.auth("wiki", None, &r.who, true)?;
-        self.wrote(&c, "page_create", wiki::page_create(&self.ws, &r.title, &r.body, r.slug.as_deref(), &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: None }))
+        self.wrote(
+            &c,
+            "page_create",
+            wiki::page_create(&self.ws, &r.title, &r.body, r.slug.as_deref(), &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: None }),
+        )
     }
 
     #[tool(description = "Replace a wiki page's text.")]
@@ -668,7 +681,11 @@ impl Seogo {
     #[tool(description = "Archive a wiki page (kept on disk, removed from the index).")]
     fn wiki_page_archive(&self, Parameters(r): Parameters<PageArchiveReq>) -> Result<String, String> {
         let c = self.auth("wiki", None, &r.who, true)?;
-        self.wrote(&c, "page_archive", wiki::page_archive(&self.ws, &r.id, &r.reason, &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() }))
+        self.wrote(
+            &c,
+            "page_archive",
+            wiki::page_archive(&self.ws, &r.id, &r.reason, &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() }),
+        )
     }
 }
 
@@ -718,7 +735,11 @@ pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
     }
     let token = load_or_create_token(&cfg.server.token_file)?;
     let started = crate::util::now_rfc3339();
-    std::fs::write(&info_path, json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started}).to_string()).map_err(|e| e.to_string())?;
+    std::fs::write(
+        &info_path,
+        json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started}).to_string(),
+    )
+    .map_err(|e| e.to_string())?;
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
         let ws2 = ws.clone();
@@ -843,7 +864,9 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
     } else {
         let unit = format!("~/.config/systemd/user/{name}.service");
         if install {
-            println!("mkdir -p ~/.config/systemd/user && cat > {unit} <<'EOF'\n[Unit]\nDescription=seogo MCP server ({root})\n\n[Service]\nExecStart={exe} --workspace {root} serve --http\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\nEOF\nsystemctl --user daemon-reload && systemctl --user enable --now {name}");
+            println!(
+                "mkdir -p ~/.config/systemd/user && cat > {unit} <<'EOF'\n[Unit]\nDescription=seogo MCP server ({root})\n\n[Service]\nExecStart={exe} --workspace {root} serve --http\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\nEOF\nsystemctl --user daemon-reload && systemctl --user enable --now {name}"
+            );
         } else {
             println!("systemctl --user disable --now {name} && rm {unit}");
         }
@@ -881,7 +904,11 @@ pub fn render_init(a: &InitAnswers) -> String {
     }
     if a.access != "read-only" && a.preset != "wiki" {
         let owner = if a.preset == "personas" { "person" } else { "note" };
-        s.push_str(&format!("[memory]\nbackend = \"{}\"\npath = \"{}\"\nread_only = false\nowner_types = [\"{owner}\"]\n\n", a.memory_backend, if a.memory_backend == "sqlite" { "memory.db" } else { "memories" }));
+        s.push_str(&format!(
+            "[memory]\nbackend = \"{}\"\npath = \"{}\"\nread_only = false\nowner_types = [\"{owner}\"]\n\n",
+            a.memory_backend,
+            if a.memory_backend == "sqlite" { "memory.db" } else { "memories" }
+        ));
     }
     if a.access == "full" {
         s.push_str("[write]\nenabled = true\n");
@@ -925,7 +952,10 @@ pub fn init_with(dir: &Path, input: &mut dyn BufRead, output: &mut dyn std::io::
     }
     let _ = writeln!(output, "seogo init: answers can be changed later in seogo.toml.");
     let preset = ask(input, output, "What is this folder? notes | personas | wiki", "notes");
-    let _ = writeln!(output, "Who may write?\n  read-only : nobody (safest default)\n  memory    : agents may add memories\n  full      : memories, nodes, resources and wiki (with roles)");
+    let _ = writeln!(
+        output,
+        "Who may write?\n  read-only : nobody (safest default)\n  memory    : agents may add memories\n  full      : memories, nodes, resources and wiki (with roles)"
+    );
     let access = ask(input, output, "access", "read-only");
     if !matches!(access.as_str(), "read-only" | "memory" | "full") {
         return Err(format!("unknown access level {access}"));

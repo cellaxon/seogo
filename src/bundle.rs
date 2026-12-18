@@ -136,10 +136,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
             for p in &case.pick_docs {
                 out.push(format!("# {p}\n\n{}", g.files.get(p).map(|s| s.trim_end_matches('\n')).unwrap_or("(missing)")));
             }
-            out.push(format!(
-                "<!-- {} members available. Call bundle again with people=[...] to load the chosen ones. -->",
-                all.len()
-            ));
+            out.push(format!("<!-- {} members available. Call bundle again with people=[...] to load the chosen ones. -->", all.len()));
             return Ok(out.join("\n\n") + "\n");
         }
         all.clone()
@@ -193,7 +190,8 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
         if case.memories
             && let Some((mt, rel)) = &mem_type
         {
-            let mut mems: Vec<&Node> = g.follow(i, &format!("<-{rel}")).into_iter().map(|m| &g.nodes[m]).filter(|m| &m.ty == mt && m.get_str("status") == "active").collect();
+            let mut mems: Vec<&Node> =
+                g.follow(i, &format!("<-{rel}")).into_iter().map(|m| &g.nodes[m]).filter(|m| &m.ty == mt && m.get_str("status") == "active").collect();
             if !mems.is_empty() {
                 mems.sort_by_key(|m| (m.get_str("date"), m.get_str("created"), m.id.clone()));
                 let mut s = String::from("## memories");

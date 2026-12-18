@@ -213,10 +213,8 @@ impl Graph {
             }
         }
         if let Some(r) = &cfg.resources {
-            let links: Vec<(usize, usize)> = g
-                .of_type(&r.node_type)
-                .filter_map(|(i, n)| g.node(&n.get_str("owner_type"), &n.get_str("owner")).map(|o| (i, o)))
-                .collect();
+            let links: Vec<(usize, usize)> =
+                g.of_type(&r.node_type).filter_map(|(i, n)| g.node(&n.get_str("owner_type"), &n.get_str("owner")).map(|o| (i, o))).collect();
             for (i, o) in links {
                 add_edge(&mut g, "resource_of", i, o, &mut seen);
             }
@@ -412,7 +410,11 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                 let full = root.join(path);
                 let text = read_text(&full)?;
                 let records: Vec<Value> = if path.ends_with(".jsonl") {
-                    text.lines().filter(|l| !l.trim().is_empty()).enumerate().map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("{path}:{}: {e}", i + 1))).collect::<Result<_, _>>()?
+                    text.lines()
+                        .filter(|l| !l.trim().is_empty())
+                        .enumerate()
+                        .map(|(i, l)| serde_json::from_str(l).map_err(|e| format!("{path}:{}: {e}", i + 1)))
+                        .collect::<Result<_, _>>()?
                 } else {
                     let doc = parse_document(&full, &text)?;
                     let target = match pointer {
@@ -618,9 +620,7 @@ fn run_check(c: &CheckDef, nodes: &[Node], ty: &str, root: &Path, maps: &Maps) -
 type Extract<'a> = (&'a crate::config::ExtractDef, Regex, bool);
 
 fn compile_extracts(list: &[crate::config::ExtractDef]) -> Result<Vec<Extract<'_>>, String> {
-    list.iter()
-        .map(|e| Ok((e, Regex::new(&format!("(?m){}", e.pattern)).map_err(|x| format!("extract {}: {x}", e.field))?, e.all)))
-        .collect()
+    list.iter().map(|e| Ok((e, Regex::new(&format!("(?m){}", e.pattern)).map_err(|x| format!("extract {}: {x}", e.field))?, e.all))).collect()
 }
 
 fn apply_extract(fields: &mut Map<String, Value>, field: &str, re: &Regex, all: bool, text: &str) {
@@ -633,11 +633,7 @@ fn apply_extract(fields: &mut Map<String, Value>, field: &str, re: &Regex, all: 
 }
 
 fn record_key(obj: &Map<String, Value>, key: &str) -> Option<String> {
-    let k = if key.contains('{') {
-        util::render_template(key, |f| obj.get(f).map(value_str))
-    } else {
-        obj.get(key).map(value_str).unwrap_or_default()
-    };
+    let k = if key.contains('{') { util::render_template(key, |f| obj.get(f).map(value_str)) } else { obj.get(key).map(value_str).unwrap_or_default() };
     (!k.is_empty()).then_some(k)
 }
 
@@ -769,10 +765,13 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Vec<(String, 
             return Err(format!("{at} unknown op {op}"));
         }
     }
-    Ok(order.into_iter().map(|k| {
-        let f = state.remove(&k).unwrap();
-        (k, f)
-    }).collect())
+    Ok(order
+        .into_iter()
+        .map(|k| {
+            let f = state.remove(&k).unwrap();
+            (k, f)
+        })
+        .collect())
 }
 
 /// Detect duplicate keys at the top level of a single-line JSON object.
@@ -854,7 +853,19 @@ fn conv_yaml(y: yaml_rust2::Yaml) -> Value {
         Yaml::String(s) => Value::String(s),
         Yaml::Boolean(b) => Value::Bool(b),
         Yaml::Array(a) => Value::Array(a.into_iter().map(conv_yaml).collect()),
-        Yaml::Hash(h) => Value::Object(h.into_iter().map(|(k, v)| (match conv_yaml(k) { Value::String(s) => s, o => o.to_string() }, conv_yaml(v))).collect()),
+        Yaml::Hash(h) => Value::Object(
+            h.into_iter()
+                .map(|(k, v)| {
+                    (
+                        match conv_yaml(k) {
+                            Value::String(s) => s,
+                            o => o.to_string(),
+                        },
+                        conv_yaml(v),
+                    )
+                })
+                .collect(),
+        ),
         _ => Value::Null,
     }
 }

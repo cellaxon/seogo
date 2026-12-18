@@ -83,7 +83,9 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
             Ok(node_json(g, i, fields, &docs, true))
         }
         Lookup::Missing => Err(format!("nothing matches {id:?}")),
-        Lookup::Ambiguous(c) => Ok(json!({"candidates": c.iter().take(20).map(|i| json!({"type": g.nodes[*i].ty, "id": g.nodes[*i].id, "label": g.nodes[*i].label, "status": g.nodes[*i].get_str("status")})).collect::<Vec<_>>()})),
+        Lookup::Ambiguous(c) => Ok(
+            json!({"candidates": c.iter().take(20).map(|i| json!({"type": g.nodes[*i].ty, "id": g.nodes[*i].id, "label": g.nodes[*i].label, "status": g.nodes[*i].get_str("status")})).collect::<Vec<_>>()}),
+        ),
     }
 }
 
@@ -91,7 +93,15 @@ fn default_docs(s: &Snapshot, n: &Node) -> Vec<String> {
     s.cfg.types.iter().find(|t| t.name == n.ty).map(|t| t.default_docs.clone()).unwrap_or_default()
 }
 
-pub fn get_many(ws: &Workspace, ids: &[String], ty: Option<&str>, filter: Option<&Value>, fields: &[String], docs: &[String], limit: usize) -> Result<Value, String> {
+pub fn get_many(
+    ws: &Workspace,
+    ids: &[String],
+    ty: Option<&str>,
+    filter: Option<&Value>,
+    fields: &[String],
+    docs: &[String],
+    limit: usize,
+) -> Result<Value, String> {
     let s = snap(ws)?;
     let g = &s.graph;
     let mut out = Vec::new();
@@ -192,7 +202,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         wiki_total = lint.get("total").and_then(Value::as_u64).unwrap_or(0);
     }
     errors.sort();
-    Ok(json!({"ok": errors.is_empty(), "errors": errors, "warnings": g.warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64}))
+    Ok(
+        json!({"ok": errors.is_empty(), "errors": errors, "warnings": g.warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64}),
+    )
 }
 
 // ---------- memory ----------
@@ -224,7 +236,16 @@ fn secret_patterns(ws: &Workspace) -> Vec<String> {
     ws.config().map(|c| c.settings.secret_patterns.clone()).unwrap_or_default()
 }
 
-pub fn memory_add(ws: &Workspace, owner: &str, text: &str, tags: &[String], date: Option<&str>, expires: Option<&str>, source: &str, dry_run: bool) -> Result<Value, String> {
+pub fn memory_add(
+    ws: &Workspace,
+    owner: &str,
+    text: &str,
+    tags: &[String],
+    date: Option<&str>,
+    expires: Option<&str>,
+    source: &str,
+    dry_run: bool,
+) -> Result<Value, String> {
     refuse_secrets(text, &secret_patterns(ws))?;
     let svc = memsvc(ws)?;
     let owner = memory_owner(ws, owner)?;

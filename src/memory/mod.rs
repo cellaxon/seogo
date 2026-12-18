@@ -63,7 +63,10 @@ pub enum Change {
     Insert(MemoryItem),
     /// Replace the entry with the same id; fails if its `updated` differs
     /// from `expected_updated` (someone else changed it).
-    Replace { item: MemoryItem, expected_updated: String },
+    Replace {
+        item: MemoryItem,
+        expected_updated: String,
+    },
 }
 
 pub trait Backend: Send + Sync {
@@ -205,11 +208,7 @@ impl MemoryService {
     }
 
     fn writable(&self) -> Result<(), String> {
-        if self.read_only {
-            Err("memory store is read-only (set memory.read_only = false to allow writes)".into())
-        } else {
-            Ok(())
-        }
+        if self.read_only { Err("memory store is read-only (set memory.read_only = false to allow writes)".into()) } else { Ok(()) }
     }
 
     fn check_text(&self, text: &str) -> Result<String, String> {
@@ -319,10 +318,7 @@ impl MemoryService {
         archived.status = ARCHIVED.into();
         archived.reason = format!("superseded by {}", new.id);
         archived.updated = now;
-        self.backend.apply(
-            &old.owner,
-            &[Change::Replace { item: archived.clone(), expected_updated: old.updated.clone() }, Change::Insert(new.clone())],
-        )?;
+        self.backend.apply(&old.owner, &[Change::Replace { item: archived.clone(), expected_updated: old.updated.clone() }, Change::Insert(new.clone())])?;
         Ok((new, Some(archived)))
     }
 

@@ -47,7 +47,9 @@ pub fn search(g: &Graph, text: &str, types: &[String], filter: &Filter, limit: u
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let all = terms.iter().all(|t| fields_text.contains(t.as_str()) || n.label.to_lowercase().contains(t.as_str()) || n.docs.iter().any(|d| d.lower.contains(t.as_str())));
+        let all = terms
+            .iter()
+            .all(|t| fields_text.contains(t.as_str()) || n.label.to_lowercase().contains(t.as_str()) || n.docs.iter().any(|d| d.lower.contains(t.as_str())));
         if !all {
             continue;
         }
@@ -61,7 +63,10 @@ pub fn search(g: &Graph, text: &str, types: &[String], filter: &Filter, limit: u
                 let lower = para.to_lowercase();
                 let found = terms.iter().filter(|t| lower.contains(t.as_str())).count();
                 if found > 0 {
-                    passages.push((found, Passage { doc: d.name.clone(), path: d.path.clone(), line: line_no, snippet: snippet(para, &lower, &terms, snippet_chars) }));
+                    passages.push((
+                        found,
+                        Passage { doc: d.name.clone(), path: d.path.clone(), line: line_no, snippet: snippet(para, &lower, &terms, snippet_chars) },
+                    ));
                 }
                 line_no += para.matches('\n').count() + 2;
             }

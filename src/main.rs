@@ -126,7 +126,10 @@ fn run() -> Result<i32, String> {
                 }
                 let t = seogo::perms::issue_room_token(&cfg, &room)?;
                 println!("{t}");
-                eprintln!("room token for {room} stored in {}; give it to that room only", seogo::perms::expand(cfg.permissions.room_tokens_file.as_deref().unwrap_or("")));
+                eprintln!(
+                    "room token for {room} stored in {}; give it to that room only",
+                    seogo::perms::expand(cfg.permissions.room_tokens_file.as_deref().unwrap_or(""))
+                );
                 return Ok(0);
             }
             let token = server::load_or_create_token(&cfg.server.token_file)?;
@@ -197,7 +200,10 @@ fn run() -> Result<i32, String> {
             if timing {
                 eprintln!("{source}: {} ms, {} bytes", t.elapsed().as_millis(), text.len());
             }
-            if with_token && let Some(f) = &cc.room_token_file && let Some(tok) = seogo::client::read_token(f) {
+            if with_token
+                && let Some(f) = &cc.room_token_file
+                && let Some(tok) = seogo::client::read_token(f)
+            {
                 text.push_str(&format!("\n<!-- seogo room: {target}; room_token: {tok} -->\n"));
             }
             if format == "json" {
@@ -302,7 +308,10 @@ fn run() -> Result<i32, String> {
                             return Err("memory add needs --room and --actor (recorded in the audit log)".into());
                         }
                         let cfg = ws.config()?;
-                        let caller = seogo::perms::authorize(&cfg, &seogo::perms::Request { group: "memory", node_type: None, room: Some(&room), room_token: None, actor: Some(&actor), write: true })?;
+                        let caller = seogo::perms::authorize(
+                            &cfg,
+                            &seogo::perms::Request { group: "memory", node_type: None, room: Some(&room), room_token: None, actor: Some(&actor), write: true },
+                        )?;
                         let v = tools::memory_add(&ws, &owner, &text, &tags, date.as_deref(), None, &format!("cli:{room}:{actor}"), dry)?;
                         if let Some(o) = v["item"]["owner"].as_str().filter(|_| !dry && v.get("duplicate").is_none()) {
                             tools::audit_memory(&ws, &caller, "memory_add", o)?;
