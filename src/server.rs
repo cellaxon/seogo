@@ -299,6 +299,9 @@ write_req! {
         /// Doc name -> full text (overrides templates).
         #[serde(default)]
         pub docs: Map<String, Value>,
+        /// Effective date (YYYY-MM-DD) when the change took effect earlier; default today.
+        #[serde(default)]
+        pub date: Option<String>,
     }
 }
 
@@ -317,6 +320,9 @@ write_req! {
         /// Replace every field instead of changing some (gated when configured).
         #[serde(default)]
         pub replace: bool,
+        /// Effective date (YYYY-MM-DD) when the change took effect earlier; default today.
+        #[serde(default)]
+        pub date: Option<String>,
     }
 }
 
@@ -330,6 +336,9 @@ write_req! {
         /// Really delete files instead of archiving (only where configured; always gated).
         #[serde(default)]
         pub purge: bool,
+        /// Effective date (YYYY-MM-DD) when the change took effect earlier; default today.
+        #[serde(default)]
+        pub date: Option<String>,
     }
 }
 
@@ -341,6 +350,9 @@ write_req! {
         pub ty: Option<String>,
         #[serde(default)]
         pub fields: Map<String, Value>,
+        /// Effective date (YYYY-MM-DD) when the change took effect earlier; default today.
+        #[serde(default)]
+        pub date: Option<String>,
     }
 }
 
@@ -352,6 +364,9 @@ write_req! {
         pub ty: Option<String>,
         #[serde(default)]
         pub reason: String,
+        /// Effective date (YYYY-MM-DD) when the change took effect earlier; default today.
+        #[serde(default)]
+        pub date: Option<String>,
     }
 }
 
@@ -666,8 +681,8 @@ impl Seogo {
         ok(dry_view(v, diff))
     }
 
-    fn opts<'a>(c: &'a Caller, tool: &'a str, dry_run: bool, confirm: &'a Option<String>) -> write::Opts<'a> {
-        write::Opts { caller: c, tool, dry_run, confirm: confirm.as_deref() }
+    fn opts<'a>(c: &'a Caller, tool: &'a str, dry_run: bool, confirm: &'a Option<String>, date: &'a Option<String>) -> write::Opts<'a> {
+        write::Opts { caller: c, tool, dry_run, confirm: confirm.as_deref(), date: date.as_deref() }
     }
 
     /// The identity a connection is bound to: X-Seogo-Room-Token (and
@@ -926,7 +941,7 @@ impl Seogo {
     )]
     fn node_create(&self, Parameters(r): Parameters<NodeCreateReq>) -> Result<String, String> {
         let c = self.auth("persona", Some(&r.ty), &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "node_create", r.dry_run, &r.confirm);
+        let o = Self::opts(&c, "node_create", r.dry_run, &r.confirm, &r.date);
         self.wrote(&c, "node_create", r.diff, write::node_create(&self.ws, &r.ty, r.fields, r.docs, &o))
     }
 
@@ -938,7 +953,7 @@ impl Seogo {
         let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
         let tool = if r.replace { "node_replace" } else { "node_update" };
-        let o = Self::opts(&c, tool, r.dry_run, &r.confirm);
+        let o = Self::opts(&c, tool, r.dry_run, &r.confirm, &r.date);
         let v = if r.replace {
             write::node_replace(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o)
         } else {
@@ -954,7 +969,7 @@ impl Seogo {
     fn node_end(&self, Parameters(r): Parameters<NodeEndReq>) -> Result<String, String> {
         let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "node_delete", r.dry_run, &r.confirm);
+        let o = Self::opts(&c, "node_delete", r.dry_run, &r.confirm, &r.date);
         self.wrote(&c, "node_end", r.diff, write::node_delete(&self.ws, &r.id, Some(&ty), &r.reason, r.purge, &o))
     }
 
@@ -965,7 +980,7 @@ impl Seogo {
     fn node_restore(&self, Parameters(r): Parameters<NodeRestoreReq>) -> Result<String, String> {
         let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "node_restore", r.dry_run, &r.confirm);
+        let o = Self::opts(&c, "node_restore", r.dry_run, &r.confirm, &r.date);
         self.wrote(&c, "node_restore", r.diff, write::node_restore(&self.ws, &r.id, Some(&ty), r.fields, &o))
     }
 
@@ -976,7 +991,7 @@ impl Seogo {
     fn node_suspend(&self, Parameters(r): Parameters<NodeSuspendReq>) -> Result<String, String> {
         let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "node_suspend", r.dry_run, &r.confirm);
+        let o = Self::opts(&c, "node_suspend", r.dry_run, &r.confirm, &r.date);
         self.wrote(&c, "node_suspend", r.diff, write::node_suspend(&self.ws, &r.id, Some(&ty), &r.reason, false, &o))
     }
 
@@ -984,7 +999,7 @@ impl Seogo {
     fn node_resume(&self, Parameters(r): Parameters<NodeSuspendReq>) -> Result<String, String> {
         let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "node_resume", r.dry_run, &r.confirm);
+        let o = Self::opts(&c, "node_resume", r.dry_run, &r.confirm, &r.date);
         self.wrote(&c, "node_resume", r.diff, write::node_suspend(&self.ws, &r.id, Some(&ty), &r.reason, true, &o))
     }
 
@@ -994,7 +1009,7 @@ impl Seogo {
     )]
     fn resource_register(&self, Parameters(r): Parameters<ResourceRegisterReq>) -> Result<String, String> {
         let c = self.auth("resource", None, &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "resource_register", r.dry_run, &r.confirm);
+        let o = Self::opts(&c, "resource_register", r.dry_run, &r.confirm, &None);
         let a = write::RegisterArgs { owner: &r.id, kind: &r.kind, path: r.path.as_deref(), source: r.source.as_deref(), description: &r.text };
         self.wrote(&c, "resource_register", r.diff, write::resource_register(&self.ws, &a, &o))
     }
@@ -1005,7 +1020,7 @@ impl Seogo {
     )]
     fn resource_update(&self, Parameters(r): Parameters<ResourceUpdateReq>) -> Result<String, String> {
         let c = self.auth("resource", None, &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "resource_update", r.dry_run, &r.confirm);
+        let o = Self::opts(&c, "resource_update", r.dry_run, &r.confirm, &None);
         self.wrote(&c, "resource_update", r.diff, write::resource_update(&self.ws, &r.id, r.text.as_deref(), r.replace_with.as_deref(), &o))
     }
 
@@ -1015,7 +1030,7 @@ impl Seogo {
     )]
     fn resource_delete(&self, Parameters(r): Parameters<ResourceDeleteReq>) -> Result<String, String> {
         let c = self.auth("resource", None, &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "resource_delete", r.dry_run, &r.confirm);
+        let o = Self::opts(&c, "resource_delete", r.dry_run, &r.confirm, &None);
         self.wrote(&c, "resource_delete", r.diff, write::resource_delete(&self.ws, &r.id, &r.reason, r.purge, &o))
     }
 

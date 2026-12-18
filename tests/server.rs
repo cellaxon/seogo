@@ -70,7 +70,7 @@ fn commit_only_seogo_changes_and_skips_hand_edits() {
     let fx = common::fixture();
     git_repo(&fx);
     let c = common::hr();
-    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
     let docs = serde_json::json!({"NOTES.md": "# Notes\n\nseogo wrote this.\n"}).as_object().unwrap().clone();
     write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
     let docs = serde_json::json!({"NOTES.md": "# Notes\n\nseogo wrote this too.\n"}).as_object().unwrap().clone();
@@ -103,7 +103,7 @@ fn commit_refuses_during_merge_or_detached_head() {
     let fx = common::fixture();
     git_repo(&fx);
     let c = common::hr();
-    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
     let docs = serde_json::json!({"NOTES.md": "x\n"}).as_object().unwrap().clone();
     write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
     let head = git(fx.root(), &["rev-parse", "HEAD"]);
@@ -120,7 +120,7 @@ fn scheduled_commit_runs_once_and_logs() {
     let cfg = fx.read("seogo.toml").replace("[commit]\n", "[commit]\nschedule = { enabled = true, at = \"00:00\", window_minutes = 1440 }\n");
     fx.write("seogo.toml", &cfg);
     let c = common::hr();
-    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
     let docs = serde_json::json!({"NOTES.md": "scheduled\n"}).as_object().unwrap().clone();
     write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
     let now = seogo::util::now_secs();
@@ -179,7 +179,7 @@ fn http_server_health_bundle_and_single_instance() {
 
 fn notes(fx: &common::Fx, id: &str, text: &str) {
     let c = common::hr();
-    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
     let docs = serde_json::json!({ "NOTES.md": text }).as_object().unwrap().clone();
     write::node_update(&fx.ws, id, None, serde_json::Map::new(), docs, &o).unwrap();
 }
@@ -193,7 +193,7 @@ fn commit_never_takes_earlier_hand_changes() {
     fx.write("people.jsonl", &(fx.read("people.jsonl") + hand + "\n"));
     // seogo then appends its own event to the same file
     let c = common::hr();
-    let o = write::Opts { caller: &c, tool: "node_suspend", dry_run: false, confirm: None };
+    let o = write::Opts { caller: &c, tool: "node_suspend", dry_run: false, confirm: None, date: None };
     write::node_suspend(&fx.ws, "0003", None, "leave of absence", false, &o).unwrap();
     let r = write::commit(&fx.ws, false).unwrap();
     assert!(r["files"].as_array().unwrap().is_empty(), "{r}");
@@ -260,7 +260,7 @@ fn rolled_back_writes_are_not_reported() {
     let fx = common::fixture();
     git_repo(&fx);
     let c = common::hr();
-    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
     // a second lead breaks a check -> rolled back
     let f = serde_json::json!({"lead": true}).as_object().unwrap().clone();
     assert!(write::node_update(&fx.ws, "0002", None, f, serde_json::Map::new(), &o).is_err());

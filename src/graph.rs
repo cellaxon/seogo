@@ -272,12 +272,22 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
     let text = read_text(&path)?;
     let mut order: Vec<String> = Vec::new();
     let mut map: HashMap<String, Map<String, Value>> = HashMap::new();
+    // replay in (date, recorded, line) order so lines merged from several PCs
+    // give the same registry everywhere
+    let mut lines: Vec<(String, String, usize, Map<String, Value>)> = Vec::new();
     for (n, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         let v: Value = serde_json::from_str(line).map_err(|e| format!("{}:{}: {e}", r.registry, n + 1))?;
-        let o = v.as_object().ok_or_else(|| format!("{}:{}: not an object", r.registry, n + 1))?;
+        let Value::Object(o) = v else { return Err(format!("{}:{}: not an object", r.registry, n + 1)) };
+        let key = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        lines.push((key("date"), key("recorded"), n, o));
+    }
+    lines.sort_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
+    for (_, _, n, mut o) in lines {
+        o.remove("recorded");
+        let o = &o;
         let id = o.get("id").map(value_str).unwrap_or_default();
         let op = o.get("op").map(value_str).unwrap_or_default();
         match op.as_str() {
@@ -697,8 +707,12 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
     let today = util::today(cfg.settings.utc_offset_hours);
     let mut order: Vec<String> = Vec::new();
     let mut state: HashMap<String, Map<String, Value>> = HashMap::new();
-    let mut last = String::new();
+    let mut created_at: HashMap<String, String> = HashMap::new();
     let status = &ev.status_field;
+    // parse every line first, then replay in (date, recorded, event id, line)
+    // order: lines merged from several PCs give the same result on every PC
+    let mut events: Vec<(String, String, Map<String, Value>)> = Vec::new();
+    let mut seen_ids: HashMap<String, String> = HashMap::new();
     for (i, line) in text.lines().enumerate() {
         let at = format!("{}:{}", ev.path, i + 1);
         if line.trim().is_empty() {
@@ -712,22 +726,43 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
         if has_duplicate_keys(line) {
             return Err(format!("{at} duplicate JSON key"));
         }
-        let op = obj.get(&ev.op).and_then(Value::as_str).ok_or_else(|| format!("{at} missing {}", ev.op))?.to_string();
+        let mut sort = String::new();
         if let Some(of) = &ev.order {
             let d = obj.get(of).and_then(Value::as_str).unwrap_or("");
-            if !util::is_date(d) || d < last.as_str() || (ev.no_future && d > today.as_str()) {
-                return Err(format!("{at} invalid or out-of-order {of} {d:?}"));
+            if !util::is_date(d) || (ev.no_future && d > today.as_str()) {
+                return Err(format!("{at} invalid {of} {d:?}"));
             }
-            last = d.to_string();
+            sort.push_str(d);
         }
+        sort.push('\u{1}');
+        if let Some(f) = &ev.recorded {
+            sort.push_str(obj.get(f).and_then(Value::as_str).unwrap_or(""));
+        }
+        sort.push('\u{1}');
+        if let Some(f) = &ev.event_id
+            && let Some(id) = obj.get(f).map(value_str).filter(|s| !s.is_empty())
+        {
+            if let Some(prev) = seen_ids.insert(id.clone(), at.clone()) {
+                return Err(format!("{at} event {f} {id} also at {prev} (the same event twice)"));
+            }
+            sort.push_str(&id);
+        }
+        sort.push_str(&format!("\u{1}{i:010}"));
+        events.push((sort, at, obj));
+    }
+    if ev.order.is_some() || ev.recorded.is_some() || ev.event_id.is_some() {
+        events.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    for (_, at, obj) in events {
+        let op = obj.get(&ev.op).and_then(Value::as_str).ok_or_else(|| format!("{at} missing {}", ev.op))?.to_string();
         if ev.skip.contains(&op) {
             continue;
         }
         let key = obj.get(&ev.key).map(value_str).filter(|s| !s.is_empty()).ok_or_else(|| format!("{at} missing {}", ev.key))?;
         let mut data = obj.clone();
         data.remove(&ev.op);
-        if let Some(of) = &ev.order {
-            data.remove(of);
+        for f in [&ev.order, &ev.event_id, &ev.recorded].into_iter().flatten() {
+            data.remove(f);
         }
         data.remove(&ev.key);
         for x in &ev.exclude_fields {
@@ -746,8 +781,13 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Replayed, Str
         };
         if ev.create.contains(&op) {
             if active.is_some() {
-                return Err(format!("{at} {} {key} already exists", ev.key));
+                let first = created_at.get(&key).cloned().unwrap_or_default();
+                return Err(format!(
+                    "{at} {} {key} is created again (first at {first}); if two PCs added it before a sync, give one of them a new {}",
+                    ev.key, ev.key
+                ));
             }
+            created_at.insert(key.clone(), at.clone());
             let mut f = Map::new();
             f.insert(ev.key.clone(), Value::String(key.clone()));
             apply(&mut f, data);

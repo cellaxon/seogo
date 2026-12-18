@@ -480,7 +480,7 @@ fn run(ws: &Workspace, cfg: &Config, plan: Plan, o: &WriteOpts, tool: &str, targ
     if !cfg.write.enabled {
         return Err("writes are disabled ([write] enabled = false)".into());
     }
-    let wo = crate::write::Opts { caller: o.caller, tool, dry_run: o.dry_run, confirm: o.confirm };
+    let wo = crate::write::Opts { caller: o.caller, tool, dry_run: o.dry_run, confirm: o.confirm, date: None };
     crate::write::finish(ws, cfg, plan, &wo, tool, vec![target], None)
 }
 

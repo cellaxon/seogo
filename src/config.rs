@@ -472,6 +472,14 @@ pub struct EventsDef {
     /// Event fields that are not copied onto the node.
     #[serde(default)]
     pub exclude_fields: Vec<String>,
+    /// Field holding a unique event id (ULID), written by seogo. Events with
+    /// the same effective date replay in (recorded time, event id) order, so
+    /// lines merged from several PCs give the same result everywhere.
+    #[serde(default)]
+    pub event_id: Option<String>,
+    /// Field holding the time seogo recorded the event (RFC 3339, UTC).
+    #[serde(default)]
+    pub recorded: Option<String>,
 }
 
 fn default_op() -> String {

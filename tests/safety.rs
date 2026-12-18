@@ -67,7 +67,7 @@ use seogo::write;
 use serde_json::{Map, Value, json};
 
 fn opts<'a>(c: &'a Caller, tool: &'a str) -> write::Opts<'a> {
-    write::Opts { caller: c, tool, dry_run: false, confirm: None }
+    write::Opts { caller: c, tool, dry_run: false, confirm: None, date: None }
 }
 
 fn copy_args<'a>(src: &'a str) -> write::RegisterArgs<'a> {
@@ -489,7 +489,7 @@ fn writes_resolve_only_exact_ids_and_aliases() {
 fn approvals_are_one_time_and_bound_to_the_operation() {
     let fx = common::fixture();
     let c = common::hr();
-    let o = |dry_run, confirm| write::Opts { caller: &c, tool: "node_delete", dry_run, confirm };
+    let o = |dry_run, confirm| write::Opts { caller: &c, tool: "node_delete", dry_run, confirm, date: None };
     let dry = write::node_delete(&fx.ws, "0003", None, "x", false, &o(true, None)).unwrap();
     let code = dry["confirm"].as_str().unwrap().to_string();
     assert_eq!(seogo::approval::list(fx.root()).len(), 1);

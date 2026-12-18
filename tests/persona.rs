@@ -10,7 +10,7 @@ fn obj(v: Value) -> Map<String, Value> {
 }
 
 fn opts<'a>(c: &'a Caller, tool: &'a str, dry: bool, confirm: Option<&'a str>) -> write::Opts<'a> {
-    write::Opts { caller: c, tool, dry_run: dry, confirm }
+    write::Opts { caller: c, tool, dry_run: dry, confirm, date: None }
 }
 
 fn new_person() -> Map<String, Value> {

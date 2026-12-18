@@ -58,7 +58,7 @@ Design rules:
 | `files` | matching file | Markdown frontmatter / TOML / YAML / JSON become fields; the text is the `body` doc; regex `extract` adds fields |
 | `dirs` | matching folder | listed files become docs (`IDENTITY.md`, ...), `detail` globs add more docs; `extract` can read fields from docs |
 | `records` | record in a JSONL/JSON/TOML/YAML file | optional `where` filter and key template |
-| `events` | key in an append-only event log | replayed in order: `create` / `update` / `end` / `reopen` ops, status field, `clear_value`, date order and no-future checks |
+| `events` | key in an append-only event log | replayed in (effective date, recorded time, event id, line) order, so lines merged from several PCs give the same result everywhere: `create` / `update` / `end` / `reopen` / `suspend` / `resume` ops, status field, `clear_value`, no-future check. With `event_id` and `recorded` set, seogo writes a ULID and the UTC time into every event (both stay off the node); the same event id twice is an error, and an id created twice (two PCs before a sync) is reported with both lines. Write tools take an optional `date` for changes that took effect earlier. New ids are ULIDs unless `write.id_width` asks for numbers |
 | `sections` | heading section of a Markdown file | turns long rule documents into addressable nodes |
 | `inline` | record written in the config | for small fixed things (e.g. a virtual "home" room) |
 

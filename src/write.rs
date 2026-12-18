@@ -15,6 +15,8 @@ pub struct Opts<'a> {
     pub tool: &'a str,
     pub dry_run: bool,
     pub confirm: Option<&'a str>,
+    /// Effective date of an event-log change (YYYY-MM-DD; default today).
+    pub date: Option<&'a str>,
 }
 
 /// Serialise an event like Python's json.dumps(ensure_ascii=False): `{"k": v, ...}`.
@@ -114,15 +116,37 @@ fn today(cfg: &Config) -> String {
     util::today(cfg.settings.utc_offset_hours)
 }
 
-fn event(cfg: &Config, ev: &EventsDef, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
+/// The effective date of a change: `date` when given (checked), else today.
+fn effective_date(cfg: &Config, ev: &EventsDef, date: Option<&str>) -> Result<String, String> {
+    let today = today(cfg);
+    let Some(d) = date else { return Ok(today) };
+    if ev.order.is_none() {
+        return Err("this event log has no date field; date cannot be set".into());
+    }
+    if !util::is_date(d) {
+        return Err(format!("date must be YYYY-MM-DD, got {d:?}"));
+    }
+    if ev.no_future && d > today.as_str() {
+        return Err(format!("date {d} is in the future"));
+    }
+    Ok(d.to_string())
+}
+
+fn event(ev: &EventsDef, date: &str, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
     let mut e = Map::new();
     if let Some(o) = &ev.order {
-        e.insert(o.clone(), json!(today(cfg)));
+        e.insert(o.clone(), json!(date));
     }
     e.insert(ev.op.clone(), json!(op));
     e.insert(ev.key.clone(), json!(key));
     for (k, v) in fields {
         e.insert(k, v);
+    }
+    if let Some(f) = &ev.recorded {
+        e.insert(f.clone(), json!(util::now_rfc3339()));
+    }
+    if let Some(f) = &ev.event_id {
+        e.insert(f.clone(), json!(util::ulid()));
     }
     e
 }
@@ -133,8 +157,8 @@ fn event(cfg: &Config, ev: &EventsDef, op: &str, key: &str, fields: Map<String, 
 /// one-line scalars; a configured schema limits names and values.
 pub fn check_event_fields(ev: &EventsDef, w: &EventWrite, fields: &Map<String, Value>) -> Result<(), String> {
     let mut reserved: Vec<&str> = vec![ev.op.as_str(), ev.key.as_str(), ev.status_field.as_str(), "id"];
-    if let Some(o) = &ev.order {
-        reserved.push(o);
+    for f in [&ev.order, &ev.event_id, &ev.recorded].into_iter().flatten() {
+        reserved.push(f);
     }
     if let Some(f) = &w.folder_field {
         reserved.push(f);
@@ -226,11 +250,15 @@ pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, doc
     }
     let id = match fields.remove("id").or_else(|| fields.remove(&ev.key)) {
         Some(v) => value_str(&v),
-        None => {
-            let max = s.graph.of_type(ty).filter_map(|(_, n)| n.id.parse::<u64>().ok()).max().unwrap_or(0);
-            let width = w.id_width.unwrap_or(1);
-            format!("{:0width$}", max + 1)
-        }
+        // numbered ids when id_width is set (two PCs can pick the same number
+        // before a sync; check and sync report it), otherwise a ULID
+        None => match w.id_width {
+            Some(width) => {
+                let max = s.graph.of_type(ty).filter_map(|(_, n)| n.id.parse::<u64>().ok()).max().unwrap_or(0);
+                format!("{:0width$}", max + 1)
+            }
+            None => util::ulid(),
+        },
     };
     if s.graph.node(ty, &id).is_some() {
         return Err(format!("{ty} {id} already exists (ids are never reused; use node_restore)"));
@@ -263,7 +291,8 @@ pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, doc
         }
     }
     let mut plan = Plan::default();
-    let line = event_line(&event(cfg, ev, &w.create, &id, fields.clone()));
+    let date = effective_date(cfg, ev, o.date)?;
+    let line = event_line(&event(ev, &date, &w.create, &id, fields.clone()));
     plan.append_line(&ws.root, &ev.path, &line)?;
     if !folder.is_empty() {
         let mut all_docs = Map::new();
@@ -345,10 +374,12 @@ fn lifecycle(
             if let Some(op) = op
                 && needs_event
             {
-                let line = event_line(&event(cfg, ev, &op, &n.id, changed));
+                let date = effective_date(cfg, ev, o.date)?;
+                let line = event_line(&event(ev, &date, &op, &n.id, changed));
                 plan.append_line(&ws.root, &ev.path, &line)?;
             }
         }
+        None if o.date.is_some() => return Err(format!("type {} has no event log; date cannot be set", n.ty)),
         None if !fields.is_empty() || which != "update" => return Err(format!("type {} has no event log; only docs can be updated", n.ty)),
         None => {}
     }
@@ -519,8 +550,8 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
     if s.graph.of_type(&rc.node_type).any(|(_, n)| n.get_str("path") == rel && n.get_str("status") == "active") {
         return Err(format!("{rel} is already registered"));
     }
-    let id = format!("r-{}", &txn::sha256(format!("{}|{rel}|{}", owner.id, util::now_rfc3339()).as_bytes())[..12]);
-    let ev = json!({"date": today(cfg), "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": a.kind, "path": rel, "sha256": hash, "bytes": bytes, "mime": mime(&rel), "description": a.description, "mode": kind.mode});
+    let id = format!("r-{}", util::ulid());
+    let ev = json!({"date": today(cfg), "recorded": util::now_rfc3339(), "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": a.kind, "path": rel, "sha256": hash, "bytes": bytes, "mime": mime(&rel), "description": a.description, "mode": kind.mode});
     plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
     let mut r = finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)?;
     r["id"] = json!(id);
@@ -536,7 +567,7 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
     let n = &s.graph.nodes[i];
     let mut plan = Plan::default();
-    let mut ev = json!({"date": today(cfg), "op": "update", "id": id});
+    let mut ev = json!({"date": today(cfg), "recorded": util::now_rfc3339(), "op": "update", "id": id});
     if let Some(d) = description {
         ev["description"] = json!(d);
     }
@@ -568,7 +599,7 @@ pub fn resource_delete(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &
         }
         plan.put(&ws.root, &n.get_str("path"), None)?;
     }
-    let ev = json!({"date": today(cfg), "op": op, "id": id, "reason": reason});
+    let ev = json!({"date": today(cfg), "recorded": util::now_rfc3339(), "op": op, "id": id, "reason": reason});
     plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
     finish(ws, cfg, plan, o, if purge { "resource_delete:purge" } else { "resource_delete" }, vec![id.to_string()], None)
 }
