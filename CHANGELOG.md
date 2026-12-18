@@ -28,6 +28,25 @@ First public version.
 - Storage rules: a git rule inside an excluded folder, a git rule before an
   lfs rule and extensions in any case now behave as the rules say; the scan
   skips `[settings] exclude` folders that no rule names.
+- Read tools use the role of the room a connection is bound to; the memory
+  service is rebuilt when any `[memory]` setting or the time zone changes;
+  `workspace_types` lists the memory owner relation (`about`).
+- Person fields and documents are refused when they look like a secret;
+  the built-in patterns also cover Anthropic, Slack, Google API, GitLab,
+  JWT and bearer tokens.
+- HTTP: a request with an `Origin` other than this server's loopback
+  address is refused (403); the `Bearer` scheme is case-insensitive;
+  `/health` and `/bundle` run off the async threads.
+- `seogo init`: the `full` preset without rooms can write; the wiki preset
+  refuses a memory store instead of writing a config that cannot work.
+- Large answers in parts always advance, also inside multibyte text.
+- `schema_version = 0` is refused in the local config and setup.toml.
+- Autostart tasks are named `seogo-<folder>-<hash>` so two workspaces with
+  the same folder name do not share one; `seogo service` quotes paths for
+  systemd and escapes them for launchd.
+- install.ps1 moves a running `seogo.exe` aside before replacing it;
+  install.sh looks up the checksum by exact file name.
+- `scripts/leakcheck.py --history` also scans the lines every commit added.
 
 ### Added
 
@@ -64,3 +83,20 @@ First public version.
 - CI: fmt, clippy `-D warnings`, tests on Linux/macOS/Windows without any
   agent client on PATH, MSRV, cargo-deny, leak check; release builds with
   checksums and build provenance attestations.
+
+### Known limitations
+
+- Every call checks the workspace's file times to see whether the graph is
+  stale; very large workspaces pay for this walk on each call.
+- The SQLite memory store loads the entries it filters in memory; search
+  on terms shorter than three characters falls back to a scan.
+- A crash in the middle of a Markdown memory write or migration is not
+  recovered by itself; the staged `.*.tmp<pid>` files show it
+  ([docs/write-guarantees.md](docs/write-guarantees.md)).
+- Wiki contradiction candidates are not scoped by folder, and pages without
+  an `updated` date use the file time for staleness.
+- The scheduled commit (`[commit.schedule]`) stops with the process, not
+  on a shutdown signal.
+- Linux release builds link glibc dynamically.
+
+See [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned.

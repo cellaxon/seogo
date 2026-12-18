@@ -695,3 +695,32 @@ fn commit_recovers_crashed_transactions_first() {
     assert_eq!(fx.read("people/0001-ada/NOTES.md"), before);
     assert!(seogo::txn::leftovers(&root).is_empty());
 }
+
+/// N-15: person fields and documents are checked for secrets like memories,
+/// and the built-in patterns cover common service tokens.
+#[test]
+fn person_writes_and_common_tokens_are_refused_as_secrets() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let tail = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
+    let samples = [
+        format!("sk-{}-{tail}", "ant"),
+        format!("xo{}-1234567890-abcdefghij", "xb"),
+        format!("AI{}{}", "za", &format!("{tail}xyz")),
+        format!("gl{}-{tail}", "pat"),
+        format!("ey{}.ey{}.sig", "JhbGciOiJIUzI1NiJ9", "JzdWIiOiIxMjM0NTY3ODkwIn0"),
+        format!("Authorization: {} {tail}", "Bearer"),
+    ];
+    for s in &samples {
+        assert!(seogo::tools::refuse_secrets(s, &[]).is_err(), "{s}");
+    }
+    assert!(seogo::tools::refuse_secrets("bearer of good news, eyes on the sky", &[]).is_ok());
+    let mut docs = serde_json::Map::new();
+    docs.insert("NOTES.md".into(), json!(format!("key {}\n", samples[0])));
+    let e = write::node_update(&fx.ws, "0002", None, serde_json::Map::new(), docs, &opts(&c, "node_update")).unwrap_err();
+    assert!(e.contains("looks like a secret"), "{e}");
+    let mut fields = serde_json::Map::new();
+    fields.insert("note".into(), json!(samples[1]));
+    let e = write::node_update(&fx.ws, "0002", None, fields, serde_json::Map::new(), &opts(&c, "node_update")).unwrap_err();
+    assert!(e.contains("looks like a secret"), "{e}");
+}

@@ -56,6 +56,7 @@ fn setup_file_is_strict() {
     let fx = common::fixture();
     for (text, want) in [
         ("schema_version = 1\nunknown = 1\n", "unknown field"),
+        ("schema_version = 0\n", "1 or more"),
         ("schema_version = 9\n", "newer than this seogo"),
         ("[[resources.tracking]]\next = [\"jpg\"]\nstore = \"cloud\"\n", "git, lfs or exclude"),
         ("[[resources.tracking]]\nstore = \"git\"\n", "matches nothing"),

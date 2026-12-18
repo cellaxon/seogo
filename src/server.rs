@@ -52,6 +52,12 @@ pub fn load_or_create_token(token_file: &str) -> Result<String, String> {
 // `diff`, `confirm`, `room`, `room_token` and `actor`. Unknown arguments are
 // refused.
 
+thread_local! {
+    /// The identity a read tool runs under: set by `call_tool` from the
+    /// connection binding for the duration of one call on its worker thread.
+    static READ_WHO: std::cell::RefCell<Option<Who>> = const { std::cell::RefCell::new(None) };
+}
+
 /// Default answer size: fits the tool-output limits of common MCP clients.
 pub const DEFAULT_MAX_BYTES: usize = 40_000;
 
@@ -584,6 +590,8 @@ pub fn text_part(text: &str, offset: usize, max: usize) -> (&str, Option<usize>)
     // prefer ending before a top-level heading in the second half
     let cut =
         window.rfind("\n# ").filter(|&i| i >= max / 2).map(|i| i + 1).or_else(|| window.rfind('\n').map(|i| i + 1)).filter(|&i| i > 0).unwrap_or(window.len());
+    // always move on: a limit smaller than the next character still returns that character
+    let cut = if cut == 0 { rest.chars().next().map_or(0, char::len_utf8) } else { cut };
     (&rest[..cut], Some(start + cut))
 }
 
@@ -640,9 +648,11 @@ impl Seogo {
         Seogo { ws, hooks, tool_router: Self::tool_router() }
     }
 
-    /// Reads need the "read" group in the caller's role (the default role here).
+    /// Reads need the "read" group in the caller's role: the role of the room
+    /// the connection is bound to, or the default role.
     fn read(&self, node_type: Option<&str>) -> Result<(), String> {
-        self.auth("read", node_type, &Who::default(), false).map(|_| ())
+        let who = READ_WHO.with(|w| w.borrow().clone()).unwrap_or_default();
+        self.auth("read", node_type, &who, false).map(|_| ())
     }
 
     fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
@@ -795,6 +805,12 @@ impl Seogo {
                 let mut out = Map::new();
                 for (name, t) in texts {
                     let t = t.as_str().unwrap_or("");
+                    if budget == 0 && !t.is_empty() {
+                        // no room left: this doc is read on its own
+                        cut.insert(name.clone(), json!({"offset": 0, "bytes": t.len(), "hint": format!("node_get with id, docs=[\"{name}\"] and offset=0")}));
+                        out.insert(name, json!(""));
+                        continue;
+                    }
                     let (part, next) = text_part(t, if single { offset } else { 0 }, budget.max(1));
                     budget = budget.saturating_sub(part.len());
                     if let Some(n) = next {
@@ -1158,6 +1174,7 @@ impl ServerHandler for Seogo {
         }
         let bound = self.bound_identity(&context.extensions).map_err(|e| rmcp::ErrorData::invalid_request(error_json(&e), None))?;
         let read_only = self.tool_router.get(&name).and_then(|t| t.annotations.as_ref()).and_then(|a| a.read_only_hint) == Some(true);
+        let read_bound = bound.clone();
         if let Some((room, token)) = bound
             && !read_only
         {
@@ -1183,8 +1200,12 @@ impl ServerHandler for Seogo {
                 panic!("test panic in {tool}");
             }
             let _ = &tool;
+            let who = read_bound.map(|(room, token)| Who { room: Some(room), room_token: Some(token), actor: None });
+            READ_WHO.with(|w| *w.borrow_mut() = who);
             let tcc = rmcp::handler::server::tool::ToolCallContext::new(&this, request, context);
-            handle.block_on(this.tool_router.call(tcc))
+            let r = handle.block_on(this.tool_router.call(tcc));
+            READ_WHO.with(|w| *w.borrow_mut() = None);
+            r
         })
         .await;
         match joined {
@@ -1244,12 +1265,24 @@ fn host_ok(headers: &axum::http::HeaderMap, port: u16) -> bool {
     ["127.0.0.1", "localhost", "[::1]"].iter().any(|n| h == *n || h == format!("{n}:{port}"))
 }
 
-fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
+/// Refuse cross-origin requests (MCP Streamable HTTP: servers must check
+/// Origin). A request without Origin (not from a browser) is fine; a browser
+/// request must come from this loopback server's own origin.
+pub fn origin_ok(headers: &axum::http::HeaderMap, port: u16) -> bool {
+    let Some(o) = headers.get(axum::http::header::ORIGIN) else { return true };
+    let Ok(o) = o.to_str() else { return false };
+    let o = o.trim().trim_end_matches('/').to_ascii_lowercase();
+    ["127.0.0.1", "localhost", "[::1]"].iter().any(|h| o == format!("http://{h}:{port}") || (port == 80 && o == format!("http://{h}")))
+}
+
+/// `Authorization: Bearer <token>`; the scheme is case-insensitive (RFC 9110).
+pub fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
     headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| perms::same_secret(t.trim(), token))
+        .and_then(|v| v.trim().split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .is_some_and(|(_, t)| perms::same_secret(t.trim(), token))
 }
 
 pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
@@ -1303,17 +1336,28 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
             let ws = ws3.clone();
             let started = started.clone();
             async move {
-                let (ok, detail) = match ws.snapshot() {
-                    Ok(s) => (true, json!({"nodes": s.graph.nodes.len(), "load_ms": s.load_ms as u64, "loaded_at": s.loaded_at})),
+                // file reads run off the async threads
+                let root = crate::util::display_path(&ws.root);
+                let snap = tokio::task::spawn_blocking(move || ws.snapshot().map(|s| (s.graph.nodes.len(), s.load_ms as u64, s.loaded_at.clone())))
+                    .await
+                    .unwrap_or_else(|e| Err(format!("health check failed: {e}")));
+                let (ok, detail) = match snap {
+                    Ok((nodes, ms, at)) => (true, json!({"nodes": nodes, "load_ms": ms, "loaded_at": at})),
                     Err(e) => (false, json!({"error": e})),
                 };
-                axum::Json(json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": crate::util::display_path(&ws.root), "pid": std::process::id(), "started": started, "graph": detail}))
+                axum::Json(json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": root, "pid": std::process::id(), "started": started, "graph": detail}))
             }
         };
         let ws4 = ws.clone();
         let bundle = move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
             let ws = ws4.clone();
-            async move { bundle_endpoint(&ws, &q) }
+            async move {
+                use axum::response::IntoResponse;
+                match tokio::task::spawn_blocking(move || bundle_endpoint(&ws, &q).into_response()).await {
+                    Ok(r) => r,
+                    Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, format!("bundle failed: {e}")).into_response(),
+                }
+            }
         };
         // the same endpoints with the token in an Authorization: Bearer header
         let bearer_token = token.clone();
@@ -1336,6 +1380,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
             .layer(axum::extract::DefaultBodyLimit::max(MAX_BODY))
             .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
                 let host = host_ok(req.headers(), port);
+                let origin = origin_ok(req.headers(), port);
                 let too_big = req
                     .headers()
                     .get(axum::http::header::CONTENT_LENGTH)
@@ -1346,6 +1391,8 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
                     use axum::response::IntoResponse;
                     if !host {
                         (axum::http::StatusCode::FORBIDDEN, "unexpected Host header").into_response()
+                    } else if !origin {
+                        (axum::http::StatusCode::FORBIDDEN, "cross-origin requests are refused").into_response()
                     } else if too_big {
                         (axum::http::StatusCode::PAYLOAD_TOO_LARGE, "request body too large").into_response()
                     } else {
@@ -1427,7 +1474,10 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_string_lossy();
     let root = ws.root.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-    let name = format!("seogo-{}", ws.root.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    let name = crate::util::task_name(&ws.root);
+    // plist values are XML text; systemd needs quoted arguments and `%%` for `%`
+    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let unit_arg = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let install = sub == "install";
     if !install && sub != "uninstall" {
         return Err("service install|uninstall".into());
@@ -1444,7 +1494,9 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
         let plist = format!("~/Library/LaunchAgents/dev.seogo.{name}.plist");
         if install {
             println!(
-                "cat > {plist} <<'EOF'\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>dev.seogo.{name}</string>\n  <key>ProgramArguments</key><array><string>{exe}</string><string>--workspace</string><string>{root}</string><string>serve</string><string>--http</string></array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n</dict></plist>\nEOF\nlaunchctl load {plist}"
+                "cat > {plist} <<'EOF'\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>dev.seogo.{name}</string>\n  <key>ProgramArguments</key><array><string>{}</string><string>--workspace</string><string>{}</string><string>serve</string><string>--http</string></array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n</dict></plist>\nEOF\nlaunchctl load {plist}",
+                xml(&exe),
+                xml(&root)
             );
         } else {
             println!("launchctl unload {plist} && rm {plist}");
@@ -1453,7 +1505,10 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
         let unit = format!("~/.config/systemd/user/{name}.service");
         if install {
             println!(
-                "mkdir -p ~/.config/systemd/user && cat > {unit} <<'EOF'\n[Unit]\nDescription=seogo MCP server ({root})\n\n[Service]\nExecStart={exe} --workspace {root} serve --http\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\nEOF\nsystemctl --user daemon-reload && systemctl --user enable --now {name}"
+                "mkdir -p ~/.config/systemd/user && cat > {unit} <<'EOF'\n[Unit]\nDescription=seogo MCP server ({})\n\n[Service]\nExecStart={} --workspace {} serve --http\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\nEOF\nsystemctl --user daemon-reload && systemctl --user enable --now {name}",
+                root.replace('%', "%%"),
+                unit_arg(&exe),
+                unit_arg(&root)
             );
         } else {
             println!("systemctl --user disable --now {name} && rm {unit}");
@@ -1484,7 +1539,8 @@ pub fn render_init(a: &InitAnswers) -> String {
         "wiki" => {}
         _ => s.push_str("[[types]]\nname = \"note\"\nlabel = \"{_stem}\"\naliases = [\"_stem\"]\ndefault_docs = [\"text\"]\n[[types.sources]]\nkind = \"files\"\npattern = \"notes/**/*.md\"\ndoc = \"text\"\nid = { from = \"stem\" }\n\n"),
     }
-    let wiki_rw = a.access != "read-only";
+    // the wiki preset has no memory store: only full access writes it
+    let wiki_rw = a.access == "full";
     if a.preset == "wiki" {
         s.push_str(&format!(
             "[wiki]\npages = [\"wiki/**/*.md\"]\npage_dir = \"wiki/pages\"\nraw_dir = \"wiki/raw\"\nindex = \"wiki/index.md\"\nlog = \"wiki/log.md\"\nread_only = {}\nroots = [\"wiki/index.md\"]\n\n",
@@ -1506,8 +1562,11 @@ pub fn render_init(a: &InitAnswers) -> String {
         }
         s.push('\n');
     }
+    // with rooms, writes beyond memories come through a room token; without
+    // rooms (one person on one PC) the default role is the writer
     let default_role = match a.access.as_str() {
         "read-only" => "reader",
+        "full" if a.rooms.is_empty() => "editor",
         _ => "member",
     };
     s.push_str(&format!("[permissions]\ndefault_role = \"{default_role}\"\n"));
@@ -1549,6 +1608,9 @@ pub fn init_with(dir: &Path, input: &mut dyn BufRead, output: &mut dyn std::io::
     if !matches!(access.as_str(), "read-only" | "memory" | "full") {
         return Err(format!("unknown access level {access}"));
     }
+    if preset == "wiki" && access == "memory" {
+        return Err("the wiki preset has no memory store: choose read-only or full".into());
+    }
     let mut rooms = Vec::new();
     let mut confirm = false;
     if access == "full" {
@@ -1559,7 +1621,8 @@ pub fn init_with(dir: &Path, input: &mut dyn BufRead, output: &mut dyn std::io::
         }
         confirm = ask(input, output, "Require owner confirmation for deletes and full replaces? yes|no", "yes") == "yes";
     }
-    let memory_backend = if access == "read-only" { "markdown".to_string() } else { ask(input, output, "Memory backend: markdown | sqlite", "markdown") };
+    let memory_backend =
+        if access == "read-only" || preset == "wiki" { "markdown".to_string() } else { ask(input, output, "Memory backend: markdown | sqlite", "markdown") };
     let port: u16 = ask(input, output, "HTTP port", "47821").parse().map_err(|_| "port must be a number".to_string())?;
     let text = render_init(&InitAnswers { preset, access, rooms: rooms.clone(), confirm, memory_backend, port });
     let cfg: crate::config::Config = toml::from_str(&text).map_err(|e| format!("generated config is invalid: {e}"))?;

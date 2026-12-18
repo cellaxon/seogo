@@ -88,6 +88,9 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         let owners: Vec<String> = r.kinds.iter().flat_map(|k| k.owner_types.clone()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         rels.push(json!({"name": "resource_of", "from": r.node_type, "to": owners, "builtin": true}));
     }
+    if let Some(m) = &s.cfg.memory {
+        rels.push(json!({"name": m.owner_relation, "from": m.node_type, "to": m.owner_types, "builtin": true}));
+    }
     let bundles: Vec<Value> = s.cfg.bundles.iter().map(|b| json!({"name": b.name, "target": b.target, "description": b.description})).collect();
     Ok(json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64}))
 }
@@ -331,7 +334,18 @@ fn items_json(items: &[MemoryItem]) -> Value {
 
 /// Secrets are never stored.
 pub fn refuse_secrets(text: &str, extra: &[String]) -> Result<(), String> {
-    let re = regex::Regex::new(r"(?i)ghp_[a-z0-9]{20,}|github_pat_|sk-[a-z0-9]{20,}|akia[0-9a-z]{16}|-----begin [a-z ]*private key|password\s*[:=]\s*\S|\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b").unwrap();
+    static BUILTIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)ghp_[a-z0-9]{20,}|github_pat_|gl(?:pat|dt|rt)-[a-z0-9_-]{20,}",
+            r"|sk-(?:ant-|proj-)?[a-z0-9_-]{20,}|xox[abprs]-[a-z0-9-]{10,}|aiza[0-9a-z_-]{35}",
+            r"|akia[0-9a-z]{16}|-----begin [a-z ]*private key",
+            r"|\beyj[a-z0-9_-]{8,}\.eyj[a-z0-9_-]{8,}\.[a-z0-9_-]+",
+            r"|\bbearer\s+[a-z0-9._~+/=-]{20,}",
+            r"|password\s*[:=]\s*\S|\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b"
+        ))
+        .unwrap()
+    });
+    let re = &*BUILTIN;
     let hit = re.is_match(text) || extra.iter().any(|p| regex::Regex::new(p).map(|r| r.is_match(text)).unwrap_or(false));
     if hit { Err("refused: the text looks like a secret (password, key, token or card number)".into()) } else { Ok(()) }
 }

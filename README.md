@@ -96,7 +96,7 @@ seogo [--workspace DIR] [--config FILE] <command>
 ```
 
 Design: [docs/DESIGN.md](docs/DESIGN.md). Configuration reference: [docs/config.md](docs/config.md).
-Examples: [examples/](examples/). Compatibility (0.x) and MSRV: [docs/compatibility.md](docs/compatibility.md).
+Examples: [examples/](examples/). Compatibility (0.x) and MSRV: [docs/compatibility.md](docs/compatibility.md). Planned work: [docs/ROADMAP.md](docs/ROADMAP.md).
 Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## License

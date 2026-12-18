@@ -460,3 +460,17 @@ fn markdown_legacy_files_must_be_utf8() {
     let (items, problems) = store.scan();
     assert!(items.is_empty() && problems.iter().any(|p| p.contains("UTF-8")), "{problems:?}");
 }
+
+/// N-13: the cached memory service follows every memory setting, not only
+/// the backend and path.
+#[test]
+fn memory_service_follows_changed_settings() {
+    let fx = common::fixture();
+    let m = fx.ws.memory().unwrap().unwrap();
+    assert!(m.plan_add("0001", "x", &["episodes".into()], None, None, "t").is_err());
+    let toml = fx.read("seogo.toml").replace("allowed_tags = [\"history\", \"decisions\"]", "allowed_tags = [\"history\", \"decisions\", \"episodes\"]");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fx.write("seogo.toml", &toml);
+    let m = fx.ws.memory().unwrap().unwrap();
+    assert!(m.plan_add("0001", "x", &["episodes".into()], None, None, "t").is_ok());
+}

@@ -50,7 +50,8 @@ echo "seogo: downloading $asset ($version)"
 fetch "$asset" "$tmp/$asset"
 fetch SHA256SUMS "$tmp/SHA256SUMS"
 
-expected="$(grep -E " \*?$asset\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -n 1)"
+# fixed-string match on the file name column (a `.` in the name is not a wildcard)
+expected="$(awk -v a="$asset" '{ f = $2; sub(/^\*/, "", f); if (f == a) { print $1; exit } }' "$tmp/SHA256SUMS")"
 [ -n "$expected" ] || { echo "no checksum for $asset in SHA256SUMS" >&2; exit 1; }
 if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
 else actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"; fi

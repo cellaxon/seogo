@@ -1,3 +1,4 @@
 /target
 /.seogo/
 /.leak-denylist.txt
+__pycache__/

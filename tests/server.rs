@@ -12,7 +12,7 @@ fn init_generates_valid_configs() {
         if access == "full" {
             answers.push_str(&format!("{rooms}\nyes\n"));
         }
-        if access != "read-only" {
+        if access != "read-only" && preset != "wiki" {
             answers.push_str("sqlite\n");
         }
         answers.push_str("47999\n");
@@ -315,4 +315,59 @@ fn schema_version_and_ignored_local_state() {
     assert!(!server::ensure_gitignore(fx.root()).unwrap(), "added once");
     let w = tools::check(&fx.ws).unwrap()["warnings"].to_string();
     assert!(!w.contains(".gitignore"), "{w}");
+}
+
+/// A limit smaller than one character still moves on, so paging always ends
+/// (Neon N-11).
+#[test]
+fn text_parts_always_advance_on_multibyte_text() {
+    // Korean text: three bytes per character
+    let text = "\u{d55c}\u{ae00} \u{d14c}\u{c2a4}\u{d2b8} \u{bb38}\u{c11c}\u{c785}\u{b2c8}\u{b2e4}.";
+    for max in [1, 2, 3, 4, 5] {
+        let mut offset = 0;
+        let mut rebuilt = String::new();
+        for _ in 0..100 {
+            let (part, next) = server::text_part(text, offset, max);
+            rebuilt.push_str(part);
+            match next {
+                Some(n) => {
+                    assert!(n > offset, "max {max}: offset {offset} did not advance");
+                    offset = n;
+                }
+                None => break,
+            }
+        }
+        assert_eq!(rebuilt, text, "max {max}");
+    }
+}
+
+/// What `seogo init` generates can actually be used: full access without
+/// rooms lets the single user write nodes, resources and the wiki; the wiki
+/// preset has no memory-only level (Neon N-12).
+#[test]
+fn init_full_access_without_rooms_can_write() {
+    let d = tempfile::tempdir().unwrap();
+    let mut input = std::io::Cursor::new(b"wiki\nfull\n\nyes\n47998\n".to_vec());
+    let p = server::init_with(d.path(), &mut input, &mut Vec::new()).unwrap();
+    let ws = seogo::store::Workspace::open(d.path(), Some(&p)).unwrap();
+    let cfg = ws.config().unwrap();
+    let c =
+        seogo::perms::authorize(&cfg, &seogo::perms::Request { group: "wiki", node_type: None, room: None, room_token: None, actor: Some("me"), write: true })
+            .unwrap();
+    let r = seogo::wiki::page_create(&ws, "First page", "Hello.", None, &seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None }).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    for g in ["persona", "resource", "memory"] {
+        seogo::perms::authorize(&cfg, &seogo::perms::Request { group: g, node_type: None, room: None, room_token: None, actor: Some("me"), write: true })
+            .unwrap();
+    }
+    // with rooms, the default role only adds memories
+    let d = tempfile::tempdir().unwrap();
+    let mut input = std::io::Cursor::new(b"personas\nfull\nHR\nyes\nmarkdown\n47998\n".to_vec());
+    let p = server::init_with(d.path(), &mut input, &mut Vec::new()).unwrap();
+    let cfg = seogo::config::Config::load(&p).unwrap();
+    assert_eq!(cfg.permissions.default_role, "member");
+    // wiki + memory-only is refused with a reason
+    let d = tempfile::tempdir().unwrap();
+    let e = server::init_with(d.path(), &mut std::io::Cursor::new(b"wiki\nmemory\n".to_vec()), &mut Vec::new()).unwrap_err();
+    assert!(e.contains("no memory store"), "{e}");
 }

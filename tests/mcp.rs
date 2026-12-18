@@ -96,7 +96,7 @@ fn stdio_lists_tools_and_answers_reads() {
     let types: Vec<&str> = lt["types"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(types.contains(&"page") && types.contains(&"resource"), "{types:?}");
     let rels: Vec<&str> = lt["relations"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
-    assert!(rels.contains(&"links_to") && rels.contains(&"resource_of"), "{rels:?}");
+    assert!(rels.contains(&"links_to") && rels.contains(&"resource_of") && rels.contains(&"about"), "{rels:?}");
     // the documented short filter form works
     let v = s.call("node_get", json!({"type": "person", "filter": {"status": "active", "team": {"in": ["02"]}}})).unwrap();
     let ids: Vec<&str> = v["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
@@ -242,6 +242,17 @@ fn http_token_in_path_or_bearer_header_and_host_check() {
     let (code, _) = post_init(port, &format!("/mcp/{token}"), "evil.example", None);
     assert_eq!(code, 403);
     let (code, _) = raw(port, &format!("GET /health HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"));
+    assert_eq!(code, 200);
+    // N-14: the scheme is case-insensitive
+    let (code, _) = raw(port, &format!("GET /health HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: bearer {token}\r\nConnection: close\r\n\r\n"));
+    assert_eq!(code, 200);
+    // N-14: a browser page from another origin is refused; the server's own origin is fine
+    let get = |origin: &str| raw(port, &format!("GET /health/{token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n")).0;
+    assert_eq!(get("https://evil.example"), 403);
+    assert_eq!(get("null"), 403);
+    assert_eq!(get(&format!("http://localhost:{}", port + 1)), 403);
+    assert_eq!(get(&format!("http://127.0.0.1:{port}")), 200);
+    let (code, _) = raw(port, &format!("GET /bundle/{token}?name=room&target=Dev HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"));
     assert_eq!(code, 200);
     // H-5: oversized bodies are refused
     let big = "x".repeat(5 * 1024 * 1024);
@@ -488,6 +499,11 @@ fn http_connections_can_be_bound_to_a_room() {
     let r = s.request("tools/call", json!({"name": "node_update", "arguments": {"id": "0002", "docs": {"NOTES.md": "bound\n"}, "actor": "a"}}));
     assert_ne!(r["result"]["isError"], true, "{r}");
     assert_eq!(fx.read("people/0002-bora/NOTES.md"), "bound\n");
+    // reads use the bound room's role too: hr may read only persons
+    let r = s.request("tools/call", json!({"name": "node_query", "arguments": {"type": "room"}}));
+    assert!(r.to_string().contains("may not use read tools on room"), "{r}");
+    let r = plain.request("tools/call", json!({"name": "node_query", "arguments": {"type": "room"}}));
+    assert_ne!(r["result"]["isError"], true, "{r}");
     // a different room in the arguments is refused
     let r = s.request("tools/call", json!({"name": "memory_add", "arguments": {"id": "0002", "text": "x", "room": "Dev", "actor": "a"}}));
     assert!(r.to_string().contains("differs from the identity bound"), "{r}");

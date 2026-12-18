@@ -1,13 +1,13 @@
 //! In-memory graph built from workspace files according to the config.
 
 use crate::config::{CheckDef, Config, EventsDef, IdRule, RelationDef, SourceDef, TableRelation, TypeDef};
-use crate::filter::{Filter, loose_eq};
+use crate::filter::Filter;
 use crate::memory::MemoryItem;
 use crate::util::{self, norm, read_text, rel, value_str};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub type Maps = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
 
@@ -1095,7 +1095,6 @@ fn join_rel(base: &Path, link: &str) -> Option<String> {
             s => parts.push(s.to_string()),
         }
     }
-    let _ = PathBuf::new();
     Some(parts.join("/"))
 }
 
@@ -1161,9 +1160,4 @@ fn build_table(g: &mut Graph, t: &TableRelation, seen: &mut HashSet<(String, usi
         g.rel_errors.entry(k).or_default().extend(v);
     }
     Ok(())
-}
-
-#[allow(dead_code)]
-fn _unused(_: &Value) -> bool {
-    loose_eq(&Value::Null, &Value::Null)
 }

@@ -64,7 +64,9 @@ impl Workspace {
         let path = crate::txn::safe_path(&self.root, m.path.trim_end_matches('/')).map_err(|e| format!("memory.path must be inside the workspace: {e}"))?;
         self.guard_memory_path(&cfg, &path)?;
         memory::guard_location(&path, &cfg.settings.protected_paths)?;
-        let key = format!("{}|{}|{}|{}", m.backend, path.display(), m.read_only, m.update_mode);
+        // every setting the service is built from: a changed tag list, limit
+        // or time zone must not keep serving the old rules
+        let key = format!("{}|{m:?}|{}", path.display(), cfg.settings.utc_offset_hours);
         let mut slot = self.memory.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((k, svc)) = slot.as_ref()
             && *k == key

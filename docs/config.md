@@ -412,7 +412,7 @@ programs running as the same OS user.
 | key | type | default | meaning |
 |---|---|---|---|
 | `port` | integer | `47821` | HTTP port on `127.0.0.1` (`seogo serve --http --port` overrides). |
-| `token_file` | string | `"%APPDATA%/seogo/token"` | Server token file, created on first use, outside the workspace. Variables are expanded. Give each workspace on a PC its own file. |
+| `token_file` | string | `"%APPDATA%/seogo/token"` | Server token file, created on first use, outside the workspace. Variables are expanded: on Linux and macOS the default is `$XDG_CONFIG_HOME/seogo/token`, else `~/.config/seogo/token`. Give each workspace on a PC its own file. |
 
 ### `[commit]`
 

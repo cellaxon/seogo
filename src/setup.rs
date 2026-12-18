@@ -138,6 +138,9 @@ pub fn load(root: &Path) -> Result<Option<Setup>, String> {
         Err(e) => return Err(format!("{SETUP_FILE}: {e}")),
     };
     let s: Setup = toml::from_str(&text).map_err(|e| format!("{SETUP_FILE}: {e}"))?;
+    if s.schema_version == Some(0) {
+        return Err(format!("{SETUP_FILE}: schema_version must be 1 or more"));
+    }
     if let Some(v) = s.schema_version
         && v > SETUP_SCHEMA_VERSION
     {
@@ -488,6 +491,7 @@ struct Vars {
     exe: String,
     workspace: String,
     name: String,
+    task: String,
     port: u16,
     token_file: String,
     time: String,
@@ -502,6 +506,7 @@ impl Vars {
             exe,
             workspace,
             name,
+            task: crate::util::task_name(&ws.root),
             port: cfg.server.port,
             token_file: cfg.server.token_file.clone(),
             time: setup.schedule.as_ref().map(|s| s.commit_at.clone()).unwrap_or_default(),
@@ -546,7 +551,7 @@ fn run(root: &Path, argv: &[String]) -> Result<(i32, String), String> {
 /// Autostart commands for this OS: (check argv, install argvs). The task name
 /// is derived from the workspace folder.
 fn autostart(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
-    let task = format!("seogo-{}", v.name);
+    let task = v.task.clone();
     if cfg!(windows) {
         let tr = format!("\"{}\" --workspace \"{}\" serve --http", v.exe, v.workspace);
         let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<_>>();

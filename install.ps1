@@ -42,6 +42,10 @@ try {
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $dest = Join-Path $InstallDir "seogo.exe"
     Copy-Item -LiteralPath (Join-Path $tmp "seogo-$target\seogo.exe") -Destination "$dest.new" -Force
+    # A running seogo.exe cannot be overwritten, but it can be renamed: move it
+    # aside first; the old copy is removed on the next install.
+    Remove-Item -LiteralPath "$dest.old" -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $dest) { Move-Item -LiteralPath $dest -Destination "$dest.old" -Force }
     Move-Item -LiteralPath "$dest.new" -Destination $dest -Force
     $v = & $dest --version
     Write-Host "seogo: installed $v to $dest"

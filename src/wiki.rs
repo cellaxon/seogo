@@ -149,19 +149,10 @@ pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> R
     Ok(())
 }
 
+/// Whole days from a `YYYY-MM-DD` date (checked by `util::is_date`) to `now`.
 fn days_since(date: &str, now: i64) -> i64 {
-    let y: i64 = date[0..4].parse().unwrap_or(1970);
-    let m: i64 = date[5..7].parse().unwrap_or(1);
-    let d: i64 = date[8..10].parse().unwrap_or(1);
-    // days from civil (Howard Hinnant)
-    let y2 = if m <= 2 { y - 1 } else { y };
-    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
-    let yoe = y2 - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146097 + doe - 719468;
-    now / 86400 - days
+    let num = |r: std::ops::Range<usize>, d: i64| date.get(r).and_then(|s| s.parse().ok()).unwrap_or(d);
+    now / 86400 - util::days_from_civil(num(0..4, 1970), num(5..7, 1), num(8..10, 1))
 }
 
 struct Resolver {

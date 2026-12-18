@@ -5,7 +5,7 @@ Usage:
     python scripts/leakcheck.py            # scan every tracked + untracked (not ignored) file
     python scripts/leakcheck.py --staged   # scan files staged for commit (pre-commit hook)
     python scripts/leakcheck.py FILE...    # scan given files
-    python scripts/leakcheck.py --history  # scan author, committer and message of every commit reachable from HEAD
+    python scripts/leakcheck.py --history  # scan identities, messages and added lines of every commit reachable from HEAD
 
 --staged and --history also check commit identities: the only e-mail allowed there
 is the organisation's public contact address (or a noreply address), so personal
@@ -101,6 +101,32 @@ def history(deny, findings):
             low = line.lower()
             if any(w in low for w in deny):
                 findings.append((where, n, "deny-list entry in message", "(hidden)"))
+    history_diffs(deny, findings)
+
+
+def history_diffs(deny, findings):
+    """Scan the lines every reachable commit added: a secret, a local path, an
+    e-mail or a deny-listed name stays in the history even if a later commit
+    removed it."""
+    out = subprocess.check_output(["git", "log", "HEAD", "-p", "--no-color", "--no-ext-diff", "--unified=0", "--format=%x1ecommit %H"], cwd=ROOT)
+    sha, rel = "", ""
+    for raw in out.decode("utf8", errors="replace").split("\n"):  # not splitlines(): it splits at \x1e
+        if raw.startswith("\x1ecommit "):
+            sha = raw[8:18]
+            continue
+        if raw.startswith("+++ "):
+            rel = raw[6:] if raw.startswith("+++ b/") else ""
+            continue
+        if not raw.startswith("+") or not rel or Path(rel).name in SKIP or rel == ".leak-denylist.txt":
+            continue
+        line = raw[1:]
+        where = f"commit {sha} {rel}"
+        for name, rule in RULES:
+            if rule.search(line):
+                findings.append((where, 0, name + " in history", line))
+        low = line.lower()
+        if any(w in low for w in deny):
+            findings.append((where, 0, "deny-list entry in history", "(hidden)"))
 
 
 def main(argv):

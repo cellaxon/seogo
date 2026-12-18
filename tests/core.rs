@@ -82,3 +82,20 @@ fn omitted_tables_get_their_documented_defaults() {
     assert_eq!(d.write.audit_log, ".seogo/local/audit.jsonl");
     assert_eq!(d.permissions.approval, "terminal");
 }
+
+#[test]
+fn civil_dates_round_trip() {
+    for days in [-800_000i64, -1, 0, 59, 60, 11_016, 20_000, 2_932_896] {
+        let (y, m, d) = seogo::util::civil(days);
+        assert_eq!(seogo::util::days_from_civil(y, m as i64, d as i64), days, "{y}-{m}-{d}");
+    }
+}
+
+/// N-18: workspaces with the same folder name get different autostart tasks.
+#[test]
+fn task_names_differ_for_same_folder_names() {
+    let a = seogo::util::task_name(std::path::Path::new("/a/team ws"));
+    let b = seogo::util::task_name(std::path::Path::new("/b/team ws"));
+    assert_ne!(a, b);
+    assert!(a.starts_with("seogo-team_ws-") && a.len() == "seogo-team_ws-".len() + 6, "{a}");
+}

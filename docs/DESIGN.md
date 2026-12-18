@@ -173,8 +173,8 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 - Single instance per workspace: exclusive lock file + port bind check.
 - Concurrency: one process; reads use an immutable snapshot, writes go through one queue.
   File locks and hash checks remain for writers outside the server (CLI, humans).
-- `seogo status` / `GET /health/<token>`: version, workspace, uptime, last reload, node counts,
-  last error.
+- `seogo status` / `GET /health/<token>`: `ok`, `name`, `version`, `workspace`, `pid`, `started`
+  and `graph` (node count, load time and last reload, or the load error).
 - Autostart helpers print the OS command (Task Scheduler, launchd, systemd user unit); seogo
   does not change system settings itself.
 
@@ -281,7 +281,7 @@ Personas are first-class, but their shape is still configuration (a preset ships
 | personality and voice | docs (e.g. `SOUL.md`); optional extracted fields (language, emoji) |
 | memory | memory store entries owned by the persona; legacy memory docs readable during migration |
 | membership | groups (team, room, class) via relations; leads and reports-to via filters |
-| relations | any configured relation: teammates, advisors, authored wiki pages |
+| relations | any configured relation: teammates, advisors; authored wiki pages are (planned) |
 | resources | registered files (avatar, photos, attachments) with hash, size, type, description |
 | state | `active`, `dormant`, `left`, `returned` - mapped from event-log ops or a status field |
 | templates | files rendered on create (`{id}`, `{name}`, ...) |
@@ -289,9 +289,9 @@ Personas are first-class, but their shape is still configuration (a preset ships
 Persona and resource tools are listed in section 6.
 
 For event-sourced persona types, create, update, end, restore, suspend and resume append the configured ops
-(`hire`/`change`/`leave`/`rehire` in a typical roster) instead of editing records. Cascading
-updates of generated views (marker blocks rendered from a row template) run inside the same
-transaction.
+(`hire`/`change`/`leave`/`rehire` in a typical roster) instead of editing records.
+(planned) Cascading updates of generated views (marker blocks rendered from a row template)
+inside the same transaction; today generated views are rebuilt by the workspace's own scripts.
 
 ## 5. Wiki layer
 
@@ -299,7 +299,7 @@ An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> in
 
 | part | design |
 |---|---|
-| raw sources | `wiki_ingest(path or text, title, origin)` stores the original under `raw/` unchanged, with `origin`, hash and date in frontmatter. Raw files are never edited |
+| raw sources | `wiki_ingest(title, text, source_url?)` stores the original under `raw/` unchanged, with the source, hash and date in frontmatter. Raw files are never edited. (planned) ingest from a file path |
 | pages | `wiki/<slug>.md` with frontmatter (`title`, `sources`, `updated`, `authors`, `tags`) |
 | links | `[[Page title]]` or `[[slug]]`, resolved by title/alias; backlinks are computed |
 | index | `wiki/index.md` regenerated on every page write (title, one-line summary, tags) |
@@ -309,9 +309,9 @@ An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> in
 
 Wiki tools are listed in section 6; search and related are the core node tools.
 
-Personas and the wiki share the graph: pages record `authors` (persona ids) -> relation
+(planned) Personas and the wiki share the graph: pages record `authors` (persona ids) -> relation
 `authored`; memory entries can cite pages (`source = wiki:<slug>`) -> relation `cites`; pages can
-link to personas with `[[persona name]]`.
+link to personas with `[[persona name]]`. Today pages link to pages only (`links_to`).
 
 ## 6. Tool summary
 

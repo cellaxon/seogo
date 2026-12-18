@@ -244,6 +244,7 @@ pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, doc
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
+    no_secrets(cfg, &fields, &docs)?;
     let t = type_def(cfg, ty)?;
     let ev = events_of(t).ok_or_else(|| format!("type {ty} has no event log; create is not supported"))?;
     let w = ev.write.as_ref().ok_or_else(|| format!("type {ty}: events.write is not configured"))?;
@@ -358,6 +359,7 @@ fn lifecycle(
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
+    no_secrets(cfg, &fields, &docs)?;
     let (_, n) = existing(&s, id, ty)?;
     let t = type_def(cfg, &n.ty)?;
     let mut plan = Plan::default();
@@ -401,12 +403,26 @@ fn lifecycle(
     Ok(r)
 }
 
+/// Person fields and documents are refused like memories when they look
+/// like a secret.
+fn no_secrets(cfg: &Config, fields: &Map<String, Value>, docs: &Map<String, Value>) -> Result<(), String> {
+    for v in fields.values().chain(docs.values()) {
+        let text = match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        crate::tools::refuse_secrets(&text, &cfg.settings.secret_patterns)?;
+    }
+    Ok(())
+}
+
 pub fn node_update(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
     lifecycle(ws, id, ty, "update", (fields, docs), o, "node_update")
 }
 
 pub fn node_replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
+    no_secrets(&s.cfg, &fields, &docs)?;
     let (_, n) = existing(&s, id, ty)?;
     let t = type_def(&s.cfg, &n.ty)?;
     if let Some(w) = events_of(t).and_then(|e| e.write.as_ref()) {

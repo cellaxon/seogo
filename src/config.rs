@@ -241,7 +241,8 @@ fn default_page_type() -> String {
 pub struct ServerConfig {
     #[serde(default = "default_port")]
     pub port: u16,
-    /// Token file; `%APPDATA%`, `$HOME`-style variables are expanded.
+    /// Token file; `%APPDATA%`, `$HOME`-style variables are expanded (`%APPDATA%`
+    /// is `$XDG_CONFIG_HOME` or `~/.config` on Linux and macOS).
     #[serde(default = "default_token_file")]
     pub token_file: String,
 }
