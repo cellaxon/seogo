@@ -66,6 +66,6 @@ fn refreshes_after_file_change() {
 #[test]
 fn related_follows_relations() {
     let fx = common::fixture();
-    let v = tools::related(&fx.ws, "0001", Some("in_room"), 1).unwrap();
+    let v = tools::related(&fx.ws, "0001", None, Some("in_room"), 1).unwrap();
     assert!(v.to_string().contains("\"01\""), "{v}");
 }

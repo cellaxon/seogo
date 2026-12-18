@@ -45,44 +45,99 @@ pub fn load_or_create_token(token_file: &str) -> Result<String, String> {
 }
 
 // ------------------------------------------------------------------ requests
+//
+// Conventions (every tool): the target is `id`, several targets are `ids`, a
+// body is `text`; lists take `limit` and `offset`; large answers take
+// `max_bytes` and say `truncated` with a `next` hint; writes take `dry_run`,
+// `diff`, `confirm`, `room`, `room_token` and `actor`. Unknown arguments are
+// refused.
 
-#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+/// Default answer size: fits the tool-output limits of common MCP clients.
+pub const DEFAULT_MAX_BYTES: usize = 40_000;
+
+#[derive(Debug, Default, Clone)]
 pub struct Who {
-    /// Chat room name (e.g. the room title). Required by write tools when the workspace says so.
-    #[serde(default)]
     pub room: Option<String>,
-    /// Room token issued with `seogo token --room <name>`; grants the room's role.
-    #[serde(default)]
     pub room_token: Option<String>,
-    /// Who is writing (person or agent name), recorded in the audit log.
-    #[serde(default)]
     pub actor: Option<String>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct Empty {}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct GetReq {
-    /// Node id or alias (name, tag, folder ...).
-    pub id: String,
-    #[serde(default, rename = "type")]
-    pub ty: Option<String>,
-    /// Fields to return (default: all).
-    #[serde(default)]
-    pub fields: Vec<String>,
-    /// Docs to include in full (default: the type's default_docs).
-    #[serde(default)]
-    pub docs: Vec<String>,
+/// A write request: the given fields plus the common write arguments.
+macro_rules! write_req {
+    ($(#[$m:meta])* pub struct $name:ident { $($body:tt)* }) => {
+        $(#[$m])*
+        #[derive(Debug, Deserialize, schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        pub struct $name {
+            $($body)*
+            /// Show what would change instead of writing.
+            #[serde(default)]
+            pub dry_run: bool,
+            /// With dry_run: include full diffs (default: a summary per file).
+            #[serde(default)]
+            pub diff: bool,
+            /// Code from the dry run, for gated operations (after the owner approved).
+            #[serde(default)]
+            pub confirm: Option<String>,
+            /// Chat room name. May be bound by the connection (X-Seogo-Room header or
+            /// per-room URL); if given here it must match.
+            #[serde(default)]
+            pub room: Option<String>,
+            /// The room's token (`seogo token --room <name>`). It stays in the conversation
+            /// log: it prevents mistakes, it is not a security boundary.
+            #[serde(default)]
+            pub room_token: Option<String>,
+            /// Who is writing (person or agent name), recorded in the audit log.
+            #[serde(default)]
+            pub actor: Option<String>,
+        }
+        impl $name {
+            fn who(&self) -> Who {
+                Who { room: self.room.clone(), room_token: self.room_token.clone(), actor: self.actor.clone() }
+            }
+        }
+    };
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct GetManyReq {
+#[serde(deny_unknown_fields)]
+pub struct Empty {}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeGetReq {
+    /// One node: id or alias (partial names are matched; several matches return candidates).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Several nodes by id or alias.
     #[serde(default)]
     pub ids: Vec<String>,
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
-    /// Filter. Short form: {"status": "active", "team": {"in": ["a", "b"]}} (all must hold).
+    /// Instead of ids: all nodes of `type` matching this filter (see node_query).
+    #[serde(default)]
+    pub filter: Option<Value>,
+    /// Only these fields (then no doc list and no relations unless `docs` is given).
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Docs to include in full (default for one node: the type's default docs).
+    #[serde(default)]
+    pub docs: Vec<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// Lists: skip this many nodes. One node with one doc: start the doc text at this byte.
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeQueryReq {
+    #[serde(rename = "type")]
+    pub ty: String,
+    /// Short form: {"status": "active", "team": ["a", "b"]} (all must hold; a list means "in").
     /// Long form: {"all": [{"field": "status", "eq": "active"}, {"any": [...]}, {"not": {...}}]};
     /// operators eq, ne, in, matches (regex), exists, contains.
     #[serde(default)]
@@ -90,304 +145,465 @@ pub struct GetManyReq {
     #[serde(default)]
     pub fields: Vec<String>,
     #[serde(default)]
-    pub docs: Vec<String>,
-    #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct QueryReq {
-    #[serde(rename = "type")]
-    pub ty: String,
-    /// Filter, e.g. {"status": "active"} or {"all": [{"field": "team", "in": ["a"]}]} (see get_many).
-    #[serde(default)]
-    pub filter: Option<Value>,
-    #[serde(default)]
-    pub fields: Vec<String>,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SearchReq {
+#[serde(deny_unknown_fields)]
+pub struct NodeSearchReq {
+    /// Terms; every term must match.
     pub text: String,
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
-    /// Filter on the matching nodes (see get_many).
+    /// Filter on the matching nodes (see node_query).
     #[serde(default)]
     pub filter: Option<Value>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct RelatedReq {
+#[serde(deny_unknown_fields)]
+pub struct NodeRelatedReq {
     pub id: String,
+    #[serde(default, rename = "type")]
+    pub ty: Option<String>,
     /// Relation name (outgoing edges); "<-name" follows it backwards. Default: all relations, both directions.
     #[serde(default)]
     pub relation: Option<String>,
     /// Steps to follow (1-10, default 1).
     #[serde(default)]
     pub depth: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct BundleReq {
-    /// Bundle name (see list_types).
+#[serde(deny_unknown_fields)]
+pub struct ContextBundleReq {
+    /// Bundle name (see workspace_types).
     pub name: String,
     /// Target node id or alias (e.g. a room name).
-    pub target: String,
+    pub id: String,
     /// For pick bundles: the people who will speak.
     #[serde(default)]
-    pub people: Vec<String>,
+    pub ids: Vec<String>,
     /// Optional extra docs to include.
     #[serde(default)]
     pub include: Vec<String>,
+    /// "full" (default): the text, in parts of at most max_bytes. "toc": only the
+    /// sections with their offsets and sizes, to load the needed ones.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Keep only the latest N memories per member.
+    #[serde(default)]
+    pub recent_memories: Option<usize>,
+    /// Start at this byte of the full text (from the previous part's hint).
+    #[serde(default)]
+    pub offset: Option<usize>,
+    /// Part size (default 40000; 0 = no limit).
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+write_req! {
+    pub struct MemoryAddReq {
+        /// Owner node: exact id or alias.
+        pub id: String,
+        /// One fact, one line.
+        pub text: String,
+        #[serde(default)]
+        pub tags: Vec<String>,
+        /// Date of the fact (YYYY-MM-DD); default today.
+        #[serde(default)]
+        pub date: Option<String>,
+        /// Optional expiry date for temporary facts.
+        #[serde(default)]
+        pub expires: Option<String>,
+    }
+}
+
+write_req! {
+    pub struct MemoryUpdateReq {
+        /// Memory id.
+        pub id: String,
+        pub text: String,
+    }
+}
+
+write_req! {
+    pub struct MemoryForgetReq {
+        /// Memory id.
+        pub id: String,
+        pub reason: String,
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MemAddReq {
-    pub owner: String,
+#[serde(deny_unknown_fields)]
+pub struct MemoryListReq {
+    /// Owner node id or alias (default: every owner).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// "active" (default), "archived" or "all".
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// Only entries dated on/after this YYYY-MM-DD.
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemorySearchReq {
     pub text: String,
+    /// Owner node id or alias.
     #[serde(default)]
-    pub tags: Vec<String>,
-    /// Date of the fact (YYYY-MM-DD); default today.
-    #[serde(default)]
-    pub date: Option<String>,
-    /// Optional expiry date for temporary facts.
-    #[serde(default)]
-    pub expires: Option<String>,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MemUpdateReq {
-    pub id: String,
-    pub text: String,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MemForgetReq {
-    pub id: String,
-    pub reason: String,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MemListReq {
-    #[serde(default)]
-    pub owner: Option<String>,
-    #[serde(flatten)]
-    pub filter: ListFilter,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct MemSearchReq {
-    pub text: String,
-    #[serde(default)]
-    pub owner: Option<String>,
+    pub id: Option<String>,
     #[serde(default)]
     pub include_archived: bool,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+write_req! {
+    pub struct NodeCreateReq {
+        #[serde(rename = "type")]
+        pub ty: String,
+        /// Fields of the new node (e.g. name, team, role, slug). `id` is assigned when omitted.
+        pub fields: Map<String, Value>,
+        /// Doc name -> full text (overrides templates).
+        #[serde(default)]
+        pub docs: Map<String, Value>,
+    }
+}
+
+write_req! {
+    pub struct NodeUpdateReq {
+        /// Exact id or alias.
+        pub id: String,
+        #[serde(default, rename = "type")]
+        pub ty: Option<String>,
+        /// Changed fields (or, with replace=true, every field).
+        #[serde(default)]
+        pub fields: Map<String, Value>,
+        /// Doc name -> full new text.
+        #[serde(default)]
+        pub docs: Map<String, Value>,
+        /// Replace every field instead of changing some (gated when configured).
+        #[serde(default)]
+        pub replace: bool,
+    }
+}
+
+write_req! {
+    pub struct NodeEndReq {
+        /// Exact id or alias.
+        pub id: String,
+        #[serde(default, rename = "type")]
+        pub ty: Option<String>,
+        pub reason: String,
+        /// Really delete files instead of archiving (only where configured; always gated).
+        #[serde(default)]
+        pub purge: bool,
+    }
+}
+
+write_req! {
+    pub struct NodeRestoreReq {
+        /// Exact id or alias.
+        pub id: String,
+        #[serde(default, rename = "type")]
+        pub ty: Option<String>,
+        #[serde(default)]
+        pub fields: Map<String, Value>,
+    }
+}
+
+write_req! {
+    pub struct NodeSuspendReq {
+        /// Exact id or alias.
+        pub id: String,
+        #[serde(default, rename = "type")]
+        pub ty: Option<String>,
+        #[serde(default)]
+        pub reason: String,
+    }
+}
+
+write_req! {
+    pub struct ResourceRegisterReq {
+        /// Owner node: exact id or alias.
+        pub id: String,
+        pub kind: String,
+        /// Workspace-relative path (link kinds).
+        #[serde(default)]
+        pub path: Option<String>,
+        /// File to copy (copy kinds): workspace-relative, or absolute inside `[resources] import_roots`.
+        #[serde(default)]
+        pub source: Option<String>,
+        #[serde(default)]
+        pub text: String,
+    }
+}
+
+write_req! {
+    pub struct ResourceUpdateReq {
+        /// Resource id.
+        pub id: String,
+        /// New description.
+        #[serde(default)]
+        pub text: Option<String>,
+        #[serde(default)]
+        pub replace_with: Option<String>,
+    }
+}
+
+write_req! {
+    pub struct ResourceDeleteReq {
+        /// Resource id.
+        pub id: String,
+        pub reason: String,
+        #[serde(default)]
+        pub purge: bool,
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct NodeCreateReq {
-    #[serde(rename = "type")]
-    pub ty: String,
-    /// Fields of the new node (e.g. name, team, role, slug). `id` is assigned when omitted.
-    pub fields: Map<String, Value>,
-    /// Doc name -> full text (overrides templates).
+#[serde(deny_unknown_fields)]
+pub struct ResourceListReq {
+    /// Owner node id or alias.
     #[serde(default)]
-    pub docs: Map<String, Value>,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub confirm: Option<String>,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct NodeUpdateReq {
-    pub id: String,
-    #[serde(default, rename = "type")]
-    pub ty: Option<String>,
-    /// Changed fields only (update) or every field (replace).
-    #[serde(default)]
-    pub fields: Map<String, Value>,
-    /// Doc name -> full new text.
-    #[serde(default)]
-    pub docs: Map<String, Value>,
-    #[serde(default)]
-    pub dry_run: bool,
-    /// Token from the dry run, after the owner approved it (confirmation gates).
-    #[serde(default)]
-    pub confirm: Option<String>,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct NodeDeleteReq {
-    pub id: String,
-    #[serde(default, rename = "type")]
-    pub ty: Option<String>,
-    pub reason: String,
-    /// Really delete files instead of archiving (only where configured; always gated).
-    #[serde(default)]
-    pub purge: bool,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub confirm: Option<String>,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct NodeSuspendReq {
-    pub id: String,
-    #[serde(default, rename = "type")]
-    pub ty: Option<String>,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub confirm: Option<String>,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct ResRegisterReq {
-    pub owner: String,
-    pub kind: String,
-    /// Workspace-relative path (link kinds).
-    #[serde(default)]
-    pub path: Option<String>,
-    /// File to copy (copy kinds): workspace-relative, or absolute inside `[resources] import_roots`.
-    #[serde(default)]
-    pub source: Option<String>,
-    #[serde(default)]
-    pub description: String,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct ResUpdateReq {
-    pub id: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub replace_with: Option<String>,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct ResDeleteReq {
-    pub id: String,
-    pub reason: String,
-    #[serde(default)]
-    pub purge: bool,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub confirm: Option<String>,
-    #[serde(flatten)]
-    pub who: Who,
-}
-
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct ResListReq {
-    #[serde(default)]
-    pub owner: Option<String>,
+    pub id: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
     /// active (default), archived, purged or all.
     #[serde(default)]
     pub status: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct IdReq {
     pub id: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct PageListReq {
+#[serde(deny_unknown_fields)]
+pub struct WikiPageGetReq {
+    /// Page path, title or file name.
+    pub id: String,
+    /// Start the page text at this byte (from the previous answer's hint).
     #[serde(default)]
-    pub prefix: Option<String>,
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct LintReq {
+#[serde(deny_unknown_fields)]
+pub struct WikiPageListReq {
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WikiLintReq {
     /// Max items per category (default 50).
     #[serde(default)]
     pub limit: Option<usize>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct PageCreateReq {
-    pub title: String,
-    pub body: String,
-    #[serde(default)]
-    pub slug: Option<String>,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(flatten)]
-    pub who: Who,
+write_req! {
+    pub struct WikiPageCreateReq {
+        pub title: String,
+        pub text: String,
+        #[serde(default)]
+        pub slug: Option<String>,
+    }
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct PageUpdateReq {
-    pub id: String,
-    /// Full new page text.
-    pub text: String,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(flatten)]
-    pub who: Who,
+write_req! {
+    pub struct WikiPageUpdateReq {
+        /// Page path, title or file name.
+        pub id: String,
+        /// Full new page text.
+        pub text: String,
+    }
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct PageArchiveReq {
-    pub id: String,
-    pub reason: String,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(default)]
-    pub confirm: Option<String>,
-    #[serde(flatten)]
-    pub who: Who,
+write_req! {
+    pub struct WikiPageArchiveReq {
+        /// Page path, title or file name.
+        pub id: String,
+        pub reason: String,
+    }
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct IngestReq {
-    pub title: String,
-    pub content: String,
-    #[serde(default)]
-    pub source_url: Option<String>,
-    #[serde(default)]
-    pub dry_run: bool,
-    #[serde(flatten)]
-    pub who: Who,
+write_req! {
+    pub struct WikiIngestReq {
+        pub title: String,
+        pub text: String,
+        #[serde(default)]
+        pub source_url: Option<String>,
+    }
+}
+
+// ------------------------------------------------------------------ answers
+
+/// Compact JSON.
+fn ok(v: Value) -> Result<String, String> {
+    Ok(serde_json::to_string(&v).unwrap())
+}
+
+/// An error as `{"error": {"code", "message", "hint"}}`.
+pub fn error_json(message: &str) -> String {
+    let m = message.to_lowercase();
+    let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
+    let (code, hint) = if has(&["not approved yet", "approval "]) {
+        ("approval_required", "show the dry run to the owner; the owner runs `seogo approve <code>` in a terminal; then call again with confirm")
+    } else if has(&["may not use", "room token", "room_token", "need `room`", "need `actor`", "differs from the identity"]) {
+        ("permission_denied", "check room, room_token and actor; a room's token comes from `seogo token --room <name>`")
+    } else if has(&["conflict:"]) {
+        ("conflict", "the target changed since it was read; read it again and retry")
+    } else if has(&["protected path"]) {
+        ("forbidden_path", "this path is never written by seogo tools")
+    } else if has(&["timed out"]) {
+        ("busy", "another write is running; retry shortly (the message names the lock file)")
+    } else if has(&["matches several", "ambiguous", "did you mean"]) {
+        ("ambiguous", "use the exact id (node_search or node_query shows ids)")
+    } else if has(&["no page matches", "nothing matches", "not found", "has the id or alias", "no node", "unknown bundle", "unknown type", "unknown resource"])
+        || m.starts_with("no ")
+    {
+        ("not_found", "use node_search or node_query to find the exact id")
+    } else if has(&["disabled", "read_only", "read-only", "not configured", "is not writable"]) {
+        ("unavailable", "this workspace does not allow it (see workspace_types and the config)")
+    } else if has(&["verification failed"]) {
+        ("check_failed", "the change was rolled back because the workspace checks failed; fix the input")
+    } else {
+        ("invalid_argument", "see the tool's input schema and description")
+    };
+    json!({"error": {"code": code, "message": message, "hint": hint}}).to_string()
+}
+
+fn fail(e: String) -> String {
+    error_json(&e)
+}
+
+/// Keep `items` within offset/limit/max_bytes; add count, truncated and next.
+fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: usize, tool: &str) -> Value {
+    let arr = v[key].as_array().cloned().unwrap_or_default();
+    let more_known = arr.len();
+    let mut items: Vec<Value> = arr.into_iter().skip(offset).take(limit).collect();
+    if max_bytes > 0 {
+        let mut shell = v.clone();
+        shell[key] = json!([]);
+        let mut size = serde_json::to_string(&shell).unwrap().len() + 120;
+        let mut keep = 0;
+        for x in &items {
+            let n = serde_json::to_string(x).unwrap().len() + 1;
+            if keep > 0 && size + n > max_bytes {
+                break;
+            }
+            size += n;
+            keep += 1;
+        }
+        items.truncate(keep);
+    }
+    let shown = items.len();
+    v[key] = Value::Array(items);
+    v["count"] = json!(shown);
+    if offset + shown < more_known {
+        v["truncated"] = json!(true);
+        v["next"] = json!({"offset": offset + shown, "hint": format!("call {tool} again with offset={}", offset + shown)});
+    }
+    v
+}
+
+/// A part of `text` from byte `offset`, at most `max` bytes, ending at a line
+/// end (or a heading when one is near). Returns (part, next offset).
+pub fn text_part(text: &str, offset: usize, max: usize) -> (&str, Option<usize>) {
+    let start = text.floor_char_boundary(offset.min(text.len()));
+    let rest = &text[start..];
+    if max == 0 || rest.len() <= max {
+        return (rest, None);
+    }
+    let window = &rest[..rest.floor_char_boundary(max)];
+    // prefer ending before a top-level heading in the second half
+    let cut =
+        window.rfind("\n# ").filter(|&i| i >= max / 2).map(|i| i + 1).or_else(|| window.rfind('\n').map(|i| i + 1)).filter(|&i| i > 0).unwrap_or(window.len());
+    (&rest[..cut], Some(start + cut))
+}
+
+/// Top-level sections ("# " headings) of a text with their byte offsets and sizes.
+fn sections(text: &str) -> Vec<Value> {
+    let mut starts: Vec<(usize, &str)> = Vec::new();
+    let mut pos = 0;
+    for line in text.split_inclusive('\n') {
+        if let Some(h) = line.strip_prefix("# ") {
+            starts.push((pos, h.trim_end()));
+        }
+        pos += line.len();
+    }
+    if starts.first().is_none_or(|s| s.0 > 0) {
+        starts.insert(0, (0, "(start)"));
+    }
+    let mut out = Vec::new();
+    for (k, (off, h)) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).map(|x| x.0).unwrap_or(text.len());
+        out.push(json!({"heading": h, "offset": off, "bytes": end - off}));
+    }
+    out
+}
+
+/// Strip full diffs from a dry run unless they were asked for.
+fn dry_view(mut v: Value, diff: bool) -> Value {
+    if !diff && let Some(files) = v.get_mut("files").and_then(Value::as_array_mut) {
+        for f in files {
+            if let Some(o) = f.as_object_mut() {
+                o.remove("diff");
+            }
+        }
+        v["hint"] = json!("call again with diff=true to see the full changes");
+    }
+    v
 }
 
 // ------------------------------------------------------------------ server
@@ -397,10 +613,6 @@ pub struct Seogo {
     ws: Arc<Workspace>,
     hooks: crate::config::HooksConfig,
     tool_router: ToolRouter<Self>,
-}
-
-fn out(v: Result<Value, String>) -> Result<String, String> {
-    v.map(|v| serde_json::to_string_pretty(&v).unwrap())
 }
 
 impl Seogo {
@@ -446,76 +658,209 @@ impl Seogo {
         }
     }
 
-    fn wrote(&self, caller: &Caller, tool: &str, v: Result<Value, String>) -> Result<String, String> {
-        if let Ok(x) = &v
-            && x["ok"] == true
-        {
-            self.changed(caller, tool, &x["changed"]);
+    fn wrote(&self, caller: &Caller, tool: &str, diff: bool, v: Result<Value, String>) -> Result<String, String> {
+        let v = v.map_err(fail)?;
+        if v["ok"] == true {
+            self.changed(caller, tool, &v["changed"]);
         }
-        out(v)
+        ok(dry_view(v, diff))
+    }
+
+    fn opts<'a>(c: &'a Caller, tool: &'a str, dry_run: bool, confirm: &'a Option<String>) -> write::Opts<'a> {
+        write::Opts { caller: c, tool, dry_run, confirm: confirm.as_deref() }
+    }
+
+    /// The identity a connection is bound to: X-Seogo-Room-Token (and
+    /// optionally X-Seogo-Room) headers first, then `room_token` (and `room`)
+    /// in the connection URL's query. None for stdio and unbound connections.
+    fn bound_identity(&self, ext: &rmcp::model::Extensions) -> Result<Option<(String, String)>, String> {
+        let Some(parts) = ext.get::<axum::http::request::Parts>() else { return Ok(None) };
+        let header = |k: &str| parts.headers.get(k).and_then(|v| v.to_str().ok()).map(String::from);
+        let query: std::collections::HashMap<String, String> =
+            axum::extract::Query::<std::collections::HashMap<String, String>>::try_from_uri(&parts.uri).map(|q| q.0).unwrap_or_default();
+        let (token, room) = match header("x-seogo-room-token") {
+            Some(t) => (Some(t), header("x-seogo-room")),
+            None => (query.get("room_token").cloned(), query.get("room").cloned().or_else(|| header("x-seogo-room"))),
+        };
+        let Some(token) = token else {
+            return match room {
+                Some(_) => Err("a bound room needs its token too (X-Seogo-Room-Token or room_token in the URL)".into()),
+                None => Ok(None),
+            };
+        };
+        let cfg = self.ws.config()?;
+        let tokens = perms::room_tokens(&cfg)?;
+        let Some(r) = tokens.get(&token) else { return Err("the connection's room token is not known".into()) };
+        if let Some(x) = room
+            && &x != r
+        {
+            return Err(format!("the connection's room {x:?} does not match its token"));
+        }
+        Ok(Some((r.clone(), token)))
+    }
+
+    /// Tools this workspace and caller can use (others are hidden).
+    fn visible(&self, name: &str, bound_role: Option<&str>) -> bool {
+        let Ok(cfg) = self.ws.config() else { return true };
+        let write_tool = self.tool_router.get(name).and_then(|t| t.annotations.as_ref()).and_then(|a| a.read_only_hint) != Some(true);
+        let family = name.split('_').next().unwrap_or("");
+        let configured = match family {
+            "memory" => cfg.memory.as_ref().is_some_and(|m| !write_tool || !m.read_only),
+            "resource" => cfg.resources.is_some() && (!write_tool || cfg.write.enabled),
+            "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (!w.read_only && cfg.write.enabled)),
+            "node" => !write_tool || cfg.write.enabled,
+            _ => true,
+        };
+        if !configured {
+            return false;
+        }
+        if write_tool && let Some(role) = bound_role {
+            let group = match family {
+                "memory" => "memory",
+                "resource" => "resource",
+                "wiki" => "wiki",
+                _ => "persona",
+            };
+            return cfg.permissions.roles.iter().find(|r| r.name == role).is_some_and(|r| r.groups.iter().any(|g| g == group));
+        }
+        true
+    }
+
+    fn bound_role(&self, ext: &rmcp::model::Extensions) -> Option<String> {
+        let (room, _) = self.bound_identity(ext).ok()??;
+        let cfg = self.ws.config().ok()?;
+        Some(cfg.permissions.rooms.iter().find(|g| g.room == room).map(|g| g.role.clone()).unwrap_or(cfg.permissions.default_role.clone()))
     }
 }
 
 #[tool_router]
 impl Seogo {
-    #[tool(description = "List node types, relations, bundles and counts. Start here.")]
-    fn list_types(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
-        self.read(None)?;
-        out(tools::list_types(&self.ws))
-    }
-
-    #[tool(description = "Get one node by id or alias, with fields, relations and selected docs.")]
-    fn get(&self, Parameters(r): Parameters<GetReq>) -> Result<String, String> {
-        self.read(r.ty.as_deref())?;
-        out(tools::get(&self.ws, &r.id, r.ty.as_deref(), &r.fields, &r.docs))
-    }
-
-    #[tool(description = "Get several nodes by ids or by a filter.")]
-    fn get_many(&self, Parameters(r): Parameters<GetManyReq>) -> Result<String, String> {
-        self.read(r.ty.as_deref())?;
-        out(tools::get_many(&self.ws, &r.ids, r.ty.as_deref(), r.filter.as_ref(), &r.fields, &r.docs, r.limit.unwrap_or(50)))
-    }
-
-    #[tool(description = "Filter nodes of a type by fields.")]
-    fn query(&self, Parameters(r): Parameters<QueryReq>) -> Result<String, String> {
-        self.read(Some(&r.ty))?;
-        out(tools::query(&self.ws, &r.ty, r.filter.as_ref(), &r.fields, r.limit.unwrap_or(100)))
-    }
-
-    #[tool(description = "Full-text search over all docs (every term must match); returns passages with line numbers.")]
-    fn search(&self, Parameters(r): Parameters<SearchReq>) -> Result<String, String> {
-        self.read(r.ty.as_deref())?;
-        out(tools::search(&self.ws, &r.text, r.ty.as_deref(), r.filter.as_ref(), r.limit.unwrap_or(10)))
-    }
-
-    #[tool(description = "Nodes related to a node (both directions), optionally one relation and depth.")]
-    fn related(&self, Parameters(r): Parameters<RelatedReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(tools::related(&self.ws, &r.id, r.relation.as_deref(), r.depth.unwrap_or(1)))
+    #[tool(
+        description = "Node types with counts and fields, relations and bundles. Start here.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn workspace_types(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        ok(tools::list_types(&self.ws).map_err(fail)?)
     }
 
     #[tool(
-        description = "Render a context bundle (e.g. everything a room needs before speaking) as one text. Use once per session instead of reading files one by one."
+        description = "Load everything and run all consistency checks.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
-    fn bundle(&self, Parameters(r): Parameters<BundleReq>) -> Result<String, String> {
-        self.read(None)?;
-        tools::bundle(&self.ws, &r.name, &r.target, &r.people, &r.include)
+    fn workspace_check(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        ok(tools::check(&self.ws).map_err(fail)?)
     }
 
-    #[tool(description = "Load everything and run all consistency checks.")]
-    fn check(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
-        self.read(None)?;
-        out(tools::check(&self.ws))
+    #[tool(
+        description = "Get one node (id) with fields, relations and default docs, or several (ids, or type + filter). `fields` returns only those fields. Large answers are cut at max_bytes with a next hint.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn node_get(&self, Parameters(r): Parameters<NodeGetReq>) -> Result<String, String> {
+        self.read(r.ty.as_deref()).map_err(fail)?;
+        let max = r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
+        let offset = r.offset.unwrap_or(0);
+        if let Some(id) = &r.id {
+            if !r.ids.is_empty() || r.filter.is_some() {
+                return Err(fail("give id, or ids, or type with filter".into()));
+            }
+            let mut v = tools::get(&self.ws, id, r.ty.as_deref(), &r.fields, &r.docs).map_err(fail)?;
+            // doc texts within max_bytes; one doc can be read on from an offset
+            if let Some(texts) = v.get("text").and_then(Value::as_object).cloned() {
+                let single = texts.len() == 1;
+                let mut shell = v.clone();
+                shell["text"] = json!({});
+                let mut budget = if max == 0 { usize::MAX } else { max.saturating_sub(serde_json::to_string(&shell).unwrap().len() + 200) };
+                let mut cut = Map::new();
+                let mut out = Map::new();
+                for (name, t) in texts {
+                    let t = t.as_str().unwrap_or("");
+                    let (part, next) = text_part(t, if single { offset } else { 0 }, budget.max(1));
+                    budget = budget.saturating_sub(part.len());
+                    if let Some(n) = next {
+                        cut.insert(name.clone(), json!({"offset": n, "bytes": t.len(), "hint": format!("node_get with id, docs=[\"{name}\"] and offset={n}")}));
+                    }
+                    out.insert(name, json!(part));
+                }
+                v["text"] = Value::Object(out);
+                if !cut.is_empty() {
+                    v["truncated"] = json!(true);
+                    v["next"] = Value::Object(cut);
+                }
+            }
+            return ok(v);
+        }
+        let limit = r.limit.unwrap_or(50);
+        let v = tools::get_many(&self.ws, &r.ids, r.ty.as_deref(), r.filter.as_ref(), &r.fields, &r.docs, offset + limit + 1).map_err(fail)?;
+        ok(page_list(v, "nodes", offset, limit, max, "node_get"))
     }
 
-    #[tool(description = "Add one dated fact to a node's memory (idempotent).")]
-    fn memory_add(&self, Parameters(r): Parameters<MemAddReq>) -> Result<String, String> {
-        let c = self.auth("memory", None, &r.who, !r.dry_run)?;
+    #[tool(description = "Nodes of a type matching a filter.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
+    fn node_query(&self, Parameters(r): Parameters<NodeQueryReq>) -> Result<String, String> {
+        self.read(Some(&r.ty)).map_err(fail)?;
+        let (offset, limit) = (r.offset.unwrap_or(0), r.limit.unwrap_or(100));
+        let v = tools::query(&self.ws, &r.ty, r.filter.as_ref(), &r.fields, offset + limit + 1).map_err(fail)?;
+        ok(page_list(v, "nodes", offset, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_query"))
+    }
+
+    #[tool(
+        description = "Full-text search over all docs (every term must match); passages with line numbers.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn node_search(&self, Parameters(r): Parameters<NodeSearchReq>) -> Result<String, String> {
+        self.read(r.ty.as_deref()).map_err(fail)?;
+        let (offset, limit) = (r.offset.unwrap_or(0), r.limit.unwrap_or(10));
+        let v = tools::search(&self.ws, &r.text, r.ty.as_deref(), r.filter.as_ref(), offset + limit + 1).map_err(fail)?;
+        ok(page_list(v, "hits", offset, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_search"))
+    }
+
+    #[tool(
+        description = "Nodes related to a node (both directions), optionally one relation and depth.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn node_related(&self, Parameters(r): Parameters<NodeRelatedReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        let v = tools::related(&self.ws, &r.id, r.ty.as_deref(), r.relation.as_deref(), r.depth.unwrap_or(1)).map_err(fail)?;
+        ok(page_list(v, "related", r.offset.unwrap_or(0), r.limit.unwrap_or(200), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_related"))
+    }
+
+    #[tool(
+        description = "Everything a room or session needs, as one text (call once per session instead of reading files). Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn context_bundle(&self, Parameters(r): Parameters<ContextBundleReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        let req = crate::bundle::Request { name: &r.name, target: &r.id, people: &r.ids, include: &r.include, recent_memories: r.recent_memories };
+        let text = tools::bundle_with(&self.ws, &req).map_err(fail)?;
+        match r.mode.as_deref().unwrap_or("full") {
+            "toc" => ok(json!({"bytes": text.len(), "sections": sections(&text), "hint": "call context_bundle with offset and max_bytes to load a section"})),
+            "full" => {
+                let max = r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
+                let (part, next) = text_part(&text, r.offset.unwrap_or(0), max);
+                Ok(match next {
+                    None => part.to_string(),
+                    Some(n) => format!(
+                        "{part}\n<!-- seogo: truncated at byte {n} of {}. Call context_bundle again with the same arguments and offset={n} for the rest, or mode=\"toc\". -->\n",
+                        text.len()
+                    ),
+                })
+            }
+            m => Err(fail(format!("mode must be \"full\" or \"toc\", not {m:?}"))),
+        }
+    }
+
+    #[tool(
+        description = "Add one dated fact to a node's memory (idempotent).",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn memory_add(&self, Parameters(r): Parameters<MemoryAddReq>) -> Result<String, String> {
+        let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
         let src = format!("mcp:{}:{}", c.room, c.actor);
         let v = tools::memory_add(
             &self.ws,
             tools::NewMemory {
-                owner: &r.owner,
+                owner: &r.id,
                 text: &r.text,
                 tags: &r.tags,
                 date: r.date.as_deref(),
@@ -523,192 +868,247 @@ impl Seogo {
                 source: &src,
                 dry_run: r.dry_run,
             },
-        )?;
+        )
+        .map_err(fail)?;
         if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run && v.get("duplicate").is_none()) {
             self.audit_memory(&c, "memory_add", o);
         }
-        out(Ok(v))
+        ok(v)
     }
 
-    #[tool(description = "Correct a memory entry (append mode keeps the old one archived).")]
-    fn memory_update(&self, Parameters(r): Parameters<MemUpdateReq>) -> Result<String, String> {
-        let c = self.auth("memory", None, &r.who, !r.dry_run)?;
-        let v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run)?;
-        if let Some(o) = v["item"]["owner"].as_str() {
+    #[tool(
+        description = "Correct a memory entry (append mode keeps the old one archived).",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    fn memory_update(&self, Parameters(r): Parameters<MemoryUpdateReq>) -> Result<String, String> {
+        let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
+        let v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run).map_err(fail)?;
+        if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run) {
             self.audit_memory(&c, "memory_update", o);
         }
-        out(Ok(v))
+        ok(v)
     }
 
-    #[tool(description = "Archive (never delete) a memory entry with a reason.")]
-    fn memory_forget(&self, Parameters(r): Parameters<MemForgetReq>) -> Result<String, String> {
-        let c = self.auth("memory", None, &r.who, !r.dry_run)?;
-        let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run)?;
-        if let Some(o) = v["archived"]["owner"].as_str() {
+    #[tool(
+        description = "Archive (never delete) a memory entry with a reason.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    fn memory_forget(&self, Parameters(r): Parameters<MemoryForgetReq>) -> Result<String, String> {
+        let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
+        let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run).map_err(fail)?;
+        if let Some(o) = v["archived"]["owner"].as_str().filter(|_| !r.dry_run) {
             self.audit_memory(&c, "memory_forget", o);
         }
-        out(Ok(v))
+        ok(v)
     }
 
-    #[tool(description = "List memory entries (active by default) of one owner or all.")]
-    fn memory_list(&self, Parameters(r): Parameters<MemListReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(tools::memory_list(&self.ws, r.owner.as_deref(), &r.filter))
+    #[tool(
+        description = "Memory entries (active by default) of one owner or all, oldest first.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn memory_list(&self, Parameters(r): Parameters<MemoryListReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        let f = ListFilter { status: r.status.clone(), tag: r.tag.clone(), since: r.since.clone() };
+        let v = tools::memory_list(&self.ws, r.id.as_deref(), &f).map_err(fail)?;
+        ok(page_list(v, "items", r.offset.unwrap_or(0), r.limit.unwrap_or(200), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "memory_list"))
     }
 
-    #[tool(description = "Search memory entries.")]
-    fn memory_search(&self, Parameters(r): Parameters<MemSearchReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(tools::memory_search(&self.ws, &r.text, r.owner.as_deref(), r.include_archived))
+    #[tool(description = "Search memory entries.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
+    fn memory_search(&self, Parameters(r): Parameters<MemorySearchReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        let v = tools::memory_search(&self.ws, &r.text, r.id.as_deref(), r.include_archived).map_err(fail)?;
+        ok(page_list(v, "items", r.offset.unwrap_or(0), r.limit.unwrap_or(50), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "memory_search"))
     }
 
-    #[tool(description = "Create a node (e.g. hire a persona): appends to the event log and creates its folder from templates. Use dry_run first.")]
+    #[tool(
+        description = "Create a node (e.g. hire a persona): appends to the event log and creates its folder from templates. Use dry_run first.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
     fn node_create(&self, Parameters(r): Parameters<NodeCreateReq>) -> Result<String, String> {
-        let c = self.auth("persona", Some(&r.ty), &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "node_create", dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "node_create", write::node_create(&self.ws, &r.ty, r.fields, r.docs, &o))
+        let c = self.auth("persona", Some(&r.ty), &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, "node_create", r.dry_run, &r.confirm);
+        self.wrote(&c, "node_create", r.diff, write::node_create(&self.ws, &r.ty, r.fields, r.docs, &o))
     }
 
-    #[tool(description = "Change some fields (through the event log) and/or writable docs of a node.")]
+    #[tool(
+        description = "Change some fields (through the event log) and/or writable docs of a node; replace=true replaces every field (gated when configured). The target must be an exact id or alias.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
     fn node_update(&self, Parameters(r): Parameters<NodeUpdateReq>) -> Result<String, String> {
-        let ty = self.node_type_of(&r.id, r.ty.as_deref())?;
-        let c = self.auth("persona", Some(&ty), &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "node_update", dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "node_update", write::node_update(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o))
+        let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
+        let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
+        let tool = if r.replace { "node_replace" } else { "node_update" };
+        let o = Self::opts(&c, tool, r.dry_run, &r.confirm);
+        let v = if r.replace {
+            write::node_replace(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o)
+        } else {
+            write::node_update(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o)
+        };
+        self.wrote(&c, tool, r.diff, v)
     }
 
-    #[tool(description = "Replace every field and given docs of a node. Needs confirmation when configured.")]
-    fn node_replace(&self, Parameters(r): Parameters<NodeUpdateReq>) -> Result<String, String> {
-        let ty = self.node_type_of(&r.id, r.ty.as_deref())?;
-        let c = self.auth("persona", Some(&ty), &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "node_replace", dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "node_replace", write::node_replace(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o))
+    #[tool(
+        description = "End (archive) a node, e.g. a departure. Files stay. purge=true really deletes (only where allowed, always gated).",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn node_end(&self, Parameters(r): Parameters<NodeEndReq>) -> Result<String, String> {
+        let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
+        let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, "node_delete", r.dry_run, &r.confirm);
+        self.wrote(&c, "node_end", r.diff, write::node_delete(&self.ws, &r.id, Some(&ty), &r.reason, r.purge, &o))
     }
 
-    #[tool(description = "End (archive) a node, e.g. a departure. Files stay. purge=true really deletes (only where allowed, always gated).")]
-    fn node_delete(&self, Parameters(r): Parameters<NodeDeleteReq>) -> Result<String, String> {
-        let ty = self.node_type_of(&r.id, r.ty.as_deref())?;
-        let c = self.auth("persona", Some(&ty), &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "node_delete", dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "node_delete", write::node_delete(&self.ws, &r.id, Some(&ty), &r.reason, r.purge, &o))
+    #[tool(
+        description = "Reopen an ended node with the same id (e.g. rehire).",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    fn node_restore(&self, Parameters(r): Parameters<NodeRestoreReq>) -> Result<String, String> {
+        let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
+        let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, "node_restore", r.dry_run, &r.confirm);
+        self.wrote(&c, "node_restore", r.diff, write::node_restore(&self.ws, &r.id, Some(&ty), r.fields, &o))
     }
 
-    #[tool(description = "Reopen an ended node with the same id (e.g. rehire).")]
-    fn node_restore(&self, Parameters(r): Parameters<NodeUpdateReq>) -> Result<String, String> {
-        let ty = self.node_type_of(&r.id, r.ty.as_deref())?;
-        let c = self.auth("persona", Some(&ty), &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "node_restore", dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "node_restore", write::node_restore(&self.ws, &r.id, Some(&ty), r.fields, &o))
-    }
-
-    #[tool(description = "Put a node to sleep (dormant persona): it stays on file but does not take part.")]
+    #[tool(
+        description = "Put a node to sleep (dormant persona): it stays on file but does not take part.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
     fn node_suspend(&self, Parameters(r): Parameters<NodeSuspendReq>) -> Result<String, String> {
-        let ty = self.node_type_of(&r.id, r.ty.as_deref())?;
-        let c = self.auth("persona", Some(&ty), &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "node_suspend", dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "node_suspend", write::node_suspend(&self.ws, &r.id, Some(&ty), &r.reason, false, &o))
+        let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
+        let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, "node_suspend", r.dry_run, &r.confirm);
+        self.wrote(&c, "node_suspend", r.diff, write::node_suspend(&self.ws, &r.id, Some(&ty), &r.reason, false, &o))
     }
 
-    #[tool(description = "Wake a dormant node.")]
+    #[tool(description = "Wake a dormant node.", annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false))]
     fn node_resume(&self, Parameters(r): Parameters<NodeSuspendReq>) -> Result<String, String> {
-        let ty = self.node_type_of(&r.id, r.ty.as_deref())?;
-        let c = self.auth("persona", Some(&ty), &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "node_resume", dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "node_suspend", write::node_suspend(&self.ws, &r.id, Some(&ty), &r.reason, true, &o))
+        let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
+        let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, "node_resume", r.dry_run, &r.confirm);
+        self.wrote(&c, "node_resume", r.diff, write::node_suspend(&self.ws, &r.id, Some(&ty), &r.reason, true, &o))
     }
 
-    #[tool(description = "Register a file (image, document ...) as a resource of a node. Files are referenced by path, never returned as binary.")]
-    fn resource_register(&self, Parameters(r): Parameters<ResRegisterReq>) -> Result<String, String> {
-        let c = self.auth("resource", None, &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "resource_register", dry_run: r.dry_run, confirm: None };
-        let a = write::RegisterArgs { owner: &r.owner, kind: &r.kind, path: r.path.as_deref(), source: r.source.as_deref(), description: &r.description };
-        self.wrote(&c, "resource_register", write::resource_register(&self.ws, &a, &o))
+    #[tool(
+        description = "Register a file (image, document ...) as a resource of a node (id = owner). Files are referenced by path, never returned as binary.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    fn resource_register(&self, Parameters(r): Parameters<ResourceRegisterReq>) -> Result<String, String> {
+        let c = self.auth("resource", None, &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, "resource_register", r.dry_run, &r.confirm);
+        let a = write::RegisterArgs { owner: &r.id, kind: &r.kind, path: r.path.as_deref(), source: r.source.as_deref(), description: &r.text };
+        self.wrote(&c, "resource_register", r.diff, write::resource_register(&self.ws, &a, &o))
     }
 
-    #[tool(description = "Update a resource's description or replace its copied file.")]
-    fn resource_update(&self, Parameters(r): Parameters<ResUpdateReq>) -> Result<String, String> {
-        let c = self.auth("resource", None, &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "resource_update", dry_run: r.dry_run, confirm: None };
-        self.wrote(&c, "resource_update", write::resource_update(&self.ws, &r.id, r.description.as_deref(), r.replace_with.as_deref(), &o))
+    #[tool(
+        description = "Change a resource's description (text) or replace its copied file.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn resource_update(&self, Parameters(r): Parameters<ResourceUpdateReq>) -> Result<String, String> {
+        let c = self.auth("resource", None, &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, "resource_update", r.dry_run, &r.confirm);
+        self.wrote(&c, "resource_update", r.diff, write::resource_update(&self.ws, &r.id, r.text.as_deref(), r.replace_with.as_deref(), &o))
     }
 
-    #[tool(description = "Archive a resource (purge=true deletes a copied file; gated).")]
-    fn resource_delete(&self, Parameters(r): Parameters<ResDeleteReq>) -> Result<String, String> {
-        let c = self.auth("resource", None, &r.who, true)?;
-        let o = write::Opts { caller: &c, tool: "resource_delete", dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "resource_delete", write::resource_delete(&self.ws, &r.id, &r.reason, r.purge, &o))
+    #[tool(
+        description = "Archive a resource (purge=true deletes a copied file; gated).",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn resource_delete(&self, Parameters(r): Parameters<ResourceDeleteReq>) -> Result<String, String> {
+        let c = self.auth("resource", None, &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, "resource_delete", r.dry_run, &r.confirm);
+        self.wrote(&c, "resource_delete", r.diff, write::resource_delete(&self.ws, &r.id, &r.reason, r.purge, &o))
     }
 
-    #[tool(description = "List resources (absolute paths, existence) by owner/kind/status.")]
-    fn resource_list(&self, Parameters(r): Parameters<ResListReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(write::resource_list(&self.ws, r.owner.as_deref(), r.kind.as_deref(), r.status.as_deref()))
+    #[tool(
+        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        let v = write::resource_list(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref()).map_err(fail)?;
+        ok(page_list(v, "resources", r.offset.unwrap_or(0), r.limit.unwrap_or(200), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
     }
 
-    #[tool(description = "One resource with hash verification.")]
+    #[tool(description = "One resource with hash verification.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     fn resource_get(&self, Parameters(r): Parameters<IdReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(write::resource_get(&self.ws, &r.id))
+        self.read(None).map_err(fail)?;
+        ok(write::resource_get(&self.ws, &r.id).map_err(fail)?)
     }
 
-    #[tool(description = "Wiki page with links and backlinks.")]
-    fn wiki_page_get(&self, Parameters(r): Parameters<IdReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(wiki::page_get(&self.ws, &r.id))
+    #[tool(
+        description = "Wiki page with links and backlinks; long pages come in parts (max_bytes, offset).",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn wiki_page_get(&self, Parameters(r): Parameters<WikiPageGetReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        let mut v = wiki::page_get(&self.ws, &r.id).map_err(fail)?;
+        let text = v["text"].as_str().unwrap_or("").to_string();
+        let (part, next) = text_part(&text, r.offset.unwrap_or(0), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES));
+        v["text"] = json!(part);
+        if let Some(n) = next {
+            v["truncated"] = json!(true);
+            v["next"] = json!({"offset": n, "bytes": text.len(), "hint": format!("call wiki_page_get again with offset={n}")});
+        }
+        ok(v)
     }
 
-    #[tool(description = "List wiki pages.")]
-    fn wiki_page_list(&self, Parameters(r): Parameters<PageListReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(wiki::page_list(&self.ws, r.prefix.as_deref()))
+    #[tool(description = "Wiki pages.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
+    fn wiki_page_list(&self, Parameters(r): Parameters<WikiPageListReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        let v = wiki::page_list(&self.ws, r.prefix.as_deref()).map_err(fail)?;
+        ok(page_list(v, "pages", r.offset.unwrap_or(0), r.limit.unwrap_or(200), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "wiki_page_list"))
     }
 
-    #[tool(description = "Lint the wiki: broken links, orphans, stale pages, contradiction candidates, unsourced numbers.")]
-    fn wiki_lint(&self, Parameters(r): Parameters<LintReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(wiki::lint_ws(&self.ws, r.limit.unwrap_or(50)))
+    #[tool(
+        description = "Lint the wiki: broken links, orphans, stale pages, contradiction candidates, unsourced numbers.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn wiki_lint(&self, Parameters(r): Parameters<WikiLintReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        ok(wiki::lint_ws(&self.ws, r.limit.unwrap_or(50)).map_err(fail)?)
     }
 
-    #[tool(description = "Changes seogo made to a wiki page.")]
+    #[tool(description = "Changes seogo made to a wiki page.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     fn wiki_history(&self, Parameters(r): Parameters<IdReq>) -> Result<String, String> {
-        self.read(None)?;
-        out(wiki::history(&self.ws, &r.id))
+        self.read(None).map_err(fail)?;
+        ok(wiki::history(&self.ws, &r.id).map_err(fail)?)
     }
 
-    #[tool(description = "Store a raw source in the wiki's raw folder (then summarise it into pages).")]
-    fn wiki_ingest(&self, Parameters(r): Parameters<IngestReq>) -> Result<String, String> {
-        let c = self.auth("wiki", None, &r.who, true)?;
-        self.wrote(
-            &c,
-            "ingest",
-            wiki::ingest(&self.ws, &r.title, &r.content, r.source_url.as_deref(), &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: None }),
-        )
+    #[tool(
+        description = "Store a raw source (text) in the wiki's raw folder, then summarise it into pages.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    fn wiki_ingest(&self, Parameters(r): Parameters<WikiIngestReq>) -> Result<String, String> {
+        let c = self.auth("wiki", None, &r.who(), true).map_err(fail)?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, "wiki_ingest", r.diff, wiki::ingest(&self.ws, &r.title, &r.text, r.source_url.as_deref(), &o))
     }
 
-    #[tool(description = "Create a wiki page (index and log are updated).")]
-    fn wiki_page_create(&self, Parameters(r): Parameters<PageCreateReq>) -> Result<String, String> {
-        let c = self.auth("wiki", None, &r.who, true)?;
-        self.wrote(
-            &c,
-            "page_create",
-            wiki::page_create(&self.ws, &r.title, &r.body, r.slug.as_deref(), &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: None }),
-        )
+    #[tool(
+        description = "Create a wiki page (index and log are updated).",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    fn wiki_page_create(&self, Parameters(r): Parameters<WikiPageCreateReq>) -> Result<String, String> {
+        let c = self.auth("wiki", None, &r.who(), true).map_err(fail)?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, "wiki_page_create", r.diff, wiki::page_create(&self.ws, &r.title, &r.text, r.slug.as_deref(), &o))
     }
 
-    #[tool(description = "Replace a wiki page's text.")]
-    fn wiki_page_update(&self, Parameters(r): Parameters<PageUpdateReq>) -> Result<String, String> {
-        let c = self.auth("wiki", None, &r.who, true)?;
-        self.wrote(&c, "page_update", wiki::page_update(&self.ws, &r.id, &r.text, &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: None }))
+    #[tool(description = "Replace a wiki page's text.", annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false))]
+    fn wiki_page_update(&self, Parameters(r): Parameters<WikiPageUpdateReq>) -> Result<String, String> {
+        let c = self.auth("wiki", None, &r.who(), true).map_err(fail)?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, "wiki_page_update", r.diff, wiki::page_update(&self.ws, &r.id, &r.text, &o))
     }
 
-    #[tool(description = "Archive a wiki page (kept on disk, removed from the index).")]
-    fn wiki_page_archive(&self, Parameters(r): Parameters<PageArchiveReq>) -> Result<String, String> {
-        let c = self.auth("wiki", None, &r.who, true)?;
-        self.wrote(
-            &c,
-            "page_archive",
-            wiki::page_archive(&self.ws, &r.id, &r.reason, &wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() }),
-        )
+    #[tool(
+        description = "Archive a wiki page (kept on disk, removed from the index).",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn wiki_page_archive(&self, Parameters(r): Parameters<WikiPageArchiveReq>) -> Result<String, String> {
+        let c = self.auth("wiki", None, &r.who(), true).map_err(fail)?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, "wiki_page_archive", r.diff, wiki::page_archive(&self.ws, &r.id, &r.reason, &o))
     }
 }
 
@@ -717,14 +1117,40 @@ impl ServerHandler for Seogo {
     /// Every tool runs on a blocking thread (file and git work never stalls the
     /// async runtime), and a panic becomes an error result instead of taking
     /// the connection down. A write interrupted by a panic is rolled back from
-    /// its journal by the next write.
+    /// its journal by the next write. A connection bound to a room fills in
+    /// `room` and `room_token` for write tools and refuses different values.
     async fn call_tool(
         &self,
-        request: rmcp::model::CallToolRequestParams,
+        mut request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        let this = self.clone();
         let name = request.name.to_string();
+        let bound_role = self.bound_role(&context.extensions);
+        if self.tool_router.get(&name).is_none() || !self.visible(&name, bound_role.as_deref()) {
+            return Err(rmcp::ErrorData::invalid_params(
+                error_json(&format!("tool {name} is not available here (not configured, or not allowed for this connection)")),
+                None,
+            ));
+        }
+        let bound = self.bound_identity(&context.extensions).map_err(|e| rmcp::ErrorData::invalid_request(error_json(&e), None))?;
+        let read_only = self.tool_router.get(&name).and_then(|t| t.annotations.as_ref()).and_then(|a| a.read_only_hint) == Some(true);
+        if let Some((room, token)) = bound
+            && !read_only
+        {
+            let args = request.arguments.get_or_insert_with(Default::default);
+            for (k, v) in [("room", room), ("room_token", token)] {
+                match args.get(k) {
+                    Some(Value::String(x)) if x != &v => {
+                        return Err(rmcp::ErrorData::invalid_params(error_json(&format!("{k} differs from the identity bound to this connection")), None));
+                    }
+                    Some(Value::String(_)) => {}
+                    _ => {
+                        args.insert(k.into(), Value::String(v));
+                    }
+                }
+            }
+        }
+        let this = self.clone();
         let handle = tokio::runtime::Handle::current();
         let tool = name.clone();
         let joined = tokio::task::spawn_blocking(move || {
@@ -740,11 +1166,22 @@ impl ServerHandler for Seogo {
         match joined {
             Ok(r) => r,
             Err(e) if e.is_panic() => Err(rmcp::ErrorData::internal_error(
-                format!("internal error in {name} (panic); a partial write, if any, is rolled back by the next write; see the server log"),
+                error_json(&format!("internal error in {name} (panic); a partial write, if any, is rolled back by the next write; see the server log")),
                 None,
             )),
-            Err(e) => Err(rmcp::ErrorData::internal_error(format!("{name}: {e}"), None)),
+            Err(e) => Err(rmcp::ErrorData::internal_error(error_json(&format!("{name}: {e}")), None)),
         }
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<rmcp::model::PaginatedRequestParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        rmcp::handler::server::common::reject_cursor(request.as_ref())?;
+        let role = self.bound_role(&context.extensions);
+        let tools: Vec<rmcp::model::Tool> = self.tool_router.list_all().into_iter().filter(|t| self.visible(&t.name, role.as_deref())).collect();
+        Ok(rmcp::model::ListToolsResult { tools, ..Default::default() })
     }
 
     fn get_info(&self) -> ServerConfig {
@@ -752,7 +1189,7 @@ impl ServerHandler for Seogo {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("seogo", env!("CARGO_PKG_VERSION")))
             .with_instructions(format!(
-            "seogo: context, personas, memory and wiki over plain files. Start with list_types; use bundle for a room or session context in one call. Writes take room, room_token, actor and support dry_run.\n{extra}"
+            "seogo: context, personas, memory and wiki over plain files. Start with workspace_types; use context_bundle for a room or session context in one call. Targets are `id`, bodies `text`. Writes take room, room_token, actor and support dry_run (diff=true for full diffs); write targets must be exact ids or aliases. The room token stays in the conversation log: it prevents mistakes, it is not a security boundary. Errors are {{\"error\": {{code, message, hint}}}}.\n{extra}"
         ))
     }
 }

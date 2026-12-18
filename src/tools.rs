@@ -23,8 +23,12 @@ pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_r
         }
     }
     let mut out = json!({"type": n.ty, "id": n.id, "label": n.label, "fields": f});
-    let list: Vec<Value> = n.docs.iter().map(|d| json!({"name": d.name, "path": d.path, "bytes": d.text.len()})).collect();
-    out["docs"] = Value::Array(list);
+    // asking for fields means: only those (no doc list, no relations)
+    let only_fields = !fields.is_empty();
+    if !only_fields {
+        let list: Vec<Value> = n.docs.iter().map(|d| json!({"name": d.name, "path": d.path, "bytes": d.text.len()})).collect();
+        out["docs"] = Value::Array(list);
+    }
     if !docs.is_empty() {
         let mut texts = Map::new();
         for d in docs {
@@ -34,7 +38,7 @@ pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_r
         }
         out["text"] = Value::Object(texts);
     }
-    if with_rel {
+    if with_rel && !only_fields {
         let mut rels: Map<String, Value> = Map::new();
         for &e in &g.out[i] {
             let ed = &g.edges[e];
@@ -94,7 +98,7 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
     let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
     match g.lookup(id, &types) {
         Lookup::Found(i) => {
-            let docs = if docs.is_empty() { default_docs(&s, &g.nodes[i]) } else { docs.to_vec() };
+            let docs = if docs.is_empty() && fields.is_empty() { default_docs(&s, &g.nodes[i]) } else { docs.to_vec() };
             Ok(node_json(g, i, fields, &docs, true))
         }
         Lookup::Missing => Err(format!("nothing matches {id:?}")),
@@ -153,10 +157,11 @@ pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Valu
     Ok(json!({"count": hits.len(), "hits": hits}))
 }
 
-pub fn related(ws: &Workspace, id: &str, relation: Option<&str>, depth: usize) -> Result<Value, String> {
+pub fn related(ws: &Workspace, id: &str, ty: Option<&str>, relation: Option<&str>, depth: usize) -> Result<Value, String> {
     let s = snap(ws)?;
     let g = &s.graph;
-    let start = bundle::resolve(g, id, &[])?;
+    let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
+    let start = bundle::resolve(g, id, &types)?;
     // "name" = outgoing edges of that relation, "<-name" = incoming, none = both
     let (rel, dir) = match relation {
         Some(r) => match r.strip_prefix("<-") {
@@ -195,8 +200,12 @@ pub fn related(ws: &Workspace, id: &str, relation: Option<&str>, depth: usize) -
 }
 
 pub fn bundle(ws: &Workspace, name: &str, target: &str, people: &[String], include: &[String]) -> Result<String, String> {
+    bundle_with(ws, &bundle::Request { name, target, people, include, recent_memories: None })
+}
+
+pub fn bundle_with(ws: &Workspace, req: &bundle::Request) -> Result<String, String> {
     let s = snap(ws)?;
-    bundle::render(&s.cfg, &s.graph, &bundle::Request { name, target, people, include })
+    bundle::render(&s.cfg, &s.graph, req)
 }
 
 pub fn check(ws: &Workspace) -> Result<Value, String> {
@@ -211,7 +220,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     // every bundle on every target must render
     for b in &s.cfg.bundles {
         for (_, n) in g.of_type(&b.target) {
-            if let Err(e) = bundle::render(&s.cfg, g, &bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[] })
+            if let Err(e) = bundle::render(&s.cfg, g, &bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[], recent_memories: None })
                 && !e.contains("no case for")
             {
                 errors.push(format!("bundle {} {}: {e}", b.name, n.id));

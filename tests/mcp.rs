@@ -88,33 +88,33 @@ fn stdio_lists_tools_and_answers_reads() {
     let mut s = Stdio1::start(&fx);
     let tools = s.request("tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for t in ["list_types", "get", "bundle", "memory_add", "node_create", "wiki_lint"] {
+    for t in ["workspace_types", "node_get", "context_bundle", "memory_add", "node_create", "wiki_lint"] {
         assert!(names.contains(&t), "{t} missing from {names:?}");
     }
     // H-6: list_types shows wiki and resource types and built-in relations
-    let lt = s.call("list_types", json!({})).unwrap();
+    let lt = s.call("workspace_types", json!({})).unwrap();
     let types: Vec<&str> = lt["types"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(types.contains(&"page") && types.contains(&"resource"), "{types:?}");
     let rels: Vec<&str> = lt["relations"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
     assert!(rels.contains(&"links_to") && rels.contains(&"resource_of"), "{rels:?}");
     // the documented short filter form works
-    let v = s.call("get_many", json!({"type": "person", "filter": {"status": "active", "team": {"in": ["02"]}}})).unwrap();
+    let v = s.call("node_get", json!({"type": "person", "filter": {"status": "active", "team": {"in": ["02"]}}})).unwrap();
     let ids: Vec<&str> = v["nodes"].as_array().unwrap().iter().map(|n| n["id"].as_str().unwrap()).collect();
     assert_eq!(ids, vec!["0003"], "{v}");
     // and the explicit form
-    let v = s.call("query", json!({"type": "person", "filter": {"all": [{"field": "status", "eq": "active"}, {"field": "team", "eq": "01"}]}})).unwrap();
+    let v = s.call("node_query", json!({"type": "person", "filter": {"all": [{"field": "status", "eq": "active"}, {"field": "team", "eq": "01"}]}})).unwrap();
     assert_eq!(v["count"], 2, "{v}");
     // H-6: related follows a relation backwards; depth is bounded
-    let v = s.call("related", json!({"id": "01", "type": "room", "relation": "<-in_room"})).unwrap();
+    let v = s.call("node_related", json!({"id": "01", "type": "room", "relation": "<-in_room"})).unwrap();
     assert_eq!(v["count"], 2, "{v}");
     assert!(v["related"].as_array().unwrap().iter().all(|r| r["direction"] == "in"));
-    let v = s.call("related", json!({"id": "01", "relation": "in_room"})).unwrap();
+    let v = s.call("node_related", json!({"id": "01", "relation": "in_room"})).unwrap();
     assert_eq!(v["count"], 0, "outgoing only: {v}");
     let t = std::time::Instant::now();
-    s.call("related", json!({"id": "01", "depth": 1_000_000})).unwrap();
+    s.call("node_related", json!({"id": "01", "depth": 1_000_000})).unwrap();
     assert!(t.elapsed() < Duration::from_secs(2));
     // bundle as plain text
-    let b = s.call("bundle", json!({"name": "room", "target": "Dev"})).unwrap();
+    let b = s.call("context_bundle", json!({"name": "room", "id": "Dev"})).unwrap();
     assert!(b.as_str().unwrap().contains("room ready"));
 }
 
@@ -123,15 +123,15 @@ fn stdio_write_permissions() {
     let fx = common::fixture();
     let mut s = Stdio1::start(&fx);
     // H-1: a listed room without its token cannot write, not even memory
-    let e = s.call("memory_add", json!({"owner": "0001", "text": "x", "room": "HR", "actor": "a"})).unwrap_err();
+    let e = s.call("memory_add", json!({"id": "0001", "text": "x", "room": "HR", "actor": "a"})).unwrap_err();
     assert!(e.contains("room_token"), "{e}");
     // an unlisted room writes memory with the default role
-    s.call("memory_add", json!({"owner": "0001", "text": "Likes tea.", "room": "Dev", "actor": "a"})).unwrap();
+    s.call("memory_add", json!({"id": "0001", "text": "Likes tea.", "room": "Dev", "actor": "a"})).unwrap();
     // but no persona writes
     let e = s.call("node_update", json!({"id": "0001", "docs": {"NOTES.md": "x"}, "room": "Dev", "actor": "a"})).unwrap_err();
     assert!(e.contains("may not"), "{e}");
     // invalid input fails the same way with and without dry_run (H-4)
-    let e = s.call("memory_add", json!({"owner": "0001", "text": "x", "expires": "tomorrow", "dry_run": true, "room": "Dev", "actor": "a"})).unwrap_err();
+    let e = s.call("memory_add", json!({"id": "0001", "text": "x", "expires": "tomorrow", "dry_run": true, "room": "Dev", "actor": "a"})).unwrap_err();
     assert!(e.contains("expires"), "{e}");
 }
 
@@ -143,9 +143,9 @@ fn reads_follow_the_default_role() {
     let cfg = fx.read("seogo.toml") + "\n[[permissions.roles]]\nname = \"nobody\"\ngroups = []\n";
     fx.write("seogo.toml", &cfg);
     let mut s = Stdio1::start(&fx);
-    let e = s.call("get", json!({"id": "0001"})).unwrap_err();
+    let e = s.call("node_get", json!({"id": "0001"})).unwrap_err();
     assert!(e.contains("may not use read"), "{e}");
-    assert!(s.call("search", json!({"text": "engine"})).is_err());
+    assert!(s.call("node_search", json!({"text": "engine"})).is_err());
 }
 
 #[test]
@@ -155,8 +155,12 @@ fn wiki_writes_obey_the_global_write_switch() {
     let cfg = seogo::store::Workspace::open(fx.root(), None).unwrap().config().unwrap();
     let token = seogo::perms::issue_room_token(&cfg, "HR").unwrap();
     let mut s = Stdio1::start(&fx);
-    let e = s.call("wiki_page_create", json!({"title": "New", "body": "x", "room": "HR", "room_token": token, "actor": "a"})).unwrap_err();
-    assert!(e.contains("disabled"), "{e}");
+    // hidden from the tool list and refused when called anyway
+    let tools = s.request("tools/list", json!({}));
+    assert!(!tools.to_string().contains("wiki_page_create"), "{tools}");
+    assert!(tools.to_string().contains("wiki_page_get"), "reads stay");
+    let e = s.call("wiki_page_create", json!({"title": "New", "text": "x", "room": "HR", "room_token": token, "actor": "a"})).unwrap_err();
+    assert!(e.contains("not available"), "{e}");
 }
 
 // ------------------------------------------------------------------ HTTP
@@ -279,9 +283,221 @@ fn tokens_are_random_and_long() {
 #[test]
 fn a_panicking_tool_does_not_take_the_server_down() {
     let fx = common::fixture();
-    let mut s = Stdio1::start_env(&fx, &[("SEOGO_TEST_PANIC_TOOL", "check")]);
-    let e = s.call("check", json!({})).unwrap_err();
-    assert!(e.contains("internal error in check"), "{e}");
-    let v = s.call("list_types", json!({})).unwrap();
+    let mut s = Stdio1::start_env(&fx, &[("SEOGO_TEST_PANIC_TOOL", "workspace_check")]);
+    let e = s.call("workspace_check", json!({})).unwrap_err();
+    assert!(e.contains("internal error in workspace_check"), "{e}");
+    let v = s.call("workspace_types", json!({})).unwrap();
     assert!(v["types"].is_array(), "{v}");
+}
+
+// ------------------------------------------------------------------ public API shape (stage 2)
+
+fn tool_list(s: &mut Stdio1) -> Vec<Value> {
+    s.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone()
+}
+
+#[test]
+fn unknown_arguments_are_refused_and_errors_are_structured() {
+    let fx = common::fixture();
+    let mut s = Stdio1::start(&fx);
+    // H7: an unknown argument is an error, not silently ignored
+    let e = s.call("node_get", json!({"id": "0001", "owner": "x"})).unwrap_err();
+    assert!(e.contains("unknown field"), "{e}");
+    let e = s.call("memory_add", json!({"id": "0001", "text": "x", "owner": "0001", "room": "Dev", "actor": "a"})).unwrap_err();
+    assert!(e.contains("unknown field"), "{e}");
+    // errors are {"error": {code, message, hint}}
+    let e = s.call("node_get", json!({"id": "no-such-person"})).unwrap_err();
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error"]["code"], "not_found", "{v}");
+    assert!(v["error"]["hint"].as_str().unwrap().contains("node_search"));
+    let e = s.call("memory_add", json!({"id": "0001", "text": "x", "room": "HR", "actor": "a"})).unwrap_err();
+    assert_eq!(serde_json::from_str::<Value>(&e).unwrap()["error"]["code"], "permission_denied", "{e}");
+}
+
+#[test]
+fn tools_carry_annotations_and_answers_are_compact() {
+    let fx = common::fixture();
+    let mut s = Stdio1::start(&fx);
+    let tools = tool_list(&mut s);
+    let ann = |n: &str| tools.iter().find(|t| t["name"] == n).unwrap_or_else(|| panic!("{n}"))["annotations"].clone();
+    assert_eq!(ann("node_get")["readOnlyHint"], true);
+    assert_eq!(ann("node_end")["destructiveHint"], true);
+    assert_eq!(ann("memory_add")["readOnlyHint"], false);
+    assert_eq!(ann("memory_add")["idempotentHint"], true);
+    for old in ["get", "get_many", "list_types", "bundle", "node_delete", "node_replace", "query", "search", "related", "check"] {
+        assert!(!tools.iter().any(|t| t["name"] == old), "old name {old} is gone");
+    }
+    // compact JSON, and `fields` returns only the fields asked for
+    let r = s.request("tools/call", json!({"name": "node_get", "arguments": {"id": "0001", "fields": ["name"]}}));
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!text.contains("\n "), "compact: {text}");
+    let v: Value = serde_json::from_str(text).unwrap();
+    assert_eq!(v["fields"].as_object().unwrap().len(), 1, "{v}");
+    assert!(v.get("docs").is_none() && v.get("relations").is_none() && v.get("text").is_none(), "{v}");
+}
+
+#[test]
+fn large_answers_come_in_parts() {
+    let fx = common::fixture();
+    let mut s = Stdio1::start(&fx);
+    // lists: limit, offset and a next hint
+    let v = s.call("node_query", json!({"type": "person", "limit": 2})).unwrap();
+    assert_eq!(v["count"], 2);
+    assert_eq!(v["truncated"], true, "{v}");
+    let n = v["next"]["offset"].as_u64().unwrap();
+    let v2 = s.call("node_query", json!({"type": "person", "limit": 2, "offset": n})).unwrap();
+    assert_ne!(v["nodes"][0]["id"], v2["nodes"][0]["id"]);
+    // a bundle in parts joins back to the whole text
+    let full = s.call("context_bundle", json!({"name": "room", "id": "Dev", "max_bytes": 0})).unwrap();
+    let full = full.as_str().unwrap().to_string();
+    let mut joined = String::new();
+    let mut offset = 0;
+    for _ in 0..50 {
+        let part = s.call("context_bundle", json!({"name": "room", "id": "Dev", "max_bytes": 200, "offset": offset})).unwrap();
+        let part = part.as_str().unwrap().to_string();
+        match part.split_once("\n<!-- seogo: truncated at byte ") {
+            Some((body, rest)) => {
+                joined.push_str(body);
+                offset = rest.split_whitespace().next().unwrap().parse().unwrap();
+            }
+            None => {
+                joined.push_str(&part);
+                break;
+            }
+        }
+    }
+    assert_eq!(joined, full);
+    // table of contents
+    let toc = s.call("context_bundle", json!({"name": "room", "id": "Dev", "mode": "toc"})).unwrap();
+    assert!(toc["sections"].as_array().unwrap().len() >= 2, "{toc}");
+    assert_eq!(toc["bytes"].as_u64().unwrap() as usize, full.len());
+}
+
+#[test]
+fn recent_memories_and_dry_run_summaries() {
+    let fx = common::fixture();
+    for (d, t) in [("2026-01-05", "First."), ("2026-01-06", "Second."), ("2026-01-07", "Third.")] {
+        seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: t, date: Some(d), source: "t", ..Default::default() }).unwrap();
+    }
+    let cfg = fx.ws.config().unwrap();
+    let token = seogo::perms::issue_room_token(&cfg, "HR").unwrap();
+    let mut s = Stdio1::start(&fx);
+    let b = s.call("context_bundle", json!({"name": "room", "id": "Dev", "recent_memories": 1, "max_bytes": 0})).unwrap();
+    let b = b.as_str().unwrap();
+    assert!(b.contains("Third.") && !b.contains("First."), "{b}");
+    assert!(b.contains("latest 1 of 3"), "{b}");
+    // dry runs summarise by default; diff=true shows the diff
+    let args = json!({"id": "0002", "docs": {"NOTES.md": "new notes\n"}, "dry_run": true, "room": "HR", "room_token": token, "actor": "a"});
+    let v = s.call("node_update", args.clone()).unwrap();
+    assert!(v["files"][0].get("diff").is_none(), "{v}");
+    assert!(v["files"][0]["added_lines"].as_u64().unwrap() >= 1, "{v}");
+    let mut with = args;
+    with["diff"] = json!(true);
+    let v = s.call("node_update", with).unwrap();
+    assert!(v["files"][0]["diff"].as_str().unwrap().contains("+new notes"), "{v}");
+    // write results name the resolved target
+    let v = s.call("node_update", json!({"id": "Cy Young", "docs": {"NOTES.md": "x\n"}, "room": "HR", "room_token": token, "actor": "a"})).unwrap();
+    assert_eq!(v["target"]["id"], "0003", "{v}");
+}
+
+/// One MCP session over HTTP (session id header, SSE answers).
+struct HttpSession {
+    port: u16,
+    path: String,
+    extra: String,
+    session: String,
+    next: u64,
+}
+
+impl HttpSession {
+    fn post(&self, body: &Value) -> (u16, String) {
+        let b = body.to_string();
+        let sess = if self.session.is_empty() { String::new() } else { format!("Mcp-Session-Id: {}\r\n", self.session) };
+        raw(
+            self.port,
+            &format!(
+                "POST {} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n{}{sess}Content-Type: application/json\r\nAccept: application/json, text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                self.path,
+                self.port,
+                self.extra,
+                b.len()
+            ),
+        )
+    }
+    fn start(port: u16, path: &str, extra: &str) -> HttpSession {
+        let mut s = HttpSession { port, path: path.into(), extra: extra.into(), session: String::new(), next: 2 };
+        let (code, text) = s.post(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}));
+        assert_eq!(code, 200, "{text}");
+        s.session = text
+            .lines()
+            .find_map(|l| l.to_lowercase().starts_with("mcp-session-id:").then(|| l.split_once(':').unwrap().1.trim().to_string()))
+            .unwrap_or_default();
+        s.post(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+        s
+    }
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next;
+        self.next += 1;
+        let (_, text) = self.post(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        text.lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+            .find(|v| v["id"] == id)
+            .or_else(|| text.split("\r\n\r\n").nth(1).and_then(|b| serde_json::from_str(b).ok()))
+            .unwrap_or_else(|| panic!("no answer: {text}"))
+    }
+}
+
+fn start_http(fx: &common::Fx) -> (Server, u16, String) {
+    let port = free_port();
+    let srv = Server(
+        Command::new(EXE)
+            .args(["--workspace", fx.root().to_str().unwrap(), "serve", "--http", "--port", &port.to_string()])
+            .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let cfg = fx.ws.config().unwrap();
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(50));
+        if let Some(t) = seogo::client::read_token(&cfg.server.token_file)
+            && seogo::client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5)).is_ok()
+        {
+            return (srv, port, t);
+        }
+    }
+    panic!("server did not start");
+}
+
+/// Q1: a connection bound to a room (headers or URL) fills in room and
+/// room_token, refuses different values, and lists only what that room may do.
+#[test]
+fn http_connections_can_be_bound_to_a_room() {
+    let fx = common::fixture();
+    let cfg = fx.ws.config().unwrap();
+    let hr = seogo::perms::issue_room_token(&cfg, "HR").unwrap();
+    let (_srv, port, token) = start_http(&fx);
+    let names = |v: &Value| v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    // unbound: everything configured is listed
+    let mut plain = HttpSession::start(port, &format!("/mcp/{token}"), "");
+    assert!(names(&plain.request("tools/list", json!({}))).contains(&"node_create".to_string()));
+    // bound by headers to HR: writes need no room arguments
+    let mut s = HttpSession::start(port, &format!("/mcp/{token}"), &format!("X-Seogo-Room: HR\r\nX-Seogo-Room-Token: {hr}\r\n"));
+    let r = s.request("tools/call", json!({"name": "node_update", "arguments": {"id": "0002", "docs": {"NOTES.md": "bound\n"}, "actor": "a"}}));
+    assert_ne!(r["result"]["isError"], true, "{r}");
+    assert_eq!(fx.read("people/0002-bora/NOTES.md"), "bound\n");
+    // a different room in the arguments is refused
+    let r = s.request("tools/call", json!({"name": "memory_add", "arguments": {"id": "0002", "text": "x", "room": "Dev", "actor": "a"}}));
+    assert!(r.to_string().contains("differs from the identity bound"), "{r}");
+    // bound by URL query to a room without persona rights: person writes are hidden
+    let dev = seogo::perms::issue_room_token(&cfg, "Dev").unwrap();
+    let mut d = HttpSession::start(port, &format!("/mcp/{token}?room_token={dev}"), "");
+    let listed = names(&d.request("tools/list", json!({})));
+    assert!(!listed.contains(&"node_create".to_string()) && listed.contains(&"memory_add".to_string()), "{listed:?}");
+    // a wrong token is refused
+    let mut w = HttpSession::start(port, &format!("/mcp/{token}"), "X-Seogo-Room-Token: nope\r\n");
+    let r = w.request("tools/call", json!({"name": "memory_add", "arguments": {"id": "0002", "text": "x", "actor": "a"}}));
+    assert!(r.to_string().contains("not known"), "{r}");
 }

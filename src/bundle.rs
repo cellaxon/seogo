@@ -11,6 +11,8 @@ pub struct Request<'a> {
     pub target: &'a str,
     pub people: &'a [String],
     pub include: &'a [String],
+    /// Keep only the latest N memories per member (None = all).
+    pub recent_memories: Option<usize>,
 }
 
 pub fn render(cfg: &Config, g: &Graph, req: &Request) -> Result<String, String> {
@@ -225,7 +227,17 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
                 g.follow(i, &format!("<-{rel}")).into_iter().map(|m| &g.nodes[m]).filter(|m| &m.ty == mt && m.get_str("status") == "active").collect();
             if !mems.is_empty() {
                 mems.sort_by_key(|m| (m.get_str("date"), m.get_str("created"), m.id.clone()));
-                let mut s = String::from("## memories");
+                let total = mems.len();
+                if let Some(n) = req.recent_memories
+                    && total > n
+                {
+                    mems.drain(..total - n);
+                }
+                let mut s = if mems.len() < total {
+                    format!("## memories (latest {} of {total}; memory_list for the rest)", mems.len())
+                } else {
+                    String::from("## memories")
+                };
                 for m in mems {
                     let tags = m.get("tags").and_then(|v| v.as_array().cloned()).unwrap_or_default();
                     let tags: Vec<String> = tags.iter().map(util::value_str).collect();

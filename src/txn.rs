@@ -173,7 +173,10 @@ impl Plan {
                     (Some(_), None) => "delete",
                     _ => "modify",
                 };
-                json!({"path": f.rel, "action": action, "diff": diff(f.before.as_deref(), f.after.as_deref())})
+                let d = diff(f.before.as_deref(), f.after.as_deref());
+                let added = d.lines().filter(|l| l.starts_with('+')).count();
+                let removed = d.lines().filter(|l| l.starts_with('-')).count();
+                json!({"path": f.rel, "action": action, "bytes": f.after.as_ref().map(|a| a.len()), "added_lines": added, "removed_lines": removed, "diff": d})
             })
             .collect();
         json!({"dry_run": true, "files": files, "confirm": self.confirm_token()})
