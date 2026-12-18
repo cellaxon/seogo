@@ -130,7 +130,12 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
   (it can edit the pending approval file) can approve. `seogo approve` shows control
   characters as `\u{..}` so a diff cannot hide what it changes, and asks for a full "yes" when
   a diff is cut short. Codes are 128 bits of SHA-256 over the plan. `approval = "code"` keeps the
-  simpler resend-the-code flow for setups without a terminal.
+  simpler resend-the-code flow for setups without a terminal (approval in chat): the dry run
+  returns the code, the owner reads the change and says yes, and the agent calls again with
+  the code. In this mode **the agent can approve by itself**: the code is in the answer it
+  already has, and nothing in seogo can tell whether the owner agreed. The only guard is the
+  instruction the agent follows (for example a rule in the workspace's agent guide). Use
+  `terminal` where a person's approval must be required.
 - Event logs are only ever appended to.
 - Paths are resolved inside the workspace; `..`, absolute paths and symlinks are refused.
 

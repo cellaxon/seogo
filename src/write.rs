@@ -83,6 +83,9 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
     if o.dry_run {
         if gated && terminal {
             preview["approval"] = json!(format!("the owner runs `seogo approve {code}` in a terminal, then call again with confirm=\"{code}\""));
+        } else if gated {
+            preview["approval"] =
+                json!(format!("show this dry run to the owner; call again with confirm=\"{code}\" only after the owner has approved this change"));
         }
         return Ok(preview);
     }

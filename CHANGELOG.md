@@ -145,7 +145,10 @@ First public version.
 - Write verification reloads the workspace and refuses new event problems;
   relation and bundle checks run only in `seogo check` / `workspace_check`.
 - Approvals are a guard against mistakes, not a security boundary: an agent
-  that can write workspace files can edit a pending approval.
+  that can write workspace files can edit a pending approval. With
+  `approval = "code"` the agent has the code from the dry run and can
+  approve by itself; only its instructions stop it. Use `terminal` for a
+  hard guard.
 - The audit log's room and actor are what the caller said; the SQLite
   memory store writes no audit entries; the audit log is not rotated.
 - Text search does not apply Unicode normalisation (NFC vs NFD spellings

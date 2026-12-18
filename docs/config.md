@@ -340,7 +340,7 @@ docs and memories.
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
 | `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
-| `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough). |
+| `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:
 

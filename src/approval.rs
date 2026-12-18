@@ -7,6 +7,10 @@
 //! code. Resending the code alone is not enough. Each approval is used once
 //! and expires after [`TTL_SECS`].
 //!
+//! With `approval = "code"` there is no pending record: resending the code
+//! from the dry run is the approval, so an agent can approve by itself and
+//! only its instructions stop it.
+//!
 //! Limits: this is a guard against mistakes and agents acting on their own, not
 //! a security boundary. Anyone who can use this PC's terminal, an agent that
 //! is given a real terminal (a pseudo-terminal), or an agent that can write
