@@ -42,10 +42,11 @@ every file it will change. Then it applies the plan:
   rollback is waiting for a person). It records
   `{"rolled_back": true, "recovered": true}` in the audit log. If the process
   dies before step 6, the staged files are dropped and nothing changed.
-- **People's edits win.** Recovery removes a file the transaction created
-  only if that file still holds what the transaction wrote. If someone edited
-  it in the meantime, recovery leaves it in place, marks the journal
-  `rollback_failed` and keeps it.
+- **People's edits win.** Recovery removes a file the transaction created,
+  or puts back the old content of a file it changed, only if that file still
+  holds what the transaction wrote (or already the old content). If someone
+  edited it in the meantime, recovery leaves it in place, marks the journal
+  `rollback_failed` and keeps the backup.
 - **Audit before change.** Every applied transaction has an audit entry with
   the hashes of every file before and after. A rolled-back transaction also
   has a rollback note, so `seogo commit` skips it.

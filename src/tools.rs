@@ -384,7 +384,7 @@ pub fn refuse_secrets(text: &str, settings: &crate::config::Settings) -> Result<
 fn luhn(s: &str) -> bool {
     let d: Vec<u32> = s.chars().filter_map(|c| c.to_digit(10)).collect();
     let sum: u32 = d.iter().rev().enumerate().map(|(i, &x)| if i % 2 == 1 { if x * 2 > 9 { x * 2 - 9 } else { x * 2 } } else { x }).sum();
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 fn secret_settings(ws: &Workspace) -> crate::config::Settings {

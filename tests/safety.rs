@@ -433,6 +433,23 @@ fn recovery_keeps_files_changed_after_the_crash() {
     assert_eq!(std::fs::read_to_string(root.join("n.md")).unwrap(), "a person typed this\n");
 }
 
+/// An existing file a person edited after the crash is not overwritten by
+/// the backup either: recovery leaves it and keeps the journal.
+#[test]
+fn recovery_keeps_edits_of_existing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("e.md"), "old\n").unwrap();
+    let mut plan = Plan::default();
+    plan.put(root, "e.md", Some(b"seogo\n".to_vec())).unwrap();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || panic!("crash"))));
+    std::fs::write(root.join("e.md"), "a person typed this\n").unwrap();
+    let r = txn::recover(root, ".seogo/audit.jsonl").unwrap();
+    assert!(r[0].contains("rollback incomplete"), "{r:?}");
+    assert_eq!(std::fs::read_to_string(root.join("e.md")).unwrap(), "a person typed this\n");
+    assert_eq!(txn::leftovers(root).len(), 1, "left for a person");
+}
+
 /// Waiting for the write lock has a limit and names the lock file.
 #[test]
 fn lock_wait_times_out_with_the_path() {

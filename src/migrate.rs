@@ -196,20 +196,27 @@ pub fn import(ws: &Workspace, owner: Option<&str>, file: Option<&str>, dry_run: 
     }))
 }
 
-fn open_spec(spec: &str, protected: &[String]) -> Result<(String, std::path::PathBuf, Box<dyn memory::Backend>), String> {
+fn open_spec(spec: &str, protected: &[String], owner_type: Option<&str>) -> Result<(String, std::path::PathBuf, Box<dyn memory::Backend>), String> {
     let (k, p) = memory::parse_spec(spec)?;
     memory::guard_location(&p, protected)?;
-    let b = memory::open(&k, &p)?;
+    let b = memory::open_typed(&k, &p, "Active", "Archived", owner_type.map(String::from))?;
     Ok((k, p, b))
 }
 
 /// Copy every entry from one store to another, losslessly.
 pub fn migrate(from: &str, to: &str, merge: bool, force: bool, dry_run: bool, protected: &[String]) -> Result<Value, String> {
+    migrate_typed(from, to, merge, force, dry_run, protected, None)
+}
+
+/// Like [`migrate`]; Markdown entries are written with the owner as
+/// `<owner_type>:<id>`, as the workspace writes them when its memory has one
+/// owner type, so a round trip gives the same files byte for byte.
+pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bool, protected: &[String], owner_type: Option<&str>) -> Result<Value, String> {
     if merge && force {
         return Err("--merge and --force are exclusive".into());
     }
-    let (fk, fp, src) = open_spec(from, protected)?;
-    let (tk, tp, dst) = open_spec(to, protected)?;
+    let (fk, fp, src) = open_spec(from, protected, owner_type)?;
+    let (tk, tp, dst) = open_spec(to, protected, owner_type)?;
     if fk == tk && fp == tp {
         return Err("source and target are the same store".into());
     }

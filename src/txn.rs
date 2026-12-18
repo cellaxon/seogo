@@ -473,10 +473,24 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
     for f in j.files.iter().rev() {
         let path = root.join(&f.path);
         let r = match &f.backup {
-            // copy back through a temporary file so the target is replaced atomically
+            // copy back through a temporary file so the target is replaced
+            // atomically, but only over what this transaction wrote (or the
+            // old content itself): a person's edit after a crash is kept
             Some(b) => {
-                let t = root.join(tmp_name(&f.path, &j.txn, usize::MAX));
-                std::fs::copy(dir.join(b), &t).and_then(|_| std::fs::rename(&t, &path))
+                let cur = match std::fs::read(&path) {
+                    Ok(d) => Ok(Some(sha256(&d))),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e),
+                };
+                let old = std::fs::read(dir.join(b)).ok().map(|d| sha256(&d));
+                match cur {
+                    Ok(c) if c != f.after && c != old => Err(std::io::Error::other("changed after the transaction; left in place")),
+                    Ok(_) => {
+                        let t = root.join(tmp_name(&f.path, &j.txn, usize::MAX));
+                        std::fs::copy(dir.join(b), &t).and_then(|_| std::fs::rename(&t, &path))
+                    }
+                    Err(e) => Err(e),
+                }
             }
             // a new file: remove it only if it still holds what this transaction wrote
             None => match std::fs::read(&path) {

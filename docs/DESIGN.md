@@ -155,9 +155,11 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
   Refuses a non-empty target unless `--merge` (by id, newer `updated` wins, conflicts reported)
   or `--force`; `--dry-run` shows counts and differences; the source is never deleted; after
   writing, counts and per-entry hashes are verified. Refuses while a server holds the store.
-- Round trip markdown -> sqlite -> markdown is byte-identical after normalisation: entries sorted
-  by (date, created, id), Active before Archived, LF line endings, metadata JSON with fixed key
-  order.
+- Round trip markdown -> sqlite -> markdown gives the same entry files byte for byte when the
+  Markdown is in the current one-file-per-entry layout and both steps use the workspace's owner
+  type (`seogo migrate` run inside the workspace does; without one, owners are written as bare
+  ids). Entries in the older one-file-per-owner layout come back in the new layout, with the
+  same content. Per-entry hashes are compared after every migration.
 - `seogo import`: reads legacy Markdown memory files (bullets under `##` sections, optional
   `YYYY-MM-DD` prefix, placeholder lines skipped by regex) and records `source = <path>:<line>`
   for every entry. `--dry-run` reports per-owner counts and unparsed lines.

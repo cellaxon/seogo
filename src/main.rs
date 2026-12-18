@@ -475,14 +475,17 @@ fn run(cli: Cli) -> Result<i32, String> {
             let cfg = ws.config()?;
             let m = cfg.memory.as_ref().ok_or("no [memory] configured")?;
             let from = format!("{}:{}", m.backend, ws.root.join(&m.path).display());
-            let r = migrate::migrate(&from, &to, merge, force, dry_run, &cfg.settings.protected_paths)?;
+            let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].as_str());
+            let r = migrate::migrate_typed(&from, &to, merge, force, dry_run, &cfg.settings.protected_paths, owner_type)?;
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
         Cmd::Migrate { from, to, merge, force, dry_run } => {
             // protected paths come from the workspace config when there is one
-            let protected = workspace().ok().and_then(|w| w.config().ok()).map(|c| c.settings.protected_paths.clone()).unwrap_or_default();
-            let r = migrate::migrate(&from, &to, merge, force, dry_run, &protected)?;
+            let cfg = workspace().ok().and_then(|w| w.config().ok());
+            let protected = cfg.as_ref().map(|c| c.settings.protected_paths.clone()).unwrap_or_default();
+            let owner_type = cfg.as_ref().and_then(|c| c.memory.as_ref()).and_then(|m| (m.owner_types.len() == 1).then(|| m.owner_types[0].clone()));
+            let r = migrate::migrate_typed(&from, &to, merge, force, dry_run, &protected, owner_type.as_deref())?;
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }

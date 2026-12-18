@@ -232,6 +232,33 @@ fn migrate_round_trip_both_directions() {
     }
 }
 
+/// With the workspace's owner type, markdown -> sqlite -> markdown gives the
+/// same files byte for byte (the owner stays `person:<id>`).
+#[test]
+fn migrate_round_trip_keeps_typed_owners_byte_for_byte() {
+    let d1 = tempfile::tempdir().unwrap();
+    let m1 = memory::markdown::MarkdownStore::open_typed(&d1.path().join("m"), "Active", "Archived", Some("person".into())).unwrap();
+    let s = MemoryService::new(Box::new(m1), &cfg(false), 0, false).unwrap();
+    s.add("p1", "  padded  ", &[], Some("2026-01-01"), "t").unwrap();
+    s.add("p1", "tab\there\n---\ncafé ü 🙂", &["history".into()], Some("2026-01-02"), "t").unwrap();
+    let files = |d: &Path| {
+        let mut v: Vec<(String, Vec<u8>)> = Vec::new();
+        for e in std::fs::read_dir(d.join("m/p1")).unwrap().flatten() {
+            v.push((e.file_name().to_string_lossy().to_string(), std::fs::read(e.path()).unwrap()));
+        }
+        v.sort();
+        v
+    };
+    let before = files(d1.path());
+    assert!(String::from_utf8_lossy(&before[0].1).contains("owner: person:p1"));
+    let d2 = tempfile::tempdir().unwrap();
+    let d3 = tempfile::tempdir().unwrap();
+    let r = migrate::migrate_typed(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), false, false, false, &[], Some("person")).unwrap();
+    assert_eq!(r["verified"], true, "{r}");
+    migrate::migrate_typed(&spec("sqlite", d2.path()), &spec("markdown", d3.path()), false, false, false, &[], Some("person")).unwrap();
+    assert_eq!(files(d3.path()), before);
+}
+
 #[test]
 fn migrate_refuses_non_empty_target_and_dry_run_writes_nothing() {
     let d1 = tempfile::tempdir().unwrap();
