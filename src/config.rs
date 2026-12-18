@@ -108,6 +108,10 @@ pub struct WriteConfig {
     /// Messages returned after writes to a type (e.g. "regenerate the index").
     #[serde(default)]
     pub notices: std::collections::BTreeMap<String, String>,
+    /// Extra workspace-relative paths that write tools never change (whole
+    /// segments). `.git`, `.seogo` and `seogo.toml` are always protected.
+    #[serde(default)]
+    pub protected: Vec<String>,
 }
 
 fn default_audit() -> String {

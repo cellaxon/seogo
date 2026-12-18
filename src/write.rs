@@ -39,7 +39,22 @@ fn writable(cfg: &Config) -> Result<(), String> {
 }
 
 /// Run a plan: preview on dry run, confirmation gate, apply with verification.
+/// Protected paths of this workspace: `[write] protected` plus the config file.
+pub fn protected_paths(ws: &Workspace, cfg: &Config) -> Vec<String> {
+    let mut extra = cfg.write.protected.clone();
+    if let Ok(r) = ws.config_path.strip_prefix(&ws.root) {
+        extra.push(r.to_string_lossy().replace('\\', "/"));
+    }
+    extra
+}
+
 pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
+    let extra = protected_paths(ws, cfg);
+    for f in plan.changed() {
+        if let Some(p) = txn::protected(&f.rel, &extra) {
+            return Err(format!("{} is inside protected path {p}", f.rel));
+        }
+    }
     let mut preview = plan.preview();
     if let Some(n) = &notice {
         preview["notice"] = json!(n);
@@ -442,11 +457,18 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
     let oi = bundle::resolve(&s.graph, a.owner, &kind.owner_types)?;
     let owner = &s.graph.nodes[oi];
     let mut plan = Plan::default();
-    let (rel, data) = match kind.mode.as_str() {
+    let (rel, hash, bytes) = match kind.mode.as_str() {
         "link" => {
             let rel = a.path.ok_or("link resources need `path` (workspace-relative)")?;
+            if let Some(p) = txn::protected(rel, &protected_paths(ws, cfg)) {
+                return Err(format!("{rel} is inside protected path {p}"));
+            }
             let p = txn::safe_path(&ws.root, rel)?;
-            (rel.to_string(), std::fs::read(&p).map_err(|e| format!("{rel}: {e}"))?)
+            if !std::fs::symlink_metadata(&p).map(|m| m.is_file()).unwrap_or(false) {
+                return Err(format!("{rel} is not a regular file"));
+            }
+            let (hash, bytes) = txn::sha256_file(&p, rc.max_bytes)?;
+            (rel.to_string(), hash, bytes)
         }
         "copy" => {
             let src = a.source.ok_or("copy resources need `source`")?;
@@ -457,17 +479,17 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
             if Plan::read(&ws.root, &rel)?.is_some() {
                 return Err(format!("{rel} already exists"));
             }
-            plan.put(&ws.root, &rel, Some(data.clone()))?;
-            (rel, data)
+            let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
+            plan.put(&ws.root, &rel, Some(data))?;
+            (rel, hash, bytes)
         }
         m => return Err(format!("unknown resource mode {m}")),
     };
     if s.graph.of_type(&rc.node_type).any(|(_, n)| n.get_str("path") == rel && n.get_str("status") == "active") {
         return Err(format!("{rel} is already registered"));
     }
-    let hash = txn::sha256(&data);
     let id = format!("r-{}", &txn::sha256(format!("{}|{rel}|{}", owner.id, util::now_rfc3339()).as_bytes())[..12]);
-    let ev = json!({"date": today(cfg), "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": a.kind, "path": rel, "sha256": hash, "bytes": data.len(), "mime": mime(&rel), "description": a.description, "mode": kind.mode});
+    let ev = json!({"date": today(cfg), "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": a.kind, "path": rel, "sha256": hash, "bytes": bytes, "mime": mime(&rel), "description": a.description, "mode": kind.mode});
     plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
     let mut r = finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)?;
     r["id"] = json!(id);
@@ -548,7 +570,15 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     v["absolute_path"] = json!(abs.to_string_lossy().replace('\\', "/"));
     v["exists"] = json!(abs.is_file());
     if verify {
-        v["hash_ok"] = json!(std::fs::read(&abs).ok().map(|d| txn::sha256(&d) == n.get_str("sha256")));
+        let max = ws.config().ok().and_then(|c| c.resources.as_ref().map(|r| r.max_bytes)).unwrap_or(u64::MAX);
+        match txn::sha256_file(&abs, max) {
+            Ok((h, _)) => v["hash_ok"] = json!(h == n.get_str("sha256")),
+            Err(e) if abs.is_file() => {
+                v["hash_ok"] = Value::Null;
+                v["hash_skipped"] = json!(e);
+            }
+            Err(_) => v["hash_ok"] = Value::Null,
+        }
     }
     v
 }

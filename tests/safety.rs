@@ -317,3 +317,60 @@ fn field_values_follow_the_schema() {
     let v = seogo::tools::get(&fx.ws, "0003", None, &[], &[]).unwrap();
     assert_eq!(v["fields"]["name"], "Cy Young Jr", "{v}");
 }
+
+// ------------------------------------------------------------------ protected paths and hashing (Fable H2)
+
+#[test]
+fn protected_paths_are_never_written() {
+    for (rel, hit) in [
+        (".git/config", true),
+        ("a/.GIT/hooks/x", true),
+        (".seogo/setup.toml", true),
+        (".Seogo/local/txn", true),
+        ("seogo.toml", true),
+        ("docs/seogo.toml", false),
+        (".seogoish/x", false),
+        ("people/x.md", false),
+    ] {
+        assert_eq!(txn::protected(rel, &[]).is_some(), hit, "{rel}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut plan = Plan::default();
+    assert!(plan.put(dir.path(), ".git/hooks/pre-commit", Some(b"x".to_vec())).unwrap_err().contains("protected"));
+    // configured extra paths and the config file itself, through a write tool
+    let fx = common::fixture();
+    let c = common::hr();
+    set_config(&fx, "[write]\nenabled = true\n", "[write]\nenabled = true\nprotected = [\"people/0001-ada\"]\n");
+    let e = write::node_update(&fx.ws, "0001", None, Map::new(), obj(json!({"NOTES.md": "x"})), &opts(&c, "node_update")).unwrap_err();
+    assert!(e.contains("protected"), "{e}");
+    write::node_update(&fx.ws, "0002", None, Map::new(), obj(json!({"NOTES.md": "x"})), &opts(&c, "node_update")).unwrap();
+}
+
+fn link_args(path: &str) -> write::RegisterArgs<'_> {
+    write::RegisterArgs { owner: "0003", kind: "avatar", path: Some(path), source: None, description: "" }
+}
+
+#[test]
+fn link_resources_respect_protected_paths_and_size_limit() {
+    let fx = common::fixture();
+    let c = common::hr();
+    fx.write(".seogo/local/secret.txt", "x");
+    for p in [".seogo/local/secret.txt", "seogo.toml", ".git/config"] {
+        let e = write::resource_register(&fx.ws, &link_args(p), &opts(&c, "resource_register")).unwrap_err();
+        assert!(e.contains("protected"), "{p}: {e}");
+    }
+    set_config(&fx, "registry = \"resources.jsonl\"\n", "registry = \"resources.jsonl\"\nmax_bytes = 1000\n");
+    fx.write("people/0003-cy/big.bin", &"x".repeat(1001));
+    let e = write::resource_register(&fx.ws, &link_args("people/0003-cy/big.bin"), &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("limit"), "{e}");
+    fx.write("people/0003-cy/face.webp", &"y".repeat(900));
+    let r = write::resource_register(&fx.ws, &link_args("people/0003-cy/face.webp"), &opts(&c, "resource_register")).unwrap();
+    let id = r["id"].as_str().unwrap().to_string();
+    let v = write::resource_get(&fx.ws, &id).unwrap();
+    assert_eq!(v["hash_ok"], true, "{v}");
+    assert_eq!(v["bytes"], 900);
+    // the file grows past the limit: verification is skipped, not loaded
+    fx.write("people/0003-cy/face.webp", &"y".repeat(2000));
+    let v = write::resource_get(&fx.ws, &id).unwrap();
+    assert!(v["hash_ok"].is_null() && v["hash_skipped"].as_str().unwrap().contains("limit"), "{v}");
+}

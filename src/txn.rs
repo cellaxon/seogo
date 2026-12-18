@@ -59,6 +59,54 @@ pub fn safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(cur)
 }
 
+/// Paths that write tools never touch (Fable H2): `.git` anywhere, `.seogo`
+/// and `seogo.toml` at the top, and each `extra` path (whole segments). Case
+/// is ignored so the check also holds on case-insensitive file systems.
+pub fn protected(rel: &str, extra: &[String]) -> Option<String> {
+    let parts: Vec<String> = rel.split('/').filter(|s| !s.is_empty() && *s != ".").map(|s| s.to_lowercase()).collect();
+    if parts.iter().any(|s| s == ".git") {
+        return Some(".git".into());
+    }
+    if let Some(first) = parts.first()
+        && (first == ".seogo" || (parts.len() == 1 && first == "seogo.toml"))
+    {
+        return Some(first.clone());
+    }
+    for e in extra {
+        let seg: Vec<String> = e.replace('\\', "/").split('/').filter(|s| !s.is_empty() && *s != ".").map(|s| s.to_lowercase()).collect();
+        if !seg.is_empty() && parts.starts_with(&seg) {
+            return Some(e.clone());
+        }
+    }
+    None
+}
+
+/// SHA-256 of a file read in chunks, refusing files over `max` bytes.
+/// Returns (hash, size).
+pub fn sha256_file(path: &Path, max: u64) -> Result<(String, u64), String> {
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let len = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?.len();
+    if len > max {
+        return Err(format!("{} is {len} bytes, over the {max}-byte limit", path.display()));
+    }
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut total = 0u64;
+    loop {
+        let n = f.read(&mut buf).map_err(|e| format!("{}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > max {
+            return Err(format!("{} grew over the {max}-byte limit", path.display()));
+        }
+        h.update(&buf[..n]);
+    }
+    Ok((h.finalize().iter().map(|b| format!("{b:02x}")).collect(), total))
+}
+
 impl Plan {
     pub fn read(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
         let p = safe_path(root, rel)?;
@@ -71,6 +119,9 @@ impl Plan {
 
     /// Set the new content of a file (reads its current content once).
     pub fn put(&mut self, root: &Path, rel: &str, after: Option<Vec<u8>>) -> Result<(), String> {
+        if let Some(p) = protected(rel, &[]) {
+            return Err(format!("{rel} is inside protected path {p}"));
+        }
         if let Some(f) = self.files.iter_mut().find(|f| f.rel == rel) {
             f.after = after;
             return Ok(());
