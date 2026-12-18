@@ -636,6 +636,108 @@ fn commit_never_undoes_a_commit_made_meanwhile() {
     }
 }
 
+/// Review 0.1.1, M1: a commit that lands right after seogo's own (on top of
+/// it) stays on the branch; seogo's commit counts and is remembered.
+#[test]
+fn commit_keeps_a_commit_made_right_after() {
+    let fx = common::fixture();
+    let repo = parent_repo(&fx);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    notes(&fx, "0001", "seogo\n");
+    let r2 = repo.clone();
+    seogo::txn::fault::on("commit_after_commit", move || {
+        std::fs::write(r2.join("README.md"), "changed by someone else\n").unwrap();
+        git(&r2, &["commit", "-q", "-m", "someone else, right after", "--", "README.md"]);
+    });
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+    assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "someone else, right after");
+    assert_eq!(git(&repo, &["show", "HEAD:README.md"]), "changed by someone else");
+    assert_eq!(git(&repo, &["show", "HEAD:ws/people/0001-ada/NOTES.md"]), "seogo");
+    // seogo reports its own commit, made on the HEAD it started from
+    let ours = git(&repo, &["rev-parse", "HEAD~1"]);
+    assert!(ours.starts_with(r["commit"].as_str().unwrap()), "{r}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD~2"]), head);
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+    // nothing is left to commit or skipped on the next run
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([]), "{r}");
+    assert_eq!(r["skipped"], serde_json::json!([]), "{r}");
+}
+
+/// Review 0.1.1, M1: a commit landed just before seogo's (so seogo's would
+/// undo it) and another one right after: the branch is not rewritten, both
+/// other commits stay, and the error says what to check.
+#[test]
+fn commit_never_drops_commits_on_both_sides() {
+    let fx = common::fixture();
+    let repo = parent_repo(&fx);
+    notes(&fx, "0001", "seogo\n");
+    let r2 = repo.clone();
+    seogo::txn::fault::on("commit_before_commit", move || {
+        std::fs::write(r2.join("README.md"), "before\n").unwrap();
+        git(&r2, &["commit", "-q", "-m", "someone else, before", "--", "README.md"]);
+    });
+    let r3 = repo.clone();
+    seogo::txn::fault::on("commit_after_commit", move || {
+        std::fs::write(r3.join("other.md"), "after\n").unwrap();
+        git(&r3, &["add", "other.md"]);
+        git(&r3, &["commit", "-q", "-m", "someone else, after", "--", "other.md"]);
+    });
+    let e = write::commit(&fx.ws, false).unwrap_err();
+    assert!(e.contains("left as it is") && e.contains("git revert"), "{e}");
+    let log = git(&repo, &["log", "--format=%s"]);
+    let subjects: Vec<&str> = log.lines().collect();
+    assert_eq!(subjects[0], "someone else, after", "{log}");
+    assert!(subjects[1].starts_with("seogo: "), "{log}");
+    assert_eq!(subjects[2], "someone else, before", "{log}");
+    assert_eq!(git(&repo, &["show", "HEAD:other.md"]), "after");
+}
+
+/// Review 0.1.1, L1: the index replacement is retried; if it keeps failing
+/// (another program holds the index open), the commit still counts and the
+/// index is reported as kept, not as an error.
+#[test]
+fn commit_survives_an_index_that_cannot_be_replaced() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    notes(&fx, "0001", "seogo\n");
+    seogo::txn::fault::set("index_rename");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r.get("index_kept").is_none(), "one failure is retried: {r}");
+    assert_eq!(git(fx.root(), &["status", "--porcelain", "--", "people/0001-ada/NOTES.md"]), "");
+    notes(&fx, "0003", "seogo again\n");
+    for _ in 0..21 {
+        seogo::txn::fault::set("index_rename");
+    }
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["commit"].is_string(), "{r}");
+    assert_eq!(r["files"], serde_json::json!(["people/0003-cy/NOTES.md"]), "{r}");
+    assert_eq!(r["index_kept"], serde_json::json!(["people/0003-cy/NOTES.md"]), "{r}");
+    assert!(!fx.root().join(".git/index.lock").exists());
+    assert!(git(fx.root(), &["show", "HEAD:people/0003-cy/NOTES.md"]).contains("seogo again"));
+    // the commit was remembered: the next run has nothing to do
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([]), "{r}");
+}
+
+/// Review 0.1.1, L4: a finished write whose folder could not be removed
+/// does not stop `commit --dry-run` (nor a real commit).
+#[test]
+fn commit_dry_run_ignores_a_folder_left_only_for_cleanup() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    seogo::txn::fault::set("cleanup");
+    notes(&fx, "0001", "seogo\n");
+    assert_eq!(seogo::txn::leftovers(fx.root()).len(), 1, "the folder is left");
+    let r = write::commit(&fx.ws, true).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["commit"].is_string(), "{r}");
+}
+
 /// Review 4, low: a deletion seogo made that a person already staged
 /// (`git add -A`) is committed, not held as "other content staged".
 #[test]

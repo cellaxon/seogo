@@ -18,8 +18,15 @@ out_abs="$(cd "$out" && pwd)"
 ( cd "$(dirname "$stage")"
   if [ "$kind" = zip ]; then
     if command -v 7z >/dev/null 2>&1; then 7z a -bd "$out_abs/seogo-$target.zip" "seogo-$target" >/dev/null
-    else powershell -NoProfile -Command "Compress-Archive -Path 'seogo-$target' -DestinationPath '$out_abs/seogo-$target.zip' -Force"; fi
+    else
+      # Windows PowerShell needs a Windows path (Git Bash gives /c/...)
+      zip_out="$out_abs/seogo-$target.zip"
+      if command -v cygpath >/dev/null 2>&1; then zip_out="$(cygpath -w "$zip_out")"; fi
+      powershell -NoProfile -Command "Compress-Archive -Path 'seogo-$target' -DestinationPath '$zip_out' -Force"
+    fi
   else
     tar czf "$out_abs/seogo-$target.tar.gz" "seogo-$target"
   fi )
+# a packer that failed without an error exit must not pass as success
+[ -f "$out_abs/seogo-$target.$kind" ] || { echo "package.sh: $out_abs/seogo-$target.$kind was not made" >&2; exit 1; }
 echo "$out_abs/seogo-$target.$kind"

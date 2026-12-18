@@ -29,8 +29,9 @@ toml = "1.2.3"
 yaml-rust2 = "0.13.2"
 
 [target.'cfg(windows)'.dependencies]
-# the link count of an open file (util::link_count); std has no stable API for it
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+# the link count of an open file (util::link_count) and the job object that
+# ends the server with seogow (src/bin/seogow.rs); std has no API for either
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]
 # Failure injection for seogo's own tests (`txn::fault`). Not part of the

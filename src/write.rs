@@ -875,8 +875,10 @@ pub(crate) struct Committed {
 /// the whole repository differs from that HEAD (also outside a workspace in
 /// a subfolder), so an edit between the check and `git add` is never
 /// committed. The new commit must have that HEAD as its parent: if another
-/// commit landed in between, the branch is put back (compare-and-swap) and
-/// nothing is committed. Afterwards the real index follows the new HEAD only
+/// commit landed just before it, the branch is put back (compare-and-swap)
+/// and nothing is committed; a commit that lands after it stays
+/// ([`settle_own_commit`]: no one else's commit is ever taken off the
+/// branch). Afterwards the real index follows the new HEAD only
 /// for paths whose entry nobody changed in the meantime, checked and reset
 /// while seogo holds git's index lock.
 pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg: &str) -> Result<Committed, String> {
@@ -925,29 +927,67 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         if git(root, &["rev-parse", "HEAD"])? != old_head {
             return Err("HEAD moved while the commit was built (another commit); nothing committed".into());
         }
+        // the tree seogo's commit gets: how that commit is found afterwards
+        let tree = git_env(root, &["write-tree"], &env)?;
         txn::fault::run("commit_before_commit");
         // the message goes on standard input: no file is written
         git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))?;
-        let new_head = git(root, &["rev-parse", "HEAD"])?;
-        let parent = git(root, &["rev-parse", "HEAD^"])?;
-        if parent != old_head {
-            // built on the old HEAD: it would undo the other commit. Put the
-            // branch back, only if it still points at our commit.
-            git(root, &["update-ref", "-m", "seogo: undo a commit built on an older HEAD", "HEAD", &parent, &new_head])
-                .map_err(|e| format!("HEAD moved while the commit was built and the commit {new_head} could not be undone ({e}); check `git log`"))?;
-            return Err("HEAD moved while the commit was built (another commit); nothing committed".into());
-        }
-        Ok(())
+        txn::fault::run("commit_after_commit");
+        settle_own_commit(root, &old_head, &tree)
     })();
     let _ = std::fs::remove_file(&index);
-    result?;
+    let ours = result?;
     let old_tree = tree_blobs(root, &old_head, &paths)?;
-    let new_tree = tree_blobs(root, "HEAD", &paths)?;
+    let new_tree = tree_blobs(root, &ours, &paths)?;
     let index_kept = reset_index_locked(root, &local, &paths, |p, now| {
         // mode and blob: an index entry whose mode alone changed is kept
         now == before_index.get(p) && (now == old_tree.get(p) || now == new_tree.get(p))
     })?;
-    Ok(Committed { head: git(root, &["rev-parse", "--short", "HEAD"])?, index_kept })
+    Ok(Committed { head: git(root, &["rev-parse", "--short", &ours])?, index_kept })
+}
+
+/// After `git commit`: find seogo's own commit among the commits made since
+/// `old_head` (on the first-parent line of HEAD) by its `tree`, and return
+/// its id if it was built on `old_head`. Other commits are never taken off
+/// the branch:
+/// - seogo's commit on `old_head`, others on top of it: success.
+/// - seogo's commit on another commit (one landed just before it, so it
+///   would undo that one) and still the branch tip: the branch is put back
+///   to that commit (compare-and-swap on the tip) and nothing is committed.
+/// - the same, with more commits already on top of seogo's: the branch is
+///   left as it is and the error says what to check.
+fn settle_own_commit(root: &Path, old_head: &str, tree: &str) -> Result<String, String> {
+    let range = format!("{old_head}..HEAD");
+    let log = git(root, &["log", "--first-parent", "--format=%H %T %P", "-n", "1000", &range])?;
+    // newest first: (commit, tree, first parent)
+    let commits: Vec<(&str, &str, &str)> = log
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split(' ');
+            Some((f.next()?, f.next()?, f.next().unwrap_or("")))
+        })
+        .collect();
+    // the oldest commit with that tree: a later empty commit on top of it has the same tree
+    let found = commits.iter().rev().find(|(_, t, _)| *t == tree).copied().or_else(|| {
+        // a hook changed what was committed: still ours if it is the only new commit, on old_head
+        (commits.len() == 1 && commits[0].2 == old_head).then_some(commits[0])
+    });
+    let Some((ours, _, parent)) = found else {
+        return Err(format!("seogo's commit was made but cannot be found on the branch since {old_head}; the branch was left as it is: check `git log`"));
+    };
+    if parent == old_head {
+        return Ok(ours.to_string());
+    }
+    if commits[0].0 == ours {
+        // built on another commit that landed first: it would undo that
+        // one. Put the branch back, only if it still points at seogo's commit.
+        git(root, &["update-ref", "-m", "seogo: undo a commit built on an older HEAD", "HEAD", parent, ours])
+            .map_err(|e| format!("HEAD moved while the commit was built and seogo's commit {ours} could not be undone ({e}); check `git log`"))?;
+        return Err("HEAD moved while the commit was built (another commit); nothing committed".into());
+    }
+    Err(format!(
+        "HEAD moved while the commit was built: seogo's commit {ours} was made on {parent}, not on {old_head}, and may undo its changes; other commits are already on top, so the branch was left as it is. Check `git log` (`git revert {ours}` undoes seogo's commit)"
+    ))
 }
 
 /// Let the real index follow HEAD (`git reset -- <path>`) for the paths
@@ -999,9 +1039,25 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
     })();
     drop(lock);
     let _ = std::fs::remove_file(&copy);
-    // the lock file becomes the index (as git itself does); otherwise it goes
+    // the lock file becomes the index (as git itself does); otherwise it goes.
+    // On Windows another program reading the index can make the rename fail
+    // for a moment, so it is retried (git does too). If it still fails, the
+    // commit stands and the index is left as it was: every path is kept.
     let done = match result {
-        Ok((kept, true)) => std::fs::rename(&lock_path, &real).map(|_| kept).map_err(|e| format!("{}: {e}", util::display_path(&real))),
+        Ok((kept, true)) => {
+            let mut tries = 0;
+            loop {
+                let r = if txn::fault::hit("index_rename") { Err(std::io::Error::other("injected failure")) } else { std::fs::rename(&lock_path, &real) };
+                match r {
+                    Ok(()) => break Ok(kept),
+                    Err(_) if tries < 20 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    Err(_) => break Ok(paths.iter().map(|p| p.to_string()).collect()),
+                }
+            }
+        }
         other => other.map(|(kept, _)| kept),
     };
     if std::fs::symlink_metadata(&lock_path).is_ok() {
@@ -1042,7 +1098,10 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     // a write a crash left half done is rolled back before anything is
     // committed; one that could not be rolled back needs a person
     let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log, &protected_paths(ws, &cfg))? };
-    let left = txn::leftovers(&ws.root);
+    // a finished write whose folder is still there blocks nothing (also in a
+    // dry run, which does not clean it up)
+    let left: Vec<String> =
+        txn::leftover_status(&ws.root, &protected_paths(ws, &cfg)).into_iter().filter(|(_, s)| *s != txn::Leftover::CleanupPending).map(|(d, _)| d).collect();
     if !left.is_empty() {
         return Ok(json!({
             "ok": false,

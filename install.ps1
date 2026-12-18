@@ -42,14 +42,21 @@ try {
     Expand-Archive -LiteralPath (Join-Path $tmp $asset) -DestinationPath $tmp -Force
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     # A running program cannot be overwritten, but it can be renamed: move it
-    # aside first; the old copy is removed on the next install.
+    # aside first; old copies are removed on a later install. An old copy that
+    # is itself still running (two upgrades while the server runs) cannot be
+    # removed or replaced, so the next one goes aside under its own name.
     foreach ($exe in @("seogo.exe", "seogow.exe")) {
         $src = Join-Path $tmp "seogo-$target\$exe"
         if (-not (Test-Path -LiteralPath $src)) { continue }
         $to = Join-Path $InstallDir $exe
         Copy-Item -LiteralPath $src -Destination "$to.new" -Force
-        Remove-Item -LiteralPath "$to.old" -Force -ErrorAction SilentlyContinue
-        if (Test-Path -LiteralPath $to) { Move-Item -LiteralPath $to -Destination "$to.old" -Force }
+        Get-ChildItem -LiteralPath $InstallDir -Filter "$exe.old*" -File -ErrorAction SilentlyContinue |
+            ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $to) {
+            $aside = "$to.old"
+            if (Test-Path -LiteralPath $aside) { $aside = "$to.old-" + [guid]::NewGuid().ToString("N").Substring(0, 8) }
+            Move-Item -LiteralPath $to -Destination $aside
+        }
         Move-Item -LiteralPath "$to.new" -Destination $to -Force
     }
     $dest = Join-Path $InstallDir "seogo.exe"

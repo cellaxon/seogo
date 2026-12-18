@@ -509,12 +509,57 @@ fn windows_tasks_need_no_administrator() {
     assert!(!s.contains("schtasks") && !s.contains('"'), "{s}");
     assert!(s.contains("-AtLogOn -User $u") && s.contains("-RunLevel Limited") && s.contains("-LogonType Interactive"), "{s}");
     assert!(s.contains("already exists; kept as it is"), "{s}");
-    assert!(s.contains(r"'ws\it''s here\\'"), "quote doubled, trailing backslash doubled: {s}");
+    // values go in as base64 only; the trailing backslash is doubled
+    assert!(!s.split_once("#>").unwrap().1.contains("it's here"), "{s}");
+    assert!(s.contains(&format!("'{}'", seogo::util::base64(br"ws\it's here\\"))), "{s}");
+    assert!(s.starts_with(r"<# task seogo-ws-0a1b2c: no-such-dir\seogo.exe --workspace 'ws\it's here\' serve --http (at logon) #> "), "{s}");
     assert!(s.contains("-ExecutionTimeLimit ([TimeSpan]::Zero)"), "the server is not stopped after 72 hours: {s}");
     assert_eq!(t.install()[0], "powershell.exe");
     assert_eq!(t.check(), vec!["schtasks", "/Query", "/TN", "seogo-ws-0a1b2c"]);
     let daily = setup::WindowsTask { trigger: setup::WindowsTrigger::Daily("23:30"), args: &["commit"], ..t };
-    assert!(daily.script().contains("-Daily -At '23:30'"));
+    assert!(
+        daily.script().contains(&format!("-Daily -At ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))", seogo::util::base64(b"23:30")))
+    );
+}
+
+#[test]
+fn base64_matches_rfc_4648() {
+    for (i, o) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
+        assert_eq!(seogo::util::base64(i.as_bytes()), o);
+    }
+    assert_eq!(seogo::util::base64(&[0xff, 0xfe, 0xfd]), "//79");
+}
+
+/// Review 0.1.1, M2: no name, path or time reaches the task script as text.
+/// PowerShell runs the script up to the task action (nothing is
+/// registered) with values full of quotes PowerShell ends strings at
+/// (' and U+2018 to U+201B), `$()`, `;`, `#>` and wildcards, and gets
+/// exactly those values back; the injected command never runs.
+#[cfg(windows)]
+#[test]
+fn windows_task_values_cannot_inject_commands() {
+    let evil = "x\u{2019});Write-Output INJECTED;exit #\u{2018}\u{201a}\u{201b}'$(Write-Output INJECTED)\"#>[a]*";
+    let ws = format!(r"dir\{evil}\ws");
+    let exe = format!(r"dir\{evil}\seogo.exe");
+    let name = format!("seogo-commit-{evil}");
+    let t = setup::WindowsTask { name: &name, exe: &exe, workspace: &ws, args: &["commit"], trigger: setup::WindowsTrigger::Daily("23:30") };
+    // everything but the lookup and the registration
+    let mut lines: Vec<String> = t
+        .script_lines()
+        .into_iter()
+        .filter(|l| !l.contains("Get-ScheduledTask") && !l.starts_with("Register-ScheduledTask") && !l.contains("registered task"))
+        .collect();
+    lines.insert(0, "[Console]::OutputEncoding = [Text.Encoding]::UTF8".into());
+    lines.push("Write-Output ('N=' + $n); Write-Output ('E=' + $a.Execute); Write-Output ('A=' + $a.Arguments); Write-Output ('W=' + $a.WorkingDirectory); Write-Output ('T=' + ([datetime]$t.StartBoundary).ToString('HH:mm'))".into());
+    let o = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &lines.join("; ")]).output().unwrap();
+    let out = format!("\n{}", String::from_utf8_lossy(&o.stdout).replace("\r\n", "\n"));
+    assert!(o.status.success(), "{out}{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!out.lines().any(|l| l == "INJECTED"), "{out}");
+    assert!(out.contains(&format!("\nN={name}\n")), "{out}");
+    assert!(out.contains(&format!("\nE={exe}\n")), "{out}");
+    assert!(out.contains(&format!("\nA=\"--workspace\" \"{ws}\" \"commit\"\n")), "{out}");
+    assert!(out.contains(&format!("\nW={ws}\n")), "{out}");
+    assert!(out.contains("\nT=23:30"), "{out}");
 }
 
 /// Registers a real task as the user running the tests, starts nothing,
@@ -554,6 +599,47 @@ fn windows_task_registers_for_this_user() {
     assert!(trigger.split("</LogonTrigger>").next().unwrap_or_default().contains("<UserId>"), "{xml}");
     assert!(xml.contains("seogow.exe") && !xml.contains("HighestAvailable") && xml.contains("PT0S"), "{xml}");
     assert!(!run(t.check()).status.success(), "removed again");
+}
+
+/// Review 0.1.1, M3: when seogow is ended (as `Stop-ScheduledTask` ends
+/// it), the program it started ends too. A copy of seogow runs a stand-in
+/// `seogo.exe` (a copy of ping that runs for a minute) in a temporary folder.
+#[cfg(windows)]
+#[test]
+fn ending_seogow_ends_the_server() {
+    let d = tempfile::tempdir().unwrap();
+    let sys = std::env::var("SystemRoot").unwrap();
+    std::fs::copy(std::path::Path::new(&sys).join(r"System32\PING.EXE"), d.path().join("seogo.exe")).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_seogow"), d.path().join("seogow.exe")).unwrap();
+    let mut w = std::process::Command::new(d.path().join("seogow.exe")).args(["-n", "60", "127.0.0.1"]).spawn().unwrap();
+    let ps = |script: String| {
+        let o = std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &script]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    // the stand-in, found by its parent (never another seogo.exe on this PC)
+    let mut child = String::new();
+    for _ in 0..100 {
+        child = ps(format!("(Get-CimInstance Win32_Process -Filter 'ParentProcessId={}').ProcessId", w.id()));
+        if !child.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(child.parse::<u32>().is_ok(), "the stand-in started: {child:?}");
+    w.kill().unwrap();
+    w.wait().unwrap();
+    let mut alive = true;
+    for _ in 0..50 {
+        alive = !ps(format!("Get-Process -Id {child} -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id")).is_empty();
+        if !alive {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if alive {
+        let _ = std::process::Command::new("taskkill").args(["/PID", &child, "/F"]).output();
+    }
+    assert!(!alive, "the program seogow started ended with it");
 }
 
 /// `seogow` runs the seogo next to it with the same arguments and passes

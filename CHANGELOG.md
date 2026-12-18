@@ -2,7 +2,18 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-19)
+
+### Upgrading from 0.1.0 on Windows
+
+A task registered by 0.1.0 starts `seogo.exe` directly, and 0.1.1 keeps a
+task that already has the name, so after the upgrade it still opens a
+console window. To switch it to `seogow.exe`, remove it and register it
+again: run the lines `seogo service uninstall` prints, then `seogo setup
+--apply` (or the lines `seogo service install` prints). The daily commit
+task (`seogo-commit-<folder>`) is replaced the same way:
+`Unregister-ScheduledTask -TaskName 'seogo-commit-<folder>'`, then `seogo
+setup --apply`.
 
 ### Fixed
 
@@ -16,7 +27,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   (`[schedule] runner = "os"`) is registered the same way.
 - No console window at logon: the Windows tasks start the new
   `seogow.exe`, which runs `seogo.exe` without one (the release zip and
-  `install.ps1` install both).
+  `install.ps1` install both). seogo runs in a job object that ends with
+  `seogow.exe`, so stopping the task (`Stop-ScheduledTask`) also stops the
+  server.
+- The task registration script never contains a name, path or time as
+  text: each reaches PowerShell as base64 and is decoded there, so a folder
+  or user name with `'`, a curly quote (which PowerShell also ends a string
+  at) or `$()` can neither break the registration nor run a command. An
+  existing task is looked up by its exact name (`[` `]` `*` `?` are not
+  wildcards). A comment at the start of the script shows the values.
 - Pending approvals, the setup state and the schedule state are never
   written to or read from a `.seogo`, `.seogo/local` or
   `.seogo/local/approvals` folder that is a link or junction (a dry run
@@ -37,19 +56,36 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   with HEAD at the right path (before, every file seogo changed there was
   skipped as "had uncommitted changes") and finds its temporary index
   (git read a relative `GIT_INDEX_FILE` from the repository top).
-- `seogo commit` never undoes a commit that lands while it builds its own:
-  the tree is built on the HEAD it started from, and if the new commit's
-  parent is not that HEAD the branch is put back (compare-and-swap) and
-  nothing is committed. The real index is checked and reset while seogo
-  holds git's `index.lock`, so a `git add` in between fails on the lock
-  instead of being overwritten.
+- `seogo commit` never undoes a commit that lands while it builds its own,
+  and never takes one off the branch. The tree is built on the HEAD it
+  started from; after `git commit`, seogo finds its own commit by that
+  tree. A commit that landed just before it (so seogo's would undo it):
+  if seogo's commit is still the branch tip, the branch is put back to the
+  other commit (compare-and-swap) and nothing is committed; if more
+  commits are already on top, the branch is left as it is and the error
+  names seogo's commit to check (`git revert`). A commit that lands right
+  after seogo's stays, and seogo's counts. The real index is checked and
+  reset while seogo holds git's `index.lock`, so a `git add` in between
+  fails on the lock instead of being overwritten.
+- When the real index cannot be replaced after a commit (another program
+  holds it open on Windows), seogo retries for about a second, then keeps
+  the index as it was and reports the paths as `index_kept`; the commit
+  counts instead of being reported as an error.
 - `seogo commit` takes a deletion seogo made that a person already staged
   (`git add -A`) instead of holding it as "other content staged".
 - Errors, `seogo check` and `seogo doctor` say which writes a leftover
   journal blocks (transaction writes and `seogo commit`; memory entries use
   their own lock and are not blocked), and tell a finished write's leftover
   folder and an interrupted write that the next write rolls back (nothing
-  to do) from one that needs a person.
+  to do) from one that needs a person. A journal folder that holds only
+  journal save files counts as a finished write's folder (recovery removes
+  it), and such folders no longer stop `seogo commit` or `seogo commit
+  --dry-run`.
+- `install.ps1`: a second upgrade while the server still runs the copy
+  set aside by the first no longer fails; the running copy is moved aside
+  under its own name and removed by a later install.
+- `scripts/package.sh` without 7-Zip (Git Bash on Windows): passes a
+  Windows path to `Compress-Archive` and fails when no archive was made.
 
 ### Changed
 
@@ -57,18 +93,25 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `actions/attest`, Node 24), pinned to its commit.
 - Rust API: `txn::recover` takes the workspace's protected paths
   (`write::protected_paths`) and `txn::Context` has a `protected` field;
-  new `txn::local_folder`, `txn::leftover_status`, `util::one_name` and
-  `setup::WindowsTask`.
+  new `txn::local_folder`, `txn::leftover_status`, `util::one_name`,
+  `util::base64` and `setup::WindowsTask`.
 
 ### Known limitations
 
 - When another commit lands between seogo's last HEAD check and `git
   commit`, seogo's commit exists on the branch for a moment before it is
   put back; hooks (`pre-commit`, `commit-msg`) run for it as for any commit.
+  If yet another commit lands on top of it in that moment, seogo's commit
+  stays (nothing is taken off the branch) and `seogo commit` reports it as
+  an error to resolve by hand.
 - The link check on local state folders runs right before each use; a
   folder replaced by a link in between is not caught.
-- `seogow.exe` discards seogo's output; run `seogo serve --http` in a
-  terminal to see why a server does not start.
+- `seogow.exe` discards seogo's output, for the server and the daily
+  commit task alike; the exit code is in the task's last run result. Run
+  `seogo serve --http` or `seogo commit` in a terminal to see what failed.
+- If seogo is killed in the moment it holds git's `index.lock` (well under
+  a second per commit), the lock file stays, as with git itself; remove it
+  when no git command is running.
 
 ## 0.1.0 (2026-12-19)
 

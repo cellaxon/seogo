@@ -189,7 +189,9 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
   does not change system settings itself. On Windows the task is registered for the current
   user only (PowerShell `Register-ScheduledTask`, a logon trigger for that user, `Limited`
   run level), so no administrator rights are needed; a task that already has the name is kept.
-  It starts `seogow.exe`, which runs seogo without a console window.
+  It starts `seogow.exe`, which runs seogo without a console window, in a job object that
+  ends with seogow (stopping the task stops the server). Names, paths and the time reach
+  the registration script only as base64, never as script text.
 
 ### 2.10 Git
 
@@ -201,8 +203,10 @@ the previous write's `after`), or that has other content staged in the real inde
 made only if every blob `git add` produced is the blob of the content that was checked (with the
 path's git filters) and nothing else in the whole repository differs from the HEAD it started
 from (also outside a workspace that is a subfolder of the repository). The new commit must have
-that HEAD as its parent; if another commit landed meanwhile, the branch is put back
-(compare-and-swap) and nothing is committed. Afterwards the real index is reset only for paths
+that HEAD as its parent. seogo finds its commit again by its tree: if another commit landed just
+before it and seogo's commit is still the branch tip, the branch is put back (compare-and-swap)
+and nothing is committed; a commit on top of seogo's is never taken off the branch (seogo's stays
+and, if it was built on the wrong parent, the error says so). Afterwards the real index is reset only for paths
 whose entry nobody changed meanwhile, checked and reset while seogo holds git's `index.lock`. It
 refuses during merge/rebase or on a detached HEAD, and writes a message summarised from the audit
 log. It never pushes.

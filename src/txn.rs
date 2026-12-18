@@ -847,24 +847,32 @@ fn journal_tmp_name(name: &str) -> bool {
         || name.strip_prefix(JOURNAL_TMP).is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
-/// Remove a journal folder that has no `journal.json`, if it is one seogo
-/// left: its name is a transaction id and it holds nothing but plain files
-/// with journal save names. Those files and then the empty folder are
-/// removed one by one (never recursively). Ok(false): the folder is not
-/// such a leftover and nothing was removed; an error listing it stops too.
-fn remove_journal_leftover(dir: &Path) -> std::io::Result<bool> {
+/// The files of a journal folder without `journal.json` that recovery
+/// removes by itself ([`remove_journal_leftover`]), or None if it is not
+/// such a leftover. Nothing is changed.
+fn journal_leftover_files(dir: &Path) -> std::io::Result<Option<Vec<std::path::PathBuf>>> {
     if !dir.file_name().is_some_and(|n| valid_stamp(&n.to_string_lossy())) {
-        return Ok(false);
+        return Ok(None);
     }
     let mut files = Vec::new();
     for e in std::fs::read_dir(dir)? {
         let e = e?;
         let ft = e.file_type()?;
         if !ft.is_file() || ft.is_symlink() || !e.file_name().to_str().is_some_and(journal_tmp_name) {
-            return Ok(false);
+            return Ok(None);
         }
         files.push(e.path());
     }
+    Ok(Some(files))
+}
+
+/// Remove a journal folder that has no `journal.json`, if it is one seogo
+/// left: its name is a transaction id and it holds nothing but plain files
+/// with journal save names. Those files and then the empty folder are
+/// removed one by one (never recursively). Ok(false): the folder is not
+/// such a leftover and nothing was removed; an error listing it stops too.
+fn remove_journal_leftover(dir: &Path) -> std::io::Result<bool> {
+    let Some(files) = journal_leftover_files(dir)? else { return Ok(false) };
     for f in files {
         std::fs::remove_file(f)?;
     }
@@ -941,7 +949,14 @@ pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftov
     for e in rd.filter_map(|e| e.ok()) {
         let dir = e.path();
         let status = (|| {
-            let text = read_regular(&dir.join("journal.json")).map_err(|e| format!("journal: {e}"))?;
+            let text = match read_regular(&dir.join("journal.json")) {
+                Ok(t) => t,
+                // only journal save files: recovery removes the folder by itself
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && matches!(journal_leftover_files(&dir), Ok(Some(_))) => {
+                    return Ok(Leftover::CleanupPending);
+                }
+                Err(e) => return Err(format!("journal: {e}")),
+            };
             let j: Journal = serde_json::from_slice(&text).map_err(|e| format!("journal: {e}"))?;
             validate(root, &dir, &j, protected)?;
             Ok(match j.state.as_str() {

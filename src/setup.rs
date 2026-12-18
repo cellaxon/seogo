@@ -689,8 +689,11 @@ impl WindowsTask<'_> {
 
     /// The PowerShell statements that register the task.
     pub fn script_lines(&self) -> Vec<String> {
-        // PowerShell single-quoted strings: only ' needs escaping (doubled)
-        let ps = |s: &str| format!("'{}'", s.replace('\'', "''"));
+        // Every value (names, paths, the time from setup.toml) reaches the
+        // script only as base64 of its UTF-8 bytes, decoded by PowerShell:
+        // no character of it (' and the curly quotes PowerShell also ends a
+        // string at, `$`, `;`, newlines) is ever part of the script text.
+        let ps = |s: &str| format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))", crate::util::base64(s.as_bytes()));
         // each argument in double quotes ($q, so no " reaches the command
         // line of powershell.exe); a trailing backslash is doubled so it
         // does not escape the closing quote
@@ -704,10 +707,25 @@ impl WindowsTask<'_> {
             WindowsTrigger::Logon => ("-AtLogOn -User $u".to_string(), "([TimeSpan]::Zero)"),
             WindowsTrigger::Daily(at) => (format!("-Daily -At {}", ps(at)), "(New-TimeSpan -Hours 1)"),
         };
+        // a readable note of what is registered, in a block comment it
+        // cannot leave (no `#`, `>` or `"`, no control characters)
+        let shown = |s: &str| s.chars().map(|c| if c == '#' || c == '>' || c == '"' || c.is_control() { '?' } else { c }).collect::<String>();
+        let note = format!(
+            "<# task {}: {} --workspace '{}' {}{} #>",
+            shown(self.name),
+            shown(&self.program()),
+            shown(self.workspace),
+            shown(&self.args.join(" ")),
+            match self.trigger {
+                WindowsTrigger::Logon => " (at logon)".to_string(),
+                WindowsTrigger::Daily(at) => format!(" (daily at {})", shown(at)),
+            }
+        );
         [
-            "$ErrorActionPreference = 'Stop'".to_string(),
+            format!("{note} $ErrorActionPreference = 'Stop'"),
             format!("$n = {}", ps(self.name)),
-            "if (Get-ScheduledTask -TaskName $n -TaskPath '\\' -ErrorAction SilentlyContinue) { Write-Output ('task ' + $n + ' already exists; kept as it is'); exit 0 }".to_string(),
+            // an exact name match: -TaskName would read [ ] * ? as wildcards
+            "if (Get-ScheduledTask -TaskPath '\\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq $n }) { Write-Output ('task ' + $n + ' already exists; kept as it is'); exit 0 }".to_string(),
             "$u = [Security.Principal.WindowsIdentity]::GetCurrent().Name".to_string(),
             "$q = [char]34".to_string(),
             format!(

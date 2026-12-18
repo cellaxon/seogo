@@ -425,6 +425,10 @@ fn folders_without_a_journal_are_removed_only_when_they_hold_save_files() {
         let dir = txn_dir(d.path()).join(folder);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(name), "{}").unwrap();
+        // review 0.1.1, L3: check and doctor say the same as recovery does
+        let status = &txn::leftover_status(d.path(), &[])[0].1;
+        assert_eq!(*status == txn::Leftover::CleanupPending, removed, "{folder}/{name}: {status:?}");
+        assert_eq!(matches!(status, txn::Leftover::NeedsPerson(_)), !removed, "{folder}/{name}: {status:?}");
         let r = txn::recover(d.path(), ".seogo/audit.jsonl", &[]);
         assert_eq!(r.is_ok(), removed, "{folder}/{name}: {r:?}");
         assert_eq!(dir.exists(), !removed, "{folder}/{name}");
