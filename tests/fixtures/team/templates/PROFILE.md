@@ -1,4 +1,4 @@
 # {name}
 
-- Emoji: {emoji}
+- Emoji: {tag_emoji}
 - Joined: {date}

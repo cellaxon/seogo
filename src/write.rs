@@ -154,13 +154,25 @@ pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, doc
     plan.append_line(&ws.root, &ev.path, &line)?;
     if !folder.is_empty() {
         let mut all_docs = Map::new();
+        // template values: the new fields plus the type's derived fields
+        let mut vals = fields.clone();
+        for d in &t.derive {
+            let re = regex::Regex::new(&d.pattern).map_err(|e| format!("derive {}: {e}", d.field))?;
+            if let Some(v) = vals.get(&d.from).map(value_str)
+                && let Some(c) = re.captures(&v)
+            {
+                let mut out = String::new();
+                c.expand(&d.replace, &mut out);
+                vals.insert(d.field.clone(), json!(out));
+            }
+        }
         if let Some(tpls) = cfg.write.templates.get(ty) {
             for (doc, tpl_path) in tpls {
                 let tpl = util::read_text(&ws.root.join(tpl_path))?;
                 let text = util::render_template(&tpl, |k| match k {
                     "id" => Some(id.clone()),
                     "date" => Some(today(cfg)),
-                    _ => fields.get(k).map(value_str),
+                    _ => vals.get(k).map(value_str),
                 });
                 all_docs.insert(doc.clone(), json!(text));
             }

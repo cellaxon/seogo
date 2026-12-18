@@ -52,6 +52,12 @@ id = { from = "name", pattern = '^(\d{4})-' }
 docs = ["PROFILE.md", "NOTES.md", "MEMORY.md"]
 extract = [{ field = "emoji", doc = "PROFILE.md", pattern = '^- Emoji:\s*(.+)$' }]
 
+[[types.derive]]
+field = "tag_emoji"
+from = "tag"
+pattern = '^(\S+) '
+replace = "$1"
+
 [[types.checks]]
 kind = "pattern"
 field = "tag"

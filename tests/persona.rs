@@ -14,7 +14,7 @@ fn opts<'a>(c: &'a Caller, tool: &'a str, dry: bool, confirm: Option<&'a str>) -
 }
 
 fn new_person() -> Map<String, Value> {
-    obj(json!({"team": "02", "lead": false, "tag": "🦉 [Ops·Eng] Eve Moss", "name": "Eve Moss", "slug": "eve", "emoji": "🦉"}))
+    obj(json!({"team": "02", "lead": false, "tag": "🦉 [Ops·Eng] Eve Moss", "name": "Eve Moss", "slug": "eve"}))
 }
 
 #[test]
@@ -134,6 +134,19 @@ fn invalid_write_is_rolled_back() {
     assert!(v.unwrap_err().contains("rolled back"));
     assert_eq!(fx.read("people.jsonl"), before);
     assert!(!fx.root().join(".seogo/audit.jsonl").exists() || !fx.read(".seogo/audit.jsonl").contains("node_update"));
+}
+
+#[test]
+fn failed_create_leaves_no_folder() {
+    let fx = common::fixture();
+    let c = common::hr();
+    // the tag's department does not match the team -> check fails -> rollback
+    let mut f = new_person();
+    f.insert("tag".into(), json!("🦉 [Dev·Eng] Eve Moss"));
+    let e = write::node_create(&fx.ws, "person", f, Map::new(), &opts(&c, "node_create", false, None)).unwrap_err();
+    assert!(e.contains("rolled back"), "{e}");
+    assert!(!fx.root().join("people/0005-eve").exists(), "new folder removed on rollback");
+    assert!(!fx.read("people.jsonl").contains("0005"));
 }
 
 #[test]

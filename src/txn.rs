@@ -146,6 +146,25 @@ impl Plan {
                 return Err(format!("conflict: {} changed since it was read; nothing written", f.rel));
             }
         }
+        // folders this transaction creates (removed again on failure)
+        let mut new_dirs: Vec<PathBuf> = Vec::new();
+        for f in &changed {
+            let mut d = safe_path(ctx.root, &f.rel)?.parent().map(Path::to_path_buf);
+            while let Some(x) = d {
+                if x.exists() || x == ctx.root || new_dirs.contains(&x) {
+                    break;
+                }
+                new_dirs.push(x.clone());
+                d = x.parent().map(Path::to_path_buf);
+            }
+        }
+        // deepest first
+        new_dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        let remove_new_dirs = |dirs: &Vec<PathBuf>| {
+            for d in dirs {
+                let _ = std::fs::remove_dir(d);
+            }
+        };
         // stage
         let stamp = format!("{}-{}", std::process::id(), util::now_secs());
         let mut staged: Vec<(PathBuf, Option<PathBuf>, &FileChange)> = Vec::new();
@@ -163,11 +182,13 @@ impl Plan {
                     let dir = path.parent().unwrap();
                     if let Err(e) = std::fs::create_dir_all(dir) {
                         cleanup(&staged);
+                        remove_new_dirs(&new_dirs);
                         return Err(format!("{}: {e}", dir.display()));
                     }
                     let t = dir.join(format!(".seogo-tmp-{stamp}-{n}"));
                     if let Err(e) = std::fs::write(&t, data) {
                         cleanup(&staged);
+                        remove_new_dirs(&new_dirs);
                         return Err(format!("{}: {e}", t.display()));
                     }
                     Some(t)
@@ -219,6 +240,7 @@ impl Plan {
         if let Some(err) = failure {
             rollback(&done);
             cleanup(&staged);
+            remove_new_dirs(&new_dirs);
             let _ = std::fs::remove_dir_all(&backup_dir);
             return Err(err);
         }

@@ -20,6 +20,8 @@ USAGE: seogo [--workspace DIR] [--config FILE] <command> [args]
   import [--dry-run] [--owner ID --file PATH]   legacy Markdown memories -> configured store
   export --to <backend:path>             configured store -> another store
   migrate --from <backend:path> --to <backend:path> [--merge|--force] [--dry-run]
+  memory add --owner ID --text T [--tags a,b] [--date D] --room R --actor A [--dry-run]
+  memory list [--owner ID] [--all]       memory search --text T [--owner ID] [--all]
   memory review [--since YYYY-MM-DD | --days N]   weekly cleanup report (no writes)
   commit [--dry-run]                     commit files seogo changed since the last commit (never pushes)
   init                                   interactive seogo.toml generator
@@ -281,7 +283,41 @@ fn run() -> Result<i32, String> {
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
         "memory" => {
-            let sub = a.pos().ok_or("memory review")?;
+            let sub = a.pos().ok_or("memory add|list|search|review")?;
+            if sub == "add" || sub == "list" || sub == "search" {
+                let owner = a.opt("--owner");
+                let text = a.opt("--text");
+                let tags = a.csv("--tags");
+                let date = a.opt("--date");
+                let room = a.opt("--room").unwrap_or_default();
+                let actor = a.opt("--actor").unwrap_or_default();
+                let dry = a.flag("--dry-run");
+                let all = a.flag("--all");
+                let ws = workspace(&mut a)?;
+                let v = match sub.as_str() {
+                    "add" => {
+                        let owner = owner.ok_or("memory add --owner ID --text TEXT [--tags a,b] [--date D] --room R --actor A")?;
+                        let text = text.ok_or("memory add needs --text")?;
+                        if room.trim().is_empty() || actor.trim().is_empty() {
+                            return Err("memory add needs --room and --actor (recorded in the audit log)".into());
+                        }
+                        let cfg = ws.config()?;
+                        let caller = seogo::perms::authorize(&cfg, &seogo::perms::Request { group: "memory", node_type: None, room: Some(&room), room_token: None, actor: Some(&actor), write: true })?;
+                        let v = tools::memory_add(&ws, &owner, &text, &tags, date.as_deref(), None, &format!("cli:{room}:{actor}"), dry)?;
+                        if let Some(o) = v["item"]["owner"].as_str().filter(|_| !dry && v.get("duplicate").is_none()) {
+                            tools::audit_memory(&ws, &caller, "memory_add", o)?;
+                        }
+                        v
+                    }
+                    "list" => {
+                        let f = seogo::memory::ListFilter { status: all.then(|| "all".to_string()), ..Default::default() };
+                        tools::memory_list(&ws, owner.as_deref(), &f)?
+                    }
+                    _ => tools::memory_search(&ws, &text.ok_or("memory search --text TEXT")?, owner.as_deref(), all)?,
+                };
+                print(&v);
+                return Ok(0);
+            }
             if sub != "review" {
                 return Err(format!("unknown memory command {sub}"));
             }
