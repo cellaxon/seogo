@@ -20,7 +20,7 @@
 use super::{ACTIVE, ARCHIVED, Backend, Change, MemoryItem, apply_changes, safe_owner};
 use crate::util;
 use serde_json::{Map, Value};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -55,11 +55,7 @@ impl MarkdownStore {
     }
 
     fn lock(&self, owner: &str) -> Result<File, String> {
-        let d = self.dir.join(".locks");
-        std::fs::create_dir_all(&d).map_err(|e| format!("{}: {e}", d.display()))?;
-        let f = OpenOptions::new().create(true).truncate(false).write(true).open(d.join(format!("{owner}.lock"))).map_err(|e| format!("lock: {e}"))?;
-        f.lock().map_err(|e| format!("lock: {e}"))?;
-        Ok(f)
+        crate::txn::lock_file(&self.dir.join(".locks").join(format!("{owner}.lock")), crate::txn::LOCK_TIMEOUT)
     }
 
     fn owner_files(&self) -> Result<Vec<(String, PathBuf)>, String> {

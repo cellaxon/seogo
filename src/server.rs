@@ -714,6 +714,39 @@ impl Seogo {
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Seogo {
+    /// Every tool runs on a blocking thread (file and git work never stalls the
+    /// async runtime), and a panic becomes an error result instead of taking
+    /// the connection down. A write interrupted by a panic is rolled back from
+    /// its journal by the next write.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let this = self.clone();
+        let name = request.name.to_string();
+        let handle = tokio::runtime::Handle::current();
+        let tool = name.clone();
+        let joined = tokio::task::spawn_blocking(move || {
+            #[cfg(debug_assertions)]
+            if std::env::var("SEOGO_TEST_PANIC_TOOL").ok().as_deref() == Some(tool.as_str()) {
+                panic!("test panic in {tool}");
+            }
+            let _ = &tool;
+            let tcc = rmcp::handler::server::tool::ToolCallContext::new(&this, request, context);
+            handle.block_on(this.tool_router.call(tcc))
+        })
+        .await;
+        match joined {
+            Ok(r) => r,
+            Err(e) if e.is_panic() => Err(rmcp::ErrorData::internal_error(
+                format!("internal error in {name} (panic); a partial write, if any, is rolled back by the next write; see the server log"),
+                None,
+            )),
+            Err(e) => Err(rmcp::ErrorData::internal_error(format!("{name}: {e}"), None)),
+        }
+    }
+
     fn get_info(&self) -> ServerConfig {
         let extra = self.ws.config().map(|c| c.settings.instructions.clone()).unwrap_or_default();
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())

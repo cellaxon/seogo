@@ -172,8 +172,16 @@ fn open_lock(path: &Path) -> Result<File, String> {
 /// Held by a running server for its lifetime.
 pub fn hold_presence(kind: &str, path: &Path) -> Result<File, String> {
     let f = open_lock(&presence_lock_path(kind, path))?;
-    f.lock_shared().map_err(|e| format!("presence lock: {e}"))?;
-    Ok(f)
+    let p = presence_lock_path(kind, path);
+    let start = std::time::Instant::now();
+    loop {
+        match f.try_lock_shared() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < crate::txn::LOCK_TIMEOUT => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(std::fs::TryLockError::WouldBlock) => return Err(format!("timed out waiting for presence lock {} (a migration is running)", p.display())),
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("presence lock {}: {e}", p.display())),
+        }
+    }
 }
 
 /// Taken by migrate; fails if any server holds the store.

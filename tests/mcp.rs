@@ -16,9 +16,13 @@ struct Stdio1 {
 
 impl Stdio1 {
     fn start(fx: &common::Fx) -> Stdio1 {
+        Self::start_env(fx, &[])
+    }
+    fn start_env(fx: &common::Fx, env: &[(&str, &str)]) -> Stdio1 {
         let mut child = Command::new(EXE)
             .args(["--workspace", fx.root().to_str().unwrap(), "serve"])
             .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -269,4 +273,15 @@ fn tokens_are_random_and_long() {
     assert_ne!(a, b);
     assert_eq!(a.len(), 48);
     assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+}
+
+/// Item 13: a panicking tool returns an error and the server keeps serving.
+#[test]
+fn a_panicking_tool_does_not_take_the_server_down() {
+    let fx = common::fixture();
+    let mut s = Stdio1::start_env(&fx, &[("SEOGO_TEST_PANIC_TOOL", "check")]);
+    let e = s.call("check", json!({})).unwrap_err();
+    assert!(e.contains("internal error in check"), "{e}");
+    let v = s.call("list_types", json!({})).unwrap();
+    assert!(v["types"].is_array(), "{v}");
 }
