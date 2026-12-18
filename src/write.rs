@@ -1,7 +1,7 @@
 //! Write tools: persona (node) CRUD, resources, and `seogo commit`.
 
 use crate::bundle;
-use crate::config::{Config, EventsDef, SourceDef, TypeDef};
+use crate::config::{Config, EventWrite, EventsDef, FieldKind, SourceDef, TypeDef};
 use crate::graph::Node;
 use crate::perms::{self, Caller};
 use crate::store::Workspace;
@@ -84,6 +84,68 @@ fn event(cfg: &Config, ev: &EventsDef, op: &str, key: &str, fields: Map<String, 
     e
 }
 
+/// Check the fields a caller wants to write into an event (Fable H1).
+/// The op, key, order (date), status and folder fields and `_`-prefixed
+/// fields belong to seogo and are never taken from the caller; values are
+/// one-line scalars; a configured schema limits names and values.
+pub fn check_event_fields(ev: &EventsDef, w: &EventWrite, fields: &Map<String, Value>) -> Result<(), String> {
+    let mut reserved: Vec<&str> = vec![ev.op.as_str(), ev.key.as_str(), ev.status_field.as_str(), "id"];
+    if let Some(o) = &ev.order {
+        reserved.push(o);
+    }
+    if let Some(f) = &w.folder_field {
+        reserved.push(f);
+    }
+    for (k, v) in fields {
+        if reserved.contains(&k.as_str()) || k.starts_with('_') {
+            return Err(format!("field {k} is set by seogo and cannot be written"));
+        }
+        if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("field name {k:?} must be ascii letters, digits and '_'"));
+        }
+        let spec = match w.fields.get(k) {
+            Some(s) => Some(s),
+            None if w.fields.is_empty() || k == "reason" => None,
+            None => return Err(format!("field {k} is not writable (allowed: {})", w.fields.keys().cloned().collect::<Vec<_>>().join(", "))),
+        };
+        let text = match v {
+            Value::String(s) => s.clone(),
+            Value::Bool(_) | Value::Number(_) | Value::Null => v.to_string(),
+            _ => return Err(format!("field {k} must be a string, number, bool or null")),
+        };
+        if text.chars().any(|c| c.is_control()) || text.contains('|') {
+            return Err(format!("field {k} must be one line without control characters or '|'"));
+        }
+        let max = spec.and_then(|s| s.max_len).unwrap_or(500);
+        if text.chars().count() > max {
+            return Err(format!("field {k} is longer than {max} characters"));
+        }
+        let Some(spec) = spec else { continue };
+        if v.is_null() {
+            continue;
+        }
+        let ok = match spec.kind {
+            FieldKind::String => v.is_string(),
+            FieldKind::Bool => v.is_boolean(),
+            FieldKind::Integer => v.is_i64() || v.is_u64(),
+            FieldKind::Date => v.as_str().is_some_and(util::is_date),
+        };
+        if !ok {
+            return Err(format!("field {k} must be a {:?}", spec.kind).to_lowercase());
+        }
+        if !spec.values.is_empty() && !spec.values.contains(&value_str(v)) {
+            return Err(format!("field {k} must be one of: {}", spec.values.join(", ")));
+        }
+        if let Some(p) = &spec.pattern {
+            let re = regex::Regex::new(p).map_err(|e| format!("fields.{k}.pattern: {e}"))?;
+            if !re.is_match(&text) {
+                return Err(format!("field {k} does not match {p}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn folder_of(n: &Node) -> String {
     n.get_str("_path")
 }
@@ -134,6 +196,10 @@ pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, doc
     if !slug.is_empty() && !slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
         return Err("slug must be lowercase ascii letters, digits and '-'".into());
     }
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("id must be ascii letters, digits, '-' and '_'".into());
+    }
+    check_event_fields(ev, w, &fields)?;
     let mut folder = String::new();
     if let (Some(ff), Some(tpl)) = (&w.folder_field, &w.folder) {
         let name = util::render_template(tpl, |k| match k {
@@ -224,6 +290,7 @@ fn lifecycle(
                 "resume" => Some(w.resume.clone().ok_or("this type has no resume op")?),
                 _ => None,
             };
+            check_event_fields(ev, w, &fields)?;
             let mut changed = Map::new();
             for (k, v) in fields {
                 if k == "reason" || n.fields.get(&k) != Some(&v) {

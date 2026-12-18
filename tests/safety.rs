@@ -266,3 +266,54 @@ fn protected_paths_match_whole_segments_after_normalising() {
     assert!(g("x/a/c/../b/mem").is_err(), ".. is resolved first");
     assert!(g(".tool/../other/mem").is_ok());
 }
+
+// ------------------------------------------------------------------ event fields (Fable H1)
+
+/// Fields must not override the op, the target id, the date, the status or the folder.
+#[test]
+fn fields_cannot_override_op_id_date_or_status() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let before = fx.read("people.jsonl");
+    for (k, v) in [
+        ("op", json!("leave")),
+        ("id", json!("0001")),
+        ("date", json!("2020-01-01")),
+        ("status", json!("active")),
+        ("folder", json!("../x")),
+        ("_path", json!("x")),
+        ("bad key", json!("x")),
+    ] {
+        let mut f = Map::new();
+        f.insert(k.to_string(), v);
+        let e = write::node_update(&fx.ws, "0003", None, f, Map::new(), &opts(&c, "node_update")).unwrap_err();
+        assert!(e.contains(k) || e.contains("field name"), "{k}: {e}");
+    }
+    // the same keys on create
+    let p = obj(json!({"team": "02", "lead": false, "tag": "🦉 [Ops·Eng] Eve Moss", "name": "Eve Moss", "slug": "eve", "op": "leave"}));
+    assert!(write::node_create(&fx.ws, "person", p, Map::new(), &opts(&c, "node_create")).is_err());
+    assert_eq!(fx.read("people.jsonl"), before, "nothing written");
+}
+
+/// Values are one-line scalars; a configured schema limits names, types and values.
+#[test]
+fn field_values_follow_the_schema() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let up = |f: Value| write::node_update(&fx.ws, "0003", None, obj(f), Map::new(), &opts(&c, "node_update"));
+    assert!(up(json!({"name": "a\nb"})).unwrap_err().contains("one line"));
+    assert!(up(json!({"name": "a | b"})).unwrap_err().contains("one line"));
+    assert!(up(json!({"name": {"x": 1}})).unwrap_err().contains("string, number"));
+    assert!(up(json!({"name": "x".repeat(501)})).unwrap_err().contains("longer"));
+    set_config(
+        &fx,
+        "required = [\"team\", \"lead\", \"tag\", \"name\", \"slug\"]\n",
+        "required = [\"team\", \"lead\", \"tag\", \"name\", \"slug\"]\nfields = { team = { values = [\"01\", \"02\"] }, lead = { type = \"bool\" }, tag = {}, name = { max_len = 40 } }\n",
+    );
+    assert!(up(json!({"nickname": "x"})).unwrap_err().contains("not writable"));
+    assert!(up(json!({"team": "09"})).unwrap_err().contains("one of"));
+    assert!(up(json!({"lead": "yes"})).unwrap_err().contains("bool"));
+    up(json!({"name": "Cy Young Jr", "reason": "renamed"})).unwrap();
+    let v = seogo::tools::get(&fx.ws, "0003", None, &[], &[]).unwrap();
+    assert_eq!(v["fields"]["name"], "Cy Young Jr", "{v}");
+}

@@ -494,6 +494,38 @@ pub struct EventWrite {
     /// Fields required on create.
     #[serde(default)]
     pub required: Vec<String>,
+    /// Field schema for write tools. When present, only these fields (and
+    /// `reason`) are accepted, and each value is checked against its spec.
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, FieldSpec>,
+}
+
+/// One writable event field.
+#[derive(Debug, Deserialize, Clone, Default)]
+#[serde(deny_unknown_fields)]
+pub struct FieldSpec {
+    /// string (default), bool, integer or date (YYYY-MM-DD).
+    #[serde(rename = "type", default)]
+    pub kind: FieldKind,
+    /// Allowed values (strings compare as written).
+    #[serde(default)]
+    pub values: Vec<String>,
+    /// Regex a string value must match.
+    #[serde(default)]
+    pub pattern: Option<String>,
+    /// Maximum length in characters (default 500).
+    #[serde(default)]
+    pub max_len: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldKind {
+    #[default]
+    String,
+    Bool,
+    Integer,
+    Date,
 }
 
 #[derive(Debug, Deserialize, Clone)]
