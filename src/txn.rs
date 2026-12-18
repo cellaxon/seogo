@@ -270,6 +270,7 @@ impl Plan {
             return Ok(json!({"changed": []}));
         }
         let _lock = write_lock(ctx.root)?;
+        // a journal that cannot be finished blocks every write
         recover_locked(ctx.root, ctx.audit_log)?;
         // conflict check
         for f in &changed {
@@ -310,7 +311,7 @@ impl Plan {
             new_dirs: new_dirs.iter().filter_map(|d| d.strip_prefix(ctx.root).ok()).map(|d| d.to_string_lossy().replace('\\', "/")).collect(),
         };
         let abort = |j: &Journal, err: String| -> Result<Value, String> {
-            discard(ctx.root, &dir, j);
+            discard(ctx.root, &dir, j, false);
             Err(err)
         };
         journal.save(&dir)?;
@@ -352,10 +353,13 @@ impl Plan {
         // commit: one atomic rename (or remove) per file
         let mut failure: Option<String> = None;
         for jf in &journal.files {
-            let path = ctx.root.join(&jf.path);
-            let r = match &jf.tmp {
-                Some(t) => std::fs::rename(ctx.root.join(t), &path),
-                None => std::fs::remove_file(&path),
+            // checked again right before use: a folder may have become a link
+            let r = match safe_path(ctx.root, &jf.path) {
+                Err(e) => Err(std::io::Error::other(e)),
+                Ok(path) => match &jf.tmp {
+                    Some(t) => std::fs::rename(ctx.root.join(t), &path),
+                    None => std::fs::remove_file(&path),
+                },
             };
             if let Err(e) = r {
                 failure = Some(format!("{}: {e}", jf.path));
@@ -373,9 +377,26 @@ impl Plan {
                 Err(kept) => format!("{err}; {kept}"),
             });
         }
-        // the commit point: the journal folder goes away
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(json!({"changed": files}))
+        // the commit point: the journal is marked `committed` (one atomic
+        // rename). If that fails the write did not happen: roll back.
+        journal.state = "committed".into();
+        let marked = if fault::hit("mark_committed") { Err("injected failure".to_string()) } else { journal.save(&dir) };
+        if let Err(e) = marked {
+            journal.state = "committing".into();
+            let err = format!("could not record the commit ({e}); rolled back");
+            return Err(match roll_back(ctx.root, ctx.audit_log, &dir, &mut journal, false) {
+                Ok(()) => err,
+                Err(kept) => format!("{err}; {kept}"),
+            });
+        }
+        // cleanup is safe to retry: a `committed` journal is never rolled back
+        let cleaned = if fault::hit("cleanup") { Err(std::io::Error::other("injected failure")) } else { remove_txn_dir(&dir) };
+        let mut out = json!({"changed": files});
+        if let Err(e) = cleaned {
+            out["note"] =
+                json!(format!("committed; the journal folder {} could not be removed ({e}) and is removed by the next write", util::display_path(&dir)));
+        }
+        Ok(out)
     }
 }
 
@@ -417,13 +438,59 @@ pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::F
 
 /// The workspace write lock (`.seogo/local/write.lock`), shared by writes and commits.
 pub fn write_lock(root: &Path) -> Result<std::fs::File, String> {
+    check_local_chain(root)?;
     lock_file(&local_dir(root).join("write.lock"), LOCK_TIMEOUT)
+}
+
+/// `.seogo`, `.seogo/local` and `.seogo/local/txn` must be real folders
+/// (not links or junctions), so journals and locks stay inside the workspace.
+pub fn check_local_chain(root: &Path) -> Result<(), String> {
+    let mut cur = root.to_path_buf();
+    for seg in [".seogo", "local", "txn"] {
+        cur.push(seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!("{} is a link; seogo keeps its local state only in real folders", util::display_path(&cur)));
+            }
+            Ok(m) if !m.is_dir() => return Err(format!("{} is not a folder", util::display_path(&cur))),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("{}: {e}", util::display_path(&cur))),
+        }
+    }
+    Ok(())
+}
+
+/// Failure injection for tests (thread-local, so parallel tests do not see
+/// each other's). Not part of the public API.
+#[doc(hidden)]
+pub mod fault {
+    use std::cell::RefCell;
+    thread_local! {
+        static POINTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    }
+    /// Make the named step fail once on this thread.
+    pub fn set(point: &'static str) {
+        POINTS.with(|p| p.borrow_mut().push(point));
+    }
+    pub(crate) fn hit(point: &str) -> bool {
+        POINTS.with(|p| {
+            let mut v = p.borrow_mut();
+            match v.iter().position(|x| *x == point) {
+                Some(i) => {
+                    v.remove(i);
+                    true
+                }
+                None => false,
+            }
+        })
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Journal {
     txn: String,
-    /// staging | committing | rollback_failed
+    /// staging | committing | committed | rollback_failed
     state: String,
     files: Vec<JournalFile>,
     new_dirs: Vec<String>,
@@ -455,24 +522,112 @@ fn tmp_name(rel: &str, stamp: &str, n: usize) -> String {
     format!("{dir}.seogo-tmp-{stamp}-{n}")
 }
 
-/// Drop a transaction that changed nothing yet.
-fn discard(root: &Path, dir: &Path, j: &Journal) {
+/// Drop a transaction that changed nothing yet. With `check`, a staged file
+/// is removed only if it holds what the journal says it staged.
+fn discard(root: &Path, dir: &Path, j: &Journal, check: bool) {
     for f in &j.files {
-        if let Some(t) = &f.tmp {
-            let _ = std::fs::remove_file(root.join(t));
+        if let Some(t) = &f.tmp
+            && let Ok(p) = safe_path(root, t)
+        {
+            let ours = !check || std::fs::read(&p).is_ok_and(|d| Some(sha256(&d)) == f.after);
+            if ours {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+    remove_new_dirs(root, j);
+    let _ = remove_txn_dir(dir);
+}
+
+/// Remove the folders a transaction created, if they are empty.
+fn remove_new_dirs(root: &Path, j: &Journal) {
+    for d in &j.new_dirs {
+        if let Ok(p) = safe_path(root, d) {
+            let _ = std::fs::remove_dir(p);
+        }
+    }
+}
+
+/// Remove a journal folder: backups first, `journal.json` last, so a folder
+/// that is only partly removed still has its journal (or nothing at all).
+fn remove_txn_dir(dir: &Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        if e.file_name() == "journal.json" {
+            continue;
+        }
+        let ft = e.file_type()?;
+        if ft.is_dir() && !ft.is_symlink() {
+            std::fs::remove_dir_all(e.path())?;
+        } else {
+            std::fs::remove_file(e.path()).or_else(|_| std::fs::remove_dir(e.path()))?;
+        }
+    }
+    match std::fs::remove_file(dir.join("journal.json")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    std::fs::remove_dir(dir)
+}
+
+fn valid_stamp(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.len() <= 40 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Check a journal read from disk before acting on it: its id is its folder
+/// name, every path is a safe workspace path (no `..`, no link on the way,
+/// not protected), staged and backup names are the ones seogo itself gives,
+/// and each new folder is a parent of one of its files.
+fn validate(root: &Path, dir: &Path, j: &Journal) -> Result<(), String> {
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    if j.txn != name || !valid_stamp(&j.txn) {
+        return Err(format!("journal id {:?} does not match its folder {name:?}", j.txn));
+    }
+    if !matches!(j.state.as_str(), "staging" | "committing" | "committed" | "rollback_failed") {
+        return Err(format!("unknown journal state {:?}", j.state));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (n, f) in j.files.iter().enumerate() {
+        if !seen.insert(f.path.to_lowercase()) {
+            return Err(format!("{} is listed twice", f.path));
+        }
+        if let Some(p) = protected(&f.path, &[]) {
+            return Err(format!("{} is inside protected path {p}", f.path));
+        }
+        safe_path(root, &f.path)?;
+        let want_tmp = f.after.as_ref().map(|_| tmp_name(&f.path, &j.txn, n));
+        if f.tmp != want_tmp {
+            return Err(format!("{}: unexpected staged file name", f.path));
+        }
+        if f.backup.as_ref().is_some_and(|b| *b != n.to_string()) {
+            return Err(format!("{}: unexpected backup name", f.path));
+        }
+        if f.after.as_ref().is_some_and(|h| h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(format!("{}: bad hash", f.path));
         }
     }
     for d in &j.new_dirs {
-        let _ = std::fs::remove_dir(root.join(d));
+        safe_path(root, d)?;
+        let prefix = format!("{d}/");
+        if protected(d, &[]).is_some() || !j.files.iter().any(|f| f.path.starts_with(&prefix)) {
+            return Err(format!("new folder {d} is not a parent of a file in the journal"));
+        }
     }
-    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
 }
 
 /// Put every file of a committing transaction back to its old content.
 fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovered: bool) -> Result<(), String> {
     let mut failed = Vec::new();
     for f in j.files.iter().rev() {
-        let path = root.join(&f.path);
+        let path = match safe_path(root, &f.path) {
+            Ok(p) => p,
+            Err(e) => {
+                failed.push(e);
+                continue;
+            }
+        };
         let r = match &f.backup {
             // copy back through a temporary file so the target is replaced
             // atomically, but only over what this transaction wrote (or the
@@ -504,17 +659,17 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
         if let Err(e) = r {
             failed.push(format!("{}: {e}", f.path));
         }
-        if let Some(t) = &f.tmp {
-            let _ = std::fs::remove_file(root.join(t));
+        if let Some(t) = &f.tmp
+            && let Ok(p) = safe_path(root, t)
+        {
+            let _ = std::fs::remove_file(p);
         }
     }
     let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": failed.is_empty(), "recovered": recovered});
     let _ = append_audit(root, audit_log, &note);
     if failed.is_empty() {
-        for d in &j.new_dirs {
-            let _ = std::fs::remove_dir(root.join(d));
-        }
-        let _ = std::fs::remove_dir_all(dir);
+        remove_new_dirs(root, j);
+        let _ = remove_txn_dir(dir);
         Ok(())
     } else {
         // never delete the only copy of the old content
@@ -525,8 +680,11 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
 }
 
 /// Finish transactions a crash left behind: staging ones are dropped,
-/// committing ones are rolled back. Failed rollbacks are left for a person
-/// (`seogo check` lists them). Returns what was done.
+/// committing ones are rolled back, committed ones only lose their journal
+/// folder. Failed rollbacks are left for a person (`seogo check` lists them).
+/// A journal that cannot be read or does not pass [`validate`] is not
+/// touched and is an error, so no write runs until a person looks at it.
+/// Returns what was done.
 pub fn recover(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
     let _lock = write_lock(root)?;
     recover_locked(root, audit_log)
@@ -534,23 +692,75 @@ pub fn recover(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
 
 pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return Ok(out) };
-    let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    check_local_chain(root)?;
+    let txns = txn_root(root);
+    let rd = match std::fs::read_dir(&txns) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+        Err(e) => return Err(format!("{}: {e}", util::display_path(&txns))),
+    };
+    let mut dirs = Vec::new();
+    for e in rd {
+        let e = e.map_err(|e| format!("{}: {e}", util::display_path(&txns)))?;
+        let ft = e.file_type().map_err(|err| format!("{}: {err}", util::display_path(&e.path())))?;
+        if !ft.is_dir() || ft.is_symlink() {
+            return Err(format!("{} is not a journal folder; move it away, then retry", util::display_path(&e.path())));
+        }
+        dirs.push(e.path());
+    }
     dirs.sort();
+    let mut bad = Vec::new();
     for dir in dirs {
-        let Ok(text) = std::fs::read_to_string(dir.join("journal.json")) else { continue };
-        let Ok(mut j) = serde_json::from_str::<Journal>(&text) else { continue };
+        let jp = dir.join("journal.json");
+        let text = match std::fs::read_to_string(&jp) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // created but nothing staged yet (the journal comes first),
+                // or a cleanup that already removed the journal
+                let only_tmp = std::fs::read_dir(&dir).is_ok_and(|rd| rd.filter_map(|e| e.ok()).all(|e| e.file_name() == "journal.json.tmp"));
+                if only_tmp && remove_txn_dir(&dir).is_ok() {
+                    continue;
+                }
+                bad.push(format!("{}: no journal", util::display_path(&dir)));
+                continue;
+            }
+            Err(e) => {
+                bad.push(format!("{}: {e}", util::display_path(&jp)));
+                continue;
+            }
+        };
+        let mut j = match serde_json::from_str::<Journal>(&text) {
+            Ok(j) => j,
+            Err(e) => {
+                bad.push(format!("{}: {e}", util::display_path(&jp)));
+                continue;
+            }
+        };
+        if let Err(e) = validate(root, &dir, &j) {
+            bad.push(format!("{}: {e}", util::display_path(&jp)));
+            continue;
+        }
         match j.state.as_str() {
             "staging" => {
-                discard(root, &dir, &j);
+                discard(root, &dir, &j, true);
                 out.push(format!("{}: dropped (nothing was written)", j.txn));
             }
             "committing" => match roll_back(root, audit_log, &dir, &mut j, true) {
                 Ok(()) => out.push(format!("{}: rolled back", j.txn)),
                 Err(e) => out.push(format!("{}: {e}", j.txn)),
             },
+            "committed" => match remove_txn_dir(&dir) {
+                Ok(()) => out.push(format!("{}: already committed; journal removed", j.txn)),
+                Err(e) => out.push(format!("{}: already committed; journal folder not removed yet ({e})", j.txn)),
+            },
             _ => {}
         }
+    }
+    if !bad.is_empty() {
+        return Err(format!(
+            "an interrupted write left a journal seogo will not act on ({}); nothing was changed. Compare the backups in that folder with the current files, then delete it",
+            bad.join("; ")
+        ));
     }
     Ok(out)
 }

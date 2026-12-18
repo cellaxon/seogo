@@ -26,7 +26,11 @@ every file it will change. Then it applies the plan:
    this step: a write can succeed and leave a `seogo check` error (for
    example a new person that no room lists yet); run `workspace_check` or
    `seogo check` after a batch of writes.
-8. Delete the journal folder. This is the commit point.
+8. Mark the journal `committed` (one atomic rename). This is the commit
+   point: if it cannot be recorded, every file is rolled back and the write
+   fails. Then the journal folder is deleted; if that fails, the write still
+   succeeded, the result says so in `note`, and the next write deletes the
+   folder without touching the files.
 
 ## What you can rely on
 
@@ -39,7 +43,8 @@ every file it will change. Then it applies the plan:
   stays as `committing`. The next write, the next `seogo serve` start or the
   next `seogo commit` rolls it back before doing anything else (`seogo commit`
   never commits a half-applied transaction, and refuses while a failed
-  rollback is waiting for a person). It records
+  rollback is waiting for a person). A `committed` journal is never rolled
+  back; only its folder is removed. It records
   `{"rolled_back": true, "recovered": true}` in the audit log. If the process
   dies before step 6, the staged files are dropped and nothing changed.
 - **People's edits win.** Recovery removes a file the transaction created,
@@ -63,6 +68,17 @@ every file it will change. Then it applies the plan:
 - **Only seogo writers take the lock.** An editor, a script or `git pull`
   can change files at any time. A change that lands before step 3 is caught
   as a conflict; one that lands after step 3 is not.
+- **Journals are checked before recovery acts on them.** `.seogo`,
+  `.seogo/local` and `.seogo/local/txn` must be real folders, not links or
+  junctions. Each journal must be named after its folder, every path in it
+  must be a workspace path without `..` or a link on the way and outside the
+  protected paths, staged and backup names must be the ones seogo gives
+  (they are rebuilt, not taken from the file), and each new folder must be a
+  parent of one of its files. A staged file is removed only if it holds what
+  the journal says. A journal that cannot be read or fails these checks is
+  not touched: every write (and `seogo commit`) stops with an error naming
+  it until a person compares and removes it. `seogo serve` still starts and
+  serves reads.
 - **A failed rollback needs a person.** `seogo check` lists the leftovers
   in `.seogo/local/txn/`. Each folder holds `journal.json` and the old
   contents, named `0`, `1` and so on in journal order. Restore or delete them
