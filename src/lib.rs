@@ -15,6 +15,7 @@ pub mod perms;
 pub mod schedule;
 pub mod search;
 pub mod server;
+pub mod setup;
 pub mod store;
 pub mod sync;
 pub mod tools;

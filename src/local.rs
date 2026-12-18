@@ -18,6 +18,16 @@ pub struct LocalConfig {
     pub schema_version: Option<u32>,
     #[serde(default)]
     pub hooks: HooksConfig,
+    /// Folder (e.g. a NAS share) that excluded files are mirrored to.
+    #[serde(default)]
+    pub mirror: Option<MirrorLocal>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct MirrorLocal {
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 /// Per-user seogo config folder.

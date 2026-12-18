@@ -151,6 +151,21 @@ enum Cmd {
         #[arg(long, requires = "push")]
         yes: bool,
     },
+    /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
+    Setup {
+        /// Carry the plan out (asks for confirmation unless --yes).
+        #[arg(long)]
+        apply: bool,
+        #[arg(long, requires = "apply")]
+        yes: bool,
+    },
+    /// Check this PC against .seogo/setup.toml and the workspace (never changes anything).
+    Doctor,
+    /// Copy excluded files to and from the per-PC mirror folder (never deletes).
+    Mirror {
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Interactive seogo.toml generator.
     Init,
     /// Print the OS command for autostart at login.
@@ -503,6 +518,33 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             print(&r);
             Ok(if ok { 0 } else { 1 })
+        }
+        Cmd::Setup { apply, yes } => {
+            let ws = workspace()?;
+            let plan = seogo::setup::setup(&ws, false)?;
+            let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
+            let go = apply
+                && pending
+                && (yes || {
+                    eprintln!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
+                    confirm("carry out the actions marked \"would\" above?")?
+                });
+            let r = if go { seogo::setup::setup(&ws, true)? } else { plan };
+            print(&r);
+            Ok(if r["ok"] == true { 0 } else { 1 })
+        }
+        Cmd::Doctor => {
+            let v = workspace()
+                .map(|ws| seogo::setup::doctor(&ws))
+                .unwrap_or_else(|e| serde_json::json!({"ok": false, "items": [{"check": "workspace", "status": "error", "detail": e}]}));
+            print(&v);
+            Ok(if v["ok"] == true { 0 } else { 1 })
+        }
+        Cmd::Mirror { dry_run } => {
+            let ws = workspace()?;
+            let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
+            print(&seogo::setup::mirror(&ws, dry_run)?);
+            Ok(0)
         }
         Cmd::Init => {
             server::init_interactive(&root_of(&ws_arg))?;

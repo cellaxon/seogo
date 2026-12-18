@@ -13,7 +13,7 @@ pub const BEGIN: &str = "# >>> seogo (generated from seogo.toml; edits here are 
 pub const END: &str = "# <<< seogo <<<";
 
 /// A gitattributes pattern anchored at the workspace root.
-fn pattern(rel: &str) -> String {
+pub fn pattern(rel: &str) -> String {
     let p = format!("/{}", rel.trim_start_matches("./").trim_start_matches('/'));
     if p.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\') { format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\"")) } else { p }
 }
@@ -76,11 +76,12 @@ pub fn with_block(text: &str, lines: &[String]) -> String {
     s
 }
 
-/// Bring `.gitattributes` up to date. Returns whether it changed (or would).
-pub fn ensure_attributes(root: &Path, cfg: &Config, dry_run: bool) -> Result<bool, String> {
-    let p = root.join(".gitattributes");
+/// Bring the seogo block of `<root>/<file>` to `lines`. Returns whether it
+/// changed (or, with `dry_run`, would change).
+pub fn ensure(root: &Path, file: &str, lines: &[String], dry_run: bool) -> Result<bool, String> {
+    let p = root.join(file);
     let old = std::fs::read_to_string(&p).unwrap_or_default();
-    let new = with_block(&old, &attribute_lines(cfg));
+    let new = with_block(&old, lines);
     if new == old.replace("\r\n", "\n") || (old.is_empty() && new.is_empty()) {
         return Ok(false);
     }

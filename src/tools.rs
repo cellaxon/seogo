@@ -99,12 +99,26 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
     match g.lookup(id, &types) {
         Lookup::Found(i) => {
             let docs = if docs.is_empty() && fields.is_empty() { default_docs(&s, &g.nodes[i]) } else { docs.to_vec() };
-            Ok(node_json(g, i, fields, &docs, true))
+            let mut v = node_json(g, i, fields, &docs, true);
+            presence(ws, &s, i, &mut v);
+            Ok(v)
         }
         Lookup::Missing => Err(format!("nothing matches {id:?}")),
         Lookup::Ambiguous(c) => Ok(
             json!({"candidates": c.iter().take(20).map(|i| json!({"type": g.nodes[*i].ty, "id": g.nodes[*i].id, "label": g.nodes[*i].label, "status": g.nodes[*i].get_str("status")})).collect::<Vec<_>>()}),
         ),
+    }
+}
+
+/// Registered resources say whether their file is on this PC.
+fn presence(ws: &Workspace, s: &Snapshot, i: usize, v: &mut Value) {
+    let n = &s.graph.nodes[i];
+    if s.cfg.resources.as_ref().is_some_and(|r| r.node_type == n.ty) {
+        let here = ws.root.join(n.get_str("path")).is_file();
+        v["present"] = json!(here);
+        if !here {
+            v["note"] = json!("missing on this PC");
+        }
     }
 }
 
@@ -128,14 +142,18 @@ pub fn get_many(
         let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
         for id in ids {
             let i = bundle::resolve(g, id, &types)?;
-            out.push(node_json(g, i, fields, docs, false));
+            let mut v = node_json(g, i, fields, docs, false);
+            presence(ws, &s, i, &mut v);
+            out.push(v);
         }
     } else {
         let ty = ty.ok_or("give ids or type")?;
         let f = Filter::parse(filter)?;
         for (i, n) in g.of_type(ty) {
             if n.matches(&f) {
-                out.push(node_json(g, i, fields, docs, false));
+                let mut v = node_json(g, i, fields, docs, false);
+                presence(ws, &s, i, &mut v);
+                out.push(v);
                 if out.len() >= limit {
                     break;
                 }
@@ -249,8 +267,13 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         if !ignored {
             warnings.push("add `/.seogo/local/` to .gitignore: it holds per-PC locks, journals, approvals and the audit log".into());
         }
-        if crate::gitfiles::ensure_attributes(&ws.root, &s.cfg, true).unwrap_or(false) {
-            warnings.push("the seogo block in .gitattributes is missing or out of date (append-only logs need merge=union to sync without conflicts); `seogo sync` updates it".into());
+        match crate::setup::ensure_blocks(ws, true) {
+            Ok(ch) if !ch.is_empty() => warnings.push(format!(
+                "the seogo block in {} is missing or out of date (append-only logs need merge=union to sync without conflicts); `seogo sync` or `seogo setup --apply` updates it",
+                ch.join(", ")
+            )),
+            Ok(_) => {}
+            Err(e) => errors.push(e),
         }
     }
     if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() {

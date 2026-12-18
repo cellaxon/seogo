@@ -210,6 +210,42 @@ Daily run, pick one: `[commit.schedule] enabled = true, at = "HH:MM"` (the HTTP 
 logs `scheduled_commit` in the audit log, then runs the local `on_commit` hook), an OS scheduler (Task
 Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's automation.
 
+### 2.11 Setting up a PC
+
+`.seogo/setup.toml` is committed with the workspace (the rest of `.seogo/` is tracked too; only
+`.seogo/local/` is per-PC and ignored). It holds no secrets and no absolute paths:
+
+| key | meaning |
+|---|---|
+| `schema_version`, `min_seogo` | format version (newer is refused) and the oldest seogo that works |
+| `[server] port`, `autostart` | must match the workspace config; start the HTTP server at login |
+| `rooms` | rooms that need a token on every PC |
+| `[[clients]] name, check, register, optional` | argv lists; `check` exits 0 when done. Placeholders `{exe} {workspace} {name} {port} {url}` (`{url}` carries the server token, is filled in only when the command runs and is never printed) |
+| `[schedule] commit_at, runner` | daily `seogo commit`: `server` (`[commit.schedule]`), `os` (the OS task scheduler) or `command` (`check`/`register` argv, e.g. a client's automation) |
+| `[[resources.tracking]] kind, ext, path, min_size, store` | first matching rule decides how a file is stored: `git` (default), `lfs` or `exclude` |
+| `[resources.mirror] enabled` | copy excluded files through a per-PC mirror folder during `seogo sync` |
+
+seogo knows no client by name: everything client-specific is an argv list in this file (examples
+in `adapters/`).
+
+- `seogo doctor` only looks: version, port, workspace check, tokens present (never their values),
+  autostart, clients, schedule, the managed `.gitignore`/`.gitattributes` blocks, excluded files
+  that are committed anyway, git-lfs, registered resources missing on this PC, the mirror.
+- `seogo setup` prints the plan (`ok`, `would`, `skipped`, `manual`) and changes nothing;
+  `seogo setup --apply` asks on the terminal (or takes `--yes`) and then writes the managed
+  blocks, creates missing tokens, registers autostart, clients and the schedule, and runs
+  `git lfs install --local` when rules use lfs.
+- Storage rules become a generated block in `.gitignore` (excluded patterns; `!` re-includes for
+  git/lfs rules that an exclude rule after them would otherwise catch; rules on kind or size list
+  the matching files) and in `.gitattributes` (lfs lines next to the `merge=union` lines for
+  append-only logs). Lines outside the blocks are never touched.
+- `seogo mirror [--dry-run]` (and `seogo sync` when enabled) copies excluded files that the
+  mirror lacks to it and files that only the mirror has back. It never deletes or overwrites; a
+  file that differs on both sides is listed under `differ`. The folder is per PC: local config
+  `[mirror] path`.
+- Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
+  `resource_get`/`resource_list`, `present: false` in `node_get`/`node_query`.
+
 ## 3. Context layer
 
 **bundle(name, target, people?, include?)** returns one Markdown text with everything a

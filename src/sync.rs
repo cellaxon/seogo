@@ -52,17 +52,22 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         warnings
             .push("the sqlite memory store is one binary file that git cannot merge; run `seogo export` and commit the Markdown copy before syncing".into());
     }
-    let attrs = crate::gitfiles::ensure_attributes(&root, &cfg, dry_run)?;
+    let blocks = crate::setup::ensure_blocks(ws, dry_run)?;
+    let attrs = !blocks.is_empty();
     let commit = crate::write::commit(ws, dry_run)?;
     if attrs && !dry_run {
-        git(&root, &["add", "--", ".gitattributes"])?;
-        git(&root, &["commit", "-q", "-m", "seogo: merge append-only logs line by line (.gitattributes)", "--", ".gitattributes"])?;
+        let mut args = vec!["add", "--"];
+        args.extend(blocks.iter().map(String::as_str));
+        git(&root, &args)?;
+        let mut args = vec!["commit", "-q", "-m", "seogo: update the managed .gitignore/.gitattributes blocks", "--"];
+        args.extend(blocks.iter().map(String::as_str));
+        git(&root, &args)?;
     }
     // in a dry run seogo's own files are not committed yet
     let pending: Vec<String> = commit["files"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-    let left: Vec<String> = dirty(&root)?.into_iter().filter(|f| !(dry_run && (pending.contains(f) || f == ".gitattributes"))).collect();
+    let left: Vec<String> = dirty(&root)?.into_iter().filter(|f| !(dry_run && (pending.contains(f) || blocks.contains(f)))).collect();
     let mut report = json!({
-        "ok": true, "dry_run": dry_run, "upstream": up, "gitattributes_updated": attrs,
+        "ok": true, "dry_run": dry_run, "upstream": up, "gitattributes_updated": attrs, "git_files_updated": blocks,
         "commit": commit, "warnings": warnings,
     });
     if !left.is_empty() {
@@ -110,6 +115,13 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         );
     }
     report["check"] = check;
+    // excluded files travel through the per-PC mirror folder, if one is set
+    if report["ok"] == true
+        && let Ok(Some(setup)) = crate::setup::load(&root)
+        && setup.resources.mirror.as_ref().is_some_and(|m| m.enabled)
+    {
+        report["mirror"] = crate::setup::mirror(ws, false).unwrap_or_else(|e| json!({"error": e}));
+    }
     Ok(report)
 }
 

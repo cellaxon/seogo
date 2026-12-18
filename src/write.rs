@@ -632,6 +632,9 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     let abs = ws.root.join(n.get_str("path"));
     v["absolute_path"] = json!(abs.to_string_lossy().replace('\\', "/"));
     v["exists"] = json!(abs.is_file());
+    if !abs.is_file() {
+        v["note"] = json!("missing on this PC (excluded from git or not synced yet; see `seogo doctor`)");
+    }
     if verify {
         let max = ws.config().ok().and_then(|c| c.resources.as_ref().map(|r| r.max_bytes)).unwrap_or(u64::MAX);
         match txn::sha256_file(&abs, max) {

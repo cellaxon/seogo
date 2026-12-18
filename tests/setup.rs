@@ -1,0 +1,232 @@
+//! `.seogo/setup.toml`, `seogo setup`, `seogo doctor`, storage rules for heavy
+//! files and the per-PC mirror. Every command here is a harmless git call;
+//! nothing is registered with the OS.
+
+mod common;
+
+use seogo::setup;
+use std::path::Path;
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn git_repo(dir: &Path) {
+    git(dir, &["init", "-q", "-b", "main"]);
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "core.autocrlf", "false"]);
+}
+
+const RULES: &str = r#"
+[[resources.tracking]]
+path = "media/keep/**"
+store = "git"
+
+[[resources.tracking]]
+path = "media/**"
+ext = ["jpg", "png"]
+store = "exclude"
+
+[[resources.tracking]]
+ext = ["mp4"]
+store = "exclude"
+
+[[resources.tracking]]
+min_size = "2KB"
+path = "big/**"
+store = "exclude"
+"#;
+
+fn with_setup(fx: &common::Fx, extra: &str) {
+    fx.write(".seogo/setup.toml", &format!("schema_version = 1\nmin_seogo = \"0.1.0\"\nrooms = [\"HR\"]\n{extra}\n{RULES}"));
+    fx.write("media/a.jpg", "photo");
+    fx.write("media/sub/b.PNG", "photo");
+    fx.write("media/keep/c.jpg", "kept in git");
+    fx.write("media/notes.md", "text stays in git");
+    fx.write("clips/x.mp4", "video");
+    fx.write("big/small.bin", "x");
+    fx.write("big/large.bin", &"y".repeat(4096));
+}
+
+#[test]
+fn setup_file_is_strict() {
+    let fx = common::fixture();
+    for (text, want) in [
+        ("schema_version = 1\nunknown = 1\n", "unknown field"),
+        ("schema_version = 9\n", "newer than this seogo"),
+        ("[[resources.tracking]]\next = [\"jpg\"]\nstore = \"cloud\"\n", "git, lfs or exclude"),
+        ("[[resources.tracking]]\nstore = \"git\"\n", "matches nothing"),
+        ("[[resources.tracking]]\npath = \"../x/**\"\nstore = \"exclude\"\n", "workspace-relative"),
+        ("[schedule]\ncommit_at = \"25:00\"\n", "HH:MM"),
+    ] {
+        fx.write(".seogo/setup.toml", text);
+        let e = setup::load(fx.root()).unwrap_err();
+        assert!(e.contains(want), "{text}: {e}");
+    }
+    assert!(setup::version_at_least("0.1.10", "0.1.9") && !setup::version_at_least("0.1.0", "0.2.0"));
+    assert_eq!(setup::parse_size("20MB").unwrap(), 20 << 20);
+}
+
+/// The generated .gitignore must make git ignore exactly the files the rules
+/// exclude (first matching rule wins).
+#[test]
+fn generated_gitignore_agrees_with_the_rules() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    with_setup(&fx, "");
+    let changed = setup::ensure_blocks(&fx.ws, false).unwrap();
+    assert_eq!(changed, vec![".gitignore", ".gitattributes"]);
+    let gi = fx.read(".gitignore");
+    assert!(gi.contains("/.seogo/local/") && gi.contains("!/media/keep/**"), "{gi}");
+    assert!(fx.read(".gitattributes").contains("/people.jsonl merge=union"));
+    let s = setup::load(fx.root()).unwrap().unwrap();
+    let mut excluded = Vec::new();
+    for (rel, store, _) in setup::classify(&fx.ws, &s) {
+        let ignored = std::process::Command::new("git").args(["check-ignore", "-q", "--no-index", &rel]).current_dir(fx.root()).status().unwrap().success();
+        assert_eq!(ignored, store == "exclude", "{rel} is {store}");
+        if ignored {
+            excluded.push(rel);
+        }
+    }
+    assert_eq!(excluded, vec!["big/large.bin", "clips/x.mp4", "media/a.jpg", "media/sub/b.PNG"]);
+    // running again changes nothing
+    assert!(setup::ensure_blocks(&fx.ws, false).unwrap().is_empty());
+}
+
+#[test]
+fn setup_shows_a_plan_and_applies_it_only_when_asked() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    let clients = r#"
+[[clients]]
+name = "ready"
+check = ["git", "--version"]
+register = ["git", "--version"]
+
+[[clients]]
+name = "needs-registration"
+check = ["git", "rev-parse", "--verify", "-q", "refs/heads/registered"]
+register = ["git", "branch", "registered"]
+
+[[clients]]
+name = "absent"
+check = ["seogo-test-no-such-program", "status"]
+register = ["seogo-test-no-such-program", "add", "{url}"]
+optional = true
+
+[schedule]
+commit_at = "23:30"
+runner = "command"
+check = ["git", "rev-parse", "--verify", "-q", "refs/heads/scheduled"]
+register = ["git", "branch", "scheduled"]
+"#;
+    git(fx.root(), &["add", "-A"]);
+    git(fx.root(), &["commit", "-q", "-m", "init"]);
+    with_setup(&fx, clients);
+    let token = fx.token_dir().join("token");
+    let plan = setup::setup(&fx.ws, false).unwrap();
+    let status = |v: &serde_json::Value, step: &str| {
+        v["actions"].as_array().unwrap().iter().find(|a| a["step"] == step).unwrap_or_else(|| panic!("{step}: {v}"))["status"].clone()
+    };
+    for (step, want) in [
+        ("git files", "would"),
+        ("server token", "would"),
+        ("room HR", "would"),
+        ("client ready", "ok"),
+        ("client needs-registration", "would"),
+        ("client absent", "skipped"),
+        ("schedule", "would"),
+    ] {
+        assert_eq!(status(&plan, step), want, "{step}: {plan}");
+    }
+    assert!(!token.exists(), "the plan changes nothing");
+    let before = setup::doctor(&fx.ws);
+    assert!(before["warnings"].as_u64().unwrap() >= 3, "{before}");
+    let done = setup::setup(&fx.ws, true).unwrap();
+    assert_eq!(done["ok"], true, "{done}");
+    for step in ["git files", "server token", "room HR", "client needs-registration", "schedule"] {
+        assert_eq!(status(&done, step), "done", "{step}: {done}");
+    }
+    assert!(token.exists());
+    // token values are never shown
+    let t = std::fs::read_to_string(&token).unwrap();
+    assert!(!done.to_string().contains(t.trim()), "{done}");
+    // now everything is in place
+    let again = setup::setup(&fx.ws, false).unwrap();
+    assert!(again["actions"].as_array().unwrap().iter().all(|a| a["status"] != "would"), "{again}");
+    let doc = setup::doctor(&fx.ws);
+    let bad: Vec<_> = doc["items"].as_array().unwrap().iter().filter(|i| i["status"] == "warn" || i["status"] == "error").collect();
+    assert!(bad.is_empty(), "{doc}");
+}
+
+#[test]
+fn doctor_reports_committed_excluded_files_and_missing_resources() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    with_setup(&fx, "");
+    git(fx.root(), &["add", "-A"]);
+    git(fx.root(), &["commit", "-q", "-m", "photos committed by mistake"]);
+    // a registered file that this PC does not have
+    fx.write(
+        "resources.jsonl",
+        "{\"date\": \"2026-01-01\", \"op\": \"register\", \"id\": \"r-1\", \"owner\": \"0001\", \"owner_type\": \"person\", \"kind\": \"avatar\", \"path\": \"media/gone.jpg\", \"sha256\": \"x\", \"bytes\": 1, \"mime\": \"image/jpeg\", \"description\": \"\", \"mode\": \"link\"}\n",
+    );
+    fx.ws.invalidate();
+    let doc = setup::doctor(&fx.ws);
+    assert_eq!(doc["ok"], false, "{doc}");
+    let text = doc.to_string();
+    assert!(text.contains("excluded by the rules but committed") && text.contains("media/a.jpg"), "{text}");
+    assert!(text.contains("missing on this PC: r-1 media/gone.jpg"), "{text}");
+    let r = seogo::write::resource_get(&fx.ws, "r-1").unwrap();
+    assert_eq!(r["exists"], false);
+    assert!(r["note"].as_str().unwrap().contains("missing on this PC"));
+    let g = seogo::tools::get(&fx.ws, "r-1", Some("resource"), &[], &[]).unwrap();
+    assert_eq!(g["present"], false, "{g}");
+}
+
+#[test]
+fn mirror_copies_excluded_files_both_ways_and_never_overwrites() {
+    let fx = common::fixture();
+    with_setup(&fx, "[resources.mirror]\nenabled = true\n");
+    let cfgdir = fx.dir.path().join("cfg");
+    let mirror = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&mirror).unwrap();
+    // the per-PC config names the mirror folder
+    let run = |args: &[&str]| {
+        let mut all = vec!["--workspace", fx.root().to_str().unwrap()];
+        all.extend_from_slice(args);
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&all).env("SEOGO_CONFIG_DIR", &cfgdir).output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))
+    };
+    let r = run(&["mirror"]);
+    assert!(r["note"].as_str().unwrap().contains("[mirror] path"), "{r}");
+    let local = {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+            .args(["--workspace", fx.root().to_str().unwrap(), "check"])
+            .env("SEOGO_CONFIG_DIR", &cfgdir)
+            .output()
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        std::path::PathBuf::from(v["local_config"].as_str().unwrap())
+    };
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", mirror.to_string_lossy().replace('\\', "/"))).unwrap();
+    // something only the mirror has, and a file that differs on both sides
+    std::fs::create_dir_all(mirror.join("clips")).unwrap();
+    std::fs::write(mirror.join("clips/from-other-pc.mp4"), "other").unwrap();
+    std::fs::create_dir_all(mirror.join("media")).unwrap();
+    std::fs::write(mirror.join("media/a.jpg"), "different").unwrap();
+    let dry = run(&["mirror", "--dry-run"]);
+    assert_eq!(dry["from_mirror"], serde_json::json!(["clips/from-other-pc.mp4"]), "{dry}");
+    assert!(!fx.root().join("clips/from-other-pc.mp4").exists());
+    let r = run(&["mirror"]);
+    assert_eq!(r["to_mirror"], serde_json::json!(["big/large.bin", "clips/x.mp4", "media/sub/b.PNG"]), "{r}");
+    assert_eq!(r["differ"], serde_json::json!(["media/a.jpg"]), "{r}");
+    assert_eq!(fx.read("clips/from-other-pc.mp4"), "other");
+    assert_eq!(fx.read("media/a.jpg"), "photo", "never overwritten");
+    assert_eq!(std::fs::read_to_string(mirror.join("media/a.jpg")).unwrap(), "different");
+    assert!(!mirror.join("media/keep/c.jpg").exists() && !mirror.join("media/notes.md").exists(), "only excluded files");
+}
