@@ -235,6 +235,21 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     errors.sort();
     let mut warnings = g.warnings.clone();
     let local = crate::local::path(&ws.root);
+    if s.cfg.schema_version.is_none() {
+        warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));
+    }
+    // per-PC state must never be committed
+    let in_git = std::process::Command::new("git").args(["rev-parse", "--git-dir"]).current_dir(&ws.root).output().is_ok_and(|o| o.status.success());
+    if in_git {
+        let ignored = std::process::Command::new("git")
+            .args(["check-ignore", "-q", "--no-index", ".seogo/local/probe"])
+            .current_dir(&ws.root)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ignored {
+            warnings.push("add `/.seogo/local/` to .gitignore: it holds per-PC locks, journals, approvals and the audit log".into());
+        }
+    }
     if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() {
         warnings.push(format!(
             "[hooks] in the workspace config is ignored (a pulled change must not add commands); put hooks in {}",

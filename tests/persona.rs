@@ -45,7 +45,7 @@ fn create_appends_event_and_folder_and_audit() {
     assert!(last.contains("\"folder\": \"0005-eve\"") && last.contains("Eve Moss") && !last.contains("slug"), "{last}");
     let profile = fx.read("people/0005-eve/PROFILE.md");
     assert!(profile.starts_with("# Eve Moss\n\n- Emoji: 🦉"), "{profile}");
-    let audit = fx.read(".seogo/audit.jsonl");
+    let audit = fx.read(".seogo/local/audit.jsonl");
     assert!(audit.contains("\"tool\":\"node_create\"") && audit.contains("\"actor\":\"tester\"") && audit.contains("\"before\""));
     let p = tools::get(&fx.ws, "Eve Moss", None, &[], &[]).unwrap();
     assert_eq!(p["fields"]["status"], "active");
@@ -142,7 +142,7 @@ fn invalid_write_is_rolled_back() {
     assert!(v.unwrap_err().contains("rolled back"));
     assert_eq!(fx.read("people.jsonl"), before);
     // the attempt is audited and marked as rolled back
-    let log = fx.read(".seogo/audit.jsonl");
+    let log = fx.read(".seogo/local/audit.jsonl");
     assert!(log.contains("node_update") && log.lines().last().unwrap().contains("\"rolled_back\":true"), "{log}");
 }
 
@@ -165,7 +165,7 @@ fn concurrent_change_is_a_conflict() {
     let mut plan = Plan::default();
     plan.append_line(fx.root(), "people.jsonl", "{\"x\": 1}").unwrap();
     fx.write("people.jsonl", &(fx.read("people.jsonl") + "\n"));
-    let ctx = Context { root: fx.root(), audit_log: ".seogo/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![] };
+    let ctx = Context { root: fx.root(), audit_log: ".seogo/local/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![] };
     let e = plan.apply(&ctx, || Ok(())).unwrap_err();
     assert!(e.contains("conflict"), "{e}");
     assert!(!fx.read("people.jsonl").contains("{\"x\": 1}"));

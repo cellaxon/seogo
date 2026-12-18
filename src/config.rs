@@ -8,9 +8,15 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::path::Path;
 
+/// The `seogo.toml` format this build reads.
+pub const SCHEMA_VERSION: u32 = 1;
+
 #[derive(Debug, Deserialize, Default, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// Format version of this file. seogo refuses files newer than it knows.
+    #[serde(default)]
+    pub schema_version: Option<u32>,
     #[serde(default)]
     pub settings: Settings,
     #[serde(default)]
@@ -124,7 +130,7 @@ pub struct WriteConfig {
 }
 
 fn default_audit() -> String {
-    ".seogo/audit.jsonl".into()
+    ".seogo/local/audit.jsonl".into()
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -956,6 +962,16 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        match self.schema_version {
+            Some(0) => return Err("schema_version must be 1 or more".into()),
+            Some(v) if v > SCHEMA_VERSION => {
+                return Err(format!(
+                    "this config has schema_version {v}; this seogo ({}) knows up to {SCHEMA_VERSION}: upgrade seogo",
+                    env!("CARGO_PKG_VERSION")
+                ));
+            }
+            _ => {}
+        }
         let mut names = std::collections::HashSet::new();
         for t in &self.types {
             if !names.insert(t.name.as_str()) {

@@ -30,6 +30,8 @@ fn init_generates_valid_configs() {
             assert_eq!(cfg.permissions.rooms.len(), 2);
             assert!(cfg.permissions.require_room && cfg.permissions.confirm.contains(&"node_delete".to_string()));
         }
+        assert_eq!(cfg.schema_version, Some(seogo::config::SCHEMA_VERSION));
+        assert!(std::fs::read_to_string(d.path().join(".gitignore")).unwrap().contains("/.seogo/local/"), "M7: per-PC state is ignored");
         assert!(server::init_with(d.path(), &mut std::io::Cursor::new(Vec::new()), &mut Vec::new()).is_err(), "never overwrites");
     }
 }
@@ -124,7 +126,7 @@ fn scheduled_commit_runs_once_and_logs() {
     let r = schedule::tick(&fx.ws, now).expect("due");
     assert!(r["commit"].is_string(), "{r}");
     assert!(schedule::tick(&fx.ws, now).is_none(), "only once per day");
-    assert!(fx.read(".seogo/audit.jsonl").contains("scheduled_commit"));
+    assert!(fx.read(".seogo/local/audit.jsonl").contains("scheduled_commit"));
 }
 
 fn free_port() -> u16 {
@@ -246,7 +248,7 @@ fn replaced_audit_log_is_read_from_the_start() {
     notes(&fx, "0003", "two\n");
     write::commit(&fx.ws, false).unwrap();
     // the log is rotated: a fresh file with one new entry
-    std::fs::remove_file(fx.root().join(".seogo/audit.jsonl")).unwrap();
+    std::fs::remove_file(fx.root().join(".seogo/local/audit.jsonl")).unwrap();
     notes(&fx, "0001", "three\n");
     let r = write::commit(&fx.ws, false).unwrap();
     assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
@@ -272,7 +274,7 @@ fn commit_tracks_audit_ids_and_git_status() {
     let fx = common::fixture();
     git_repo(&fx);
     notes(&fx, "0001", "one\n");
-    let log = fx.read(".seogo/audit.jsonl");
+    let log = fx.read(".seogo/local/audit.jsonl");
     let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     let id = last["id"].as_str().unwrap().to_string();
     assert!(seogo::util::is_ulid(&id), "{id}");
@@ -287,9 +289,29 @@ fn commit_tracks_audit_ids_and_git_status() {
     assert_eq!(r["files"].as_array().unwrap().len(), 0, "{r}");
     assert!(r.get("commit").is_none(), "{r}");
     // the remembered entry disappears (log replaced): read from the start, with a note
-    fx.write(".seogo/audit.jsonl", "");
+    fx.write(".seogo/local/audit.jsonl", "");
     notes(&fx, "0001", "three\n");
     let r = write::commit(&fx.ws, false).unwrap();
     assert!(r["notes"].to_string().contains("no longer has the last entry"), "{r}");
     assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
+}
+
+/// M5/M7: a newer config is refused; check warns when the version is missing
+/// or per-PC state is not ignored by git.
+#[test]
+fn schema_version_and_ignored_local_state() {
+    let fx = common::fixture();
+    let cfg = fx.read("seogo.toml");
+    fx.write("seogo.toml", &cfg.replacen("schema_version = 1", "schema_version = 99", 1));
+    let e = seogo::config::Config::load(&fx.root().join("seogo.toml")).unwrap_err();
+    assert!(e.contains("upgrade seogo"), "{e}");
+    fx.write("seogo.toml", &cfg.replacen("schema_version = 1\n", "", 1));
+    git_repo(&fx);
+    std::fs::write(fx.root().join(".gitignore"), "").unwrap();
+    let w = tools::check(&fx.ws).unwrap()["warnings"].to_string();
+    assert!(w.contains("schema_version") && w.contains("/.seogo/local/"), "{w}");
+    assert!(server::ensure_gitignore(fx.root()).unwrap());
+    assert!(!server::ensure_gitignore(fx.root()).unwrap(), "added once");
+    let w = tools::check(&fx.ws).unwrap()["warnings"].to_string();
+    assert!(!w.contains(".gitignore"), "{w}");
 }

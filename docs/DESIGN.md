@@ -88,7 +88,7 @@ that, e.g., every roster record has a folder and vice versa.
 
 ### 2.5 Filters
 
-One structure everywhere (config, `query`, `search`, bundle cases):
+One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundle cases). Tools also take a short form: `{"status": "active", "team": ["01", "02"]}` (all must hold; a list means `in`).
 
 ```toml
 { field = "status", eq = "active" }
@@ -217,22 +217,9 @@ Personas are first-class, but their shape is still configuration (a preset ships
 | state | `active`, `dormant`, `left`, `returned` - mapped from event-log ops or a status field |
 | templates | files rendered on create (`{id}`, `{name}`, ...) |
 
-Persona tools:
+Persona and resource tools are listed in section 6.
 
-| tool | args | returns |
-|---|---|---|
-| `persona_get_many` | `ids?` or `where`, `fields?`, `docs?` | personas with selected fields/docs |
-| `node_create` | `type, fields, docs?, actor, dry_run?` | new id, changed files, diff |
-| `node_update` | `id, fields?, docs?, actor, dry_run?` | changed files, diff |
-| `node_replace` | `id, fields, docs, actor, dry_run?` | changed files, diff |
-| `node_delete` | `id, reason, purge?, confirm?, actor, dry_run?` | archived (default) or purged |
-| `node_restore` | `id, fields?, actor, dry_run?` | restored |
-| `resource_register` | `owner, kind, path or source+mode(copy/link), description?, actor, dry_run?` | metadata |
-| `resource_update` | `id, description?, replace_with?, actor, dry_run?` | metadata |
-| `resource_delete` | `id, reason, purge?, confirm?, actor, dry_run?` | archived or purged |
-| `resource_list` / `resource_get` | `owner?, kind?, status?` / `id` | metadata and absolute path (no binary) |
-
-For event-sourced persona types, create/update/delete/restore append the configured ops
+For event-sourced persona types, create, update, end, restore, suspend and resume append the configured ops
 (`hire`/`change`/`leave`/`rehire` in a typical roster) instead of editing records. Cascading
 updates of generated views (marker blocks rendered from a row template) run inside the same
 transaction.
@@ -251,9 +238,7 @@ An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> in
 | history | audit log + git; `wiki_history(page)` lists entries with before/after hashes |
 | lint | broken links, orphan pages, stale pages (older than their sources, or `review_after` passed), claims without sources (sentences or bullets in sections marked as claims without a `[^src]` footnote), contradiction candidates (same subject with differing numbers/dates across pages) |
 
-Wiki tools: `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_delete` (archive),
-`wiki_page_get` (with backlinks), `wiki_lint`, `wiki_history`; search and related are the core
-tools.
+Wiki tools are listed in section 6; search and related are the core node tools.
 
 Personas and the wiki share the graph: pages record `authors` (persona ids) -> relation
 `authored`; memory entries can cite pages (`source = wiki:<slug>`) -> relation `cites`; pages can
@@ -261,26 +246,55 @@ link to personas with `[[persona name]]`.
 
 ## 6. Tool summary
 
+The server's tool list (`tools/list`) is the source of truth; `tests/mcp.rs` checks that this
+table names exactly the same tools. Conventions: the target is `id`, several targets `ids`, a
+body `text`. Every write tool also takes `dry_run`, `diff` (full diffs in a dry run; default is a
+summary per file), `confirm`, `room`, `room_token` and `actor`. List answers take `limit`,
+`offset` and `max_bytes` and add `truncated` and `next` when cut. Unknown arguments are refused.
+Errors are `{"error": {"code", "message", "hint"}}`. Tools for parts that are not configured,
+or writes the connection's room may not do, are not listed.
+
 | tool | args | returns | writes |
 |---|---|---|---|
-| `list_types` | - | types, counts, fields, relations, bundles | |
-| `get` | `id, type?, fields?, docs?` | node, requested docs, relation summary; candidates if ambiguous | |
-| `query` | `type, where?, fields?, limit?, as_of?` | nodes | |
-| `search` | `text, type?, where?, limit?` | nodes with passages | |
-| `related` | `id, relation?, depth?` | connected nodes with relation, direction and depth | |
-| `bundle` | `name, target, people?, include?` | Markdown | |
-| `check` | - | errors and warnings | |
-| `memory_add` | `owner, text, tags?, date?, expires?, actor, dry_run?` | entry | yes |
-| `memory_update` | `id, text, actor, dry_run?` | new entry + archived old (append mode) | yes |
-| `memory_forget` | `id, reason, actor, dry_run?` | archived entry | yes |
-| `memory_list` | `owner?, status?, tag?, since?` | entries | |
-| `memory_search` | `text, owner?, include_archived?` | entries | |
-| persona / resource tools | see section 4 | | yes |
-| wiki tools | see section 5 | | yes |
+| `workspace_types` | - | types, counts, fields, relations, bundles | |
+| `workspace_check` | - | errors and warnings | |
+| `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; candidates if ambiguous | |
+| `node_query` | `type, filter?, fields?, limit?, offset?, max_bytes?` | nodes | |
+| `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
+| `node_related` | `id, type?, relation?, depth?, limit?, offset?, max_bytes?` | connected nodes with relation, direction and depth | |
+| `context_bundle` | `name, id, ids?, include?, mode? (full or toc), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
+| `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |
+| `memory_update` | `id, text` | new entry + archived old (append mode) | yes |
+| `memory_forget` | `id, reason` | archived entry | yes |
+| `memory_list` | `id? (owner), status?, tag?, since?, limit?, offset?, max_bytes?` | entries | |
+| `memory_search` | `text, id? (owner), include_archived?, limit?, offset?, max_bytes?` | entries | |
+| `node_create` | `type, fields, docs?` | new id, changed files | yes |
+| `node_update` | `id, type?, fields?, docs?, replace?` | changed files, resolved target | yes |
+| `node_end` | `id, type?, reason, purge?` | archived (default) or purged | yes |
+| `node_restore` | `id, type?, fields?` | reopened | yes |
+| `node_suspend` | `id, type?, reason?` | dormant | yes |
+| `node_resume` | `id, type?, reason?` | active again | yes |
+| `resource_register` | `id (owner), kind, path or source, text? (description)` | metadata | yes |
+| `resource_update` | `id, text? (description), replace_with?` | metadata | yes |
+| `resource_delete` | `id, reason, purge?` | archived or purged | yes |
+| `resource_list` | `id? (owner), kind?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
+| `resource_get` | `id` | metadata with hash check | |
+| `wiki_page_get` | `id, offset?, max_bytes?` | page with links and backlinks | |
+| `wiki_page_list` | `prefix?, limit?, offset?, max_bytes?` | pages | |
+| `wiki_lint` | `limit?` | findings per category | |
+| `wiki_history` | `id` | changes seogo made | |
+| `wiki_ingest` | `title, text, source_url?` | raw file written | yes |
+| `wiki_page_create` | `title, text, slug?` | page, index and log written | yes |
+| `wiki_page_update` | `id, text` | page written | yes |
+| `wiki_page_archive` | `id, reason` | page archived, index and log updated | yes |
 
-CLI: `seogo serve [--http|--stdio]`, `seogo check`, `seogo bundle`, `seogo import`,
-`seogo export`, `seogo migrate`, `seogo memory review`, `seogo commit`, `seogo status`,
-`seogo service install|uninstall` (prints commands), `seogo aliases` (helper for leak checks).
+Write targets resolve only by exact id or registered alias; reads also accept partial names and
+return candidates. A connection can be bound to a room (headers `X-Seogo-Room` and
+`X-Seogo-Room-Token`, or `?room_token=` in the MCP URL); write tools then fill in `room` and
+`room_token` and refuse different values. The token travels in the conversation: it prevents
+mistakes and is not a security boundary.
+
+CLI: `seogo call <tool> --json '{...}'` runs any tool through the same MCP path.
 
 ## 7. Repository hygiene
 

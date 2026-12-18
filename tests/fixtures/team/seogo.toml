@@ -1,4 +1,5 @@
 # Test fixture: fake people only.
+schema_version = 1
 [settings]
 utc_offset_hours = 0
 exclude = [".git", ".seogo", "memories", "templates"]

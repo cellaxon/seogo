@@ -17,7 +17,7 @@ part of the path. The server listens on 127.0.0.1 only.
 ## Session start
 
 Orca has no session-start hook for chats. Put the rule in the workspace's
-`AGENTS.md` (or the room file the chat reads): "call `bundle` with this
+`AGENTS.md` (or the room file the chat reads): "call `context_bundle` with this
 room's name once at the start; if the tool fails, read the files as before".
 The room name is the chat title.
 
@@ -47,9 +47,9 @@ report: post the JSON result (commit, files, skipped) to the owner's chat
 
 ## Limits and fallbacks
 
-* No hook: if a chat forgets to call `bundle`, it reads files the old way;
+* No hook: if a chat forgets to call `context_bundle`, it reads files the old way;
   the room rule makes the call the first step.
-* Bot tool timeouts: `bundle` answers in tens of milliseconds once the
+* Bot tool timeouts: `context_bundle` answers in tens of milliseconds once the
   server is warm (first load a few hundred).
 * Without Orca the same workspace works with any other adapter; nothing in
   seogo depends on Orca.

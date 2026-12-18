@@ -501,3 +501,52 @@ fn http_connections_can_be_bound_to_a_room() {
     let r = w.request("tools/call", json!({"name": "memory_add", "arguments": {"id": "0002", "text": "x", "actor": "a"}}));
     assert!(r.to_string().contains("not known"), "{r}");
 }
+
+// ------------------------------------------------------------------ CLI (clap, seogo call)
+
+fn cli(fx: &common::Fx, args: &[&str]) -> (i32, String, String) {
+    let o = Command::new(EXE).arg("--workspace").arg(fx.root()).args(args).env("SEOGO_STATE_DIR", fx.dir.path().join("state")).output().unwrap();
+    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
+}
+
+#[test]
+fn cli_refuses_unknown_options_and_calls_tools() {
+    let fx = common::fixture();
+    // H7: an unknown option is an error
+    let (code, _, err) = cli(&fx, &["check", "--frobnicate"]);
+    assert_ne!(code, 0);
+    assert!(err.contains("--frobnicate"), "{err}");
+    let (code, _, _) = cli(&fx, &["memory", "add", "--owner", "0001", "--text", "x", "--room", "Dev", "--actor", "a", "--tagz", "y"]);
+    assert_ne!(code, 0);
+    // seogo call goes through the MCP tool, with the same answers and errors
+    let (code, out, err) = cli(&fx, &["call", "node_get", "--json", r#"{"id": "0001", "fields": ["name"]}"#]);
+    assert_eq!(code, 0, "{err}");
+    let v: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(v["fields"]["name"], "Ada Lovelace", "{v}");
+    let (code, out, _) = cli(&fx, &["call", "node_get", "--json", r#"{"id": "0001", "bogus": 1}"#]);
+    assert_eq!(code, 1);
+    assert!(out.contains("unknown field"), "{out}");
+    let (code, out, _) = cli(&fx, &["call", "no_such_tool"]);
+    assert_eq!(code, 1);
+    assert!(serde_json::from_str::<Value>(out.trim()).unwrap()["error"]["code"].is_string(), "{out}");
+    // check prints JSON even when the workspace cannot load
+    fx.write("seogo.toml", "this is = not [valid toml");
+    let (code, out, _) = cli(&fx, &["check"]);
+    assert_eq!(code, 1);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], false, "{v}");
+}
+
+/// M14: the DESIGN tool table names exactly the tools the server has.
+#[test]
+fn design_tool_table_matches_the_server() {
+    let fx = common::fixture();
+    let mut s = Stdio1::start(&fx);
+    let mut have: Vec<String> = tool_list(&mut s).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+    have.sort();
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/DESIGN.md")).unwrap();
+    let section = doc.split("## 6. Tool summary").nth(1).unwrap().split("\n## ").next().unwrap();
+    let mut listed: Vec<String> = section.lines().filter_map(|l| l.strip_prefix("| `")).filter_map(|l| l.split('`').next()).map(String::from).collect();
+    listed.sort();
+    assert_eq!(listed, have);
+}

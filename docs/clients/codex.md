@@ -6,7 +6,7 @@ shared server (`url`). Keep the URL with its token in your user config only.
 
 Session start: add the line from [adapters/codex/AGENTS.md](../../adapters/codex/AGENTS.md)
 to the project's `AGENTS.md`. Codex then runs `seogo bundle` (shell) or calls
-the `bundle` tool once.
+the `context_bundle` tool once.
 
 Identity: `.seogo/client.toml` in the project.
 

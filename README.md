@@ -70,7 +70,7 @@ agents fetch exactly the context they need in one call. The files stay the sourc
 - **Memory store** — dated one-line facts owned by personas, auto-recorded and periodically
   consolidated. Two interchangeable backends: Markdown (git-reviewable) or SQLite (FTS5), with
   lossless migration in both directions.
-- **Search and relations** — full-text search, aliases, `related` traversal, structured filters.
+- **Search and relations** — full-text search, aliases, `node_related` traversal, structured filters.
 - **Safe writes** — read-only by default; dry runs with diffs, allow-lists, atomic multi-file
   transactions, conflict detection, audit log, archive instead of delete.
 - **Configuration, not code** — node types, folder layout, relations, checks, bundles and

@@ -15,7 +15,7 @@ client hook or a plain instruction can inject it.
 
 | Client | Guide | Connect | Session start | Identity |
 |---|---|---|---|---|
-| Orca | [orca.md](orca.md) | HTTP (`orca bot tools add`) | rule in AGENTS.md: call `bundle` once | room name + room token per chat |
+| Orca | [orca.md](orca.md) | HTTP (`orca bot tools add`) | rule in AGENTS.md: call `context_bundle` once | room name + room token per chat |
 | Claude Code | [claude-code.md](claude-code.md) | HTTP or stdio | `SessionStart` hook runs `seogo bundle` | `.seogo/client.toml` |
 | Codex | [codex.md](codex.md) | stdio or HTTP | AGENTS.md line | `.seogo/client.toml` |
 | Gemini CLI, Antigravity | [gemini.md](gemini.md) | HTTP (`httpUrl`) or stdio | GEMINI.md line | `.seogo/client.toml` |
