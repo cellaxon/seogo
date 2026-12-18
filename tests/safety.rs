@@ -193,3 +193,76 @@ fn event_sourced_nodes_are_never_purged() {
     assert!(e.contains("event"), "{e}");
     assert!(fx.root().join("people/0003-cy/PROFILE.md").exists());
 }
+
+// ------------------------------------------------------------------ dormant state (C-3)
+
+#[test]
+fn updating_a_dormant_node_keeps_it_dormant() {
+    let fx = common::fixture();
+    let c = common::hr();
+    write::node_suspend(&fx.ws, "0003", None, "leave of absence", false, &opts(&c, "node_suspend")).unwrap();
+    write::node_update(&fx.ws, "0003", None, obj(json!({"tag": "🐻 [Ops·Eng] Cy Young"})), Map::new(), &opts(&c, "node_update")).unwrap();
+    let v = seogo::tools::get(&fx.ws, "0003", None, &[], &[]).unwrap();
+    assert_eq!(v["fields"]["status"], "dormant", "{v}");
+    assert_eq!(v["fields"]["tag"], "🐻 [Ops·Eng] Cy Young");
+}
+
+fn last_date(fx: &common::Fx) -> String {
+    let t = fx.read("people.jsonl");
+    let l = t.lines().last().unwrap();
+    serde_json::from_str::<Value>(l).unwrap()["date"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn suspend_and_resume_carry_no_fields_and_dormant_cannot_be_reopened() {
+    for (extra, why) in [
+        (r#"{"date": "D", "op": "pause", "id": "0003", "team": "01"}"#, "must not change fields"),
+        (
+            r#"{"date": "D", "op": "pause", "id": "0003"}
+{"date": "D", "op": "rehire", "id": "0003"}"#,
+            "not allowed",
+        ),
+    ] {
+        let fx = common::fixture();
+        let d = last_date(&fx);
+        fx.write("people.jsonl", &(fx.read("people.jsonl") + &extra.replace("\"D\"", &format!("\"{d}\"")) + "\n"));
+        let e = fx.ws.snapshot().err().unwrap_or_default();
+        assert!(e.contains(why), "{extra}: {e}");
+    }
+}
+
+// ------------------------------------------------------------------ cache and paths (C-4, C-5)
+
+#[test]
+fn external_wiki_edits_are_seen() {
+    let fx = common::fixture();
+    let before = seogo::wiki::page_get(&fx.ws, "wiki/pages/beta").unwrap();
+    assert!(!before["text"].as_str().unwrap().contains("edited outside"));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fx.write("wiki/pages/beta.md", &(fx.read("wiki/pages/beta.md") + "\nedited outside\n"));
+    let after = seogo::wiki::page_get(&fx.ws, "wiki/pages/beta").unwrap();
+    assert!(after["text"].as_str().unwrap().contains("edited outside"), "{after}");
+    fx.write("wiki/pages/zeta.md", "# Zeta\n");
+    assert!(seogo::wiki::page_get(&fx.ws, "wiki/pages/zeta").is_ok());
+}
+
+#[test]
+fn memory_path_cannot_escape_the_workspace() {
+    let fx = common::fixture();
+    set_config(&fx, "path = \"memories\"", "path = \"memories/../../outside\"");
+    let e = fx.ws.memory().err().unwrap_or_default();
+    assert!(e.contains("inside the workspace"), "{e}");
+    assert!(!fx.dir.path().join("outside").exists());
+}
+
+#[test]
+fn protected_paths_match_whole_segments_after_normalising() {
+    let d = tempfile::tempdir().unwrap();
+    let p = vec![".tool".to_string(), "a/b".to_string()];
+    let g = |rel: &str| seogo::memory::guard_location(&d.path().join(rel), &p);
+    assert!(g(".tool/mem").is_err());
+    assert!(g(".tool_backup/mem").is_ok(), "a longer name is another folder");
+    assert!(g("x/a/b/mem").is_err());
+    assert!(g("x/a/c/../b/mem").is_err(), ".. is resolved first");
+    assert!(g(".tool/../other/mem").is_ok());
+}

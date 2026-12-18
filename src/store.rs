@@ -40,7 +40,7 @@ impl Workspace {
 
     pub fn config(&self) -> Result<Arc<Config>, String> {
         let st = util::stamp(&self.config_path);
-        let mut c = self.cfg_cache.lock().unwrap();
+        let mut c = self.cfg_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((s, cfg)) = c.as_ref()
             && *s == st
         {
@@ -55,11 +55,12 @@ impl Workspace {
     pub fn memory(&self) -> Result<Option<Arc<MemoryService>>, String> {
         let cfg = self.config()?;
         let Some(m) = &cfg.memory else { return Ok(None) };
-        let path = self.root.join(&m.path);
+        // workspace-relative, no `..`, no symlinks on the way
+        let path = crate::txn::safe_path(&self.root, m.path.trim_end_matches('/')).map_err(|e| format!("memory.path must be inside the workspace: {e}"))?;
         self.guard_memory_path(&cfg, &path)?;
         memory::guard_location(&path, &cfg.settings.protected_paths)?;
         let key = format!("{}|{}|{}|{}", m.backend, path.display(), m.read_only, m.update_mode);
-        let mut slot = self.memory.lock().unwrap();
+        let mut slot = self.memory.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((k, svc)) = slot.as_ref()
             && *k == key
         {
@@ -153,6 +154,14 @@ impl Workspace {
         if let Some(r) = &cfg.resources {
             st(&self.root.join(&r.registry), &mut s);
         }
+        // wiki pages (edited by people or other tools)
+        if let Some(w) = &cfg.wiki {
+            for p in w.pages.list() {
+                for f in util::walk_glob(&self.root, &p, ex, false).unwrap_or_default() {
+                    st(&f, &mut s);
+                }
+            }
+        }
         if let Ok(Some(m)) = self.memory() {
             s.push_str(&m.backend.signature());
         }
@@ -163,7 +172,7 @@ impl Workspace {
     pub fn snapshot(&self) -> Result<Arc<Snapshot>, String> {
         let cfg = self.config()?;
         let sig = self.signature(&cfg);
-        let mut cache = self.cache.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((s, r)) = cache.as_ref()
             && *s == sig
         {
@@ -176,7 +185,7 @@ impl Workspace {
 
     /// Drop the cache (after our own writes).
     pub fn invalidate(&self) {
-        *self.cache.lock().unwrap() = None;
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn load(&self, cfg: Arc<Config>) -> Result<Arc<Snapshot>, String> {

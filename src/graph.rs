@@ -710,7 +710,6 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Vec<(String, 
             data.remove(x);
         }
         let active = state.get(&key).map(|f| f.get(status).and_then(Value::as_str) == Some(&ev.active_value));
-        let _ = &active;
         let apply = |target: &mut Map<String, Value>, data: Map<String, Value>| {
             for (k, v) in data {
                 if ev.clear_value.as_ref().is_some_and(|c| v.as_str() == Some(c)) {
@@ -738,18 +737,19 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Vec<(String, 
             if &cur != need {
                 return Err(format!("{at} {op} not allowed while {cur}"));
             }
-            apply(f, data);
+            // suspend/resume only change the state (a reason is allowed via exclude_fields)
+            if !data.is_empty() {
+                return Err(format!("{at} {op} must not change fields"));
+            }
             f.insert(status.clone(), Value::String(next.clone()));
         } else if ev.update.contains(&op) || ev.end.contains(&op) || ev.reopen.contains(&op) {
             let cur = state.get(&key).map(|f| f.get(status).and_then(Value::as_str).unwrap_or("").to_string());
             let cur = cur.ok_or_else(|| format!("{at} unknown {} {key}", ev.key))?;
-            if cur == ev.dormant_value && !ev.reopen.contains(&op) && !ev.end.contains(&op) && !ev.update.contains(&op) {
-                return Err(format!("{at} {op} not allowed while dormant"));
-            }
-            let is_active = cur == ev.active_value || (cur == ev.dormant_value && !ev.reopen.contains(&op));
+            // update and end: while active or dormant; reopen: only once ended
+            let current = cur == ev.active_value || cur == ev.dormant_value;
             let reopen = ev.reopen.contains(&op);
-            if is_active == reopen {
-                return Err(format!("{at} {op} not allowed while {}", if is_active { "active" } else { "inactive" }));
+            if current == reopen {
+                return Err(format!("{at} {op} not allowed while {}", if current { cur.as_str() } else { "inactive" }));
             }
             if ev.update.contains(&op) && data.is_empty() {
                 return Err(format!("{at} empty {op}"));
@@ -759,8 +759,15 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<Vec<(String, 
             }
             let f = state.get_mut(&key).unwrap();
             apply(f, data);
-            let new_status = if ev.end.contains(&op) { &ev.ended_value } else { &ev.active_value };
-            f.insert(status.clone(), Value::String(new_status.clone()));
+            // an update keeps the state (a dormant node stays dormant)
+            let new_status = if ev.end.contains(&op) {
+                ev.ended_value.clone()
+            } else if reopen {
+                ev.active_value.clone()
+            } else {
+                cur
+            };
+            f.insert(status.clone(), Value::String(new_status));
         } else {
             return Err(format!("{at} unknown op {op}"));
         }

@@ -110,14 +110,40 @@ pub fn parse_spec(spec: &str) -> Result<(String, PathBuf), String> {
     Ok((k.to_string(), PathBuf::from(p)))
 }
 
+/// Path components after resolving `.` and `..` lexically (lowercased, no prefix/root).
+fn normal_parts(p: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::Normal(x) => out.push(x.to_string_lossy().to_lowercase()),
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Refuse locations listed in `settings.protected_paths` (folders owned by
-/// other tools). Entries match as path segments, e.g. ".tool/state".
+/// other tools). Relative entries match whole path segments anywhere
+/// (".tool/state" matches ".../.tool/state/..." but not ".tool/statement");
+/// absolute entries match as a prefix. `..` is resolved first, and an
+/// existing path is also checked after resolving symlinks.
 pub fn guard_location(path: &Path, protected: &[String]) -> Result<(), String> {
-    let s = format!("/{}/", path.to_string_lossy().replace('\\', "/").to_lowercase().trim_matches('/'));
+    let mut candidates = vec![normal_parts(path)];
+    if let Ok(c) = path.canonicalize() {
+        candidates.push(normal_parts(&c));
+    }
     for p in protected {
-        let p = crate::perms::expand(p).replace('\\', "/").to_lowercase();
-        let seg = format!("/{}/", p.trim_matches('/'));
-        if s.contains(&seg) || s.starts_with(&seg[..seg.len() - 1]) {
+        let expanded = crate::perms::expand(p).replace('\\', "/");
+        let pp = Path::new(&expanded);
+        let seg = normal_parts(pp);
+        if seg.is_empty() {
+            continue;
+        }
+        let hit = candidates.iter().any(|parts| if pp.is_absolute() { parts.starts_with(&seg) } else { parts.windows(seg.len()).any(|w| w == seg.as_slice()) });
+        if hit {
             return Err(format!("memory store may not live inside protected path {p}"));
         }
     }

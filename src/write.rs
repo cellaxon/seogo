@@ -329,10 +329,9 @@ fn mime(path: &str) -> &'static str {
 pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Vec<u8>, String> {
     let p = Path::new(src);
     let path = if p.is_absolute() || src.contains(':') {
+        // the fully resolved path must stay inside an allowed folder, so a
+        // symlink can never lead outside
         let canon = p.canonicalize().map_err(|e| format!("{src}: {e}"))?;
-        if util::has_symlink(p) {
-            return Err(format!("{src} goes through a symlink"));
-        }
         let inside = |root: &Path| root.canonicalize().map(|r| canon.starts_with(&r)).unwrap_or(false);
         let mut ok = inside(&ws.root);
         for r in &rc.import_roots {

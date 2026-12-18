@@ -52,6 +52,10 @@ fn e(x: rusqlite::Error) -> String {
 
 impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self, String> {
+        let is_link = |p: &Path| std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        if is_link(path) || path.parent().is_some_and(is_link) {
+            return Err(format!("{}: memory database and its folder must not be symlinks", path.display()));
+        }
         if let Some(d) = path.parent()
             && !d.as_os_str().is_empty()
         {
@@ -74,7 +78,7 @@ impl SqliteStore {
     }
 
     fn query(&self, sql: &str, p: &[&dyn rusqlite::ToSql]) -> Result<Vec<MemoryItem>, String> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = c.prepare(sql).map_err(e)?;
         let rows = st.query_map(p, row).map_err(e)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(e)
@@ -92,11 +96,11 @@ impl Backend for SqliteStore {
         self.query(&format!("SELECT {COLS} FROM memories ORDER BY owner, date, created, id"), &[])
     }
     fn get(&self, id: &str) -> Result<Option<MemoryItem>, String> {
-        let c = self.conn.lock().unwrap();
+        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         c.query_row(&format!("SELECT {COLS} FROM memories WHERE id=?1"), [id], row).optional().map_err(e)
     }
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
-        let mut c = self.conn.lock().unwrap();
+        let mut c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(e)?;
         // Load the owner's current rows inside the write transaction and reuse
         // the shared change logic so both backends behave identically.
@@ -126,7 +130,7 @@ impl Backend for SqliteStore {
         tx.commit().map_err(e)
     }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
-        let mut c = self.conn.lock().unwrap();
+        let mut c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(e)?;
         tx.execute("DELETE FROM memories", []).map_err(e)?;
         for m in items {

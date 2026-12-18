@@ -151,7 +151,7 @@ impl MarkdownStore {
         let name = path.file_name().unwrap().to_string_lossy().to_string();
         let tmp = self.dir.join(format!(".{name}.tmp{}", std::process::id()));
         std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        if let Some(h) = self.before_commit.lock().unwrap().as_ref() {
+        if let Some(h) = self.before_commit.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             h(path);
         }
         let now = std::fs::read(path).ok();

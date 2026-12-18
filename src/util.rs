@@ -232,15 +232,3 @@ pub fn display_path(p: &Path) -> String {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
 }
-
-/// True if any existing component of `p` (absolute) is a symlink.
-pub fn has_symlink(p: &Path) -> bool {
-    let mut cur = PathBuf::new();
-    for c in p.components() {
-        cur.push(c);
-        if matches!(c, std::path::Component::Normal(_)) && std::fs::symlink_metadata(&cur).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-            return true;
-        }
-    }
-    false
-}
