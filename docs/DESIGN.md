@@ -115,11 +115,20 @@ One structure everywhere (config, `query`, `search`, bundle cases):
 - `dry_run`: returns the list of files and a unified diff; nothing is written.
 - Atomic transaction: stage every file as a temp file next to the target, re-check each
   target's mtime and hash right before commit, then rename all; if anything fails, restore from
-  the staged backups. All-or-nothing across files.
+  the staged backups, with a journal that the next write rolls back after a crash. What this
+  does and does not guarantee is in [write-guarantees.md](write-guarantees.md).
 - Conflict detection: a target changed since it was read -> the write is refused.
 - Audit log (JSONL): time, actor, caller tag, tool, target ids, files with before/after hash.
 - Delete means archive (status change or archive section); real removal needs `purge = true`,
   a type that allows it, and the confirmation token returned by the dry run.
+- Gated operations (`[permissions] confirm`) need a person. With `approval = "terminal"`
+  (default) the dry run records a pending approval in `.seogo/local/approvals/`; the owner runs
+  `seogo approve <code>` in an interactive terminal, reads the diff and answers y; the agent
+  then calls again with `confirm=<code>`. Resending the code alone is refused. Each approval
+  is bound to its operation, used once and expires after 30 minutes. This guards against
+  mistakes and agents acting alone; it is not a security boundary (anyone at this PC's
+  terminal, or an agent given a real terminal, can approve). `approval = "code"` keeps the
+  simpler resend-the-code flow for setups without a terminal.
 - Event logs are only ever appended to.
 - Paths are resolved inside the workspace; `..`, absolute paths and symlinks are refused.
 

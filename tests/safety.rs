@@ -480,3 +480,28 @@ fn writes_resolve_only_exact_ids_and_aliases() {
     let r = seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: "Likes tea.", source: "t", ..Default::default() }).unwrap();
     assert_eq!(r["target"]["id"], "0002", "{r}");
 }
+
+// ------------------------------------------------------------------ human approval (Fable M11)
+
+/// An approval is used once, is bound to its operation, and "code" mode keeps
+/// the old resend-the-code behaviour for setups without a terminal.
+#[test]
+fn approvals_are_one_time_and_bound_to_the_operation() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let o = |dry_run, confirm| write::Opts { caller: &c, tool: "node_delete", dry_run, confirm };
+    let dry = write::node_delete(&fx.ws, "0003", None, "x", false, &o(true, None)).unwrap();
+    let code = dry["confirm"].as_str().unwrap().to_string();
+    assert_eq!(seogo::approval::list(fx.root()).len(), 1);
+    assert!(seogo::approval::take(fx.root(), &code, "node_replace").unwrap_err().contains("not node_replace"));
+    assert!(seogo::approval::approve(fx.root(), "../x").is_err(), "codes are hex only");
+    seogo::approval::approve(fx.root(), &code).unwrap();
+    seogo::approval::take(fx.root(), &code, "node_delete").unwrap();
+    assert!(seogo::approval::take(fx.root(), &code, "node_delete").unwrap_err().contains("no pending approval"), "used once");
+    // code mode: resending the code is enough
+    set_config(&fx, "confirm = [", "approval = \"code\"\nconfirm = [");
+    let v = write::node_delete(&fx.ws, "0002", None, "x", false, &o(false, None)).unwrap();
+    let code = v["confirm"].as_str().unwrap().to_string();
+    let v = write::node_delete(&fx.ws, "0002", None, "x", false, &o(false, Some(&code))).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+}

@@ -24,6 +24,7 @@ USAGE: seogo [--workspace DIR] [--config FILE] <command> [args]
   memory add --owner ID --text T [--tags a,b] [--date D] --room R --actor A [--dry-run]
   memory list [--owner ID] [--all]       memory search --text T [--owner ID] [--all]
   memory review [--since YYYY-MM-DD | --days N]   weekly cleanup report (no writes)
+  approve [<code> | --list]              a person approves a gated change (interactive terminal only)
   commit [--dry-run]                     commit files seogo changed since the last commit (never pushes)
   init                                   interactive seogo.toml generator
   service install|uninstall              print the OS command for autostart at login
@@ -75,6 +76,35 @@ fn workspace(a: &mut Args) -> Result<Workspace, String> {
     let root = a.opt("--workspace").or_else(|| std::env::var("SEOGO_WORKSPACE").ok()).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let cfg = a.opt("--config").map(PathBuf::from);
     Workspace::open(&root, cfg.as_deref())
+}
+
+/// `seogo approve <code>`: a person reads the change and answers y/N in an
+/// interactive terminal. Refused when stdin or stdout is not a terminal, so an
+/// agent's ordinary shell tool cannot approve.
+fn approve_interactive(ws: &Workspace, code: &str) -> Result<i32, String> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        return Err("seogo approve must be run by a person in an interactive terminal".into());
+    }
+    let p = seogo::approval::load(&ws.root, code)?;
+    println!("Change waiting for approval: {}", p.gate);
+    println!("  targets: {}", p.targets.join(", "));
+    println!("  asked by: {} in room {} at {}", if p.actor.is_empty() { "-" } else { &p.actor }, if p.room.is_empty() { "-" } else { &p.room }, p.created);
+    for f in p.preview.as_array().into_iter().flatten() {
+        println!("\n--- {} ({})", f["path"].as_str().unwrap_or(""), f["action"].as_str().unwrap_or(""));
+        print!("{}", f["diff"].as_str().unwrap_or(""));
+    }
+    print!("\nApprove this change? [y/N] ");
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+    if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+        println!("Not approved.");
+        return Ok(1);
+    }
+    seogo::approval::approve(&ws.root, code)?;
+    println!("Approved. The agent can now call again with confirm=\"{code}\" (valid once, until the approval expires).");
+    Ok(0)
 }
 
 fn print(v: &serde_json::Value) {
@@ -347,6 +377,20 @@ fn run() -> Result<i32, String> {
             let ws = workspace(&mut a)?;
             print(&migrate::review(&ws, since.as_deref(), days.unwrap_or(7))?);
             Ok(0)
+        }
+        "approve" => {
+            let list = a.flag("--list");
+            let code = a.pos();
+            let ws = workspace(&mut a)?;
+            if list || code.is_none() {
+                let v: Vec<_> = seogo::approval::list(&ws.root)
+                    .into_iter()
+                    .map(|p| serde_json::json!({"confirm": p.confirm, "gate": p.gate, "targets": p.targets, "room": p.room, "actor": p.actor, "created": p.created, "approved": p.approved_at.is_some()}))
+                    .collect();
+                print(&serde_json::json!({"pending": v}));
+                return Ok(0);
+            }
+            approve_interactive(&ws, &code.unwrap())
         }
         "commit" => {
             let dry = a.flag("--dry-run");

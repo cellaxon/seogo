@@ -59,15 +59,43 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
     if let Some(n) = &notice {
         preview["notice"] = json!(n);
     }
+    let code = preview["confirm"].as_str().unwrap_or("").to_string();
+    let gated = perms::needs_confirm(cfg, gate);
+    let terminal = cfg.permissions.approval != "code";
+    if gated && terminal && (o.dry_run || o.confirm != Some(code.as_str())) {
+        crate::approval::record(
+            &ws.root,
+            crate::approval::Pending {
+                confirm: code.clone(),
+                gate: gate.to_string(),
+                targets: targets.clone(),
+                room: o.caller.room.clone(),
+                actor: o.caller.actor.clone(),
+                created: util::now_rfc3339(),
+                expires_at: util::now_secs() + crate::approval::TTL_SECS,
+                preview: preview["files"].clone(),
+                approved_at: None,
+            },
+        )?;
+    }
     if o.dry_run {
+        if gated && terminal {
+            preview["approval"] = json!(format!("the owner runs `seogo approve {code}` in a terminal, then call again with confirm=\"{code}\""));
+        }
         return Ok(preview);
     }
-    if perms::needs_confirm(cfg, gate) && o.confirm != Some(preview["confirm"].as_str().unwrap_or("")) {
-        preview["confirmation_required"] = json!(format!(
-            "{gate} needs the owner's approval: show this dry run to the owner and, once approved, call again with confirm=\"{}\"",
-            preview["confirm"].as_str().unwrap_or("")
-        ));
+    if gated && o.confirm != Some(code.as_str()) {
+        preview["confirmation_required"] = json!(if terminal {
+            format!(
+                "{gate} needs the owner's approval: show this dry run to the owner; the owner runs `seogo approve {code}` in a terminal; then call again with confirm=\"{code}\""
+            )
+        } else {
+            format!("{gate} needs the owner's approval: show this dry run to the owner and, once approved, call again with confirm=\"{code}\"")
+        });
         return Ok(preview);
+    }
+    if gated && terminal {
+        crate::approval::take(&ws.root, &code, gate)?;
     }
     let ctx = Context { root: &ws.root, audit_log: &cfg.write.audit_log, actor: &o.caller.actor, room: &o.caller.room, tool: o.tool, targets };
     let res = plan.apply(&ctx, || {

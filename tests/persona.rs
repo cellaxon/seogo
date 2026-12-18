@@ -102,6 +102,14 @@ fn delete_needs_confirmation_then_archives() {
     let token = v["confirm"].as_str().unwrap().to_string();
     let e = write::node_delete(&fx.ws, "0002", None, "left the company", false, &opts(&c, "node_delete", false, Some("wrong"))).unwrap();
     assert!(e["confirmation_required"].is_string());
+    // resending the code alone is not an approval (Fable M11)
+    let e = write::node_delete(&fx.ws, "0002", None, "left the company", false, &opts(&c, "node_delete", false, Some(&token))).unwrap_err();
+    assert!(e.contains("seogo approve"), "{e}");
+    assert!(!fx.read("people.jsonl").contains("\"op\": \"leave\", \"id\": \"0002\""));
+    // a person approves in a terminal (`seogo approve`), then the same code works once
+    let v = write::node_delete(&fx.ws, "0002", None, "left the company", false, &opts(&c, "node_delete", true, None)).unwrap();
+    assert!(v["approval"].as_str().unwrap().contains(&token), "{v}");
+    seogo::approval::approve(fx.root(), &token).unwrap();
     let v = write::node_delete(&fx.ws, "0002", None, "left the company", false, &opts(&c, "node_delete", false, Some(&token))).unwrap();
     assert_eq!(v["ok"], true, "{v}");
     assert!(fx.root().join("people/0002-bora/PROFILE.md").exists(), "archive keeps files");

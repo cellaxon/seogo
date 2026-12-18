@@ -61,6 +61,15 @@ pub struct Permissions {
     /// (e.g. "node_replace", "node_delete:purge", "resource_delete:purge").
     #[serde(default)]
     pub confirm: Vec<String>,
+    /// How `confirm` operations are approved: "terminal" (default; a person
+    /// runs `seogo approve <code>`) or "code" (resending the dry-run code is
+    /// enough; for setups without a terminal).
+    #[serde(default = "default_approval")]
+    pub approval: String,
+}
+
+fn default_approval() -> String {
+    "terminal".into()
 }
 
 fn default_reader() -> String {
