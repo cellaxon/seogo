@@ -47,14 +47,32 @@ pub fn expand(path: &str) -> String {
     p
 }
 
+/// The room token file (token -> room), read by the same rules for issuing
+/// and for checking a caller: the file must not be a link and every key
+/// must be a [`valid_token`]. A file that breaks these rules is refused as a
+/// whole; the error names the file and the line, never its text (it holds
+/// secrets).
 pub fn room_tokens(cfg: &Config) -> Result<BTreeMap<String, String>, String> {
     let Some(f) = &cfg.permissions.room_tokens_file else { return Ok(BTreeMap::new()) };
     let path = expand(f);
-    match std::fs::read_to_string(&path) {
-        Ok(t) => toml::from_str::<BTreeMap<String, String>>(&t).map_err(|e| format!("{path}: {e}")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(e) => Err(format!("{path}: {e}")),
+    refuse_link(std::path::Path::new(&path))?;
+    let text = match std::fs::read(&path) {
+        Ok(b) => String::from_utf8(b).map_err(|_| format!("{path}: not UTF-8; fix the room token file by hand"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(e) => return Err(format!("{path}: {e}")),
+    };
+    let map = toml::from_str::<BTreeMap<String, String>>(&text).map_err(|e| {
+        let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1);
+        format!("{path}: not a valid room token file{}; fix it by hand", line.map(|l| format!(" (line {l})")).unwrap_or_default())
+    })?;
+    let bad = map.keys().filter(|t| !valid_token(t)).count();
+    if bad > 0 {
+        return Err(format!(
+            "{path}: {bad} entr{} not a valid token (16 to 256 letters, digits, - or _); fix the room token file by hand",
+            if bad == 1 { "y is" } else { "ies are" }
+        ));
     }
+    Ok(map)
 }
 
 /// A token seogo accepts anywhere (server, room, client files): one line of
@@ -80,9 +98,6 @@ pub fn issue_room_token(cfg: &Config, room: &str) -> Result<String, String> {
     refuse_link(std::path::Path::new(&path))?;
     let _lock = crate::txn::lock_file(std::path::Path::new(&format!("{path}.lock")), crate::txn::LOCK_TIMEOUT)?;
     let mut map = room_tokens(cfg)?;
-    if map.keys().any(|t| !valid_token(t)) {
-        return Err(format!("{path}: holds a value that is not a token; fix it by hand"));
-    }
     if let Some((t, _)) = map.iter().find(|(_, r)| r.as_str() == room) {
         return Ok(t.clone());
     }

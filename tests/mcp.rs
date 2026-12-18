@@ -702,3 +702,47 @@ fn list_limits_are_checked_and_paging_always_moves_on() {
     assert_eq!(v["item_over_max_bytes"], true, "{v}");
     assert_eq!(v["next"]["offset"], 1, "{v}");
 }
+
+/// Re-review D: authentication reads room tokens by the same rules as
+/// issuing: a weak key is refused (not accepted as HR's token), a broken
+/// file or a linked one is refused, and no error shows the file's text.
+#[test]
+fn room_token_auth_uses_the_issuing_rules() {
+    let fx = common::fixture();
+    let cfg = fx.ws.config().unwrap();
+    let f = std::path::PathBuf::from(cfg.permissions.room_tokens_file.clone().unwrap());
+    let req = |tok: &'static str| seogo::perms::Request {
+        group: "persona",
+        node_type: Some("person"),
+        room: Some("HR"),
+        room_token: Some(tok),
+        actor: Some("t"),
+        write: true,
+    };
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, "weakkey = \"HR\"\n").unwrap();
+    let e = seogo::perms::authorize(&cfg, &req("weakkey")).unwrap_err();
+    assert!(!e.contains("weakkey"), "{e}");
+    assert!(e.contains("not a valid token"), "{e}");
+    // a broken file: the parser's message would quote the line
+    std::fs::write(&f, "Secret0123456789abcdef = \n").unwrap();
+    let e = seogo::perms::authorize(&cfg, &req("Secret0123456789abcdef")).unwrap_err();
+    assert!(!e.contains("Secret0123456789abcdef"), "{e}");
+    // a good file still works
+    let good = "Good0123456789abcdefXYZ";
+    std::fs::write(&f, format!("{good} = \"HR\"\n")).unwrap();
+    assert_eq!(seogo::perms::authorize(&cfg, &req("Good0123456789abcdefXYZ")).unwrap().role, "hr");
+    // a linked token file is refused
+    let real = f.with_file_name("real.toml");
+    std::fs::rename(&f, &real).unwrap();
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&real, &f).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&real, &f).is_ok();
+    if linked {
+        let e = seogo::perms::authorize(&cfg, &req("Good0123456789abcdefXYZ")).unwrap_err();
+        assert!(e.contains("link"), "{e}");
+    } else {
+        eprintln!("symlinks not permitted here; link case skipped");
+    }
+}
