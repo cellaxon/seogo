@@ -88,7 +88,9 @@ pub fn parse_legacy(text: &str, rel: &str, doc_tag: Option<&str>, sections: &BTr
 
 fn import_id(e: &Legacy) -> String {
     let day = if e.date.is_empty() { "00000000".to_string() } else { e.date.replace('-', "") };
-    format!("m{day}-{:08x}", util::fnv64(format!("{}\n{}", e.source, e.text).as_bytes()) as u32)
+    // 64 bits of SHA-256 over source and text: stable across runs (so a
+    // second import skips what the first one added) and without collisions
+    format!("m{day}-{}", &crate::txn::sha256(format!("{}\n{}", e.source, e.text).as_bytes())[..16])
 }
 
 /// Import legacy memory docs of every owner (or one owner/file) into the

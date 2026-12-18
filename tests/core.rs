@@ -99,3 +99,28 @@ fn task_names_differ_for_same_folder_names() {
     assert_ne!(a, b);
     assert!(a.starts_with("seogo-team_ws-") && a.len() == "seogo-team_ws-".len() + 6, "{a}");
 }
+
+/// Dates are real calendar days (leap years included).
+#[test]
+fn dates_are_calendar_days() {
+    for ok in ["2026-01-31", "2024-02-29", "2000-02-29", "2026-12-31"] {
+        assert!(seogo::util::is_date(ok), "{ok}");
+    }
+    for bad in ["2026-02-31", "2026-02-29", "1900-02-29", "2026-04-31", "2026-13-01", "2026-00-10", "2026-1-01"] {
+        assert!(!seogo::util::is_date(bad), "{bad}");
+    }
+}
+
+/// A new id in a file path (`people/{id}/`) is masked like the id in the
+/// content, so the dry run and the confirmed call get the same code.
+#[test]
+fn confirmation_codes_ignore_new_ids_in_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let code = |id: &str| {
+        let mut p = seogo::txn::Plan::default();
+        p.put(dir.path(), &format!("people/{id}/PROFILE.md"), Some(format!("id: {id}\n").into_bytes())).unwrap();
+        p.volatile(id);
+        p.confirm_token()
+    };
+    assert_eq!(code("01AAAAAAAAAAAAAAAAAAAAAAAA"), code("01BBBBBBBBBBBBBBBBBBBBBBBB"));
+}

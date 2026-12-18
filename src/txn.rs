@@ -213,7 +213,8 @@ impl Plan {
     pub fn confirm_token(&self) -> String {
         let mut s = String::new();
         for f in self.changed() {
-            s.push_str(&f.rel);
+            // a path can hold a new id too (`people/{id}/`)
+            s.push_str(&String::from_utf8_lossy(&self.masked(f.rel.as_bytes())));
             s.push('\0');
             s.push_str(&f.before.as_ref().map(|b| sha256(b)).unwrap_or_default());
             s.push('\0');
