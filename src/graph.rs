@@ -478,11 +478,20 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             SourceDef::Sections { path, levels } => {
                 let full = root.join(path);
                 let text = read_text(&full)?;
-                for (heading, level, body) in split_sections(&text, levels) {
-                    let mut fields = system_fields(path, &heading, &heading);
-                    fields.insert("heading".into(), Value::String(heading.clone()));
+                for (raw, level, body) in split_sections(&text, levels) {
+                    // `## Title {#anchor}`: the anchor is a stable id that survives
+                    // renaming the title; the title stays available as `heading`
+                    let (heading, id, body) = match section_anchor(&raw) {
+                        Some((title, anchor)) => {
+                            let body = body.replacen(&raw, &title, 1);
+                            (title, anchor, body)
+                        }
+                        None => (raw.clone(), raw.clone(), body),
+                    };
+                    let mut fields = system_fields(path, &id, &id);
+                    fields.insert("heading".into(), Value::String(heading));
                     fields.insert("level".into(), Value::from(level));
-                    upsert(g, &t.name, heading, fields, vec![Doc::new("body", path.clone(), body)]);
+                    upsert(g, &t.name, id, fields, vec![Doc::new("body", path.clone(), body)]);
                 }
             }
             SourceDef::Events(ev) => {
@@ -669,6 +678,18 @@ fn record_key(obj: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 /// Split Markdown into (heading, level, text) sections. Fenced code is skipped.
+/// `Title {#anchor}` -> (Title, anchor).
+fn section_anchor(heading: &str) -> Option<(String, String)> {
+    let h = heading.trim_end();
+    let rest = h.strip_suffix('}')?;
+    let at = rest.rfind("{#")?;
+    let anchor = &rest[at + 2..];
+    if anchor.is_empty() || !anchor.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return None;
+    }
+    Some((rest[..at].trim_end().to_string(), anchor.to_string()))
+}
+
 pub fn split_sections(text: &str, levels: &[usize]) -> Vec<(String, usize, String)> {
     let mut out: Vec<(String, usize, String)> = Vec::new();
     let mut fence = false;

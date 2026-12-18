@@ -116,3 +116,22 @@ fn new_ids_are_ulids_unless_numbered() {
     let r = write::node_create(&fx.ws, "person", fields(f), Map::new(), &opts(&c, "node_create", None)).unwrap();
     assert!(seogo::util::is_ulid(r["id"].as_str().unwrap()), "{r}");
 }
+
+#[test]
+fn section_anchors_are_stable_ids() {
+    let fx = common::fixture();
+    fx.write("GUIDE.md", "# Guide\n\n## Photo requests {#photos}\n\nUse the index.\n\n## Plain title\n\nText.\n");
+    let cfg = fx.read("seogo.toml");
+    fx.write(
+        "seogo.toml",
+        &format!("{cfg}\n[[types]]\nname = \"rule\"\naliases = [\"heading\"]\n[[types.sources]]\nkind = \"sections\"\npath = \"GUIDE.md\"\n"),
+    );
+    fx.ws.invalidate();
+    let r = tools::get(&fx.ws, "photos", Some("rule"), &[], &["body".into()]).unwrap();
+    assert_eq!(r["id"], "photos", "{r}");
+    assert_eq!(r["fields"]["heading"], "Photo requests");
+    assert!(r["text"]["body"].as_str().unwrap().starts_with("## Photo requests\n"), "{r}");
+    // the title still finds it; a section without an anchor keeps its title as id
+    assert_eq!(tools::get(&fx.ws, "Photo requests", Some("rule"), &[], &[]).unwrap()["id"], "photos");
+    assert_eq!(tools::get(&fx.ws, "Plain title", Some("rule"), &[], &[]).unwrap()["id"], "Plain title");
+}
