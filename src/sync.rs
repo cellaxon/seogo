@@ -138,7 +138,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
         report["message"] = json!(match reset {
             Ok(_) => format!(
-                "the changes from {up} together with this PC's commits do not pass check (see new_errors; for an id created on two PCs, give the one made here a new id). This PC is back at {} and nothing was pushed; fix it here, commit, and sync again",
+                "the changes from {up} together with this PC's commits do not pass check (see new_errors). This PC is back at {} and nothing was pushed. For an id created on two PCs, give the one made here a new id, commit and sync again; errors that come from {up} alone are fixed on the PC that made them",
                 &before[..before.len().min(12)]
             ),
             Err(e) => format!("the merged workspace does not pass check and going back to {before} failed ({e}); run `git reset --keep {before}` by hand"),
