@@ -1,4 +1,4 @@
-//! Configuration file model (`mdgraph.toml`).
+//! Configuration file model (`seogo.toml`).
 //!
 //! Everything that is specific to one workspace (folder layout, file names,
 //! node types, relations, roster rules, bundles) lives in the configuration.

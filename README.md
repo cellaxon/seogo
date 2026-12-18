@@ -95,6 +95,8 @@ Design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 
+Copyright (c) 2026 CELLAXON Inc. and seogo contributors.
+
 Licensed under either of
 
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))

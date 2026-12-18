@@ -5,6 +5,11 @@ Usage:
     python scripts/leakcheck.py            # scan every tracked + untracked (not ignored) file
     python scripts/leakcheck.py --staged   # scan files staged for commit (pre-commit hook)
     python scripts/leakcheck.py FILE...    # scan given files
+    python scripts/leakcheck.py --history  # scan author, committer and message of every commit reachable from HEAD
+
+--staged and --history also check commit identities: the only e-mail allowed there
+is the organisation's public contact address (or a noreply address), so personal
+names and addresses never enter the history. Deny-list entries apply to identities too.
 
 Checks (all files except LICENSE texts and Cargo.lock):
   * absolute local paths (drive letters, /Users/<name>, /home/<name>)
@@ -36,7 +41,7 @@ RULES = [
 ]
 HANGUL = re.compile("[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
 ORG_RE = re.compile(ORG, re.I)
-ORG_OK = re.compile(r"github\.com/" + ORG + r"/seogo", re.I)
+ORG_OK = re.compile(r"github\.com/" + ORG + r"/seogo|" + ORG.upper() + r" Inc\.")
 CLIENT_NAMES = re.compile(r"\b(?:orca|claude|codex|gemini|antigravity)\b", re.I)
 
 
@@ -62,11 +67,57 @@ def denylist():
     return [w.strip().lower() for w in p.read_text("utf8").splitlines() if len(w.strip()) >= 2 and not w.startswith("#")]
 
 
+IDENTITY_OK = re.compile(r"(?:contact@" + ORG + r"\.com|[^@\s<>]+@users\.noreply\.github\.com|noreply@[A-Za-z0-9.-]+)$", re.I)
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def check_identity(where, ident, deny, findings):
+    """ident = 'Name <mail>'; personal mail or deny-listed names are findings."""
+    for mail in EMAIL.findall(ident):
+        if not IDENTITY_OK.match(mail):
+            findings.append((where, 0, "personal e-mail in commit identity", "(hidden)"))
+    low = ident.lower()
+    if any(w in low for w in deny):
+        findings.append((where, 0, "deny-list entry in commit identity", "(hidden)"))
+
+
+def history(deny, findings):
+    out = subprocess.check_output(["git", "log", "HEAD", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x1e"], cwd=ROOT).decode("utf8")
+    for rec in out.split("\x1e"):
+        rec = rec.strip("\n")
+        if not rec:
+            continue
+        sha, author, committer, body = rec.split("\x00", 3)
+        where = "commit " + sha[:10]
+        check_identity(where, author, deny, findings)
+        check_identity(where, committer, deny, findings)
+        for n, line in enumerate(body.splitlines(), 1):
+            for name, rule in RULES:
+                if name == "e-mail":
+                    if any(not IDENTITY_OK.match(m) for m in EMAIL.findall(line)):
+                        findings.append((where, n, "e-mail in message", line))
+                elif rule.search(line):
+                    findings.append((where, n, name + " in message", line))
+            low = line.lower()
+            if any(w in low for w in deny):
+                findings.append((where, n, "deny-list entry in message", "(hidden)"))
+
+
 def main(argv):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     deny = denylist()
     findings = []
-    for path in files(argv):
+    if argv and argv[0] == "--history":
+        history(deny, findings)
+        argv = []
+        paths = []
+    else:
+        paths = files(argv)
+    if argv and argv[0] == "--staged":
+        for var in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
+            ident = subprocess.check_output(["git", "var", var], cwd=ROOT).decode("utf8").rsplit(">", 1)[0] + ">"
+            check_identity("pending commit", ident, deny, findings)
+    for path in paths:
         if not path.is_file() or path.name in SKIP:
             continue
         rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
