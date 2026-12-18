@@ -254,16 +254,19 @@ fn http_token_in_path_or_bearer_header_and_host_check() {
     assert_eq!(get(&format!("http://127.0.0.1:{port}")), 200);
     let (code, _) = raw(port, &format!("GET /bundle/{token}?name=room&target=Dev HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"));
     assert_eq!(code, 200);
-    // oversized bodies are refused
-    let big = "x".repeat(5 * 1024 * 1024);
-    let (code, _) = raw(
+    // oversized bodies are refused from the Content-Length header alone, before
+    // any of the body is read. So the client sends only the headers and waits
+    // (Expect: 100-continue, as curl does for large uploads): writing the body
+    // after the refusal hits a closed socket (EPIPE on Linux), and the reset that
+    // unread data causes can drop the 413 before the client reads it.
+    let (code, body) = raw(
         port,
         &format!(
-            "POST /mcp/{token} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{big}",
-            big.len()
+            "POST /mcp/{token} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+            seogo::server::MAX_BODY + 1
         ),
     );
-    assert_eq!(code, 413);
+    assert_eq!(code, 413, "{body}");
     drop(srv);
 }
 
