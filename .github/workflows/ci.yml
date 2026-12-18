@@ -16,6 +16,7 @@ jobs:
           python-version: "3.12"
       - run: python scripts/leakcheck.py
       - run: python scripts/leakcheck.py --history
+      - run: python scripts/test_leakcheck.py
   lint:
     runs-on: ubuntu-latest
     steps:

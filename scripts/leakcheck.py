@@ -23,6 +23,9 @@ Checks (all files except LICENSE texts and Cargo.lock):
   * every literal in a private deny-list file, case-insensitive:
     $SEOGO_LEAK_DENYLIST or .leak-denylist.txt (git-ignored; one entry per line,
     e.g. real names generated with `seogo aliases`)
+Findings name the place and the rule only, never the matching text, so a CI
+log does not repeat a secret. --staged reads the staged content (the index),
+not the working tree, so what is checked is what gets committed.
 Standard library only. Exit 1 on findings.
 """
 import os
@@ -31,12 +34,12 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(os.environ.get("SEOGO_LEAK_ROOT") or Path(__file__).resolve().parent.parent).resolve()
 SKIP = {"LICENSE-MIT", "LICENSE-APACHE", "Cargo.lock"}
 ORG = "cell" + "axon"  # split so this file does not flag itself
 RULES = [
     ("local path", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:[\\/](?![\\/])|/Users/[A-Za-z]|/home/[a-z]")),
-    ("credential", re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("credential", re.compile(r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])sk-(?:[A-Za-z0-9]+-){0,3}[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("e-mail", re.compile(r"[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net|invalid)\b|users\.noreply\.github\.com\b|noreply\.)[A-Za-z0-9-]+\.[A-Za-z.]{2,}")),
 ]
 HANGUL = re.compile("[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
@@ -50,13 +53,17 @@ def is_core(rel):
 
 
 def files(argv):
-    if argv and argv[0] == "--staged":
-        out = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], cwd=ROOT)
-    elif argv:
+    if argv:
         return [Path(a).resolve() for a in argv]
-    else:
-        out = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT)
+    out = subprocess.check_output(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=ROOT)
     return [ROOT / p for p in out.decode("utf8").split("\0") if p]
+
+
+def staged():
+    """(rel, bytes) of every staged file, read from the index (stage 0)."""
+    out = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"], cwd=ROOT)
+    for rel in (p for p in out.decode("utf8").split("\0") if p):
+        yield rel, subprocess.check_output(["git", "cat-file", "blob", ":0:" + rel], cwd=ROOT)
 
 
 def denylist():
@@ -75,10 +82,10 @@ def check_identity(where, ident, deny, findings):
     """ident = 'Name <mail>'; personal mail or deny-listed names are findings."""
     for mail in EMAIL.findall(ident):
         if not IDENTITY_OK.match(mail):
-            findings.append((where, 0, "personal e-mail in commit identity", "(hidden)"))
+            findings.append((where, 0, "personal e-mail in commit identity"))
     low = ident.lower()
     if any(w in low for w in deny):
-        findings.append((where, 0, "deny-list entry in commit identity", "(hidden)"))
+        findings.append((where, 0, "deny-list entry in commit identity"))
 
 
 def history(deny, findings):
@@ -95,12 +102,12 @@ def history(deny, findings):
             for name, rule in RULES:
                 if name == "e-mail":
                     if any(not IDENTITY_OK.match(m) for m in EMAIL.findall(line)):
-                        findings.append((where, n, "e-mail in message", line))
+                        findings.append((where, n, "e-mail in message"))
                 elif rule.search(line):
-                    findings.append((where, n, name + " in message", line))
+                    findings.append((where, n, name + " in message"))
             low = line.lower()
             if any(w in low for w in deny):
-                findings.append((where, n, "deny-list entry in message", "(hidden)"))
+                findings.append((where, n, "deny-list entry in message"))
     history_diffs(deny, findings)
 
 
@@ -123,10 +130,33 @@ def history_diffs(deny, findings):
         where = f"commit {sha} {rel}"
         for name, rule in RULES:
             if rule.search(line):
-                findings.append((where, 0, name + " in history", line))
+                findings.append((where, 0, name + " in history"))
         low = line.lower()
         if any(w in low for w in deny):
-            findings.append((where, 0, "deny-list entry in history", "(hidden)"))
+            findings.append((where, 0, "deny-list entry in history"))
+
+
+def scan(rel, data, deny, findings):
+    if Path(rel).name in SKIP or rel == ".leak-denylist.txt":
+        return
+    try:
+        text = data.decode("utf8")
+    except UnicodeDecodeError:
+        return  # binary
+    fixture = rel.startswith("tests/fixtures/")
+    for n, line in enumerate(text.splitlines(), 1):
+        for name, rule in RULES:
+            if rule.search(line):
+                findings.append((rel, n, name))
+        if HANGUL.search(line) and not fixture:
+            findings.append((rel, n, "non-fixture Hangul"))
+        if is_core(rel) and CLIENT_NAMES.search(line):
+            findings.append((rel, n, "client name in core"))
+        if ORG_RE.search(ORG_OK.sub("", line)):
+            findings.append((rel, n, "organisation name"))
+        low = line.lower()
+        if any(w in low for w in deny):
+            findings.append((rel, n, "deny-list entry"))
 
 
 def main(argv):
@@ -135,42 +165,25 @@ def main(argv):
     findings = []
     if argv and argv[0] == "--history":
         history(deny, findings)
-        argv = []
-        paths = []
-    else:
-        paths = files(argv)
-    if argv and argv[0] == "--staged":
+    elif argv and argv[0] == "--staged":
         for var in ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"):
             ident = subprocess.check_output(["git", "var", var], cwd=ROOT).decode("utf8").rsplit(">", 1)[0] + ">"
             check_identity("pending commit", ident, deny, findings)
-    for path in paths:
-        if not path.is_file() or path.name in SKIP:
-            continue
-        rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
-        if rel == ".leak-denylist.txt":
-            continue
-        try:
-            text = path.read_text("utf8")
-        except (UnicodeDecodeError, OSError):
-            continue  # binary
-        fixture = rel.startswith("tests/fixtures/")
-        for n, line in enumerate(text.splitlines(), 1):
-            for name, rule in RULES:
-                if rule.search(line):
-                    findings.append((rel, n, name, line))
-            if HANGUL.search(line) and not fixture:
-                findings.append((rel, n, "non-fixture Hangul", line))
-            if is_core(rel) and CLIENT_NAMES.search(line):
-                findings.append((rel, n, "client name in core", line))
-            if ORG_RE.search(ORG_OK.sub("", line)):
-                findings.append((rel, n, "organisation name", line))
-            low = line.lower()
-            for w in deny:
-                if w in low:
-                    findings.append((rel, n, "deny-list entry", "(hidden)"))
-                    break
-    for rel, n, name, line in findings:
-        print(f"{rel}:{n}: {name}: {line.strip()[:100]}")
+        for rel, data in staged():
+            scan(rel, data, deny, findings)
+    else:
+        for path in files(argv):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(ROOT).as_posix() if path.is_relative_to(ROOT) else str(path)
+            try:
+                data = path.read_bytes()
+            except OSError:
+                continue
+            scan(rel, data, deny, findings)
+    # the place and the rule only: the matching text never reaches a log
+    for rel, n, name in findings:
+        print(f"{rel}:{n}: {name}")
     print(f"leakcheck: {len(findings)} finding(s), deny-list entries: {len(deny)}")
     return 1 if findings else 0
 
