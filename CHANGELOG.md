@@ -106,6 +106,35 @@ First public version.
   `max_bytes` is returned with `item_over_max_bytes`.
 - The README quick start sets `SEOGO_TOKEN` and shows how to verify the
   installer; release workflow actions are pinned to commit SHAs.
+- Recovery, journal saves, memory stage files and local state files never
+  open an existing file: temporary files are created new under a random
+  name and renamed into place, so a file or hard link placed at a
+  temporary name is not written through. Backups and `journal.json` are
+  read only if they are plain files.
+- A rollback that cannot finish (during a write or during recovery) and any
+  journal already marked `rollback_failed` block every write, `seogo
+  commit` and the recovery at server start until a person removes the
+  folder; the error lists what was finished before it stopped, and `seogo
+  doctor` lists each blocking folder (see docs/write-guarantees.md).
+- `seogo commit` gives git the bytes to hash and the commit message on
+  standard input; it no longer writes `.seogo/local/expect-blob` or
+  `commit-msg.txt`.
+- Room tokens are checked by the same rules as they are issued: the token
+  file must not be a link, must parse and may hold only valid tokens;
+  otherwise it is refused as a whole and the error names the line, not the
+  text.
+- A Markdown memory store is listed in one walk that also collects listing
+  errors; a forced migration or `replace_all` stops on an incomplete
+  listing.
+- `seogo commit` compares index entries by mode and blob, refuses a
+  temporary index with any path it did not check (for example files inside
+  a deleted file that became a folder) and keeps a mode-only change staged
+  during the commit.
+- Rust API (no release had it before): `gitfiles::ensure` returns
+  `Option<String>` (the written text) instead of `bool`, and
+  `setup::ensure_blocks_in` returns `(file, text)` pairs instead of file
+  names. `memory::Backend` has `all_checked`. `txn::fault` exists only with
+  the test-only `fault-injection` feature.
 
 ### Added
 
@@ -190,8 +219,12 @@ First public version.
   shape and paths but cannot tell whether a person or another program wrote
   it. Keep `.seogo/local/` out of git (the managed `.gitignore` block does).
 - `seogo commit` resets the real index only for paths nobody changed
-  during the commit; there is still a short window between that check and
-  `git reset` in which a `git add` of the same path is overwritten.
+  (mode and blob) during the commit; there is still a short window between
+  that check and `git reset` in which a `git add` of the same path is
+  overwritten, and between the last temporary-index check and `git commit`.
+- On Windows a backup or journal that is a second hard link to another
+  file is read like a plain file (std has no stable link count there); it
+  is never written through. The audit log is appended in place.
 - A wiki workspace serves every `**/*.md` file in its sources to its
   readers; keep private drafts out of a served folder.
 - The memory group in `[permissions.roles]` gives add, update and forget

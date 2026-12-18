@@ -1070,6 +1070,7 @@ dependencies = [
  "rmcp",
  "rusqlite",
  "schemars",
+ "seogo",
  "serde",
  "serde_json",
  "sha2",

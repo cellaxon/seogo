@@ -461,8 +461,10 @@ pub fn check_local_chain(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Failure injection for tests (thread-local, so parallel tests do not see
-/// each other's). Not part of the public API.
+/// Failure injection for seogo's own tests (thread-local, so parallel tests
+/// do not see each other's). Only with the `fault-injection` feature, which
+/// only the test suite turns on; not part of the public API.
+#[cfg(feature = "fault-injection")]
 #[doc(hidden)]
 pub mod fault {
     use std::cell::RefCell;
@@ -499,6 +501,17 @@ pub mod fault {
                 None => false,
             }
         })
+    }
+}
+
+/// Without the `fault-injection` feature no step ever fails on purpose.
+#[cfg(not(feature = "fault-injection"))]
+pub(crate) mod fault {
+    #[inline(always)]
+    pub(crate) fn run(_point: &str) {}
+    #[inline(always)]
+    pub(crate) fn hit(_point: &str) -> bool {
+        false
     }
 }
 
