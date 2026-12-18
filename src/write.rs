@@ -619,15 +619,6 @@ fn dirty(root: &Path, path: &str) -> bool {
     git(root, &["status", "--porcelain", "--", path]).map(|s| !s.is_empty()).unwrap_or(true)
 }
 
-/// Hold `.seogo/write.lock` so writes and other commits wait.
-fn write_lock(root: &Path) -> Result<std::fs::File, String> {
-    let dir = root.join(".seogo");
-    std::fs::create_dir_all(&dir).map_err(|e| format!(".seogo: {e}"))?;
-    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("write.lock")).map_err(|e| format!("write lock: {e}"))?;
-    f.lock().map_err(|e| format!("write lock: {e}"))?;
-    Ok(f)
-}
-
 /// Commit the files seogo changed since the last `seogo commit`.
 ///
 /// A file is committed only if it still has the content seogo wrote and, before
@@ -637,7 +628,7 @@ fn write_lock(root: &Path) -> Result<std::fs::File, String> {
 /// built in a temporary index: the real index is never touched on failure.
 pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
-    let _lock = write_lock(&ws.root)?;
+    let _lock = txn::write_lock(&ws.root)?;
     let audit = ws.root.join(&cfg.write.audit_log);
     let state_path = ws.root.join(".seogo/commit-state.json");
     let state: Value = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));

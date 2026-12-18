@@ -181,15 +181,20 @@ impl Plan {
 
     /// Apply all changes or none. `verify` runs after the files are in place;
     /// if it fails everything is rolled back.
+    ///
+    /// Guarantee (see docs/write-guarantees.md): each file is replaced by an
+    /// atomic rename, so a reader sees the old or the new content, never a
+    /// partial file. Several files are not switched at once: a crash between
+    /// two renames leaves a mix, recorded in a journal under
+    /// `.seogo/local/txn/<id>/`, and the next write (or server start)
+    /// rolls it back from the backups before doing anything else.
     pub fn apply(&self, ctx: &Context, verify: impl FnOnce() -> Result<(), String>) -> Result<Value, String> {
         let changed = self.changed();
         if changed.is_empty() {
             return Ok(json!({"changed": []}));
         }
-        let seogo_dir = ctx.root.join(".seogo");
-        std::fs::create_dir_all(&seogo_dir).map_err(|e| format!(".seogo: {e}"))?;
-        let lock = OpenOptions::new().create(true).truncate(false).write(true).open(seogo_dir.join("write.lock")).map_err(|e| format!("write lock: {e}"))?;
-        lock.lock().map_err(|e| format!("write lock: {e}"))?;
+        let _lock = write_lock(ctx.root)?;
+        recover_locked(ctx.root, ctx.audit_log)?;
         // conflict check
         for f in &changed {
             let now = Self::read(ctx.root, &f.rel)?;
@@ -209,44 +214,47 @@ impl Plan {
                 d = x.parent().map(Path::to_path_buf);
             }
         }
-        // deepest first
         new_dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-        let remove_new_dirs = |dirs: &Vec<PathBuf>| {
-            for d in dirs {
-                let _ = std::fs::remove_dir(d);
-            }
-        };
-        // stage (unique per process and call, so two transactions never share a name)
         let stamp = unique_stamp();
-        let mut staged: Vec<(PathBuf, Option<PathBuf>, &FileChange)> = Vec::new();
-        let cleanup = |staged: &Vec<(PathBuf, Option<PathBuf>, &FileChange)>| {
-            for (_, tmp, _) in staged {
-                if let Some(t) = tmp {
-                    let _ = std::fs::remove_file(t);
+        let dir = txn_root(ctx.root).join(&stamp);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
+        let mut journal = Journal {
+            txn: stamp.clone(),
+            state: "staging".into(),
+            files: changed
+                .iter()
+                .enumerate()
+                .map(|(n, f)| JournalFile {
+                    path: f.rel.clone(),
+                    tmp: f.after.as_ref().map(|_| tmp_name(&f.rel, &stamp, n)),
+                    backup: f.before.as_ref().map(|_| n.to_string()),
+                    after: f.after.as_ref().map(|a| sha256(a)),
+                })
+                .collect(),
+            new_dirs: new_dirs.iter().filter_map(|d| d.strip_prefix(ctx.root).ok()).map(|d| d.to_string_lossy().replace('\\', "/")).collect(),
+        };
+        let abort = |j: &Journal, err: String| -> Result<Value, String> {
+            discard(ctx.root, &dir, j);
+            Err(err)
+        };
+        journal.save(&dir)?;
+        // stage new contents and copy old ones (the target is never missing)
+        for (f, jf) in changed.iter().zip(&journal.files) {
+            let path = safe_path(ctx.root, &f.rel)?;
+            if let (Some(data), Some(tmp)) = (&f.after, &jf.tmp) {
+                let parent = path.parent().unwrap();
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    return abort(&journal, format!("{}: {e}", parent.display()));
+                }
+                if let Err(e) = write_synced(&ctx.root.join(tmp), data) {
+                    return abort(&journal, format!("{tmp}: {e}"));
                 }
             }
-        };
-        for (n, f) in changed.iter().enumerate() {
-            let path = safe_path(ctx.root, &f.rel)?;
-            let tmp = match &f.after {
-                Some(data) => {
-                    let dir = path.parent().unwrap();
-                    if let Err(e) = std::fs::create_dir_all(dir) {
-                        cleanup(&staged);
-                        remove_new_dirs(&new_dirs);
-                        return Err(format!("{}: {e}", dir.display()));
-                    }
-                    let t = dir.join(format!(".seogo-tmp-{stamp}-{n}"));
-                    if let Err(e) = write_synced(&t, data) {
-                        cleanup(&staged);
-                        remove_new_dirs(&new_dirs);
-                        return Err(format!("{}: {e}", t.display()));
-                    }
-                    Some(t)
-                }
-                None => None,
-            };
-            staged.push((path, tmp, f));
+            if let (Some(before), Some(b)) = (&f.before, &jf.backup)
+                && let Err(e) = write_synced(&dir.join(b), before)
+            {
+                return abort(&journal, format!("backup of {}: {e}", f.rel));
+            }
         }
         // audit first: if the log cannot be written nothing changes
         let files: Vec<Value> = changed
@@ -256,47 +264,22 @@ impl Plan {
         let entry =
             json!({"time": util::now_rfc3339(), "txn": stamp, "actor": ctx.actor, "room": ctx.room, "tool": ctx.tool, "targets": ctx.targets, "files": files});
         if let Err(e) = append_audit(ctx.root, ctx.audit_log, &entry) {
-            cleanup(&staged);
-            remove_new_dirs(&new_dirs);
-            return Err(e);
+            return abort(&journal, e);
         }
-        // commit (keep backups for rollback)
-        let backup_dir = seogo_dir.join("txn").join(&stamp);
-        let mut done: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-        // returns the paths that could not be restored
-        let rollback = |done: &Vec<(PathBuf, Option<PathBuf>)>| -> Vec<String> {
-            let mut failed = Vec::new();
-            for (path, backup) in done.iter().rev() {
-                let r = match backup {
-                    Some(b) => std::fs::rename(b, path),
-                    None => match std::fs::remove_file(path) {
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                        r => r,
-                    },
-                };
-                if let Err(e) = r {
-                    failed.push(format!("{}: {e}", util::display_path(path)));
-                }
-            }
-            failed
-        };
+        journal.state = "committing".into();
+        if let Err(e) = journal.save(&dir) {
+            return abort(&journal, e);
+        }
+        // commit: one atomic rename (or remove) per file
         let mut failure: Option<String> = None;
-        for (i, (path, tmp, f)) in staged.iter().enumerate() {
-            let backup = if f.before.is_some() {
-                let b = backup_dir.join(i.to_string());
-                if let Err(e) = std::fs::create_dir_all(&backup_dir).and_then(|_| std::fs::rename(path, &b)) {
-                    failure = Some(format!("{}: {e}", f.rel));
-                    break;
-                }
-                Some(b)
-            } else {
-                None
+        for jf in &journal.files {
+            let path = ctx.root.join(&jf.path);
+            let r = match &jf.tmp {
+                Some(t) => std::fs::rename(ctx.root.join(t), &path),
+                None => std::fs::remove_file(&path),
             };
-            done.push((path.clone(), backup));
-            if let Some(t) = tmp
-                && let Err(e) = std::fs::rename(t, path)
-            {
-                failure = Some(format!("{}: {e}", f.rel));
+            if let Err(e) = r {
+                failure = Some(format!("{}: {e}", jf.path));
                 break;
             }
         }
@@ -306,22 +289,177 @@ impl Plan {
             failure = Some(format!("verification failed, rolled back: {e}"));
         }
         if let Some(err) = failure {
-            let failed = rollback(&done);
-            cleanup(&staged);
-            let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": failed.is_empty()});
-            let _ = append_audit(ctx.root, ctx.audit_log, &note);
-            if !failed.is_empty() {
-                // never delete the only copy of the old content
-                return Err(format!("{err}; rollback incomplete ({}), backup kept in {}", failed.join("; "), util::display_path(&backup_dir)));
-            }
-            remove_new_dirs(&new_dirs);
-            let _ = std::fs::remove_dir_all(&backup_dir);
-            return Err(err);
+            return Err(match roll_back(ctx.root, ctx.audit_log, &dir, &mut journal, false) {
+                Ok(()) => err,
+                Err(kept) => format!("{err}; {kept}"),
+            });
         }
-        let _ = std::fs::remove_dir_all(&backup_dir);
-        let _ = std::fs::remove_dir(seogo_dir.join("txn"));
+        // the commit point: the journal folder goes away
+        let _ = std::fs::remove_dir_all(&dir);
         Ok(json!({"changed": files}))
     }
+}
+
+/// Per-PC state folder (never committed): locks, journals, commit state.
+pub fn local_dir(root: &Path) -> PathBuf {
+    root.join(".seogo").join("local")
+}
+
+fn txn_root(root: &Path) -> PathBuf {
+    local_dir(root).join("txn")
+}
+
+/// How long writers wait for the write lock.
+pub const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Take an exclusive lock on `path`, waiting up to `timeout`. The error
+/// names the lock file so a stuck holder can be found.
+pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::File, String> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", util::display_path(d)))?;
+    }
+    let f = OpenOptions::new().create(true).truncate(false).write(true).open(path).map_err(|e| format!("{}: {e}", util::display_path(path)))?;
+    let start = std::time::Instant::now();
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < timeout => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "timed out after {}s waiting for lock {} (another seogo write or commit is running)",
+                    timeout.as_secs(),
+                    util::display_path(path)
+                ));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", util::display_path(path))),
+        }
+    }
+}
+
+/// The workspace write lock (`.seogo/local/write.lock`), shared by writes and commits.
+pub fn write_lock(root: &Path) -> Result<std::fs::File, String> {
+    lock_file(&local_dir(root).join("write.lock"), LOCK_TIMEOUT)
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Journal {
+    txn: String,
+    /// staging | committing | rollback_failed
+    state: String,
+    files: Vec<JournalFile>,
+    new_dirs: Vec<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct JournalFile {
+    path: String,
+    /// Workspace-relative staged file (None = delete).
+    tmp: Option<String>,
+    /// Backup name inside the journal folder (None = file was new).
+    backup: Option<String>,
+    /// Hash of the new content (None = delete).
+    after: Option<String>,
+}
+
+impl Journal {
+    fn save(&self, dir: &Path) -> Result<(), String> {
+        let p = dir.join("journal.json");
+        let t = dir.join("journal.json.tmp");
+        write_synced(&t, serde_json::to_string(self).unwrap().as_bytes())
+            .and_then(|_| std::fs::rename(&t, &p))
+            .map_err(|e| format!("{}: {e}", util::display_path(&p)))
+    }
+}
+
+fn tmp_name(rel: &str, stamp: &str, n: usize) -> String {
+    let dir = rel.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
+    format!("{dir}.seogo-tmp-{stamp}-{n}")
+}
+
+/// Drop a transaction that changed nothing yet.
+fn discard(root: &Path, dir: &Path, j: &Journal) {
+    for f in &j.files {
+        if let Some(t) = &f.tmp {
+            let _ = std::fs::remove_file(root.join(t));
+        }
+    }
+    for d in &j.new_dirs {
+        let _ = std::fs::remove_dir(root.join(d));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Put every file of a committing transaction back to its old content.
+fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovered: bool) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for f in j.files.iter().rev() {
+        let path = root.join(&f.path);
+        let r = match &f.backup {
+            // copy back through a temporary file so the target is replaced atomically
+            Some(b) => {
+                let t = root.join(tmp_name(&f.path, &j.txn, usize::MAX));
+                std::fs::copy(dir.join(b), &t).and_then(|_| std::fs::rename(&t, &path))
+            }
+            // a new file: remove it only if it still holds what this transaction wrote
+            None => match std::fs::read(&path) {
+                Ok(d) if Some(sha256(&d)) == f.after => std::fs::remove_file(&path),
+                Ok(_) => Err(std::io::Error::other("changed after the transaction; left in place")),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            },
+        };
+        if let Err(e) = r {
+            failed.push(format!("{}: {e}", f.path));
+        }
+        if let Some(t) = &f.tmp {
+            let _ = std::fs::remove_file(root.join(t));
+        }
+    }
+    let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": failed.is_empty(), "recovered": recovered});
+    let _ = append_audit(root, audit_log, &note);
+    if failed.is_empty() {
+        for d in &j.new_dirs {
+            let _ = std::fs::remove_dir(root.join(d));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        Ok(())
+    } else {
+        // never delete the only copy of the old content
+        j.state = "rollback_failed".into();
+        let _ = j.save(dir);
+        Err(format!("rollback incomplete ({}), backup kept in {}", failed.join("; "), util::display_path(dir)))
+    }
+}
+
+/// Finish transactions a crash left behind: staging ones are dropped,
+/// committing ones are rolled back. Failed rollbacks are left for a person
+/// (`seogo check` lists them). Returns what was done.
+pub fn recover(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
+    let _lock = write_lock(root)?;
+    recover_locked(root, audit_log)
+}
+
+fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return Ok(out) };
+    let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    for dir in dirs {
+        let Ok(text) = std::fs::read_to_string(dir.join("journal.json")) else { continue };
+        let Ok(mut j) = serde_json::from_str::<Journal>(&text) else { continue };
+        match j.state.as_str() {
+            "staging" => {
+                discard(root, &dir, &j);
+                out.push(format!("{}: dropped (nothing was written)", j.txn));
+            }
+            "committing" => match roll_back(root, audit_log, &dir, &mut j, true) {
+                Ok(()) => out.push(format!("{}: rolled back", j.txn)),
+                Err(e) => out.push(format!("{}: {e}", j.txn)),
+            },
+            _ => {}
+        }
+    }
+    Ok(out)
 }
 
 fn unique_stamp() -> String {
@@ -338,12 +476,11 @@ fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
-/// Backup folders left by an interrupted or failed rollback (`.seogo/txn/*`).
-/// `seogo check` reports them; the files inside are the old contents.
+/// Transactions left by a crash or a failed rollback (`.seogo/local/txn/*`).
+/// `seogo check` reports them; the backups inside hold the old contents.
 pub fn leftovers(root: &Path) -> Vec<String> {
-    let mut out: Vec<String> = std::fs::read_dir(root.join(".seogo").join("txn"))
-        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| util::display_path(&e.path())).collect())
-        .unwrap_or_default();
+    let mut out: Vec<String> =
+        std::fs::read_dir(txn_root(root)).map(|rd| rd.filter_map(|e| e.ok()).map(|e| util::display_path(&e.path())).collect()).unwrap_or_default();
     out.sort();
     out
 }

@@ -764,6 +764,12 @@ fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
 pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, allow_hooks: bool) -> Result<(), String> {
     let cfg = ws.config()?;
     let port = port.unwrap_or(cfg.server.port);
+    // finish transactions a crash left behind (only when writes are on)
+    if cfg.write.enabled {
+        for r in crate::txn::recover(&ws.root, &cfg.write.audit_log)? {
+            eprintln!("seogo: recovered transaction {r}");
+        }
+    }
     let ws = Arc::new(ws);
     // warm up (fails fast on a broken config)
     ws.snapshot()?;

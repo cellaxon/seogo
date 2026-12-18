@@ -36,7 +36,7 @@ fn failed_rollback_keeps_backup() {
         })
         .unwrap_err();
     assert!(err.contains("backup kept"), "{err}");
-    let txn_dir = root.join(".seogo/txn");
+    let txn_dir = root.join(".seogo/local/txn");
     let kept: Vec<_> = std::fs::read_dir(&txn_dir).unwrap().collect();
     assert_eq!(kept.len(), 1, "backup folder must survive");
     let backup = kept[0].as_ref().unwrap().path().join("0");
@@ -373,4 +373,86 @@ fn link_resources_respect_protected_paths_and_size_limit() {
     fx.write("people/0003-cy/face.webp", &"y".repeat(2000));
     let v = write::resource_get(&fx.ws, &id).unwrap();
     assert!(v["hash_ok"].is_null() && v["hash_skipped"].as_str().unwrap().contains("limit"), "{v}");
+}
+
+// ------------------------------------------------------------------ journal and recovery (Fable H3)
+
+/// A crash in the middle of a transaction (here: a panic during verify) is
+/// rolled back by the next write from the journal.
+#[test]
+fn crashed_transaction_is_rolled_back_from_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("a.md"), "old a\n").unwrap();
+    std::fs::write(root.join("gone.md"), "keep me\n").unwrap();
+    let mut plan = Plan::default();
+    plan.put(root, "a.md", Some(b"new a\n".to_vec())).unwrap();
+    plan.put(root, "sub/dir/b.md", Some(b"new b\n".to_vec())).unwrap();
+    plan.put(root, "gone.md", None).unwrap();
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || panic!("power cut"))));
+    assert!(crash.is_err());
+    // the crash left the new contents and a committing journal
+    assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "new a\n");
+    assert!(!root.join("gone.md").exists());
+    assert_eq!(txn::leftovers(root).len(), 1);
+    // the next write recovers first
+    let mut next = Plan::default();
+    next.put(root, "c.md", Some(b"c\n".to_vec())).unwrap();
+    next.apply(&ctx(root), || Ok(())).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "old a\n");
+    assert_eq!(std::fs::read_to_string(root.join("gone.md")).unwrap(), "keep me\n");
+    assert!(!root.join("sub").exists(), "new folders removed");
+    assert!(txn::leftovers(root).is_empty());
+    let log = std::fs::read_to_string(root.join(".seogo/audit.jsonl")).unwrap();
+    assert!(log.lines().any(|l| l.contains("\"recovered\":true")), "{log}");
+    // no staged temp files are left anywhere
+    let stray: Vec<_> = walk(root).into_iter().filter(|p| p.contains(".seogo-tmp-")).collect();
+    assert!(stray.is_empty(), "{stray:?}");
+}
+
+/// A new file someone changed after the crash is not deleted by recovery.
+#[test]
+fn recovery_keeps_files_changed_after_the_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut plan = Plan::default();
+    plan.put(root, "n.md", Some(b"seogo\n".to_vec())).unwrap();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || panic!("crash"))));
+    std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
+    let r = txn::recover(root, ".seogo/audit.jsonl").unwrap();
+    assert!(r[0].contains("rollback incomplete"), "{r:?}");
+    assert_eq!(std::fs::read_to_string(root.join("n.md")).unwrap(), "a person typed this\n");
+    assert_eq!(txn::leftovers(root).len(), 1, "left for a person");
+    // a failed rollback is not retried by later writes
+    let mut next = Plan::default();
+    next.put(root, "m.md", Some(b"m\n".to_vec())).unwrap();
+    next.apply(&ctx(root), || Ok(())).unwrap();
+    assert_eq!(std::fs::read_to_string(root.join("n.md")).unwrap(), "a person typed this\n");
+}
+
+/// Waiting for the write lock has a limit and names the lock file.
+#[test]
+fn lock_wait_times_out_with_the_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("x.lock");
+    let _held = txn::lock_file(&p, std::time::Duration::from_secs(1)).unwrap();
+    // a second handle in the same process conflicts like another process would
+    let e = txn::lock_file(&p, std::time::Duration::from_millis(100)).unwrap_err();
+    assert!(e.contains("timed out") && e.contains("x.lock"), "{e}");
+}
+
+fn walk(root: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p.to_string_lossy().to_string());
+            }
+        }
+    }
+    out
 }
