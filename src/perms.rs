@@ -121,7 +121,9 @@ pub fn authorize(cfg: &Config, r: &Request) -> Result<Caller, String> {
     let def = p.roles.iter().find(|x| x.name == role);
     let allowed = match def {
         Some(d) => {
-            d.groups.iter().any(|g| g == r.group) && (r.node_type.is_none() || d.types.is_empty() || d.types.iter().any(|t| Some(t.as_str()) == r.node_type))
+            // `types` limits what a role may write; reads see every type
+            d.groups.iter().any(|g| g == r.group)
+                && (!r.write || r.node_type.is_none() || d.types.is_empty() || d.types.iter().any(|t| Some(t.as_str()) == r.node_type))
         }
         // no roles configured: reads only
         None => r.group == "read",

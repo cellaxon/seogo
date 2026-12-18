@@ -28,7 +28,8 @@ First public version.
 - Storage rules: a git rule inside an excluded folder, a git rule before an
   lfs rule and extensions in any case now behave as the rules say; the scan
   skips `[settings] exclude` folders that no rule names.
-- Read tools use the role of the room a connection is bound to; the memory
+- Read tools use the role of the room a connection is bound to (a role's
+  `types` limit only its writes, as documented); the memory
   service is rebuilt when any `[memory]` setting or the time zone changes;
   `workspace_types` lists the memory owner relation (`about`).
 - Person fields and documents are refused when they look like a secret;

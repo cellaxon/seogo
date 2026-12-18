@@ -489,6 +489,9 @@ fn http_connections_can_be_bound_to_a_room() {
     let fx = common::fixture();
     let cfg = fx.ws.config().unwrap();
     let hr = seogo::perms::issue_room_token(&cfg, "HR").unwrap();
+    let toml = fx.read("seogo.toml").replacen("name = \"member\"\ngroups = [\"read\", \"memory\"]", "name = \"member\"\ngroups = [\"memory\"]", 1);
+    assert!(toml.contains("groups = [\"memory\"]"));
+    fx.write("seogo.toml", &toml);
     let (_srv, port, token) = start_http(&fx);
     let names = |v: &Value| v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     // unbound: everything configured is listed
@@ -499,11 +502,12 @@ fn http_connections_can_be_bound_to_a_room() {
     let r = s.request("tools/call", json!({"name": "node_update", "arguments": {"id": "0002", "docs": {"NOTES.md": "bound\n"}, "actor": "a"}}));
     assert_ne!(r["result"]["isError"], true, "{r}");
     assert_eq!(fx.read("people/0002-bora/NOTES.md"), "bound\n");
-    // reads use the bound room's role too: hr may read only persons
+    // reads use the bound room's role too: the default role here cannot read,
+    // HR can (and `types` limits only its writes)
     let r = s.request("tools/call", json!({"name": "node_query", "arguments": {"type": "room"}}));
-    assert!(r.to_string().contains("may not use read tools on room"), "{r}");
-    let r = plain.request("tools/call", json!({"name": "node_query", "arguments": {"type": "room"}}));
     assert_ne!(r["result"]["isError"], true, "{r}");
+    let r = plain.request("tools/call", json!({"name": "node_query", "arguments": {"type": "room"}}));
+    assert!(r.to_string().contains("may not use read tools"), "{r}");
     // a different room in the arguments is refused
     let r = s.request("tools/call", json!({"name": "memory_add", "arguments": {"id": "0002", "text": "x", "room": "Dev", "actor": "a"}}));
     assert!(r.to_string().contains("differs from the identity bound"), "{r}");
