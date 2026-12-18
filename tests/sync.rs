@@ -238,7 +238,7 @@ fn cli_push_needs_confirmation() {
 
 /// A person's uncommitted edit of .gitattributes is never swept into the
 /// block commit; a rename is reported by its new name; memory lock files
-/// never show up in git (Neon N-7).
+/// never show up in git.
 #[test]
 fn sync_never_commits_a_persons_gitattributes_edit() {
     let (fx, _b, _t) = two_pcs();

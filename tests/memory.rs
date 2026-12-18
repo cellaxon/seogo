@@ -365,7 +365,7 @@ fn review_lists_recent_changes() {
 }
 
 /// A workspace without a [write] table (e.g. `seogo init` with memory-only
-/// access) still audits memory writes, so `seogo commit` commits them (Neon N-3).
+/// access) still audits memory writes, so `seogo commit` commits them.
 #[test]
 fn memory_writes_are_committed_without_a_write_table() {
     let fx = common::fixture();
@@ -395,7 +395,7 @@ fn memory_writes_are_committed_without_a_write_table() {
 }
 
 /// `seogo memory add` can send a room token (--room-token or
-/// SEOGO_ROOM_TOKEN) for a room that needs one (Neon N-8).
+/// SEOGO_ROOM_TOKEN) for a room that needs one.
 #[test]
 fn cli_memory_add_sends_the_room_token() {
     let fx = common::fixture();
@@ -425,7 +425,7 @@ fn cli_memory_add_sends_the_room_token() {
 /// An update in append mode changes two files (the old entry is archived,
 /// the new one added). If the second cannot be written, the first gets its
 /// old content back: no entry is left "superseded by" one that does not
-/// exist (Neon N-10).
+/// exist.
 #[test]
 fn markdown_multi_file_writes_are_all_or_nothing() {
     let d = tempfile::tempdir().unwrap();

@@ -31,7 +31,7 @@ fn init_generates_valid_configs() {
             assert!(cfg.permissions.require_room && cfg.permissions.confirm.contains(&"node_end".to_string()));
         }
         assert_eq!(cfg.schema_version, Some(seogo::config::SCHEMA_VERSION));
-        assert!(std::fs::read_to_string(d.path().join(".gitignore")).unwrap().contains("/.seogo/local/"), "M7: per-PC state is ignored");
+        assert!(std::fs::read_to_string(d.path().join(".gitignore")).unwrap().contains("/.seogo/local/"), "per-PC state is ignored");
         assert!(server::init_with(d.path(), &mut std::io::Cursor::new(Vec::new()), &mut Vec::new()).is_err(), "never overwrites");
     }
 }
@@ -297,7 +297,7 @@ fn commit_tracks_audit_ids_and_git_status() {
     assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
 }
 
-/// M5/M7: a newer config is refused; check warns when the version is missing
+/// A newer config is refused; check warns when the version is missing
 /// or per-PC state is not ignored by git.
 #[test]
 fn schema_version_and_ignored_local_state() {
@@ -318,7 +318,7 @@ fn schema_version_and_ignored_local_state() {
 }
 
 /// A limit smaller than one character still moves on, so paging always ends
-/// (Neon N-11).
+///.
 #[test]
 fn text_parts_always_advance_on_multibyte_text() {
     // Korean text: three bytes per character
@@ -343,7 +343,7 @@ fn text_parts_always_advance_on_multibyte_text() {
 
 /// What `seogo init` generates can actually be used: full access without
 /// rooms lets the single user write nodes, resources and the wiki; the wiki
-/// preset has no memory-only level (Neon N-12).
+/// preset has no memory-only level.
 #[test]
 fn init_full_access_without_rooms_can_write() {
     let d = tempfile::tempdir().unwrap();

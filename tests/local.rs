@@ -1,4 +1,4 @@
-//! Per-PC local config: hooks never come from the repository (Fable H5).
+//! Per-PC local config: hooks never come from the repository.
 mod common;
 
 #[test]

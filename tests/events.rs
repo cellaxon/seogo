@@ -1,4 +1,4 @@
-//! Event logs merged from several PCs (Fable M13): event ids, recorded
+//! Event logs merged from several PCs: event ids, recorded
 //! time, replay order, effective dates and id collisions.
 
 mod common;

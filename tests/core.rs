@@ -71,7 +71,7 @@ fn related_follows_relations() {
 }
 
 /// Leaving out [write] or [permissions] gives the documented defaults, not
-/// empty strings (Neon N-3).
+/// empty strings.
 #[test]
 fn omitted_tables_get_their_documented_defaults() {
     let cfg: seogo::config::Config = toml::from_str("schema_version = 1\n").unwrap();

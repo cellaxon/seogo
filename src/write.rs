@@ -160,7 +160,7 @@ fn event(plan: &mut Plan, ev: &EventsDef, date: &str, op: &str, key: &str, field
     e
 }
 
-/// Check the fields a caller wants to write into an event (Fable H1).
+/// Check the fields a caller wants to write into an event.
 /// The op, key, order (date), status and folder fields and `_`-prefixed
 /// fields belong to seogo and are never taken from the caller; values are
 /// one-line scalars; a configured schema limits names and values.

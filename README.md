@@ -20,6 +20,8 @@ irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
 
 Or build from source: `cargo install --locked --path .`
 
+Release files carry GitHub build attestations: `gh attestation verify <file> --repo github.com/cellaxon/seogo`.
+
 **2. Describe your folder** (asks a few questions, writes `seogo.toml`; read-only by default)
 
 ```sh

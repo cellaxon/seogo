@@ -1,6 +1,6 @@
 # seogo design
 
-Status: draft for review. Nothing here is final until the maintainers approve it.
+Status: describes seogo 0.1.0. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
 
 ## 1. Product definition
 

@@ -60,7 +60,7 @@ fn rollback_is_audited() {
     assert!(!root.join("b.md").exists());
 }
 
-// ------------------------------------------------------------------ resources (C-1)
+// ------------------------------------------------------------------ resources
 
 use seogo::perms::Caller;
 use seogo::write;
@@ -194,7 +194,7 @@ fn event_sourced_nodes_are_never_purged() {
     assert!(fx.root().join("people/0003-cy/PROFILE.md").exists());
 }
 
-// ------------------------------------------------------------------ dormant state (C-3)
+// ------------------------------------------------------------------ dormant state
 
 #[test]
 fn updating_a_dormant_node_keeps_it_dormant() {
@@ -234,7 +234,7 @@ fn suspend_and_resume_carry_no_fields_and_dormant_cannot_be_reopened() {
     }
 }
 
-// ------------------------------------------------------------------ cache and paths (C-4, C-5)
+// ------------------------------------------------------------------ cache and paths
 
 #[test]
 fn external_wiki_edits_are_seen() {
@@ -270,7 +270,7 @@ fn protected_paths_match_whole_segments_after_normalising() {
     assert!(g(".tool/../other/mem").is_ok());
 }
 
-// ------------------------------------------------------------------ event fields (Fable H1)
+// ------------------------------------------------------------------ event fields
 
 /// Fields must not override the op, the target id, the date, the status or the folder.
 #[test]
@@ -321,7 +321,7 @@ fn field_values_follow_the_schema() {
     assert_eq!(v["fields"]["name"], "Cy Young Jr", "{v}");
 }
 
-// ------------------------------------------------------------------ protected paths and hashing (Fable H2)
+// ------------------------------------------------------------------ protected paths and hashing
 
 #[test]
 fn protected_paths_are_never_written() {
@@ -378,7 +378,7 @@ fn link_resources_respect_protected_paths_and_size_limit() {
     assert!(v["hash_ok"].is_null() && v["hash_skipped"].as_str().unwrap().contains("limit"), "{v}");
 }
 
-// ------------------------------------------------------------------ journal and recovery (Fable H3)
+// ------------------------------------------------------------------ journal and recovery
 
 /// A crash in the middle of a transaction (here: a panic during verify) is
 /// rolled back by the next write from the journal.
@@ -477,7 +477,7 @@ fn walk(root: &std::path::Path) -> Vec<String> {
     out
 }
 
-// ------------------------------------------------------------------ write targets (Fable H8)
+// ------------------------------------------------------------------ write targets
 
 /// Writes need an exact id or alias; a partial name is refused with candidates,
 /// and the result names the resolved target. Reads still accept partial names.
@@ -501,7 +501,7 @@ fn writes_resolve_only_exact_ids_and_aliases() {
     assert_eq!(r["target"]["id"], "0002", "{r}");
 }
 
-// ------------------------------------------------------------------ human approval (Fable M11)
+// ------------------------------------------------------------------ human approval
 
 /// An approval is used once, is bound to its operation, and "code" mode keeps
 /// the old resend-the-code behaviour for setups without a terminal.
@@ -526,7 +526,7 @@ fn approvals_are_one_time_and_bound_to_the_operation() {
     assert_eq!(v["ok"], true, "{v}");
 }
 
-// ------------------------------------------------------------------ review 3 (Neon N-2)
+// ------------------------------------------------------------------ approval codes and related checks
 
 /// With `recorded` and `event_id` in the event log (new on every call) the
 /// approved dry run and the real call still get the same code, in both
@@ -592,7 +592,7 @@ fn approved_resource_purge_runs() {
 /// Gate names are checked when the config loads: the current tool names
 /// work, the old names still work (check warns), anything else is an error;
 /// so is an unknown approval mode, group or role, and a bundle wrap loop
-/// (Neon N-5, N-14).
+///.
 #[test]
 fn permission_settings_are_validated() {
     let fx = common::fixture();
@@ -629,7 +629,7 @@ fn permission_settings_are_validated() {
 }
 
 /// A bundle that wraps itself through other bundles is refused when the
-/// config loads instead of overflowing the stack later (Neon N-14).
+/// config loads instead of overflowing the stack later.
 #[test]
 fn bundle_wrap_loops_are_refused() {
     let fx = common::fixture();
@@ -646,7 +646,7 @@ fn bundle_wrap_loops_are_refused() {
 /// Copy sources inside the workspace are never taken from protected paths,
 /// whether named relatively or absolutely; a config file given with
 /// --config inside the workspace is protected too; Windows device names and
-/// names ending in a dot or space are refused (Neon N-4).
+/// names ending in a dot or space are refused.
 #[test]
 fn copies_never_read_protected_paths_and_custom_configs_are_protected() {
     let fx = common::fixture();
@@ -712,7 +712,7 @@ fn short_names_and_ignorable_characters_never_reach_protected_paths() {
 
 /// `seogo commit` rolls back a write a crash left half done before it
 /// commits anything, so a half-applied transaction never reaches git
-/// (Neon N-6).
+///.
 #[test]
 fn commit_recovers_crashed_transactions_first() {
     let fx = common::fixture();

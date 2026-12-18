@@ -239,7 +239,7 @@ fn mirror_copies_excluded_files_both_ways_and_never_overwrites() {
 
 /// `seogo doctor` and the `seogo setup` plan never run a command from the
 /// committed setup.toml (a clone or pull could plant one); only
-/// `seogo setup --apply` does (Neon N-1).
+/// `seogo setup --apply` does.
 #[test]
 fn doctor_and_plan_never_run_setup_toml_commands() {
     let fx = common::fixture();
@@ -301,7 +301,7 @@ fn attr(root: &Path, rel: &str, name: &str) -> String {
 
 /// The generated blocks agree with the rules where git's own rules differ:
 /// a git rule inside an excluded folder, a git rule before an lfs rule, and
-/// extensions in another case on a case-sensitive file system (Neon N-9).
+/// extensions in another case on a case-sensitive file system.
 #[test]
 fn generated_blocks_handle_reincludes_lfs_overrides_and_case() {
     let fx = common::fixture();
@@ -356,7 +356,7 @@ store = "exclude"
 }
 
 /// The storage scan skips build folders from [settings] exclude (not those a
-/// rule names); sizes and versions are parsed safely (Neon N-9, N-15, N-17).
+/// rule names); sizes and versions are parsed safely.
 #[test]
 fn scan_skips_excluded_folders_and_parsing_is_safe() {
     let fx = common::fixture();

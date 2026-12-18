@@ -23,6 +23,17 @@ Thanks for helping. A few rules keep this public repository safe and the code si
   files directly.
 - Workspace-specific behaviour belongs in configuration, templates and presets, not in code.
 
+## Releases (maintainers)
+
+1. `scripts/leakcheck.py` and `scripts/leakcheck.py --history` report nothing.
+2. Push only `main` and the release tag by name (`git push origin main`, `git push origin
+   v<version>`). Never `--all`, `--mirror` or `--tags`: local review branches and tool
+   checkpoint refs must not leave the machine.
+3. After the release workflow finishes, follow the README install steps on a clean Windows,
+   macOS and Linux machine once (`install.sh` / `install.ps1`, `seogo --version`,
+   `seogo init`, `seogo check`) and verify one artifact with
+   `gh attestation verify <file> --repo github.com/cellaxon/seogo`.
+
 ## License
 
 By contributing you agree that your contributions are dual licensed under MIT OR Apache-2.0,

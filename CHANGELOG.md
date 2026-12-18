@@ -6,7 +6,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 First public version.
 
-### Changed before the first release (third review)
+### Changed before the first release
 
 - `[permissions] confirm` uses the tool names (`node_update:replace`,
   `node_end`, `node_end:purge`, `wiki_page_create`, ...); the old names

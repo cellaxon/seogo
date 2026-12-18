@@ -573,7 +573,7 @@ fn cli_refuses_unknown_options_and_calls_tools() {
     assert_eq!(v["ok"], false, "{v}");
 }
 
-/// M14: the DESIGN tool table names exactly the tools the server has.
+/// The DESIGN tool table names exactly the tools the server has.
 #[test]
 fn design_tool_table_matches_the_server() {
     let fx = common::fixture();
@@ -587,7 +587,7 @@ fn design_tool_table_matches_the_server() {
     assert_eq!(listed, have);
 }
 
-// ------------------------------------------------------------------ review 3 (N-3)
+// ------------------------------------------------------------------ writes without a [write] table
 
 fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
     let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
