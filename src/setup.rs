@@ -53,7 +53,7 @@ pub struct SetupServer {
 }
 
 /// A client registration, as argv lists. Placeholders: {exe} {workspace}
-/// {name} {port} {url} ({url} carries the server token; it is filled in only
+/// {name} {port} {time} {url} ({time} is schedule.commit_at; {url} carries the server token; it is filled in only
 /// when the command runs and is never printed).
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]

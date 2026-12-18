@@ -1,0 +1,585 @@
+# Configuration reference
+
+seogo reads three configuration files:
+
+| file | where | committed | holds |
+|---|---|---|---|
+| `seogo.toml` | workspace root (or `--config <file>`) | yes | what the files mean: node types, relations, bundles, memory, writes, permissions |
+| `.seogo/setup.toml` | workspace | yes | how a PC is set up: version, port, rooms, clients, schedule, storage rules |
+| local config | per user, outside the workspace | no | per-PC commands (hooks) and the mirror folder |
+
+All three are TOML. **Unknown keys are errors** in every table (`deny_unknown_fields`), so a
+typo fails the load instead of being ignored. Paths inside the workspace are
+workspace-relative and use `/`.
+
+Examples: [`examples/`](../examples/). Design background: [DESIGN.md](DESIGN.md).
+
+Contents: [seogo.toml](#seogotoml) · [.seogo/setup.toml](#seogosetuptoml) ·
+[local config](#local-config) · [.seogo/client.toml](#seogoclienttoml) ·
+[environment variables](#environment-variables)
+
+---
+
+## seogo.toml
+
+```toml
+schema_version = 1
+
+[settings]
+# ...
+[[types]]
+# ...
+```
+
+### Top level
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `schema_version` | integer | none | Format version. Put `schema_version = 1` at the top. A missing value loads but `seogo check` warns; `0` is an error; a value newer than this build knows (currently `1`) is refused with "upgrade seogo". |
+| `settings` | table | see below | General settings. |
+| `types` | array of tables | `[]` | Node types and the sources they are read from. |
+| `relations` | array of tables | `[]` | Edges between nodes. |
+| `bundles` | array of tables | `[]` | Context bundles (`context_bundle`, `seogo bundle`). |
+| `memory` | table | none | Memory store. Without it there are no memory tools. |
+| `maps` | table of tables | `{}` | Lookup tables for templates: `[maps.team]` with `"01" = "Build"` is used as `{map.team[team]}`. |
+| `permissions` | table | see below | Roles, room grants, confirmation gates. |
+| `write` | table | see below | Write tools (off by default). |
+| `resources` | table | none | Registered files (avatars, photos, attachments). |
+| `wiki` | table | none | Wiki layer. |
+| `server` | table | see below | HTTP server port and token file. |
+| `commit` | table | see below | `seogo commit` and its optional daily schedule. |
+| `hooks` | table | empty | **Ignored** here (a pulled change must never add commands that a PC runs); `check` warns. Put hooks in the [local config](#local-config). |
+
+Validation on load: type names are unique and every type has at least one source; relation
+ends and bundle targets name a known type (or the memory, resource or wiki node type);
+`memory.backend`, `memory.update_mode` and `memory.owner_types` are checked;
+`commit.schedule.at` must be `HH:MM`.
+
+### `[settings]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `utc_offset_hours` | integer | `0` | Time zone used for "today" (e.g. `no_future` event checks). |
+| `exclude` | array of strings | `[".git", "target", "node_modules"]` | Directory names never walked. Setting it replaces the default list. |
+| `secret_patterns` | array of regexes | `[]` | Extra regexes for text that must never be stored in memory entries or wiki pages (e.g. the word for "password" in your language). Built-in patterns cover common keys and tokens. |
+| `protected_paths` | array of strings | `[]` | Paths no store (e.g. a memory store, a migration target) may live in, such as folders owned by other tools. |
+| `snippet_chars` | integer | `240` | Maximum characters of a search snippet. |
+| `instructions` | string | `""` | Text appended to the server instructions shown to MCP clients. |
+
+### `[[types]]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `name` | string | required | Type name, unique. |
+| `description` | string | `""` | Shown by `workspace_types`. |
+| `sources` | array of tables | required, not empty | Where nodes come from (below). Several sources merge into one node by id. |
+| `label` | string | `"{id}"` | Label template, e.g. `"{tag}"`. |
+| `aliases` | array of strings | `[]` | Fields whose values can be used to look a node up. |
+| `alias_split` | regex | none | Splits alias values into extra alias parts (e.g. `'[\[\]/]'`). |
+| `derive` | array of tables | `[]` | Derived fields (below). |
+| `checks` | array of tables | `[]` | Validation rules run by `seogo check` (below). |
+| `require_all_sources` | bool | `false` | Every node must come from every source (e.g. each roster record has a folder and vice versa). |
+| `default_docs` | array of strings | `[]` | Docs returned by `node_get` when the caller does not name any. |
+
+Fields available on every node: `id`, and the system fields `_path`, `_name`, `_stem` (where
+the node came from).
+
+#### `[[types.sources]]`
+
+Every source has `kind`, one of `files`, `dirs`, `records`, `inline`, `sections`, `events`.
+Patterns (`pattern`) are a glob string or a list of globs, relative to the workspace.
+
+**`kind = "files"`**: one node per matching file. Markdown frontmatter, TOML, YAML and JSON
+documents become fields; the file text becomes one doc.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `pattern` | glob or list | required | Files to read. |
+| `id` | table | `{ from = "name" }` | Id rule (below). |
+| `doc` | string | `"body"` | Name of the doc holding the file text. |
+| `extract` | array of tables | `[]` | Regex fields (below). |
+
+**`kind = "dirs"`**: one node per matching folder; listed files become docs.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `pattern` | glob or list | required | Folders to read. |
+| `id` | table | `{ from = "name" }` | Id rule. |
+| `docs` | array of strings | `[]` | File names inside the folder that become docs (`PROFILE.md`, ...). |
+| `detail` | array of globs | `[]` | Extra docs, relative to the folder (e.g. `"memory/*.md"`). |
+| `extract` | array of tables | `[]` | Regex fields; `doc` names the doc to read. |
+
+**`kind = "records"`**: one node per record in a JSONL, JSON, TOML or YAML file.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `path` | string | required | The file. |
+| `key` | string | required | Field holding the id, or a template such as `"{scope}:{season}"`. |
+| `pointer` | string | none | JSON pointer to the array of records (not used for JSONL). |
+| `where` | filter | none | Only records matching the [filter](#filters). |
+
+**`kind = "inline"`**: records written in the config itself (e.g. a virtual "home" room).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `key` | string | `"id"` | Field holding the id. |
+| `records` | array of tables | required | The records. |
+
+**`kind = "sections"`**: one node per heading section of a Markdown file (rule documents). The id is the heading text, or the anchor when the heading ends in `{#anchor}` (a stable id that survives renaming; the title stays in the `heading` field and the anchor is stripped from the text).
+The node id and `heading` field are the heading text; `level` is the heading level.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `path` | string | required | The Markdown file. |
+| `levels` | array of integers | `[2]` | Heading levels that start a section. |
+
+**`kind = "events"`**: an append-only JSONL event log, replayed in (effective date, recorded
+time, event id, line) order so that lines merged from several PCs give the same result
+everywhere. Write tools only ever append to it.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `path` | string | required | The JSONL file. |
+| `key` | string | required | Field holding the node id. |
+| `op` | string | `"op"` | Field holding the operation name. |
+| `order` | string | none | Field holding the effective date (`YYYY-MM-DD`); every event must have a valid date. |
+| `no_future` | bool | `false` | Reject events dated after today (see `settings.utc_offset_hours`). |
+| `create` | array of strings | `[]` | Ops that create a node (an active node created again is an error). |
+| `update` | array of strings | `[]` | Ops that change fields. |
+| `end` | array of strings | `[]` | Ops that end a node (status becomes `ended_value`). |
+| `reopen` | array of strings | `[]` | Ops that make an ended node active again. |
+| `suspend` | array of strings | `[]` | Ops that put an active node to sleep (status becomes `dormant_value`). |
+| `resume` | array of strings | `[]` | Ops that wake a dormant node. |
+| `skip` | array of strings | `[]` | Ops that do not touch nodes (only checked to be JSON objects). |
+| `status_field` | string | `"status"` | Field holding the status. |
+| `active_value` | string | `"active"` | Status of a live node. |
+| `ended_value` | string | `"ended"` | Status after an `end` op. |
+| `dormant_value` | string | `"dormant"` | Status after a `suspend` op. |
+| `clear_value` | string | none | A field set to this value is removed, together with its `<field>_*` fields. |
+| `exclude_fields` | array of strings | `[]` | Event fields not copied onto the node (e.g. `reason`). |
+| `event_id` | string | none | Field holding a unique event id. When set, seogo writes a ULID into each new event; the same event id twice is an error. |
+| `recorded` | string | none | Field holding the time seogo recorded the event (RFC 3339, UTC). |
+| `write` | table | none | How write tools append events (below). Without it the type cannot be written. |
+
+The `op`, `key`, `order`, `event_id` and `recorded` fields never become node fields.
+
+**`[types.sources.write]`** (events only):
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `create`, `update`, `end`, `reopen` | string | required | Op names written by `node_create`, `node_update`/`node_replace`, `node_delete`, `node_restore`. |
+| `suspend`, `resume` | string | none | Op names written by `node_suspend` / `node_resume`. |
+| `id_width` | integer | none | New ids are zero-padded numbers (largest existing + 1). Without it new ids are ULIDs. |
+| `folder_field` | string | none | Field that stores the new node's folder name. |
+| `folder` | string | none | Folder name template, e.g. `"{id}-{slug}"` (`{id}`, `{slug}` and written fields). |
+| `folder_root` | string | none | Parent folder of new folders, e.g. `"people"`. |
+| `required` | array of strings | `[]` | Fields that `node_create` must receive. |
+| `fields` | table of field specs | `{}` | Field schema. When present, only these fields (and `reason`) are accepted. |
+
+Each entry of `fields` (`[types.sources.write.fields] team = { values = ["01", "02"] }`):
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `type` | string | `"string"` | `string`, `bool`, `integer` or `date` (`YYYY-MM-DD`). |
+| `values` | array of strings | `[]` | Allowed values (compared as written). |
+| `pattern` | regex | none | A string value must match. |
+| `max_len` | integer | `500` | Maximum length in characters. |
+
+Written values are always one line, without control characters or `|`.
+
+#### Id rule (`id = { ... }`)
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `from` | string | `"name"` | `name` (file or folder name), `stem` (file name without extension) or `path` (workspace-relative path). |
+| `pattern` | regex | none | Capture group 1 (or the whole match) becomes the id; items that do not match are skipped. |
+
+#### `extract` entries
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `field` | string | required | Field to set. |
+| `doc` | string | none | Doc to read (`dirs` sources); `files` sources read their own text. |
+| `pattern` | regex | required | Multi-line regex; group 1 is the value. |
+| `all` | bool | `false` | Collect every match into an array. |
+
+#### `[[types.derive]]`
+
+| key | type | meaning |
+|---|---|---|
+| `field` | string | Field to set. |
+| `from` | string | Source field. |
+| `pattern` | regex | Applied to the source field. |
+| `replace` | string | Replacement with `$1`-style groups. |
+
+All four are required.
+
+#### `[[types.checks]]`
+
+Every check has `kind`, an optional `where` [filter](#filters) selecting the nodes it applies to
+(except `count_per_group`, see below), and `warn` (bool, default `false`: report a warning
+instead of an error).
+
+| kind | keys | meaning |
+|---|---|---|
+| `pattern` | `field`, `pattern` (regex, default `""`), `template` | The field must match the regex. `template` is rendered against the node first (e.g. `'\[{map.team[team]}/'`) and used instead of `pattern`. |
+| `unique` | `field` | Values are unique among the selected nodes. |
+| `count_per_group` | `group`, `scope` (filter), `where` (filter), `count` (required) | For each distinct `group` value among nodes matching `scope`, exactly `count` of them also match `where` (e.g. one lead per team). |
+| `equal_fields` | `fields` (array) | All listed fields are equal. |
+| `require_files` | `files` (array) | Files (relative to the node folder `_path`) must exist. |
+| `doc_size` | `doc`, `max_lines`, `max_bytes` | The doc must not grow beyond the given size. |
+
+### `[[relations]]`
+
+Every relation has `kind`, `name`, `from` and `to` (type names). Follow a relation with
+`"name"` (outgoing) or `"<-name"` (incoming).
+
+| kind | extra keys | meaning |
+|---|---|---|
+| `field` | `field` (required), `target_field` (default `"id"`), `from_where`, `to_where` | `from.field` value(s) point at the `to` node whose `target_field` equals them. |
+| `same_field` | `field` (required), `from_where`, `to_where` | Nodes sharing the same `field` value. |
+| `table` | see below | Rows of Markdown tables in a doc of the `from` node. |
+| `links` | `doc` (default: every doc) | Markdown links `[text](relative/path)` from docs of the `from` node to the `to` node with that path. |
+| `parent` | none | The nearest ancestor folder that is a `to` node. |
+| `cross` | `from_where`, `to_where` | Every selected `from` node to every selected `to` node. |
+
+`from_where` and `to_where` are [filters](#filters).
+
+`kind = "table"`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `doc` | string | `"body"` | Doc holding the table. |
+| `pattern` | regex | required | Applied to the reference cell; group 1 is the reference value. |
+| `cell` | integer | `0` | Cell (0-based) holding the reference. |
+| `target_field` | string | `"id"` | Field of the `to` node the value is compared with. |
+| `skip_rows` | array of strings | `["\|---", "\| ---"]` | Lines starting with any of these are not data rows (e.g. the header row). |
+| `strict` | bool | `false` | Every data row must resolve, be unique, have `cells` cells and a non-empty last cell, and pass `verify`. |
+| `cells` | integer | none | Expected cell count in strict mode. |
+| `verify` | array of `{ cell, any_of }` | `[]` | Strict mode: cell `cell` must equal one of the `any_of` templates rendered against the target node. |
+| `from_where`, `to_where` | filter | none | Restrict both ends. |
+
+### `[[bundles]]`
+
+A bundle renders one Markdown text for a target node (e.g. a room): its doc, its members'
+docs and memories.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `name` | string | required | Bundle name. |
+| `description` | string | `""` | Shown to clients. |
+| `target` | string | required | Type of the target node. |
+| `wrap` | string | none | Another bundle rendered after this bundle's `rules`. Only a bundle with `wrap` renders `rules`. |
+| `cases` | array of tables | required | The first case whose `when` matches the target is used. |
+
+`[[bundles.cases]]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `when` | filter | none (matches all) | Filter on the target node. |
+| `members` | array of strings | `[]` | Relations followed from the target (`"in_room"` outgoing, `"<-in_room"` incoming). |
+| `members_all` | string | none | Every node of this type is a candidate member. |
+| `members_ids` | array of strings | `[]` | Fixed member ids (with `members_type`). |
+| `members_type` | string | none | Member type for `members_ids`. |
+| `self_member` | bool | `false` | The target itself is a member. |
+| `member_where` | filter | none | Filter applied to members. |
+| `pick` | bool | `false` | Members must be named by the caller (`people`); otherwise only the target doc and `pick_docs` are returned. |
+| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode (e.g. a generated index). |
+| `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
+| `rule_type` | string | `"rule"` | Node type of `rules`. |
+| `target_doc` | string | `"body"` | Doc of the target shown first. |
+| `docs` | array of strings | `[]` | Member docs, in order. |
+| `optional_docs` | array of strings | `[]` | Docs the caller may add with `include`. |
+| `intro` | string | `""` | Text before the members. |
+| `item_heading` | string | `"# {id}"` | Heading template per member. |
+| `doc_heading` | string | `"## {doc}"` | Heading template per doc. |
+| `footer` | string | `""` | Text at the end. |
+| `summary` | bool | `false` | Add a member table (label, id, docs, details). |
+| `require_docs` | bool | `false` | Fail if a member doc is missing or blank. |
+| `min_members` | integer | `0` | Fail with fewer members. |
+| `count_pattern` | string | none | Text that must appear in the target doc; `{n}` is the member count (e.g. `"Members: {n}"`). |
+| `consistent_with` | array of strings | `[]` | The member set must equal the set reached through these relations; otherwise the bundle fails ("regenerate needed"). |
+| `memories` | bool | `false` | Append each member's active memories. |
+
+### `[memory]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `backend` | string | required | `markdown` (one file per entry, `<path>/<owner>/<id>.md`) or `sqlite`. |
+| `path` | string | required | Folder (markdown) or database file (sqlite), workspace-relative. |
+| `read_only` | bool | `true` | Memory writes are disabled unless this is `false`. |
+| `owner_types` | array of strings | required | Node types that may own memories. |
+| `node_type` | string | `"memory"` | Type name of memory nodes in the graph (must not clash with a type). |
+| `owner_relation` | string | `"about"` | Relation from a memory to its owner. |
+| `update_mode` | string | `"append"` | `append` (an update archives the old entry and adds a new one) or `replace` (text changed in place). |
+| `allowed_tags` | array of strings | `[]` | If set, tags must come from this list. |
+| `max_chars` | integer | `500` | Maximum length of one entry. |
+| `active_heading` | string | `"Active"` | Section heading of the older per-owner Markdown layout. |
+| `archived_heading` | string | `"Archived"` | Same, for archived entries. |
+| `import` | table | see below | How `seogo import` reads legacy memory files. |
+
+`[memory.import]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `docs` | array of strings | `[]` | Owner docs read by default (e.g. `["MEMORY.md"]`). |
+| `split_docs` | array of strings | `[]` | If an owner has any of these docs, they are read instead of `docs`. |
+| `sections` | table | `{}` | Section heading -> tag. |
+| `doc_tags` | table | `{}` | Doc name -> tag for entries without a mapped section. |
+| `skip` | array of regexes | `[]` | Bullets matching any of these are placeholders, not entries. |
+| `dated` | regex | `'^(\d{4}-\d{2}-\d{2})\s+(.+)$'` | A dated bullet; group 1 is the date, group 2 the text. |
+
+### `[permissions]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `default_role` | string | `"reader"` | Role of a request without a room grant. |
+| `roles` | array of tables | `[]` | Roles (below). With no roles at all, only reads are allowed. |
+| `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
+| `room_tokens_file` | string | none | File outside the workspace mapping room tokens to room names (`token = "room"` lines). `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries. |
+| `require_room` | bool | `false` | Write tools must name the calling room. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: `node_create`, `node_update`, `node_replace`, `node_delete`, `node_delete:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `page_create`, `page_update`, `page_archive`, `wiki_ingest`. |
+| `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough). |
+
+`[[permissions.roles]]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `name` | string | required | Role name. |
+| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`. |
+| `types` | array of strings | `[]` (all) | Node types this role may write with persona tools. |
+
+`[[permissions.rooms]]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `room` | string | required | Room name sent by the client. |
+| `role` | string | required | Role granted when the room token matches. |
+| `token_optional` | array of strings | `[]` | Tool groups this room may use without its token (with the default role). Empty: every write from this room needs the token. |
+
+Room tokens prevent mistakes and false claims; they are not a security boundary against
+programs running as the same OS user.
+
+### `[write]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Master switch for persona, resource and wiki writes (memory writes depend on `memory.read_only`). |
+| `audit_log` | string | `".seogo/local/audit.jsonl"` | Audit log (JSONL), workspace-relative. |
+| `docs` | table: type -> array | `{}` | Docs that write tools may change, per type. |
+| `templates` | table: type -> (doc -> path) | `{}` | Templates rendered on `node_create` (`{id}`, `{date}`, written and derived fields). |
+| `purge` | array of strings | `[]` | Types whose nodes may really be deleted (otherwise delete means end/archive). |
+| `notices` | table: type -> string | `{}` | Message returned after writes to a type (e.g. "regenerate the index"). |
+| `protected` | array of strings | `[]` | Extra workspace-relative paths write tools never change. `.git`, `.seogo` and the config file are always protected. |
+
+### `[resources]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `registry` | string | required | Append-only registry (JSONL), workspace-relative. |
+| `kinds` | array of tables | `[]` | Resource kinds (below). |
+| `node_type` | string | `"resource"` | Type name of resource nodes. |
+| `import_roots` | array of strings | `[]` | Folders outside the workspace that `copy` resources may read from (variables expanded). Empty: sources must be inside the workspace. Symlinks are never followed. |
+| `max_bytes` | integer | `104857600` (100 MiB) | Largest file a `copy` resource may import. |
+
+`kinds` entries:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `name` | string | required | Kind name. |
+| `mode` | string | `"link"` | `link` (register an existing workspace file) or `copy` (copy into `store`). |
+| `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
+| `owner_types` | array of strings | `[]` | Node types that may own this kind. |
+| `local_only` | bool | `false` | Files may live outside git. (Parsed; currently informational.) |
+
+### `[wiki]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `pages` | glob or list | required | Wiki pages. |
+| `page_dir` | string | none | Folder for new pages (`<slug>.md`). None: pages cannot be created. |
+| `raw_dir` | string | none | Folder for ingested raw sources. None: ingest is disabled. |
+| `index` | string | none | Generated index page. |
+| `log` | string | none | Append-only log page. |
+| `read_only` | bool | `true` | Wiki writes need `false` here and `[write] enabled = true`. |
+| `stale_days` | integer | `365` | Pages older than this (frontmatter `updated`, else file time) are reported as stale. |
+| `node_type` | string | `"page"` | Type name of page nodes. |
+| `roots` | array of strings | `[]` | Entry pages, never reported as orphans. |
+| `lint_unsourced` | bool | `true` | Report lines with numbers but no link or footnote. |
+
+### `[server]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `port` | integer | `47821` | HTTP port on `127.0.0.1` (`seogo serve --http --port` overrides). |
+| `token_file` | string | `"%APPDATA%/seogo/token"` | Server token file, created on first use, outside the workspace. Variables are expanded. Give each workspace on a PC its own file. |
+
+### `[commit]`
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log). |
+| `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
+| `schedule` | table | none | Daily commit run by the HTTP server (below). |
+
+`[commit.schedule]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Turn the daily commit on. |
+| `at` | string | required | Local time `HH:MM`. |
+| `utc_offset_hours` | integer | `settings.utc_offset_hours` | Time zone of `at`. |
+| `window_minutes` | integer | `120` | A run missed by more than this (server was down) is skipped. |
+
+### Filters
+
+Used by `where`, `scope`, `when`, `member_where`, `from_where`, `to_where` (and by the query
+tools). Several operators in one table are combined with AND.
+
+```toml
+{ field = "status", eq = "active" }      { field = "status", ne = "left" }
+{ field = "team", in = ["01", "02"] }    { field = "id", matches = "^0[1-8]$" }
+{ field = "advisor", exists = true }     { field = "tags", contains = "x" }
+{ all = [ ... ] }   { any = [ ... ] }   { not = { ... } }
+```
+
+Short form: `{ status = "active", team = ["01", "02"] }` (every key must hold; a list means `in`).
+
+### Templates
+
+Labels, folder names, `item_heading`, check templates and similar strings replace `{field}`
+with the node's field value (missing fields become empty). `{map.NAME[field]}` looks the field
+value up in `[maps.NAME]`.
+
+---
+
+## .seogo/setup.toml
+
+Committed with the workspace; holds no secrets and no absolute paths. `seogo doctor` checks a
+PC against it (and never changes anything); `seogo setup` shows the plan and `seogo setup
+--apply` carries it out after confirmation. Without this file `doctor` only checks the
+workspace.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `schema_version` | integer | none | Format version; newer than this build (`1`) is refused. |
+| `min_seogo` | string | none | Oldest seogo version that works (`"0.1.0"`). |
+| `server` | table | see below | Port and autostart. |
+| `rooms` | array of strings | `[]` | Rooms that need a token on every PC; each must be in `[[permissions.rooms]]`. |
+| `clients` | array of tables | `[]` | Client registrations (below). |
+| `schedule` | table | none | Daily `seogo commit` (below). |
+| `resources` | table | see below | Storage rules for heavy files and the mirror. |
+
+`[server]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `port` | integer | none | Must equal `[server] port` of `seogo.toml` when set. |
+| `autostart` | bool | `false` | Start the HTTP server at login (Windows Task Scheduler; elsewhere `seogo service install` prints the command). |
+
+`[[clients]]`: seogo knows no client by name; everything is argv lists (see `adapters/`).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `name` | string | required | Name shown by `doctor` and `setup`. |
+| `check` | array of strings | required, not empty | Exits 0 when the client is already set up. |
+| `register` | array of strings | required, not empty | Sets it up. |
+| `optional` | bool | `false` | A PC without this program is fine. |
+
+Placeholders in argv: `{exe}` (this seogo), `{workspace}`, `{name}` (workspace folder name),
+`{port}`, `{time}` (`schedule.commit_at`) and `{url}` (server URL with the token; filled in only
+when the command runs and never printed). Commands run in the workspace with a 60 s limit.
+
+`[schedule]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `commit_at` | string | required | Local time `HH:MM`. |
+| `runner` | string | `"server"` | `server` (the HTTP server's `[commit.schedule]`, which must be enabled with the same `at`), `os` (the OS task scheduler) or `command` (`check`/`register` argv). |
+| `check` | array of strings | `[]` | `runner = "command"` only (then required). |
+| `register` | array of strings | `[]` | `runner = "command"` only (then required). |
+
+`[[resources.tracking]]`: the first matching rule decides how a file is stored; a file no rule
+matches stays in git. A rule matches when all of its given conditions hold, and must give at
+least one of `kind`, `ext`, `path`, `min_size`.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `kind` | string | none | Registered resources of this kind. |
+| `ext` | array of strings | `[]` | File extensions, without the dot, any case. |
+| `path` | glob | none | Workspace-relative glob with `/` (no leading `/`, no `..`), e.g. `"media/photos/**"`. |
+| `min_size` | string | none | Files at least this large: `"20MB"`, `"512KB"`, `"1GB"` or bytes. |
+| `store` | string | required | `git`, `lfs` or `exclude`. |
+
+The rules become a managed block in `.gitignore` and `.gitattributes` (lines outside the block
+are never touched); `seogo setup --apply` and `seogo sync` keep it current.
+
+`[resources.mirror]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. |
+
+---
+
+## Local config
+
+Per-PC settings that must never come from the repository. The file is
+
+```
+<config dir>/workspaces/<workspace folder name>-<hash>.toml
+```
+
+where `<config dir>` is `$SEOGO_CONFIG_DIR`, else `%APPDATA%/seogo` (on systems without
+`APPDATA`: `$XDG_CONFIG_HOME/seogo`, else `~/.config/seogo`), and the hash identifies the
+workspace folder. `seogo check` prints the exact path as `local_config`. A missing file is an
+empty config; an invalid one is a `check` error.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `schema_version` | integer | none | Format version; newer than this build (`1`) is refused. |
+| `hooks` | table | empty | Commands run by the HTTP server (below). |
+| `mirror` | table | none | Mirror folder (below). |
+
+`[hooks]` (argv lists, run in the workspace folder, in the background):
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `on_commit` | array of strings | `[]` | After a scheduled commit; the result JSON is in `SEOGO_COMMIT_RESULT`. |
+| `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. |
+
+`[mirror]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `path` | string | none | Folder (e.g. a network share) that excluded files are mirrored to. Variables are expanded. |
+
+---
+
+## .seogo/client.toml
+
+Optional, per project: lets `seogo bundle` run without arguments from a project folder. It is
+found from the current folder upwards and holds no secrets (tokens are referenced by file).
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `workspace` | string | the folder holding `.seogo/` | seogo workspace (relative to that folder, or absolute; variables expanded). |
+| `room` | string | none | Bundle target. |
+| `bundle` | string | `"room"` | Bundle name. |
+| `port` | integer | workspace `[server] port` | Server port. |
+| `token_file` | string | workspace `[server] token_file` | Server token file. |
+| `room_token_file` | string | none | File holding this room's token (outside the repository). |
+
+---
+
+## Environment variables
+
+| variable | read by | meaning |
+|---|---|---|
+| `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
+| `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
+| `SEOGO_STATE_DIR` | server | Folder for instance locks (default `%LOCALAPPDATA%/seogo`). |
+| `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_CONFIG_HOME` | path expansion | `%VAR%` and `$VAR` in token files, the room token file, `import_roots`, the mirror path and client paths are replaced by these; `~/` is the home folder. Without `APPDATA`/`LOCALAPPDATA` they fall back to `$XDG_CONFIG_HOME`, else `$HOME/.config`; without `USERPROFILE`, to `$HOME`. |
+| `SEOGO_TEST_PANIC_TOOL` | server | Test suite only. |
+
+seogo sets (does not read) `SEOGO_COMMIT_RESULT` and `SEOGO_CHANGE` for hooks.

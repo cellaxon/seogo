@@ -72,8 +72,7 @@ that, e.g., every roster record has a folder and vice versa.
   Lookup = exact id, then normalised alias, then unique substring; ambiguous lookups return
   candidates instead of guessing.
 - `maps`: small lookup tables usable in templates (`{map.dept[team]}`).
-- `checks`: `pattern`, `unique`, `count_per_group` (optionally at every date boundary of an
-  event log), `equal_fields`, `require_files`, `doc_size`. `seogo check` runs them all.
+- `checks`: `pattern`, `unique`, `count_per_group`, `equal_fields`, `require_files`, `doc_size`. `seogo check` runs them all.
 
 ### 2.4 Relations
 
@@ -82,7 +81,7 @@ that, e.g., every roster record has a folder and vice versa.
 | `field` | `from.field` value(s) point at the `to` node whose `target_field` matches |
 | `same_field` | nodes sharing a field value (teammates, reports-to-lead with filters) |
 | `table` | rows of a Markdown table in a doc; `strict` validates every row (cell count, unique, target exists and passes `to_where`, `verify` cells against templates) |
-| `links` | Markdown links `[text](path)` and wiki links `[[Page]]` |
+| `links` | Markdown links `[text](path)` |
 | `parent` | folder hierarchy |
 | `cross` | every `from` (filtered) to every `to` (filtered), e.g. "all active members are in the all-hands room" |
 
@@ -220,7 +219,7 @@ Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's a
 | `schema_version`, `min_seogo` | format version (newer is refused) and the oldest seogo that works |
 | `[server] port`, `autostart` | must match the workspace config; start the HTTP server at login |
 | `rooms` | rooms that need a token on every PC |
-| `[[clients]] name, check, register, optional` | argv lists; `check` exits 0 when done. Placeholders `{exe} {workspace} {name} {port} {url}` (`{url}` carries the server token, is filled in only when the command runs and is never printed) |
+| `[[clients]] name, check, register, optional` | argv lists; `check` exits 0 when done. Placeholders `{exe} {workspace} {name} {port} {time} {url}` (`{time}` = `schedule.commit_at`) (`{url}` carries the server token, is filled in only when the command runs and is never printed) |
 | `[schedule] commit_at, runner` | daily `seogo commit`: `server` (`[commit.schedule]`), `os` (the OS task scheduler) or `command` (`check`/`register` argv, e.g. a client's automation) |
 | `[[resources.tracking]] kind, ext, path, min_size, store` | first matching rule decides how a file is stored: `git` (default), `lfs` or `exclude` |
 | `[resources.mirror] enabled` | copy excluded files through a per-PC mirror folder during `seogo sync` |
@@ -299,7 +298,7 @@ An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> in
 | index | `wiki/index.md` regenerated on every page write (title, one-line summary, tags) |
 | log | `wiki/log.md` appended on every write (date, actor, page, action) |
 | history | audit log + git; `wiki_history(page)` lists entries with before/after hashes |
-| lint | broken links, orphan pages, stale pages (older than their sources, or `review_after` passed), claims without sources (sentences or bullets in sections marked as claims without a `[^src]` footnote), contradiction candidates (same subject with differing numbers/dates across pages) |
+| lint | broken links, orphan pages, stale pages (frontmatter `updated`, or the file time, older than `stale_days`), claims without sources (sentences or bullets in sections marked as claims without a `[^src]` footnote), contradiction candidates (same subject with differing numbers/dates across pages) |
 
 Wiki tools are listed in section 6; search and related are the core node tools.
 

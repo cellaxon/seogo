@@ -1,0 +1,228 @@
+# Example team workspace: people from an append-only event log plus one
+# folder per person, rooms with member tables, a Markdown memory store and a
+# room bundle. All names are fictional.
+# Try it: cargo run -- --workspace examples/team check
+schema_version = 1
+
+[settings]
+utc_offset_hours = 0
+# Directory names never walked (memories are read by the memory store).
+exclude = [".git", ".seogo", "memories", "templates"]
+instructions = "Example team. Call context_bundle with name=room and the room name to prepare a session."
+secret_patterns = ['(?i)passcode\s*[:=]']
+
+# Usable in templates as {map.team[team]}.
+[maps.team]
+"01" = "Build"
+"02" = "Support"
+
+# ---------------------------------------------------------------- people
+
+[[types]]
+name = "person"
+description = "Team members: event log (people.jsonl) + one folder each"
+label = "{tag}"
+aliases = ["name", "tag", "folder"]
+alias_split = '[\[\]/]'
+require_all_sources = true
+default_docs = ["PROFILE.md"]
+
+[[types.sources]]
+kind = "events"
+path = "people.jsonl"
+key = "id"
+order = "date"
+no_future = true
+event_id = "event"
+recorded = "recorded"
+create = ["hire"]
+update = ["change"]
+end = ["leave"]
+reopen = ["rehire"]
+suspend = ["pause"]
+resume = ["resume"]
+ended_value = "left"
+clear_value = "-"
+exclude_fields = ["reason"]
+
+[types.sources.write]
+create = "hire"
+update = "change"
+end = "leave"
+reopen = "rehire"
+suspend = "pause"
+resume = "resume"
+id_width = 4
+folder_field = "folder"
+folder = "{id}-{slug}"
+folder_root = "people"
+required = ["team", "lead", "tag", "name", "slug"]
+
+[types.sources.write.fields]
+team = { values = ["01", "02"] }
+lead = { type = "bool" }
+tag = { max_len = 80 }
+name = { max_len = 80 }
+role = { max_len = 80 }
+
+[[types.sources]]
+kind = "dirs"
+pattern = "people/[0-9]*-*"
+id = { from = "name", pattern = '^(\d{4})-' }
+docs = ["PROFILE.md", "NOTES.md"]
+extract = [{ field = "emoji", doc = "PROFILE.md", pattern = '^- Emoji:\s*(.+)$' }]
+
+[[types.derive]]
+field = "tag_emoji"
+from = "tag"
+pattern = '^(\S+) '
+replace = "$1"
+
+# The tag must name the person's team, e.g. "[Build/...".
+[[types.checks]]
+kind = "pattern"
+field = "tag"
+template = '\[{map.team[team]}/'
+
+# Exactly one active lead per team.
+[[types.checks]]
+kind = "count_per_group"
+group = "team"
+scope = { field = "status", eq = "active" }
+where = { field = "lead", eq = true }
+count = 1
+
+[[types.checks]]
+kind = "unique"
+field = "emoji"
+where = { field = "status", eq = "active" }
+
+[[types.checks]]
+kind = "doc_size"
+doc = "NOTES.md"
+max_lines = 200
+warn = true
+
+# ---------------------------------------------------------------- rooms
+
+[[types]]
+name = "room"
+label = "{room_name}"
+aliases = ["room_name"]
+
+[[types.sources]]
+kind = "files"
+pattern = "rooms/*.md"
+id = { from = "stem", pattern = '^(\d\d)-' }
+extract = [{ field = "room_name", pattern = '^- Room name:\s*(.+)$' }]
+
+# Rule sections (## headings of RULES.md) prepended to bundles.
+[[types]]
+name = "rule"
+[[types.sources]]
+kind = "sections"
+path = "RULES.md"
+
+# Active people belong to the room of their team.
+[[relations]]
+kind = "field"
+name = "in_room"
+from = "person"
+to = "room"
+field = "team"
+from_where = { field = "status", eq = "active" }
+
+# The member table in each room file; must agree with in_room.
+[[relations]]
+kind = "table"
+name = "lists"
+from = "room"
+to = "person"
+skip_rows = ["| folder |", "|---"]
+pattern = '^`people/([^/]+)/`$'
+target_field = "folder"
+
+# ---------------------------------------------------------------- bundles
+
+[[bundles]]
+name = "room"
+description = "Everything a room session needs"
+target = "room"
+
+[[bundles.cases]]
+when = { field = "id", matches = "^0[1-9]$" }
+members = ["<-in_room"]
+docs = ["PROFILE.md", "NOTES.md"]
+item_heading = "# {tag} ({folder})"
+consistent_with = ["lists"]
+count_pattern = "Members: {n}"
+require_docs = true
+min_members = 1
+memories = true
+footer = "room ready"
+
+# A wrapper: the rule sections first, then the "room" bundle.
+# (`rules` are rendered only by a bundle that has `wrap`.)
+[[bundles]]
+name = "session"
+description = "Room rules followed by the room bundle"
+target = "room"
+wrap = "room"
+[[bundles.cases]]
+rules = ["Room etiquette", "Memory"]
+
+# ---------------------------------------------------------------- memory
+
+[memory]
+backend = "markdown"
+path = "memories"
+read_only = false
+owner_types = ["person"]
+allowed_tags = ["history", "decisions", "episodes"]
+
+# ---------------------------------------------------------------- writes
+
+[write]
+enabled = true
+docs = { person = ["PROFILE.md", "NOTES.md"] }
+notices = { person = "update the member table in rooms/ when a team changes" }
+[write.templates.person]
+"PROFILE.md" = "templates/PROFILE.md"
+
+[resources]
+registry = "resources.jsonl"
+kinds = [
+  { name = "avatar", mode = "link", owner_types = ["person"] },
+  { name = "photo", mode = "link", owner_types = ["person"], local_only = true },
+]
+
+# ---------------------------------------------------------------- access
+
+[permissions]
+default_role = "member"
+require_room = true
+room_tokens_file = "%APPDATA%/seogo-example/team-rooms.toml"
+confirm = ["node_replace", "node_delete", "resource_delete:purge"]
+
+[[permissions.roles]]
+name = "member"
+groups = ["read", "memory"]
+
+[[permissions.roles]]
+name = "hr"
+groups = ["read", "memory", "persona", "resource"]
+types = ["person"]
+
+[[permissions.rooms]]
+room = "HR"
+role = "hr"
+
+[server]
+port = 47891
+token_file = "%APPDATA%/seogo-example/team-token"
+
+[commit]
+paths = ["people.jsonl", "people/**", "memories/**", "resources.jsonl"]
+trailer = ["Co-Authored-By: seogo <noreply@example.com>"]
+# Off in the example: the examples folder is not its own repository.
+schedule = { enabled = false, at = "23:30" }

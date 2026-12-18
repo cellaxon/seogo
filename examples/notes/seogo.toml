@@ -1,0 +1,41 @@
+# Minimal seogo workspace: one Markdown file per note.
+# Try it: cargo run -- --workspace examples/notes check
+schema_version = 1
+
+[settings]
+utc_offset_hours = 0
+instructions = "A small set of example notes. Use node_search to find a note, node_get to read it."
+
+[[types]]
+name = "note"
+description = "One Markdown file under notes/"
+label = "{title}"
+aliases = ["title", "_stem"]
+default_docs = ["body"]
+
+[[types.sources]]
+kind = "files"
+pattern = "notes/*.md"
+id = { from = "stem" }
+
+[[types.checks]]
+kind = "unique"
+field = "title"
+
+# Markdown links between notes become edges: node_related shows them.
+[[relations]]
+kind = "links"
+name = "links_to"
+from = "note"
+to = "note"
+
+[permissions]
+default_role = "reader"
+
+[[permissions.roles]]
+name = "reader"
+groups = ["read"]
+
+[server]
+port = 47890
+token_file = "%APPDATA%/seogo-example/notes-token"

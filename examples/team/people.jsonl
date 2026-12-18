@@ -1,0 +1,6 @@
+{"date": "2026-01-05", "op": "hire", "id": "0001", "event": "01KD0000000000000000000001", "recorded": "2026-01-05T09:00:00Z", "folder": "0001-ada", "team": "01", "lead": true, "tag": "🦊 [Build/Lead] Ada Example", "name": "Ada Example", "role": "team lead"}
+{"date": "2026-01-05", "op": "hire", "id": "0002", "event": "01KD0000000000000000000002", "recorded": "2026-01-05T09:05:00Z", "folder": "0002-ben", "team": "01", "lead": false, "tag": "🐻 [Build/Eng] Ben Sample", "name": "Ben Sample", "role": "engineer"}
+{"date": "2026-01-06", "op": "hire", "id": "0003", "event": "01KD0000000000000000000003", "recorded": "2026-01-06T09:00:00Z", "folder": "0003-cleo", "team": "02", "lead": true, "tag": "🐼 [Support/Lead] Cleo Placeholder", "name": "Cleo Placeholder", "role": "team lead"}
+{"date": "2026-01-06", "op": "hire", "id": "0004", "event": "01KD0000000000000000000004", "recorded": "2026-01-06T09:10:00Z", "folder": "0004-dan", "team": "02", "lead": false, "tag": "🐯 [Support/Eng] Dan Demo", "name": "Dan Demo", "role": "engineer"}
+{"date": "2026-02-02", "op": "change", "id": "0002", "event": "01KD0000000000000000000005", "recorded": "2026-02-02T10:00:00Z", "role": "senior engineer", "reason": "promotion"}
+{"date": "2026-03-01", "op": "leave", "id": "0004", "event": "01KD0000000000000000000006", "recorded": "2026-03-01T17:00:00Z", "reason": "moved to another project"}

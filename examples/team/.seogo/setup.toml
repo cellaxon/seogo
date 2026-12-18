@@ -1,0 +1,40 @@
+# Per-PC setup for the example team workspace (committed; no secrets, no absolute paths).
+# `seogo doctor` checks a PC against it; `seogo setup` shows the plan, `--apply` carries it out.
+schema_version = 1
+min_seogo = "0.1.0"
+
+rooms = ["HR"]
+
+[server]
+port = 47891
+autostart = false
+
+# A client is two argv lists: `check` exits 0 when it is set up, `register` sets it up.
+# Placeholders: {exe} {workspace} {name} {port} {url}. Real adapters live in adapters/.
+# This placeholder only runs git, so it is harmless on any PC.
+[[clients]]
+name = "placeholder"
+check = ["git", "--version"]
+register = ["git", "--version"]
+optional = true
+
+[schedule]
+commit_at = "23:30"
+runner = "server"
+
+# First matching rule decides how a file is stored; no match = git.
+[[resources.tracking]]
+path = "**/avatar/**"
+store = "git"
+
+[[resources.tracking]]
+ext = ["mp4"]
+store = "exclude"
+
+[[resources.tracking]]
+path = "media/photos/**"
+ext = ["jpg", "png"]
+store = "exclude"
+
+[resources.mirror]
+enabled = true

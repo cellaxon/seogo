@@ -4,7 +4,8 @@
 //! a file outside the workspace, so `git pull` can never add a command that
 //! this PC executes. The file is
 //! `<config dir>/workspaces/<folder name>-<hash>.toml`, where the config dir
-//! is `$SEOGO_CONFIG_DIR` or `%APPDATA%/seogo` (`~/.config/seogo` elsewhere)
+//! is `$SEOGO_CONFIG_DIR`, else `%APPDATA%/seogo` on Windows, else
+//! `$XDG_CONFIG_HOME/seogo` or `~/.config/seogo`
 //! and the hash identifies the workspace folder.
 
 use crate::config::HooksConfig;
@@ -49,7 +50,17 @@ pub fn path(root: &Path) -> PathBuf {
 pub fn load(root: &Path) -> Result<LocalConfig, String> {
     let p = path(root);
     match std::fs::read_to_string(&p) {
-        Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", crate::util::display_path(&p))),
+        Ok(t) => {
+            let c: LocalConfig = toml::from_str(&t).map_err(|e| format!("{}: {e}", crate::util::display_path(&p)))?;
+            if c.schema_version.is_some_and(|v| v > 1) {
+                return Err(format!(
+                    "{}: schema_version {} is newer than this seogo understands (1); upgrade seogo",
+                    crate::util::display_path(&p),
+                    c.schema_version.unwrap_or(0)
+                ));
+            }
+            Ok(c)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(LocalConfig::default()),
         Err(e) => Err(format!("{}: {e}", crate::util::display_path(&p))),
     }

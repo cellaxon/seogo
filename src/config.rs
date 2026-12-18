@@ -433,7 +433,8 @@ pub struct EventsDef {
     pub key: String,
     #[serde(default = "default_op")]
     pub op: String,
-    /// Field holding the effective date (YYYY-MM-DD). Must not decrease.
+    /// Field holding the effective date (YYYY-MM-DD). Replay sorts by it (then
+    /// by `recorded`, `event_id` and line), so lines may be out of order.
     #[serde(default)]
     pub order: Option<String>,
     /// Reject events dated after today.
@@ -815,7 +816,8 @@ pub struct CaseDef {
     /// Member node type for `members_ids`.
     #[serde(default)]
     pub members_type: Option<String>,
-    /// Section nodes (by heading text or id) prepended to the output.
+    /// Section nodes (by id, anchor or heading) prepended to the output of a
+    /// bundle that wraps another one (`wrap`).
     #[serde(default)]
     pub rules: Vec<String>,
     #[serde(default = "default_rule_type")]
