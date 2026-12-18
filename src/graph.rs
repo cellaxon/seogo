@@ -847,6 +847,12 @@ pub fn frontmatter(text: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
+/// Frontmatter parsed as YAML (None when missing or invalid).
+pub fn frontmatter_value(text: &str, key: &str) -> Option<String> {
+    let v = yaml_to_json(frontmatter(text)?).ok()?;
+    v.get(key).filter(|x| !x.is_null()).map(value_str)
+}
+
 fn yaml_to_json(text: &str) -> Result<Value, String> {
     let docs = yaml_rust2::YamlLoader::load_from_str(text).map_err(|e| e.to_string())?;
     Ok(docs.into_iter().next().map(conv_yaml).unwrap_or(Value::Null))

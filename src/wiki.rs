@@ -27,6 +27,9 @@ fn page_id(path: &str) -> String {
 }
 
 fn title_of(text: &str, fallback: &str) -> String {
+    if let Some(t) = crate::graph::frontmatter_value(text, "title") {
+        return t;
+    }
     if let Some(fm) = crate::graph::frontmatter(text) {
         for l in fm.lines() {
             if let Some(t) = l.strip_prefix("title:") {
@@ -38,6 +41,9 @@ fn title_of(text: &str, fallback: &str) -> String {
 }
 
 fn front_field(text: &str, key: &str) -> Option<String> {
+    if let Some(v) = crate::graph::frontmatter_value(text, key) {
+        return Some(v);
+    }
     let fm = crate::graph::frontmatter(text)?;
     fm.lines().find_map(|l| l.strip_prefix(&format!("{key}:")).map(|v| v.trim().trim_matches('"').to_string()))
 }
@@ -423,14 +429,44 @@ fn relative(from_dir: &str, to: &str) -> String {
     parts.join("/")
 }
 
-fn log_line(plan: &mut Plan, w: &WikiConfig, root: &Path, cfg: &Config, what: &str) -> Result<(), String> {
+/// Append "- <date> <verb> [label](link)<rest>" to the log; the link is
+/// relative to the log's own folder.
+fn log_line(plan: &mut Plan, w: &WikiConfig, root: &Path, cfg: &Config, verb: &str, label: &str, path: &str, rest: &str) -> Result<(), String> {
     if let Some(log) = &w.log {
         if Plan::read(root, log)?.is_none() && plan.content(root, log)?.is_none() {
             plan.put(root, log, Some(b"# Log\n\n".to_vec()))?;
         }
-        plan.append_line(root, log, &format!("- {} {what}", util::today(cfg.settings.utc_offset_hours)))?;
+        let dir = log.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let label = label.replace(['[', ']', '\n'], " ");
+        let line = format!("- {} {verb} [{label}]({}){rest}", util::today(cfg.settings.utc_offset_hours), relative(dir, path));
+        plan.append_line(root, log, &line)?;
     }
     Ok(())
+}
+
+/// A YAML scalar that is always read back as the same string.
+fn yaml_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap()
+}
+
+fn one_line(what: &str, s: &str) -> Result<(), String> {
+    if s.contains(['\n', '\r']) { Err(format!("{what} must be a single line")) } else { Ok(()) }
+}
+
+/// Set (or replace) keys in a page's frontmatter, adding one if missing.
+fn set_frontmatter(text: &str, keys: &[(&str, String)]) -> String {
+    let names: Vec<&str> = keys.iter().map(|(k, _)| *k).collect();
+    let new_lines: Vec<String> = keys.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+    if let Some(rest) = text.strip_prefix("---\n")
+        && let Some(end) = rest.find("\n---")
+    {
+        let fm = &rest[..end];
+        let mut lines: Vec<String> =
+            fm.lines().filter(|l| !names.iter().any(|n| l.split_once(':').is_some_and(|(k, _)| k.trim() == *n))).map(String::from).collect();
+        lines.extend(new_lines);
+        return format!("---\n{}{}", lines.join("\n"), &rest[end..]);
+    }
+    format!("---\n{}\n---\n\n{text}", new_lines.join("\n"))
 }
 
 pub struct WriteOpts<'a> {
@@ -453,6 +489,8 @@ pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, 
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     writable(&w)?;
     let dir = w.page_dir.clone().ok_or("[wiki] page_dir is not set; pages cannot be created")?;
+    one_line("title", title)?;
+    crate::tools::refuse_secrets(&format!("{title}\n{body}"), &s.cfg.settings.secret_patterns)?;
     let slug = slug.map(String::from).unwrap_or_else(|| slugify(title));
     if slug.is_empty() || slug.contains(['/', '\\', '.']) {
         return Err("invalid slug".into());
@@ -462,11 +500,11 @@ pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, 
         return Err(format!("{path} already exists"));
     }
     let today = util::today(s.cfg.settings.utc_offset_hours);
-    let text = format!("---\ntitle: {title}\nupdated: {today}\n---\n\n# {title}\n\n{}\n", body.trim_end());
+    let text = format!("---\ntitle: {}\nupdated: {today}\n---\n\n# {title}\n\n{}\n", yaml_str(title), body.trim_end());
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(text.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title.to_string())], &[])?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, &format!("create [{title}]({path})"))?;
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "create", title, &path, "")?;
     let mut r = run(ws, &s.cfg, plan, o, "page_create", path.clone())?;
     r["path"] = json!(path);
     Ok(r)
@@ -482,10 +520,11 @@ pub fn page_update(ws: &Workspace, key: &str, text: &str, o: &WriteOpts) -> Resu
     if w.index.as_ref() == Some(&path) || w.log.as_ref() == Some(&path) {
         return Err("the index and log pages are maintained by seogo".into());
     }
+    crate::tools::refuse_secrets(text, &s.cfg.settings.secret_patterns)?;
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(util::normalize_newlines(text).into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title_of(text, &n.get_str("_stem")))], &[])?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, &format!("update [{}]({path})", n.label))?;
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "update", &n.label, &path, "")?;
     run(ws, &s.cfg, plan, o, "page_update", path)
 }
 
@@ -500,15 +539,16 @@ pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> R
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let path = n.get_str("_path");
+    if w.index.as_ref() == Some(&path) || w.log.as_ref() == Some(&path) {
+        return Err("the index and log pages are maintained by seogo".into());
+    }
+    let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
     let text = n.doc("page").map(|d| d.text.clone()).unwrap_or_default();
-    let new = match crate::graph::frontmatter(&text) {
-        Some(_) => text.replacen("---\n", &format!("---\nstatus: archived\narchived_reason: {}\n", reason.replace('\n', " ")), 1),
-        None => format!("---\nstatus: archived\narchived_reason: {}\n---\n\n{text}", reason.replace('\n', " ")),
-    };
+    let new = set_frontmatter(&util::normalize_newlines(&text), &[("status", "archived".into()), ("archived_reason", yaml_str(&reason))]);
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(new.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[], std::slice::from_ref(&path))?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, &format!("archive [{}]({path}): {reason}", n.label))?;
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "archive", &n.label, &path, &format!(": {reason}"))?;
     run(ws, &s.cfg, plan, o, "page_archive", path)
 }
 
@@ -518,16 +558,21 @@ pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&st
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     writable(&w)?;
     let raw = w.raw_dir.clone().ok_or("[wiki] raw_dir is not set; ingest is disabled")?;
+    one_line("title", title)?;
+    crate::tools::refuse_secrets(&format!("{title}\n{content}"), &s.cfg.settings.secret_patterns)?;
     let slug = slugify(title);
+    if slug.is_empty() {
+        return Err("the title needs at least one letter or digit".into());
+    }
     let today = util::today(s.cfg.settings.utc_offset_hours);
     let raw_path = format!("{}/{today}-{slug}.md", raw.trim_end_matches('/'));
     if Plan::read(&ws.root, &raw_path)?.is_some() {
         return Err(format!("{raw_path} already exists"));
     }
     let mut plan = Plan::default();
-    let header = source_url.map(|u| format!("source: {u}\n")).unwrap_or_default();
-    plan.put(&ws.root, &raw_path, Some(format!("---\ntitle: {title}\ningested: {today}\n{header}---\n\n{}\n", content.trim_end()).into_bytes()))?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, &format!("ingest {raw_path}"))?;
+    let header = source_url.map(|u| format!("source: {}\n", yaml_str(u))).unwrap_or_default();
+    plan.put(&ws.root, &raw_path, Some(format!("---\ntitle: {}\ningested: {today}\n{header}---\n\n{}\n", yaml_str(title), content.trim_end()).into_bytes()))?;
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "ingest", title, &raw_path, "")?;
     let mut r = run(ws, &s.cfg, plan, o, "wiki_ingest", raw_path.clone())?;
     r["raw_path"] = json!(raw_path);
     r["next"] = json!("summarise the source into new or existing pages with page_create/page_update and link back to the raw file");
