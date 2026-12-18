@@ -460,6 +460,14 @@ PC against it (and never changes anything); `seogo setup` shows the plan and `se
 --apply` carries it out after confirmation. Without this file `doctor` only checks the
 workspace.
 
+Trust: the commands in this file (`clients`, `schedule`) come from the repository, so
+`seogo doctor` and the `seogo setup` plan never run them. The plan lists every command;
+`seogo setup --apply` runs them only after you confirm on the terminal (or pass `--yes`). Read
+the commands before you confirm, especially after cloning a workspace you did not write. What
+`--apply` set up is recorded in `.seogo/local/setup-state.json` (per PC, keyed by the exact
+commands); a changed command shows up as a new step, and `seogo setup --recheck` checks
+recorded steps again.
+
 | key | type | default | meaning |
 |---|---|---|---|
 | `schema_version` | integer | none | Format version; newer than this build (`1`) is refused. |

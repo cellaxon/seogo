@@ -401,9 +401,39 @@ pub fn memory_search(ws: &Workspace, text: &str, owner: Option<&str>, include_ar
     Ok(items_json(&svc.search(text, owner.as_deref(), include_archived)?))
 }
 
+/// Content hashes of the files that hold these existing entries, taken
+/// before a memory write, for [`audit_memory`] (markdown backend only).
+/// `seogo commit` compares them with HEAD so it never commits a file that had
+/// someone's uncommitted edits before seogo changed it.
+pub fn memory_files_before(ws: &Workspace, ids: &[&str]) -> std::collections::BTreeMap<String, Option<String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let (Ok(cfg), Ok(Some(svc))) = (ws.config(), ws.memory()) else { return out };
+    let Some(m) = &cfg.memory else { return out };
+    if m.backend != "markdown" {
+        return out;
+    }
+    let dir = m.path.trim_end_matches('/');
+    for id in ids {
+        let Ok(Some(item)) = svc.backend.get(id) else { continue };
+        for rel in [format!("{dir}/{}/{id}.md", item.owner), format!("{dir}/{}.md", item.owner)] {
+            let hash = std::fs::read(ws.root.join(&rel)).ok().map(|d| crate::txn::sha256(&d));
+            out.insert(rel, hash);
+        }
+    }
+    out
+}
+
 /// Record a memory write in the audit log so `seogo commit` can pick up the
 /// owner's file (markdown backend only; a database file is never committed).
-pub fn audit_memory(ws: &Workspace, caller: &crate::perms::Caller, tool: &str, owner: &str, ids: &[&str]) -> Result<(), String> {
+/// `before` comes from [`memory_files_before`]; a file missing there was new.
+pub fn audit_memory(
+    ws: &Workspace,
+    caller: &crate::perms::Caller,
+    tool: &str,
+    owner: &str,
+    ids: &[&str],
+    before: &std::collections::BTreeMap<String, Option<String>>,
+) -> Result<(), String> {
     let cfg = ws.config()?;
     let Some(m) = &cfg.memory else { return Ok(()) };
     if m.backend != "markdown" {
@@ -418,8 +448,12 @@ pub fn audit_memory(ws: &Workspace, caller: &crate::perms::Caller, tool: &str, o
     {
         rels.push(legacy);
     }
-    let files: Vec<Value> =
-        rels.iter().map(|rel| json!({"path": rel, "after": std::fs::read(ws.root.join(rel)).ok().map(|d| crate::txn::sha256(&d))})).collect();
+    let files: Vec<Value> = rels
+        .iter()
+        .map(|rel| {
+            json!({"path": rel, "before": before.get(rel).cloned().flatten(), "after": std::fs::read(ws.root.join(rel)).ok().map(|d| crate::txn::sha256(&d))})
+        })
+        .collect();
     let entry = json!({"time": crate::util::now_rfc3339(), "actor": caller.actor, "room": caller.room, "tool": tool, "targets": [owner], "files": files});
     crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry)
 }

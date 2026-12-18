@@ -27,6 +27,10 @@ pub struct FileChange {
 #[derive(Debug, Default, Clone)]
 pub struct Plan {
     pub files: Vec<FileChange>,
+    /// Values that differ on every call (record times, event ids, new
+    /// resource ids). They are left out of the confirmation code so that the
+    /// approved dry run and the real call agree.
+    pub volatile: Vec<String>,
 }
 
 pub struct Context<'a> {
@@ -153,14 +157,40 @@ impl Plan {
         self.files.iter().filter(|f| f.before != f.after).collect()
     }
 
+    /// Mark a value that is new on every call (see `volatile`).
+    pub fn volatile(&mut self, value: impl Into<String>) {
+        let v = value.into();
+        if !v.is_empty() && !self.volatile.contains(&v) {
+            self.volatile.push(v);
+        }
+    }
+
     /// Token proving the caller saw this exact plan (for confirmation gates).
+    /// It covers each file's path, its content before (a change made in
+    /// between invalidates the code) and its new content with the volatile
+    /// values masked, so the same intended change always gets the same code.
     pub fn confirm_token(&self) -> String {
         let mut s = String::new();
         for f in self.changed() {
             s.push_str(&f.rel);
-            s.push_str(&f.after.as_ref().map(|a| sha256(a)).unwrap_or_default());
+            s.push('\0');
+            s.push_str(&f.before.as_ref().map(|b| sha256(b)).unwrap_or_default());
+            s.push('\0');
+            s.push_str(&f.after.as_ref().map(|a| sha256(&self.masked(a))).unwrap_or_default());
+            s.push('\n');
         }
         format!("{:016x}", util::fnv64(s.as_bytes()))
+    }
+
+    fn masked(&self, data: &[u8]) -> Vec<u8> {
+        if self.volatile.is_empty() {
+            return data.to_vec();
+        }
+        let mut text = String::from_utf8_lossy(data).to_string();
+        for v in &self.volatile {
+            text = text.replace(v.as_str(), "\u{1}");
+        }
+        text.into_bytes()
     }
 
     pub fn preview(&self) -> Value {

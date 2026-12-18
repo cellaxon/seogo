@@ -69,3 +69,16 @@ fn related_follows_relations() {
     let v = tools::related(&fx.ws, "0001", None, Some("in_room"), 1).unwrap();
     assert!(v.to_string().contains("\"01\""), "{v}");
 }
+
+/// Leaving out [write] or [permissions] gives the documented defaults, not
+/// empty strings (Neon N-3).
+#[test]
+fn omitted_tables_get_their_documented_defaults() {
+    let cfg: seogo::config::Config = toml::from_str("schema_version = 1\n").unwrap();
+    assert_eq!(cfg.write.audit_log, ".seogo/local/audit.jsonl");
+    assert_eq!(cfg.permissions.default_role, "reader");
+    assert_eq!(cfg.permissions.approval, "terminal");
+    let d = seogo::config::Config::default();
+    assert_eq!(d.write.audit_log, ".seogo/local/audit.jsonl");
+    assert_eq!(d.permissions.approval, "terminal");
+}

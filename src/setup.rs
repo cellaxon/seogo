@@ -9,6 +9,11 @@
 //! `seogo doctor` only looks. `seogo setup` shows what it would do and changes
 //! nothing unless `--apply` is given and confirmed. Per-PC values (tokens,
 //! the mirror folder) live outside the repository.
+//!
+//! Trust: setup.toml arrives with a clone or a pull, so its commands are
+//! never run by `seogo doctor` or the `seogo setup` plan. Only
+//! `seogo setup --apply` runs them, after the plan listed every command and a
+//! person confirmed (or passed `--yes`).
 
 use crate::config::Config;
 use crate::store::Workspace;
@@ -427,7 +432,6 @@ fn copy_new(src: &Path, dst: &Path) -> Result<(), String> {
 // ------------------------------------------------------------------ commands
 
 struct Vars {
-    root: PathBuf,
     exe: String,
     workspace: String,
     name: String,
@@ -442,7 +446,6 @@ impl Vars {
         let workspace = crate::util::display_path(&ws.root).trim_start_matches("//?/").to_string();
         let name = ws.root.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
         Vars {
-            root: ws.root.clone(),
             exe,
             workspace,
             name,
@@ -475,31 +478,15 @@ impl Vars {
 /// Run argv in the workspace with a time limit. Err("not installed") when the program is missing.
 fn run(root: &Path, argv: &[String]) -> Result<(i32, String), String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    let mut child = match std::process::Command::new(prog)
-        .args(args)
-        .current_dir(root)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(format!("{prog}: not installed on this PC")),
-        Err(e) => return Err(format!("{prog}: {e}")),
-    };
-    let start = std::time::Instant::now();
-    loop {
-        if let Some(st) = child.try_wait().map_err(|e| e.to_string())? {
-            let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let mut cmd = std::process::Command::new(prog);
+    cmd.args(args).current_dir(root);
+    match crate::util::run_command(cmd, CMD_TIMEOUT) {
+        Ok(out) => {
             let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            return Ok((st.code().unwrap_or(-1), text.trim().chars().take(400).collect()));
+            Ok((out.code.unwrap_or(-1), text.trim().chars().take(400).collect()))
         }
-        if start.elapsed() > CMD_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{prog}: stopped after {}s", CMD_TIMEOUT.as_secs()));
-        }
-        std::thread::sleep(Duration::from_millis(20));
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("{prog}: not installed on this PC")),
+        Err(e) => Err(format!("{prog}: {e}")),
     }
 }
 
@@ -531,7 +518,133 @@ fn item(name: &str, status: &str, detail: impl Into<String>) -> Value {
     json!({"check": name, "status": status, "detail": detail.into()})
 }
 
-/// `seogo doctor`: look, never change. Status per item: ok, warn, error, info.
+// ------------------------------------------------------------------ command steps
+//
+// Commands come from `.seogo/setup.toml` (a committed file: a clone or a
+// pull can change them) or are seogo's own OS commands. `seogo doctor` and
+// the `seogo setup` plan never run any of them. They run only in
+// `seogo setup --apply`, after the person saw the exact commands in the plan
+// and confirmed. What `--apply` set up is recorded on this PC
+// (`.seogo/local/setup-state.json`, keyed by the commands), so later plans
+// and `seogo doctor` can say "set up" without running anything; a changed
+// command in setup.toml is a new step again.
+
+const STATE_FILE: &str = "setup-state.json";
+
+fn state_path(root: &Path) -> PathBuf {
+    crate::txn::local_dir(root).join(STATE_FILE)
+}
+
+fn load_state(root: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read_to_string(state_path(root)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v.as_object().cloned()).unwrap_or_default()
+}
+
+fn save_state(root: &Path, state: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let p = state_path(root);
+    std::fs::create_dir_all(crate::txn::local_dir(root)).map_err(|e| e.to_string())?;
+    std::fs::write(&p, serde_json::to_string_pretty(state).unwrap_or_default()).map_err(|e| format!("{}: {e}", crate::util::display_path(&p)))
+}
+
+/// A step that runs commands: check (exit 0 = already set up), then the
+/// install commands when the check fails.
+struct CmdStep {
+    step: String,
+    check: Vec<String>,
+    install: Vec<Vec<String>>,
+    /// Commands with the real token, used only when they run.
+    install_secret: Vec<Vec<String>>,
+    optional: bool,
+}
+
+impl CmdStep {
+    /// Identifies the exact commands (as shown, without secrets).
+    fn key(&self) -> String {
+        let all: Vec<&Vec<String>> = std::iter::once(&self.check).chain(self.install.iter()).collect();
+        format!("{:016x}", crate::util::fnv64(serde_json::to_string(&all).unwrap_or_default().as_bytes()))
+    }
+
+    fn shown(&self) -> Vec<String> {
+        let mut out = vec![format!("check: {}", self.check.join(" "))];
+        out.extend(self.install.iter().map(|a| format!("if the check fails: {}", a.join(" "))));
+        out
+    }
+
+    /// What this PC recorded for these exact commands: (status, when).
+    fn recorded(&self, state: &serde_json::Map<String, Value>) -> Option<(String, String)> {
+        let r = state.get(&self.step)?;
+        (r["key"] == self.key()).then(|| (r["status"].as_str().unwrap_or("").to_string(), r["at"].as_str().unwrap_or("").to_string()))
+    }
+}
+
+fn client_steps(setup: &Setup, v: &Vars) -> Result<Vec<CmdStep>, String> {
+    let mut out = Vec::new();
+    for c in &setup.clients {
+        let install = vec![v.fill(&c.register, false)?];
+        // the {url} token is filled in by fill_secret, only when the step runs
+        out.push(CmdStep {
+            step: format!("client {}", c.name),
+            check: v.fill(&c.check, false)?,
+            install_secret: install.clone(),
+            install,
+            optional: c.optional,
+        });
+    }
+    Ok(out)
+}
+
+/// Steps whose secret form needs the server token are filled only here, when they run.
+fn fill_secret(step: &mut CmdStep, setup: &Setup, v: &Vars) -> Result<(), String> {
+    if let Some(c) = setup.clients.iter().find(|c| format!("client {}", c.name) == step.step) {
+        step.install_secret = vec![v.fill(&c.register, true)?];
+    } else if step.step == "schedule"
+        && let Some(sc) = setup.schedule.as_ref().filter(|s| s.runner == "command")
+    {
+        step.install_secret = vec![v.fill(&sc.register, true)?];
+    }
+    Ok(())
+}
+
+fn all_cmd_steps(setup: &Setup, v: &Vars) -> Result<Vec<CmdStep>, String> {
+    let mut steps = Vec::new();
+    if setup.server.autostart
+        && let Some((check, install)) = autostart(v)
+    {
+        steps.push(CmdStep { step: "autostart".into(), check, install_secret: install.clone(), install, optional: false });
+    }
+    steps.extend(client_steps(setup, v)?);
+    if let Some(sc) = &setup.schedule {
+        match sc.runner.as_str() {
+            "os" => {
+                if let Some((check, install)) = os_schedule(v) {
+                    steps.push(CmdStep { step: "schedule".into(), check, install_secret: install.clone(), install, optional: false });
+                }
+            }
+            "command" => {
+                let install = vec![v.fill(&sc.register, false)?];
+                steps.push(CmdStep { step: "schedule".into(), check: v.fill(&sc.check, false)?, install_secret: install.clone(), install, optional: false });
+            }
+            _ => {}
+        }
+    }
+    Ok(steps)
+}
+
+/// Run one step (only from `--apply`). Returns (status, detail).
+fn run_step(root: &Path, s: &CmdStep) -> (&'static str, String) {
+    match run(root, &s.check) {
+        Ok((0, _)) => ("ok", "already set up (check passed)".into()),
+        Err(e) if e.contains("not installed") => (if s.optional { "skipped" } else { "failed" }, e),
+        Err(e) if s.install.is_empty() => ("failed", e),
+        _ => match run_all(root, &s.install_secret) {
+            Ok(_) => ("done", s.install.iter().map(|a| a.join(" ")).collect::<Vec<_>>().join(" && ")),
+            Err(e) => ("failed", e),
+        },
+    }
+}
+
+/// `seogo doctor`: look, never change, never run a command from setup.toml
+/// or the OS scheduler (only read-only git commands for the storage check).
+/// Status per item: ok, warn, error, info.
 pub fn doctor(ws: &Workspace) -> Value {
     let mut items: Vec<Value> = Vec::new();
     let cfg = match ws.config() {
@@ -579,27 +692,29 @@ pub fn doctor(ws: &Workspace) -> Value {
         }
     }
     let v = Vars::of(ws, &cfg, &setup);
-    if setup.server.autostart {
-        items.push(match autostart(&v) {
-            Some((check, _)) => match run(&ws.root, &check) {
-                Ok((0, _)) => item("autostart", "ok", "registered"),
-                Ok(_) => item("autostart", "warn", "not registered; `seogo setup --apply` registers it"),
-                Err(e) => item("autostart", "warn", e),
-            },
-            None => item("autostart", "info", "see `seogo service install` for this OS"),
-        });
+    if setup.server.autostart && autostart(&v).is_none() {
+        items.push(item("autostart", "info", "see `seogo service install` for this OS"));
     }
-    for c in &setup.clients {
-        let name = format!("client {}", c.name);
-        items.push(match v.fill(&c.check, false).and_then(|a| run(&ws.root, &a)) {
-            Ok((0, _)) => item(&name, "ok", "set up"),
-            Ok((code, out)) => item(&name, "warn", format!("not set up (check exit {code}): {out}")),
-            Err(e) if e.contains("not installed") => item(&name, if c.optional { "info" } else { "warn" }, e),
-            Err(e) => item(&name, "warn", e),
-        });
+    let state = load_state(&ws.root);
+    match all_cmd_steps(&setup, &v) {
+        Ok(steps) => {
+            for s in steps {
+                items.push(match s.recorded(&state) {
+                    Some((st, at)) if st == "ok" || st == "done" => item(&s.step, "ok", format!("set up (recorded on this PC {at}; not re-run)")),
+                    Some((st, at)) if st == "skipped" => item(&s.step, "info", format!("skipped on {at}: not installed on this PC")),
+                    _ if s.optional => item(&s.step, "info", "not confirmed on this PC; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
+                    _ => item(&s.step, "warn", "not confirmed on this PC; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
+                });
+            }
+        }
+        Err(e) => items.push(item("commands", "error", e)),
     }
     if let Some(sc) = &setup.schedule {
-        items.push(schedule_status(&cfg, sc, &v));
+        match sc.runner.as_str() {
+            "server" => items.push(server_schedule(&cfg, sc)),
+            "os" if os_schedule(&v).is_none() => items.push(item("schedule", "info", "use the templates in adapters/os-scheduler for this OS")),
+            _ => {}
+        }
     }
     // managed blocks and storage
     match ensure_blocks(ws, true) {
@@ -611,25 +726,10 @@ pub fn doctor(ws: &Workspace) -> Value {
     finish_doctor(items)
 }
 
-fn schedule_status(cfg: &Config, sc: &ScheduleSetup, v: &Vars) -> Value {
-    match sc.runner.as_str() {
-        "server" => match &cfg.commit.schedule {
-            Some(s) if s.enabled && s.at == sc.commit_at => item("schedule", "ok", format!("the HTTP server commits daily at {}", sc.commit_at)),
-            _ => item("schedule", "warn", format!("set [commit.schedule] enabled = true, at = \"{}\" in the workspace config", sc.commit_at)),
-        },
-        "os" => match os_schedule(v) {
-            Some((check, _)) => match run(&v.root, &check) {
-                Ok((0, _)) => item("schedule", "ok", "OS task registered"),
-                Ok(_) => item("schedule", "warn", "OS task not registered; `seogo setup --apply` registers it"),
-                Err(e) => item("schedule", "warn", e),
-            },
-            None => item("schedule", "info", "use the templates in adapters/os-scheduler for this OS"),
-        },
-        _ => match v.fill(&sc.check, false).and_then(|a| run(&v.root, &a)) {
-            Ok((0, _)) => item("schedule", "ok", "registered"),
-            Ok((code, out)) => item("schedule", "warn", format!("not registered (check exit {code}): {out}")),
-            Err(e) => item("schedule", "warn", e),
-        },
+fn server_schedule(cfg: &Config, sc: &ScheduleSetup) -> Value {
+    match &cfg.commit.schedule {
+        Some(s) if s.enabled && s.at == sc.commit_at => item("schedule", "ok", format!("the HTTP server commits daily at {}", sc.commit_at)),
+        _ => item("schedule", "warn", format!("set [commit.schedule] enabled = true, at = \"{}\" in the workspace config", sc.commit_at)),
     }
 }
 
@@ -651,11 +751,11 @@ fn storage_items(ws: &Workspace, setup: &Setup, items: &mut Vec<Value>) {
                 ),
             ));
         }
-        let lfs = classified.iter().any(|(_, st, _)| st == "lfs") || setup.resources.tracking.iter().any(|r| r.store == "lfs");
-        if lfs {
-            items.push(match run(&ws.root, &["git".into(), "lfs".into(), "version".into()]) {
-                Ok((0, _)) => item("git lfs", "ok", "installed"),
-                _ => item("git lfs", "warn", "rules use lfs but git-lfs is not installed on this PC"),
+        if setup.resources.tracking.iter().any(|r| r.store == "lfs") {
+            items.push(if lfs_hooked(&ws.root) {
+                item("git lfs", "ok", "git lfs hooks are installed in this clone")
+            } else {
+                item("git lfs", "warn", "rules use lfs; `seogo setup --apply` runs `git lfs install --local` (git-lfs must be installed)")
             });
         }
     }
@@ -689,14 +789,32 @@ fn storage_items(ws: &Workspace, setup: &Setup, items: &mut Vec<Value>) {
     }
 }
 
+/// git lfs hooks in this clone (works in worktrees and subfolder workspaces).
+fn lfs_hooked(root: &Path) -> bool {
+    crate::write::git(root, &["rev-parse", "--git-path", "hooks/pre-push"])
+        .map(|p| {
+            let p = PathBuf::from(p);
+            let p = if p.is_absolute() { p } else { root.join(p) };
+            std::fs::read_to_string(p).is_ok_and(|t| t.contains("git lfs") || t.contains("git-lfs"))
+        })
+        .unwrap_or(false)
+}
+
 fn finish_doctor(items: Vec<Value>) -> Value {
     let ok = !items.iter().any(|i| i["status"] == "error");
     let warnings = items.iter().filter(|i| i["status"] == "warn").count();
     json!({"ok": ok, "warnings": warnings, "items": items})
 }
 
-/// `seogo setup`: the actions for this PC. With `apply`, carry them out.
+/// `seogo setup`: the actions for this PC. Without `apply` nothing runs and
+/// nothing changes; each command step lists the exact commands `--apply`
+/// would run. With `apply`, carry out the steps the plan marked "would".
+/// `recheck` treats steps this PC recorded as set up as new again.
 pub fn setup(ws: &Workspace, apply: bool) -> Result<Value, String> {
+    setup_with(ws, apply, false)
+}
+
+pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
     let setup = load(&ws.root)?.ok_or(format!("no {SETUP_FILE}; see docs/config.md"))?;
     let have = env!("CARGO_PKG_VERSION");
@@ -744,62 +862,59 @@ pub fn setup(ws: &Workspace, apply: bool) -> Result<Value, String> {
             &mut || crate::perms::issue_room_token(&cfg, r).map(|_| "created (value not shown)".into()),
         );
     }
-    if setup.server.autostart {
-        match autostart(&v) {
-            Some((check, install)) => {
-                let registered = matches!(run(&ws.root, &check), Ok((0, _)));
-                let shown = install.iter().map(|a| a.join(" ")).collect::<Vec<_>>().join(" && ");
-                act(&mut actions, apply, "autostart", !registered, if registered { "registered".into() } else { shown }, &mut || run_all(&ws.root, &install));
+    if setup.server.autostart && autostart(&v).is_none() {
+        actions.push(json!({"step": "autostart", "status": "manual", "detail": "run the commands from `seogo service install`"}));
+    }
+    // commands: shown in the plan, run only with --apply
+    let mut state = load_state(&ws.root);
+    let mut state_changed = false;
+    for mut s in all_cmd_steps(&setup, &v)? {
+        let rec = if recheck { None } else { s.recorded(&state) };
+        match rec {
+            Some((st, at)) if st == "ok" || st == "done" => {
+                actions.push(
+                    json!({"step": s.step, "status": "ok", "detail": format!("set up (recorded on this PC {at}; `seogo setup --recheck` checks again)")}),
+                );
             }
-            None => actions.push(json!({"step": "autostart", "status": "manual", "detail": "run the commands from `seogo service install`"})),
+            Some((st, at)) if st == "skipped" => {
+                actions.push(
+                    json!({"step": s.step, "status": "skipped", "detail": format!("not installed when checked {at}; `seogo setup --recheck` checks again")}),
+                );
+            }
+            _ if !apply => {
+                actions.push(json!({"step": s.step, "status": "would", "detail": "runs these commands (nothing has run yet)", "commands": s.shown()}));
+            }
+            _ => {
+                fill_secret(&mut s, &setup, &v)?;
+                let (status, detail) = run_step(&ws.root, &s);
+                if matches!(status, "ok" | "done" | "skipped") {
+                    state.insert(s.step.clone(), json!({"key": s.key(), "status": status, "at": crate::util::now_rfc3339()}));
+                    state_changed = true;
+                }
+                actions.push(json!({"step": s.step, "status": status, "detail": detail, "commands": s.shown()}));
+            }
         }
     }
-    for c in &setup.clients {
-        let step = format!("client {}", c.name);
-        match v.fill(&c.check, false).and_then(|a| run(&ws.root, &a)) {
-            Ok((0, _)) => actions.push(json!({"step": step, "status": "ok", "detail": "set up"})),
-            Err(e) if e.contains("not installed") => actions.push(json!({"step": step, "status": if c.optional { "skipped" } else { "failed" }, "detail": e})),
-            _ => {
-                let shown = v.fill(&c.register, false)?.join(" ");
-                act(&mut actions, apply, &step, true, shown, &mut || v.fill(&c.register, true).and_then(|a| run_all(&ws.root, &[a])));
-            }
-        }
+    if state_changed {
+        save_state(&ws.root, &state)?;
     }
     if let Some(sc) = &setup.schedule {
         match sc.runner.as_str() {
             "server" => {
-                let st = schedule_status(&cfg, sc, &v);
+                let st = server_schedule(&cfg, sc);
                 actions.push(json!({"step": "schedule", "status": if st["status"] == "ok" { "ok" } else { "manual" }, "detail": st["detail"]}));
             }
-            "os" => match os_schedule(&v) {
-                Some((check, install)) => {
-                    let registered = matches!(run(&ws.root, &check), Ok((0, _)));
-                    let shown = install.iter().map(|a| a.join(" ")).collect::<Vec<_>>().join(" && ");
-                    act(&mut actions, apply, "schedule", !registered, if registered { "registered".into() } else { shown }, &mut || {
-                        run_all(&ws.root, &install)
-                    });
-                }
-                None => actions.push(json!({"step": "schedule", "status": "manual", "detail": "use the templates in adapters/os-scheduler"})),
-            },
-            _ => {
-                let registered = matches!(v.fill(&sc.check, false).and_then(|a| run(&ws.root, &a)), Ok((0, _)));
-                let shown = v.fill(&sc.register, false)?.join(" ");
-                act(&mut actions, apply, "schedule", !registered, if registered { "registered".into() } else { shown }, &mut || {
-                    v.fill(&sc.register, true).and_then(|a| run_all(&ws.root, &[a]))
-                });
+            "os" if os_schedule(&v).is_none() => {
+                actions.push(json!({"step": "schedule", "status": "manual", "detail": "use the templates in adapters/os-scheduler"}));
             }
+            _ => {}
         }
     }
     if setup.resources.tracking.iter().any(|r| r.store == "lfs") {
-        let ok = matches!(run(&ws.root, &["git".into(), "lfs".into(), "version".into()]), Ok((0, _)));
-        if ok {
-            let hooked = ws.root.join(".git/hooks/pre-push").is_file();
-            act(&mut actions, apply, "git lfs", !hooked, if hooked { "hooks installed".into() } else { "git lfs install --local".into() }, &mut || {
-                crate::write::git(&ws.root, &["lfs", "install", "--local"]).map(|_| String::new())
-            });
-        } else {
-            actions.push(json!({"step": "git lfs", "status": "manual", "detail": "install git-lfs on this PC"}));
-        }
+        let hooked = lfs_hooked(&ws.root);
+        act(&mut actions, apply, "git lfs", !hooked, if hooked { "hooks installed".into() } else { "git lfs install --local".into() }, &mut || {
+            crate::write::git(&ws.root, &["lfs", "install", "--local"]).map(|_| String::new()).map_err(|e| format!("{e} (is git-lfs installed?)"))
+        });
     }
     let failed = actions.iter().any(|a| a["status"] == "failed");
     Ok(json!({"ok": !failed, "applied": apply, "actions": actions}))

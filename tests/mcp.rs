@@ -566,3 +566,54 @@ fn design_tool_table_matches_the_server() {
     listed.sort();
     assert_eq!(listed, have);
 }
+
+// ------------------------------------------------------------------ review 3 (N-3)
+
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// A memory entry that is already committed can be corrected and archived
+/// through MCP, and `seogo commit` picks up every file those writes changed
+/// (the audit entry carries the content before the write).
+#[test]
+fn memory_update_and_forget_through_mcp_are_committed() {
+    let fx = common::fixture();
+    let root = fx.root();
+    git_in(root, &["init", "-q", "-b", "main"]);
+    for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+        git_in(root, &["config", k, v]);
+    }
+    std::fs::write(root.join(".gitignore"), "/.seogo/local/\n").unwrap();
+    git_in(root, &["add", "-A"]);
+    git_in(root, &["commit", "-q", "-m", "init"]);
+    let mut s = Stdio1::start(&fx);
+    let who = json!({"room": "Dev", "actor": "tester"});
+    let args = |extra: Value| {
+        let mut a = who.clone();
+        a.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        a
+    };
+    let added = s.call("memory_add", args(json!({"id": "0001", "text": "First fact.", "tags": ["history"]}))).unwrap();
+    let id = added["item"]["id"].as_str().unwrap().to_string();
+    let c = seogo::write::commit(&fx.ws, false).unwrap();
+    assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");
+    // correct it (append mode: the old file is archived, a new one is added)
+    let upd = s.call("memory_update", args(json!({"id": id, "text": "First fact, corrected."}))).unwrap();
+    assert!(upd.get("warning").is_none(), "{upd}");
+    let new_id = upd["item"]["id"].as_str().unwrap().to_string();
+    let c = seogo::write::commit(&fx.ws, false).unwrap();
+    assert_eq!(c["skipped"], json!([]), "{c}");
+    assert_eq!(c["files"].as_array().unwrap().len(), 2, "{c}");
+    // archive the corrected one
+    s.call("memory_forget", args(json!({"id": new_id, "reason": "no longer true"}))).unwrap();
+    let c = seogo::write::commit(&fx.ws, false).unwrap();
+    assert_eq!(c["skipped"], json!([]), "{c}");
+    assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");
+    let status = git_in(root, &["status", "--porcelain", "--untracked-files=all"]);
+    // TODO(N-7): memory lock files still live in the memory folder
+    let status: Vec<&str> = status.lines().filter(|l| !l.contains("memories/.locks/")).collect();
+    assert!(status.is_empty(), "the working tree is clean after seogo commit: {status:?}");
+}

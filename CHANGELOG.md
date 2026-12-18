@@ -31,7 +31,9 @@ First public version.
   check; confirmed push, never tags), managed `.gitattributes` /
   `.gitignore` blocks.
 - `.seogo/setup.toml`, `seogo setup` (plan, then `--apply`), `seogo doctor`,
-  storage rules for heavy files (git, lfs, exclude), `seogo mirror`.
+  storage rules for heavy files (git, lfs, exclude), `seogo mirror`. The
+  commands in setup.toml run only in `seogo setup --apply` after
+  confirmation; `doctor` and the plan never run them.
 - Per-PC local config for hooks and the mirror folder; repository hooks are
   ignored.
 - CLI on clap; `seogo call <tool> --json ARGS`; `seogo check` always prints

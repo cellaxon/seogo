@@ -45,7 +45,22 @@ pub struct Config {
     pub hooks: HooksConfig,
 }
 
-#[derive(Debug, Deserialize, Clone, Default)]
+/// `Default` for a table whose fields have serde defaults: the same values as
+/// an empty table in seogo.toml (a derived `Default` would leave them empty).
+macro_rules! default_from_empty_table {
+    ($t:ty) => {
+        impl Default for $t {
+            fn default() -> Self {
+                toml::from_str("").expect(concat!(stringify!($t), " has a default for every field"))
+            }
+        }
+    };
+}
+default_from_empty_table!(Permissions);
+default_from_empty_table!(WriteConfig);
+default_from_empty_table!(ImportConfig);
+
+#[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Permissions {
     /// Role used when a request carries no client token (stdio, or the shared URL token).
@@ -104,7 +119,7 @@ pub struct RoomGrant {
     pub token_optional: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct WriteConfig {
     #[serde(default)]
@@ -914,7 +929,7 @@ pub struct MemoryConfig {
 
 /// How legacy Markdown memory files (bullet entries under `##` sections)
 /// are read by `memory import`.
-#[derive(Debug, Deserialize, Clone, Default)]
+#[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct ImportConfig {
     /// Owner docs read by default (e.g. ["MEMORY.md"]).

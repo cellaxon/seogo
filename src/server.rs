@@ -660,8 +660,12 @@ impl Seogo {
         Ok(s.graph.nodes[i].ty.clone())
     }
 
-    fn audit_memory(&self, caller: &Caller, tool: &str, owner: &str, ids: &[&str]) {
-        let _ = tools::audit_memory(&self.ws, caller, tool, owner, ids);
+    /// Record a memory write for `seogo commit`. The write already happened,
+    /// so a failure is reported in the result instead of failing the call.
+    fn audit_memory(&self, v: &mut Value, caller: &Caller, tool: &str, owner: &str, ids: &[&str], before: &std::collections::BTreeMap<String, Option<String>>) {
+        if let Err(e) = tools::audit_memory(&self.ws, caller, tool, owner, ids, before) {
+            v["warning"] = json!(format!("written, but the audit log could not be updated ({e}); `seogo commit` will not pick this change up"));
+        }
         self.changed(caller, tool, &json!([owner]));
     }
 
@@ -885,8 +889,10 @@ impl Seogo {
             },
         )
         .map_err(fail)?;
-        if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run && v.get("duplicate").is_none()) {
-            self.audit_memory(&c, "memory_add", o, &[v["item"]["id"].as_str().unwrap_or_default()]);
+        let mut v = v;
+        if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run && v.get("duplicate").is_none()).map(String::from) {
+            let id = v["item"]["id"].as_str().unwrap_or_default().to_string();
+            self.audit_memory(&mut v, &c, "memory_add", &o, &[&id], &Default::default());
         }
         ok(v)
     }
@@ -897,9 +903,11 @@ impl Seogo {
     )]
     fn memory_update(&self, Parameters(r): Parameters<MemoryUpdateReq>) -> Result<String, String> {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
-        let v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run).map_err(fail)?;
-        if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run) {
-            self.audit_memory(&c, "memory_update", o, &[v["item"]["id"].as_str().unwrap_or_default(), &r.id]);
+        let before = if r.dry_run { Default::default() } else { tools::memory_files_before(&self.ws, &[&r.id]) };
+        let mut v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run).map_err(fail)?;
+        if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run).map(String::from) {
+            let id = v["item"]["id"].as_str().unwrap_or_default().to_string();
+            self.audit_memory(&mut v, &c, "memory_update", &o, &[&id, &r.id], &before);
         }
         ok(v)
     }
@@ -910,9 +918,10 @@ impl Seogo {
     )]
     fn memory_forget(&self, Parameters(r): Parameters<MemoryForgetReq>) -> Result<String, String> {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
-        let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run).map_err(fail)?;
-        if let Some(o) = v["archived"]["owner"].as_str().filter(|_| !r.dry_run) {
-            self.audit_memory(&c, "memory_forget", o, &[&r.id]);
+        let before = if r.dry_run { Default::default() } else { tools::memory_files_before(&self.ws, &[&r.id]) };
+        let mut v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run).map_err(fail)?;
+        if let Some(o) = v["archived"]["owner"].as_str().filter(|_| !r.dry_run).map(String::from) {
+            self.audit_memory(&mut v, &c, "memory_forget", &o, &[&r.id], &before);
         }
         ok(v)
     }

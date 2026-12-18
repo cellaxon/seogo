@@ -76,7 +76,7 @@ fn commit_only_seogo_changes_and_skips_hand_edits() {
     let docs = serde_json::json!({"NOTES.md": "# Notes\n\nseogo wrote this too.\n"}).as_object().unwrap().clone();
     write::node_update(&fx.ws, "0003", None, serde_json::Map::new(), docs, &o).unwrap();
     let m = tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: "Prefers mornings.", source: "t", ..Default::default() }).unwrap();
-    tools::audit_memory(&fx.ws, &c, "memory_add", "0002", &[m["item"]["id"].as_str().unwrap()]).unwrap();
+    tools::audit_memory(&fx.ws, &c, "memory_add", "0002", &[m["item"]["id"].as_str().unwrap()], &Default::default()).unwrap();
     // a person edits one of the files afterwards, and an unrelated file
     fx.write("people/0003-cy/NOTES.md", "# Notes\n\nedited by hand\n");
     fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nhand note\n"));
@@ -223,7 +223,7 @@ fn failed_commit_leaves_the_index_clean() {
     git_repo(&fx);
     notes(&fx, "0001", "seogo\n");
     let m = tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: "Prefers mornings.", source: "t", ..Default::default() }).unwrap();
-    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0002", &[m["item"]["id"].as_str().unwrap()]).unwrap();
+    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0002", &[m["item"]["id"].as_str().unwrap()], &Default::default()).unwrap();
     let hooks = fx.root().join(".git/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();

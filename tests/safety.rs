@@ -505,3 +505,66 @@ fn approvals_are_one_time_and_bound_to_the_operation() {
     let v = write::node_delete(&fx.ws, "0002", None, "x", false, &o(false, Some(&code))).unwrap();
     assert_eq!(v["ok"], true, "{v}");
 }
+
+// ------------------------------------------------------------------ review 3 (Neon N-2)
+
+/// With `recorded` and `event_id` in the event log (new on every call) the
+/// approved dry run and the real call still get the same code, in both
+/// approval modes; a change to the file in between makes a new code.
+#[test]
+fn approval_codes_ignore_record_times_and_event_ids() {
+    let fx = common::fixture();
+    set_config(&fx, "ended_value = \"left\"", "ended_value = \"left\"\nrecorded = \"recorded\"\nevent_id = \"event_id\"");
+    fx.ws.invalidate();
+    let c = common::hr();
+    let o = |dry_run, confirm| write::Opts { caller: &c, tool: "node_end", dry_run, confirm, date: None };
+    let dry = write::node_delete(&fx.ws, "0003", None, "leaving", false, &o(true, None)).unwrap();
+    let code = dry["confirm"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let again = write::node_delete(&fx.ws, "0003", None, "leaving", false, &o(true, None)).unwrap();
+    assert_eq!(again["confirm"], dry["confirm"], "same change, same code");
+    seogo::approval::approve(fx.root(), &code).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let done = write::node_delete(&fx.ws, "0003", None, "leaving", false, &o(false, Some(&code))).unwrap();
+    assert_eq!(done["ok"], true, "{done}");
+    let last = fx.read("people.jsonl").lines().last().unwrap().to_string();
+    assert!(last.contains("\"recorded\"") && last.contains("\"event_id\""), "{last}");
+    // code mode
+    set_config(&fx, "confirm = [", "approval = \"code\"\nconfirm = [");
+    fx.ws.invalidate();
+    let v = write::node_delete(&fx.ws, "0002", None, "x", false, &o(false, None)).unwrap();
+    let code = v["confirm"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    // someone else changes the file in between: the old code no longer fits
+    let mut people = fx.read("people.jsonl");
+    people.push_str("{\"date\": \"2026-01-01\", \"op\": \"change\", \"id\": \"0001\", \"name\": \"Ada L\"}\n");
+    fx.write("people.jsonl", &people);
+    fx.ws.invalidate();
+    let v = write::node_delete(&fx.ws, "0002", None, "x", false, &o(false, Some(&code))).unwrap();
+    assert!(v.get("confirmation_required").is_some(), "{v}");
+    let code = v["confirm"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let v = write::node_delete(&fx.ws, "0002", None, "x", false, &o(false, Some(&code))).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+}
+
+/// Purging a copied resource (gated) works after approval although the
+/// registry line carries a new record time on every call.
+#[test]
+fn approved_resource_purge_runs() {
+    let fx = common::fixture();
+    set_config(&fx, "confirm = [", "confirm = [\"resource_delete:purge\", ");
+    fx.ws.invalidate();
+    let c = common::hr();
+    fx.write("inbox/report.txt", "hello");
+    let r = write::resource_register(&fx.ws, &copy_args("inbox/report.txt"), &opts(&c, "resource_register")).unwrap();
+    let id = r["id"].as_str().unwrap().to_string();
+    let o = |dry_run, confirm| write::Opts { caller: &c, tool: "resource_delete", dry_run, confirm, date: None };
+    let dry = write::resource_delete(&fx.ws, &id, "duplicate", true, &o(true, None)).unwrap();
+    let code = dry["confirm"].as_str().unwrap().to_string();
+    seogo::approval::approve(fx.root(), &code).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let v = write::resource_delete(&fx.ws, &id, "duplicate", true, &o(false, Some(&code))).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(!fx.root().join("people/0003-cy/files/report.txt").exists());
+}

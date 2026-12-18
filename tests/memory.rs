@@ -336,3 +336,33 @@ fn review_lists_recent_changes() {
     let r = migrate::review(&fx.ws, None, 7).unwrap();
     assert_eq!(r["owners"]["0003"]["added"].as_array().unwrap().len(), 1, "{r}");
 }
+
+/// A workspace without a [write] table (e.g. `seogo init` with memory-only
+/// access) still audits memory writes, so `seogo commit` commits them (Neon N-3).
+#[test]
+fn memory_writes_are_committed_without_a_write_table() {
+    let fx = common::fixture();
+    let cfg = fx.read("seogo.toml");
+    let (head, rest) = cfg.split_once("[write]\n").unwrap();
+    let tail = &rest[rest.find("[resources]").unwrap()..];
+    fx.write("seogo.toml", &format!("{head}{tail}"));
+    fx.ws.invalidate();
+    let root = fx.root();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").args(args).current_dir(root).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "core.autocrlf", "false"]);
+    std::fs::write(root.join(".gitignore"), "/.seogo/local/\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let v = seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0001", text: "Committed fact.", source: "t", ..Default::default() }).unwrap();
+    seogo::tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0001", &[v["item"]["id"].as_str().unwrap()], &Default::default()).unwrap();
+    assert!(root.join(".seogo/local/audit.jsonl").is_file());
+    let c = seogo::write::commit(&fx.ws, false).unwrap();
+    assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");
+}

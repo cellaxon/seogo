@@ -170,8 +170,11 @@ enum Cmd {
         apply: bool,
         #[arg(long, requires = "apply")]
         yes: bool,
+        /// Check again the command steps this PC recorded as set up.
+        #[arg(long)]
+        recheck: bool,
     },
-    /// Check this PC against .seogo/setup.toml and the workspace (never changes anything).
+    /// Check this PC against .seogo/setup.toml and the workspace (never changes anything, never runs setup.toml commands).
     Doctor,
     /// Copy excluded files to and from the per-PC mirror folder (never deletes).
     Mirror {
@@ -489,7 +492,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                         },
                     )?;
                     if let Some(o) = v["item"]["owner"].as_str().filter(|_| !dry_run && v.get("duplicate").is_none()) {
-                        tools::audit_memory(&ws, &caller, "memory_add", o, &[v["item"]["id"].as_str().unwrap_or_default()])?;
+                        tools::audit_memory(&ws, &caller, "memory_add", o, &[v["item"]["id"].as_str().unwrap_or_default()], &Default::default())?;
                     }
                     v
                 }
@@ -541,17 +544,18 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&r);
             Ok(if ok { 0 } else { 1 })
         }
-        Cmd::Setup { apply, yes } => {
+        Cmd::Setup { apply, yes, recheck } => {
             let ws = workspace()?;
-            let plan = seogo::setup::setup(&ws, false)?;
+            // the plan runs nothing; the commands it lists run only after confirmation
+            let plan = seogo::setup::setup_with(&ws, false, recheck)?;
             let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
             let go = apply
                 && pending
                 && (yes || {
                     eprintln!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
-                    confirm("carry out the actions marked \"would\" above?")?
+                    confirm("run the commands and carry out the actions marked \"would\" above?")?
                 });
-            let r = if go { seogo::setup::setup(&ws, true)? } else { plan };
+            let r = if go { seogo::setup::setup_with(&ws, true, recheck)? } else { plan };
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }

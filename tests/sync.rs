@@ -44,7 +44,7 @@ fn two_pcs() -> (common::Fx, PathBuf, tempfile::TempDir) {
 
 fn remember(ws: &Workspace, owner: &str, text: &str) {
     let v = tools::memory_add(ws, tools::NewMemory { owner, text, source: "t", ..Default::default() }).unwrap();
-    tools::audit_memory(ws, &common::hr(), "memory_add", owner, &[v["item"]["id"].as_str().unwrap()]).unwrap();
+    tools::audit_memory(ws, &common::hr(), "memory_add", owner, &[v["item"]["id"].as_str().unwrap()], &Default::default()).unwrap();
 }
 
 fn hire(ws: &Workspace, name: &str, slug: &str) -> String {

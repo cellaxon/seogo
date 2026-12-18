@@ -132,7 +132,7 @@ fn effective_date(cfg: &Config, ev: &EventsDef, date: Option<&str>) -> Result<St
     Ok(d.to_string())
 }
 
-fn event(ev: &EventsDef, date: &str, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
+fn event(plan: &mut Plan, ev: &EventsDef, date: &str, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
     let mut e = Map::new();
     if let Some(o) = &ev.order {
         e.insert(o.clone(), json!(date));
@@ -143,10 +143,14 @@ fn event(ev: &EventsDef, date: &str, op: &str, key: &str, fields: Map<String, Va
         e.insert(k, v);
     }
     if let Some(f) = &ev.recorded {
-        e.insert(f.clone(), json!(util::now_rfc3339()));
+        let t = util::now_rfc3339();
+        plan.volatile(t.clone());
+        e.insert(f.clone(), json!(t));
     }
     if let Some(f) = &ev.event_id {
-        e.insert(f.clone(), json!(util::ulid()));
+        let id = util::ulid();
+        plan.volatile(id.clone());
+        e.insert(f.clone(), json!(id));
     }
     e
 }
@@ -248,6 +252,7 @@ pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, doc
             return Err(format!("missing field {r}"));
         }
     }
+    let given = fields.contains_key("id") || fields.contains_key(&ev.key);
     let id = match fields.remove("id").or_else(|| fields.remove(&ev.key)) {
         Some(v) => value_str(&v),
         // numbered ids when id_width is set (two PCs can pick the same number
@@ -291,8 +296,12 @@ pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, doc
         }
     }
     let mut plan = Plan::default();
+    if !given && w.id_width.is_none() {
+        // a new ULID on every call
+        plan.volatile(id.clone());
+    }
     let date = effective_date(cfg, ev, o.date)?;
-    let line = event_line(&event(ev, &date, &w.create, &id, fields.clone()));
+    let line = event_line(&event(&mut plan, ev, &date, &w.create, &id, fields.clone()));
     plan.append_line(&ws.root, &ev.path, &line)?;
     if !folder.is_empty() {
         let mut all_docs = Map::new();
@@ -375,7 +384,7 @@ fn lifecycle(
                 && needs_event
             {
                 let date = effective_date(cfg, ev, o.date)?;
-                let line = event_line(&event(ev, &date, &op, &n.id, changed));
+                let line = event_line(&event(&mut plan, ev, &date, &op, &n.id, changed));
                 plan.append_line(&ws.root, &ev.path, &line)?;
             }
         }
@@ -551,7 +560,10 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
         return Err(format!("{rel} is already registered"));
     }
     let id = format!("r-{}", util::ulid());
-    let ev = json!({"date": today(cfg), "recorded": util::now_rfc3339(), "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": a.kind, "path": rel, "sha256": hash, "bytes": bytes, "mime": mime(&rel), "description": a.description, "mode": kind.mode});
+    let recorded = util::now_rfc3339();
+    plan.volatile(id.clone());
+    plan.volatile(recorded.clone());
+    let ev = json!({"date": today(cfg), "recorded": recorded, "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": a.kind, "path": rel, "sha256": hash, "bytes": bytes, "mime": mime(&rel), "description": a.description, "mode": kind.mode});
     plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
     let mut r = finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)?;
     r["id"] = json!(id);
@@ -567,7 +579,9 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
     let n = &s.graph.nodes[i];
     let mut plan = Plan::default();
-    let mut ev = json!({"date": today(cfg), "recorded": util::now_rfc3339(), "op": "update", "id": id});
+    let recorded = util::now_rfc3339();
+    plan.volatile(recorded.clone());
+    let mut ev = json!({"date": today(cfg), "recorded": recorded, "op": "update", "id": id});
     if let Some(d) = description {
         ev["description"] = json!(d);
     }
@@ -599,7 +613,9 @@ pub fn resource_delete(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &
         }
         plan.put(&ws.root, &n.get_str("path"), None)?;
     }
-    let ev = json!({"date": today(cfg), "recorded": util::now_rfc3339(), "op": op, "id": id, "reason": reason});
+    let recorded = util::now_rfc3339();
+    plan.volatile(recorded.clone());
+    let ev = json!({"date": today(cfg), "recorded": recorded, "op": op, "id": id, "reason": reason});
     plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
     finish(ws, cfg, plan, o, if purge { "resource_delete:purge" } else { "resource_delete" }, vec![id.to_string()], None)
 }
@@ -663,44 +679,17 @@ pub const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120)
 
 /// Run git in the workspace with a time limit. Errors carry the exit code and stderr.
 pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
     let mut cmd = std::process::Command::new("git");
-    cmd.args(args).current_dir(root).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.args(args).current_dir(root);
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
-    let mut so = child.stdout.take().unwrap();
-    let mut se = child.stderr.take().unwrap();
-    let out_t = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let err_t = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
-    let start = std::time::Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait().map_err(|e| format!("git {}: {e}", args.join(" ")))? {
-            break st;
-        }
-        if start.elapsed() > GIT_TIMEOUT {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("git {}: stopped after {}s", args.join(" "), GIT_TIMEOUT.as_secs()));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    let stdout = out_t.join().unwrap_or_default();
-    let stderr = err_t.join().unwrap_or_default();
-    if !status.success() {
-        let code = status.code().map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
-        return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&stderr).trim()));
+    let out = util::run_command(cmd, GIT_TIMEOUT).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    if out.code != Some(0) {
+        let code = out.code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
+        return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
     }
-    Ok(stdout)
+    Ok(out.stdout)
 }
 
 pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {

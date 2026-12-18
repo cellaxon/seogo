@@ -227,13 +227,20 @@ Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's a
 seogo knows no client by name: everything client-specific is an argv list in this file (examples
 in `adapters/`).
 
+- setup.toml arrives with a clone or a pull, so its commands are untrusted until a person looks
+  at them: `seogo doctor` and the `seogo setup` plan never run them (nor the OS scheduler
+  commands); they run only in `seogo setup --apply`, after the plan listed every command and a
+  person confirmed. What `--apply` set up is recorded per PC
+  (`.seogo/local/setup-state.json`, keyed by the exact commands); a changed command is a new
+  step again, and `--recheck` checks recorded steps again.
 - `seogo doctor` only looks: version, port, workspace check, tokens present (never their values),
-  autostart, clients, schedule, the managed `.gitignore`/`.gitattributes` blocks, excluded files
-  that are committed anyway, git-lfs, registered resources missing on this PC, the mirror.
-- `seogo setup` prints the plan (`ok`, `would`, `skipped`, `manual`) and changes nothing;
-  `seogo setup --apply` asks on the terminal (or takes `--yes`) and then writes the managed
-  blocks, creates missing tokens, registers autostart, clients and the schedule, and runs
-  `git lfs install --local` when rules use lfs.
+  clients, autostart and schedule as recorded on this PC, the managed `.gitignore`/`.gitattributes`
+  blocks, excluded files that are committed anyway (read-only git), git-lfs hooks, registered
+  resources missing on this PC, the mirror.
+- `seogo setup` prints the plan (`ok`, `would`, `skipped`, `manual`) and changes nothing; each
+  command step lists its commands. `seogo setup --apply` asks on the terminal (or takes `--yes`)
+  and then writes the managed blocks, creates missing tokens, runs each command step's check and,
+  when it fails, its register commands, and runs `git lfs install --local` when rules use lfs.
 - Storage rules become a generated block in `.gitignore` (excluded patterns; `!` re-includes for
   git/lfs rules that an exclude rule after them would otherwise catch; rules on kind or size list
   the matching files) and in `.gitattributes` (lfs lines next to the `merge=union` lines for

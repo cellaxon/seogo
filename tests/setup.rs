@@ -131,17 +131,20 @@ register = ["git", "branch", "scheduled"]
     let status = |v: &serde_json::Value, step: &str| {
         v["actions"].as_array().unwrap().iter().find(|a| a["step"] == step).unwrap_or_else(|| panic!("{step}: {v}"))["status"].clone()
     };
+    // the plan runs nothing: every command step is listed, none is checked
     for (step, want) in [
         ("git files", "would"),
         ("server token", "would"),
         ("room HR", "would"),
-        ("client ready", "ok"),
+        ("client ready", "would"),
         ("client needs-registration", "would"),
-        ("client absent", "skipped"),
+        ("client absent", "would"),
         ("schedule", "would"),
     ] {
         assert_eq!(status(&plan, step), want, "{step}: {plan}");
     }
+    let shown = plan.to_string();
+    assert!(shown.contains("check: git rev-parse --verify -q refs/heads/registered") && shown.contains("if the check fails: git branch registered"), "{shown}");
     assert!(!token.exists(), "the plan changes nothing");
     let before = setup::doctor(&fx.ws);
     assert!(before["warnings"].as_u64().unwrap() >= 3, "{before}");
@@ -150,6 +153,8 @@ register = ["git", "branch", "scheduled"]
     for step in ["git files", "server token", "room HR", "client needs-registration", "schedule"] {
         assert_eq!(status(&done, step), "done", "{step}: {done}");
     }
+    assert_eq!(status(&done, "client ready"), "ok", "{done}");
+    assert_eq!(status(&done, "client absent"), "skipped", "{done}");
     assert!(token.exists());
     // token values are never shown
     let t = std::fs::read_to_string(&token).unwrap();
@@ -229,4 +234,52 @@ fn mirror_copies_excluded_files_both_ways_and_never_overwrites() {
     assert_eq!(fx.read("media/a.jpg"), "photo", "never overwritten");
     assert_eq!(std::fs::read_to_string(mirror.join("media/a.jpg")).unwrap(), "different");
     assert!(!mirror.join("media/keep/c.jpg").exists() && !mirror.join("media/notes.md").exists(), "only excluded files");
+}
+
+/// `seogo doctor` and the `seogo setup` plan never run a command from the
+/// committed setup.toml (a clone or pull could plant one); only
+/// `seogo setup --apply` does (Neon N-1).
+#[test]
+fn doctor_and_plan_never_run_setup_toml_commands() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    let marker = |name: &str| format!("[\"git\", \"init\", \"-q\", \"{name}\"]");
+    fx.write(
+        ".seogo/setup.toml",
+        &format!(
+            "schema_version = 1\n[[clients]]\nname = \"planted\"\ncheck = {}\nregister = {}\n[schedule]\ncommit_at = \"23:30\"\nrunner = \"command\"\ncheck = {}\nregister = {}\n",
+            marker("ran-client-check"),
+            marker("ran-client-register"),
+            marker("ran-schedule-check"),
+            marker("ran-schedule-register")
+        ),
+    );
+    let ran = |fx: &common::Fx| {
+        ["ran-client-check", "ran-client-register", "ran-schedule-check", "ran-schedule-register"].iter().filter(|m| fx.root().join(m).exists()).count()
+    };
+    let doc = setup::doctor(&fx.ws);
+    assert_eq!(ran(&fx), 0, "doctor ran a setup.toml command: {doc}");
+    let plan = setup::setup(&fx.ws, false).unwrap();
+    assert_eq!(ran(&fx), 0, "the plan ran a setup.toml command: {plan}");
+    // the CLI without --apply, and --apply without a terminal or --yes, run nothing either
+    for args in [vec!["setup"], vec!["setup", "--apply"], vec!["doctor"]] {
+        let mut all = vec!["--workspace", fx.root().to_str().unwrap()];
+        all.extend(args.iter().copied());
+        std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&all).stdin(std::process::Stdio::null()).output().unwrap();
+        assert_eq!(ran(&fx), 0, "{args:?} ran a setup.toml command");
+    }
+    // --apply runs the checks (each passes here, so nothing is registered)
+    let done = setup::setup(&fx.ws, true).unwrap();
+    assert_eq!(done["ok"], true, "{done}");
+    assert!(fx.root().join("ran-client-check").exists() && fx.root().join("ran-schedule-check").exists());
+    assert!(!fx.root().join("ran-client-register").exists());
+    // what --apply confirmed is remembered; a changed command is new again
+    let again = setup::setup(&fx.ws, false).unwrap();
+    assert!(again["actions"].as_array().unwrap().iter().all(|a| a["status"] != "would"), "{again}");
+    let text = fx.read(".seogo/setup.toml").replace("ran-client-check", "ran-client-check-2");
+    fx.write(".seogo/setup.toml", &text);
+    let changed = setup::setup(&fx.ws, false).unwrap();
+    let client = changed["actions"].as_array().unwrap().iter().find(|a| a["step"] == "client planted").unwrap().clone();
+    assert_eq!(client["status"], "would", "{changed}");
+    assert!(!fx.root().join("ran-client-check-2").exists());
 }
