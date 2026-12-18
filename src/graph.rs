@@ -140,6 +140,27 @@ impl Graph {
         }
     }
 
+    /// Exact id or exact (normalised) alias only; no substring matching.
+    /// Write tools use this so a partial name can never pick a target.
+    pub fn lookup_exact(&self, key: &str, types: &[String]) -> Lookup {
+        let ok = |i: &usize| types.is_empty() || types.contains(&self.nodes[*i].ty);
+        let exact: Vec<usize> = self.nodes.iter().enumerate().filter(|(i, n)| n.id == key && ok(i)).map(|(i, _)| i).collect();
+        if exact.len() == 1 {
+            return Lookup::Found(exact[0]);
+        }
+        if exact.len() > 1 {
+            return Lookup::Ambiguous(exact);
+        }
+        let k = norm(key);
+        let hits: Vec<usize> =
+            if k.is_empty() { Vec::new() } else { self.aliases.get(&k).map(|v| v.iter().copied().filter(|i| ok(i)).collect()).unwrap_or_default() };
+        match hits.len() {
+            0 => Lookup::Missing,
+            1 => Lookup::Found(hits[0]),
+            _ => Lookup::Ambiguous(hits),
+        }
+    }
+
     pub fn of_type<'a>(&'a self, ty: &'a str) -> impl Iterator<Item = (usize, &'a Node)> + 'a {
         self.nodes.iter().enumerate().filter(move |(_, n)| n.ty == ty)
     }

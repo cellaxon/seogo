@@ -456,3 +456,27 @@ fn walk(root: &std::path::Path) -> Vec<String> {
     }
     out
 }
+
+// ------------------------------------------------------------------ write targets (Fable H8)
+
+/// Writes need an exact id or alias; a partial name is refused with candidates,
+/// and the result names the resolved target. Reads still accept partial names.
+#[test]
+fn writes_resolve_only_exact_ids_and_aliases() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let before = fx.read("people.jsonl");
+    let e = write::node_update(&fx.ws, "Cy", None, obj(json!({"name": "Cy Young Jr"})), Map::new(), &opts(&c, "node_update")).unwrap_err();
+    assert!(e.contains("exact id or alias") && e.contains("Did you mean") && e.contains("0003"), "{e}");
+    let e = seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "Young", text: "x", source: "t", ..Default::default() }).unwrap_err();
+    assert!(e.contains("Did you mean"), "{e}");
+    assert_eq!(fx.read("people.jsonl"), before);
+    // reads keep partial matching
+    assert_eq!(seogo::tools::get(&fx.ws, "Cy", None, &[], &[]).unwrap()["id"], "0003");
+    // exact alias works and the target is returned
+    let r = write::node_update(&fx.ws, "Cy Young", None, obj(json!({"name": "Cy Young Jr"})), Map::new(), &opts(&c, "node_update")).unwrap();
+    assert_eq!(r["target"]["id"], "0003", "{r}");
+    assert_eq!(r["target"]["type"], "person");
+    let r = seogo::tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: "Likes tea.", source: "t", ..Default::default() }).unwrap();
+    assert_eq!(r["target"]["id"], "0002", "{r}");
+}

@@ -269,12 +269,13 @@ pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, doc
     }
     let mut r = finish(ws, cfg, plan, o, "node_create", vec![format!("{ty}:{id}")], cfg.write.notices.get(ty).cloned())?;
     r["id"] = json!(id);
+    r["target"] = json!({"type": ty, "id": id});
     Ok(r)
 }
 
 fn existing<'a>(s: &'a crate::store::Snapshot, id: &str, ty: Option<&str>) -> Result<(usize, &'a Node), String> {
     let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
-    let i = bundle::resolve(&s.graph, id, &types)?;
+    let i = bundle::resolve_exact(&s.graph, id, &types)?;
     Ok((i, &s.graph.nodes[i]))
 }
 
@@ -325,9 +326,11 @@ fn lifecycle(
     }
     doc_plan(ws, cfg, &mut plan, &n.ty, &folder_of(n), &docs, false)?;
     if plan.changed().is_empty() {
-        return Ok(json!({"ok": true, "changed": [], "note": "nothing to change"}));
+        return Ok(json!({"ok": true, "changed": [], "note": "nothing to change", "target": bundle::target_json(n)}));
     }
-    finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], cfg.write.notices.get(&n.ty).cloned())
+    let mut r = finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], cfg.write.notices.get(&n.ty).cloned())?;
+    r["target"] = bundle::target_json(n);
+    Ok(r)
 }
 
 pub fn node_update(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
@@ -454,7 +457,7 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
     writable(cfg)?;
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let kind = rc.kinds.iter().find(|k| k.name == a.kind).ok_or_else(|| format!("unknown resource kind {}", a.kind))?;
-    let oi = bundle::resolve(&s.graph, a.owner, &kind.owner_types)?;
+    let oi = bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?;
     let owner = &s.graph.nodes[oi];
     let mut plan = Plan::default();
     let (rel, hash, bytes) = match kind.mode.as_str() {
@@ -493,6 +496,7 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
     plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
     let mut r = finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)?;
     r["id"] = json!(id);
+    r["owner"] = bundle::target_json(owner);
     Ok(r)
 }
 

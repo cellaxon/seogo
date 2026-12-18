@@ -429,7 +429,7 @@ impl Seogo {
     fn node_type_of(&self, id: &str, ty: Option<&str>) -> Result<String, String> {
         let s = self.ws.snapshot()?;
         let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
-        let i = crate::bundle::resolve(&s.graph, id, &types)?;
+        let i = crate::bundle::resolve_exact(&s.graph, id, &types)?;
         Ok(s.graph.nodes[i].ty.clone())
     }
 

@@ -43,6 +43,37 @@ pub fn resolve(g: &Graph, key: &str, types: &[String]) -> Result<usize, String> 
     }
 }
 
+/// Resolve a write target: exact id or registered alias only. On failure the
+/// error lists what a read lookup would have matched, as candidates.
+pub fn resolve_exact(g: &Graph, key: &str, types: &[String]) -> Result<usize, String> {
+    let label = |i: &usize| format!("{} ({} {})", g.nodes[*i].label, g.nodes[*i].ty, g.nodes[*i].id);
+    match g.lookup_exact(key, types) {
+        Lookup::Found(i) => Ok(i),
+        Lookup::Ambiguous(c) => Err(format!("{key:?} matches several targets; use the id: {}", c.iter().take(10).map(label).collect::<Vec<_>>().join(", "))),
+        Lookup::Missing => {
+            let cands: Vec<usize> = match g.lookup(key, types) {
+                Lookup::Found(i) => vec![i],
+                Lookup::Ambiguous(c) => c,
+                Lookup::Missing => vec![],
+            };
+            let what = if types.is_empty() { "node".to_string() } else { types.join("/") };
+            if cands.is_empty() {
+                Err(format!("no {what} has the id or alias {key:?}"))
+            } else {
+                Err(format!(
+                    "no {what} has the id or alias {key:?}; writes need an exact id or alias. Did you mean: {}",
+                    cands.iter().take(10).map(label).collect::<Vec<_>>().join(", ")
+                ))
+            }
+        }
+    }
+}
+
+/// `{type, id, label}` of a node, returned by write tools.
+pub fn target_json(n: &crate::graph::Node) -> serde_json::Value {
+    serde_json::json!({"type": n.ty, "id": n.id, "label": n.label})
+}
+
 fn pick_case<'a>(b: &'a BundleDef, target: &Node) -> Result<&'a CaseDef, String> {
     for c in &b.cases {
         if target.matches(&Filter::parse(c.when.as_ref())?) {

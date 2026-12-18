@@ -249,12 +249,20 @@ fn memsvc(ws: &Workspace) -> Result<Arc<crate::memory::MemoryService>, String> {
     ws.memory()?.ok_or_else(|| "no [memory] store configured".into())
 }
 
-/// Resolve a memory owner to the canonical node id.
+/// Resolve a memory owner (for reads; partial names allowed) to the canonical node id.
 pub fn memory_owner(ws: &Workspace, owner: &str) -> Result<String, String> {
     let s = snap(ws)?;
     let types = s.cfg.memory.as_ref().map(|m| m.owner_types.clone()).unwrap_or_default();
     let i = bundle::resolve(&s.graph, owner, &types)?;
     Ok(s.graph.nodes[i].id.clone())
+}
+
+/// Resolve a memory owner for a write: exact id or alias only. Returns (id, target json).
+pub fn memory_owner_exact(ws: &Workspace, owner: &str) -> Result<(String, Value), String> {
+    let s = snap(ws)?;
+    let types = s.cfg.memory.as_ref().map(|m| m.owner_types.clone()).unwrap_or_default();
+    let i = bundle::resolve_exact(&s.graph, owner, &types)?;
+    Ok((s.graph.nodes[i].id.clone(), bundle::target_json(&s.graph.nodes[i])))
 }
 
 fn items_json(items: &[MemoryItem]) -> Value {
@@ -288,21 +296,21 @@ pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
     let NewMemory { owner, text, tags, date, expires, source, dry_run } = m;
     refuse_secrets(text, &secret_patterns(ws))?;
     let svc = memsvc(ws)?;
-    let owner = memory_owner(ws, owner)?;
+    let (owner, target) = memory_owner_exact(ws, owner)?;
     // idempotent: same owner, date and normalised text
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let day = date.map(String::from).unwrap_or_else(|| crate::util::today(svc.utc_offset_hours));
     if let Some(m) = svc.list(Some(&owner), &ListFilter::default())?.into_iter().find(|m| m.date == day && norm(&m.text) == norm(text)) {
-        return Ok(json!({"duplicate": true, "item": m}));
+        return Ok(json!({"duplicate": true, "item": m, "target": target}));
     }
     // the same checks for dry runs and real writes; one write with the expiry
     let item = svc.plan_add(&owner, text, tags, Some(&day), expires, source)?;
     if dry_run {
-        return Ok(json!({"dry_run": true, "would_add": item}));
+        return Ok(json!({"dry_run": true, "would_add": item, "target": target}));
     }
     svc.insert(&item)?;
     ws.invalidate();
-    Ok(json!({"item": item}))
+    Ok(json!({"item": item, "target": target}))
 }
 
 pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool) -> Result<Value, String> {
