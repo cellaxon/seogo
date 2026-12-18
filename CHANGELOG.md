@@ -8,6 +8,40 @@ First public version.
 
 ### Changed before the first release
 
+- `seogo commit` treats a file as unchanged since HEAD when it matches the
+  stored blob or the checked-out form, so `core.autocrlf=true` (the Git for
+  Windows default) no longer skips seogo's own files or stops `seogo sync`.
+- Paths with a Windows 8.3 short name (`GIT~1`, `SEOGO~1.TOM`: `~` and a
+  digit) or an invisible character are refused; copy and link sources are
+  also checked on their real name on disk.
+- Storage rules with `kind` or `min_size` are written as file lists marked
+  with a rule id; the lists are the same on every PC (a file listed by
+  another PC stays while it is missing here).
+- `seogo sync` goes back to the earlier HEAD (`git reset --keep`) when the
+  merged result has check errors this PC did not have, and reports
+  `new_errors`. A line of an event log or the resource registry that cannot
+  be applied is skipped and reported by `check` instead of stopping every
+  tool; a write that adds one is rolled back.
+- Recovery after a crash never overwrites a person's edit of an existing
+  file; the journal stays as `rollback_failed`.
+- Built-in secret patterns are named, case-correct and word-bounded, the
+  error names the pattern and position, and `settings.secret_builtin =
+  false` turns them off.
+- `[server] token_file` and `[permissions] room_tokens_file` default to files
+  of this workspace (`<config dir>/workspaces/<folder>-<hash>.token` and
+  `.rooms.toml`); `seogo init` no longer writes a shared path.
+- Confirmation codes are 128 bits of SHA-256 and ignore new ids in paths;
+  `seogo approve` escapes control characters and asks for a full "yes" when
+  a diff is cut short.
+- Errors have one shape: argument and binding errors are JSON tool errors;
+  an unknown tool is a JSON-RPC error with the same object in `data`.
+- `seogo migrate` inside a workspace writes Markdown owners as
+  `<type>:<id>`, so a markdown -> sqlite -> markdown round trip gives the
+  same files.
+- Dates must be real calendar days; imported memory ids carry 64 bits.
+- The managed `.gitignore`/`.gitattributes` block is replaced in place;
+  the rest of the file keeps its bytes. `client.toml` is looked up only
+  inside the repository, and token files must hold a token.
 - `[permissions] confirm` uses the tool names (`node_update:replace`,
   `node_end`, `node_end:purge`, `wiki_page_create`, ...); the old names
   still work and `seogo check` warns. Unknown gates, approval modes,
@@ -99,5 +133,28 @@ First public version.
 - The scheduled commit (`[commit.schedule]`) stops with the process, not
   on a shutdown signal.
 - Linux release builds link glibc dynamically.
+- On Windows, `.seogo/setup.toml` commands and local hooks find only `.exe`
+  programs; a `.cmd`/`.bat` shim (most npm-installed tools) is reported as
+  not installed. Give the full file name (`fakecli.cmd`) instead.
+- Numbered ids (`write.id_width`) are "largest + 1": two PCs that add a node
+  before a sync pick the same id. `seogo sync` refuses the merge and keeps
+  the PC working; give the newer one another id, or let one PC issue ids.
+- A file deleted on every PC keeps its line in a size or kind storage list
+  until the rule changes. A path rule with spaces is written to
+  `.gitattributes` without quotes.
+- Write verification reloads the workspace and refuses new event problems;
+  relation and bundle checks run only in `seogo check` / `workspace_check`.
+- Approvals are a guard against mistakes, not a security boundary: an agent
+  that can write workspace files can edit a pending approval.
+- The audit log's room and actor are what the caller said; the SQLite
+  memory store writes no audit entries; the audit log is not rotated.
+- Text search does not apply Unicode normalisation (NFC vs NFD spellings
+  differ); time zones are whole-hour offsets (`utc_offset_hours`).
+- `seogo bundle` on the command line prints the whole bundle (no parts);
+  `context_bundle` splits large answers.
+- The daily schedule window does not cross midnight, and a failed run is
+  not retried the same day. `seogo call` runs without local hooks.
+- `seogo doctor` and `seogo check` run git; use them in repositories you
+  trust.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned.

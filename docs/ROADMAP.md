@@ -32,7 +32,37 @@ not change without a version bump.
 - Cascading updates of generated views inside a write transaction
   ([DESIGN.md](DESIGN.md) section 4).
 
+## Errors and protocol
+
+- Error kinds decided where the error happens (an enum), instead of from
+  the message text.
+- Smaller `tools/list`: leave `room` and `room_token` out of the schemas on
+  a connection bound to a room; one shared description of the common write
+  arguments.
+
+## Multi-PC and Windows
+
+- Find `.cmd`/`.bat` programs through `PATHEXT` for setup commands and
+  hooks.
+- A `seogo doctor` warning when numbered ids are used on more than one PC.
+- Quote path rules with spaces in `.gitattributes`.
+- Mirror: compare size and time before hashing large excluded files.
+- Daily schedule windows across midnight, with a retry after a failed run.
+- `seogo call` with the local hooks.
+
+## Data and audit
+
+- Audit entries for the SQLite memory store; audit log rotation; a cancel
+  mark for an audit entry whose transaction never reached `committing`.
+- Unicode normalisation (NFC) in search and names; IANA time zones next to
+  `utc_offset_hours`.
+- `seogo check` warns about `.*.tmp<pid>` files a crashed Markdown memory
+  write left.
+
 ## Packaging
 
 - Static Linux builds (musl) next to the glibc builds.
+- Release workflow actions pinned to commit SHAs.
+- Follow the install steps on clean machines after the first tag (see
+  CONTRIBUTING).
 - Recover a Markdown memory write or migration interrupted by a crash.
