@@ -522,6 +522,15 @@ least one of `kind`, `ext`, `path`, `min_size`.
 The rules become a managed block in `.gitignore` and `.gitattributes` (lines outside the block
 are never touched); `seogo setup --apply` and `seogo sync` keep it current.
 
+Git patterns cannot say "larger than" or "registered as kind X", so a rule with `kind` or
+`min_size` is written as a list of files, between `# seogo files of rule <id>` and
+`# seogo end of files`. The list is the same on every PC: a file another PC listed stays listed
+while it is missing on this PC (excluded files do not travel through git). It leaves the list
+when it is present here and no longer matches, or when the rule changes (a new id). A file
+deleted on every PC keeps its line until the rule changes; the line is harmless. A file that
+grows past `min_size` on a PC that does not run `seogo sync` or `seogo setup --apply` is not
+ignored yet; `seogo doctor` reports excluded files that are committed.
+
 `[resources.mirror]`:
 
 | key | type | default | meaning |

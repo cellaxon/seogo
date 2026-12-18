@@ -382,3 +382,35 @@ fn scan_skips_excluded_folders_and_parsing_is_safe() {
     assert!(setup::version_at_least("0.1.0", "0.1.0-alpha.1"));
     assert!(setup::version_at_least("0.1.0+build.5", "0.1.0"));
 }
+
+/// Rules that need a list of files (size or kind) give the same block on
+/// every PC: a file listed by another PC and missing here (excluded files
+/// do not travel through git) stays listed; it leaves the list when it is
+/// here and no longer matches, or when the rule changes.
+#[test]
+fn listed_files_survive_a_pc_without_them() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    with_setup(&fx, "");
+    setup::ensure_blocks(&fx.ws, false).unwrap();
+    let first = fx.read(".gitignore");
+    assert!(first.contains("/big/large.bin"), "{first}");
+    // PC B: the excluded file is not there
+    std::fs::remove_file(fx.root().join("big/large.bin")).unwrap();
+    assert!(setup::ensure_blocks(&fx.ws, false).unwrap().is_empty(), "{}", fx.read(".gitignore"));
+    assert_eq!(fx.read(".gitignore"), first);
+    assert!(ignored(fx.root(), "big/large.bin"));
+    // the file comes back small: it matches no exclude rule any more
+    fx.write("big/large.bin", "z");
+    assert_eq!(setup::ensure_blocks(&fx.ws, false).unwrap(), vec![".gitignore"]);
+    assert!(!fx.read(".gitignore").contains("/big/large.bin"));
+    // listed again, then the rule changes while the file is away: dropped
+    fx.write("big/large.bin", &"y".repeat(4096));
+    setup::ensure_blocks(&fx.ws, false).unwrap();
+    assert!(fx.read(".gitignore").contains("/big/large.bin"));
+    std::fs::remove_file(fx.root().join("big/large.bin")).unwrap();
+    let t = fx.read(".seogo/setup.toml").replace("min_size = \"2KB\"", "min_size = \"3KB\"");
+    fx.write(".seogo/setup.toml", &t);
+    setup::ensure_blocks(&fx.ws, false).unwrap();
+    assert!(!fx.read(".gitignore").contains("/big/large.bin"), "{}", fx.read(".gitignore"));
+}

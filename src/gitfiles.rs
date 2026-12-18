@@ -18,6 +18,27 @@ pub fn pattern(rel: &str) -> String {
     if p.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\') { format!("\"{}\"", p.replace('\\', "\\\\").replace('"', "\\\"")) } else { p }
 }
 
+/// The workspace-relative path of the first pattern on a line written by
+/// [`pattern`] (the rest of a `.gitattributes` line is ignored).
+pub fn unpattern(line: &str) -> Option<String> {
+    let p = if let Some(rest) = line.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        loop {
+            match chars.next()? {
+                '\\' => out.push(chars.next()?),
+                '"' => break,
+                c => out.push(c),
+            }
+        }
+        out
+    } else {
+        line.split_whitespace().next()?.to_string()
+    };
+    let rel = p.strip_prefix('/')?.to_string();
+    (!rel.is_empty()).then_some(rel)
+}
+
 /// Lines of the managed block for this configuration.
 pub fn attribute_lines(cfg: &Config) -> Vec<String> {
     let mut logs: Vec<String> = Vec::new();

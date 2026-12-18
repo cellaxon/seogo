@@ -350,15 +350,28 @@ pub fn blocks(ws: &Workspace, cfg: &Config, setup: Option<&Setup>) -> (Vec<Strin
     let rules = Rules::new(&setup.resources.tracking, registered_kinds(ws));
     // gitignore: last match wins, so rules go in reverse order; git and lfs
     // rules re-include with '!' only when an exclude rule comes after them
-    let classified = if (0..rules.rules.len()).any(|i| rules.patterns(i).is_none()) { classify(ws, setup) } else { Vec::new() };
+    let listed = (0..rules.rules.len()).any(|i| rules.patterns(i).is_none());
+    let classified = if listed { classify(ws, setup) } else { Vec::new() };
+    // files other PCs listed: excluded files do not travel through git, so
+    // a file listed elsewhere and missing here stays listed (the block must
+    // be the same on every PC)
+    let prior = if listed { listed_before(&ws.root) } else { Default::default() };
     for i in (0..rules.rules.len()).rev() {
         let r = &rules.rules[i];
-        let pats: Vec<String> = match rules.patterns(i) {
-            Some(p) => p,
-            None => classified.iter().filter(|(_, _, ri)| *ri == Some(i)).map(|(f, _, _)| crate::gitfiles::pattern(f)).collect(),
+        let list_id = rules.patterns(i).is_none().then(|| rule_id(r));
+        let pats: Vec<String> = match (rules.patterns(i), &list_id) {
+            (Some(p), _) => p,
+            (None, id) => {
+                let mut files: std::collections::BTreeSet<String> = classified.iter().filter(|(_, _, ri)| *ri == Some(i)).map(|(f, _, _)| f.clone()).collect();
+                if let Some(old) = id.as_ref().and_then(|id| prior.get(id)) {
+                    files.extend(old.iter().filter(|f| !ws.root.join(f.as_str()).exists()).cloned());
+                }
+                files.iter().map(|f| crate::gitfiles::pattern(f)).collect()
+            }
         };
         let exclude_after = rules.rules[i + 1..].iter().any(|x| x.store == "exclude");
         let lfs_after = rules.rules[i + 1..].iter().any(|x| x.store == "lfs");
+        let (ignore_at, attrs_at) = (ignore.len(), attrs.len());
         for p in pats {
             match r.store.as_str() {
                 "exclude" => {
@@ -387,8 +400,56 @@ pub fn blocks(ws: &Workspace, cfg: &Config, setup: Option<&Setup>) -> (Vec<Strin
                 }
             }
         }
+        // a list of files is marked with its rule, so the next run (on any
+        // PC) knows which rule listed it
+        if let Some(id) = list_id {
+            for (v, at) in [(&mut ignore, ignore_at), (&mut attrs, attrs_at)] {
+                if v.len() > at {
+                    v.insert(at, format!("{LIST_BEGIN}{id}"));
+                    v.push(LIST_END.to_string());
+                }
+            }
+        }
     }
     (ignore, attrs)
+}
+
+const LIST_BEGIN: &str = "# seogo files of rule ";
+const LIST_END: &str = "# seogo end of files";
+
+/// A short id of a tracking rule: a changed rule gets a new id, and files
+/// listed under the old one are dropped.
+fn rule_id(r: &TrackRule) -> String {
+    let key = serde_json::json!([r.kind, r.ext, r.path, r.min_size, r.store]).to_string();
+    crate::txn::sha256(key.as_bytes())[..12].to_string()
+}
+
+/// Files listed in the current managed blocks, by rule id.
+fn listed_before(root: &Path) -> std::collections::HashMap<String, Vec<String>> {
+    let mut out: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
+    for file in [".gitignore", ".gitattributes"] {
+        let text = std::fs::read_to_string(root.join(file)).unwrap_or_default();
+        let mut inside = false;
+        let mut cur: Option<String> = None;
+        for l in text.lines().map(str::trim) {
+            if l == crate::gitfiles::BEGIN {
+                inside = true;
+            } else if l == crate::gitfiles::END {
+                inside = false;
+                cur = None;
+            } else if !inside {
+            } else if let Some(id) = l.strip_prefix(LIST_BEGIN) {
+                cur = Some(id.trim().to_string());
+            } else if l == LIST_END || l.starts_with('#') {
+                cur = None;
+            } else if let Some(id) = &cur
+                && let Some(rel) = crate::gitfiles::unpattern(l.trim_start_matches('!'))
+            {
+                out.entry(id.clone()).or_default().push(rel);
+            }
+        }
+    }
+    out
 }
 
 /// Bring both managed blocks up to date; returns the files that changed (or would).
