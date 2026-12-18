@@ -251,3 +251,13 @@ pub fn display_path(p: &Path) -> String {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
 }
+
+/// Largest char boundary at or below `i` (str::floor_char_boundary, which
+/// needs a newer Rust than the MSRV).
+pub fn floor_boundary(s: &str, i: usize) -> usize {
+    let mut i = i.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}

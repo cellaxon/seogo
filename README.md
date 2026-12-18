@@ -95,7 +95,9 @@ seogo [--workspace DIR] [--config FILE] <command>
   approve <code>   call <tool> --json ARGS   init   service install|uninstall
 ```
 
-Design: [docs/DESIGN.md](docs/DESIGN.md).
+Design: [docs/DESIGN.md](docs/DESIGN.md). Configuration reference: [docs/config.md](docs/config.md).
+Examples: [examples/](examples/). Compatibility (0.x) and MSRV: [docs/compatibility.md](docs/compatibility.md).
+Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

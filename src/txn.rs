@@ -536,7 +536,7 @@ pub fn diff(before: Option<&[u8]>, after: Option<&[u8]>) -> String {
         out.push_str(&format!(" {l}\n"));
     }
     if out.len() > 20000 {
-        out.truncate(out.floor_char_boundary(20000));
+        out.truncate(crate::util::floor_boundary(&out, 20000));
         out.push_str("\n…(diff truncated)\n");
     }
     out

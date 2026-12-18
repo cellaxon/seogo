@@ -38,6 +38,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # signed build provenance (GitHub artifact attestations)
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -48,6 +51,10 @@ jobs:
         run: |
           cp install.sh install.ps1 dist/
           cd dist && sha256sum seogo-* install.sh install.ps1 > SHA256SUMS && cat SHA256SUMS
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/*"
       - name: create release
         env:
           GH_TOKEN: ${{ github.token }}

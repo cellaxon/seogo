@@ -575,12 +575,12 @@ fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: us
 /// A part of `text` from byte `offset`, at most `max` bytes, ending at a line
 /// end (or a heading when one is near). Returns (part, next offset).
 pub fn text_part(text: &str, offset: usize, max: usize) -> (&str, Option<usize>) {
-    let start = text.floor_char_boundary(offset.min(text.len()));
+    let start = crate::util::floor_boundary(text, offset);
     let rest = &text[start..];
     if max == 0 || rest.len() <= max {
         return (rest, None);
     }
-    let window = &rest[..rest.floor_char_boundary(max)];
+    let window = &rest[..crate::util::floor_boundary(rest, max)];
     // prefer ending before a top-level heading in the second half
     let cut =
         window.rfind("\n# ").filter(|&i| i >= max / 2).map(|i| i + 1).or_else(|| window.rfind('\n').map(|i| i + 1)).filter(|&i| i > 0).unwrap_or(window.len());
