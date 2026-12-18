@@ -259,6 +259,11 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     if let Err(e) = crate::local::load(&ws.root) {
         errors.push(format!("local config: {e}"));
     }
+    if let Ok(Some(svc)) = ws.memory() {
+        for p in svc.backend.problems() {
+            errors.push(format!("memory: {p}"));
+        }
+    }
     for d in crate::txn::leftovers(&ws.root) {
         warnings.push(format!("an interrupted write left backups in {d}; compare them with the current files, then delete the folder"));
     }
@@ -372,14 +377,23 @@ pub fn memory_search(ws: &Workspace, text: &str, owner: Option<&str>, include_ar
 
 /// Record a memory write in the audit log so `seogo commit` can pick up the
 /// owner's file (markdown backend only; a database file is never committed).
-pub fn audit_memory(ws: &Workspace, caller: &crate::perms::Caller, tool: &str, owner: &str) -> Result<(), String> {
+pub fn audit_memory(ws: &Workspace, caller: &crate::perms::Caller, tool: &str, owner: &str, ids: &[&str]) -> Result<(), String> {
     let cfg = ws.config()?;
     let Some(m) = &cfg.memory else { return Ok(()) };
     if m.backend != "markdown" {
         return Ok(());
     }
-    let rel = format!("{}/{owner}.md", m.path.trim_end_matches('/'));
-    let after = std::fs::read(ws.root.join(&rel)).ok().map(|d| crate::txn::sha256(&d));
-    let entry = json!({"time": crate::util::now_rfc3339(), "actor": caller.actor, "room": caller.room, "tool": tool, "targets": [owner], "files": [{"path": rel, "after": after}]});
+    let dir = m.path.trim_end_matches('/');
+    // one file per entry; entries written before the per-entry layout stay in `<owner>.md`
+    let mut rels: Vec<String> = ids.iter().map(|id| format!("{dir}/{owner}/{id}.md")).filter(|r| ws.root.join(r).is_file()).collect();
+    let legacy = format!("{dir}/{owner}.md");
+    if let Ok(t) = std::fs::read_to_string(ws.root.join(&legacy))
+        && ids.iter().any(|id| t.contains(id))
+    {
+        rels.push(legacy);
+    }
+    let files: Vec<Value> =
+        rels.iter().map(|rel| json!({"path": rel, "after": std::fs::read(ws.root.join(rel)).ok().map(|d| crate::txn::sha256(&d))})).collect();
+    let entry = json!({"time": crate::util::now_rfc3339(), "actor": caller.actor, "room": caller.room, "tool": tool, "targets": [owner], "files": files});
     crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry)
 }

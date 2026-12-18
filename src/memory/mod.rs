@@ -80,6 +80,14 @@ pub trait Backend: Send + Sync {
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String>;
     /// Cheap change detector for cache invalidation.
     fn signature(&self) -> String;
+    /// Stored entries that could not be read (reported, never fatal).
+    fn problems(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Convert an older storage layout in place (Markdown only).
+    fn upgrade(&self, _dry_run: bool) -> Result<Value, String> {
+        Err(format!("the {} backend has nothing to upgrade", self.kind()))
+    }
     /// Candidate entries for a search (backends may prefilter; the service
     /// applies the final, backend-independent match).
     fn candidates(&self, terms: &[String], owner: Option<&str>) -> Result<Vec<MemoryItem>, String> {
@@ -94,8 +102,13 @@ pub fn open(kind: &str, path: &Path) -> Result<Box<dyn Backend>, String> {
 }
 
 pub fn open_with(kind: &str, path: &Path, active: &str, archived: &str) -> Result<Box<dyn Backend>, String> {
+    open_typed(kind, path, active, archived, None)
+}
+
+/// Like `open_with`; `owner_type` is written into Markdown entries as `<type>:<id>`.
+pub fn open_typed(kind: &str, path: &Path, active: &str, archived: &str, owner_type: Option<String>) -> Result<Box<dyn Backend>, String> {
     match kind {
-        "markdown" => Ok(Box::new(markdown::MarkdownStore::open(path, active, archived)?)),
+        "markdown" => Ok(Box::new(markdown::MarkdownStore::open_typed(path, active, archived, owner_type)?)),
         "sqlite" => Ok(Box::new(sqlite::SqliteStore::open(path)?)),
         other => Err(format!("unknown memory backend {other}")),
     }
@@ -276,13 +289,10 @@ impl MemoryService {
         Ok(out)
     }
 
+    /// A new entry id: a ULID (unique across PCs, sorts by time). Older ids
+    /// (`m<date>-<hex>`) stay valid.
     pub fn new_id(&self) -> String {
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        let seed = format!("{nanos}-{}-{n}", std::process::id());
-        let day = util::today(self.utc_offset_hours).replace('-', "");
-        format!("m{day}-{:08x}", util::fnv64(seed.as_bytes()) as u32)
+        util::ulid()
     }
 
     pub fn add(&self, owner: &str, text: &str, tags: &[String], date: Option<&str>, source: &str) -> Result<MemoryItem, String> {

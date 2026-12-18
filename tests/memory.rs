@@ -74,20 +74,21 @@ fn sqlite_backend() {
 }
 
 #[test]
-fn markdown_format_is_readable_and_stable() {
+fn markdown_format_is_one_file_per_entry() {
     let d = tempfile::tempdir().unwrap();
     let s = svc("markdown", d.path(), false);
     let a = s.add("p1", "First fact.\nWith a second line.", &["history".into()], Some("2026-01-01"), "t").unwrap();
-    s.add("p1", "Second fact.", &[], Some("2026-01-02"), "t").unwrap();
+    let b = s.add("p1", "Second fact.", &[], Some("2026-01-02"), "t").unwrap();
     s.forget(&a.id, "outdated").unwrap();
-    let text = std::fs::read_to_string(d.path().join("m/p1.md")).unwrap();
-    assert!(text.starts_with("# p1\n"), "{text}");
-    assert!(text.contains("## Active\n\n- 2026-01-02 Second fact.\n"), "{text}");
-    assert!(text.contains("## Archived\n\n- 2026-01-01 First fact.\n  With a second line.\n  <!-- seogo "), "{text}");
-    // a re-render of the parsed file is byte-identical
-    let store = memory::markdown::MarkdownStore::open(&d.path().join("m"), "Active", "Archived").unwrap();
-    let items = store.parse("p1", &text).unwrap();
-    assert_eq!(store.render("p1", &items), text);
+    assert!(seogo::util::is_ulid(&a.id), "{}", a.id);
+    let text = std::fs::read_to_string(d.path().join(format!("m/p1/{}.md", a.id))).unwrap();
+    assert!(text.starts_with("---\nformat: seogo-memory/1\nid: "), "{text}");
+    assert!(text.contains("\nstatus: archived\n") && text.contains("\nreason: \"outdated\"\n"), "{text}");
+    assert!(text.ends_with("---\nFirst fact.\nWith a second line.\n"), "{text}");
+    // a parsed entry renders back byte for byte
+    let m = memory::markdown::parse_item(&text).unwrap();
+    assert_eq!(memory::markdown::render_item(&m, None), text);
+    assert!(d.path().join(format!("m/p1/{}.md", b.id)).exists());
 }
 
 #[test]
@@ -96,7 +97,7 @@ fn markdown_detects_concurrent_file_edit() {
     let s = svc("markdown", d.path(), false);
     let a = s.add("p1", "Fact.", &[], Some("2026-01-01"), "t").unwrap();
     // someone edits the file by hand while an update is in flight
-    let path = d.path().join("m/p1.md");
+    let path = d.path().join(format!("m/p1/{}.md", a.id));
     let store = memory::markdown::MarkdownStore::open(&d.path().join("m"), "Active", "Archived").unwrap();
     let p2 = path.clone();
     *store.before_commit.lock().unwrap() = Some(Box::new(move |_: &Path| {
@@ -108,6 +109,91 @@ fn markdown_detects_concurrent_file_edit() {
     let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: x, expected_updated: a.updated.clone() }]).unwrap_err();
     assert!(e.contains("conflict") || e.contains("changed"), "{e}");
     assert!(std::fs::read_to_string(&path).unwrap().contains("edited by hand"));
+}
+
+/// H4: small format differences are accepted; a broken file is reported and
+/// skipped while every other entry still loads.
+#[test]
+fn markdown_tolerates_small_differences_and_isolates_broken_files() {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc("markdown", d.path(), false);
+    let a = s.add("p1", "Kept.", &["history".into()], Some("2026-01-01"), "t").unwrap();
+    let b = s.add("p1", "Also kept.", &[], Some("2026-01-02"), "t").unwrap();
+    let pa = d.path().join(format!("m/p1/{}.md", a.id));
+    // BOM, CRLF, trailing spaces, a comment and an unknown key
+    let t = std::fs::read_to_string(&pa).unwrap();
+    let messy = format!("\u{feff}{}", t.replace("status: active\n", "status: active   \n# note by hand\nreviewed_by: someone\n").replace('\n', "\r\n"));
+    std::fs::write(&pa, messy).unwrap();
+    // a file that cannot be read
+    std::fs::write(d.path().join("m/p1/broken.md"), "no frontmatter here\n").unwrap();
+    let store = memory::markdown::MarkdownStore::open(&d.path().join("m"), "Active", "Archived").unwrap();
+    let (items, problems) = store.scan();
+    let mut ids: Vec<&str> = items.iter().map(|m| m.id.as_str()).collect();
+    ids.sort();
+    let mut want = vec![a.id.as_str(), b.id.as_str()];
+    want.sort();
+    assert_eq!(ids, want);
+    assert_eq!(items.iter().find(|m| m.id == a.id).unwrap().text, "Kept.");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].contains("broken.md"), "{problems:?}");
+    // the service keeps working
+    assert_eq!(s.list(Some("p1"), &ListFilter::default()).unwrap().len(), 2);
+    s.forget(&a.id, "done").unwrap();
+    // a newer format is refused for that file only
+    std::fs::write(d.path().join("m/p1/future.md"), "---\nformat: seogo-memory/9\nid: future\nowner: p1\n---\nx\n").unwrap();
+    let (_, problems) = store.scan();
+    assert!(problems.iter().any(|p| p.contains("future.md") && p.contains("upgrade seogo")), "{problems:?}");
+}
+
+/// The earlier one-file-per-owner layout is still read and written, and
+/// `upgrade` converts it without changing any entry.
+#[test]
+fn legacy_owner_files_are_read_and_upgraded() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("m");
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = memory::markdown::MarkdownStore::open(&dir, "Active", "Archived").unwrap();
+    let old = |id: &str, text: &str, date: &str| memory::MemoryItem {
+        id: id.into(),
+        owner: "p1".into(),
+        text: text.into(),
+        tags: vec!["history".into()],
+        date: date.into(),
+        created: "2026-01-01T00:00:00.000Z".into(),
+        updated: "2026-01-01T00:00:00.000Z".into(),
+        status: "active".into(),
+        source: "import".into(),
+        reason: String::new(),
+        expires: String::new(),
+    };
+    let items = vec![old("m20260101-0000000a", "Old one.", "2026-01-01"), old("m20260102-0000000b", "Old two.", "2026-01-02")];
+    std::fs::write(dir.join("p1.md"), store.render("p1", &items)).unwrap();
+    let s = MemoryService::new(memory::open("markdown", &dir).unwrap(), &cfg(false), 0, false).unwrap();
+    assert_eq!(s.list(Some("p1"), &ListFilter::default()).unwrap().len(), 2);
+    // old ids still work for writes; new entries use the new layout
+    s.forget("m20260101-0000000a", "outdated").unwrap();
+    let n = s.add("p1", "New one.", &[], Some("2026-01-03"), "t").unwrap();
+    assert!(dir.join(format!("p1/{}.md", n.id)).exists());
+    assert!(std::fs::read_to_string(dir.join("p1.md")).unwrap().contains("## Archived\n\n- 2026-01-01 Old one."));
+    let before: Vec<String> = {
+        let mut v: Vec<String> =
+            s.list(Some("p1"), &ListFilter { status: Some("all".into()), ..Default::default() }).unwrap().iter().map(|m| m.digest()).collect();
+        v.sort();
+        v
+    };
+    let dry = store.upgrade(true).unwrap();
+    assert_eq!(dry["entries"], 2);
+    assert!(dir.join("p1.md").exists(), "dry run writes nothing");
+    store.upgrade(false).unwrap();
+    assert!(!dir.join("p1.md").exists());
+    assert!(dir.join("p1/m20260101-0000000a.md").exists());
+    let after: Vec<String> = {
+        let mut v: Vec<String> =
+            s.list(Some("p1"), &ListFilter { status: Some("all".into()), ..Default::default() }).unwrap().iter().map(|m| m.digest()).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(before, after, "no entry changed");
 }
 
 fn fill(kind: &str, dir: &Path) {

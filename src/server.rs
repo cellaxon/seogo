@@ -645,8 +645,8 @@ impl Seogo {
         Ok(s.graph.nodes[i].ty.clone())
     }
 
-    fn audit_memory(&self, caller: &Caller, tool: &str, owner: &str) {
-        let _ = tools::audit_memory(&self.ws, caller, tool, owner);
+    fn audit_memory(&self, caller: &Caller, tool: &str, owner: &str, ids: &[&str]) {
+        let _ = tools::audit_memory(&self.ws, caller, tool, owner, ids);
         self.changed(caller, tool, &json!([owner]));
     }
 
@@ -871,7 +871,7 @@ impl Seogo {
         )
         .map_err(fail)?;
         if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run && v.get("duplicate").is_none()) {
-            self.audit_memory(&c, "memory_add", o);
+            self.audit_memory(&c, "memory_add", o, &[v["item"]["id"].as_str().unwrap_or_default()]);
         }
         ok(v)
     }
@@ -884,7 +884,7 @@ impl Seogo {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
         let v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run).map_err(fail)?;
         if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run) {
-            self.audit_memory(&c, "memory_update", o);
+            self.audit_memory(&c, "memory_update", o, &[v["item"]["id"].as_str().unwrap_or_default(), &r.id]);
         }
         ok(v)
     }
@@ -897,7 +897,7 @@ impl Seogo {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
         let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run).map_err(fail)?;
         if let Some(o) = v["archived"]["owner"].as_str().filter(|_| !r.dry_run) {
-            self.audit_memory(&c, "memory_forget", o);
+            self.audit_memory(&c, "memory_forget", o, &[&r.id]);
         }
         ok(v)
     }

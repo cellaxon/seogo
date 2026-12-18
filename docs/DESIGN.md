@@ -139,9 +139,16 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 
 | backend | storage | good for | trade-offs |
 |---|---|---|---|
-| `markdown` | one file per owner in a configured folder; entries as `- DATE text` with a JSON comment holding the metadata; Active and Archived sections | review in git, human reading, small to medium volume | slower search on very large stores; file-level locking |
-| `sqlite` | one table + FTS5 trigram index, WAL mode, transactions | large volume, fast search, many writers | binary file (export for review), not diff-friendly |
+| `markdown` | one file per entry, `<dir>/<owner>/<id>.md`: a frontmatter (`format: seogo-memory/1`, id, owner as `<type>:<id>`, date, tags, status, created, updated, source, reason, expires) and the text as body | review in git, human reading, merges cleanly when several PCs sync, small to medium volume | slower search on very large stores |
+| `sqlite` | one table + FTS5 trigram index, WAL mode, transactions | large volume, fast search, many writers | binary file (export for review), not diff-friendly; **run `seogo export` and commit the Markdown before `seogo sync`** — git cannot merge two copies of a database file |
 
+- Markdown entry files are read tolerantly (BOM, CRLF, trailing spaces, `#` comment lines and
+  unknown keys are accepted). A file that cannot be read is skipped and reported by `seogo check`
+  as `memory: <file>: <reason>`; every other entry still loads. A file written by a newer format
+  version is refused with "upgrade seogo". Memory ids are ULIDs; older ids keep working.
+- The earlier layout (one `<owner>.md` per owner with Active and Archived sections) is still read
+  and written in place. `seogo memory upgrade [--dry-run]` converts it to one file per entry
+  without changing any entry.
 - Switching: `seogo migrate --from markdown:./memories --to sqlite:./memories.db` (and back).
   Refuses a non-empty target unless `--merge` (by id, newer `updated` wins, conflicts reported)
   or `--force`; `--dry-run` shows counts and differences; the source is never deleted; after

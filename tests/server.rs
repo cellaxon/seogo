@@ -75,19 +75,20 @@ fn commit_only_seogo_changes_and_skips_hand_edits() {
     write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
     let docs = serde_json::json!({"NOTES.md": "# Notes\n\nseogo wrote this too.\n"}).as_object().unwrap().clone();
     write::node_update(&fx.ws, "0003", None, serde_json::Map::new(), docs, &o).unwrap();
-    tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: "Prefers mornings.", source: "t", ..Default::default() }).unwrap();
-    tools::audit_memory(&fx.ws, &c, "memory_add", "0002").unwrap();
+    let m = tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: "Prefers mornings.", source: "t", ..Default::default() }).unwrap();
+    tools::audit_memory(&fx.ws, &c, "memory_add", "0002", &[m["item"]["id"].as_str().unwrap()]).unwrap();
     // a person edits one of the files afterwards, and an unrelated file
     fx.write("people/0003-cy/NOTES.md", "# Notes\n\nedited by hand\n");
     fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nhand note\n"));
     let dry = write::commit(&fx.ws, true).unwrap();
-    assert_eq!(dry["files"], serde_json::json!(["memories/0002.md", "people/0001-ada/NOTES.md"]), "{dry}");
+    let mem = format!("memories/0002/{}.md", m["item"]["id"].as_str().unwrap());
+    assert_eq!(dry["files"], serde_json::json!([mem, "people/0001-ada/NOTES.md"]), "{dry}");
     assert_eq!(dry["skipped"][0]["path"], "people/0003-cy/NOTES.md");
     let r = write::commit(&fx.ws, false).unwrap();
     assert!(r["commit"].is_string(), "{r}");
     assert_eq!(r["pushed"], false);
     let files = git(fx.root(), &["show", "--name-only", "--format=", "HEAD"]);
-    assert_eq!(files.lines().collect::<Vec<_>>(), vec!["memories/0002.md", "people/0001-ada/NOTES.md"]);
+    assert_eq!(files.lines().collect::<Vec<_>>(), vec![mem.as_str(), "people/0001-ada/NOTES.md"]);
     let msg = git(fx.root(), &["log", "-1", "--format=%B"]);
     assert!(msg.contains("Co-Authored-By: seogo") && msg.contains("node_update"), "{msg}");
     // hand edits stay uncommitted
@@ -221,8 +222,8 @@ fn failed_commit_leaves_the_index_clean() {
     let fx = common::fixture();
     git_repo(&fx);
     notes(&fx, "0001", "seogo\n");
-    tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: "Prefers mornings.", source: "t", ..Default::default() }).unwrap();
-    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0002").unwrap();
+    let m = tools::memory_add(&fx.ws, seogo::tools::NewMemory { owner: "0002", text: "Prefers mornings.", source: "t", ..Default::default() }).unwrap();
+    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0002", &[m["item"]["id"].as_str().unwrap()]).unwrap();
     let hooks = fx.root().join(".git/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();

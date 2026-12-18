@@ -1,21 +1,31 @@
-//! Markdown memory backend: one file per owner.
+//! Markdown memory backend: one file per entry.
 //!
 //! ```text
-//! # <owner>
+//! memories/<owner>/<id>.md
 //!
-//! ## Active
-//!
-//! - 2026-01-02 The fact, first line
-//!   continuation lines are indented by two spaces
-//!   <!-- seogo {"id":"...","tags":[...],...} -->
-//!
-//! ## Archived
-//!
-//! - ...
+//! ---
+//! format: seogo-memory/1
+//! id: 01JFZ3V7Q8M6W2X9K4T5R1N0BC
+//! owner: person:0001
+//! date: 2026-01-02
+//! tags: ["history"]
+//! status: active
+//! created: 2026-01-02T10:00:00.000Z
+//! updated: 2026-01-02T10:00:00.000Z
+//! source: "mcp:HR:tester"
+//! reason: ""
+//! ---
+//! The fact. Several lines are kept verbatim.
 //! ```
-//! Files are rewritten in canonical form: entries sorted by (date, created, id),
-//! Active before Archived, LF line endings, metadata JSON in fixed key order.
-//! Content outside this structure is refused rather than silently dropped.
+//!
+//! One file per entry means two PCs that add or archive different entries
+//! never touch the same file, so git merges them without conflicts. A file
+//! that does not parse is reported (`problems`) and skipped; the others load.
+//!
+//! The earlier layout (one `<owner>.md` per owner with `## Active` and
+//! `## Archived` sections and a metadata comment per entry) is still read, and
+//! entries in it can still be archived. `upgrade` converts it to one file per
+//! entry; new entries are always written in the new layout.
 
 use super::{ACTIVE, ARCHIVED, Backend, Change, MemoryItem, apply_changes, safe_owner};
 use crate::util;
@@ -26,31 +36,65 @@ use std::sync::Mutex;
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
 
+/// Current file format.
+pub const FORMAT: &str = "seogo-memory/1";
+
 pub struct MarkdownStore {
     dir: PathBuf,
     active: String,
     archived: String,
+    /// Type of the owners, written as `owner: <type>:<id>` when known.
+    owner_type: Option<String>,
     /// Test hook run after the new file is staged and before it replaces the
     /// old one (used to simulate a concurrent edit).
     #[doc(hidden)]
     pub before_commit: Mutex<Option<Hook>>,
+    problems: Mutex<Vec<String>>,
 }
 
 impl MarkdownStore {
     pub fn open(dir: &Path, active: &str, archived: &str) -> Result<Self, String> {
+        Self::open_typed(dir, active, archived, None)
+    }
+
+    pub fn open_typed(dir: &Path, active: &str, archived: &str, owner_type: Option<String>) -> Result<Self, String> {
         if dir.exists() && std::fs::symlink_metadata(dir).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
             return Err(format!("{}: memory folder must not be a symlink", dir.display()));
         }
         // the folder is created on the first write, so reads and dry runs leave no trace
-        Ok(MarkdownStore { dir: dir.to_path_buf(), active: active.into(), archived: archived.into(), before_commit: Mutex::new(None) })
+        Ok(MarkdownStore {
+            dir: dir.to_path_buf(),
+            active: active.into(),
+            archived: archived.into(),
+            owner_type,
+            before_commit: Mutex::new(None),
+            problems: Mutex::new(Vec::new()),
+        })
     }
 
-    fn file(&self, owner: &str) -> Result<PathBuf, String> {
-        safe_owner(owner)?;
-        let p = self.dir.join(format!("{owner}.md"));
-        if std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+    fn no_symlink(p: &Path) -> Result<(), String> {
+        if std::fs::symlink_metadata(p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
             return Err(format!("{}: symlinks are refused", p.display()));
         }
+        Ok(())
+    }
+
+    /// `<dir>/<owner>.md` (earlier layout).
+    fn legacy_file(&self, owner: &str) -> Result<PathBuf, String> {
+        safe_owner(owner)?;
+        let p = self.dir.join(format!("{owner}.md"));
+        Self::no_symlink(&p)?;
+        Ok(p)
+    }
+
+    /// `<dir>/<owner>/<id>.md`.
+    fn item_file(&self, owner: &str, id: &str) -> Result<PathBuf, String> {
+        safe_owner(owner)?;
+        safe_owner(id).map_err(|_| format!("invalid memory id {id:?}"))?;
+        let d = self.dir.join(owner);
+        Self::no_symlink(&d)?;
+        let p = d.join(format!("{id}.md"));
+        Self::no_symlink(&p)?;
         Ok(p)
     }
 
@@ -58,12 +102,10 @@ impl MarkdownStore {
         crate::txn::lock_file(&self.dir.join(".locks").join(format!("{owner}.lock")), crate::txn::LOCK_TIMEOUT)
     }
 
-    fn owner_files(&self) -> Result<Vec<(String, PathBuf)>, String> {
+    /// (owner, path) of every legacy owner file.
+    fn legacy_files(&self) -> Vec<(String, PathBuf)> {
         let mut out = Vec::new();
-        if !self.dir.exists() {
-            return Ok(out);
-        }
-        for e in std::fs::read_dir(&self.dir).map_err(|e| format!("{}: {e}", self.dir.display()))?.flatten() {
+        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             if name.starts_with('.') || !name.ends_with(".md") || !e.path().is_file() {
                 continue;
@@ -71,9 +113,73 @@ impl MarkdownStore {
             out.push((name.trim_end_matches(".md").to_string(), e.path()));
         }
         out.sort();
-        Ok(out)
+        out
     }
 
+    /// (owner, path) of every entry file.
+    fn item_files(&self) -> Vec<(String, PathBuf)> {
+        let mut out = Vec::new();
+        for d in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let owner = d.file_name().to_string_lossy().to_string();
+            if owner.starts_with('.') || !d.path().is_dir() {
+                continue;
+            }
+            for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                let name = f.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') || !name.ends_with(".md") || !f.path().is_file() {
+                    continue;
+                }
+                out.push((owner.clone(), f.path()));
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// Every entry, and a description of each file that could not be read.
+    pub fn scan(&self) -> (Vec<MemoryItem>, Vec<String>) {
+        let mut items: Vec<MemoryItem> = Vec::new();
+        let mut problems = Vec::new();
+        let rel = |p: &Path| p.strip_prefix(&self.dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.display().to_string());
+        for (owner, path) in self.item_files() {
+            match util::read_text(&path).and_then(|t| parse_item(&t)) {
+                Ok(m) if m.owner != owner => problems.push(format!("{}: owner {} does not match its folder", rel(&path), m.owner)),
+                Ok(m) if path.file_stem().is_none_or(|s| s.to_string_lossy() != m.id) => {
+                    problems.push(format!("{}: id {} does not match the file name", rel(&path), m.id))
+                }
+                Ok(m) => items.push(m),
+                Err(e) => problems.push(format!("{}: {e}", rel(&path))),
+            }
+        }
+        let mut seen: std::collections::HashSet<String> = items.iter().map(|m| m.id.clone()).collect();
+        for (owner, path) in self.legacy_files() {
+            match util::read_text(&path).and_then(|t| self.parse(&owner, &t)) {
+                Ok(list) => {
+                    for m in list {
+                        if seen.insert(m.id.clone()) {
+                            items.push(m);
+                        } else {
+                            problems.push(format!("{}: entry {} also exists as its own file; the file wins (run `seogo memory upgrade`)", rel(&path), m.id));
+                        }
+                    }
+                }
+                Err(e) => problems.push(format!("{}: {e}", rel(&path))),
+            }
+        }
+        (items, problems)
+    }
+
+    /// Files that could not be read at the last scan.
+    pub fn problems(&self) -> Vec<String> {
+        let (_, p) = self.scan();
+        p
+    }
+
+    pub fn render_item(&self, m: &MemoryItem) -> String {
+        render_item(m, self.owner_type.as_deref())
+    }
+
+    /// Render the earlier one-file-per-owner layout.
     pub fn render(&self, owner: &str, items: &[MemoryItem]) -> String {
         let mut items: Vec<&MemoryItem> = items.iter().collect();
         items.sort_by_key(|m| m.sort_key());
@@ -81,27 +187,27 @@ impl MarkdownStore {
         for (heading, status) in [(&self.active, ACTIVE), (&self.archived, ARCHIVED)] {
             out.push_str(&format!("\n## {heading}\n\n"));
             for m in items.iter().filter(|m| m.status == status) {
-                out.push_str(&render_entry(m));
+                out.push_str(&render_legacy_entry(m));
             }
         }
         out
     }
 
+    /// Parse the earlier one-file-per-owner layout.
     pub fn parse(&self, owner: &str, text: &str) -> Result<Vec<MemoryItem>, String> {
         let text = util::normalize_newlines(text);
         let mut items = Vec::new();
         let mut section: Option<&str> = None;
         let mut entry: Option<Vec<String>> = None;
-        let lines = text.lines().enumerate();
         let header = format!("# {owner}");
-        for (i, line) in lines {
+        for (i, line) in text.lines().enumerate() {
             let at = || format!("{owner}.md:{}", i + 1);
             if let Some(cur) = &mut entry {
                 if let Some(rest) = line.strip_prefix("  ") {
-                    if let Some(meta) = rest.strip_prefix("<!-- seogo ").and_then(|r| r.strip_suffix(" -->")) {
+                    if let Some(meta) = rest.trim_end().strip_prefix("<!-- seogo ").and_then(|r| r.strip_suffix(" -->")) {
                         let lines_of = entry.take().unwrap();
                         let status = section.ok_or_else(|| format!("{}: entry outside a section", at()))?;
-                        items.push(parse_entry(owner, &lines_of, meta, status).map_err(|e| format!("{}: {e}", at()))?);
+                        items.push(parse_legacy_entry(owner, &lines_of, meta, status).map_err(|e| format!("{}: {e}", at()))?);
                     } else {
                         cur.push(rest.to_string());
                     }
@@ -109,6 +215,7 @@ impl MarkdownStore {
                 }
                 return Err(format!("{}: entry without metadata comment", at()));
             }
+            let line = line.trim_end();
             if line.is_empty() || (i == 0 && line == header) {
                 continue;
             }
@@ -134,19 +241,18 @@ impl MarkdownStore {
         Ok(items)
     }
 
-    fn read_owner(&self, path: &Path, owner: &str) -> Result<Vec<MemoryItem>, String> {
-        if !path.exists() {
-            return Ok(Vec::new());
-        }
-        self.parse(owner, &util::read_text(path)?)
-    }
-
     /// Write `text` to `path` atomically, refusing if the file changed since
     /// `before` was read.
     fn commit(&self, path: &Path, before: &Option<Vec<u8>>, text: &str) -> Result<(), String> {
+        let dir = path.parent().unwrap();
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let tmp = self.dir.join(format!(".{name}.tmp{}", std::process::id()));
-        std::fs::write(&tmp, text.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
+        {
+            use std::io::Write as _;
+            let mut f = File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+            f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        }
         if let Some(h) = self.before_commit.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             h(path);
         }
@@ -161,9 +267,9 @@ impl MarkdownStore {
         })
     }
 
-    fn write_owner(&self, owner: &str, f: impl FnOnce(&mut Vec<MemoryItem>) -> Result<(), String>) -> Result<(), String> {
-        let path = self.file(owner)?;
-        let _lock = self.lock(owner)?;
+    /// Change entries that still live in a legacy owner file.
+    fn write_legacy(&self, owner: &str, f: impl FnOnce(&mut Vec<MemoryItem>) -> Result<(), String>) -> Result<(), String> {
+        let path = self.legacy_file(owner)?;
         let before = std::fs::read(&path).ok();
         let mut items = match &before {
             Some(b) => self.parse(owner, &String::from_utf8_lossy(b))?,
@@ -178,9 +284,162 @@ impl MarkdownStore {
         }
         self.commit(&path, &before, &self.render(owner, &items))
     }
+
+    fn legacy_ids(&self, owner: &str) -> Vec<String> {
+        let Ok(p) = self.legacy_file(owner) else { return Vec::new() };
+        util::read_text(&p).ok().and_then(|t| self.parse(owner, &t).ok()).map(|v| v.into_iter().map(|m| m.id).collect()).unwrap_or_default()
+    }
+
+    /// Convert legacy owner files to one file per entry. Returns a report.
+    pub fn upgrade(&self, dry_run: bool) -> Result<Value, String> {
+        let mut owners = Vec::new();
+        let mut entries = 0;
+        let mut problems = Vec::new();
+        for (owner, path) in self.legacy_files() {
+            let items = match util::read_text(&path).and_then(|t| self.parse(&owner, &t)) {
+                Ok(v) => v,
+                Err(e) => {
+                    problems.push(format!("{owner}.md: {e} (left as it is)"));
+                    continue;
+                }
+            };
+            entries += items.len();
+            owners.push(owner.clone());
+            if dry_run {
+                continue;
+            }
+            let _lock = self.lock(&owner)?;
+            for m in &items {
+                let p = self.item_file(&owner, &m.id)?;
+                let text = self.render_item(m);
+                match std::fs::read(&p).ok() {
+                    Some(b) if b == text.as_bytes() => {}
+                    Some(_) => return Err(format!("{}: exists with other content; not converting {owner}.md", p.display())),
+                    None => self.commit(&p, &None, &text)?,
+                }
+            }
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Ok(serde_json::json!({"dry_run": dry_run, "owners": owners, "entries": entries, "problems": problems}))
+    }
 }
 
-fn render_entry(m: &MemoryItem) -> String {
+/// A frontmatter value: JSON for strings that need quoting, plain otherwise.
+fn plain_or_json(s: &str) -> String {
+    let plain = !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.' | '+'));
+    if plain { s.to_string() } else { serde_json::to_string(s).unwrap() }
+}
+
+pub fn render_item(m: &MemoryItem, owner_type: Option<&str>) -> String {
+    let owner = match owner_type {
+        Some(t) => format!("{t}:{}", m.owner),
+        None => m.owner.clone(),
+    };
+    let mut s = String::from("---\n");
+    s.push_str(&format!("format: {FORMAT}\n"));
+    s.push_str(&format!("id: {}\n", plain_or_json(&m.id)));
+    s.push_str(&format!("owner: {}\n", plain_or_json(&owner)));
+    s.push_str(&format!("date: {}\n", plain_or_json(&m.date)));
+    s.push_str(&format!("tags: {}\n", serde_json::to_string(&m.tags).unwrap()));
+    s.push_str(&format!("status: {}\n", plain_or_json(&m.status)));
+    s.push_str(&format!("created: {}\n", plain_or_json(&m.created)));
+    s.push_str(&format!("updated: {}\n", plain_or_json(&m.updated)));
+    s.push_str(&format!("source: {}\n", serde_json::to_string(&m.source).unwrap()));
+    s.push_str(&format!("reason: {}\n", serde_json::to_string(&m.reason).unwrap()));
+    if !m.expires.is_empty() {
+        s.push_str(&format!("expires: {}\n", plain_or_json(&m.expires)));
+    }
+    s.push_str("---\n");
+    s.push_str(m.text.trim_end_matches('\n'));
+    s.push('\n');
+    s
+}
+
+/// Parse one entry file. Tolerant of a BOM, CRLF, trailing spaces, blank or
+/// comment lines in the frontmatter and unknown keys; strict about the
+/// format version, the id and the status.
+pub fn parse_item(text: &str) -> Result<MemoryItem, String> {
+    let text = util::normalize_newlines(text.trim_start_matches('\u{feff}'));
+    let rest = text.strip_prefix("---\n").ok_or("does not start with a --- frontmatter line")?;
+    let (front, body) = match rest.find("\n---\n") {
+        Some(i) => (&rest[..i], &rest[i + 5..]),
+        None => match rest.strip_suffix("\n---").or_else(|| rest.strip_suffix("\n---\n")) {
+            Some(f) => (f, ""),
+            None => {
+                // a closing line with trailing spaces
+                let mut found = None;
+                let mut pos = 0;
+                for line in rest.split_inclusive('\n') {
+                    if line.trim_end() == "---" {
+                        found = Some((pos, pos + line.len()));
+                        break;
+                    }
+                    pos += line.len();
+                }
+                let (a, b) = found.ok_or("frontmatter is not closed with ---")?;
+                (rest[..a].trim_end_matches('\n'), &rest[b..])
+            }
+        },
+    };
+    let mut f: Map<String, Value> = Map::new();
+    for line in front.lines() {
+        let line = line.trim_end();
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let (k, v) = line.split_once(':').ok_or_else(|| format!("frontmatter line {line:?} has no key"))?;
+        let v = v.trim();
+        let val = if v.starts_with('"') || v.starts_with('[') {
+            serde_json::from_str(v).unwrap_or_else(|_| Value::String(v.trim_matches('"').to_string()))
+        } else {
+            Value::String(v.to_string())
+        };
+        f.insert(k.trim().to_string(), val);
+    }
+    let get = |k: &str| f.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let format = get("format");
+    if !format.is_empty() && format != FORMAT {
+        return Err(format!("format {format:?} is newer than this seogo knows ({FORMAT}); upgrade seogo"));
+    }
+    let id = get("id");
+    if id.is_empty() {
+        return Err("no id".into());
+    }
+    let owner_full = get("owner");
+    let owner = owner_full.rsplit_once(':').map(|(_, id)| id.to_string()).unwrap_or(owner_full);
+    if owner.is_empty() {
+        return Err("no owner".into());
+    }
+    let status = match get("status").as_str() {
+        "" | ACTIVE => ACTIVE.to_string(),
+        ARCHIVED => ARCHIVED.to_string(),
+        s => return Err(format!("unknown status {s:?}")),
+    };
+    let date = get("date");
+    if !date.is_empty() && !util::is_date(&date) {
+        return Err(format!("date {date:?} is not YYYY-MM-DD"));
+    }
+    let tags = match f.get("tags") {
+        Some(Value::Array(a)) => a.iter().filter_map(|t| t.as_str().map(String::from)).collect(),
+        Some(Value::String(s)) => s.trim_matches(['[', ']']).split(',').map(|t| t.trim().trim_matches('"').to_string()).filter(|t| !t.is_empty()).collect(),
+        _ => Vec::new(),
+    };
+    Ok(MemoryItem {
+        id,
+        owner,
+        text: body.trim_end_matches(['\n', ' ', '\t']).to_string(),
+        tags,
+        date,
+        created: get("created"),
+        updated: get("updated"),
+        status,
+        source: get("source"),
+        reason: get("reason"),
+        expires: get("expires"),
+    })
+}
+
+fn render_legacy_entry(m: &MemoryItem) -> String {
     let mut lines = m.text.split('\n');
     let first = lines.next().unwrap_or("");
     let mut s = if m.date.is_empty() { format!("- {first}\n") } else { format!("- {} {first}\n", m.date) };
@@ -203,11 +462,11 @@ fn render_entry(m: &MemoryItem) -> String {
     s
 }
 
-fn parse_entry(owner: &str, lines: &[String], meta: &str, status: &str) -> Result<MemoryItem, String> {
+fn parse_legacy_entry(owner: &str, lines: &[String], meta: &str, status: &str) -> Result<MemoryItem, String> {
     let v: Map<String, Value> = serde_json::from_str(meta).map_err(|e| format!("metadata: {e}"))?;
     let get = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
     let date = get("date");
-    let mut text_lines = lines.to_vec();
+    let mut text_lines: Vec<String> = lines.iter().map(|l| l.trim_end().to_string()).collect();
     if !date.is_empty() {
         let first = text_lines[0].strip_prefix(&format!("{date} ")).ok_or("line does not start with its date")?.to_string();
         text_lines[0] = first;
@@ -240,46 +499,80 @@ impl Backend for MarkdownStore {
         &self.dir
     }
     fn all(&self) -> Result<Vec<MemoryItem>, String> {
-        let mut out = Vec::new();
-        for (owner, path) in self.owner_files()? {
-            out.extend(self.read_owner(&path, &owner)?);
-        }
-        Ok(out)
+        let (items, problems) = self.scan();
+        *self.problems.lock().unwrap_or_else(|e| e.into_inner()) = problems;
+        Ok(items)
     }
     fn get(&self, id: &str) -> Result<Option<MemoryItem>, String> {
         Ok(self.all()?.into_iter().find(|m| m.id == id))
     }
+    fn upgrade(&self, dry_run: bool) -> Result<Value, String> {
+        MarkdownStore::upgrade(self, dry_run)
+    }
+    fn problems(&self) -> Vec<String> {
+        MarkdownStore::problems(self)
+    }
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
-        self.write_owner(owner, |items| apply_changes(items, owner, changes))
+        safe_owner(owner)?;
+        let _lock = self.lock(owner)?;
+        let legacy = self.legacy_ids(owner);
+        for c in changes {
+            match c {
+                Change::Insert(m) => {
+                    if m.owner != owner {
+                        return Err("owner mismatch".into());
+                    }
+                    let p = self.item_file(owner, &m.id)?;
+                    if p.exists() || legacy.contains(&m.id) {
+                        return Err(format!("memory {} already exists", m.id));
+                    }
+                    self.commit(&p, &None, &self.render_item(m))?;
+                }
+                Change::Replace { item, expected_updated } => {
+                    let p = self.item_file(owner, &item.id)?;
+                    if p.exists() {
+                        let before = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                        let cur = parse_item(&String::from_utf8_lossy(&before))?;
+                        if &cur.updated != expected_updated {
+                            return Err(format!("conflict: memory {} was changed concurrently", item.id));
+                        }
+                        self.commit(&p, &Some(before), &self.render_item(item))?;
+                    } else if legacy.contains(&item.id) {
+                        self.write_legacy(owner, |items| apply_changes(items, owner, std::slice::from_ref(c)))?;
+                    } else {
+                        return Err(format!("memory {} not found", item.id));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
-        let mut owners: Vec<String> = items.iter().map(|m| m.owner.clone()).collect();
-        owners.sort();
-        owners.dedup();
-        for o in &owners {
-            let mine: Vec<MemoryItem> = items.iter().filter(|m| &m.owner == o).cloned().collect();
-            self.write_owner(o, |cur| {
-                *cur = mine;
-                Ok(())
-            })?;
-        }
-        for (o, _) in self.owner_files()? {
-            if !owners.contains(&o) {
-                self.write_owner(&o, |cur| {
-                    cur.clear();
-                    Ok(())
-                })?;
+        let keep: std::collections::HashSet<(String, String)> = items.iter().map(|m| (m.owner.clone(), m.id.clone())).collect();
+        for m in items {
+            let p = self.item_file(&m.owner, &m.id)?;
+            let text = self.render_item(m);
+            let before = std::fs::read(&p).ok();
+            if before.as_deref() != Some(text.as_bytes()) {
+                self.commit(&p, &before, &text)?;
             }
+        }
+        for (owner, path) in self.item_files() {
+            let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if !keep.contains(&(owner, id)) {
+                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+        for (_, path) in self.legacy_files() {
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         }
         Ok(())
     }
     fn signature(&self) -> String {
         let mut s = String::new();
-        if let Ok(files) = self.owner_files() {
-            for (o, p) in files {
-                let (t, l) = util::stamp(&p);
-                s.push_str(&format!("{o}:{t}:{l};"));
-            }
+        for (o, p) in self.legacy_files().into_iter().chain(self.item_files()) {
+            let (t, l) = util::stamp(&p);
+            s.push_str(&format!("{o}/{}:{t}:{l};", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
         }
         s
     }

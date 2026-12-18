@@ -187,6 +187,12 @@ enum MemCmd {
         #[arg(long)]
         all: bool,
     },
+    /// Convert per-owner Markdown memory files to one file per entry.
+    Upgrade {
+        /// Show what would change without writing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Weekly cleanup report (no writes).
     Review {
         #[arg(long, conflicts_with = "days")]
@@ -433,7 +439,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                         },
                     )?;
                     if let Some(o) = v["item"]["owner"].as_str().filter(|_| !dry_run && v.get("duplicate").is_none()) {
-                        tools::audit_memory(&ws, &caller, "memory_add", o)?;
+                        tools::audit_memory(&ws, &caller, "memory_add", o, &[v["item"]["id"].as_str().unwrap_or_default()])?;
                     }
                     v
                 }
@@ -442,6 +448,14 @@ fn run(cli: Cli) -> Result<i32, String> {
                     tools::memory_list(&ws, owner.as_deref(), &f)?
                 }
                 MemCmd::Search { text, owner, all } => tools::memory_search(&ws, &text, owner.as_deref(), all)?,
+                MemCmd::Upgrade { dry_run } => {
+                    let svc = ws.memory()?.ok_or("no [memory] store is configured")?;
+                    if svc.read_only {
+                        return Err("the memory store is read-only".into());
+                    }
+                    let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
+                    svc.backend.upgrade(dry_run)?
+                }
                 MemCmd::Review { since, days } => migrate::review(&ws, since.as_deref(), days.unwrap_or(7))?,
             };
             print(&v);

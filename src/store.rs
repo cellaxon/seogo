@@ -68,7 +68,8 @@ impl Workspace {
         {
             return Ok(Some(svc.clone()));
         }
-        let backend = memory::open_with(&m.backend, &path, &m.active_heading, &m.archived_heading)?;
+        let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].clone());
+        let backend = memory::open_typed(&m.backend, &path, &m.active_heading, &m.archived_heading, owner_type)?;
         let svc = Arc::new(MemoryService::new(backend, m, cfg.settings.utc_offset_hours, self.hold_memory)?);
         *slot = Some((key, svc.clone()));
         Ok(Some(svc))
