@@ -167,7 +167,7 @@ The `op`, `key`, `order`, `event_id` and `recorded` fields never become node fie
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `create`, `update`, `end`, `reopen` | string | required | Op names written by `node_create`, `node_update`/`node_replace`, `node_delete`, `node_restore`. |
+| `create`, `update`, `end`, `reopen` | string | required | Op names written by `node_create`, `node_update` (also with `replace=true`), `node_end`, `node_restore`. |
 | `suspend`, `resume` | string | none | Op names written by `node_suspend` / `node_resume`. |
 | `id_width` | integer | none | New ids are zero-padded numbers (largest existing + 1). Without it new ids are ULIDs. |
 | `folder_field` | string | none | Field that stores the new node's folder name. |
@@ -333,12 +333,12 @@ docs and memories.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `default_role` | string | `"reader"` | Role of a request without a room grant. |
+| `default_role` | string | `"reader"` | Role of a request without a room grant. `reader` is built in (reads only) unless a role of that name is defined; any other name must be a defined role. |
 | `roles` | array of tables | `[]` | Roles (below). With no roles at all, only reads are allowed. |
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | none | File outside the workspace mapping room tokens to room names (`token = "room"` lines). `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: `node_create`, `node_update`, `node_replace`, `node_delete`, `node_delete:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `page_create`, `page_update`, `page_archive`, `wiki_ingest`. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough). |
 
 `[[permissions.roles]]`:
@@ -355,7 +355,7 @@ docs and memories.
 |---|---|---|---|
 | `room` | string | required | Room name sent by the client. |
 | `role` | string | required | Role granted when the room token matches. |
-| `token_optional` | array of strings | `[]` | Tool groups this room may use without its token (with the default role). Empty: every write from this room needs the token. |
+| `token_optional` | array of strings | `[]` | Tool groups this room may use without its token (with the default role). Empty: every write from this room needs the token (over MCP: the connection binding or `room_token`; on the CLI: `seogo memory add --room-token` or `SEOGO_ROOM_TOKEN`). |
 
 Room tokens prevent mistakes and false claims; they are not a security boundary against
 programs running as the same OS user.
@@ -379,7 +379,7 @@ programs running as the same OS user.
 | `registry` | string | required | Append-only registry (JSONL), workspace-relative. |
 | `kinds` | array of tables | `[]` | Resource kinds (below). |
 | `node_type` | string | `"resource"` | Type name of resource nodes. |
-| `import_roots` | array of strings | `[]` | Folders outside the workspace that `copy` resources may read from (variables expanded). Empty: sources must be inside the workspace. Symlinks are never followed. |
+| `import_roots` | array of strings | `[]` | Folders outside the workspace that `copy` resources may read from (variables expanded). Empty: sources must be inside the workspace. A source must not be a symlink itself and must resolve to a file inside the workspace or one of these folders; relative sources may not pass through any symlink. Files in protected paths (`.git`, `.seogo`, the config file, `[write] protected`) are never copied. |
 | `max_bytes` | integer | `104857600` (100 MiB) | Largest file a `copy` resource may import. |
 
 `kinds` entries:

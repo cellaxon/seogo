@@ -195,19 +195,28 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     } else {
         (t.strip_suffix('B').unwrap_or(&t), 1)
     };
-    num.trim().parse::<u64>().map(|n| n * mult).map_err(|_| format!("{s:?} is not a size like 20MB"))
+    let n = num.trim().parse::<u64>().map_err(|_| format!("{s:?} is not a size like 20MB"))?;
+    n.checked_mul(mult).ok_or_else(|| format!("{s:?} is too large"))
 }
 
-/// "0.1.10" >= "0.1.9".
+/// "0.1.10" >= "0.1.9"; a pre-release is older than its release
+/// ("0.1.0-alpha.1" < "0.1.0"). Build metadata (`+...`) is ignored.
 pub fn version_at_least(have: &str, want: &str) -> bool {
-    let p = |v: &str| v.split(['.', '-', '+']).take(3).map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let p = |v: &str| {
+        let v = v.split('+').next().unwrap_or("");
+        let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
+        let nums: Vec<u64> = core.split('.').take(3).map(|x| x.parse::<u64>().unwrap_or(0)).collect();
+        // (numbers, is a release): a release sorts after its pre-releases
+        (nums, pre.is_none(), pre.unwrap_or("").to_string())
+    };
     p(have) >= p(want)
 }
 
 // ------------------------------------------------------------------ tracking
 
-/// Every file of the workspace (relative, '/'), skipping .git and per-PC state.
-fn files(root: &Path) -> Vec<String> {
+/// Every file under `root` (relative, '/'), skipping .git, per-PC state and
+/// folders named in `skip`.
+fn files(root: &Path, skip: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -216,6 +225,9 @@ fn files(root: &Path) -> Vec<String> {
             let Ok(ft) = e.file_type() else { continue };
             let rel = crate::util::rel(root, &e.path());
             if ft.is_symlink() || rel == ".git" || rel == ".seogo/local" {
+                continue;
+            }
+            if ft.is_dir() && skip.iter().any(|s| e.file_name().to_string_lossy() == s.as_str()) {
                 continue;
             }
             if ft.is_dir() {
@@ -276,7 +288,8 @@ impl<'a> Rules<'a> {
         if r.kind.is_some() || r.min_size.is_some() {
             return None;
         }
-        let exts: Vec<&str> = r.ext.iter().map(|e| e.trim_start_matches('.')).collect();
+        // extensions match in any case, like the rules (also on case-sensitive file systems)
+        let exts: Vec<String> = r.ext.iter().map(|e| any_case(e.trim_start_matches('.'))).collect();
         match (r.path.as_deref(), exts.is_empty()) {
             (Some(p), true) => Some(vec![format!("/{p}")]),
             (Some(p), false) => {
@@ -301,10 +314,17 @@ fn registered_kinds(ws: &Workspace) -> std::collections::HashMap<String, String>
     m
 }
 
+/// Folders the storage scan skips: `[settings] exclude` (build output,
+/// caches), except folders a tracking rule's path starts with.
+fn scan_skip(ws: &Workspace, setup: &Setup) -> Vec<String> {
+    let named: Vec<&str> = setup.resources.tracking.iter().filter_map(|r| r.path.as_deref()).map(|p| p.split('/').next().unwrap_or("")).collect();
+    ws.config().map(|c| c.settings.exclude.iter().filter(|e| !named.contains(&e.as_str())).cloned().collect()).unwrap_or_default()
+}
+
 /// How every file of the workspace should be stored: rel -> (store, rule).
 pub fn classify(ws: &Workspace, setup: &Setup) -> Vec<(String, String, Option<usize>)> {
     let rules = Rules::new(&setup.resources.tracking, registered_kinds(ws));
-    files(&ws.root)
+    files(&ws.root, &scan_skip(ws, setup))
         .into_iter()
         .map(|rel| {
             let size = std::fs::metadata(ws.root.join(&rel)).map(|m| m.len()).unwrap_or(0);
@@ -312,6 +332,11 @@ pub fn classify(ws: &Workspace, setup: &Setup) -> Vec<(String, String, Option<us
             (rel, st.to_string(), i)
         })
         .collect()
+}
+
+/// A glob that matches `s` in any letter case ("mp4" -> "[mM][pP]4").
+fn any_case(s: &str) -> String {
+    s.chars().map(|c| if c.is_ascii_alphabetic() { format!("[{}{}]", c.to_ascii_lowercase(), c.to_ascii_uppercase()) } else { c.to_string() }).collect()
 }
 
 /// The managed blocks: (.gitignore lines, .gitattributes lines).
@@ -330,11 +355,27 @@ pub fn blocks(ws: &Workspace, cfg: &Config, setup: Option<&Setup>) -> (Vec<Strin
             None => classified.iter().filter(|(_, _, ri)| *ri == Some(i)).map(|(f, _, _)| crate::gitfiles::pattern(f)).collect(),
         };
         let exclude_after = rules.rules[i + 1..].iter().any(|x| x.store == "exclude");
+        let lfs_after = rules.rules[i + 1..].iter().any(|x| x.store == "lfs");
         for p in pats {
             match r.store.as_str() {
-                "exclude" => ignore.push(p),
-                "git" if exclude_after => ignore.push(format!("!{p}")),
-                "git" => {}
+                "exclude" => {
+                    // git cannot re-include a file whose folder is ignored, so
+                    // a folder pattern ignores the files and keeps the folders
+                    let dir_glob = p.ends_with("/**");
+                    ignore.push(p.clone());
+                    if dir_glob {
+                        ignore.push(format!("!{p}/"));
+                    }
+                }
+                "git" => {
+                    if exclude_after {
+                        ignore.push(format!("!{p}"));
+                    }
+                    if lfs_after {
+                        // undo the lfs attributes of a later rule (later lines win)
+                        attrs.push(format!("{p} !filter !diff !merge !text"));
+                    }
+                }
                 _ => {
                     if exclude_after {
                         ignore.push(format!("!{p}"));
@@ -349,15 +390,25 @@ pub fn blocks(ws: &Workspace, cfg: &Config, setup: Option<&Setup>) -> (Vec<Strin
 
 /// Bring both managed blocks up to date; returns the files that changed (or would).
 pub fn ensure_blocks(ws: &Workspace, dry_run: bool) -> Result<Vec<String>, String> {
+    ensure_some(ws, dry_run, None)
+}
+
+/// Like `ensure_blocks`, writing only `files` (".gitignore", ".gitattributes").
+pub fn ensure_blocks_in(ws: &Workspace, files: &[String]) -> Result<Vec<String>, String> {
+    ensure_some(ws, false, Some(files))
+}
+
+fn ensure_some(ws: &Workspace, dry_run: bool, only: Option<&[String]>) -> Result<Vec<String>, String> {
     let cfg = ws.config()?;
     let setup = load(&ws.root)?;
     let (ignore, attrs) = blocks(ws, &cfg, setup.as_ref());
+    let want = |f: &str| only.is_none_or(|o| o.iter().any(|x| x == f));
     let mut changed = Vec::new();
     // without setup.toml only .gitattributes is managed (.gitignore keeps the init line)
-    if setup.is_some() && crate::gitfiles::ensure(&ws.root, ".gitignore", &ignore, dry_run)? {
+    if setup.is_some() && want(".gitignore") && crate::gitfiles::ensure(&ws.root, ".gitignore", &ignore, dry_run)? {
         changed.push(".gitignore".to_string());
     }
-    if crate::gitfiles::ensure(&ws.root, ".gitattributes", &attrs, dry_run)? {
+    if want(".gitattributes") && crate::gitfiles::ensure(&ws.root, ".gitattributes", &attrs, dry_run)? {
         changed.push(".gitattributes".to_string());
     }
     Ok(changed)
@@ -403,12 +454,14 @@ pub fn mirror(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             differ.push(rel.clone());
         }
     }
-    for rel in files(&dir) {
+    let cfg = ws.config()?;
+    let protected = crate::write::protected_paths(ws, &cfg);
+    for rel in files(&dir, &[]) {
         let size = std::fs::metadata(dir.join(&rel)).map(|m| m.len()).unwrap_or(0);
         if rules.store_of(&rel, size).0 != "exclude" || ws.root.join(&rel).exists() {
             continue;
         }
-        if crate::txn::protected(&rel, &[]).is_some() {
+        if crate::txn::protected(&rel, &protected).is_some() {
             continue;
         }
         let dst = crate::txn::safe_path(&ws.root, &rel)?;

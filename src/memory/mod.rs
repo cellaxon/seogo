@@ -164,20 +164,33 @@ pub fn guard_location(path: &Path, protected: &[String]) -> Result<(), String> {
 }
 
 /// Lock file that running servers hold (shared) and migrate takes (exclusive).
+/// Locks live in a `.locks` folder that git ignores by itself (see
+/// [`lock_dir`]), so they never show up as changes in the workspace.
 pub fn presence_lock_path(kind: &str, path: &Path) -> PathBuf {
     match kind {
         "markdown" => path.join(".locks").join("server.lock"),
         _ => {
-            let mut p = path.as_os_str().to_owned();
-            p.push(".server.lock");
-            PathBuf::from(p)
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "memory".into());
+            path.parent().unwrap_or(Path::new(".")).join(".locks").join(format!("{name}.server.lock"))
         }
     }
 }
 
+/// Create a lock folder with a `.gitignore` of `*`: git then ignores the
+/// folder's content, the `.gitignore` included, without any change to the
+/// workspace's own ignore files.
+pub fn lock_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let gi = dir.join(".gitignore");
+    if !gi.exists() {
+        std::fs::write(&gi, "*\n").map_err(|e| format!("{}: {e}", gi.display()))?;
+    }
+    Ok(())
+}
+
 fn open_lock(path: &Path) -> Result<File, String> {
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        lock_dir(d)?;
     }
     std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))
 }

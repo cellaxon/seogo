@@ -505,7 +505,7 @@ pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, 
     plan.put(&ws.root, &path, Some(text.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title.to_string())], &[])?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "create", (title, &path), "")?;
-    let mut r = run(ws, &s.cfg, plan, o, "page_create", path.clone())?;
+    let mut r = run(ws, &s.cfg, plan, o, "wiki_page_create", path.clone())?;
     r["path"] = json!(path);
     Ok(r)
 }
@@ -525,7 +525,7 @@ pub fn page_update(ws: &Workspace, key: &str, text: &str, o: &WriteOpts) -> Resu
     plan.put(&ws.root, &path, Some(util::normalize_newlines(text).into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title_of(text, &n.get_str("_stem")))], &[])?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "update", (&n.label, &path), "")?;
-    run(ws, &s.cfg, plan, o, "page_update", path)
+    run(ws, &s.cfg, plan, o, "wiki_page_update", path)
 }
 
 /// Archive a page: it gets `status: archived` frontmatter and leaves the index.
@@ -549,7 +549,7 @@ pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> R
     plan.put(&ws.root, &path, Some(new.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[], std::slice::from_ref(&path))?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "archive", (&n.label, &path), &format!(": {reason}"))?;
-    run(ws, &s.cfg, plan, o, "page_archive", path)
+    run(ws, &s.cfg, plan, o, "wiki_page_archive", path)
 }
 
 /// Ingest a raw source (text) into raw_dir and create a summary page stub.

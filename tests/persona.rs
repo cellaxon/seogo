@@ -231,5 +231,5 @@ fn permissions() {
     let mut r = req("persona", Some("HR"), Some(&token), Some("a"), true);
     r.node_type = Some("room");
     assert!(perms::authorize(&cfg, &r).is_err());
-    assert!(perms::needs_confirm(&cfg, "node_delete") && !perms::needs_confirm(&cfg, "node_update"));
+    assert!(perms::needs_confirm(&cfg, "node_end") && !perms::needs_confirm(&cfg, "node_update"));
 }

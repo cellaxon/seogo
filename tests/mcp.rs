@@ -613,7 +613,5 @@ fn memory_update_and_forget_through_mcp_are_committed() {
     assert_eq!(c["skipped"], json!([]), "{c}");
     assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");
     let status = git_in(root, &["status", "--porcelain", "--untracked-files=all"]);
-    // TODO(N-7): memory lock files still live in the memory folder
-    let status: Vec<&str> = status.lines().filter(|l| !l.contains("memories/.locks/")).collect();
-    assert!(status.is_empty(), "the working tree is clean after seogo commit: {status:?}");
+    assert_eq!(status, "", "the working tree is clean after seogo commit (lock files are ignored)");
 }

@@ -256,6 +256,11 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     if s.cfg.schema_version.is_none() {
         warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));
     }
+    for c in &s.cfg.permissions.confirm {
+        if let Some((old, new)) = crate::perms::OLD_GATES.iter().find(|(o, _)| o == c) {
+            warnings.push(format!("permissions.confirm: {old:?} is the old name of {new:?}; use the new name"));
+        }
+    }
     // per-PC state must never be committed
     let in_git = std::process::Command::new("git").args(["rev-parse", "--git-dir"]).current_dir(&ws.root).output().is_ok_and(|o| o.status.success());
     if in_git {

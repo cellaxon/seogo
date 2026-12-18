@@ -32,8 +32,10 @@ every file it will change. Then it applies the plan:
   copies, so the target file is never missing during the commit. A rollback
   that cannot finish keeps the backup and names its folder.
 - **Crashes are undone.** If the process dies after step 6 began, the journal
-  stays as `committing`. The next write, or the next `seogo serve` start,
-  rolls it back before doing anything else. It records
+  stays as `committing`. The next write, the next `seogo serve` start or the
+  next `seogo commit` rolls it back before doing anything else (`seogo commit`
+  never commits a half-applied transaction, and refuses while a failed
+  rollback is waiting for a person). It records
   `{"rolled_back": true, "recovered": true}` in the audit log. If the process
   dies before step 6, the staged files are dropped and nothing changed.
 - **People's edits win.** Recovery removes a file the transaction created
@@ -65,5 +67,20 @@ every file it will change. Then it applies the plan:
 
 Write tools never change `.git` (at any depth), `.seogo/`, `seogo.toml`, the
 config file in use, or any path listed in `[write] protected`. Link resources
-cannot point at these paths either. These checks compare whole path segments
-and ignore case.
+cannot point at these paths, and copy resources never read from them. These
+checks compare whole path segments and ignore case. File and folder names
+must also work on every OS: Windows device names (`CON`, `NUL`, `COM1`, ...)
+and names ending in a dot or a space are refused.
+
+## Memory entries (Markdown backend)
+
+Memory writes do not use the transaction journal above; they have their own,
+smaller guarantee. A memory write changes one owner's files under that
+owner's lock (`<memory folder>/.locks/`, which git ignores by itself). Every
+new content is staged first; nothing is switched if any of the files changed
+since it was read; if a switch fails, the files already switched get their old
+content back. `seogo memory upgrade` converts one owner at a time this way, and
+`seogo migrate` into a Markdown store switches the whole store as one such
+change. A crash in the middle of the switches is not recovered automatically
+(the staged `.*.tmp<pid>` files show it); `seogo check` reports entries that do
+not parse.

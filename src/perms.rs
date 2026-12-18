@@ -141,7 +141,91 @@ pub fn authorize(cfg: &Config, r: &Request) -> Result<Caller, String> {
     Ok(Caller { role, room, actor: actor.to_string() })
 }
 
+/// Tool groups a role can be given.
+pub const GROUPS: &[&str] = &["read", "memory", "persona", "resource", "wiki"];
+
+/// Operations `[permissions] confirm` can gate: the write tool's name, or
+/// `tool:variant` for a variant of it.
+pub const GATES: &[&str] = &[
+    "node_create",
+    "node_update",
+    "node_update:replace",
+    "node_end",
+    "node_end:purge",
+    "node_restore",
+    "node_suspend",
+    "node_resume",
+    "resource_register",
+    "resource_update",
+    "resource_delete",
+    "resource_delete:purge",
+    "wiki_ingest",
+    "wiki_page_create",
+    "wiki_page_update",
+    "wiki_page_archive",
+];
+
+/// Gate names from before the tool rename; still accepted (`seogo check` warns).
+pub const OLD_GATES: &[(&str, &str)] = &[
+    ("node_replace", "node_update:replace"),
+    ("node_delete", "node_end"),
+    ("node_delete:purge", "node_end:purge"),
+    ("page_create", "wiki_page_create"),
+    ("page_update", "wiki_page_update"),
+    ("page_archive", "wiki_page_archive"),
+];
+
+/// The current name of a gate (None = not a gate).
+pub fn gate_name(name: &str) -> Option<&'static str> {
+    GATES.iter().find(|g| **g == name).copied().or_else(|| OLD_GATES.iter().find(|(old, _)| *old == name).map(|(_, new)| *new))
+}
+
 /// Does this operation need a confirmation token?
 pub fn needs_confirm(cfg: &Config, op: &str) -> bool {
-    cfg.permissions.confirm.iter().any(|c| c == op)
+    cfg.permissions.confirm.iter().any(|c| gate_name(c) == Some(op))
+}
+
+/// Check `[permissions]`: gates, approval mode, groups and role names.
+/// `types` are the node types of the workspace.
+pub fn validate(p: &crate::config::Permissions, types: &[&str]) -> Result<(), String> {
+    for c in &p.confirm {
+        if gate_name(c).is_none() {
+            return Err(format!("permissions.confirm: unknown operation {c:?} (one of: {})", GATES.join(", ")));
+        }
+    }
+    if !matches!(p.approval.as_str(), "terminal" | "code") {
+        return Err(format!("permissions.approval must be \"terminal\" or \"code\", not {:?}", p.approval));
+    }
+    let mut names = std::collections::HashSet::new();
+    for r in &p.roles {
+        if !names.insert(r.name.as_str()) {
+            return Err(format!("permissions.roles: duplicate role {}", r.name));
+        }
+        for g in &r.groups {
+            if !GROUPS.contains(&g.as_str()) {
+                return Err(format!("permissions.roles {}: unknown group {g:?} (one of: {})", r.name, GROUPS.join(", ")));
+            }
+        }
+        for t in &r.types {
+            if !types.contains(&t.as_str()) {
+                return Err(format!("permissions.roles {}: unknown type {t:?}", r.name));
+            }
+        }
+    }
+    // "reader" is built in: reads only, unless a role of that name is defined
+    let known = |role: &str| role == "reader" || names.contains(role);
+    if !known(&p.default_role) {
+        return Err(format!("permissions.default_role: no role named {:?}", p.default_role));
+    }
+    for g in &p.rooms {
+        if !known(&g.role) {
+            return Err(format!("permissions.rooms {}: no role named {:?}", g.room, g.role));
+        }
+        for t in &g.token_optional {
+            if !GROUPS.contains(&t.as_str()) {
+                return Err(format!("permissions.rooms {}: token_optional has unknown group {t:?}", g.room));
+            }
+        }
+    }
+    Ok(())
 }

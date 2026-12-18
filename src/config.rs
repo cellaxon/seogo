@@ -78,8 +78,9 @@ pub struct Permissions {
     /// Write tools must name the calling room.
     #[serde(default)]
     pub require_room: bool,
-    /// Operations that need an explicit confirmation token from a dry run
-    /// (e.g. "node_replace", "node_delete:purge", "resource_delete:purge").
+    /// Operations that need an explicit confirmation token from a dry run:
+    /// a write tool's name or `tool:variant` (e.g. "node_update:replace",
+    /// "node_end", "node_end:purge", "resource_delete:purge"; see `perms::GATES`).
     #[serde(default)]
     pub confirm: Vec<String>,
     /// How `confirm` operations are approved: "terminal" (default; a person
@@ -1042,6 +1043,19 @@ impl Config {
             if !known(&b.target) {
                 return Err(format!("bundle {}: unknown target type", b.name));
             }
+        }
+        let all: Vec<&str> = self
+            .types
+            .iter()
+            .map(|t| t.name.as_str())
+            .chain(self.memory.as_ref().map(|m| m.node_type.as_str()))
+            .chain(self.resources.as_ref().map(|r| r.node_type.as_str()))
+            .chain(self.wiki.as_ref().map(|w| w.node_type.as_str()))
+            .collect();
+        crate::perms::validate(&self.permissions, &all)?;
+        crate::bundle::check_wrap(&self.bundles)?;
+        for p in &self.settings.secret_patterns {
+            regex::Regex::new(p).map_err(|e| format!("settings.secret_patterns: {p:?}: {e}"))?;
         }
         Ok(())
     }

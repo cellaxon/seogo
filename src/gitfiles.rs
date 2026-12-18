@@ -37,7 +37,14 @@ pub fn attribute_lines(cfg: &Config) -> Vec<String> {
 }
 
 /// `text` with the managed block replaced (or appended, or removed when empty).
-pub fn with_block(text: &str, lines: &[String]) -> String {
+/// A begin line without its end line is an error: everything after it would
+/// otherwise be taken for the block and replaced.
+pub fn with_block(text: &str, lines: &[String]) -> Result<String, String> {
+    let begins = text.lines().filter(|l| l.trim() == BEGIN).count();
+    let ends = text.lines().filter(|l| l.trim() == END).count();
+    if begins != ends || begins > 1 {
+        return Err(format!("the seogo block markers are damaged ({begins} begin, {ends} end lines); fix them by hand (`{BEGIN}` ... `{END}`)"));
+    }
     let mut out: Vec<&str> = Vec::new();
     let mut inside = false;
     for l in text.lines() {
@@ -73,7 +80,7 @@ pub fn with_block(text: &str, lines: &[String]) -> String {
         s.push_str(END);
         s.push('\n');
     }
-    s
+    Ok(s)
 }
 
 /// Bring the seogo block of `<root>/<file>` to `lines`. Returns whether it
@@ -81,7 +88,7 @@ pub fn with_block(text: &str, lines: &[String]) -> String {
 pub fn ensure(root: &Path, file: &str, lines: &[String], dry_run: bool) -> Result<bool, String> {
     let p = root.join(file);
     let old = std::fs::read_to_string(&p).unwrap_or_default();
-    let new = with_block(&old, lines);
+    let new = with_block(&old, lines).map_err(|e| format!("{file}: {e}"))?;
     if new == old.replace("\r\n", "\n") || (old.is_empty() && new.is_empty()) {
         return Ok(false);
     }

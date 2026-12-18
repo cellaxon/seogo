@@ -8,7 +8,7 @@
 //! Tags are never pushed.
 
 use crate::store::Workspace;
-use crate::write::{git, git_run};
+use crate::write::git;
 use serde_json::{Value, json};
 
 /// The upstream of the current branch: (remote, remote branch, "remote/branch").
@@ -26,10 +26,11 @@ fn count(root: &std::path::Path, range: &str) -> Result<u64, String> {
     git(root, &["rev-list", "--count", range])?.parse::<u64>().map_err(|e| e.to_string())
 }
 
-/// Tracked files with uncommitted changes (staged or not).
+/// Tracked files of the workspace with uncommitted changes (staged or not).
 fn dirty(root: &std::path::Path) -> Result<Vec<String>, String> {
-    let raw = git_run(root, &["status", "--porcelain=v1", "-z", "--untracked-files=no"], &[])?;
-    Ok(String::from_utf8_lossy(&raw).split('\0').filter(|r| r.len() > 3).map(|r| r[3..].to_string()).collect())
+    let mut v: Vec<String> = crate::write::status_paths(root, &["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", "."])?.into_iter().collect();
+    v.sort();
+    Ok(v)
 }
 
 fn rebasing(root: &std::path::Path) -> bool {
@@ -52,16 +53,27 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         warnings
             .push("the sqlite memory store is one binary file that git cannot merge; run `seogo export` and commit the Markdown copy before syncing".into());
     }
-    let blocks = crate::setup::ensure_blocks(ws, dry_run)?;
+    // the managed blocks: only in files without someone's uncommitted edits,
+    // so a sync commit never carries a person's change
+    let before = dirty(&root)?;
+    let wanted = crate::setup::ensure_blocks(ws, true)?;
+    let untracked_with_content = |f: &str| {
+        root.join(f).is_file()
+            && git(&root, &["ls-files", "--", f]).unwrap_or_default().is_empty()
+            && std::fs::metadata(root.join(f)).is_ok_and(|m| m.len() > 0)
+    };
+    let (held, blocks): (Vec<String>, Vec<String>) = wanted.into_iter().partition(|f| before.contains(f) || untracked_with_content(f));
+    for f in &held {
+        warnings.push(format!("{f} has uncommitted changes; commit them first, then sync updates its seogo block"));
+    }
+    if !dry_run && !blocks.is_empty() {
+        crate::setup::ensure_blocks_in(ws, &blocks)?;
+    }
     let attrs = !blocks.is_empty();
     let commit = crate::write::commit(ws, dry_run)?;
     if attrs && !dry_run {
-        let mut args = vec!["add", "--"];
-        args.extend(blocks.iter().map(String::as_str));
-        git(&root, &args)?;
-        let mut args = vec!["commit", "-q", "-m", "seogo: update the managed .gitignore/.gitattributes blocks", "--"];
-        args.extend(blocks.iter().map(String::as_str));
-        git(&root, &args)?;
+        let _lock = crate::txn::write_lock(&root)?;
+        crate::write::commit_paths(&root, &blocks, "seogo: update the managed .gitignore/.gitattributes blocks\n")?;
     }
     // in a dry run seogo's own files are not committed yet
     let pending: Vec<String> = commit["files"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();

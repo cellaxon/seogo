@@ -209,6 +209,10 @@ enum MemCmd {
         date: Option<String>,
         #[arg(long)]
         room: String,
+        /// The room's token, for a room in [[permissions.rooms]] that needs
+        /// it for memory writes (also read from SEOGO_ROOM_TOKEN).
+        #[arg(long)]
+        room_token: Option<String>,
         #[arg(long)]
         actor: String,
         #[arg(long)]
@@ -470,14 +474,21 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Memory { cmd } => {
             let ws = workspace()?;
             let v = match cmd {
-                MemCmd::Add { owner, text, tags, date, room, actor, dry_run } => {
+                MemCmd::Add { owner, text, tags, date, room, room_token, actor, dry_run } => {
                     if room.trim().is_empty() || actor.trim().is_empty() {
                         return Err("memory add needs --room and --actor (recorded in the audit log)".into());
                     }
                     let cfg = ws.config()?;
                     let caller = seogo::perms::authorize(
                         &cfg,
-                        &seogo::perms::Request { group: "memory", node_type: None, room: Some(&room), room_token: None, actor: Some(&actor), write: true },
+                        &seogo::perms::Request {
+                            group: "memory",
+                            node_type: None,
+                            room: Some(&room),
+                            room_token: room_token.clone().or_else(|| std::env::var("SEOGO_ROOM_TOKEN").ok()).as_deref().filter(|t| !t.is_empty()),
+                            actor: Some(&actor),
+                            write: true,
+                        },
                     )?;
                     let v = tools::memory_add(
                         &ws,

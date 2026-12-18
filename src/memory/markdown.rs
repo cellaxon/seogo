@@ -99,7 +99,9 @@ impl MarkdownStore {
     }
 
     fn lock(&self, owner: &str) -> Result<File, String> {
-        crate::txn::lock_file(&self.dir.join(".locks").join(format!("{owner}.lock")), crate::txn::LOCK_TIMEOUT)
+        let d = self.dir.join(".locks");
+        super::lock_dir(&d)?;
+        crate::txn::lock_file(&d.join(format!("{owner}.lock")), crate::txn::LOCK_TIMEOUT)
     }
 
     /// (owner, path) of every legacy owner file.
@@ -107,7 +109,8 @@ impl MarkdownStore {
         let mut out = Vec::new();
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || !name.ends_with(".md") || !e.path().is_file() {
+            // file_type() does not follow symlinks: a link is never read
+            if name.starts_with('.') || !name.ends_with(".md") || !e.file_type().is_ok_and(|t| t.is_file()) {
                 continue;
             }
             out.push((name.trim_end_matches(".md").to_string(), e.path()));
@@ -121,12 +124,12 @@ impl MarkdownStore {
         let mut out = Vec::new();
         for d in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let owner = d.file_name().to_string_lossy().to_string();
-            if owner.starts_with('.') || !d.path().is_dir() {
+            if owner.starts_with('.') || !d.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
             for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
                 let name = f.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') || !name.ends_with(".md") || !f.path().is_file() {
+                if name.starts_with('.') || !name.ends_with(".md") || !f.file_type().is_ok_and(|t| t.is_file()) {
                     continue;
                 }
                 out.push((owner.clone(), f.path()));
@@ -241,48 +244,75 @@ impl MarkdownStore {
         Ok(items)
     }
 
-    /// Write `text` to `path` atomically, refusing if the file changed since
-    /// `before` was read.
-    fn commit(&self, path: &Path, before: &Option<Vec<u8>>, text: &str) -> Result<(), String> {
-        let dir = path.parent().unwrap();
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
-        let tmp = dir.join(format!(".{name}.tmp{}", std::process::id()));
-        {
-            use std::io::Write as _;
-            let mut f = File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-            f.write_all(text.as_bytes()).and_then(|_| f.sync_all()).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    /// Apply several file changes as one: every new content is staged
+    /// first, nothing is switched if any file changed since it was read, and
+    /// if a switch fails the files already switched get their old content
+    /// back. Each file is replaced by an atomic rename.
+    fn write_all(&self, ops: &[Op]) -> Result<(), String> {
+        let mut tmps: Vec<Option<PathBuf>> = Vec::new();
+        let drop_tmps = |tmps: &[Option<PathBuf>]| {
+            for t in tmps.iter().flatten() {
+                let _ = std::fs::remove_file(t);
+            }
+        };
+        for op in ops {
+            match &op.after {
+                Some(text) => match stage(&op.path, text.as_bytes(), "tmp") {
+                    Ok(t) => tmps.push(Some(t)),
+                    Err(e) => {
+                        drop_tmps(&tmps);
+                        return Err(e);
+                    }
+                },
+                None => tmps.push(None),
+            }
         }
         if let Some(h) = self.before_commit.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            h(path);
+            for op in ops {
+                h(&op.path);
+            }
         }
-        let now = std::fs::read(path).ok();
-        if &now != before {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("conflict: {} was changed by someone else; nothing written", path.display()));
+        for op in ops {
+            if std::fs::read(&op.path).ok() != op.before {
+                drop_tmps(&tmps);
+                return Err(format!("conflict: {} was changed by someone else; nothing written", op.path.display()));
+            }
         }
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("{}: {e}", path.display())
-        })
+        for (k, op) in ops.iter().enumerate() {
+            let r = match &tmps[k] {
+                Some(t) => std::fs::rename(t, &op.path),
+                None => std::fs::remove_file(&op.path),
+            };
+            if let Err(e) = r {
+                drop_tmps(&tmps[k..]);
+                let mut kept = Vec::new();
+                for done in ops[..k].iter().rev() {
+                    let undo = match &done.before {
+                        Some(b) => stage(&done.path, b, "undo").and_then(|t| std::fs::rename(&t, &done.path).map_err(|e| e.to_string())),
+                        None => std::fs::remove_file(&done.path).map_err(|e| e.to_string()),
+                    };
+                    if let Err(u) = undo {
+                        kept.push(format!("{}: {u}", done.path.display()));
+                    }
+                }
+                let undo = if kept.is_empty() { "earlier files restored".to_string() } else { format!("could not restore {}", kept.join("; ")) };
+                return Err(format!("{}: {e} ({undo})", op.path.display()));
+            }
+        }
+        Ok(())
     }
 
-    /// Change entries that still live in a legacy owner file.
-    fn write_legacy(&self, owner: &str, f: impl FnOnce(&mut Vec<MemoryItem>) -> Result<(), String>) -> Result<(), String> {
+    /// The new content of a legacy owner file after `changes` (None = remove it).
+    fn legacy_op(&self, owner: &str, changes: &[Change]) -> Result<Op, String> {
         let path = self.legacy_file(owner)?;
         let before = std::fs::read(&path).ok();
         let mut items = match &before {
-            Some(b) => self.parse(owner, &String::from_utf8_lossy(b))?,
+            Some(b) => self.parse(owner, &strict_text(b, &path)?)?,
             None => Vec::new(),
         };
-        f(&mut items)?;
-        if items.is_empty() {
-            if before.is_some() {
-                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            }
-            return Ok(());
-        }
-        self.commit(&path, &before, &self.render(owner, &items))
+        apply_changes(&mut items, owner, changes)?;
+        let after = (!items.is_empty()).then(|| self.render(owner, &items));
+        Ok(Op { path, before, after })
     }
 
     fn legacy_ids(&self, owner: &str) -> Vec<String> {
@@ -309,19 +339,53 @@ impl MarkdownStore {
                 continue;
             }
             let _lock = self.lock(&owner)?;
+            // one owner at a time, all or nothing
+            let mut ops = Vec::new();
             for m in &items {
                 let p = self.item_file(&owner, &m.id)?;
                 let text = self.render_item(m);
                 match std::fs::read(&p).ok() {
                     Some(b) if b == text.as_bytes() => {}
                     Some(_) => return Err(format!("{}: exists with other content; not converting {owner}.md", p.display())),
-                    None => self.commit(&p, &None, &text)?,
+                    None => ops.push(Op { path: p, before: None, after: Some(text) }),
                 }
             }
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let before = std::fs::read(&path).ok();
+            ops.push(Op { path: path.clone(), before, after: None });
+            self.write_all(&ops)?;
         }
         Ok(serde_json::json!({"dry_run": dry_run, "owners": owners, "entries": entries, "problems": problems}))
     }
+}
+
+/// One file change of a [`MarkdownStore::write_all`].
+struct Op {
+    path: PathBuf,
+    /// Content when it was read (None = did not exist).
+    before: Option<Vec<u8>>,
+    /// New content (None = remove).
+    after: Option<String>,
+}
+
+/// Write `data` next to `path` (flushed to disk) and return the staged file.
+fn stage(path: &Path, data: &[u8], tag: &str) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    let dir = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.{tag}{}", std::process::id()));
+    let mut f = File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    f.write_all(data).and_then(|_| f.sync_all()).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{}: {e}", tmp.display())
+    })?;
+    Ok(tmp)
+}
+
+/// File content as text: UTF-8 only (never guessed), without a BOM.
+fn strict_text(bytes: &[u8], path: &Path) -> Result<String, String> {
+    let t = std::str::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
+    Ok(t.strip_prefix('\u{feff}').unwrap_or(t).to_string())
 }
 
 /// A frontmatter value: JSON for strings that need quoting, plain otherwise.
@@ -516,6 +580,8 @@ impl Backend for MarkdownStore {
         safe_owner(owner)?;
         let _lock = self.lock(owner)?;
         let legacy = self.legacy_ids(owner);
+        let mut ops: Vec<Op> = Vec::new();
+        let mut legacy_changes: Vec<Change> = Vec::new();
         for c in changes {
             match c {
                 Change::Insert(m) => {
@@ -523,50 +589,60 @@ impl Backend for MarkdownStore {
                         return Err("owner mismatch".into());
                     }
                     let p = self.item_file(owner, &m.id)?;
-                    if p.exists() || legacy.contains(&m.id) {
+                    if p.exists() || legacy.contains(&m.id) || ops.iter().any(|o| o.path == p) {
                         return Err(format!("memory {} already exists", m.id));
                     }
-                    self.commit(&p, &None, &self.render_item(m))?;
+                    ops.push(Op { path: p, before: None, after: Some(self.render_item(m)) });
                 }
                 Change::Replace { item, expected_updated } => {
                     let p = self.item_file(owner, &item.id)?;
+                    if ops.iter().any(|o| o.path == p) {
+                        return Err(format!("memory {} is changed twice in one write", item.id));
+                    }
                     if p.exists() {
                         let before = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                        let cur = parse_item(&String::from_utf8_lossy(&before))?;
+                        let cur = parse_item(&strict_text(&before, &p)?)?;
                         if &cur.updated != expected_updated {
                             return Err(format!("conflict: memory {} was changed concurrently", item.id));
                         }
-                        self.commit(&p, &Some(before), &self.render_item(item))?;
+                        ops.push(Op { path: p, before: Some(before), after: Some(self.render_item(item)) });
                     } else if legacy.contains(&item.id) {
-                        self.write_legacy(owner, |items| apply_changes(items, owner, std::slice::from_ref(c)))?;
+                        legacy_changes.push(c.clone());
                     } else {
                         return Err(format!("memory {} not found", item.id));
                     }
                 }
             }
         }
-        Ok(())
+        if !legacy_changes.is_empty() {
+            ops.push(self.legacy_op(owner, &legacy_changes)?);
+        }
+        self.write_all(&ops)
     }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
+        // the whole store as one change: staged first, switched together
         let keep: std::collections::HashSet<(String, String)> = items.iter().map(|m| (m.owner.clone(), m.id.clone())).collect();
+        let mut ops = Vec::new();
         for m in items {
             let p = self.item_file(&m.owner, &m.id)?;
             let text = self.render_item(m);
             let before = std::fs::read(&p).ok();
             if before.as_deref() != Some(text.as_bytes()) {
-                self.commit(&p, &before, &text)?;
+                ops.push(Op { path: p, before, after: Some(text) });
             }
         }
         for (owner, path) in self.item_files() {
             let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             if !keep.contains(&(owner, id)) {
-                std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let before = std::fs::read(&path).ok();
+                ops.push(Op { path, before, after: None });
             }
         }
         for (_, path) in self.legacy_files() {
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let before = std::fs::read(&path).ok();
+            ops.push(Op { path, before, after: None });
         }
-        Ok(())
+        self.write_all(&ops)
     }
     fn signature(&self) -> String {
         let mut s = String::new();

@@ -28,7 +28,7 @@ fn init_generates_valid_configs() {
         }
         if !rooms.is_empty() {
             assert_eq!(cfg.permissions.rooms.len(), 2);
-            assert!(cfg.permissions.require_room && cfg.permissions.confirm.contains(&"node_delete".to_string()));
+            assert!(cfg.permissions.require_room && cfg.permissions.confirm.contains(&"node_end".to_string()));
         }
         assert_eq!(cfg.schema_version, Some(seogo::config::SCHEMA_VERSION));
         assert!(std::fs::read_to_string(d.path().join(".gitignore")).unwrap().contains("/.seogo/local/"), "M7: per-PC state is ignored");

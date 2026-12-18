@@ -202,7 +202,7 @@ kinds = [
 default_role = "member"
 require_room = true
 room_tokens_file = "%APPDATA%/seogo-example/team-rooms.toml"
-confirm = ["node_replace", "node_delete", "resource_delete:purge"]
+confirm = ["node_update:replace", "node_end", "resource_delete:purge"]
 
 [[permissions.roles]]
 name = "member"

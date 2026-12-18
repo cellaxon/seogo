@@ -161,7 +161,7 @@ roots = ["wiki/index.md"]
 default_role = "member"
 require_room = true
 room_tokens_file = "@ROOM_TOKENS@"
-confirm = ["node_replace", "node_delete"]
+confirm = ["node_update:replace", "node_end"]
 
 [[permissions.roles]]
 name = "member"

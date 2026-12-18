@@ -193,3 +193,75 @@ fn cli_push_needs_confirmation() {
     assert_eq!(r["push"]["pushed"], true, "{r}");
     assert_eq!(git(fx.root(), &["rev-list", "--count", "origin/main..HEAD"]), "0");
 }
+
+/// A person's uncommitted edit of .gitattributes is never swept into the
+/// block commit; a rename is reported by its new name; memory lock files
+/// never show up in git (Neon N-7).
+#[test]
+fn sync_never_commits_a_persons_gitattributes_edit() {
+    let (fx, _b, _t) = two_pcs();
+    // the block is missing, and someone has edited the file by hand
+    fx.write(".gitattributes", "*.psd binary\n");
+    git(fx.root(), &["add", ".gitattributes"]);
+    git(fx.root(), &["commit", "-q", "-m", "attrs"]);
+    fx.write(".gitattributes", "*.psd binary\n*.ai binary\n");
+    remember(&fx.ws, "0001", "Fact.");
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["dirty"], json!([".gitattributes"]), "{r}");
+    assert!(r["warnings"].to_string().contains(".gitattributes has uncommitted changes"), "{r}");
+    let committed = git(fx.root(), &["show", "HEAD:.gitattributes"]);
+    assert!(!committed.contains("*.ai"), "the person's line was committed: {committed}");
+    assert_eq!(fx.read(".gitattributes"), "*.psd binary\n*.ai binary\n", "left as the person wrote it");
+    // the person commits; the next sync adds the block
+    git(fx.root(), &["commit", "-q", "-am", "more attrs"]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(git(fx.root(), &["show", "HEAD:.gitattributes"]).contains("merge=union"));
+    // a rename shows up under its new name
+    git(fx.root(), &["mv", "rooms/02-ops.md", "rooms/02-ops-renamed.md"]);
+    let r = sync::sync(&fx.ws, true).unwrap();
+    assert_eq!(r["dirty"], json!(["rooms/02-ops-renamed.md"]), "{r}");
+    git(fx.root(), &["mv", "rooms/02-ops-renamed.md", "rooms/02-ops.md"]);
+    // memory locks exist but git does not see them
+    assert!(fx.root().join("memories/.locks").is_dir());
+    assert_eq!(git(fx.root(), &["status", "--porcelain", "--untracked-files=all"]), "");
+}
+
+/// A workspace in a subfolder of the repository: sync reports its own dirty
+/// files with workspace-relative names and ignores the rest of the repository.
+#[test]
+fn sync_in_a_subfolder_workspace() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let fx = common::fixture();
+    let ws_dir = repo.join("team");
+    std::fs::create_dir_all(&repo).unwrap();
+    let copy = std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&repo).status().unwrap();
+    assert!(copy.success());
+    identity(&repo);
+    fn cp(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap().flatten() {
+            if e.file_type().unwrap().is_dir() {
+                cp(&e.path(), &to.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    cp(fx.root(), &ws_dir);
+    std::fs::write(repo.join("README.md"), "outside\n").unwrap();
+    std::fs::write(repo.join(".gitignore"), "/team/.seogo/local/\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    let remote = tmp.path().join("remote.git");
+    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    let ws = Workspace::open(&ws_dir, None).unwrap();
+    std::fs::write(repo.join("README.md"), "outside, edited\n").unwrap();
+    std::fs::write(ws_dir.join("rooms/02-ops.md"), "edited\n").unwrap();
+    let r = sync::sync(&ws, true).unwrap();
+    assert_eq!(r["dirty"], json!(["rooms/02-ops.md"]), "{r}");
+}

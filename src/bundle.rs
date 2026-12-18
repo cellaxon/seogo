@@ -15,13 +15,38 @@ pub struct Request<'a> {
     pub recent_memories: Option<usize>,
 }
 
+/// Every `wrap` names a bundle and no chain of wraps comes back to itself
+/// (checked when the config loads; a loop would recurse forever).
+pub fn check_wrap(bundles: &[BundleDef]) -> Result<(), String> {
+    for b in bundles {
+        let mut seen = vec![b.name.as_str()];
+        let mut cur = b;
+        while let Some(next) = &cur.wrap {
+            cur = bundles.iter().find(|x| &x.name == next).ok_or_else(|| format!("bundle {}: wrap names unknown bundle {next}", cur.name))?;
+            if seen.contains(&cur.name.as_str()) {
+                seen.push(&cur.name);
+                return Err(format!("bundle wrap loop: {}", seen.join(" -> ")));
+            }
+            seen.push(&cur.name);
+        }
+    }
+    Ok(())
+}
+
 pub fn render(cfg: &Config, g: &Graph, req: &Request) -> Result<String, String> {
+    render_depth(cfg, g, req, 0)
+}
+
+fn render_depth(cfg: &Config, g: &Graph, req: &Request, depth: usize) -> Result<String, String> {
+    if depth > cfg.bundles.len() {
+        return Err(format!("bundle {}: wrap loop", req.name));
+    }
     let b = find(cfg, req.name)?;
     let t = resolve(g, req.target, std::slice::from_ref(&b.target))?;
     let case = pick_case(b, &g.nodes[t])?;
     if let Some(inner) = &b.wrap {
         let rules = rules_text(g, case)?;
-        let inner_out = render(cfg, g, &Request { name: inner, ..*req })?;
+        let inner_out = render_depth(cfg, g, &Request { name: inner, ..*req }, depth + 1)?;
         return Ok(if rules.is_empty() { inner_out } else { format!("{rules}\n{inner_out}") });
     }
     render_case(cfg, g, t, case, req)

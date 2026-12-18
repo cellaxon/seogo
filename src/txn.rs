@@ -52,6 +52,7 @@ pub fn safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
     for c in p.components() {
         match c {
             Component::Normal(x) => {
+                portable_name(&x.to_string_lossy()).map_err(|e| format!("path {rel:?}: {e}"))?;
                 cur.push(x);
                 if std::fs::symlink_metadata(&cur).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
                     return Err(format!("path {rel:?} goes through a symlink"));
@@ -61,6 +62,22 @@ pub fn safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(cur)
+}
+
+/// A file or folder name every OS can create and delete: no Windows device
+/// names (`CON`, `NUL`, `COM1`, ... with any extension) and no trailing dot
+/// or space.
+pub fn portable_name(name: &str) -> Result<(), String> {
+    if (name.ends_with('.') && name != "." && name != "..") || name.ends_with(' ') {
+        return Err(format!("{name:?} ends with a dot or a space"));
+    }
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let b = stem.as_bytes();
+    let numbered = b.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && b[3].is_ascii_digit() && b[3] != b'0';
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered {
+        return Err(format!("{name:?} is a reserved device name on Windows"));
+    }
+    Ok(())
 }
 
 /// Paths that write tools never touch (Fable H2): `.git` anywhere, `.seogo`
@@ -301,6 +318,9 @@ impl Plan {
         }
         journal.state = "committing".into();
         if let Err(e) = journal.save(&dir) {
+            // the audit entry is already written: mark it as never applied
+            let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": true, "recovered": false});
+            let _ = append_audit(ctx.root, ctx.audit_log, &note);
             return abort(&journal, e);
         }
         // commit: one atomic rename (or remove) per file
@@ -472,7 +492,7 @@ pub fn recover(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
     recover_locked(root, audit_log)
 }
 
-fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
+pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return Ok(out) };
     let mut dirs: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.is_dir()).collect();

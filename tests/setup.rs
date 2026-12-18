@@ -283,3 +283,101 @@ fn doctor_and_plan_never_run_setup_toml_commands() {
     assert_eq!(client["status"], "would", "{changed}");
     assert!(!fx.root().join("ran-client-check-2").exists());
 }
+
+fn ignored(root: &Path, rel: &str) -> bool {
+    std::process::Command::new("git")
+        .args(["-c", "core.ignorecase=false", "check-ignore", "-q", "--no-index", rel])
+        .current_dir(root)
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn attr(root: &Path, rel: &str, name: &str) -> String {
+    let out = git(root, &["-c", "core.ignorecase=false", "check-attr", name, "--", rel]);
+    out.rsplit(": ").next().unwrap_or("").to_string()
+}
+
+/// The generated blocks agree with the rules where git's own rules differ:
+/// a git rule inside an excluded folder, a git rule before an lfs rule, and
+/// extensions in another case on a case-sensitive file system (Neon N-9).
+#[test]
+fn generated_blocks_handle_reincludes_lfs_overrides_and_case() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    let rules = r#"schema_version = 1
+[[resources.tracking]]
+path = "resources/keep/**"
+store = "git"
+[[resources.tracking]]
+path = "resources/**"
+store = "exclude"
+[[resources.tracking]]
+path = "assets/small/**"
+store = "git"
+[[resources.tracking]]
+ext = ["png"]
+store = "lfs"
+[[resources.tracking]]
+ext = ["mp4"]
+store = "exclude"
+"#;
+    fx.write(".seogo/setup.toml", rules);
+    for f in [
+        "resources/keep/a.txt",
+        "resources/keep/deep/b.txt",
+        "resources/other/c.txt",
+        "assets/small/icon.png",
+        "assets/big.png",
+        "clips/CLIP.MP4",
+        "clips/x.mp4",
+    ] {
+        fx.write(f, "x");
+    }
+    setup::ensure_blocks(&fx.ws, false).unwrap();
+    let s = setup::load(fx.root()).unwrap().unwrap();
+    for (rel, store, _) in setup::classify(&fx.ws, &s) {
+        if rel.starts_with('.') || !(rel.starts_with("resources/") || rel.starts_with("assets/") || rel.starts_with("clips/")) {
+            continue;
+        }
+        assert_eq!(ignored(fx.root(), &rel), store == "exclude", "{rel} is {store}");
+        let filter = attr(fx.root(), &rel, "filter");
+        if store == "lfs" {
+            assert_eq!(filter, "lfs", "{rel}");
+        } else if store == "git" {
+            assert_ne!(filter, "lfs", "{rel} is git but goes to lfs");
+        }
+    }
+    assert!(!ignored(fx.root(), "resources/keep/deep/b.txt"));
+    assert!(ignored(fx.root(), "clips/CLIP.MP4"));
+    assert_eq!(attr(fx.root(), "assets/big.png", "filter"), "lfs");
+    assert_ne!(attr(fx.root(), "assets/small/icon.png", "filter"), "lfs");
+}
+
+/// The storage scan skips build folders from [settings] exclude (not those a
+/// rule names); sizes and versions are parsed safely (Neon N-9, N-15, N-17).
+#[test]
+fn scan_skips_excluded_folders_and_parsing_is_safe() {
+    let fx = common::fixture();
+    let cfg = fx.read("seogo.toml").replace(
+        "exclude = [\".git\", \".seogo\", \"memories\", \"templates\"]",
+        "exclude = [\".git\", \".seogo\", \"memories\", \"templates\", \"target\", \"media\"]",
+    );
+    fx.write("seogo.toml", &cfg);
+    fx.write(
+        ".seogo/setup.toml",
+        "schema_version = 1\n[[resources.tracking]]\next = [\"bin\"]\nstore = \"exclude\"\n[[resources.tracking]]\npath = \"media/**\"\nstore = \"exclude\"\n",
+    );
+    fx.write("target/debug/huge.bin", "x");
+    fx.write("media/photo.jpg", "x");
+    fx.ws.invalidate();
+    let s = setup::load(fx.root()).unwrap().unwrap();
+    let files: Vec<String> = setup::classify(&fx.ws, &s).into_iter().map(|(f, _, _)| f).collect();
+    assert!(!files.iter().any(|f| f.starts_with("target/")), "{files:?}");
+    assert!(files.contains(&"media/photo.jpg".to_string()), "a folder a rule names is scanned: {files:?}");
+    assert!(setup::parse_size("99999999999999999999GB").is_err());
+    assert!(setup::parse_size("18446744073709551615GB").is_err());
+    assert!(!setup::version_at_least("0.1.0-alpha.1", "0.1.0"));
+    assert!(setup::version_at_least("0.1.0", "0.1.0-alpha.1"));
+    assert!(setup::version_at_least("0.1.0+build.5", "0.1.0"));
+}

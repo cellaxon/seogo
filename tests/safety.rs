@@ -493,11 +493,11 @@ fn approvals_are_one_time_and_bound_to_the_operation() {
     let dry = write::node_delete(&fx.ws, "0003", None, "x", false, &o(true, None)).unwrap();
     let code = dry["confirm"].as_str().unwrap().to_string();
     assert_eq!(seogo::approval::list(fx.root()).len(), 1);
-    assert!(seogo::approval::take(fx.root(), &code, "node_replace").unwrap_err().contains("not node_replace"));
+    assert!(seogo::approval::take(fx.root(), &code, "node_update:replace").unwrap_err().contains("not node_update:replace"));
     assert!(seogo::approval::approve(fx.root(), "../x").is_err(), "codes are hex only");
     seogo::approval::approve(fx.root(), &code).unwrap();
-    seogo::approval::take(fx.root(), &code, "node_delete").unwrap();
-    assert!(seogo::approval::take(fx.root(), &code, "node_delete").unwrap_err().contains("no pending approval"), "used once");
+    seogo::approval::take(fx.root(), &code, "node_end").unwrap();
+    assert!(seogo::approval::take(fx.root(), &code, "node_end").unwrap_err().contains("no pending approval"), "used once");
     // code mode: resending the code is enough
     set_config(&fx, "confirm = [", "approval = \"code\"\nconfirm = [");
     let v = write::node_delete(&fx.ws, "0002", None, "x", false, &o(false, None)).unwrap();
@@ -567,4 +567,131 @@ fn approved_resource_purge_runs() {
     let v = write::resource_delete(&fx.ws, &id, "duplicate", true, &o(false, Some(&code))).unwrap();
     assert_eq!(v["ok"], true, "{v}");
     assert!(!fx.root().join("people/0003-cy/files/report.txt").exists());
+}
+
+/// Gate names are checked when the config loads: the current tool names
+/// work, the old names still work (check warns), anything else is an error;
+/// so is an unknown approval mode, group or role, and a bundle wrap loop
+/// (Neon N-5, N-14).
+#[test]
+fn permission_settings_are_validated() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let base = fx.read("seogo.toml");
+    let load = |text: &str| {
+        fx.write("seogo.toml", text);
+        seogo::store::Workspace::open(fx.root(), None).map(|_| ())
+    };
+    let gated = |text: &str| base.replace("confirm = [\"node_update:replace\", \"node_end\"]", text);
+    // the new tool name gates node_end
+    load(&gated("confirm = [\"node_end\"]")).unwrap();
+    fx.ws.invalidate();
+    let v = write::node_delete(&fx.ws, "0003", None, "x", false, &opts(&c, "node_end")).unwrap();
+    assert!(v.get("confirmation_required").is_some(), "{v}");
+    // the old name too, with a warning from check
+    load(&gated("confirm = [\"node_delete\"]")).unwrap();
+    fx.ws.invalidate();
+    let v = write::node_delete(&fx.ws, "0003", None, "x", false, &opts(&c, "node_end")).unwrap();
+    assert!(v.get("confirmation_required").is_some(), "{v}");
+    let chk = seogo::tools::check(&fx.ws).unwrap();
+    assert!(chk["warnings"].to_string().contains("old name of"), "{chk}");
+    for (text, want) in [
+        (gated("confirm = [\"node_ended\"]"), "unknown operation"),
+        (gated("confirm = []\napproval = \"chat\""), "approval must be"),
+        (base.replace("groups = [\"read\", \"memory\"]", "groups = [\"read\", \"memories\"]"), "unknown group"),
+        (base.replace("default_role = \"member\"", "default_role = \"members\""), "no role named"),
+        (base.replace("room = \"HR\"\nrole = \"hr\"", "room = \"HR\"\nrole = \"hrr\""), "no role named"),
+        (base.replace("secret_patterns = [", "secret_patterns = ['(unclosed', "), "secret_patterns"),
+    ] {
+        let e = load(&text).unwrap_err();
+        assert!(e.contains(want), "{want}: {e}");
+    }
+}
+
+/// A bundle that wraps itself through other bundles is refused when the
+/// config loads instead of overflowing the stack later (Neon N-14).
+#[test]
+fn bundle_wrap_loops_are_refused() {
+    let fx = common::fixture();
+    let cfg = fx.read("seogo.toml");
+    let extra = "\n[[bundles]]\nname = \"a\"\ntarget = \"room\"\nwrap = \"b\"\n[[bundles.cases]]\nfooter = \"a\"\n\n[[bundles]]\nname = \"b\"\ntarget = \"room\"\nwrap = \"a\"\n[[bundles.cases]]\nfooter = \"b\"\n";
+    let (head, tail) = cfg.split_at(cfg.find("[[bundles]]").unwrap());
+    fx.write("seogo.toml", &format!("{head}{extra}\n{tail}"));
+    let e = seogo::store::Workspace::open(fx.root(), None).map(|_| ()).unwrap_err();
+    assert!(e.contains("wrap loop"), "{e}");
+    let e = seogo::bundle::check_wrap(&[]).map(|_| "ok").unwrap();
+    assert_eq!(e, "ok");
+}
+
+/// Copy sources inside the workspace are never taken from protected paths,
+/// whether named relatively or absolutely; a config file given with
+/// --config inside the workspace is protected too; Windows device names and
+/// names ending in a dot or space are refused (Neon N-4).
+#[test]
+fn copies_never_read_protected_paths_and_custom_configs_are_protected() {
+    let fx = common::fixture();
+    let c = common::hr();
+    fx.write(".git/config", "[remote \"origin\"]\n\turl = https://user:secret@example.com/x.git\n");
+    fx.write(".seogo/local/approvals/x.json", "{}");
+    for src in [
+        ".git/config".to_string(),
+        ".seogo/local/approvals/x.json".into(),
+        "seogo.toml".into(),
+        fx.root().join(".git").join("config").to_string_lossy().to_string(),
+    ] {
+        let e = write::resource_register(&fx.ws, &copy_args(&src), &opts(&c, "resource_register")).unwrap_err();
+        assert!(e.contains("protected"), "{src}: {e}");
+    }
+    assert!(!fx.root().join("people/0003-cy/files").exists());
+    // --config custom.toml inside the workspace, named through a different spelling
+    std::fs::copy(fx.root().join("seogo.toml"), fx.root().join("custom.toml")).unwrap();
+    let odd = fx.root().join("people").join("..").join("custom.toml");
+    let ws = seogo::store::Workspace::open(fx.root(), Some(&odd)).unwrap();
+    let e = write::resource_register(&ws, &link_args("custom.toml"), &opts(&c, "resource_register")).unwrap_err();
+    assert!(e.contains("protected"), "{e}");
+    // names every OS can handle
+    for bad in ["notes/CON.md", "notes/nul", "notes/com1.txt", "notes/x.", "notes/x "] {
+        assert!(seogo::txn::safe_path(fx.root(), bad).is_err(), "{bad}");
+    }
+    for ok in ["notes/console.md", "notes/com0.txt", "notes/comma.md", "notes/.hidden"] {
+        assert!(seogo::txn::safe_path(fx.root(), ok).is_ok(), "{ok}");
+    }
+}
+
+/// `seogo commit` rolls back a write a crash left half done before it
+/// commits anything, so a half-applied transaction never reaches git
+/// (Neon N-6).
+#[test]
+fn commit_recovers_crashed_transactions_first() {
+    let fx = common::fixture();
+    let root = fx.root().to_path_buf();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").args(args).current_dir(&root).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).trim().to_string()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "core.autocrlf", "false"]);
+    fx.write(".gitignore", "/.seogo/local/\n");
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    let before = fx.read("people/0001-ada/NOTES.md");
+    // a two-file write that crashes after both renames, before the journal goes away
+    let mut plan = Plan::default();
+    plan.put(&root, "people/0001-ada/NOTES.md", Some(b"half done\n".to_vec())).unwrap();
+    plan.put(&root, "people/0002-bora/NOTES.md", Some(b"half done too\n".to_vec())).unwrap();
+    let ctx = Context { root: &root, audit_log: ".seogo/local/audit.jsonl", actor: "t", room: "HR", tool: "node_update", targets: vec![] };
+    let crash = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx, || panic!("power cut"))));
+    assert!(crash.is_err());
+    assert_eq!(fx.read("people/0001-ada/NOTES.md"), "half done\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["files"].as_array().unwrap().is_empty(), "nothing half done is committed: {r}");
+    assert!(r["notes"].to_string().contains("recovered"), "{r}");
+    assert_eq!(git(&["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.read("people/0001-ada/NOTES.md"), before);
+    assert!(seogo::txn::leftovers(&root).is_empty());
 }

@@ -416,7 +416,7 @@ pub fn node_replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<Stri
             }
         }
     }
-    lifecycle(ws, id, ty, "update", (fields, docs), o, "node_replace")
+    lifecycle(ws, id, ty, "update", (fields, docs), o, "node_update:replace")
 }
 
 pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
@@ -438,11 +438,11 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
                 plan.put(&ws.root, &d.path, None)?;
             }
         }
-        return finish(ws, &s.cfg, plan, o, "node_delete:purge", vec![format!("{}:{}", n.ty, n.id)], None);
+        return finish(ws, &s.cfg, plan, o, "node_end:purge", vec![format!("{}:{}", n.ty, n.id)], None);
     }
     let mut f = Map::new();
     f.insert("reason".into(), json!(reason));
-    lifecycle(ws, id, ty, "end", (f, Map::new()), o, "node_delete")
+    lifecycle(ws, id, ty, "end", (f, Map::new()), o, "node_end")
 }
 
 pub fn node_restore(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, o: &Opts) -> Result<Value, String> {
@@ -476,10 +476,16 @@ fn mime(path: &str) -> &'static str {
 }
 
 /// Read a file to import into the workspace. Relative sources are
-/// workspace-relative (no `..`, no symlinks). Absolute sources must be inside
-/// one of `[resources] import_roots`. Only regular files up to `max_bytes`.
+/// workspace-relative (no `..`, no symlinks). Absolute sources must resolve
+/// to a file inside the workspace or one of `[resources] import_roots`, and
+/// must not be a symlink themselves. Files inside the workspace's protected
+/// paths (`.git`, `.seogo`, the config file, `[write] protected`) are never
+/// read. Only regular files up to `max_bytes`.
 pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Vec<u8>, String> {
     let p = Path::new(src);
+    if std::fs::symlink_metadata(if p.is_absolute() { p.to_path_buf() } else { ws.root.join(src) }).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{src} is a symlink"));
+    }
     let path = if p.is_absolute() || src.contains(':') {
         // the fully resolved path must stay inside an allowed folder, so a
         // symlink can never lead outside
@@ -498,6 +504,14 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
     } else {
         txn::safe_path(&ws.root, &src.replace('\\', "/"))?
     };
+    // a file inside the workspace: never from a protected path
+    if let Ok(rel) = path.strip_prefix(&ws.root) {
+        let rel = rel.to_string_lossy().replace('\\', "/");
+        let cfg = ws.config()?;
+        if let Some(pp) = txn::protected(&rel, &protected_paths(ws, &cfg)) {
+            return Err(format!("{src} is inside protected path {pp}"));
+        }
+    }
     let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{src}: {e}"))?;
     if meta.file_type().is_symlink() {
         return Err(format!("{src} is a symlink"));
@@ -707,14 +721,21 @@ fn head_hash(root: &Path, path: &str) -> Option<String> {
 
 /// Paths (workspace-relative) that `git status` reports as changed or untracked.
 fn git_changed(root: &Path, paths: &[String]) -> Result<std::collections::HashSet<String>, String> {
-    let mut out = std::collections::HashSet::new();
     if paths.is_empty() {
-        return Ok(out);
+        return Ok(Default::default());
     }
-    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
     let mut args = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"];
     args.extend(paths.iter().map(String::as_str));
-    let raw = git_run(root, &args, &[])?;
+    status_paths(root, &args)
+}
+
+/// Workspace-relative paths from `git status --porcelain=v1 -z` (the old
+/// name of a rename or copy is skipped; a workspace in a subfolder of the
+/// repository gets its own relative paths; paths outside it are dropped).
+pub(crate) fn status_paths(root: &Path, args: &[&str]) -> Result<std::collections::HashSet<String>, String> {
+    let mut out = std::collections::HashSet::new();
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    let raw = git_run(root, args, &[])?;
     let text = String::from_utf8_lossy(&raw);
     let mut it = text.split('\0').filter(|s| !s.is_empty());
     while let Some(rec) = it.next() {
@@ -725,9 +746,37 @@ fn git_changed(root: &Path, paths: &[String]) -> Result<std::collections::HashSe
         if xy.starts_with('R') || xy.starts_with('C') {
             it.next(); // the old name
         }
-        out.insert(p.strip_prefix(prefix.as_str()).unwrap_or(p).to_string());
+        if let Some(rel) = p.strip_prefix(prefix.as_str()) {
+            out.insert(rel.to_string());
+        }
     }
     Ok(out)
+}
+
+/// Commit exactly these workspace-relative files with `msg`, built in a
+/// temporary index (HEAD + these files) so the real index and any other
+/// staged or unstaged change are left alone. Returns the new short HEAD.
+pub(crate) fn commit_paths(root: &Path, paths: &[String], msg: &str) -> Result<String, String> {
+    std::fs::create_dir_all(txn::local_dir(root)).map_err(|e| e.to_string())?;
+    std::fs::write(txn::local_dir(root).join("commit-msg.txt"), msg).map_err(|e| e.to_string())?;
+    // relative: git runs in the workspace (a \\?\ path breaks git on Windows)
+    let index = txn::local_dir(root).join("commit-index");
+    let _ = std::fs::remove_file(&index);
+    let env = [("GIT_INDEX_FILE", Path::new(".seogo/local/commit-index"))];
+    let result = (|| {
+        git_env(root, &["read-tree", "HEAD"], &env)?;
+        let mut add = vec!["add", "--"];
+        add.extend(paths.iter().map(String::as_str));
+        git_env(root, &add, &env)?;
+        git_env(root, &["commit", "-q", "-F", ".seogo/local/commit-msg.txt"], &env)
+    })();
+    let _ = std::fs::remove_file(&index);
+    result?;
+    // the real index follows the new HEAD for these files
+    let mut reset = vec!["reset", "-q", "--"];
+    reset.extend(paths.iter().map(String::as_str));
+    git(root, &reset)?;
+    git(root, &["rev-parse", "--short", "HEAD"])
 }
 
 fn commit_state_path(root: &Path) -> std::path::PathBuf {
@@ -747,6 +796,17 @@ fn commit_state_path(root: &Path) -> std::path::PathBuf {
 pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
     let _lock = txn::write_lock(&ws.root)?;
+    // a write a crash left half done is rolled back before anything is
+    // committed; one that could not be rolled back needs a person
+    let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log)? };
+    let left = txn::leftovers(&ws.root);
+    if !left.is_empty() {
+        return Ok(json!({
+            "ok": false,
+            "error": format!("an interrupted write is not finished ({}); not committing. Compare the backups with the current files (`seogo check` lists them), then delete the folder", left.join(", ")),
+            "recovered": recovered,
+        }));
+    }
     let audit = ws.root.join(&cfg.write.audit_log);
     let state_path = commit_state_path(&ws.root);
     // state from before the .seogo/local split is read once
@@ -757,7 +817,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         .unwrap_or(json!({}));
     let text = std::fs::read_to_string(&audit).unwrap_or_default();
     let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-    let mut notes = Vec::new();
+    let mut notes: Vec<String> = recovered.iter().map(|r| format!("recovered an interrupted write: {r}")).collect();
     let start = if let Some(id) = state["last_id"].as_str() {
         match entries.iter().position(|e| e["id"].as_str() == Some(id)) {
             Some(i) => i + 1,
@@ -876,27 +936,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if git(&ws.root, &["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD" {
         return Ok(json!({"ok": false, "error": "detached HEAD; not committing"}));
     }
-    std::fs::create_dir_all(txn::local_dir(&ws.root)).map_err(|e| e.to_string())?;
-    std::fs::write(txn::local_dir(&ws.root).join("commit-msg.txt"), &msg).map_err(|e| e.to_string())?;
-    // build the commit in a temporary index = HEAD + these files
-    // relative: git runs in the workspace (a \\?\ path breaks git on Windows)
-    let index = txn::local_dir(&ws.root).join("commit-index");
-    let _ = std::fs::remove_file(&index);
-    let env = [("GIT_INDEX_FILE", Path::new(".seogo/local/commit-index"))];
-    let result = (|| {
-        git_env(&ws.root, &["read-tree", "HEAD"], &env)?;
-        let mut add = vec!["add", "--"];
-        add.extend(include.iter().map(String::as_str));
-        git_env(&ws.root, &add, &env)?;
-        git_env(&ws.root, &["commit", "-q", "-F", ".seogo/local/commit-msg.txt"], &env)
-    })();
-    let _ = std::fs::remove_file(&index);
-    result?;
-    // the real index follows the new HEAD for these files
-    let mut reset = vec!["reset", "-q", "--"];
-    reset.extend(include.iter().map(String::as_str));
-    git(&ws.root, &reset)?;
-    let head = git(&ws.root, &["rev-parse", "--short", "HEAD"])?;
+    let head = commit_paths(&ws.root, &include, &msg)?;
     save_state(Some(&head))?;
     report["commit"] = json!(head);
     Ok(report)

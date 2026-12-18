@@ -6,6 +6,29 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 First public version.
 
+### Changed before the first release (third review)
+
+- `[permissions] confirm` uses the tool names (`node_update:replace`,
+  `node_end`, `node_end:purge`, `wiki_page_create`, ...); the old names
+  still work and `seogo check` warns. Unknown gates, approval modes,
+  groups and roles, bad `secret_patterns` and bundle `wrap` loops are
+  config errors.
+- Approval codes stay the same between the dry run and the real call when
+  the event log records times and event ids.
+- `seogo commit` rolls back a crashed transaction first; `seogo sync`
+  never commits a person's edit of `.gitignore`/`.gitattributes` and
+  builds its block commit in a temporary index.
+- Memory lock files live in a `.locks` folder that git ignores by itself;
+  memory audit entries carry the hashes before the write; Markdown
+  multi-file writes and migrations are all or nothing.
+- `seogo memory add --room-token` (or `SEOGO_ROOM_TOKEN`).
+- Copy resources never read from protected paths; a `--config` file inside
+  the workspace is protected under any spelling; device names and names
+  ending in a dot or space are refused.
+- Storage rules: a git rule inside an excluded folder, a git rule before an
+  lfs rule and extensions in any case now behave as the rules say; the scan
+  skips `[settings] exclude` folders that no rule names.
+
 ### Added
 
 - MCP server over plain files (Streamable HTTP on 127.0.0.1 and stdio):

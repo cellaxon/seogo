@@ -366,3 +366,97 @@ fn memory_writes_are_committed_without_a_write_table() {
     let c = seogo::write::commit(&fx.ws, false).unwrap();
     assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");
 }
+
+/// `seogo memory add` can send a room token (--room-token or
+/// SEOGO_ROOM_TOKEN) for a room that needs one (Neon N-8).
+#[test]
+fn cli_memory_add_sends_the_room_token() {
+    let fx = common::fixture();
+    let cfg = fx.ws.config().unwrap();
+    let token = seogo::perms::issue_room_token(&cfg, "HR").unwrap();
+    let run = |extra: &[&str], env: Option<&str>| {
+        let mut args = vec!["--workspace", fx.root().to_str().unwrap(), "memory", "add", "--owner", "0001", "--text"];
+        args.extend_from_slice(extra);
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+        cmd.args(&args).env_remove("SEOGO_ROOM_TOKEN");
+        if let Some(t) = env {
+            cmd.env("SEOGO_ROOM_TOKEN", t);
+        }
+        let o = cmd.output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
+    };
+    let (ok, out) = run(&["No token.", "--room", "HR", "--actor", "t"], None);
+    assert!(!ok && out.contains("room_token"), "{out}");
+    let (ok, out) = run(&["With a token.", "--room", "HR", "--actor", "t", "--room-token", &token], None);
+    assert!(ok, "{out}");
+    let (ok, out) = run(&["Token from the environment.", "--room", "HR", "--actor", "t"], Some(&token));
+    assert!(ok, "{out}");
+    let (ok, out) = run(&["Wrong token.", "--room", "HR", "--actor", "t", "--room-token", "nope"], None);
+    assert!(!ok && out.contains("does not match"), "{out}");
+}
+
+/// An update in append mode changes two files (the old entry is archived,
+/// the new one added). If the second cannot be written, the first gets its
+/// old content back: no entry is left "superseded by" one that does not
+/// exist (Neon N-10).
+#[test]
+fn markdown_multi_file_writes_are_all_or_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc("markdown", d.path(), false);
+    let a = s.add("p1", "Fact.", &[], Some("2026-01-01"), "t").unwrap();
+    let path = d.path().join(format!("m/p1/{}.md", a.id));
+    let before = std::fs::read_to_string(&path).unwrap();
+    let store = memory::markdown::MarkdownStore::open(&d.path().join("m"), "Active", "Archived").unwrap();
+    // the new entry's file cannot be created (a folder is in the way)
+    *store.before_commit.lock().unwrap() = Some(Box::new(move |p: &Path| {
+        if !p.exists() {
+            std::fs::create_dir_all(p).unwrap();
+        }
+    }));
+    let mut archived = a.clone();
+    archived.status = "archived".into();
+    archived.reason = "superseded by NEW".into();
+    let mut new = a.clone();
+    new.id = "01NEWENTRY0000000000000000".into();
+    new.text = "Fact v2.".into();
+    let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: archived, expected_updated: a.updated.clone() }, Change::Insert(new)]).unwrap_err();
+    assert!(e.contains("restored"), "{e}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "the first file has its old content");
+    let left: Vec<String> = std::fs::read_dir(d.path().join("m/p1"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.contains(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Entries are read only from regular files: a symlinked entry is skipped,
+/// and a legacy file that is not UTF-8 is an error, not a lossy guess.
+#[cfg(unix)]
+#[test]
+fn markdown_skips_symlinked_entries() {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc("markdown", d.path(), false);
+    let a = s.add("p1", "Real.", &[], Some("2026-01-01"), "t").unwrap();
+    let outside = d.path().join("outside.md");
+    std::fs::copy(d.path().join(format!("m/p1/{}.md", a.id)), &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, d.path().join("m/p1/01LINKED00000000000000000.md")).unwrap();
+    let store = memory::markdown::MarkdownStore::open(&d.path().join("m"), "Active", "Archived").unwrap();
+    let (items, _) = store.scan();
+    assert_eq!(items.len(), 1);
+}
+
+#[test]
+fn markdown_legacy_files_must_be_utf8() {
+    let d = tempfile::tempdir().unwrap();
+    let m = d.path().join("m");
+    std::fs::create_dir_all(&m).unwrap();
+    let store = memory::markdown::MarkdownStore::open(&m, "Active", "Archived").unwrap();
+    let mut text = b"# p1\n\n## Active\n\n- 2026-01-01 caf".to_vec();
+    text.push(0xe9); // Latin-1, not UTF-8
+    text.extend_from_slice(b"\n  <!-- seogo {\"id\":\"m1\",\"tags\":[],\"date\":\"2026-01-01\",\"created\":\"x\",\"updated\":\"x\",\"source\":\"\",\"reason\":\"\"} -->\n\n## Archived\n\n");
+    std::fs::write(m.join("p1.md"), &text).unwrap();
+    let (items, problems) = store.scan();
+    assert!(items.is_empty() && problems.iter().any(|p| p.contains("UTF-8")), "{problems:?}");
+}

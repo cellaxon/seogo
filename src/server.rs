@@ -961,7 +961,7 @@ impl Seogo {
     fn node_update(&self, Parameters(r): Parameters<NodeUpdateReq>) -> Result<String, String> {
         let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
-        let tool = if r.replace { "node_replace" } else { "node_update" };
+        let tool = "node_update";
         let o = Self::opts(&c, tool, r.dry_run, &r.confirm, &r.date);
         let v = if r.replace {
             write::node_replace(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o)
@@ -978,7 +978,7 @@ impl Seogo {
     fn node_end(&self, Parameters(r): Parameters<NodeEndReq>) -> Result<String, String> {
         let ty = self.node_type_of(&r.id, r.ty.as_deref()).map_err(fail)?;
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
-        let o = Self::opts(&c, "node_delete", r.dry_run, &r.confirm, &r.date);
+        let o = Self::opts(&c, "node_end", r.dry_run, &r.confirm, &r.date);
         self.wrote(&c, "node_end", r.diff, write::node_delete(&self.ws, &r.id, Some(&ty), &r.reason, r.purge, &o))
     }
 
@@ -1515,7 +1515,7 @@ pub fn render_init(a: &InitAnswers) -> String {
         s.push_str("require_room = true\nroom_tokens_file = \"%APPDATA%/seogo/rooms.toml\"\n");
     }
     if a.confirm {
-        s.push_str("confirm = [\"node_replace\", \"node_delete\", \"node_delete:purge\", \"resource_delete:purge\", \"page_archive\"]\n");
+        s.push_str("confirm = [\"node_update:replace\", \"node_end\", \"node_end:purge\", \"resource_delete:purge\", \"wiki_page_archive\"]\n");
     }
     s.push_str("\n[[permissions.roles]]\nname = \"reader\"\ngroups = [\"read\"]\n\n[[permissions.roles]]\nname = \"member\"\ngroups = [\"read\", \"memory\"]\n\n[[permissions.roles]]\nname = \"editor\"\ngroups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"]\n");
     for (room, role) in &a.rooms {

@@ -35,6 +35,9 @@ impl Workspace {
             Some(c) => std::env::current_dir().map_err(|e| e.to_string())?.join(c),
             None => root.join("seogo.toml"),
         };
+        // resolved like the root, so a config file inside the workspace is
+        // recognised (and protected) whatever spelling --config used
+        let config_path = config_path.canonicalize().unwrap_or(config_path);
         let ws = Workspace { root, config_path, cache: Mutex::new(None), cfg_cache: Mutex::new(None), memory: Mutex::new(None), hold_memory: false };
         ws.config()?;
         Ok(ws)
