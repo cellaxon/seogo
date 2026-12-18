@@ -229,7 +229,8 @@ fn failed_commit_leaves_the_index_clean() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(hooks.join("pre-commit"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    assert!(write::commit(&fx.ws, false).is_err());
+    let e = write::commit(&fx.ws, false).unwrap_err();
+    assert!(e.contains("failed (exit 1)"), "git's exit code is reported: {e}");
     assert_eq!(git(fx.root(), &["diff", "--cached", "--name-only"]), "", "index untouched");
     // after the hook is fixed the same changes are committed
     std::fs::remove_file(hooks.join("pre-commit")).unwrap();
@@ -262,4 +263,33 @@ fn rolled_back_writes_are_not_reported() {
     assert!(write::node_update(&fx.ws, "0002", None, f, serde_json::Map::new(), &o).is_err());
     let r = write::commit(&fx.ws, true).unwrap();
     assert_eq!(r["skipped"], serde_json::json!([]), "{r}");
+}
+
+/// M2: positions are remembered by audit entry id; files someone already
+/// committed are not candidates; state lives in .seogo/local.
+#[test]
+fn commit_tracks_audit_ids_and_git_status() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    notes(&fx, "0001", "one\n");
+    let log = fx.read(".seogo/audit.jsonl");
+    let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    let id = last["id"].as_str().unwrap().to_string();
+    assert!(seogo::util::is_ulid(&id), "{id}");
+    write::commit(&fx.ws, false).unwrap();
+    let st: serde_json::Value = serde_json::from_str(&fx.read(".seogo/local/commit-state.json")).unwrap();
+    assert_eq!(st["last_id"], id.as_str());
+    // seogo writes, then a person commits that file by hand: nothing to do, no error
+    notes(&fx, "0003", "two\n");
+    git(fx.root(), &["add", "-A", "people/0003-cy/NOTES.md"]);
+    git(fx.root(), &["commit", "-q", "-m", "by hand"]);
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"].as_array().unwrap().len(), 0, "{r}");
+    assert!(r.get("commit").is_none(), "{r}");
+    // the remembered entry disappears (log replaced): read from the start, with a note
+    fx.write(".seogo/audit.jsonl", "");
+    notes(&fx, "0001", "three\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["notes"].to_string().contains("no longer has the last entry"), "{r}");
+    assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
 }

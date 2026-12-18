@@ -83,7 +83,7 @@ pub fn spawn_hook(root: &Path, argv: Vec<String>, var: &'static str, value: Stri
 }
 
 fn state_path(root: &Path) -> std::path::PathBuf {
-    root.join(".seogo/schedule-state.json")
+    crate::txn::local_dir(root).join("schedule-state.json")
 }
 
 /// One scheduler tick: commit if due. Returns the result when a run happened.
@@ -105,7 +105,7 @@ pub fn tick_with(ws: &Workspace, now_secs: i64, hooks: &HooksConfig) -> Option<V
         Ok(v) => v,
         Err(e) => json!({"ok": false, "error": e}),
     };
-    let _ = std::fs::create_dir_all(ws.root.join(".seogo"));
+    let _ = std::fs::create_dir_all(crate::txn::local_dir(&ws.root));
     let _ = std::fs::write(&sp, json!({"last_day": day, "result": result}).to_string());
     let entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
     let _ = crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry);

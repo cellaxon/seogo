@@ -490,8 +490,18 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("audit: {e}"))?;
     }
+    // every entry gets an id; `seogo commit` remembers its position by id
+    let mut entry = entry.clone();
+    if let Some(o) = entry.as_object_mut()
+        && !o.contains_key("id")
+    {
+        let mut m = serde_json::Map::new();
+        m.insert("id".into(), json!(util::ulid()));
+        m.extend(std::mem::take(o));
+        *o = m;
+    }
     let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
-    writeln!(f, "{}", serde_json::to_string(entry).unwrap()).map_err(|e| format!("audit: {e}"))
+    writeln!(f, "{}", serde_json::to_string(&entry).unwrap()).map_err(|e| format!("audit: {e}"))
 }
 
 /// Minimal line diff: common prefix and suffix are skipped, the middle is

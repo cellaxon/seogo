@@ -156,6 +156,25 @@ pub fn civil(days: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+/// A new ULID: 48-bit millisecond time + 80 random bits, 26 Crockford base32
+/// characters. Sorts by creation time; unique across PCs.
+pub fn ulid() -> String {
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) & 0xFFFF_FFFF_FFFF;
+    let mut r = [0u8; 10];
+    getrandom::fill(&mut r).expect("random source");
+    let mut v: u128 = (ms as u128) << 80;
+    for (i, b) in r.iter().enumerate() {
+        v |= (*b as u128) << (8 * (9 - i));
+    }
+    const A: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    (0..26).rev().map(|i| A[((v >> (5 * i)) & 31) as usize] as char).collect()
+}
+
+/// True for a 26-character ULID.
+pub fn is_ulid(s: &str) -> bool {
+    s.len() == 26 && s.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)) && s.as_bytes()[0] <= b'7'
+}
+
 pub fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }

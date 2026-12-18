@@ -624,56 +624,138 @@ pub fn resource_get(ws: &Workspace, id: &str) -> Result<Value, String> {
 
 // ------------------------------------------------------------------ commit
 
+/// Longest a single git command may run.
+pub const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Run git in the workspace with a time limit. Errors carry the exit code and stderr.
+fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(args).current_dir(root).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    let mut so = child.stdout.take().unwrap();
+    let mut se = child.stderr.take().unwrap();
+    let out_t = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.read_to_end(&mut b);
+        b
+    });
+    let err_t = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.read_to_end(&mut b);
+        b
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        if let Some(st) = child.try_wait().map_err(|e| format!("git {}: {e}", args.join(" ")))? {
+            break st;
+        }
+        if start.elapsed() > GIT_TIMEOUT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("git {}: stopped after {}s", args.join(" "), GIT_TIMEOUT.as_secs()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    if !status.success() {
+        let code = status.code().map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
+        return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&stderr).trim()));
+    }
+    Ok(stdout)
+}
+
 fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     git_env(root, args, &[])
 }
 
 fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
-    let mut cmd = std::process::Command::new("git");
-    cmd.args(args).current_dir(root);
-    for (k, v) in env {
-        cmd.env(k, v);
-    }
-    let out = cmd.output().map_err(|e| format!("git: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())
 }
 
 /// Hash of a file as `git checkout` would write it from HEAD (None = not in HEAD).
 fn head_hash(root: &Path, path: &str) -> Option<String> {
-    let out = std::process::Command::new("git").args(["cat-file", "--filters", &format!("HEAD:{path}")]).current_dir(root).output().ok()?;
-    out.status.success().then(|| txn::sha256(&out.stdout))
+    git_run(root, &["cat-file", "--filters", &format!("HEAD:{path}")], &[]).ok().map(|b| txn::sha256(&b))
 }
 
-fn dirty(root: &Path, path: &str) -> bool {
-    git(root, &["status", "--porcelain", "--", path]).map(|s| !s.is_empty()).unwrap_or(true)
+/// Paths (workspace-relative) that `git status` reports as changed or untracked.
+fn git_changed(root: &Path, paths: &[String]) -> Result<std::collections::HashSet<String>, String> {
+    let mut out = std::collections::HashSet::new();
+    if paths.is_empty() {
+        return Ok(out);
+    }
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    let mut args = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let raw = git_run(root, &args, &[])?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut it = text.split('\0').filter(|s| !s.is_empty());
+    while let Some(rec) = it.next() {
+        if rec.len() < 4 {
+            continue;
+        }
+        let (xy, p) = rec.split_at(3);
+        if xy.starts_with('R') || xy.starts_with('C') {
+            it.next(); // the old name
+        }
+        out.insert(p.strip_prefix(prefix.as_str()).unwrap_or(p).to_string());
+    }
+    Ok(out)
+}
+
+fn commit_state_path(root: &Path) -> std::path::PathBuf {
+    txn::local_dir(root).join("commit-state.json")
 }
 
 /// Commit the files seogo changed since the last `seogo commit`.
 ///
-/// A file is committed only if it still has the content seogo wrote and, before
-/// seogo first wrote it, it matched HEAD (so a person's uncommitted edits are
-/// never swept in). Skipped files are remembered and retried on later runs
-/// until they are committed or someone commits or reverts them. The commit is
-/// built in a temporary index: the real index is never touched on failure.
+/// Candidates come from the audit log after the last entry the previous run
+/// saw (remembered by entry id). A file is committed only if git reports it
+/// as changed, it still has the content seogo wrote and, before seogo first
+/// wrote it, it matched HEAD (so a person's uncommitted edits are never swept
+/// in). Skipped files are remembered and retried on later runs until they are
+/// committed or someone commits or reverts them. The commit is built in a
+/// temporary index: the real index is never touched on failure. Every git
+/// command has a time limit; errors carry git's exit code and stderr.
 pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
     let _lock = txn::write_lock(&ws.root)?;
     let audit = ws.root.join(&cfg.write.audit_log);
-    let state_path = ws.root.join(".seogo/commit-state.json");
-    let state: Value = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    let state_path = commit_state_path(&ws.root);
+    // state from before the .seogo/local split is read once
+    let state: Value = std::fs::read_to_string(&state_path)
+        .or_else(|_| std::fs::read_to_string(ws.root.join(".seogo/commit-state.json")))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(json!({}));
     let text = std::fs::read_to_string(&audit).unwrap_or_default();
-    let lines: Vec<&str> = text.lines().collect();
-    let first_sha = lines.first().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
-    let mut last = state["last_line"].as_u64().unwrap_or(0) as usize;
+    let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let mut notes = Vec::new();
-    if last > lines.len() || (last > 0 && state["first_line"].as_str().is_some_and(|f| f != first_sha)) {
-        notes.push("the audit log was replaced or rotated; reading it from the start".to_string());
-        last = 0;
-    }
-    let parsed: Vec<Value> = lines.iter().skip(last).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let start = if let Some(id) = state["last_id"].as_str() {
+        match entries.iter().position(|e| e["id"].as_str() == Some(id)) {
+            Some(i) => i + 1,
+            None => {
+                notes.push("the audit log no longer has the last entry seen; reading it from the start".to_string());
+                0
+            }
+        }
+    } else if let Some(n) = state["last_line"].as_u64() {
+        // older state: a line count
+        let first_sha = text.lines().next().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
+        if n as usize > entries.len() || state["first_line"].as_str().is_some_and(|f| f != first_sha) {
+            notes.push("the audit log was replaced or rotated; reading it from the start".to_string());
+            0
+        } else {
+            n as usize
+        }
+    } else {
+        0
+    };
+    let parsed = &entries[start.min(entries.len())..];
     let rolled_back: std::collections::HashSet<String> =
         parsed.iter().filter(|e| e["rolled_back"] == true).filter_map(|e| e["txn"].as_str().map(String::from)).collect();
     let new: Vec<&Value> = parsed.iter().filter(|e| e["rolled_back"] != true && !e["txn"].as_str().is_some_and(|t| rolled_back.contains(t))).collect();
@@ -701,12 +783,18 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         }
     }
     let in_git = git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
+    let candidates: Vec<String> = latest.keys().filter(|p| globs.is_empty() || globs.iter().any(|g| g.is_match(p))).cloned().collect();
+    let changed = if in_git { git_changed(&ws.root, &candidates)? } else { Default::default() };
     let mut include = Vec::new();
     let mut skipped = Vec::new();
     let mut pending = Map::new();
     for (path, (before, after)) in &latest {
-        if !globs.is_empty() && !globs.iter().any(|g| g.is_match(path)) {
+        if !candidates.contains(path) {
             skipped.push(json!({"path": path, "why": "not in commit.paths"}));
+            continue;
+        }
+        if in_git && !changed.contains(path) {
+            // already committed, reverted, or ignored by git: nothing to do
             continue;
         }
         let now = std::fs::read(ws.root.join(path)).ok().map(|d| txn::sha256(&d));
@@ -721,9 +809,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             Some(w) => {
                 skipped.push(json!({"path": path, "why": w}));
                 // keep trying while the difference is still uncommitted
-                if in_git && dirty(&ws.root, path) {
-                    pending.insert(path.clone(), json!({"before": before, "after": after}));
-                }
+                pending.insert(path.clone(), json!({"before": before, "after": after}));
             }
             None => include.push(path.clone()),
         }
@@ -742,9 +828,18 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if dry_run {
         return Ok(report);
     }
+    let last_id = entries.last().and_then(|e| e["id"].as_str()).map(String::from);
+    let first_sha = text.lines().next().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
     let save_state = |head: Option<&str>| -> Result<(), String> {
-        let st = json!({"last_line": lines.len(), "first_line": first_sha, "pending": pending, "commit": head});
-        std::fs::write(&state_path, st.to_string()).map_err(|e| e.to_string())
+        // entries without an id (older logs) fall back to a line count
+        let st = match &last_id {
+            Some(id) => json!({"last_id": id, "pending": pending, "commit": head}),
+            None => json!({"last_line": entries.len(), "first_line": first_sha, "pending": pending, "commit": head}),
+        };
+        std::fs::create_dir_all(txn::local_dir(&ws.root)).map_err(|e| e.to_string())?;
+        std::fs::write(&state_path, st.to_string()).map_err(|e| format!("{}: {e}", util::display_path(&state_path)))?;
+        let _ = std::fs::remove_file(ws.root.join(".seogo/commit-state.json"));
+        Ok(())
     };
     if include.is_empty() {
         save_state(None)?;
@@ -758,18 +853,19 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if git(&ws.root, &["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD" {
         return Ok(json!({"ok": false, "error": "detached HEAD; not committing"}));
     }
-    std::fs::write(ws.root.join(".seogo/commit-msg.txt"), &msg).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(txn::local_dir(&ws.root)).map_err(|e| e.to_string())?;
+    std::fs::write(txn::local_dir(&ws.root).join("commit-msg.txt"), &msg).map_err(|e| e.to_string())?;
     // build the commit in a temporary index = HEAD + these files
     // relative: git runs in the workspace (a \\?\ path breaks git on Windows)
-    let index = ws.root.join(".seogo/commit-index");
+    let index = txn::local_dir(&ws.root).join("commit-index");
     let _ = std::fs::remove_file(&index);
-    let env = [("GIT_INDEX_FILE", Path::new(".seogo/commit-index"))];
+    let env = [("GIT_INDEX_FILE", Path::new(".seogo/local/commit-index"))];
     let result = (|| {
         git_env(&ws.root, &["read-tree", "HEAD"], &env)?;
         let mut add = vec!["add", "--"];
         add.extend(include.iter().map(String::as_str));
         git_env(&ws.root, &add, &env)?;
-        git_env(&ws.root, &["commit", "-q", "-F", ".seogo/commit-msg.txt"], &env)
+        git_env(&ws.root, &["commit", "-q", "-F", ".seogo/local/commit-msg.txt"], &env)
     })();
     let _ = std::fs::remove_file(&index);
     result?;
