@@ -18,6 +18,22 @@ fn lint_finds_problems() {
 }
 
 #[test]
+fn lint_ignores_code_short_keys_and_bare_url_sources() {
+    let fx = common::fixture();
+    fx.write(
+        "wiki/pages/delta.md",
+        "# Delta\n\nRevenue: 20% of sales.\n- -x: 3 units\nPath: `/opt/lib1:$PATH`\n[1]: https://example.com/a1\nSee: https://example.com/b2\n\nSource: https://example.com/report (checked 2026-01-01)\n",
+    );
+    // Same link-definition and URL keys on a second page must not look like a contradiction.
+    fx.write("wiki/pages/epsilon.md", "# Epsilon\n\n[1]: https://example.com/z9\nSee: https://example.com/c3\n");
+    let v = wiki::lint_ws(&fx.ws, 50).unwrap();
+    let keys: Vec<&str> = v["contradiction_candidates"]["items"].as_array().unwrap().iter().map(|x| x["key"].as_str().unwrap()).collect();
+    assert_eq!(keys, vec!["revenue"], "{v}");
+    let un: Vec<&str> = v["unsourced_claims"]["items"].as_array().unwrap().iter().map(|x| x["page"].as_str().unwrap()).collect();
+    assert!(!un.contains(&"wiki/pages/delta.md"), "{un:?}");
+}
+
+#[test]
 fn page_get_has_backlinks() {
     let fx = common::fixture();
     let v = wiki::page_get(&fx.ws, "wiki/pages/beta").unwrap();

@@ -251,7 +251,8 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
         if age > w.stale_days as i64 && n.get_str("status") == "active" {
             stale.push(json!({"page": d.path, "age_days": age}));
         }
-        let page_has_sources = d.lower.contains("](http") || d.text.contains("[^");
+        // A page that cites anything (markdown link, bare URL or footnote) counts as sourced.
+        let page_has_sources = d.lower.contains("http://") || d.lower.contains("https://") || d.text.contains("[^");
         let mut in_code = false;
         for (ln, line) in d.text.lines().enumerate() {
             if line.trim_start().starts_with("```") {
@@ -261,9 +262,11 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
             if in_code || line.starts_with('#') || line.trim_start().starts_with('|') && line.contains("---") {
                 continue;
             }
-            if let Some(c) = claim_re().captures(line) {
-                let key = util::norm(&c[1]);
-                if key.chars().count() >= 2 {
+            // Claims are "key: value" lines; inline code and keys without two letters are not claims.
+            // Link definitions ("[1]: https://...") and URLs are not claims either.
+            if let Some(c) = claim_re().captures(line).filter(|c| !line.contains('`') && !c[1].contains(['[', ']']) && !c[2].trim_start().starts_with("//") && !c[2].trim_start().starts_with("http")) {
+                let key = util::norm(c[1].trim_start_matches(|ch: char| !ch.is_alphanumeric()));
+                if key.chars().filter(|ch| ch.is_alphanumeric()).count() >= 2 {
                     claims.entry(key).or_default().push((d.path.clone(), c[2].trim().to_string(), ln + 1));
                 }
             }
