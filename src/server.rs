@@ -150,6 +150,7 @@ pub struct NodeGetReq {
     #[serde(default)]
     pub docs: Vec<String>,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
     /// Lists: skip this many nodes. One node with one doc: start the doc text at this byte.
     #[serde(default)]
@@ -171,6 +172,7 @@ pub struct NodeQueryReq {
     #[serde(default)]
     pub fields: Vec<String>,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
     #[serde(default)]
     pub offset: Option<usize>,
@@ -189,6 +191,7 @@ pub struct NodeSearchReq {
     #[serde(default)]
     pub filter: Option<Value>,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
     #[serde(default)]
     pub offset: Option<usize>,
@@ -209,6 +212,7 @@ pub struct NodeRelatedReq {
     #[serde(default)]
     pub depth: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
     #[serde(default)]
     pub offset: Option<usize>,
@@ -292,6 +296,7 @@ pub struct MemoryListReq {
     #[serde(default)]
     pub since: Option<String>,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
     #[serde(default)]
     pub offset: Option<usize>,
@@ -309,6 +314,7 @@ pub struct MemorySearchReq {
     #[serde(default)]
     pub include_archived: bool,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
     #[serde(default)]
     pub offset: Option<usize>,
@@ -446,6 +452,7 @@ pub struct ResourceListReq {
     #[serde(default)]
     pub status: Option<String>,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
     #[serde(default)]
     pub offset: Option<usize>,
@@ -477,6 +484,7 @@ pub struct WikiPageListReq {
     #[serde(default)]
     pub prefix: Option<String>,
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
     #[serde(default)]
     pub offset: Option<usize>,
@@ -489,6 +497,7 @@ pub struct WikiPageListReq {
 pub struct WikiLintReq {
     /// Max items per category (default 50).
     #[serde(default)]
+    #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
 }
 
@@ -573,7 +582,22 @@ fn tool_error(message: &str) -> rmcp::model::CallToolResponse {
     rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error_json(message))]).into()
 }
 
+/// Largest `limit` a list tool takes.
+pub const MAX_LIMIT: usize = 1000;
+
+/// A list limit: the default when absent, else 1 to [`MAX_LIMIT`] (0 would
+/// return the same `next` offset forever).
+fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
+    match v {
+        None => Ok(default),
+        Some(n) if (1..=MAX_LIMIT).contains(&n) => Ok(n),
+        Some(n) => Err(format!("limit {n} is out of range: use 1 to {MAX_LIMIT}")),
+    }
+}
+
 /// Keep `items` within offset/limit/max_bytes; add count, truncated and next.
+/// The first item is always kept so paging moves on; if it alone is over
+/// `max_bytes` the result says `item_over_max_bytes`.
 fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: usize, tool: &str) -> Value {
     let arr = v[key].as_array().cloned().unwrap_or_default();
     let more_known = arr.len();
@@ -588,6 +612,9 @@ fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: us
             if keep > 0 && size + n > max_bytes {
                 break;
             }
+            if keep == 0 && size + n > max_bytes {
+                v["item_over_max_bytes"] = json!(true);
+            }
             size += n;
             keep += 1;
         }
@@ -596,7 +623,7 @@ fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: us
     let shown = items.len();
     v[key] = Value::Array(items);
     v["count"] = json!(shown);
-    if offset + shown < more_known {
+    if offset.saturating_add(shown) < more_known {
         v["truncated"] = json!(true);
         v["next"] = json!({"offset": offset + shown, "hint": format!("call {tool} again with offset={}", offset + shown)});
     }
@@ -851,16 +878,17 @@ impl Seogo {
             }
             return ok(v);
         }
-        let limit = r.limit.unwrap_or(50);
-        let v = tools::get_many(&self.ws, &r.ids, r.ty.as_deref(), r.filter.as_ref(), &r.fields, &r.docs, offset + limit + 1).map_err(fail)?;
+        let limit = lim(r.limit, 50).map_err(fail)?;
+        let v = tools::get_many(&self.ws, &r.ids, r.ty.as_deref(), r.filter.as_ref(), &r.fields, &r.docs, offset.saturating_add(limit).saturating_add(1))
+            .map_err(fail)?;
         ok(page_list(v, "nodes", offset, limit, max, "node_get"))
     }
 
     #[tool(description = "Nodes of a type matching a filter.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     fn node_query(&self, Parameters(r): Parameters<NodeQueryReq>) -> Result<String, String> {
         self.read(Some(&r.ty)).map_err(fail)?;
-        let (offset, limit) = (r.offset.unwrap_or(0), r.limit.unwrap_or(100));
-        let v = tools::query(&self.ws, &r.ty, r.filter.as_ref(), &r.fields, offset + limit + 1).map_err(fail)?;
+        let (offset, limit) = (r.offset.unwrap_or(0), lim(r.limit, 100).map_err(fail)?);
+        let v = tools::query(&self.ws, &r.ty, r.filter.as_ref(), &r.fields, offset.saturating_add(limit).saturating_add(1)).map_err(fail)?;
         ok(page_list(v, "nodes", offset, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_query"))
     }
 
@@ -870,8 +898,8 @@ impl Seogo {
     )]
     fn node_search(&self, Parameters(r): Parameters<NodeSearchReq>) -> Result<String, String> {
         self.read(r.ty.as_deref()).map_err(fail)?;
-        let (offset, limit) = (r.offset.unwrap_or(0), r.limit.unwrap_or(10));
-        let v = tools::search(&self.ws, &r.text, r.ty.as_deref(), r.filter.as_ref(), offset + limit + 1).map_err(fail)?;
+        let (offset, limit) = (r.offset.unwrap_or(0), lim(r.limit, 10).map_err(fail)?);
+        let v = tools::search(&self.ws, &r.text, r.ty.as_deref(), r.filter.as_ref(), offset.saturating_add(limit).saturating_add(1)).map_err(fail)?;
         ok(page_list(v, "hits", offset, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_search"))
     }
 
@@ -882,7 +910,7 @@ impl Seogo {
     fn node_related(&self, Parameters(r): Parameters<NodeRelatedReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         let v = tools::related(&self.ws, &r.id, r.ty.as_deref(), r.relation.as_deref(), r.depth.unwrap_or(1)).map_err(fail)?;
-        ok(page_list(v, "related", r.offset.unwrap_or(0), r.limit.unwrap_or(200), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_related"))
+        ok(page_list(v, "related", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_related"))
     }
 
     #[tool(
@@ -975,14 +1003,14 @@ impl Seogo {
         self.read(None).map_err(fail)?;
         let f = ListFilter { status: r.status.clone(), tag: r.tag.clone(), since: r.since.clone() };
         let v = tools::memory_list(&self.ws, r.id.as_deref(), &f).map_err(fail)?;
-        ok(page_list(v, "items", r.offset.unwrap_or(0), r.limit.unwrap_or(200), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "memory_list"))
+        ok(page_list(v, "items", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "memory_list"))
     }
 
     #[tool(description = "Search memory entries.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     fn memory_search(&self, Parameters(r): Parameters<MemorySearchReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         let v = tools::memory_search(&self.ws, &r.text, r.id.as_deref(), r.include_archived).map_err(fail)?;
-        ok(page_list(v, "items", r.offset.unwrap_or(0), r.limit.unwrap_or(50), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "memory_search"))
+        ok(page_list(v, "items", r.offset.unwrap_or(0), lim(r.limit, 50).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "memory_search"))
     }
 
     #[tool(
@@ -1091,7 +1119,7 @@ impl Seogo {
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         let v = write::resource_list(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref()).map_err(fail)?;
-        ok(page_list(v, "resources", r.offset.unwrap_or(0), r.limit.unwrap_or(200), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
+        ok(page_list(v, "resources", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
     }
 
     #[tool(description = "One resource with hash verification.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
@@ -1121,7 +1149,7 @@ impl Seogo {
     fn wiki_page_list(&self, Parameters(r): Parameters<WikiPageListReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         let v = wiki::page_list(&self.ws, r.prefix.as_deref()).map_err(fail)?;
-        ok(page_list(v, "pages", r.offset.unwrap_or(0), r.limit.unwrap_or(200), r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "wiki_page_list"))
+        ok(page_list(v, "pages", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "wiki_page_list"))
     }
 
     #[tool(
@@ -1130,7 +1158,7 @@ impl Seogo {
     )]
     fn wiki_lint(&self, Parameters(r): Parameters<WikiLintReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        ok(wiki::lint_ws(&self.ws, r.limit.unwrap_or(50)).map_err(fail)?)
+        ok(wiki::lint_ws(&self.ws, lim(r.limit, 50).map_err(fail)?).map_err(fail)?)
     }
 
     #[tool(description = "Changes seogo made to a wiki page.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]

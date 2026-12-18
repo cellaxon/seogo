@@ -684,3 +684,21 @@ fn corrupt_room_token_files_are_not_rewritten() {
     assert!(seogo::perms::issue_room_token(&cfg, "HR").is_err());
     assert_eq!(std::fs::read(&f).unwrap(), vec![0xFF, 0xFE]);
 }
+
+/// L1: a limit of 0 or over the maximum is refused (0 would page forever),
+/// a huge offset does not overflow, and one item over max_bytes is flagged.
+#[test]
+fn list_limits_are_checked_and_paging_always_moves_on() {
+    let fx = common::fixture();
+    let mut s = Stdio1::start(&fx);
+    for bad in [0usize, 1001] {
+        let e = s.call("node_query", json!({"type": "person", "limit": bad})).unwrap_err();
+        assert!(e.contains("out of range"), "{e}");
+    }
+    let v = s.call("node_query", json!({"type": "person", "offset": u64::MAX})).unwrap();
+    assert_eq!(v["count"], 0, "{v}");
+    let v = s.call("node_query", json!({"type": "person", "limit": 1, "max_bytes": 10})).unwrap();
+    assert_eq!(v["count"], 1, "{v}");
+    assert_eq!(v["item_over_max_bytes"], true, "{v}");
+    assert_eq!(v["next"]["offset"], 1, "{v}");
+}

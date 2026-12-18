@@ -343,7 +343,9 @@ The server's tool list (`tools/list`) is the source of truth; `tests/mcp.rs` che
 table names exactly the same tools. Conventions: the target is `id`, several targets `ids`, a
 body `text`. Every write tool also takes `dry_run`, `diff` (full diffs in a dry run; default is a
 summary per file), `confirm`, `room`, `room_token` and `actor`. List answers take `limit`,
-`offset` and `max_bytes` and add `truncated` and `next` when cut. Unknown arguments are refused.
+`offset` and `max_bytes` and add `truncated` and `next` when cut. `limit` is 1 to 1000 (0 is refused: it would
+never move on); the first item of a page is always returned, with `item_over_max_bytes` when it alone is over `max_bytes`.
+Unknown arguments are refused.
 Errors are tool results with `isError: true` and the text `{"error": {"code", "message",
 "hint"}}`, also for arguments that do not fit the schema and for a connection's bound identity.
 Only a tool that does not exist or is not listed for the connection is a JSON-RPC error
