@@ -59,6 +59,14 @@ impl Workspace {
         if cfg.permissions.room_tokens_file.is_none() {
             cfg.permissions.room_tokens_file = Some(util::display_path(&crate::local::workspace_file(&self.root, "rooms.toml")));
         }
+        // secrets live outside the workspace, so they are never committed
+        for (key, f) in [("server.token_file", Some(&cfg.server.token_file)), ("permissions.room_tokens_file", cfg.permissions.room_tokens_file.as_ref())] {
+            if let Some(f) = f
+                && util::is_inside(&self.root, Path::new(&crate::perms::expand(f)))
+            {
+                return Err(format!("{key} ({f}) is inside the workspace; put it outside (the default is this PC's seogo config folder)"));
+            }
+        }
         let cfg = Arc::new(cfg);
         *c = Some((st, cfg.clone()));
         Ok(cfg)

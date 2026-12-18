@@ -57,11 +57,32 @@ pub fn room_tokens(cfg: &Config) -> Result<BTreeMap<String, String>, String> {
     }
 }
 
-/// Create (or return) the token of a room in the room token file.
+/// A token seogo accepts anywhere (server, room, client files): one line of
+/// 16 to 256 ASCII letters, digits, `-` or `_`, so it is safe in a URL path.
+pub fn valid_token(t: &str) -> bool {
+    (16..=256).contains(&t.len()) && t.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// Refuse a secret path that is a symlink or junction.
+pub fn refuse_link(path: &std::path::Path) -> Result<(), String> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(format!("{}: secret files must not be links", path.display()));
+    }
+    Ok(())
+}
+
+/// Create (or return) the token of a room in the room token file. Issuing
+/// takes a lock next to the file, so two issuers never drop each other's
+/// token.
 pub fn issue_room_token(cfg: &Config, room: &str) -> Result<String, String> {
     let f = cfg.permissions.room_tokens_file.as_ref().ok_or("permissions.room_tokens_file is not set")?;
     let path = expand(f);
+    refuse_link(std::path::Path::new(&path))?;
+    let _lock = crate::txn::lock_file(std::path::Path::new(&format!("{path}.lock")), crate::txn::LOCK_TIMEOUT)?;
     let mut map = room_tokens(cfg)?;
+    if map.keys().any(|t| !valid_token(t)) {
+        return Err(format!("{path}: holds a value that is not a token; fix it by hand"));
+    }
     if let Some((t, _)) = map.iter().find(|(_, r)| r.as_str() == room) {
         return Ok(t.clone());
     }
@@ -76,10 +97,33 @@ pub fn issue_room_token(cfg: &Config, room: &str) -> Result<String, String> {
 /// content goes to a temporary file that replaces the old one in one rename,
 /// so a reader never sees a half-written token.
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
-    let tmp = path.with_file_name(format!(".{}.seogo-tmp", path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+    refuse_link(path)?;
+    let tmp = private_tmp(path);
     write_private_at(&tmp, data).and_then(|_| std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
+}
+
+/// Create a secret file only if it does not exist yet (written in full to a
+/// temporary file, then linked into place, which fails if the name exists).
+/// Returns false when the file already existed.
+pub fn create_private(path: &std::path::Path, data: &[u8]) -> Result<bool, String> {
+    refuse_link(path)?;
+    let tmp = private_tmp(path);
+    write_private_at(&tmp, data)?;
+    let r = std::fs::hard_link(&tmp, path);
+    let _ = std::fs::remove_file(&tmp);
+    match r {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// A temporary name next to `path` that no one else uses.
+fn private_tmp(path: &std::path::Path) -> std::path::PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.{}.seogo-tmp", &crate::server::random_token()[..16]))
 }
 
 fn write_private_at(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
@@ -87,8 +131,9 @@ fn write_private_at(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
+    // a fresh name every time: never opens (or truncates) an existing file
     let mut o = std::fs::OpenOptions::new();
-    o.create(true).write(true).truncate(true);
+    o.create_new(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

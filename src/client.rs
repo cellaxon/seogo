@@ -55,10 +55,7 @@ pub fn find(start: &Path) -> Result<Option<(ClientConfig, PathBuf)>, String> {
 /// characters. Anything else (a file that is not a token) is not used, so
 /// its content never ends up in a bundle or a URL.
 pub fn read_token(file: &str) -> Option<String> {
-    std::fs::read_to_string(crate::perms::expand(file))
-        .ok()
-        .map(|t| t.trim().to_string())
-        .filter(|t| (16..=256).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+    std::fs::read_to_string(crate::perms::expand(file)).ok().map(|t| t.trim().to_string()).filter(|t| crate::perms::valid_token(t))
 }
 
 fn enc(s: &str) -> String {

@@ -275,6 +275,40 @@ pub fn is_blank(s: &str) -> bool {
 }
 
 /// Path for messages: without the Windows verbatim prefix.
+/// Whether `path` (absolute, or relative to the current folder) lies inside
+/// `root`, after resolving `.`, `..` and, where they exist, links. Case is
+/// ignored on Windows.
+pub fn is_inside(root: &Path, path: &Path) -> bool {
+    let abs = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir().map(|d| d.join(path)).unwrap_or_else(|_| path.to_path_buf()) };
+    // resolve the longest part that exists, then add the rest lexically
+    let mut existing = abs.clone();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        match (existing.file_name().map(|n| n.to_os_string()), existing.parent()) {
+            (Some(n), Some(p)) => {
+                rest.push(n);
+                existing = p.to_path_buf();
+            }
+            _ => break,
+        }
+    }
+    let mut full = existing.canonicalize().unwrap_or(existing);
+    for n in rest.into_iter().rev() {
+        if n == ".." {
+            full.pop();
+        } else if n != "." {
+            full.push(n);
+        }
+    }
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let norm = |p: &Path| {
+        let s = display_path(p).replace('\\', "/");
+        if cfg!(windows) { s.to_lowercase() } else { s }
+    };
+    let (r, f) = (norm(&root), norm(&full));
+    f == r || f.starts_with(&format!("{}/", r.trim_end_matches('/')))
+}
+
 pub fn display_path(p: &Path) -> String {
     let s = p.to_string_lossy();
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()

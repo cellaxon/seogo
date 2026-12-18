@@ -31,17 +31,37 @@ pub fn random_token() -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Read the server token, or create it when (and only when) the file does
+/// not exist. A file that cannot be read or does not hold a token
+/// ([`perms::valid_token`]) is an error and is never replaced: it may be in
+/// use, or not a token file at all.
 pub fn load_or_create_token(token_file: &str) -> Result<String, String> {
     let path = perms::expand(token_file);
-    match std::fs::read_to_string(&path) {
-        Ok(t) if t.trim().len() >= 16 => return Ok(t.trim().to_string()),
-        // never replace a file someone put there; it may be in use
-        Ok(t) if !t.trim().is_empty() => return Err(format!("{path}: the token is shorter than 16 characters; put a longer one there or delete the file")),
-        _ => {}
+    let p = Path::new(&path);
+    perms::refuse_link(p)?;
+    let read = |p: &Path| -> Result<Option<String>, String> {
+        match std::fs::read(p) {
+            Ok(b) => {
+                let t = std::str::from_utf8(&b).map(str::trim).unwrap_or("");
+                if perms::valid_token(t) {
+                    Ok(Some(t.to_string()))
+                } else {
+                    Err(format!("{path}: not a token (one line of 16 to 256 letters, digits, `-` or `_`); fix it or delete the file"))
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{path}: {e}")),
+        }
+    };
+    if let Some(t) = read(p)? {
+        return Ok(t);
     }
     let t = random_token();
-    perms::write_private(Path::new(&path), t.as_bytes())?;
-    Ok(t)
+    if perms::create_private(p, t.as_bytes())? {
+        return Ok(t);
+    }
+    // someone else created it first: use theirs
+    read(p)?.ok_or_else(|| format!("{path}: was created and removed again; retry"))
 }
 
 // ------------------------------------------------------------------ requests
@@ -1395,6 +1415,9 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
                     if ok { next.run(req).await } else { (axum::http::StatusCode::UNAUTHORIZED, "missing or wrong bearer token").into_response() }
                 }
             }));
+        if !perms::valid_token(&token) {
+            return Err("the server token is not a valid token".into());
+        }
         let app = axum::Router::new()
             .route(&format!("/health/{token}"), axum::routing::get(health))
             .route(&format!("/bundle/{token}"), axum::routing::get(bundle))

@@ -642,3 +642,45 @@ fn memory_update_and_forget_through_mcp_are_committed() {
     let status = git_in(root, &["status", "--porcelain", "--untracked-files=all"]);
     assert_eq!(status, "", "the working tree is clean after seogo commit (lock files are ignored)");
 }
+
+/// H4: a token file that cannot be read as a token is never replaced; only a
+/// missing file is created, and secrets inside the workspace are refused.
+#[test]
+fn unreadable_token_files_are_never_overwritten() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("test.bin");
+    std::fs::write(&f, [0xFF, 0xFE, 0xFD]).unwrap();
+    let e = seogo::server::load_or_create_token(f.to_str().unwrap()).unwrap_err();
+    assert!(e.contains("not a token"), "{e}");
+    assert_eq!(std::fs::read(&f).unwrap(), vec![0xFF, 0xFE, 0xFD], "left as it was");
+    // a value that would not be safe in a URL path
+    std::fs::write(&f, "abc/def?ghijklmnopqrst").unwrap();
+    assert!(seogo::server::load_or_create_token(f.to_str().unwrap()).is_err());
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "abc/def?ghijklmnopqrst");
+    // a missing file is created once and then read back
+    let n = d.path().join("sub/new.token");
+    let t = seogo::server::load_or_create_token(n.to_str().unwrap()).unwrap();
+    assert_eq!(seogo::server::load_or_create_token(n.to_str().unwrap()).unwrap(), t);
+    let left: Vec<_> = std::fs::read_dir(d.path().join("sub")).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left.len(), 1, "no temporary file left: {left:?}");
+    // a token file inside the workspace is refused when the config loads
+    let fx = common::fixture();
+    let cfg = fx.read("seogo.toml");
+    let secrets = fx.token_dir().join("token").to_string_lossy().replace('\\', "/");
+    let ws = fx.root().to_path_buf();
+    let inside = ws.join("inside.token").to_string_lossy().replace('\\', "/");
+    fx.write("seogo.toml", &cfg.replace(&secrets, &inside));
+    let e = seogo::store::Workspace::open(&ws, None).map(|_| ()).unwrap_err();
+    assert!(e.contains("inside the workspace"), "{e}");
+}
+
+/// H4: a corrupt room token file is not rewritten when a room token is issued.
+#[test]
+fn corrupt_room_token_files_are_not_rewritten() {
+    let fx = common::fixture();
+    let cfg = fx.ws.config().unwrap();
+    let f = cfg.permissions.room_tokens_file.clone().unwrap();
+    std::fs::write(&f, [0xFF, 0xFE]).unwrap();
+    assert!(seogo::perms::issue_room_token(&cfg, "HR").is_err());
+    assert_eq!(std::fs::read(&f).unwrap(), vec![0xFF, 0xFE]);
+}
