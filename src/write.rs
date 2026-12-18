@@ -801,11 +801,79 @@ pub(crate) fn status_paths(root: &Path, args: &[&str]) -> Result<std::collection
     Ok(out)
 }
 
-/// Commit exactly these workspace-relative files with `msg`, built in a
-/// temporary index (HEAD + these files) so the real index and any other
-/// staged or unstaged change are left alone. Returns the new short HEAD.
-pub(crate) fn commit_paths(root: &Path, paths: &[String], msg: &str) -> Result<String, String> {
+/// The blob id git would store for `data` at `path` (with the clean
+/// filters and line-ending rules of that path); None for a deletion.
+pub(crate) fn expected_blob(root: &Path, path: &str, data: Option<&[u8]>) -> Result<Option<String>, String> {
+    let Some(data) = data else { return Ok(None) };
+    let tmp = txn::local_dir(root).join("expect-blob");
     std::fs::create_dir_all(txn::local_dir(root)).map_err(|e| e.to_string())?;
+    std::fs::write(&tmp, data).map_err(|e| format!("{}: {e}", util::display_path(&tmp)))?;
+    let r = git(root, &["hash-object", &format!("--path={path}"), "--", ".seogo/local/expect-blob"]);
+    let _ = std::fs::remove_file(&tmp);
+    r.map(Some)
+}
+
+/// path -> blob id of the stage-0 entries of an index (the real one, or the
+/// one in `env`), for workspace-relative paths.
+fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut args = vec!["ls-files", "-s", "-z", "--"];
+    args.extend(paths);
+    let raw = git_run(root, &args, env)?;
+    let mut out = std::collections::HashMap::new();
+    for rec in String::from_utf8_lossy(&raw).split('\0').filter(|s| !s.is_empty()) {
+        // "<mode> <sha> <stage>\t<path>"
+        if let Some((meta, p)) = rec.split_once('\t') {
+            let f: Vec<&str> = meta.split(' ').collect();
+            if f.len() == 3 && f[2] == "0" {
+                out.insert(p.to_string(), f[1].to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// path -> blob id in a commit, for workspace-relative paths.
+fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<std::collections::HashMap<String, String>, String> {
+    let mut args = vec!["ls-tree", "-z", commit, "--"];
+    args.extend(paths);
+    let raw = git_run(root, &args, &[])?;
+    let mut out = std::collections::HashMap::new();
+    for rec in String::from_utf8_lossy(&raw).split('\0').filter(|s| !s.is_empty()) {
+        // "<mode> <type> <sha>\t<path>"
+        if let Some((meta, p)) = rec.split_once('\t') {
+            let f: Vec<&str> = meta.split(' ').collect();
+            if f.len() == 3 && f[1] == "blob" {
+                out.insert(p.to_string(), f[2].to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What [`commit_paths`] did.
+pub(crate) struct Committed {
+    /// New short HEAD.
+    pub head: String,
+    /// Paths whose real index entry was left alone because someone staged
+    /// something for them while the commit was built.
+    pub index_kept: Vec<String>,
+}
+
+/// Commit exactly these workspace-relative files with `msg`. Each file comes
+/// with the content that was checked (None = deleted); the commit is built
+/// in a temporary index (HEAD + these files) and is made only if what git
+/// added is exactly that content, so an edit between the check and `git
+/// add` is never committed. Afterwards the real index follows the new HEAD
+/// only for paths whose entry nobody changed in the meantime.
+pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg: &str) -> Result<Committed, String> {
+    std::fs::create_dir_all(txn::local_dir(root)).map_err(|e| e.to_string())?;
+    let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+    let old_head = git(root, &["rev-parse", "HEAD"])?;
+    let mut expected = std::collections::HashMap::new();
+    for (p, data) in files {
+        expected.insert(p.to_string(), expected_blob(root, p, data.as_deref())?);
+    }
+    let before_index = index_blobs(root, &paths, &[])?;
     std::fs::write(txn::local_dir(root).join("commit-msg.txt"), msg).map_err(|e| e.to_string())?;
     // relative: git runs in the workspace (a \\?\ path breaks git on Windows)
     let index = txn::local_dir(root).join("commit-index");
@@ -813,18 +881,34 @@ pub(crate) fn commit_paths(root: &Path, paths: &[String], msg: &str) -> Result<S
     let env = [("GIT_INDEX_FILE", Path::new(".seogo/local/commit-index"))];
     let result = (|| {
         git_env(root, &["read-tree", "HEAD"], &env)?;
-        let mut add = vec!["add", "--"];
-        add.extend(paths.iter().map(String::as_str));
+        txn::fault::run("commit_before_add");
+        let mut add = vec!["add", "-A", "--"];
+        add.extend(paths.iter().copied());
         git_env(root, &add, &env)?;
+        let added = index_blobs(root, &paths, &env)?;
+        for p in &paths {
+            if added.get(*p) != expected[*p].as_ref() {
+                return Err(format!("{p} changed while it was being committed; nothing committed"));
+            }
+        }
         git_env(root, &["commit", "-q", "-F", ".seogo/local/commit-msg.txt"], &env)
     })();
     let _ = std::fs::remove_file(&index);
     result?;
-    // the real index follows the new HEAD for these files
-    let mut reset = vec!["reset", "-q", "--"];
-    reset.extend(paths.iter().map(String::as_str));
-    git(root, &reset)?;
-    git(root, &["rev-parse", "--short", "HEAD"])
+    // the real index follows the new HEAD for these files, unless someone
+    // staged something for them meanwhile (that stays as it is)
+    let old_tree = tree_blobs(root, &old_head, &paths)?;
+    let now_index = index_blobs(root, &paths, &[])?;
+    let (reset, index_kept): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| {
+        let now = now_index.get(**p);
+        now == before_index.get(**p) && (now == old_tree.get(**p) || now == expected[**p].as_ref())
+    });
+    if !reset.is_empty() {
+        let mut args = vec!["reset", "-q", "--"];
+        args.extend(reset);
+        git(root, &args)?;
+    }
+    Ok(Committed { head: git(root, &["rev-parse", "--short", "HEAD"])?, index_kept: index_kept.into_iter().map(String::from).collect() })
 }
 
 fn commit_state_path(root: &Path) -> std::path::PathBuf {
@@ -891,11 +975,12 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         parsed.iter().filter(|e| e["rolled_back"] == true).filter_map(|e| e["txn"].as_str().map(String::from)).collect();
     let new: Vec<&Value> = parsed.iter().filter(|e| e["rolled_back"] != true && !e["txn"].as_str().is_some_and(|t| rolled_back.contains(t))).collect();
     let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
-    // path -> (content before seogo first wrote it, content seogo last wrote)
-    let mut latest: std::collections::BTreeMap<String, (Option<String>, Option<String>)> = std::collections::BTreeMap::new();
+    // path -> (content before seogo first wrote it, content seogo last
+    // wrote, someone changed it between two seogo writes)
+    let mut latest: std::collections::BTreeMap<String, (Option<String>, Option<String>, bool)> = std::collections::BTreeMap::new();
     if let Some(p) = state["pending"].as_object() {
         for (path, v) in p {
-            latest.insert(path.clone(), (v["before"].as_str().map(String::from), v["after"].as_str().map(String::from)));
+            latest.insert(path.clone(), (v["before"].as_str().map(String::from), v["after"].as_str().map(String::from), v["gap"] == true));
         }
     }
     let mut summary = Vec::new();
@@ -909,8 +994,20 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             e["targets"].as_array().map(|a| a.iter().map(value_str).collect::<Vec<_>>().join(",")).unwrap_or_default()
         ));
         for f in e["files"].as_array().cloned().unwrap_or_default() {
+            let before = f["before"].as_str().map(String::from);
             let after = f["after"].as_str().map(String::from);
-            latest.entry(value_str(&f["path"])).and_modify(|x| x.1 = after.clone()).or_insert((f["before"].as_str().map(String::from), after));
+            match latest.get_mut(&value_str(&f["path"])) {
+                Some(x) => {
+                    // the next write must start from what the last one left
+                    if x.1 != before {
+                        x.2 = true;
+                    }
+                    x.1 = after;
+                }
+                None => {
+                    latest.insert(value_str(&f["path"]), (before, after, false));
+                }
+            }
         }
     }
     let in_git = git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
@@ -919,7 +1016,13 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let mut include = Vec::new();
     let mut skipped = Vec::new();
     let mut pending = Map::new();
-    for (path, (before, after)) in &latest {
+    let staged_before = if in_git && !candidates.is_empty() {
+        let paths: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        Some((index_blobs(&ws.root, &paths, &[])?, tree_blobs(&ws.root, "HEAD", &paths).unwrap_or_default()))
+    } else {
+        None
+    };
+    for (path, (before, after, gap)) in &latest {
         if !candidates.contains(path) {
             skipped.push(json!({"path": path, "why": "not in commit.paths"}));
             continue;
@@ -928,11 +1031,23 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             // already committed, reverted, or ignored by git: nothing to do
             continue;
         }
-        let now = std::fs::read(ws.root.join(path)).ok().map(|d| txn::sha256(&d));
-        let why = if &now != after {
+        let data = match std::fs::read(ws.root.join(path)) {
+            Ok(d) => Some(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{path}: {e}")),
+        };
+        let now = data.as_ref().map(|d| txn::sha256(d));
+        let why = if *gap {
+            Some("changed by someone else between two seogo writes")
+        } else if &now != after {
             Some("changed by someone else after seogo wrote it")
         } else if in_git && !matches_head(&ws.root, path, before) {
             Some("had uncommitted changes before seogo wrote it")
+        } else if let Some((index, head)) = &staged_before
+            && index.get(path) != head.get(path)
+            && index.get(path) != expected_blob(&ws.root, path, data.as_deref())?.as_ref()
+        {
+            Some("other content is staged for it in the index")
         } else {
             None
         };
@@ -940,9 +1055,9 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             Some(w) => {
                 skipped.push(json!({"path": path, "why": w}));
                 // keep trying while the difference is still uncommitted
-                pending.insert(path.clone(), json!({"before": before, "after": after}));
+                pending.insert(path.clone(), json!({"before": before, "after": after, "gap": gap}));
             }
-            None => include.push(path.clone()),
+            None => include.push((path.clone(), data)),
         }
     }
     let day = util::today(cfg.settings.utc_offset_hours);
@@ -952,7 +1067,8 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         msg.push_str(&cfg.commit.trailer.join("\n"));
         msg.push('\n');
     }
-    let mut report = json!({"ok": true, "dry_run": dry_run, "files": include, "skipped": skipped, "message": msg, "pushed": false});
+    let include_paths: Vec<&String> = include.iter().map(|(p, _)| p).collect();
+    let mut report = json!({"ok": true, "dry_run": dry_run, "files": include_paths, "skipped": skipped, "message": msg, "pushed": false});
     if !notes.is_empty() {
         report["notes"] = json!(notes);
     }
@@ -984,8 +1100,11 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if git(&ws.root, &["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD" {
         return Ok(json!({"ok": false, "error": "detached HEAD; not committing"}));
     }
-    let head = commit_paths(&ws.root, &include, &msg)?;
-    save_state(Some(&head))?;
-    report["commit"] = json!(head);
+    let done = commit_paths(&ws.root, &include, &msg)?;
+    save_state(Some(&done.head))?;
+    report["commit"] = json!(done.head);
+    if !done.index_kept.is_empty() {
+        report["index_kept"] = json!(done.index_kept);
+    }
     Ok(report)
 }

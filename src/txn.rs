@@ -466,8 +466,23 @@ pub fn check_local_chain(root: &Path) -> Result<(), String> {
 #[doc(hidden)]
 pub mod fault {
     use std::cell::RefCell;
+    type Hook = Box<dyn FnOnce()>;
     thread_local! {
         static POINTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+        static HOOKS: RefCell<Vec<(&'static str, Hook)>> = RefCell::new(Vec::new());
+    }
+    /// Run `f` once when the named step is reached on this thread.
+    pub fn on(point: &'static str, f: impl FnOnce() + 'static) {
+        HOOKS.with(|h| h.borrow_mut().push((point, Box::new(f))));
+    }
+    pub(crate) fn run(point: &str) {
+        let hook = HOOKS.with(|h| {
+            let mut v = h.borrow_mut();
+            v.iter().position(|(p, _)| *p == point).map(|i| v.remove(i).1)
+        });
+        if let Some(f) = hook {
+            f();
+        }
     }
     /// Make the named step fail once on this thread.
     pub fn set(point: &'static str) {

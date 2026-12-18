@@ -120,19 +120,45 @@ pub fn with_block(text: &str, lines: &[String]) -> Result<String, String> {
     Ok(out)
 }
 
-/// Bring the seogo block of `<root>/<file>` to `lines`. Returns whether it
-/// changed (or, with `dry_run`, would change).
-pub fn ensure(root: &Path, file: &str, lines: &[String], dry_run: bool) -> Result<bool, String> {
+/// Bring the seogo block of `<root>/<file>` to `lines`. Returns the new
+/// content when it changed (or, with `dry_run`, would change). Only a
+/// missing file counts as empty: a file that cannot be read (or is not
+/// UTF-8, or is a link) is an error, so a person's rules are never replaced
+/// by a block alone. The file is checked again just before the switch.
+pub fn ensure(root: &Path, file: &str, lines: &[String], dry_run: bool) -> Result<Option<String>, String> {
     let p = root.join(file);
-    let old = std::fs::read_to_string(&p).unwrap_or_default();
+    let read = || -> Result<String, String> {
+        if std::fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(format!("{file} is a link; seogo does not manage its block"));
+        }
+        match std::fs::read(&p) {
+            Ok(b) => String::from_utf8(b).map_err(|_| format!("{file} is not UTF-8; seogo does not change it")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(format!("{file}: {e}")),
+        }
+    };
+    let old = read()?;
     let new = with_block(&old, lines).map_err(|e| format!("{file}: {e}"))?;
     if new == old {
-        return Ok(false);
+        return Ok(None);
     }
     if !dry_run {
-        let tmp = p.with_extension("seogo-tmp");
-        std::fs::write(&tmp, new.as_bytes()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let tmp = p.with_file_name(format!(".{file}.{}.seogo-tmp", &crate::server::random_token()[..16]));
+        let write = || -> std::io::Result<()> {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+            f.write_all(new.as_bytes())?;
+            f.sync_all()
+        };
+        write().map_err(|e| format!("{}: {e}", tmp.display()))?;
+        if read().ok().as_deref() != Some(old.as_str()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("{file} changed while seogo was updating its block; nothing changed, try again"));
+        }
+        std::fs::rename(&tmp, &p).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("{}: {e}", p.display())
+        })?;
     }
-    Ok(true)
+    Ok(Some(new))
 }

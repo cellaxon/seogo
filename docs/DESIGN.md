@@ -191,9 +191,14 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 ### 2.10 Git
 
 `seogo commit [--dry-run]` (CLI, or the server's opt-in daily schedule): commits exactly the paths seogo changed since the last
-commit point (from the audit log) with `git commit --only`, skips files that were edited by
-someone else afterwards (hash differs from the audit log), refuses during merge/rebase or on a
-detached HEAD, and writes a message summarised from the audit log. It never pushes.
+commit point (from the audit log), built in a temporary index. It skips a file that was edited
+by someone else afterwards (hash differs from the audit log), that had uncommitted changes before
+seogo first wrote it, that someone changed between two seogo writes (one write's `before` is not
+the previous write's `after`), or that has other content staged in the real index. The commit is
+made only if every blob `git add` produced is the blob of the content that was checked (with the
+path's git filters), and afterwards the real index is reset only for paths whose entry nobody
+changed meanwhile. It refuses during merge/rebase or on a detached HEAD, and writes a message
+summarised from the audit log. It never pushes.
 
 `seogo sync [--dry-run] [--push [--yes]]` shares a workspace between PCs through the branch's
 upstream:

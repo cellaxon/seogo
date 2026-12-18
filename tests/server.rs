@@ -404,3 +404,79 @@ fn token_files_are_per_workspace() {
     assert_eq!(files.iter().filter(|f| f.starts_with("same-name-") && f.ends_with(".token")).count(), 2, "{files:?}");
     assert!(!appdata.join("seogo").exists(), "nothing in the shared folder");
 }
+
+/// H5: a person's edit between two seogo writes of the same file is not
+/// swept into the commit, even though the last write starts from it.
+#[test]
+fn commit_skips_files_a_person_changed_between_two_seogo_writes() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let head = git(fx.root(), &["rev-parse", "HEAD"]);
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+    let upd = |text: &str| {
+        let docs = serde_json::json!({"NOTES.md": text}).as_object().unwrap().clone();
+        write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
+    };
+    upd("# Notes\n\nfirst seogo write\n");
+    fx.write("people/0001-ada/NOTES.md", "# Notes\n\nfirst seogo write\nand a person's private line\n");
+    upd("# Notes\n\nfirst seogo write\nand a person's private line\nsecond seogo write\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["files"].as_array().unwrap().is_empty(), "{r}");
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("between two seogo writes"), "{r}");
+    assert_eq!(git(fx.root(), &["rev-parse", "HEAD"]), head);
+    // still held on the next run
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("between two seogo writes"), "{r}");
+    // once the person commits the file it is no longer pending
+    git(fx.root(), &["add", "people/0001-ada/NOTES.md"]);
+    git(fx.root(), &["commit", "-q", "-m", "by hand"]);
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["skipped"].as_array().unwrap().is_empty(), "{r}");
+}
+
+/// H5: different content staged in the real index for a seogo file is
+/// neither committed nor thrown away by the index reset.
+#[test]
+fn commit_keeps_other_content_staged_in_the_index() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+    let seogo_text = "# Notes\n\nseogo wrote this.\n";
+    let docs = serde_json::json!({"NOTES.md": seogo_text}).as_object().unwrap().clone();
+    write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
+    // a person stages other content, then puts seogo's back in the working tree
+    fx.write("people/0001-ada/NOTES.md", "staged by a person\n");
+    git(fx.root(), &["add", "people/0001-ada/NOTES.md"]);
+    fx.write("people/0001-ada/NOTES.md", seogo_text);
+    let staged = git(fx.root(), &["ls-files", "-s", "people/0001-ada/NOTES.md"]);
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["files"].as_array().unwrap().is_empty(), "{r}");
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("staged"), "{r}");
+    assert_eq!(git(fx.root(), &["ls-files", "-s", "people/0001-ada/NOTES.md"]), staged, "the index is untouched");
+    // seogo's own content staged by a person is fine to commit
+    git(fx.root(), &["add", "people/0001-ada/NOTES.md"]);
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+    assert_eq!(git(fx.root(), &["status", "--porcelain", "--", "people/0001-ada/NOTES.md"]), "");
+}
+
+/// H5: an edit that lands after the content check and before `git add` is
+/// not committed: what git added must be what was checked.
+#[test]
+fn commit_refuses_content_changed_while_committing() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let head = git(fx.root(), &["rev-parse", "HEAD"]);
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+    let docs = serde_json::json!({"NOTES.md": "seogo\n"}).as_object().unwrap().clone();
+    write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
+    let p = fx.root().join("people/0001-ada/NOTES.md");
+    seogo::txn::fault::on("commit_before_add", move || std::fs::write(&p, "a person, just in time\n").unwrap());
+    let e = write::commit(&fx.ws, false).unwrap_err();
+    assert!(e.contains("changed while it was being committed"), "{e}");
+    assert_eq!(git(fx.root(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(fx.read("people/0001-ada/NOTES.md"), "a person, just in time\n");
+}

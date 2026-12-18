@@ -68,15 +68,25 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     for f in &held {
         warnings.push(format!("{f} has uncommitted changes; commit them first, then sync updates its seogo block"));
     }
+    let commit = crate::write::commit(ws, dry_run)?;
+    let mut blocks = blocks;
     if !dry_run && !blocks.is_empty() {
-        crate::setup::ensure_blocks_in(ws, &blocks)?;
+        // from the update to the commit under the write lock; a file a person
+        // changed meanwhile is held, and the commit takes exactly what was written
+        let _lock = crate::txn::write_lock(&root)?;
+        let now = dirty(&root)?;
+        let (late, ok): (Vec<String>, Vec<String>) = blocks.into_iter().partition(|f| now.contains(f) || untracked_with_content(f));
+        for f in &late {
+            warnings.push(format!("{f} changed while syncing; commit it first, then sync updates its seogo block"));
+        }
+        let written = crate::setup::ensure_blocks_in(ws, &ok)?;
+        blocks = written.iter().map(|(f, _)| f.clone()).collect();
+        if !written.is_empty() {
+            let files: Vec<(String, Option<Vec<u8>>)> = written.into_iter().map(|(f, t)| (f, Some(t.into_bytes()))).collect();
+            crate::write::commit_paths(&root, &files, "seogo: update the managed .gitignore/.gitattributes blocks\n")?;
+        }
     }
     let attrs = !blocks.is_empty();
-    let commit = crate::write::commit(ws, dry_run)?;
-    if attrs && !dry_run {
-        let _lock = crate::txn::write_lock(&root)?;
-        crate::write::commit_paths(&root, &blocks, "seogo: update the managed .gitignore/.gitattributes blocks\n")?;
-    }
     // in a dry run seogo's own files are not committed yet
     let pending: Vec<String> = commit["files"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
     let left: Vec<String> = dirty(&root)?.into_iter().filter(|f| !(dry_run && (pending.contains(f) || blocks.contains(f)))).collect();

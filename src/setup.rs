@@ -454,26 +454,32 @@ fn listed_before(root: &Path) -> std::collections::HashMap<String, Vec<String>> 
 
 /// Bring both managed blocks up to date; returns the files that changed (or would).
 pub fn ensure_blocks(ws: &Workspace, dry_run: bool) -> Result<Vec<String>, String> {
-    ensure_some(ws, dry_run, None)
+    Ok(ensure_some(ws, dry_run, None)?.into_iter().map(|(f, _)| f).collect())
 }
 
 /// Like `ensure_blocks`, writing only `files` (".gitignore", ".gitattributes").
-pub fn ensure_blocks_in(ws: &Workspace, files: &[String]) -> Result<Vec<String>, String> {
+/// Returns each changed file with the content written.
+pub fn ensure_blocks_in(ws: &Workspace, files: &[String]) -> Result<Vec<(String, String)>, String> {
     ensure_some(ws, false, Some(files))
 }
 
-fn ensure_some(ws: &Workspace, dry_run: bool, only: Option<&[String]>) -> Result<Vec<String>, String> {
+fn ensure_some(ws: &Workspace, dry_run: bool, only: Option<&[String]>) -> Result<Vec<(String, String)>, String> {
     let cfg = ws.config()?;
     let setup = load(&ws.root)?;
     let (ignore, attrs) = blocks(ws, &cfg, setup.as_ref());
     let want = |f: &str| only.is_none_or(|o| o.iter().any(|x| x == f));
     let mut changed = Vec::new();
     // without setup.toml only .gitattributes is managed (.gitignore keeps the init line)
-    if setup.is_some() && want(".gitignore") && crate::gitfiles::ensure(&ws.root, ".gitignore", &ignore, dry_run)? {
-        changed.push(".gitignore".to_string());
+    if setup.is_some()
+        && want(".gitignore")
+        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", &ignore, dry_run)?
+    {
+        changed.push((".gitignore".to_string(), t));
     }
-    if want(".gitattributes") && crate::gitfiles::ensure(&ws.root, ".gitattributes", &attrs, dry_run)? {
-        changed.push(".gitattributes".to_string());
+    if want(".gitattributes")
+        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitattributes", &attrs, dry_run)?
+    {
+        changed.push((".gitattributes".to_string(), t));
     }
     Ok(changed)
 }
