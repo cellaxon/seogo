@@ -481,7 +481,7 @@ pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, 
     writable(&w)?;
     let dir = w.page_dir.clone().ok_or("[wiki] page_dir is not set; pages cannot be created")?;
     one_line("title", title)?;
-    crate::tools::refuse_secrets(&format!("{title}\n{body}"), &s.cfg.settings.secret_patterns)?;
+    crate::tools::refuse_secrets(&format!("{title}\n{body}"), &s.cfg.settings)?;
     let slug = slug.map(String::from).unwrap_or_else(|| slugify(title));
     if slug.is_empty() || slug.contains(['/', '\\', '.']) {
         return Err("invalid slug".into());
@@ -511,7 +511,7 @@ pub fn page_update(ws: &Workspace, key: &str, text: &str, o: &WriteOpts) -> Resu
     if w.index.as_ref() == Some(&path) || w.log.as_ref() == Some(&path) {
         return Err("the index and log pages are maintained by seogo".into());
     }
-    crate::tools::refuse_secrets(text, &s.cfg.settings.secret_patterns)?;
+    crate::tools::refuse_secrets(text, &s.cfg.settings)?;
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(util::normalize_newlines(text).into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title_of(text, &n.get_str("_stem")))], &[])?;
@@ -550,7 +550,7 @@ pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&st
     writable(&w)?;
     let raw = w.raw_dir.clone().ok_or("[wiki] raw_dir is not set; ingest is disabled")?;
     one_line("title", title)?;
-    crate::tools::refuse_secrets(&format!("{title}\n{content}"), &s.cfg.settings.secret_patterns)?;
+    crate::tools::refuse_secrets(&format!("{title}\n{content}"), &s.cfg.settings)?;
     let slug = slugify(title);
     if slug.is_empty() {
         return Err("the title needs at least one letter or digit".into());

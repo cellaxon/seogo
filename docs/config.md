@@ -62,6 +62,7 @@ ends and bundle targets name a known type (or the memory, resource or wiki node 
 | `utc_offset_hours` | integer | `0` | Time zone used for "today" (e.g. `no_future` event checks). |
 | `exclude` | array of strings | `[".git", "target", "node_modules"]` | Directory names never walked. Setting it replaces the default list. |
 | `secret_patterns` | array of regexes | `[]` | Extra regexes for text that must never be stored in memory entries or wiki pages (e.g. the word for "password" in your language). Built-in patterns cover common keys and tokens. |
+| `secret_builtin` | bool | `true` | Use the built-in patterns: GitHub, GitLab, `sk-`, Slack, Google and AWS keys, private keys, JWTs, bearer tokens, `password: <6+ characters>` and card numbers that pass the Luhn check. The error names the pattern and the character where it matched. Set `false` only if they refuse text you need to store; `secret_patterns` still apply. |
 | `protected_paths` | array of strings | `[]` | Paths no store (e.g. a memory store, a migration target) may live in, such as folders owned by other tools. |
 | `snippet_chars` | integer | `240` | Maximum characters of a search snippet. |
 | `instructions` | string | `""` | Text appended to the server instructions shown to MCP clients. |

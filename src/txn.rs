@@ -220,7 +220,8 @@ impl Plan {
             s.push_str(&f.after.as_ref().map(|a| sha256(&self.masked(a))).unwrap_or_default());
             s.push('\n');
         }
-        format!("{:016x}", util::fnv64(s.as_bytes()))
+        // 128 bits of SHA-256: two different plans never share a code
+        sha256(s.as_bytes())[..32].to_string()
     }
 
     fn masked(&self, data: &[u8]) -> Vec<u8> {

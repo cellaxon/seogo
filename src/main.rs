@@ -274,18 +274,33 @@ fn approve_interactive(ws: &Workspace, code: &str) -> Result<i32, String> {
         return Err("seogo approve must be run by a person in an interactive terminal".into());
     }
     let p = seogo::approval::load(&ws.root, code)?;
-    println!("Change waiting for approval: {}", p.gate);
-    println!("  targets: {}", p.targets.join(", "));
-    println!("  asked by: {} in room {} at {}", if p.actor.is_empty() { "-" } else { &p.actor }, if p.room.is_empty() { "-" } else { &p.room }, p.created);
+    // everything shown comes from the agent's request: control characters
+    // could hide or rewrite what the person reads
+    let clean = seogo::approval::printable;
+    println!("Change waiting for approval: {}", clean(&p.gate));
+    println!("  targets: {}", clean(&p.targets.join(", ")));
+    println!(
+        "  asked by: {} in room {} at {}",
+        if p.actor.is_empty() { "-".into() } else { clean(&p.actor) },
+        if p.room.is_empty() { "-".into() } else { clean(&p.room) },
+        clean(&p.created)
+    );
+    let mut truncated = false;
     for f in p.preview.as_array().into_iter().flatten() {
-        println!("\n--- {} ({})", f["path"].as_str().unwrap_or(""), f["action"].as_str().unwrap_or(""));
-        print!("{}", f["diff"].as_str().unwrap_or(""));
+        println!("\n--- {} ({})", clean(f["path"].as_str().unwrap_or("")), clean(f["action"].as_str().unwrap_or("")));
+        let d = f["diff"].as_str().unwrap_or("");
+        truncated |= d.ends_with("(diff truncated)\n");
+        print!("{}", clean(d));
+    }
+    if truncated {
+        println!("\nWARNING: a diff above is cut short; the rest of the change is not shown. Type \"yes\" in full to approve it anyway.");
     }
     print!("\nApprove this change? [y/N] ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
-    if !matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+    let answer = line.trim().to_lowercase();
+    if !(answer == "yes" || (!truncated && answer == "y")) {
         println!("Not approved.");
         return Ok(1);
     }

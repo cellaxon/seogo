@@ -8,8 +8,10 @@
 //! and expires after [`TTL_SECS`].
 //!
 //! Limits: this is a guard against mistakes and agents acting on their own, not
-//! a security boundary. Anyone who can use this PC's terminal, or an agent
-//! that is given a real terminal (a pseudo-terminal), can approve.
+//! a security boundary. Anyone who can use this PC's terminal, an agent that
+//! is given a real terminal (a pseudo-terminal), or an agent that can write
+//! files in the workspace (it can edit the pending approval under
+//! `.seogo/local/approvals/`) can approve.
 
 use crate::util;
 use serde::{Deserialize, Serialize};
@@ -95,6 +97,12 @@ pub fn approve(root: &Path, confirm: &str) -> Result<Pending, String> {
     let path = file(root, confirm)?;
     std::fs::write(&path, serde_json::to_string_pretty(&p).unwrap()).map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
     Ok(p)
+}
+
+/// Text safe to print on a terminal: control characters (escape sequences,
+/// carriage returns, ...) are shown as `\u{..}`; newlines and tabs stay.
+pub fn printable(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect()
 }
 
 /// Use an approval (once). Errors when it is missing, expired or not approved.

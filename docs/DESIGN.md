@@ -125,8 +125,11 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
   `seogo approve <code>` in an interactive terminal, reads the diff and answers y; the agent
   then calls again with `confirm=<code>`. Resending the code alone is refused. Each approval
   is bound to its operation, used once and expires after 30 minutes. This guards against
-  mistakes and agents acting alone; it is not a security boundary (anyone at this PC's
-  terminal, or an agent given a real terminal, can approve). `approval = "code"` keeps the
+  mistakes and agents acting alone; it is not a security boundary: anyone at this PC's
+  terminal, an agent given a real terminal, or an agent that can write files in the workspace
+  (it can edit the pending approval file) can approve. `seogo approve` shows control
+  characters as `\u{..}` so a diff cannot hide what it changes, and asks for a full "yes" when
+  a diff is cut short. Codes are 128 bits of SHA-256 over the plan. `approval = "code"` keeps the
   simpler resend-the-code flow for setups without a terminal.
 - Event logs are only ever appended to.
 - Paths are resolved inside the workspace; `..`, absolute paths and symlinks are refused.

@@ -332,26 +332,63 @@ fn items_json(items: &[MemoryItem]) -> Value {
     json!({"count": items.len(), "items": items})
 }
 
-/// Secrets are never stored.
-pub fn refuse_secrets(text: &str, extra: &[String]) -> Result<(), String> {
-    static BUILTIN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"(?i)ghp_[a-z0-9]{20,}|github_pat_|gl(?:pat|dt|rt)-[a-z0-9_-]{20,}",
-            r"|sk-(?:ant-|proj-)?[a-z0-9_-]{20,}|xox[abprs]-[a-z0-9-]{10,}|aiza[0-9a-z_-]{35}",
-            r"|akia[0-9a-z]{16}|-----begin [a-z ]*private key",
-            r"|\beyj[a-z0-9_-]{8,}\.eyj[a-z0-9_-]{8,}\.[a-z0-9_-]+",
-            r"|\bbearer\s+[a-z0-9._~+/=-]{20,}",
-            r"|password\s*[:=]\s*\S|\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b"
+/// Built-in secret patterns: (name, regex). Prefixes that services always
+/// write in one letter case are matched case-sensitively, and every pattern
+/// starts at a word boundary, so "risk-management-..." is not an `sk-` key.
+const SECRET_PATTERNS: &[(&str, &str)] = &[
+    ("GitHub token", r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+    ("GitLab token", r"\bgl(?:pat|dt|rt)-[A-Za-z0-9_-]{20,}"),
+    ("API key (sk-)", r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}"),
+    ("Slack token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+    ("Google API key", r"\bAIza[0-9A-Za-z_-]{35}"),
+    ("AWS access key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
+    ("JWT", r"\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+"),
+    ("bearer token", r"(?i)\bbearer\s+[a-z0-9._~+/=-]{20,}"),
+    ("password", r"(?i)\b(?:password|passwd|pwd)\s*[:=]\s*\S{6,}"),
+];
+
+/// Secrets are never stored. `settings.secret_builtin = false` turns the
+/// built-in patterns off; `settings.secret_patterns` are always used. The
+/// error names the pattern and where it matched, so the caller can fix the
+/// text.
+pub fn refuse_secrets(text: &str, settings: &crate::config::Settings) -> Result<(), String> {
+    static BUILTIN: std::sync::LazyLock<Vec<(&str, regex::Regex)>> =
+        std::sync::LazyLock::new(|| SECRET_PATTERNS.iter().map(|(n, p)| (*n, regex::Regex::new(p).unwrap())).collect());
+    static CARD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b\d{4}(?:[- ]?\d{4}){3}\b").unwrap());
+    let refuse = |name: &str, at: usize| {
+        Err(format!(
+            "refused: the text looks like a secret ({name}, at character {}); remove it or, if it is ordinary text, see settings.secret_builtin",
+            text[..at].chars().count()
         ))
-        .unwrap()
-    });
-    let re = &*BUILTIN;
-    let hit = re.is_match(text) || extra.iter().any(|p| regex::Regex::new(p).map(|r| r.is_match(text)).unwrap_or(false));
-    if hit { Err("refused: the text looks like a secret (password, key, token or card number)".into()) } else { Ok(()) }
+    };
+    if settings.secret_builtin {
+        for (name, re) in BUILTIN.iter() {
+            if let Some(m) = re.find(text) {
+                return refuse(name, m.start());
+            }
+        }
+        // a card number passes the Luhn check; an order number usually does not
+        if let Some(m) = CARD.find_iter(text).find(|m| luhn(m.as_str())) {
+            return refuse("card number", m.start());
+        }
+    }
+    for (i, p) in settings.secret_patterns.iter().enumerate() {
+        if let Some(m) = regex::Regex::new(p).ok().and_then(|r| r.find(text)) {
+            return refuse(&format!("settings.secret_patterns[{i}]"), m.start());
+        }
+    }
+    Ok(())
 }
 
-fn secret_patterns(ws: &Workspace) -> Vec<String> {
-    ws.config().map(|c| c.settings.secret_patterns.clone()).unwrap_or_default()
+fn luhn(s: &str) -> bool {
+    let d: Vec<u32> = s.chars().filter_map(|c| c.to_digit(10)).collect();
+    let sum: u32 = d.iter().rev().enumerate().map(|(i, &x)| if i % 2 == 1 { if x * 2 > 9 { x * 2 - 9 } else { x * 2 } } else { x }).sum();
+    sum % 10 == 0
+}
+
+fn secret_settings(ws: &Workspace) -> crate::config::Settings {
+    ws.config().map(|c| c.settings.clone()).unwrap_or_default()
 }
 
 /// Arguments of [`memory_add`].
@@ -368,7 +405,7 @@ pub struct NewMemory<'a> {
 
 pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
     let NewMemory { owner, text, tags, date, expires, source, dry_run } = m;
-    refuse_secrets(text, &secret_patterns(ws))?;
+    refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
     let (owner, target) = memory_owner_exact(ws, owner)?;
     // idempotent: same owner, date and normalised text
@@ -388,7 +425,7 @@ pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
 }
 
 pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool) -> Result<Value, String> {
-    refuse_secrets(text, &secret_patterns(ws))?;
+    refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
     let (new, old) = svc.update_opt(id, text, dry_run)?;
     if dry_run {

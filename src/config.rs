@@ -320,6 +320,10 @@ pub struct Settings {
     /// "password" in your language). Built-in patterns cover common keys.
     #[serde(default)]
     pub secret_patterns: Vec<String>,
+    /// Use the built-in secret patterns (keys, tokens, card numbers). Turn
+    /// off only when they refuse ordinary text you need to store.
+    #[serde(default = "default_true")]
+    pub secret_builtin: bool,
     /// Paths no store may live in (folders owned by other tools).
     #[serde(default)]
     pub protected_paths: Vec<String>,
@@ -337,6 +341,7 @@ impl Default for Settings {
             utc_offset_hours: 0,
             exclude: default_exclude(),
             secret_patterns: Vec::new(),
+            secret_builtin: true,
             protected_paths: Vec::new(),
             snippet_chars: default_snippet(),
             instructions: String::new(),
