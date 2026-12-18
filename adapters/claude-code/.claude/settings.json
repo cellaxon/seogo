@@ -1,0 +1,11 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          { "type": "command", "command": "seogo bundle --format markdown", "timeout": 30 }
+        ]
+      }
+    ]
+  }
+}

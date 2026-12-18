@@ -226,3 +226,9 @@ pub fn norm(s: &str) -> String {
 pub fn is_blank(s: &str) -> bool {
     s.trim().is_empty()
 }
+
+/// Path for messages: without the Windows verbatim prefix.
+pub fn display_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}

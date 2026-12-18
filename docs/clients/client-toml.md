@@ -1,0 +1,28 @@
+# `.seogo/client.toml`: which workspace and room a project uses
+
+Put this file in the project folder a client works in. `seogo bundle` finds it
+from the current folder upwards. It holds no secrets; tokens are referenced by
+file path and stay outside the repository.
+
+```toml
+workspace = "../notes"        # seogo workspace; relative to this project folder or absolute
+room = "Support"              # default bundle target (a room or session name)
+bundle = "room"               # default bundle name
+# port = 47821                # default: the workspace's [server] port
+# token_file = "%APPDATA%/seogo/token"          # default: the workspace's [server] token_file
+room_token_file = "%APPDATA%/seogo/rooms/support.token"   # this room's write token, if it writes
+```
+
+* `seogo bundle` with no arguments prints `bundle` for `room`.
+* `seogo bundle --format json` prints `{"name", "target", "text"}` for hooks
+  that need JSON.
+* `seogo bundle --with-room-token` appends the room and its token as an HTML
+  comment, so an agent can pass them to write tools. Use it only where the
+  client keeps the transcript local.
+* Room tokens: `seogo token --room <name>` creates or prints a room's token
+  (rooms must be listed in `[[permissions.rooms]]`). Save it to the file named
+  by `room_token_file`.
+
+Room tokens stop mistakes and wrong claims ("I am the HR room"). They are not
+a security boundary against programs running as the same user, which can read
+the token files.

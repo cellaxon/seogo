@@ -32,8 +32,12 @@ Design rules:
 - **Read-only by default.** Every write path is opt-in per type, per document and per caller.
 - **Safe writes.** Dry run, allow-lists, atomic multi-file transactions, conflict detection,
   an audit log, archive-instead-of-delete.
-- **No surprises.** The server never runs shell commands, never touches git, never uses the
-  network beyond its own loopback listener. Git commits are a separate CLI command.
+- **No surprises.** The server never runs a shell, never uses the network beyond its own
+  loopback listener, and touches git only for the opt-in daily commit (`[commit.schedule]`).
+  Hooks (`[hooks]`) are opt-in argv commands. Everything else that changes a repository is a
+  separate CLI command.
+- **Client-neutral core.** The crate, server and CLI know no client by name; client
+  integrations are templates and documents under `adapters/` and `docs/clients/` (section 8).
 
 ## 2. Core
 
@@ -143,8 +147,12 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 
 - Transports: Streamable HTTP on `127.0.0.1` (shared, one per machine and workspace) and stdio
   (development, tests, single-client setups).
-- Auth: random token generated on first start, stored outside the workspace; accepted as a URL
-  path segment (`/mcp/<token>`) for clients that can only store a URL, or as a Bearer header.
+- Auth: random token generated on first start, stored outside the workspace; part of every
+  URL (`/mcp/<token>`, `/health/<token>`, `/bundle/<token>`) so clients that can only store a
+  URL work. Wrong tokens get 404.
+- `GET /bundle/<token>?name=&target=&people=&include=&workspace=` returns a bundle as text; the
+  `seogo bundle` CLI asks it first and reads the files itself when no server answers (the
+  output is identical either way).
 - Single instance per workspace: exclusive lock file + port bind check.
 - Concurrency: one process; reads use an immutable snapshot, writes go through one queue.
   File locks and hash checks remain for writers outside the server (CLI, humans).
@@ -155,10 +163,14 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 
 ### 2.10 Git
 
-`seogo commit [--dry-run]` (CLI only): commits exactly the paths seogo changed since the last
+`seogo commit [--dry-run]` (CLI, or the server's opt-in daily schedule): commits exactly the paths seogo changed since the last
 commit point (from the audit log) with `git commit --only`, skips files that were edited by
 someone else afterwards (hash differs from the audit log), refuses during merge/rebase or on a
 detached HEAD, and writes a message summarised from the audit log. It never pushes.
+
+Daily run, pick one: `[commit.schedule] enabled = true, at = "HH:MM"` (the HTTP server runs it,
+logs `scheduled_commit` in the audit log, then runs `[hooks] on_commit`), an OS scheduler (Task
+Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's automation.
 
 ## 3. Context layer
 
@@ -267,3 +279,24 @@ CLI: `seogo serve [--http|--stdio]`, `seogo check`, `seogo bundle`, `seogo impor
 - A leak check (local paths, tokens, e-mail addresses, non-fixture non-English text, and an
   optional private deny-list file) runs in CI and before every commit.
 - CI builds and tests on Windows, macOS and Linux.
+
+## 8. Clients and dependency map
+
+Clients connect over MCP (HTTP or stdio) or use the CLI. Each adapter (`adapters/<client>/`,
+guide in `docs/clients/`) covers the same four things: connect, session-start injection,
+identity (room/session), scheduling.
+
+| Feature | Core | Generic mechanism | Orca adapter | Other adapters | Works without Orca? |
+|---|---|---|---|---|---|
+| Read tools, search, bundle | MCP tools | `seogo bundle` CLI | `orca bot tools add <url>` | MCP config per client | yes |
+| Session-start context | bundle | `seogo bundle` in any hook or instruction | rule in AGENTS.md / room file (no hook) | Claude Code `SessionStart` hook; AGENTS.md, GEMINI.md, rules files | yes |
+| Room / session identity | `room`, `room_token`, `actor` arguments | `.seogo/client.toml` + room token file, `seogo token --room` | room name = chat title, token read via `seogo token --room` | `.seogo/client.toml`, `--with-room-token` | yes |
+| Write permissions | roles, room grants, confirmation gates | `[permissions]` | same | same | yes |
+| Memory | memory tools, two backends | `seogo import/export/migrate`, `memory review` | weekly review in an automation | OS scheduler or by hand | yes |
+| Daily commit | `seogo commit` | `[commit.schedule]`, OS scheduler | Orca automation (schedule off) | Task Scheduler, cron, launchd | yes |
+| Notifications | — | `[hooks] on_commit`, `on_change` (argv) | automation posts the result to a chat | any command (notify-send, mail script) | yes |
+| Autostart | — | `seogo service install` prints the OS command | same | same | yes |
+| Protected folders | `settings.protected_paths` | config | lists the client's own state folders | same | yes |
+
+The CI job runs with no agent client on `PATH` and fails if one is found.
+

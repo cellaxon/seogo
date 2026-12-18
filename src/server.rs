@@ -714,11 +714,11 @@ pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
     std::fs::create_dir_all(lock_dir()).map_err(|e| e.to_string())?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|e| e.to_string())?;
     if lock.try_lock().is_err() {
-        return Err(format!("a seogo server is already running for {} (see `seogo status`)", ws.root.display()));
+        return Err(format!("a seogo server is already running for {} (see `seogo status`)", crate::util::display_path(&ws.root)));
     }
     let token = load_or_create_token(&cfg.server.token_file)?;
     let started = crate::util::now_rfc3339();
-    std::fs::write(&info_path, json!({"pid": std::process::id(), "port": port, "workspace": ws.root.to_string_lossy(), "started": started}).to_string()).map_err(|e| e.to_string())?;
+    std::fs::write(&info_path, json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started}).to_string()).map_err(|e| e.to_string())?;
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
         let ws2 = ws.clone();
@@ -732,7 +732,7 @@ pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
                     Ok(s) => (true, json!({"nodes": s.graph.nodes.len(), "load_ms": s.load_ms as u64, "loaded_at": s.loaded_at})),
                     Err(e) => (false, json!({"error": e})),
                 };
-                axum::Json(json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": ws.root.to_string_lossy(), "pid": std::process::id(), "started": started, "graph": detail}))
+                axum::Json(json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": crate::util::display_path(&ws.root), "pid": std::process::id(), "started": started, "graph": detail}))
             }
         };
         let ws4 = ws.clone();
@@ -749,7 +749,7 @@ pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
             eprintln!("seogo: daily commit scheduled at {}", cfg.commit.schedule.as_ref().unwrap().at);
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
-        eprintln!("seogo serving {} on http://127.0.0.1:{port}/mcp/<token> (token in {})", ws.root.display(), perms::expand(&cfg.server.token_file));
+        eprintln!("seogo serving {} on http://127.0.0.1:{port}/mcp/<token> (token in {})", crate::util::display_path(&ws.root), perms::expand(&cfg.server.token_file));
         axum::serve(listener, app)
             .with_graceful_shutdown(async {
                 let _ = tokio::signal::ctrl_c().await;

@@ -1,0 +1,55 @@
+# Orca
+
+Orca is the first adapter. Orca bots call MCP tools; chats (rooms) keep their
+own history, and Orca automations run commands on a schedule.
+
+## Connect
+
+```sh
+seogo --workspace <workspace> serve --http      # or: seogo service install (prints the login-start command)
+seogo --workspace <workspace> token             # prints http://127.0.0.1:<port>/mcp/<token>
+orca bot tools add http://127.0.0.1:<port>/mcp/<token> --name seogo --bot <bot>
+```
+
+`orca bot tools add` takes a URL only (no headers), which is why the token is
+part of the path. The server listens on 127.0.0.1 only.
+
+## Session start
+
+Orca has no session-start hook for chats. Put the rule in the workspace's
+`AGENTS.md` (or the room file the chat reads): "call `bundle` with this
+room's name once at the start; if the tool fails, read the files as before".
+The room name is the chat title.
+
+## Identity
+
+Every write tool takes `room`, `room_token` and `actor`. Give each writing
+chat its token:
+
+1. list the room in `[[permissions.rooms]]`;
+2. `seogo token --room <room>` creates the token in the user-level
+   `room_tokens_file` (never in the repository);
+3. the room's instructions say where to read it (for example "run
+   `seogo token --room <room>` and pass the value as `room_token`").
+
+Chats that are not listed get `default_role` (for example read + memory).
+
+## Daily commit
+
+Use an Orca automation instead of the built-in scheduler (keep
+`[commit.schedule]` off):
+
+```
+command: seogo --workspace <workspace> commit
+schedule: daily 23:30
+report: post the JSON result (commit, files, skipped) to the owner's chat
+```
+
+## Limits and fallbacks
+
+* No hook: if a chat forgets to call `bundle`, it reads files the old way;
+  the room rule makes the call the first step.
+* Bot tool timeouts: `bundle` answers in tens of milliseconds once the
+  server is warm (first load a few hundred).
+* Without Orca the same workspace works with any other adapter; nothing in
+  seogo depends on Orca.

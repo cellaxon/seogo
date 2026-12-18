@@ -1,0 +1,2 @@
+# Daily seogo commit at 23:30 local time (crontab -e). Never pushes.
+30 23 * * * cd /path/to/workspace && seogo commit >> .seogo/commit.log 2>&1

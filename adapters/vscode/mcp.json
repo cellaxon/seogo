@@ -1,0 +1,11 @@
+{
+  "inputs": [
+    { "type": "promptString", "id": "seogo-token", "description": "seogo token (seogo token)", "password": true }
+  ],
+  "servers": {
+    "seogo": {
+      "type": "http",
+      "url": "http://127.0.0.1:47821/mcp/${input:seogo-token}"
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "seogo": {
+      "command": "seogo",
+      "args": ["--workspace", "/path/to/workspace", "serve"]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+# Copy into ~/.codex/config.toml (or a project .codex/config.toml where supported).
+# stdio: Codex starts its own seogo process (no token needed).
+[mcp_servers.seogo]
+command = "seogo"
+args = ["--workspace", "/path/to/workspace", "serve"]
+
+# Shared HTTP server instead (replace TOKEN with the output of `seogo token`;
+# keep this in your user config, never in a repository):
+# [mcp_servers.seogo]
+# url = "http://127.0.0.1:47821/mcp/TOKEN"

@@ -2,7 +2,56 @@
 
 **A general-purpose context server, multi-persona manager and LLM wiki over plain files — served to agents over MCP.**
 
-> Status: design draft. See [docs/DESIGN.md](docs/DESIGN.md). Not ready for use yet.
+> Status: pre-release (0.1). Interfaces may still change.
+
+## Quick start
+
+**1. Install** (no admin rights; checksums are verified)
+
+```sh
+# macOS / Linux
+curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
+```
+
+```powershell
+# Windows
+irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
+```
+
+Or build from source: `cargo install --locked --path .`
+
+**2. Describe your folder** (asks a few questions, writes `seogo.toml`; read-only by default)
+
+```sh
+cd my-notes
+seogo init
+seogo check                       # loads everything and runs the checks
+```
+
+**3. Serve** — pick one
+
+* Shared HTTP server (one per workspace, many clients):
+
+  ```sh
+  seogo serve --http              # 127.0.0.1 only
+  seogo token                     # prints http://127.0.0.1:47821/mcp/<token>
+  seogo service install           # prints the command that starts it at login
+  ```
+
+* stdio (the client starts seogo itself): `seogo --workspace <folder> serve`
+
+**4. Connect a client** — Claude Code, Codex, Gemini CLI, Antigravity, Cursor,
+VS Code, Claude Desktop, Orca: see [docs/clients](docs/clients/README.md) and the
+templates in [adapters/](adapters/). For example, Claude Code over HTTP:
+
+```sh
+claude mcp add --scope project --transport http seogo "http://127.0.0.1:47821/mcp/\${SEOGO_TOKEN}"
+```
+
+Any client can also get the session context without MCP: `seogo bundle` prints
+it (from the running server, or straight from the files) — ideal for a
+session-start hook. A project's room and workspace go in
+[`.seogo/client.toml`](docs/clients/client-toml.md).
 
 seogo loads a folder of Markdown, JSONL, TOML and YAML files into an in-memory graph and lets
 agents fetch exactly the context they need in one call. The files stay the source of truth.
@@ -26,8 +75,23 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   transactions, conflict detection, audit log, archive instead of delete.
 - **Configuration, not code** — node types, folder layout, relations, checks, bundles and
   templates are defined in `seogo.toml`.
-- **Local and private** — one shared server per machine on `127.0.0.1` (Streamable HTTP) or
-  stdio; no shell, no network, no git inside the server. `seogo commit` is a separate command.
+- **Local and private** — one shared server per workspace on `127.0.0.1` (Streamable HTTP) or
+  stdio; no outbound network. Git runs only in `seogo commit` (by hand, from an OS scheduler,
+  or from the opt-in built-in daily schedule); notification hooks are opt-in commands.
+- **Client-neutral** — the core knows no client; integrations are templates in `adapters/`.
+
+## Commands
+
+```
+seogo [--workspace DIR] [--config FILE] <command>
+  serve [--http|--stdio] [--port N]   status   token [--room NAME]   check
+  bundle [name] [target] [--room R] [--format markdown|json] [--direct]
+  get <id>   search <text>   aliases
+  import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
+  memory review [--days N]   commit [--dry-run]   init   service install|uninstall
+```
+
+Design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ## License
 

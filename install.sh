@@ -1,0 +1,73 @@
+#!/usr/bin/env sh
+# seogo installer for macOS and Linux. No root needed.
+#
+#   curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
+#   sh install.sh [--version v0.1.0] [--dir ~/.local/bin] [--base URL_OR_DIR]
+#
+# Downloads seogo-<target>.tar.gz and SHA256SUMS from GitHub Releases (or from
+# --base, which may be a local folder), verifies the checksum, and installs the
+# binary into --dir (default: $SEOGO_INSTALL_DIR or ~/.local/bin).
+set -eu
+
+version="${SEOGO_VERSION:-latest}"
+dir="${SEOGO_INSTALL_DIR:-$HOME/.local/bin}"
+base="${SEOGO_BASE_URL:-https://github.com/cellaxon/seogo/releases}"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --version) version="$2"; shift 2 ;;
+    --dir) dir="$2"; shift 2 ;;
+    --base) base="$2"; shift 2 ;;
+    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+done
+
+os="$(uname -s)"; arch="$(uname -m)"
+case "$os" in
+  Linux) os_t=unknown-linux-gnu ;;
+  Darwin) os_t=apple-darwin ;;
+  *) echo "unsupported OS $os (use install.ps1 on Windows)" >&2; exit 1 ;;
+esac
+case "$arch" in
+  x86_64|amd64) arch_t=x86_64 ;;
+  arm64|aarch64) arch_t=aarch64 ;;
+  *) echo "unsupported CPU $arch" >&2; exit 1 ;;
+esac
+target="$arch_t-$os_t"
+asset="seogo-$target.tar.gz"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+fetch() { # fetch <name> <dest>
+  if [ -d "$base" ]; then cp "$base/$1" "$2"; return; fi
+  if [ "$version" = latest ]; then url="$base/latest/download/$1"; else url="$base/download/$version/$1"; fi
+  if command -v curl >/dev/null 2>&1; then curl -fsSL "$url" -o "$2"
+  else wget -qO "$2" "$url"; fi
+}
+
+echo "seogo: downloading $asset ($version)"
+fetch "$asset" "$tmp/$asset"
+fetch SHA256SUMS "$tmp/SHA256SUMS"
+
+expected="$(grep -E " \*?$asset\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -n 1)"
+[ -n "$expected" ] || { echo "no checksum for $asset in SHA256SUMS" >&2; exit 1; }
+if command -v sha256sum >/dev/null 2>&1; then actual="$(sha256sum "$tmp/$asset" | awk '{print $1}')"
+else actual="$(shasum -a 256 "$tmp/$asset" | awk '{print $1}')"; fi
+if [ "$expected" != "$actual" ]; then
+  echo "checksum mismatch for $asset: expected $expected, got $actual" >&2
+  exit 1
+fi
+echo "seogo: checksum ok"
+
+tar xzf "$tmp/$asset" -C "$tmp"
+mkdir -p "$dir"
+cp "$tmp/seogo-$target/seogo" "$dir/seogo.new"
+chmod +x "$dir/seogo.new"
+mv -f "$dir/seogo.new" "$dir/seogo"
+echo "seogo: installed $("$dir/seogo" --version) to $dir/seogo"
+case ":$PATH:" in
+  *":$dir:"*) ;;
+  *) echo "seogo: add $dir to your PATH, e.g. echo 'export PATH=\"$dir:\$PATH\"' >> ~/.profile" ;;
+esac
+echo "next: seogo init, then seogo serve --http (see README)"
