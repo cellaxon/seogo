@@ -548,6 +548,11 @@ fn fail(e: String) -> String {
     error_json(&e)
 }
 
+/// A tool result with `isError` and the JSON error as its text.
+fn tool_error(message: &str) -> rmcp::model::CallToolResponse {
+    rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error_json(message))]).into()
+}
+
 /// Keep `items` within offset/limit/max_bytes; add count, truncated and next.
 fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: usize, tool: &str) -> Value {
     let arr = v[key].as_array().cloned().unwrap_or_default();
@@ -1167,12 +1172,15 @@ impl ServerHandler for Seogo {
         let name = request.name.to_string();
         let bound_role = self.bound_role(&context.extensions);
         if self.tool_router.get(&name).is_none() || !self.visible(&name, bound_role.as_deref()) {
-            return Err(rmcp::ErrorData::invalid_params(
-                error_json(&format!("tool {name} is not available here (not configured, or not allowed for this connection)")),
-                None,
-            ));
+            // an unknown tool is a protocol error; the structured error rides in `data`
+            let msg = format!("tool {name} is not available here (not configured, or not allowed for this connection)");
+            let data = serde_json::from_str::<Value>(&error_json(&msg)).ok();
+            return Err(rmcp::ErrorData::invalid_params(msg, data));
         }
-        let bound = self.bound_identity(&context.extensions).map_err(|e| rmcp::ErrorData::invalid_request(error_json(&e), None))?;
+        let bound = match self.bound_identity(&context.extensions) {
+            Ok(b) => b,
+            Err(e) => return Ok(tool_error(&e)),
+        };
         let read_only = self.tool_router.get(&name).and_then(|t| t.annotations.as_ref()).and_then(|a| a.read_only_hint) == Some(true);
         let read_bound = bound.clone();
         if let Some((room, token)) = bound
@@ -1182,7 +1190,7 @@ impl ServerHandler for Seogo {
             for (k, v) in [("room", room), ("room_token", token)] {
                 match args.get(k) {
                     Some(Value::String(x)) if x != &v => {
-                        return Err(rmcp::ErrorData::invalid_params(error_json(&format!("{k} differs from the identity bound to this connection")), None));
+                        return Ok(tool_error(&format!("{k} differs from the identity bound to this connection")));
                     }
                     Some(Value::String(_)) => {}
                     _ => {
@@ -1209,12 +1217,20 @@ impl ServerHandler for Seogo {
         })
         .await;
         match joined {
+            // arguments that do not fit the schema come back from the router
+            // as plain text; give them the same JSON shape as every other error
+            Ok(Ok(rmcp::model::CallToolResponse::Complete(res)))
+                if res.is_error == Some(true)
+                    && res.content.first().and_then(|c| c.as_text()).is_some_and(|t| t.text.starts_with("failed to deserialize parameters")) =>
+            {
+                let text = res.content[0].as_text().map(|t| t.text.clone()).unwrap_or_default();
+                Ok(tool_error(&format!("invalid arguments: {}", text.trim_start_matches("failed to deserialize parameters:").trim())))
+            }
             Ok(r) => r,
-            Err(e) if e.is_panic() => Err(rmcp::ErrorData::internal_error(
-                error_json(&format!("internal error in {name} (panic); a partial write, if any, is rolled back by the next write; see the server log")),
-                None,
-            )),
-            Err(e) => Err(rmcp::ErrorData::internal_error(error_json(&format!("{name}: {e}")), None)),
+            Err(e) if e.is_panic() => {
+                Ok(tool_error(&format!("internal error in {name} (panic); a partial write, if any, is rolled back by the next write; see the server log")))
+            }
+            Err(e) => Ok(tool_error(&format!("{name}: {e}"))),
         }
     }
 

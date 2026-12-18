@@ -91,7 +91,7 @@ fn civil_dates_round_trip() {
     }
 }
 
-/// N-18: workspaces with the same folder name get different autostart tasks.
+/// workspaces with the same folder name get different autostart tasks.
 #[test]
 fn task_names_differ_for_same_folder_names() {
     let a = seogo::util::task_name(std::path::Path::new("/a/team ws"));

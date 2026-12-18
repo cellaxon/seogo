@@ -175,7 +175,7 @@ fn http_server_health_bundle_and_single_instance() {
     assert!(e.contains("already running"), "{e}");
 }
 
-// ------------------------------------------------------------------ commit safety (H-3)
+// ------------------------------------------------------------------ commit safety
 
 fn notes(fx: &common::Fx, id: &str, text: &str) {
     let c = common::hr();
@@ -268,7 +268,7 @@ fn rolled_back_writes_are_not_reported() {
     assert_eq!(r["skipped"], serde_json::json!([]), "{r}");
 }
 
-/// M2: positions are remembered by audit entry id; files someone already
+/// positions are remembered by audit entry id; files someone already
 /// committed are not candidates; state lives in .seogo/local.
 #[test]
 fn commit_tracks_audit_ids_and_git_status() {

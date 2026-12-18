@@ -111,7 +111,7 @@ fn markdown_detects_concurrent_file_edit() {
     assert!(std::fs::read_to_string(&path).unwrap().contains("edited by hand"));
 }
 
-/// H4: small format differences are accepted; a broken file is reported and
+/// small format differences are accepted; a broken file is reported and
 /// skipped while every other entry still loads.
 #[test]
 fn markdown_tolerates_small_differences_and_isolates_broken_files() {
@@ -488,7 +488,7 @@ fn markdown_legacy_files_must_be_utf8() {
     assert!(items.is_empty() && problems.iter().any(|p| p.contains("UTF-8")), "{problems:?}");
 }
 
-/// N-13: the cached memory service follows every memory setting, not only
+/// the cached memory service follows every memory setting, not only
 /// the backend and path.
 #[test]
 fn memory_service_follows_changed_settings() {

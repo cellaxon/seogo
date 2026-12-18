@@ -84,17 +84,17 @@ fn wiki_writes_are_well_formed() {
     let fx = common::fixture();
     let c = common::hr();
     let o = wiki::WriteOpts { caller: &c, dry_run: false, confirm: None };
-    // H-8: frontmatter cannot be injected through the title
+    // frontmatter cannot be injected through the title
     assert!(wiki::page_create(&fx.ws, "Injected\nstatus: archived", "x", None, &o).is_err());
     wiki::page_create(&fx.ws, "Odd: \"quoted\" # title", "x", Some("odd"), &o).unwrap();
     let p = wiki::page_get(&fx.ws, "wiki/pages/odd").unwrap();
     assert_eq!(p["title"], "Odd: \"quoted\" # title", "{p}");
     assert_eq!(p["status"], "active");
-    // H-8: the log links relative to its own folder, so lint finds no broken link there
+    // the log links relative to its own folder, so lint finds no broken link there
     let lint = wiki::lint_ws(&fx.ws, 100).unwrap();
     let broken: Vec<&str> = lint["broken_links"]["items"].as_array().unwrap().iter().map(|b| b["page"].as_str().unwrap()).collect();
     assert!(!broken.contains(&"wiki/log.md"), "{lint}");
-    // H-8: archiving replaces the status key instead of adding a second one
+    // archiving replaces the status key instead of adding a second one
     fx.write("wiki/pages/beta.md", "---\ntitle: Beta\nstatus: active\n---\n\n# Beta\n");
     wiki::page_archive(&fx.ws, "wiki/pages/beta", "old: no\nlonger", &o).unwrap();
     let t = fx.read("wiki/pages/beta.md");

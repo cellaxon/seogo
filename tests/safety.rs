@@ -6,7 +6,7 @@ fn ctx(root: &std::path::Path) -> Context<'_> {
     Context { root, audit_log: ".seogo/audit.jsonl", actor: "t", room: "r", tool: "test", targets: vec![] }
 }
 
-/// C-2: a diff over 20 KB of Korean text must not panic on a char boundary.
+/// a diff over 20 KB of Korean text must not panic on a char boundary.
 #[test]
 fn long_multibyte_diff_does_not_panic() {
     // 3-byte characters; 20000 is not a multiple of 3 so a byte cut lands mid-char
@@ -17,7 +17,7 @@ fn long_multibyte_diff_does_not_panic() {
     assert!(d.len() <= 20100);
 }
 
-/// H-2: when rollback cannot restore a file, the backup is kept and named.
+/// when rollback cannot restore a file, the backup is kept and named.
 #[test]
 fn failed_rollback_keeps_backup() {
     let dir = tempfile::tempdir().unwrap();
@@ -45,7 +45,7 @@ fn failed_rollback_keeps_backup() {
     assert_eq!(txn::leftovers(root).len(), 1);
 }
 
-/// H-2: the audit entry is written before files change, and a rollback is audited.
+/// the audit entry is written before files change, and a rollback is audited.
 #[test]
 fn rollback_is_audited() {
     let dir = tempfile::tempdir().unwrap();
@@ -748,7 +748,7 @@ fn commit_recovers_crashed_transactions_first() {
     assert!(seogo::txn::leftovers(&root).is_empty());
 }
 
-/// N-15: person fields and documents are checked for secrets like memories,
+/// person fields and documents are checked for secrets like memories,
 /// and the built-in patterns cover common service tokens.
 #[test]
 fn person_writes_and_common_tokens_are_refused_as_secrets() {

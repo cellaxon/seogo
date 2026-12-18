@@ -91,7 +91,7 @@ fn stdio_lists_tools_and_answers_reads() {
     for t in ["workspace_types", "node_get", "context_bundle", "memory_add", "node_create", "wiki_lint"] {
         assert!(names.contains(&t), "{t} missing from {names:?}");
     }
-    // H-6: list_types shows wiki and resource types and built-in relations
+    // list_types shows wiki and resource types and built-in relations
     let lt = s.call("workspace_types", json!({})).unwrap();
     let types: Vec<&str> = lt["types"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert!(types.contains(&"page") && types.contains(&"resource"), "{types:?}");
@@ -104,7 +104,7 @@ fn stdio_lists_tools_and_answers_reads() {
     // and the explicit form
     let v = s.call("node_query", json!({"type": "person", "filter": {"all": [{"field": "status", "eq": "active"}, {"field": "team", "eq": "01"}]}})).unwrap();
     assert_eq!(v["count"], 2, "{v}");
-    // H-6: related follows a relation backwards; depth is bounded
+    // related follows a relation backwards; depth is bounded
     let v = s.call("node_related", json!({"id": "01", "type": "room", "relation": "<-in_room"})).unwrap();
     assert_eq!(v["count"], 2, "{v}");
     assert!(v["related"].as_array().unwrap().iter().all(|r| r["direction"] == "in"));
@@ -122,7 +122,7 @@ fn stdio_lists_tools_and_answers_reads() {
 fn stdio_write_permissions() {
     let fx = common::fixture();
     let mut s = Stdio1::start(&fx);
-    // H-1: a listed room without its token cannot write, not even memory
+    // a listed room without its token cannot write, not even memory
     let e = s.call("memory_add", json!({"id": "0001", "text": "x", "room": "HR", "actor": "a"})).unwrap_err();
     assert!(e.contains("room_token"), "{e}");
     // an unlisted room writes memory with the default role
@@ -130,7 +130,7 @@ fn stdio_write_permissions() {
     // but no persona writes
     let e = s.call("node_update", json!({"id": "0001", "docs": {"NOTES.md": "x"}, "room": "Dev", "actor": "a"})).unwrap_err();
     assert!(e.contains("may not"), "{e}");
-    // invalid input fails the same way with and without dry_run (H-4)
+    // invalid input fails the same way with and without dry_run
     let e = s.call("memory_add", json!({"id": "0001", "text": "x", "expires": "tomorrow", "dry_run": true, "room": "Dev", "actor": "a"})).unwrap_err();
     assert!(e.contains("expires"), "{e}");
 }
@@ -138,7 +138,7 @@ fn stdio_write_permissions() {
 #[test]
 fn reads_follow_the_default_role() {
     let fx = common::fixture();
-    // H-1: a role without "read" cannot read
+    // a role without "read" cannot read
     set_config(&fx, "[permissions]\ndefault_role = \"member\"", "[permissions]\ndefault_role = \"nobody\"");
     let cfg = fx.read("seogo.toml") + "\n[[permissions.roles]]\nname = \"nobody\"\ngroups = []\n";
     fx.write("seogo.toml", &cfg);
@@ -229,7 +229,7 @@ fn http_token_in_path_or_bearer_header_and_host_check() {
     let (code, body) = post_init(port, &format!("/mcp/{token}"), &host, None);
     assert_eq!(code, 200, "{body}");
     assert!(body.contains("\"name\":\"seogo\""), "{body}");
-    // H-5: the same through Authorization: Bearer
+    // the same through Authorization: Bearer
     let (code, body) = post_init(port, "/mcp", &host, Some(&token));
     assert_eq!(code, 200, "{body}");
     let (code, _) = post_init(port, "/mcp", &host, Some("wrong"));
@@ -238,15 +238,15 @@ fn http_token_in_path_or_bearer_header_and_host_check() {
     assert_eq!(code, 401);
     let (code, _) = post_init(port, "/mcp/wrong", &host, None);
     assert!(code == 404 || code == 401, "{code}");
-    // H-5: a foreign Host header (DNS rebinding) is refused
+    // a foreign Host header (DNS rebinding) is refused
     let (code, _) = post_init(port, &format!("/mcp/{token}"), "evil.example", None);
     assert_eq!(code, 403);
     let (code, _) = raw(port, &format!("GET /health HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"));
     assert_eq!(code, 200);
-    // N-14: the scheme is case-insensitive
+    // the scheme is case-insensitive
     let (code, _) = raw(port, &format!("GET /health HTTP/1.1\r\nHost: localhost:{port}\r\nAuthorization: bearer {token}\r\nConnection: close\r\n\r\n"));
     assert_eq!(code, 200);
-    // N-14: a browser page from another origin is refused; the server's own origin is fine
+    // a browser page from another origin is refused; the server's own origin is fine
     let get = |origin: &str| raw(port, &format!("GET /health/{token} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: {origin}\r\nConnection: close\r\n\r\n")).0;
     assert_eq!(get("https://evil.example"), 403);
     assert_eq!(get("null"), 403);
@@ -254,7 +254,7 @@ fn http_token_in_path_or_bearer_header_and_host_check() {
     assert_eq!(get(&format!("http://127.0.0.1:{port}")), 200);
     let (code, _) = raw(port, &format!("GET /bundle/{token}?name=room&target=Dev HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"));
     assert_eq!(code, 200);
-    // H-5: oversized bodies are refused
+    // oversized bodies are refused
     let big = "x".repeat(5 * 1024 * 1024);
     let (code, _) = raw(
         port,
@@ -311,9 +311,16 @@ fn tool_list(s: &mut Stdio1) -> Vec<Value> {
 fn unknown_arguments_are_refused_and_errors_are_structured() {
     let fx = common::fixture();
     let mut s = Stdio1::start(&fx);
-    // H7: an unknown argument is an error, not silently ignored
+    // an unknown argument is an error, not silently ignored, in the same
+    // JSON shape as every other error
     let e = s.call("node_get", json!({"id": "0001", "owner": "x"})).unwrap_err();
     assert!(e.contains("unknown field"), "{e}");
+    let j: Value = serde_json::from_str(&e).unwrap_or_else(|_| panic!("not JSON: {e}"));
+    assert_eq!(j["error"]["code"], "invalid_argument", "{j}");
+    // an unknown tool is a protocol error that carries the same object in `data`
+    let r = s.request("tools/call", json!({"name": "no_such_tool", "arguments": {}}));
+    assert_eq!(r["error"]["data"]["error"]["code"], "unavailable", "{r}");
+    assert!(!r["error"]["message"].as_str().unwrap().starts_with('{'), "{r}");
     let e = s.call("memory_add", json!({"id": "0001", "text": "x", "owner": "0001", "room": "Dev", "actor": "a"})).unwrap_err();
     assert!(e.contains("unknown field"), "{e}");
     // errors are {"error": {code, message, hint}}
@@ -532,7 +539,7 @@ fn cli(fx: &common::Fx, args: &[&str]) -> (i32, String, String) {
 #[test]
 fn cli_refuses_unknown_options_and_calls_tools() {
     let fx = common::fixture();
-    // H7: an unknown option is an error
+    // an unknown option is an error
     let (code, _, err) = cli(&fx, &["check", "--frobnicate"]);
     assert_ne!(code, 0);
     assert!(err.contains("--frobnicate"), "{err}");

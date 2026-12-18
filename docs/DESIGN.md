@@ -334,7 +334,10 @@ table names exactly the same tools. Conventions: the target is `id`, several tar
 body `text`. Every write tool also takes `dry_run`, `diff` (full diffs in a dry run; default is a
 summary per file), `confirm`, `room`, `room_token` and `actor`. List answers take `limit`,
 `offset` and `max_bytes` and add `truncated` and `next` when cut. Unknown arguments are refused.
-Errors are `{"error": {"code", "message", "hint"}}`. Tools for parts that are not configured,
+Errors are tool results with `isError: true` and the text `{"error": {"code", "message",
+"hint"}}`, also for arguments that do not fit the schema and for a connection's bound identity.
+Only a tool that does not exist or is not listed for the connection is a JSON-RPC error
+(`-32602`); its `data` is the same object. Tools for parts that are not configured,
 or writes the connection's room may not do, are not listed.
 
 | tool | args | returns | writes |
