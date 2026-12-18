@@ -323,12 +323,12 @@ impl Plan {
                 if let Err(e) = std::fs::create_dir_all(parent) {
                     return abort(&journal, format!("{}: {e}", parent.display()));
                 }
-                if let Err(e) = write_synced(&ctx.root.join(tmp), data) {
+                if let Err(e) = write_new_synced(&ctx.root.join(tmp), data) {
                     return abort(&journal, format!("{tmp}: {e}"));
                 }
             }
             if let (Some(before), Some(b)) = (&f.before, &jf.backup)
-                && let Err(e) = write_synced(&dir.join(b), before)
+                && let Err(e) = write_new_synced(&dir.join(b), before)
             {
                 return abort(&journal, format!("backup of {}: {e}", f.rel));
             }
@@ -523,14 +523,17 @@ struct JournalFile {
 }
 
 impl Journal {
+    /// Written under a fresh random name (never an existing file, so never
+    /// through a hard link someone placed there) and renamed into place.
     fn save(&self, dir: &Path) -> Result<(), String> {
         let p = dir.join("journal.json");
-        let t = dir.join("journal.json.tmp");
-        write_synced(&t, serde_json::to_string(self).unwrap().as_bytes())
-            .and_then(|_| std::fs::rename(&t, &p))
-            .map_err(|e| format!("{}: {e}", util::display_path(&p)))
+        let t = dir.join(format!("{JOURNAL_TMP}{}", random_suffix()));
+        replace_via(&t, &p, serde_json::to_string(self).unwrap().as_bytes()).map_err(|e| format!("{}: {e}", util::display_path(&p)))
     }
 }
+
+/// Prefix of the temporary file a journal is saved through.
+const JOURNAL_TMP: &str = "journal.json.tmp-";
 
 fn tmp_name(rel: &str, stamp: &str, n: usize) -> String {
     let dir = rel.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
@@ -653,14 +656,17 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                     Err(e) => Err(e),
                 };
-                let old = std::fs::read(dir.join(b)).ok().map(|d| sha256(&d));
-                match cur {
-                    Ok(c) if c != f.after && c != old => Err(std::io::Error::other("changed after the transaction; left in place")),
-                    Ok(_) => {
-                        let t = root.join(tmp_name(&f.path, &j.txn, usize::MAX));
-                        std::fs::copy(dir.join(b), &t).and_then(|_| std::fs::rename(&t, &path))
+                // the backup must be a plain file in the journal folder, not a link
+                match (cur, read_regular(&dir.join(b))) {
+                    (Err(e), _) => Err(e),
+                    (_, Err(e)) => Err(std::io::Error::other(format!("backup {b}: {e}"))),
+                    (Ok(c), Ok(old)) if c != f.after && c != Some(sha256(&old)) => Err(std::io::Error::other("changed after the transaction; left in place")),
+                    (Ok(_), Ok(old)) => {
+                        // a fresh random name next to the target: an existing
+                        // file (or a hard link to one elsewhere) is never opened
+                        let t = path.with_file_name(format!(".seogo-tmp-{}-restore-{}", j.txn, random_suffix()));
+                        replace_via(&t, &path, &old)
                     }
-                    Err(e) => Err(e),
                 }
             }
             // a new file: remove it only if it still holds what this transaction wrote
@@ -724,15 +730,17 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str) -> Result<Vec<String>
         dirs.push(e.path());
     }
     dirs.sort();
+    // journals that stop every write until a person looks at them
     let mut bad = Vec::new();
     for dir in dirs {
         let jp = dir.join("journal.json");
-        let text = match std::fs::read_to_string(&jp) {
+        let text = match read_regular(&jp).and_then(|b| String::from_utf8(b).map_err(std::io::Error::other)) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 // created but nothing staged yet (the journal comes first),
                 // or a cleanup that already removed the journal
-                let only_tmp = std::fs::read_dir(&dir).is_ok_and(|rd| rd.filter_map(|e| e.ok()).all(|e| e.file_name() == "journal.json.tmp"));
+                let only_tmp =
+                    std::fs::read_dir(&dir).is_ok_and(|rd| rd.filter_map(|e| e.ok()).all(|e| e.file_name().to_string_lossy().starts_with(JOURNAL_TMP)));
                 if only_tmp && remove_txn_dir(&dir).is_ok() {
                     continue;
                 }
@@ -787,11 +795,68 @@ fn unique_stamp() -> String {
     format!("{}-{nanos}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Write a file and flush it to disk before it is renamed into place.
-fn write_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut f = std::fs::File::create(path)?;
-    f.write_all(data)?;
-    f.sync_all()
+/// 16 random hex digits, for temporary names nobody can place in advance.
+fn random_suffix() -> String {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).expect("the operating system random number generator failed");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Create a new file (it must not exist yet: an existing file, link or hard
+/// link at `path` is never opened), write it through that handle and flush
+/// it to disk before it is renamed into place.
+fn write_new_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
+    let r = f.write_all(data).and_then(|_| f.sync_all());
+    if r.is_err() {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+    }
+    r
+}
+
+/// Write `data` to the new file `tmp` and rename it over `target`; `tmp` is
+/// removed again if the rename fails.
+fn replace_via(tmp: &Path, target: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_new_synced(tmp, data)?;
+    std::fs::rename(tmp, target).inspect_err(|_| {
+        let _ = std::fs::remove_file(tmp);
+    })
+}
+
+/// Read a file seogo wrote itself (a backup or a journal) without following
+/// a link: it must be a plain file. On Unix it must also have no second
+/// hard link.
+fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let not_plain = || std::io::Error::other("not a plain file (a link or a folder); seogo does not follow it");
+    if !std::fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(not_plain());
+    }
+    let mut o = OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open a link itself, never its target
+        o.custom_flags(0x0020_0000);
+    }
+    let mut f = o.open(path)?;
+    let m = f.metadata()?;
+    if !m.file_type().is_file() {
+        return Err(not_plain());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let l = std::fs::symlink_metadata(path)?;
+        if m.nlink() != 1 || l.ino() != m.ino() || l.dev() != m.dev() {
+            return Err(not_plain());
+        }
+    }
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf)?;
+    Ok(buf)
 }
 
 /// Transactions left by a crash or a failed rollback (`.seogo/local/txn/*`).

@@ -186,3 +186,80 @@ fn a_write_whose_commit_cannot_be_recorded_fails_and_rolls_back() {
     let log = std::fs::read_to_string(root.join(".seogo/audit.jsonl")).unwrap();
     assert!(log.contains("\"rolled_back\":true"), "{log}");
 }
+
+// ------------------------------------------------------------------ A: temporary files never write through a link
+
+/// Re-review A: a hard link placed at the name the old code used for the
+/// restore copy (`.seogo-tmp-<txn>-18446744073709551615`) must not let the
+/// rollback write the backup into the linked file outside the workspace.
+#[test]
+fn restore_does_not_write_through_a_planted_hard_link() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ws");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("probe.md"), "backup\n").unwrap();
+    let outside = base.path().join("outside.md");
+    std::fs::write(&outside, "keep\n").unwrap();
+    let dir = crash(&root, "probe.md", "new\n");
+    let txn_id = dir.file_name().unwrap().to_string_lossy().to_string();
+    std::fs::hard_link(&outside, root.join(format!(".seogo-tmp-{txn_id}-{}", usize::MAX))).unwrap();
+    let done = txn::recover(&root, ".seogo/audit.jsonl").unwrap();
+    assert!(done[0].contains("rolled back"), "{done:?}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    assert_eq!(std::fs::read_to_string(root.join("probe.md")).unwrap(), "backup\n");
+}
+
+/// Re-review A: saving a journal never opens an existing `journal.json.tmp`
+/// (here a hard link to a file outside the workspace).
+#[test]
+fn journal_save_does_not_write_through_a_planted_hard_link() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ws");
+    std::fs::create_dir(&root).unwrap();
+    let outside = base.path().join("outside.md");
+    std::fs::write(&outside, "keep\n").unwrap();
+    let dir = crash(&root, "n.md", "seogo\n");
+    // a person's edit makes the rollback fail, so the journal is saved again
+    std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
+    std::fs::hard_link(&outside, dir.join("journal.json.tmp")).unwrap();
+    // the rollback does not finish; the journal is saved as rollback_failed
+    let _ = txn::recover(&root, ".seogo/audit.jsonl");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("journal.json")).unwrap()).unwrap();
+    assert_eq!(j["state"], "rollback_failed");
+}
+
+/// Re-review A: a backup or journal that is a link is not followed.
+#[test]
+fn linked_backup_or_journal_is_not_followed() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("ws");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    let secret = base.path().join("secret.md");
+    std::fs::write(&secret, "outside content\n").unwrap();
+    let dir = crash(&root, "a.md", "new\n");
+    std::fs::remove_file(dir.join("0")).unwrap();
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(&secret, dir.join("0")).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(&secret, dir.join("0")).is_ok();
+    if !linked {
+        eprintln!("symlinks not permitted here; skipping");
+        return;
+    }
+    assert!(txn::recover(&root, ".seogo/audit.jsonl").is_err());
+    assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "new\n", "outside content not copied in");
+    // a linked journal is refused too
+    let d = tempfile::tempdir().unwrap();
+    let dir = crash(d.path(), "n.md", "new\n");
+    let real = d.path().join("j.json");
+    std::fs::rename(dir.join("journal.json"), &real).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, dir.join("journal.json")).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_file(&real, dir.join("journal.json")).unwrap();
+    let e = txn::recover(d.path(), ".seogo/audit.jsonl").unwrap_err();
+    assert!(e.contains("not a plain file"), "{e}");
+    assert!(d.path().join("n.md").exists());
+}
