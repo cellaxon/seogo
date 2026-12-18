@@ -61,7 +61,7 @@ pub fn record(root: &Path, p: Pending) -> Result<(), String> {
         return Ok(());
     }
     std::fs::create_dir_all(dir(root)).map_err(|e| format!("{}: {e}", util::display_path(&dir(root))))?;
-    std::fs::write(&path, serde_json::to_string_pretty(&p).unwrap()).map_err(|e| format!("{}: {e}", util::display_path(&path)))
+    util::replace_file(&path, serde_json::to_string_pretty(&p).unwrap().as_bytes())
 }
 
 /// A pending approval that has not expired.
@@ -99,7 +99,7 @@ pub fn approve(root: &Path, confirm: &str) -> Result<Pending, String> {
     let mut p = load(root, confirm)?;
     p.approved_at = Some(util::now_rfc3339());
     let path = file(root, confirm)?;
-    std::fs::write(&path, serde_json::to_string_pretty(&p).unwrap()).map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
+    util::replace_file(&path, serde_json::to_string_pretty(&p).unwrap().as_bytes())?;
     Ok(p)
 }
 

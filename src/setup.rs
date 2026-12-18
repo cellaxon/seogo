@@ -672,7 +672,7 @@ fn load_state(root: &Path) -> serde_json::Map<String, Value> {
 fn save_state(root: &Path, state: &serde_json::Map<String, Value>) -> Result<(), String> {
     let p = state_path(root);
     std::fs::create_dir_all(crate::txn::local_dir(root)).map_err(|e| e.to_string())?;
-    std::fs::write(&p, serde_json::to_string_pretty(state).unwrap_or_default()).map_err(|e| format!("{}: {e}", crate::util::display_path(&p)))
+    crate::util::replace_file(&p, serde_json::to_string_pretty(state).unwrap_or_default().as_bytes())
 }
 
 /// A step that runs commands: check (exit 0 = already set up), then the

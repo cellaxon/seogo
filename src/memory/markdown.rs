@@ -412,16 +412,13 @@ struct Op {
 
 /// Write `data` next to `path` (flushed to disk) and return the staged file.
 fn stage(path: &Path, data: &[u8], tag: &str) -> Result<PathBuf, String> {
-    use std::io::Write as _;
     let dir = path.parent().ok_or_else(|| format!("{}: no folder", path.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.{tag}{}", std::process::id()));
-    let mut f = File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    f.write_all(data).and_then(|_| f.sync_all()).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("{}: {e}", tmp.display())
-    })?;
+    // a new file under a random name: an existing file (or a hard link to
+    // one elsewhere) is never opened
+    let tmp = dir.join(format!(".{name}.{tag}{}-{}", std::process::id(), crate::util::random_hex()));
+    crate::util::write_new_file(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
     Ok(tmp)
 }
 

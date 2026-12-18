@@ -480,3 +480,41 @@ fn commit_refuses_content_changed_while_committing() {
     assert_eq!(git(fx.root(), &["rev-parse", "HEAD"]), head);
     assert_eq!(fx.read("people/0001-ada/NOTES.md"), "a person, just in time\n");
 }
+
+/// Re-review C: computing blob ids and passing the commit message write no
+/// file in `.seogo/local`: a plain file or a hard link at the old fixed
+/// names (`expect-blob`, `commit-msg.txt`) is kept as it was, in a dry run
+/// and in a real commit.
+#[test]
+fn commit_does_not_write_through_files_at_fixed_names() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let out = tempfile::tempdir().unwrap();
+    let outside = out.path().join("outside.txt");
+    std::fs::write(&outside, "keep\n").unwrap();
+    let local = fx.root().join(".seogo/local");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::hard_link(&outside, local.join("expect-blob")).unwrap();
+    std::fs::write(local.join("commit-msg.txt"), "a person's file\n").unwrap();
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+    let seogo_text = "# Notes\n\nseogo wrote this.\n";
+    let docs = serde_json::json!({"NOTES.md": seogo_text}).as_object().unwrap().clone();
+    write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
+    // other content staged, so the candidate check computes a blob id
+    fx.write("people/0001-ada/NOTES.md", "staged by a person\n");
+    git(fx.root(), &["add", "people/0001-ada/NOTES.md"]);
+    fx.write("people/0001-ada/NOTES.md", seogo_text);
+    let r = write::commit(&fx.ws, true).unwrap();
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("staged"), "{r}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n", "dry run");
+    assert!(local.join("expect-blob").exists());
+    // a real commit (seogo's content staged) computes blob ids and passes a message
+    git(fx.root(), &["add", "people/0001-ada/NOTES.md"]);
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    assert_eq!(std::fs::read_to_string(local.join("expect-blob")).unwrap(), "keep\n");
+    assert_eq!(std::fs::read_to_string(local.join("commit-msg.txt")).unwrap(), "a person's file\n");
+    assert!(git(fx.root(), &["log", "-1", "--format=%s"]).starts_with("seogo"), "the message reached git");
+}

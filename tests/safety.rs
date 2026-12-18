@@ -795,3 +795,22 @@ fn person_writes_and_common_tokens_are_refused_as_secrets() {
     let e = write::node_update(&fx.ws, "0002", None, fields, serde_json::Map::new(), &opts(&c, "node_update")).unwrap_err();
     assert!(e.contains("looks like a secret"), "{e}");
 }
+
+/// Re-review C: state files are replaced, never written through a hard
+/// link, and a new temporary file never opens an existing one.
+#[test]
+fn state_files_are_replaced_not_written_through_links() {
+    let d = tempfile::tempdir().unwrap();
+    let outside = d.path().join("outside.txt");
+    std::fs::write(&outside, "keep\n").unwrap();
+    let state = d.path().join("state.json");
+    std::fs::hard_link(&outside, &state).unwrap();
+    seogo::util::replace_file(&state, b"{}").unwrap();
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    assert_eq!(std::fs::read_to_string(&state).unwrap(), "{}");
+    let e = seogo::util::write_new_file(&outside, b"x").unwrap_err();
+    assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "keep\n");
+    let stray: Vec<_> = std::fs::read_dir(d.path()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
+    assert!(stray.is_empty());
+}

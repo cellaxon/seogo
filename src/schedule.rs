@@ -106,7 +106,7 @@ pub fn tick_with(ws: &Workspace, now_secs: i64, hooks: &HooksConfig) -> Option<V
         Err(e) => json!({"ok": false, "error": e}),
     };
     let _ = std::fs::create_dir_all(crate::txn::local_dir(&ws.root));
-    let _ = std::fs::write(&sp, json!({"last_day": day, "result": result}).to_string());
+    let _ = util::replace_file(&sp, json!({"last_day": day, "result": result}).to_string().as_bytes());
     let entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
     let _ = crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry);
     spawn_hook(&ws.root, hooks.on_commit.clone(), "SEOGO_COMMIT_RESULT", result.to_string());

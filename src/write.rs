@@ -728,12 +728,17 @@ pub const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120)
 
 /// Run git in the workspace with a time limit. Errors carry the exit code and stderr.
 pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, String> {
+    git_input(root, args, env, None)
+}
+
+/// [`git_run`] with `input` on git's standard input.
+fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let mut cmd = std::process::Command::new("git");
     cmd.args(args).current_dir(root);
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let out = util::run_command(cmd, GIT_TIMEOUT).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    let out = util::run_command_input(cmd, GIT_TIMEOUT, input.map(<[u8]>::to_vec)).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if out.code != Some(0) {
         let code = out.code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
         return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
@@ -802,15 +807,12 @@ pub(crate) fn status_paths(root: &Path, args: &[&str]) -> Result<std::collection
 }
 
 /// The blob id git would store for `data` at `path` (with the clean
-/// filters and line-ending rules of that path); None for a deletion.
+/// filters and line-ending rules of that path); None for a deletion. The
+/// bytes go to git on standard input: no file is written.
 pub(crate) fn expected_blob(root: &Path, path: &str, data: Option<&[u8]>) -> Result<Option<String>, String> {
     let Some(data) = data else { return Ok(None) };
-    let tmp = txn::local_dir(root).join("expect-blob");
-    std::fs::create_dir_all(txn::local_dir(root)).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, data).map_err(|e| format!("{}: {e}", util::display_path(&tmp)))?;
-    let r = git(root, &["hash-object", &format!("--path={path}"), "--", ".seogo/local/expect-blob"]);
-    let _ = std::fs::remove_file(&tmp);
-    r.map(Some)
+    let out = git_input(root, &["hash-object", "--stdin", &format!("--path={path}")], &[], Some(data))?;
+    Ok(Some(String::from_utf8_lossy(&out).trim().to_string()))
 }
 
 /// path -> blob id of the stage-0 entries of an index (the real one, or the
@@ -874,7 +876,6 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         expected.insert(p.to_string(), expected_blob(root, p, data.as_deref())?);
     }
     let before_index = index_blobs(root, &paths, &[])?;
-    std::fs::write(txn::local_dir(root).join("commit-msg.txt"), msg).map_err(|e| e.to_string())?;
     // relative: git runs in the workspace (a \\?\ path breaks git on Windows)
     let index = txn::local_dir(root).join("commit-index");
     let _ = std::fs::remove_file(&index);
@@ -891,7 +892,8 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
                 return Err(format!("{p} changed while it was being committed; nothing committed"));
             }
         }
-        git_env(root, &["commit", "-q", "-F", ".seogo/local/commit-msg.txt"], &env)
+        // the message goes on standard input: no file is written
+        git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes())).map(|_| ())
     })();
     let _ = std::fs::remove_file(&index);
     result?;
@@ -1084,7 +1086,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             None => json!({"last_line": entries.len(), "first_line": first_sha, "pending": pending, "commit": head}),
         };
         std::fs::create_dir_all(txn::local_dir(&ws.root)).map_err(|e| e.to_string())?;
-        std::fs::write(&state_path, st.to_string()).map_err(|e| format!("{}: {e}", util::display_path(&state_path)))?;
+        util::replace_file(&state_path, st.to_string().as_bytes())?;
         let _ = std::fs::remove_file(ws.root.join(".seogo/commit-state.json"));
         Ok(())
     };

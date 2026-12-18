@@ -323,12 +323,12 @@ impl Plan {
                 if let Err(e) = std::fs::create_dir_all(parent) {
                     return abort(&journal, format!("{}: {e}", parent.display()));
                 }
-                if let Err(e) = write_new_synced(&ctx.root.join(tmp), data) {
+                if let Err(e) = util::write_new_file(&ctx.root.join(tmp), data) {
                     return abort(&journal, format!("{tmp}: {e}"));
                 }
             }
             if let (Some(before), Some(b)) = (&f.before, &jf.backup)
-                && let Err(e) = write_new_synced(&dir.join(b), before)
+                && let Err(e) = util::write_new_file(&dir.join(b), before)
             {
                 return abort(&journal, format!("backup of {}: {e}", f.rel));
             }
@@ -527,8 +527,8 @@ impl Journal {
     /// through a hard link someone placed there) and renamed into place.
     fn save(&self, dir: &Path) -> Result<(), String> {
         let p = dir.join("journal.json");
-        let t = dir.join(format!("{JOURNAL_TMP}{}", random_suffix()));
-        replace_via(&t, &p, serde_json::to_string(self).unwrap().as_bytes()).map_err(|e| format!("{}: {e}", util::display_path(&p)))
+        let t = dir.join(format!("{JOURNAL_TMP}{}", util::random_hex()));
+        util::replace_via(&t, &p, serde_json::to_string(self).unwrap().as_bytes()).map_err(|e| format!("{}: {e}", util::display_path(&p)))
     }
 }
 
@@ -664,8 +664,8 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
                     (Ok(_), Ok(old)) => {
                         // a fresh random name next to the target: an existing
                         // file (or a hard link to one elsewhere) is never opened
-                        let t = path.with_file_name(format!(".seogo-tmp-{}-restore-{}", j.txn, random_suffix()));
-                        replace_via(&t, &path, &old)
+                        let t = path.with_file_name(format!(".seogo-tmp-{}-restore-{}", j.txn, util::random_hex()));
+                        util::replace_via(&t, &path, &old)
                     }
                 }
             }
@@ -795,35 +795,6 @@ fn unique_stamp() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     format!("{}-{nanos}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed))
-}
-
-/// 16 random hex digits, for temporary names nobody can place in advance.
-fn random_suffix() -> String {
-    let mut b = [0u8; 8];
-    getrandom::fill(&mut b).expect("the operating system random number generator failed");
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// Create a new file (it must not exist yet: an existing file, link or hard
-/// link at `path` is never opened), write it through that handle and flush
-/// it to disk before it is renamed into place.
-fn write_new_synced(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let r = f.write_all(data).and_then(|_| f.sync_all());
-    if r.is_err() {
-        drop(f);
-        let _ = std::fs::remove_file(path);
-    }
-    r
-}
-
-/// Write `data` to the new file `tmp` and rename it over `target`; `tmp` is
-/// removed again if the rename fails.
-fn replace_via(tmp: &Path, target: &Path, data: &[u8]) -> std::io::Result<()> {
-    write_new_synced(tmp, data)?;
-    std::fs::rename(tmp, target).inspect_err(|_| {
-        let _ = std::fs::remove_file(tmp);
-    })
 }
 
 /// Read a file seogo wrote itself (a backup or a journal) without following

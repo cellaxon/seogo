@@ -336,11 +336,23 @@ pub struct CmdOutput {
 /// threads while it runs, so a chatty command never blocks on a full pipe.
 /// Errors: the program could not start (`io::ErrorKind::NotFound` when it is
 /// not installed) or it was stopped at the time limit.
-pub fn run_command(mut cmd: std::process::Command, timeout: std::time::Duration) -> std::io::Result<CmdOutput> {
+pub fn run_command(cmd: std::process::Command, timeout: std::time::Duration) -> std::io::Result<CmdOutput> {
+    run_command_input(cmd, timeout, None)
+}
+
+/// [`run_command`] with `input` written to the command's standard input
+/// (by a thread, so a command that writes before it reads never blocks).
+pub fn run_command_input(mut cmd: std::process::Command, timeout: std::time::Duration, input: Option<Vec<u8>>) -> std::io::Result<CmdOutput> {
     use std::io::Read as _;
     use std::process::Stdio;
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
+    if let (Some(data), Some(mut si)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write as _;
+            let _ = si.write_all(&data);
+        });
+    }
     let mut so = child.stdout.take().expect("piped stdout");
     let mut se = child.stderr.take().expect("piped stderr");
     let out_t = std::thread::spawn(move || {
@@ -366,4 +378,43 @@ pub fn run_command(mut cmd: std::process::Command, timeout: std::time::Duration)
         std::thread::sleep(std::time::Duration::from_millis(20));
     };
     Ok(CmdOutput { code: status.code(), stdout: out_t.join().unwrap_or_default(), stderr: err_t.join().unwrap_or_default() })
+}
+
+/// 16 random hex digits, for temporary names nobody can place in advance.
+pub fn random_hex() -> String {
+    let mut b = [0u8; 8];
+    getrandom::fill(&mut b).expect("the operating system random number generator failed");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// Create a new file (it must not exist yet: an existing file, link or hard
+/// link at `path` is never opened), write it through that handle and flush
+/// it to disk. On failure the new file is removed again.
+pub fn write_new_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    let r = f.write_all(data).and_then(|_| f.sync_all());
+    if r.is_err() {
+        drop(f);
+        let _ = std::fs::remove_file(path);
+    }
+    r
+}
+
+/// Write `data` to the new file `tmp` ([`write_new_file`]) and rename it
+/// over `target`; `tmp` is removed again if the rename fails.
+pub fn replace_via(tmp: &Path, target: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_new_file(tmp, data)?;
+    std::fs::rename(tmp, target).inspect_err(|_| {
+        let _ = std::fs::remove_file(tmp);
+    })
+}
+
+/// Replace `path` with `data` through a new file with a random name next to
+/// it. Whatever is at `path` (a file, a link, a hard link to a file
+/// elsewhere) is replaced, never written through.
+pub fn replace_file(path: &Path, data: &[u8]) -> Result<(), String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = path.with_file_name(format!(".{name}.{}.tmp", random_hex()));
+    replace_via(&tmp, path, data).map_err(|e| format!("{}: {e}", display_path(path)))
 }
