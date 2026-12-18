@@ -2,7 +2,75 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased (0.1.0)
+## 0.1.1 (unreleased)
+
+### Fixed
+
+- Windows autostart works for a standard user. `seogo setup --apply` and
+  `seogo service install` register the task through PowerShell
+  `Register-ScheduledTask` with a logon trigger for the current user and the
+  `Limited` run level instead of `schtasks /SC ONLOGON` (which a user
+  without administrator rights cannot use: "Access is denied"). A task that
+  already has the name is kept as it is. The server task has no time limit
+  (`schtasks` stopped it after 72 hours). The daily commit task
+  (`[schedule] runner = "os"`) is registered the same way.
+- No console window at logon: the Windows tasks start the new
+  `seogow.exe`, which runs `seogo.exe` without one (the release zip and
+  `install.ps1` install both).
+- Pending approvals, the setup state and the schedule state are never
+  written to or read from a `.seogo`, `.seogo/local` or
+  `.seogo/local/approvals` folder that is a link or junction (a dry run
+  could write its preview outside the workspace).
+- Recovery after a crash honours the workspace's own protected paths
+  (`[write] protected` and the config file), not only the built-in ones: a
+  journal that names one blocks writes and keeps its backup instead of
+  being restored over the protected path.
+- A journal folder without `journal.json` is removed only when its name is
+  a transaction id and it holds nothing but plain journal save files;
+  before, any folder whose entries started with the save prefix was removed
+  recursively, sub-folders included.
+- A hard-link count that cannot be read (Windows and Unix) counts as a
+  second name: backups and journals are not read and the audit log is not
+  appended to.
+- `seogo commit` in a workspace that is a subfolder of the repository
+  checks the whole repository for changes it did not make, compares files
+  with HEAD at the right path (before, every file seogo changed there was
+  skipped as "had uncommitted changes") and finds its temporary index
+  (git read a relative `GIT_INDEX_FILE` from the repository top).
+- `seogo commit` never undoes a commit that lands while it builds its own:
+  the tree is built on the HEAD it started from, and if the new commit's
+  parent is not that HEAD the branch is put back (compare-and-swap) and
+  nothing is committed. The real index is checked and reset while seogo
+  holds git's `index.lock`, so a `git add` in between fails on the lock
+  instead of being overwritten.
+- `seogo commit` takes a deletion seogo made that a person already staged
+  (`git add -A`) instead of holding it as "other content staged".
+- Errors, `seogo check` and `seogo doctor` say which writes a leftover
+  journal blocks (transaction writes and `seogo commit`; memory entries use
+  their own lock and are not blocked), and tell a finished write's leftover
+  folder and an interrupted write that the next write rolls back (nothing
+  to do) from one that needs a person.
+
+### Changed
+
+- Release workflow: `actions/attest-build-provenance` v4.2.2 (on
+  `actions/attest`, Node 24), pinned to its commit.
+- Rust API: `txn::recover` takes the workspace's protected paths
+  (`write::protected_paths`) and `txn::Context` has a `protected` field;
+  new `txn::local_folder`, `txn::leftover_status`, `util::one_name` and
+  `setup::WindowsTask`.
+
+### Known limitations
+
+- When another commit lands between seogo's last HEAD check and `git
+  commit`, seogo's commit exists on the branch for a moment before it is
+  put back; hooks (`pre-commit`, `commit-msg`) run for it as for any commit.
+- The link check on local state folders runs right before each use; a
+  folder replaced by a link in between is not caught.
+- `seogow.exe` discards seogo's output; run `seogo serve --http` in a
+  terminal to see why a server does not start.
+
+## 0.1.0 (2026-12-19)
 
 First public version.
 

@@ -1,6 +1,6 @@
 [package]
 name = "seogo"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["CELLAXON Inc. and seogo contributors"]
 edition = "2024"
 # Oldest Rust that builds seogo; CI checks it (see docs/compatibility.md).
@@ -9,6 +9,8 @@ license = "MIT OR Apache-2.0"
 description = "General-purpose context server, multi-persona manager and LLM wiki over plain files, served over MCP."
 readme = "README.md"
 publish = false
+# `seogow` (src/bin/seogow.rs) is the console-less launcher for Windows tasks
+default-run = "seogo"
 repository = "https://github.com/cellaxon/seogo"
 
 [dependencies]
