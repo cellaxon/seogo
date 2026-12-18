@@ -171,3 +171,95 @@ fn http_server_health_bundle_and_single_instance() {
     let e = server::run(ws2, true, Some(free_port())).unwrap_err();
     assert!(e.contains("already running"), "{e}");
 }
+
+// ------------------------------------------------------------------ commit safety (H-3)
+
+fn notes(fx: &common::Fx, id: &str, text: &str) {
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let docs = serde_json::json!({ "NOTES.md": text }).as_object().unwrap().clone();
+    write::node_update(&fx.ws, id, None, serde_json::Map::new(), docs, &o).unwrap();
+}
+
+#[test]
+fn commit_never_takes_earlier_hand_changes() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    // a person adds an event by hand and does not commit it
+    let hand = r#"{"date": "2026-01-03", "op": "change", "id": "0001", "name": "Ada King"}"#;
+    fx.write("people.jsonl", &(fx.read("people.jsonl") + hand + "\n"));
+    // seogo then appends its own event to the same file
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_suspend", dry_run: false, confirm: None };
+    write::node_suspend(&fx.ws, "0003", None, "leave of absence", false, &o).unwrap();
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["files"].as_array().unwrap().is_empty(), "{r}");
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("before seogo"), "{r}");
+    assert!(git(fx.root(), &["status", "--porcelain"]).contains("people.jsonl"));
+}
+
+#[test]
+fn skipped_files_are_retried_later() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    notes(&fx, "0001", "seogo\n");
+    notes(&fx, "0003", "other\n");
+    fx.write("people/0001-ada/NOTES.md", "hand\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0003-cy/NOTES.md"]), "{r}");
+    assert_eq!(r["skipped"].as_array().unwrap().len(), 1, "{r}");
+    // the person puts seogo's text back: the next run commits it
+    fx.write("people/0001-ada/NOTES.md", "seogo\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+}
+
+#[test]
+fn failed_commit_leaves_the_index_clean() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    notes(&fx, "0001", "seogo\n");
+    tools::memory_add(&fx.ws, "0002", "Prefers mornings.", &[], None, None, "t", false).unwrap();
+    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0002").unwrap();
+    let hooks = fx.root().join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 1\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(hooks.join("pre-commit"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert!(write::commit(&fx.ws, false).is_err());
+    assert_eq!(git(fx.root(), &["diff", "--cached", "--name-only"]), "", "index untouched");
+    // after the hook is fixed the same changes are committed
+    std::fs::remove_file(hooks.join("pre-commit")).unwrap();
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"].as_array().unwrap().len(), 2, "{r}");
+}
+
+#[test]
+fn replaced_audit_log_is_read_from_the_start() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    notes(&fx, "0001", "one\n");
+    notes(&fx, "0003", "two\n");
+    write::commit(&fx.ws, false).unwrap();
+    // the log is rotated: a fresh file with one new entry
+    std::fs::remove_file(fx.root().join(".seogo/audit.jsonl")).unwrap();
+    notes(&fx, "0001", "three\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
+}
+
+#[test]
+fn rolled_back_writes_are_not_reported() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    // a second lead breaks a check -> rolled back
+    let f = serde_json::json!({"lead": true}).as_object().unwrap().clone();
+    assert!(write::node_update(&fx.ws, "0002", None, f, serde_json::Map::new(), &o).is_err());
+    let r = write::commit(&fx.ws, true).unwrap();
+    assert_eq!(r["skipped"], serde_json::json!([]), "{r}");
+}
