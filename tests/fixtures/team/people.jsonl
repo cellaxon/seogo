@@ -1,0 +1,5 @@
+{"date": "2026-01-01", "op": "hire", "id": "0001", "folder": "0001-ada", "team": "01", "lead": true, "tag": "🦊 [Dev·Lead] Ada Lovelace", "name": "Ada Lovelace"}
+{"date": "2026-01-01", "op": "hire", "id": "0002", "folder": "0002-bora", "team": "01", "lead": false, "tag": "🐻 [Dev·Eng] 김보라", "name": "김보라"}
+{"date": "2026-01-02", "op": "hire", "id": "0003", "folder": "0003-cy", "team": "02", "lead": true, "tag": "🐼 [Ops·Lead] Cy Young", "name": "Cy Young"}
+{"date": "2026-01-02", "op": "hire", "id": "0004", "folder": "0004-dee", "team": "02", "lead": false, "tag": "🐯 [Ops·Eng] Dee Park", "name": "Dee Park"}
+{"date": "2026-01-03", "op": "leave", "id": "0004", "reason": "moved on"}

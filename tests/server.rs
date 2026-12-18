@@ -1,0 +1,173 @@
+//! Server: init, HTTP health/bundle, duplicate start, scheduler, commit.
+mod common;
+use seogo::{client, schedule, server, tools, write};
+use std::process::Command;
+use std::time::Duration;
+
+#[test]
+fn init_generates_valid_configs() {
+    for (preset, access, rooms) in [("notes", "read-only", ""), ("personas", "memory", ""), ("personas", "full", "Ops, HR"), ("wiki", "full", "")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut answers = format!("{preset}\n{access}\n");
+        if access == "full" {
+            answers.push_str(&format!("{rooms}\nyes\n"));
+        }
+        if access != "read-only" {
+            answers.push_str("sqlite\n");
+        }
+        answers.push_str("47999\n");
+        let mut input = std::io::Cursor::new(answers.into_bytes());
+        let mut out = Vec::new();
+        let p = server::init_with(d.path(), &mut input, &mut out).unwrap_or_else(|e| panic!("{preset}/{access}: {e}"));
+        let cfg = seogo::config::Config::load(&p).unwrap();
+        assert_eq!(cfg.server.port, 47999);
+        match access {
+            "read-only" => assert!(cfg.memory.is_none() && !cfg.write.enabled),
+            "memory" => assert!(!cfg.memory.as_ref().unwrap().read_only && !cfg.write.enabled),
+            _ => assert!(cfg.write.enabled || preset == "wiki"),
+        }
+        if !rooms.is_empty() {
+            assert_eq!(cfg.permissions.rooms.len(), 2);
+            assert!(cfg.permissions.require_room && cfg.permissions.confirm.contains(&"node_delete".to_string()));
+        }
+        assert!(server::init_with(d.path(), &mut std::io::Cursor::new(Vec::new()), &mut Vec::new()).is_err(), "never overwrites");
+    }
+}
+
+#[test]
+fn scheduler_due_window() {
+    let at = schedule::parse_hhmm("23:30").unwrap();
+    assert!(schedule::parse_hhmm("24:00").is_err());
+    // 2026-01-01 14:31 UTC = 23:31 at UTC+9
+    let t = 1_767_277_860;
+    assert_eq!(schedule::due(t, 9, at, 120, None).as_deref(), Some("2026-01-01"));
+    assert_eq!(schedule::due(t, 9, at, 120, Some("2026-01-01")), None, "once a day");
+    assert_eq!(schedule::due(t - 3600, 9, at, 120, None), None, "not yet");
+    assert_eq!(schedule::due(t, 0, at, 120, None), None, "other time zone");
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn git_repo(fx: &common::Fx) {
+    let r = fx.root();
+    git(r, &["init", "-q", "-b", "work"]);
+    git(r, &["config", "user.name", "Test"]);
+    git(r, &["config", "user.email", "test@example.com"]);
+    git(r, &["config", "core.autocrlf", "false"]);
+    std::fs::write(r.join(".gitignore"), ".seogo/\n").unwrap();
+    git(r, &["add", "-A"]);
+    git(r, &["commit", "-q", "-m", "init"]);
+}
+
+#[test]
+fn commit_only_seogo_changes_and_skips_hand_edits() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let docs = serde_json::json!({"NOTES.md": "# Notes\n\nseogo wrote this.\n"}).as_object().unwrap().clone();
+    write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
+    let docs = serde_json::json!({"NOTES.md": "# Notes\n\nseogo wrote this too.\n"}).as_object().unwrap().clone();
+    write::node_update(&fx.ws, "0003", None, serde_json::Map::new(), docs, &o).unwrap();
+    tools::memory_add(&fx.ws, "0002", "Prefers mornings.", &[], None, None, "t", false).unwrap();
+    tools::audit_memory(&fx.ws, &c, "memory_add", "0002").unwrap();
+    // a person edits one of the files afterwards, and an unrelated file
+    fx.write("people/0003-cy/NOTES.md", "# Notes\n\nedited by hand\n");
+    fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nhand note\n"));
+    let dry = write::commit(&fx.ws, true).unwrap();
+    assert_eq!(dry["files"], serde_json::json!(["memories/0002.md", "people/0001-ada/NOTES.md"]), "{dry}");
+    assert_eq!(dry["skipped"][0]["path"], "people/0003-cy/NOTES.md");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["commit"].is_string(), "{r}");
+    assert_eq!(r["pushed"], false);
+    let files = git(fx.root(), &["show", "--name-only", "--format=", "HEAD"]);
+    assert_eq!(files.lines().collect::<Vec<_>>(), vec!["memories/0002.md", "people/0001-ada/NOTES.md"]);
+    let msg = git(fx.root(), &["log", "-1", "--format=%B"]);
+    assert!(msg.contains("Co-Authored-By: seogo") && msg.contains("node_update"), "{msg}");
+    // hand edits stay uncommitted
+    let st = git(fx.root(), &["status", "--porcelain"]);
+    assert!(st.contains("people/0003-cy/NOTES.md") && st.contains("rooms/02-ops.md"), "{st}");
+    // nothing new -> no commit
+    assert!(write::commit(&fx.ws, false).unwrap()["commit"].is_null());
+}
+
+#[test]
+fn commit_refuses_during_merge_or_detached_head() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let docs = serde_json::json!({"NOTES.md": "x\n"}).as_object().unwrap().clone();
+    write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
+    let head = git(fx.root(), &["rev-parse", "HEAD"]);
+    git(fx.root(), &["checkout", "-q", "--detach", &head]);
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["ok"], false);
+    assert!(r["error"].as_str().unwrap().contains("detached"));
+}
+
+#[test]
+fn scheduled_commit_runs_once_and_logs() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let cfg = fx.read("seogo.toml").replace("[commit]\n", "[commit]\nschedule = { enabled = true, at = \"00:00\", window_minutes = 1440 }\n");
+    fx.write("seogo.toml", &cfg);
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None };
+    let docs = serde_json::json!({"NOTES.md": "scheduled\n"}).as_object().unwrap().clone();
+    write::node_update(&fx.ws, "0001", None, serde_json::Map::new(), docs, &o).unwrap();
+    let now = seogo::util::now_secs();
+    let r = schedule::tick(&fx.ws, now).expect("due");
+    assert!(r["commit"].is_string(), "{r}");
+    assert!(schedule::tick(&fx.ws, now).is_none(), "only once per day");
+    assert!(fx.read(".seogo/audit.jsonl").contains("scheduled_commit"));
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+#[test]
+fn http_server_health_bundle_and_single_instance() {
+    let fx = common::fixture();
+    let state = fx.dir.path().join("state");
+    // SAFETY: only this test in this binary reads the variable.
+    unsafe { std::env::set_var("SEOGO_STATE_DIR", &state) };
+    let port = free_port();
+    let root = fx.root().to_path_buf();
+    std::thread::spawn(move || {
+        let ws = seogo::store::Workspace::open(&root, None).unwrap();
+        server::run(ws, true, Some(port)).unwrap();
+    });
+    let cfg = fx.ws.config().unwrap();
+    let mut token = None;
+    for _ in 0..100 {
+        std::thread::sleep(Duration::from_millis(50));
+        if let Some(t) = client::read_token(&cfg.server.token_file)
+            && client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5)).is_ok()
+        {
+            token = Some(t);
+            break;
+        }
+    }
+    let token = token.expect("server did not start");
+    let (code, body) = client::get(port, &format!("/health/{token}"), Duration::from_secs(1), Duration::from_secs(5)).unwrap();
+    assert_eq!(code, 200, "{body}");
+    assert!(body.contains("\"ok\":true"), "{body}");
+    let (code, _) = client::get(port, "/health/wrong-token", Duration::from_secs(1), Duration::from_secs(5)).unwrap();
+    assert_eq!(code, 404);
+    // the server returns exactly what the files give
+    let q = client::BundleQuery { name: "room", target: "Dev", people: &[], include: &[] };
+    let from_server = client::bundle_from_server(port, &token, fx.root(), &q).unwrap();
+    assert_eq!(from_server, tools::bundle(&fx.ws, "room", "Dev", &[], &[]).unwrap());
+    // another workspace is refused (the CLI then reads files itself)
+    assert!(client::bundle_from_server(port, &token, fx.dir.path(), &q).is_err());
+    // a second server for the same workspace refuses to start
+    let ws2 = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    let e = server::run(ws2, true, Some(free_port())).unwrap_err();
+    assert!(e.contains("already running"), "{e}");
+}

@@ -1,0 +1,411 @@
+//! Memory store: small, dated, one-fact entries owned by graph nodes.
+//!
+//! Two interchangeable backends hold the data (`markdown` and `sqlite`).
+//! Policy (validation, append-only updates, archiving) lives in
+//! [`MemoryService`] so both backends behave the same.
+
+pub mod markdown;
+pub mod sqlite;
+
+use crate::util;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+pub const ACTIVE: &str = "active";
+pub const ARCHIVED: &str = "archived";
+
+/// One memory entry. Field order is the canonical serialisation order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryItem {
+    pub id: String,
+    pub owner: String,
+    /// The fact. May contain newlines (kept verbatim).
+    pub text: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Date of the fact (YYYY-MM-DD) or "" when undated.
+    #[serde(default)]
+    pub date: String,
+    pub created: String,
+    pub updated: String,
+    pub status: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub reason: String,
+    /// Optional expiry date (YYYY-MM-DD) for temporary facts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub expires: String,
+}
+
+impl MemoryItem {
+    pub fn to_fields(&self) -> Vec<(String, Value)> {
+        match serde_json::to_value(self) {
+            Ok(Value::Object(m)) => m.into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+    /// Stable content hash used by migrate verification.
+    pub fn digest(&self) -> String {
+        format!("{:016x}", util::fnv64(serde_json::to_string(self).unwrap_or_default().as_bytes()))
+    }
+    /// Canonical ordering inside an owner: date, created, id.
+    pub fn sort_key(&self) -> (String, String, String) {
+        (self.date.clone(), self.created.clone(), self.id.clone())
+    }
+}
+
+/// A change applied atomically to one owner's entries.
+#[derive(Debug, Clone)]
+pub enum Change {
+    Insert(MemoryItem),
+    /// Replace the entry with the same id; fails if its `updated` differs
+    /// from `expected_updated` (someone else changed it).
+    Replace { item: MemoryItem, expected_updated: String },
+}
+
+pub trait Backend: Send + Sync {
+    fn kind(&self) -> &'static str;
+    fn location(&self) -> &Path;
+    fn all(&self) -> Result<Vec<MemoryItem>, String>;
+    fn get(&self, id: &str) -> Result<Option<MemoryItem>, String>;
+    /// Apply changes for one owner atomically.
+    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String>;
+    /// Replace the whole store content (used by migrate --force/--merge).
+    fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String>;
+    /// Cheap change detector for cache invalidation.
+    fn signature(&self) -> String;
+    /// Candidate entries for a search (backends may prefilter; the service
+    /// applies the final, backend-independent match).
+    fn candidates(&self, terms: &[String], owner: Option<&str>) -> Result<Vec<MemoryItem>, String> {
+        let _ = terms;
+        Ok(self.all()?.into_iter().filter(|m| owner.is_none_or(|o| m.owner == o)).collect())
+    }
+}
+
+/// Open a backend from "markdown:<dir>" / "sqlite:<file>" or from parts.
+pub fn open(kind: &str, path: &Path) -> Result<Box<dyn Backend>, String> {
+    open_with(kind, path, "Active", "Archived")
+}
+
+pub fn open_with(kind: &str, path: &Path, active: &str, archived: &str) -> Result<Box<dyn Backend>, String> {
+    match kind {
+        "markdown" => Ok(Box::new(markdown::MarkdownStore::open(path, active, archived)?)),
+        "sqlite" => Ok(Box::new(sqlite::SqliteStore::open(path)?)),
+        other => Err(format!("unknown memory backend {other}")),
+    }
+}
+
+pub fn parse_spec(spec: &str) -> Result<(String, PathBuf), String> {
+    let (k, p) = spec.split_once(':').ok_or("expected <backend>:<path>, e.g. markdown:./memory or sqlite:./memory.db")?;
+    // the path may itself contain a drive-letter colon
+    if !matches!(k, "markdown" | "sqlite") {
+        return Err(format!("unknown backend {k}"));
+    }
+    Ok((k.to_string(), PathBuf::from(p)))
+}
+
+/// Refuse locations listed in `settings.protected_paths` (folders owned by
+/// other tools). Entries match as path segments, e.g. ".tool/state".
+pub fn guard_location(path: &Path, protected: &[String]) -> Result<(), String> {
+    let s = format!("/{}/", path.to_string_lossy().replace('\\', "/").to_lowercase().trim_matches('/'));
+    for p in protected {
+        let p = crate::perms::expand(p).replace('\\', "/").to_lowercase();
+        let seg = format!("/{}/", p.trim_matches('/'));
+        if s.contains(&seg) || s.starts_with(&seg[..seg.len() - 1]) {
+            return Err(format!("memory store may not live inside protected path {p}"));
+        }
+    }
+    Ok(())
+}
+
+/// Lock file that running servers hold (shared) and migrate takes (exclusive).
+pub fn presence_lock_path(kind: &str, path: &Path) -> PathBuf {
+    match kind {
+        "markdown" => path.join(".locks").join("server.lock"),
+        _ => {
+            let mut p = path.as_os_str().to_owned();
+            p.push(".server.lock");
+            PathBuf::from(p)
+        }
+    }
+}
+
+fn open_lock(path: &Path) -> Result<File, String> {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Held by a running server for its lifetime.
+pub fn hold_presence(kind: &str, path: &Path) -> Result<File, String> {
+    let f = open_lock(&presence_lock_path(kind, path))?;
+    f.lock_shared().map_err(|e| format!("presence lock: {e}"))?;
+    Ok(f)
+}
+
+/// Taken by migrate; fails if any server holds the store.
+pub fn exclusive_presence(kind: &str, path: &Path) -> Result<File, String> {
+    let f = open_lock(&presence_lock_path(kind, path))?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(_) => Err(format!("{kind}:{} is in use by a running server; stop it first", path.display())),
+    }
+}
+
+/// Backend-independent search: every term must occur (case-insensitive)
+/// in the text or the tags.
+pub fn matches_terms(m: &MemoryItem, terms: &[String]) -> bool {
+    let hay = format!("{}\n{}", m.text, m.tags.join(" ")).to_lowercase();
+    terms.iter().all(|t| hay.contains(t.as_str()))
+}
+
+pub fn split_terms(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|t| t.to_lowercase()).collect()
+}
+
+/// Write policy shared by both backends.
+pub struct MemoryService {
+    pub backend: Box<dyn Backend>,
+    pub read_only: bool,
+    pub update_mode: String,
+    pub allowed_tags: Vec<String>,
+    pub max_chars: usize,
+    pub utc_offset_hours: i32,
+    _presence: Option<File>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct ListFilter {
+    /// "active" (default), "archived" or "all".
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub tag: Option<String>,
+    /// Only entries dated on/after this YYYY-MM-DD.
+    #[serde(default)]
+    pub since: Option<String>,
+}
+
+impl MemoryService {
+    pub fn new(backend: Box<dyn Backend>, cfg: &crate::config::MemoryConfig, utc_offset_hours: i32, hold: bool) -> Result<Self, String> {
+        let presence = if hold { Some(hold_presence(backend.kind(), backend.location())?) } else { None };
+        Ok(MemoryService {
+            backend,
+            read_only: cfg.read_only,
+            update_mode: cfg.update_mode.clone(),
+            allowed_tags: cfg.allowed_tags.clone(),
+            max_chars: cfg.max_chars,
+            utc_offset_hours,
+            _presence: presence,
+        })
+    }
+
+    fn writable(&self) -> Result<(), String> {
+        if self.read_only {
+            Err("memory store is read-only (set memory.read_only = false to allow writes)".into())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_text(&self, text: &str) -> Result<String, String> {
+        let t = util::normalize_newlines(text).trim().to_string();
+        if t.contains("<!-- seogo") {
+            return Err("text may not contain a seogo metadata comment".into());
+        }
+        if t.is_empty() {
+            return Err("text is empty".into());
+        }
+        if t.chars().count() > self.max_chars {
+            return Err(format!("text longer than {} characters", self.max_chars));
+        }
+        Ok(t)
+    }
+
+    fn check_tags(&self, tags: &[String]) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        for t in tags {
+            let t = t.trim().to_string();
+            if t.is_empty() || t.contains([',', '\n']) {
+                return Err(format!("invalid tag {t:?}"));
+            }
+            if !self.allowed_tags.is_empty() && !self.allowed_tags.contains(&t) {
+                return Err(format!("tag {t} not allowed (allowed: {})", self.allowed_tags.join(", ")));
+            }
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn new_id(&self) -> String {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let seed = format!("{nanos}-{}-{n}", std::process::id());
+        let day = util::today(self.utc_offset_hours).replace('-', "");
+        format!("m{day}-{:08x}", util::fnv64(seed.as_bytes()) as u32)
+    }
+
+    pub fn add(&self, owner: &str, text: &str, tags: &[String], date: Option<&str>, source: &str) -> Result<MemoryItem, String> {
+        self.writable()?;
+        safe_owner(owner)?;
+        let text = self.check_text(text)?;
+        let tags = self.check_tags(tags)?;
+        let date = match date {
+            Some(d) if !d.is_empty() => {
+                if !util::is_date(d) {
+                    return Err(format!("date must be YYYY-MM-DD, got {d}"));
+                }
+                d.to_string()
+            }
+            _ => util::today(self.utc_offset_hours),
+        };
+        let now = util::now_rfc3339();
+        let item = MemoryItem {
+            id: self.new_id(),
+            owner: owner.to_string(),
+            text,
+            tags,
+            date,
+            created: now.clone(),
+            updated: now,
+            status: ACTIVE.into(),
+            source: source.to_string(),
+            reason: String::new(),
+            expires: String::new(),
+        };
+        self.backend.apply(owner, &[Change::Insert(item.clone())])?;
+        Ok(item)
+    }
+
+    fn existing(&self, id: &str) -> Result<MemoryItem, String> {
+        let m = self.backend.get(id)?.ok_or_else(|| format!("memory {id} not found"))?;
+        if m.status != ACTIVE {
+            return Err(format!("memory {id} is {}", m.status));
+        }
+        Ok(m)
+    }
+
+    /// Returns (current entry, archived previous entry if append mode).
+    pub fn update(&self, id: &str, text: &str) -> Result<(MemoryItem, Option<MemoryItem>), String> {
+        self.writable()?;
+        let text = self.check_text(text)?;
+        let old = self.existing(id)?;
+        let now = util::now_rfc3339();
+        if self.update_mode == "replace" {
+            let mut item = old.clone();
+            item.text = text;
+            item.updated = now;
+            self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated.clone() }])?;
+            return Ok((item, None));
+        }
+        let new = MemoryItem {
+            id: self.new_id(),
+            text,
+            created: now.clone(),
+            updated: now.clone(),
+            source: format!("update-of:{}", old.id),
+            reason: String::new(),
+            date: util::today(self.utc_offset_hours),
+            ..old.clone()
+        };
+        let mut archived = old.clone();
+        archived.status = ARCHIVED.into();
+        archived.reason = format!("superseded by {}", new.id);
+        archived.updated = now;
+        self.backend.apply(
+            &old.owner,
+            &[Change::Replace { item: archived.clone(), expected_updated: old.updated.clone() }, Change::Insert(new.clone())],
+        )?;
+        Ok((new, Some(archived)))
+    }
+
+    /// Archive (never delete) an entry.
+    pub fn forget(&self, id: &str, reason: &str) -> Result<MemoryItem, String> {
+        self.writable()?;
+        let reason = reason.trim();
+        if reason.is_empty() || reason.contains('\n') {
+            return Err("reason must be a non-empty single line".into());
+        }
+        let old = self.existing(id)?;
+        let mut item = old.clone();
+        item.status = ARCHIVED.into();
+        item.reason = reason.to_string();
+        item.updated = util::now_rfc3339();
+        self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated }])?;
+        Ok(item)
+    }
+
+    pub fn list(&self, owner: Option<&str>, f: &ListFilter) -> Result<Vec<MemoryItem>, String> {
+        let status = f.status.clone().unwrap_or_else(|| ACTIVE.into());
+        let mut items: Vec<MemoryItem> = self
+            .backend
+            .all()?
+            .into_iter()
+            .filter(|m| owner.is_none_or(|o| m.owner == o))
+            .filter(|m| status == "all" || m.status == status)
+            .filter(|m| f.tag.as_ref().is_none_or(|t| m.tags.contains(t)))
+            .filter(|m| f.since.as_ref().is_none_or(|s| m.date.as_str() >= s.as_str()))
+            .collect();
+        items.sort_by_key(|m| (m.owner.clone(), m.sort_key()));
+        Ok(items)
+    }
+
+    pub fn search(&self, text: &str, owner: Option<&str>, include_archived: bool) -> Result<Vec<MemoryItem>, String> {
+        let terms = split_terms(text);
+        if terms.is_empty() {
+            return Err("empty search".into());
+        }
+        let mut items: Vec<MemoryItem> = self
+            .backend
+            .candidates(&terms, owner)?
+            .into_iter()
+            .filter(|m| owner.is_none_or(|o| m.owner == o))
+            .filter(|m| include_archived || m.status == ACTIVE)
+            .filter(|m| matches_terms(m, &terms))
+            .collect();
+        items.sort_by_key(|m| (m.owner.clone(), m.sort_key()));
+        Ok(items)
+    }
+}
+
+/// Apply a change list to an owner's in-memory entries (shared by backends).
+pub fn apply_changes(items: &mut Vec<MemoryItem>, owner: &str, changes: &[Change]) -> Result<(), String> {
+    for c in changes {
+        match c {
+            Change::Insert(m) => {
+                if m.owner != owner {
+                    return Err("owner mismatch".into());
+                }
+                if items.iter().any(|x| x.id == m.id) {
+                    return Err(format!("memory {} already exists", m.id));
+                }
+                items.push(m.clone());
+            }
+            Change::Replace { item, expected_updated } => {
+                let slot = items.iter_mut().find(|x| x.id == item.id).ok_or_else(|| format!("memory {} not found", item.id))?;
+                if &slot.updated != expected_updated {
+                    return Err(format!("conflict: memory {} was changed concurrently", item.id));
+                }
+                *slot = item.clone();
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validate an owner key before it is used in a file name.
+pub fn safe_owner(owner: &str) -> Result<(), String> {
+    let ok = !owner.is_empty()
+        && owner.len() <= 128
+        && !owner.starts_with('.')
+        && owner != ".."
+        && owner.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if ok { Ok(()) } else { Err(format!("invalid owner key {owner:?}")) }
+}

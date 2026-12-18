@@ -1,0 +1,71 @@
+//! Core graph, lookup, search, relations and bundles.
+mod common;
+use seogo::tools;
+
+#[test]
+fn check_passes_on_fixture() {
+    let fx = common::fixture();
+    let v = tools::check(&fx.ws).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["wiki_lint_findings"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn lookup_by_alias_and_korean_name() {
+    let fx = common::fixture();
+    let v = tools::get(&fx.ws, "Ada Lovelace", Some("person"), &[], &[]).unwrap();
+    assert_eq!(v["id"], "0001");
+    let v = tools::get(&fx.ws, "\u{AE40}\u{BCF4}\u{B77C}", None, &[], &[]).unwrap();
+    assert_eq!(v["id"], "0002");
+    let v = tools::get(&fx.ws, "0004", None, &[], &[]).unwrap();
+    assert_eq!(v["fields"]["status"], "left");
+}
+
+#[test]
+fn search_finds_passages() {
+    let fx = common::fixture();
+    let v = tools::search(&fx.ws, "analytical engine", None, None, 5).unwrap();
+    let s = v.to_string();
+    assert!(s.contains("0001"), "{s}");
+}
+
+#[test]
+fn room_bundle_has_active_members_only() {
+    let fx = common::fixture();
+    let out = tools::bundle(&fx.ws, "room", "Dev", &[], &[]).unwrap();
+    assert!(out.starts_with("# Dev room"));
+    assert!(out.contains("# 🦊 [Dev·Lead] Ada Lovelace (0001-ada)"));
+    assert!(out.contains("Likes tea."));
+    assert!(out.trim_end().ends_with("room ready"));
+    let ops = tools::bundle(&fx.ws, "room", "Ops", &[], &[]).unwrap();
+    assert!(ops.contains("Cy Young") && !ops.contains("(0004-dee)"));
+    let home = tools::bundle(&fx.ws, "room", "Home", &[], &[]).unwrap();
+    assert!(home.contains("# 0001") && home.contains("home ready"));
+}
+
+#[test]
+fn bundle_refuses_when_room_file_disagrees() {
+    let fx = common::fixture();
+    let t = fx.read("rooms/01-dev.md").lines().filter(|l| !l.contains("0002-bora")).map(|l| format!("{l}\n")).collect::<String>();
+    fx.write("rooms/01-dev.md", &t);
+    let e = tools::bundle(&fx.ws, "room", "Dev", &[], &[]).unwrap_err();
+    assert!(e.contains("regenerate"), "{e}");
+}
+
+#[test]
+fn refreshes_after_file_change() {
+    let fx = common::fixture();
+    let a = tools::bundle(&fx.ws, "room", "Dev", &[], &[]).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fx.write("people/0001-ada/NOTES.md", "# Notes\n\nLikes coffee now, a longer line.\n");
+    let b = tools::bundle(&fx.ws, "room", "Dev", &[], &[]).unwrap();
+    assert_ne!(a, b);
+    assert!(b.contains("Likes coffee now"));
+}
+
+#[test]
+fn related_follows_relations() {
+    let fx = common::fixture();
+    let v = tools::related(&fx.ws, "0001", Some("in_room"), 1).unwrap();
+    assert!(v.to_string().contains("\"01\""), "{v}");
+}

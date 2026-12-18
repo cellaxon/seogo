@@ -1,0 +1,303 @@
+//! Memory import (legacy Markdown), export/migrate between backends, review.
+
+use crate::memory::{self, ACTIVE, ARCHIVED, Change, MemoryItem};
+use crate::store::Workspace;
+use crate::util;
+use regex::Regex;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+
+/// One parsed legacy entry.
+#[derive(Debug, Clone)]
+pub struct Legacy {
+    pub text: String,
+    pub date: String,
+    pub tag: Option<String>,
+    pub source: String,
+}
+
+pub struct Parsed {
+    pub entries: Vec<Legacy>,
+    pub skipped: usize,
+    pub failed: Vec<Value>,
+}
+
+/// Parse a legacy memory file: `## Section` headings, `- ` bullets with
+/// indented continuation lines. Title, blockquotes and blank lines are format.
+pub fn parse_legacy(text: &str, rel: &str, doc_tag: Option<&str>, sections: &BTreeMap<String, String>, skip: &[Regex], dated: &Regex) -> Parsed {
+    let text = util::normalize_newlines(text);
+    let mut out = Parsed { entries: Vec::new(), skipped: 0, failed: Vec::new() };
+    let mut section: Option<String> = None;
+    let mut cur: Option<(usize, String)> = None;
+    let flush = |cur: &mut Option<(usize, String)>, section: &Option<String>, out: &mut Parsed| {
+        let Some((line, body)) = cur.take() else { return };
+        let body = body.trim_end().to_string();
+        if skip.iter().any(|r| r.is_match(&body)) {
+            out.skipped += 1;
+            return;
+        }
+        if body.contains("<!-- seogo") {
+            out.failed.push(json!({"source": format!("{rel}:{line}"), "line": body, "why": "contains a seogo metadata comment"}));
+            return;
+        }
+        let tag = section.as_ref().and_then(|s| sections.get(s).cloned()).or_else(|| doc_tag.map(String::from));
+        let (date, text) = match dated.captures(&body) {
+            Some(c) if c.get(1).is_some_and(|d| util::is_date(d.as_str())) => (c[1].to_string(), c.get(2).map(|m| m.as_str()).unwrap_or("").to_string()),
+            _ => (String::new(), body.clone()),
+        };
+        if text.trim().is_empty() {
+            out.failed.push(json!({"source": format!("{rel}:{line}"), "line": body, "why": "empty entry"}));
+            return;
+        }
+        out.entries.push(Legacy { text, date, tag, source: format!("{rel}:{line}") });
+    };
+    for (i, raw) in text.lines().enumerate() {
+        let n = i + 1;
+        if let Some(h) = raw.strip_prefix("## ") {
+            flush(&mut cur, &section, &mut out);
+            section = Some(h.trim().to_string());
+            continue;
+        }
+        if raw.starts_with("# ") || raw.starts_with('>') {
+            flush(&mut cur, &section, &mut out);
+            continue;
+        }
+        if let Some(b) = raw.strip_prefix("- ").or_else(|| raw.strip_prefix("* ")) {
+            flush(&mut cur, &section, &mut out);
+            cur = Some((n, b.to_string()));
+            continue;
+        }
+        if raw.trim().is_empty() {
+            flush(&mut cur, &section, &mut out);
+            continue;
+        }
+        if (raw.starts_with("  ") || raw.starts_with('\t'))
+            && let Some((_, body)) = cur.as_mut()
+        {
+            body.push('\n');
+            body.push_str(raw.trim_start());
+            continue;
+        }
+        flush(&mut cur, &section, &mut out);
+        out.failed.push(json!({"source": format!("{rel}:{n}"), "line": raw, "why": "not a bullet entry"}));
+    }
+    flush(&mut cur, &section, &mut out);
+    out
+}
+
+fn import_id(e: &Legacy) -> String {
+    let day = if e.date.is_empty() { "00000000".to_string() } else { e.date.replace('-', "") };
+    format!("m{day}-{:08x}", util::fnv64(format!("{}\n{}", e.source, e.text).as_bytes()) as u32)
+}
+
+/// Import legacy memory docs of every owner (or one owner/file) into the
+/// configured store. Idempotent: entries already imported (same id) are skipped.
+pub fn import(ws: &Workspace, owner: Option<&str>, file: Option<&str>, dry_run: bool) -> Result<Value, String> {
+    let cfg = ws.config()?;
+    let m = cfg.memory.as_ref().ok_or("no [memory] configured")?;
+    let ic = &m.import;
+    let skip: Vec<Regex> = ic.skip.iter().map(|s| Regex::new(s).map_err(|e| format!("import.skip: {e}"))).collect::<Result<_, _>>()?;
+    let dated = Regex::new(&format!("(?s){}", ic.dated)).map_err(|e| format!("import.dated: {e}"))?;
+    let snap = ws.snapshot()?;
+    let g = &snap.graph;
+    let mut targets: Vec<(String, Vec<(String, Option<String>)>)> = Vec::new();
+    if let Some(f) = file {
+        let o = owner.ok_or("--file needs --owner")?;
+        let i = crate::bundle::resolve(g, o, &m.owner_types)?;
+        targets.push((g.nodes[i].id.clone(), vec![(f.to_string(), None)]));
+    } else {
+        for (i, n) in g.nodes.iter().enumerate() {
+            if !m.owner_types.contains(&n.ty) {
+                continue;
+            }
+            if let Some(o) = owner {
+                let want = crate::bundle::resolve(g, o, &m.owner_types)?;
+                if want != i {
+                    continue;
+                }
+            }
+            let dir = n.get_str("_path");
+            if dir.is_empty() {
+                continue;
+            }
+            let split: Vec<(String, Option<String>)> = ic.split_docs.iter().filter(|d| ws.root.join(&dir).join(d).is_file()).map(|d| (format!("{dir}/{d}"), ic.doc_tags.get(d).cloned())).collect();
+            let docs = if split.is_empty() { ic.docs.iter().map(|d| (format!("{dir}/{d}"), ic.doc_tags.get(d).cloned())).collect() } else { split };
+            targets.push((n.id.clone(), docs));
+        }
+    }
+    let svc = ws.memory()?.ok_or("no memory store")?;
+    let existing: HashMap<String, MemoryItem> = svc.backend.all()?.into_iter().map(|x| (x.id.clone(), x)).collect();
+    let now = util::now_rfc3339();
+    let mut per_owner = Vec::new();
+    let mut failed = Vec::new();
+    let (mut total_new, mut total_seen, mut total_skipped) = (0, 0, 0);
+    for (oid, docs) in targets {
+        let mut items = Vec::new();
+        let mut placeholders = 0;
+        let mut by_tag: BTreeMap<String, usize> = BTreeMap::new();
+        let mut already = 0;
+        for (rel, tag) in docs {
+            let path = if Path::new(&rel).is_absolute() { Path::new(&rel).to_path_buf() } else { ws.root.join(&rel) };
+            if !path.is_file() {
+                continue;
+            }
+            let text = util::read_text(&path)?;
+            let p = parse_legacy(&text, &rel, tag.as_deref(), &ic.sections, &skip, &dated);
+            placeholders += p.skipped;
+            failed.extend(p.failed);
+            for e in p.entries {
+                let id = import_id(&e);
+                *by_tag.entry(e.tag.clone().unwrap_or_else(|| "-".into())).or_default() += 1;
+                if existing.contains_key(&id) {
+                    already += 1;
+                    continue;
+                }
+                items.push(MemoryItem {
+                    id,
+                    owner: oid.clone(),
+                    text: e.text,
+                    tags: e.tag.into_iter().collect(),
+                    date: e.date,
+                    created: now.clone(),
+                    updated: now.clone(),
+                    status: ACTIVE.into(),
+                    source: e.source,
+                    reason: String::new(),
+                    expires: String::new(),
+                });
+            }
+        }
+        total_new += items.len();
+        total_seen += already;
+        total_skipped += placeholders;
+        per_owner.push(json!({"owner": oid, "new": items.len(), "already_imported": already, "placeholders": placeholders, "by_tag": by_tag}));
+        if !dry_run && !items.is_empty() {
+            if svc.read_only {
+                return Err("memory store is read-only (memory.read_only = true)".into());
+            }
+            let changes: Vec<Change> = items.into_iter().map(Change::Insert).collect();
+            svc.backend.apply(&oid, &changes)?;
+        }
+    }
+    ws.invalidate();
+    Ok(json!({
+        "dry_run": dry_run,
+        "store": format!("{}:{}", svc.backend.kind(), util::rel(&ws.root, svc.backend.location())),
+        "owners": per_owner.len(),
+        "new": total_new,
+        "already_imported": total_seen,
+        "placeholders_skipped": total_skipped,
+        "per_owner": per_owner,
+        "failed_lines": failed,
+    }))
+}
+
+fn open_spec(spec: &str, protected: &[String]) -> Result<(String, std::path::PathBuf, Box<dyn memory::Backend>), String> {
+    let (k, p) = memory::parse_spec(spec)?;
+    memory::guard_location(&p, protected)?;
+    let b = memory::open(&k, &p)?;
+    Ok((k, p, b))
+}
+
+/// Copy every entry from one store to another, losslessly.
+pub fn migrate(from: &str, to: &str, merge: bool, force: bool, dry_run: bool, protected: &[String]) -> Result<Value, String> {
+    if merge && force {
+        return Err("--merge and --force are exclusive".into());
+    }
+    let (fk, fp, src) = open_spec(from, protected)?;
+    let (tk, tp, dst) = open_spec(to, protected)?;
+    if fk == tk && fp == tp {
+        return Err("source and target are the same store".into());
+    }
+    let _l1 = memory::exclusive_presence(&fk, &fp)?;
+    let _l2 = memory::exclusive_presence(&tk, &tp)?;
+    let items = src.all()?;
+    let current = dst.all()?;
+    let mut conflicts = Vec::new();
+    let result: Vec<MemoryItem> = if current.is_empty() || force {
+        items.clone()
+    } else if merge {
+        let mut map: BTreeMap<String, MemoryItem> = current.iter().map(|m| (m.id.clone(), m.clone())).collect();
+        for m in &items {
+            match map.get(&m.id) {
+                Some(old) if old == m => {}
+                Some(old) => {
+                    let keep_new = m.updated > old.updated;
+                    conflicts.push(json!({"id": m.id, "kept": if keep_new { "source" } else { "target" }, "source_updated": m.updated, "target_updated": old.updated}));
+                    if keep_new {
+                        map.insert(m.id.clone(), m.clone());
+                    }
+                }
+                None => {
+                    map.insert(m.id.clone(), m.clone());
+                }
+            }
+        }
+        map.into_values().collect()
+    } else {
+        return Ok(json!({"ok": false, "error": format!("target {to} is not empty ({} entries); use --merge or --force", current.len())}));
+    };
+    let report = json!({
+        "ok": true, "dry_run": dry_run, "from": from, "to": to,
+        "source_entries": items.len(), "target_entries_before": current.len(), "target_entries_after": result.len(),
+        "conflicts": conflicts,
+    });
+    if dry_run {
+        return Ok(report);
+    }
+    dst.replace_all(&result)?;
+    // verify: every written entry reads back identical
+    let back: HashMap<String, String> = dst.all()?.into_iter().map(|m| (m.id.clone(), m.digest())).collect();
+    let bad: Vec<&String> = result.iter().filter(|m| back.get(&m.id) != Some(&m.digest())).map(|m| &m.id).collect();
+    if back.len() != result.len() || !bad.is_empty() {
+        return Err(format!("verification failed: {} entries expected, {} read back, {} differ", result.len(), back.len(), bad.len()));
+    }
+    let mut r = report;
+    r["verified"] = json!(true);
+    Ok(r)
+}
+
+/// Weekly review: what was added or archived recently, per owner, plus
+/// cleanup candidates (expired, duplicates, very long entries).
+pub fn review(ws: &Workspace, since: Option<&str>, days: i64) -> Result<Value, String> {
+    let cfg = ws.config()?;
+    let svc = ws.memory()?.ok_or("no memory store")?;
+    let since = match since {
+        Some(s) => s.to_string(),
+        None => {
+            let (y, m, d) = util::civil((util::now_secs() + cfg.settings.utc_offset_hours as i64 * 3600) / 86400 - days);
+            format!("{y:04}-{m:02}-{d:02}")
+        }
+    };
+    let today = util::today(cfg.settings.utc_offset_hours);
+    let all = svc.backend.all()?;
+    let mut owners: BTreeMap<String, Value> = BTreeMap::new();
+    let mut seen: HashMap<(String, String), String> = HashMap::new();
+    let mut duplicates = Vec::new();
+    let mut expired = Vec::new();
+    for m in &all {
+        let created_day = m.created.get(..10).unwrap_or("");
+        let updated_day = m.updated.get(..10).unwrap_or("");
+        let e = owners.entry(m.owner.clone()).or_insert_with(|| json!({"added": [], "archived": []}));
+        if m.status == ACTIVE && created_day >= since.as_str() && !m.source.contains(".md:") {
+            e["added"].as_array_mut().unwrap().push(json!({"id": m.id, "date": m.date, "tags": m.tags, "text": m.text}));
+        }
+        if m.status == ARCHIVED && updated_day >= since.as_str() {
+            e["archived"].as_array_mut().unwrap().push(json!({"id": m.id, "reason": m.reason, "text": m.text}));
+        }
+        if m.status == ACTIVE {
+            if !m.expires.is_empty() && m.expires.as_str() < today.as_str() {
+                expired.push(json!({"id": m.id, "owner": m.owner, "expires": m.expires}));
+            }
+            let k = (m.owner.clone(), util::norm(&m.text));
+            if let Some(first) = seen.get(&k) {
+                duplicates.push(json!({"owner": m.owner, "ids": [first, m.id]}));
+            } else {
+                seen.insert(k, m.id.clone());
+            }
+        }
+    }
+    owners.retain(|_, v| !v["added"].as_array().unwrap().is_empty() || !v["archived"].as_array().unwrap().is_empty());
+    Ok(json!({"since": since, "owners": owners, "expired": expired, "duplicates": duplicates, "total_active": all.iter().filter(|m| m.status == ACTIVE).count()}))
+}

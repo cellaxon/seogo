@@ -1,0 +1,177 @@
+# Test fixture: fake people only.
+[settings]
+utc_offset_hours = 0
+exclude = [".git", ".seogo", "memories", "templates"]
+instructions = "fixture"
+secret_patterns = ['(?i)passcode\s*[:=]']
+
+[maps.dept]
+"01" = "Dev"
+"02" = "Ops"
+
+[[types]]
+name = "person"
+label = "{tag}"
+aliases = ["name", "tag", "folder"]
+alias_split = '[\[\]·]'
+require_all_sources = true
+default_docs = ["PROFILE.md"]
+
+[[types.sources]]
+kind = "events"
+path = "people.jsonl"
+key = "id"
+order = "date"
+no_future = true
+create = ["hire"]
+update = ["change"]
+end = ["leave"]
+reopen = ["rehire"]
+suspend = ["pause"]
+resume = ["resume"]
+ended_value = "left"
+clear_value = "-"
+exclude_fields = ["reason"]
+[types.sources.write]
+create = "hire"
+update = "change"
+end = "leave"
+reopen = "rehire"
+suspend = "pause"
+resume = "resume"
+id_width = 4
+folder_field = "folder"
+folder = "{id}-{slug}"
+folder_root = "people"
+required = ["team", "lead", "tag", "name", "slug"]
+
+[[types.sources]]
+kind = "dirs"
+pattern = "people/[0-9]*-*"
+id = { from = "name", pattern = '^(\d{4})-' }
+docs = ["PROFILE.md", "NOTES.md", "MEMORY.md"]
+extract = [{ field = "emoji", doc = "PROFILE.md", pattern = '^- Emoji:\s*(.+)$' }]
+
+[[types.checks]]
+kind = "pattern"
+field = "tag"
+template = '\[{map.dept[team]}·'
+[[types.checks]]
+kind = "count_per_group"
+group = "team"
+scope = { field = "status", eq = "active" }
+where = { field = "lead", eq = true }
+count = 1
+[[types.checks]]
+kind = "unique"
+field = "emoji"
+where = { field = "status", eq = "active" }
+
+[[types]]
+name = "room"
+label = "{room_name}"
+aliases = ["room_name"]
+[[types.sources]]
+kind = "files"
+pattern = "rooms/*.md"
+id = { from = "stem", pattern = '^(\d\d)-' }
+extract = [{ field = "room_name", pattern = '^- Room name:\s*(.+)$' }]
+[[types.sources]]
+kind = "inline"
+records = [{ id = "home", room_name = "Home" }]
+
+[[relations]]
+kind = "field"
+name = "in_room"
+from = "person"
+to = "room"
+field = "team"
+from_where = { field = "status", eq = "active" }
+[[relations]]
+kind = "table"
+name = "lists"
+from = "room"
+to = "person"
+skip_rows = ["| folder |", "|---"]
+pattern = '^`people/([^/]+)/`$'
+target_field = "folder"
+
+[[bundles]]
+name = "room"
+target = "room"
+[[bundles.cases]]
+when = { field = "id", matches = "^0[1-9]$" }
+members = ["<-in_room"]
+docs = ["PROFILE.md", "NOTES.md"]
+optional_docs = ["MEMORY.md"]
+item_heading = "# {tag} ({folder})"
+consistent_with = ["lists"]
+require_docs = true
+footer = "room ready"
+memories = true
+[[bundles.cases]]
+when = { field = "id", eq = "home" }
+members_ids = ["0001"]
+members_type = "person"
+docs = ["PROFILE.md"]
+footer = "home ready"
+
+[memory]
+backend = "markdown"
+path = "memories"
+read_only = false
+owner_types = ["person"]
+allowed_tags = ["history", "decisions"]
+[memory.import]
+docs = ["MEMORY.md"]
+sections = { "History" = "history", "Decisions" = "decisions" }
+skip = ['^\(none']
+
+[write]
+enabled = true
+docs = { person = ["PROFILE.md", "NOTES.md"] }
+notices = { person = "regenerate the index" }
+[write.templates.person]
+"PROFILE.md" = "templates/PROFILE.md"
+
+[resources]
+registry = "resources.jsonl"
+kinds = [
+  { name = "avatar", mode = "link", owner_types = ["person"] },
+  { name = "file", mode = "copy", store = "{_path}/files/{file}", owner_types = ["person"] },
+]
+
+[wiki]
+pages = ["wiki/**/*.md"]
+page_dir = "wiki/pages"
+raw_dir = "wiki/raw"
+index = "wiki/index.md"
+log = "wiki/log.md"
+read_only = false
+roots = ["wiki/index.md"]
+
+[permissions]
+default_role = "member"
+require_room = true
+room_tokens_file = "@ROOM_TOKENS@"
+confirm = ["node_replace", "node_delete"]
+
+[[permissions.roles]]
+name = "member"
+groups = ["read", "memory"]
+[[permissions.roles]]
+name = "hr"
+groups = ["read", "memory", "persona", "resource", "wiki"]
+types = ["person"]
+
+[[permissions.rooms]]
+room = "HR"
+role = "hr"
+
+[server]
+port = 47821
+token_file = "@TOKEN@"
+
+[commit]
+paths = ["people.jsonl", "people/**", "memories/**", "resources.jsonl", "wiki/**"]
+trailer = ["Co-Authored-By: seogo <noreply@example.com>"]

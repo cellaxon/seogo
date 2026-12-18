@@ -1,0 +1,504 @@
+//! Write tools: persona (node) CRUD, resources, and `seogo commit`.
+
+use crate::bundle;
+use crate::config::{Config, EventsDef, SourceDef, TypeDef};
+use crate::graph::Node;
+use crate::perms::{self, Caller};
+use crate::store::Workspace;
+use crate::txn::{self, Context, Plan};
+use crate::util::{self, value_str};
+use serde_json::{Map, Value, json};
+use std::path::Path;
+
+pub struct Opts<'a> {
+    pub caller: &'a Caller,
+    pub tool: &'a str,
+    pub dry_run: bool,
+    pub confirm: Option<&'a str>,
+}
+
+/// Serialise an event like Python's json.dumps(ensure_ascii=False): `{"k": v, ...}`.
+pub fn event_line(fields: &Map<String, Value>) -> String {
+    let parts: Vec<String> = fields.iter().map(|(k, v)| format!("{}: {}", serde_json::to_string(k).unwrap(), serde_json::to_string(v).unwrap())).collect();
+    format!("{{{}}}", parts.join(", "))
+}
+
+fn type_def<'a>(cfg: &'a Config, ty: &str) -> Result<&'a TypeDef, String> {
+    cfg.types.iter().find(|t| t.name == ty).ok_or_else(|| format!("unknown type {ty}"))
+}
+
+fn events_of(t: &TypeDef) -> Option<&EventsDef> {
+    t.sources.iter().find_map(|s| match s {
+        SourceDef::Events(e) => Some(e),
+        _ => None,
+    })
+}
+
+fn writable(cfg: &Config) -> Result<(), String> {
+    if cfg.write.enabled { Ok(()) } else { Err("writes are disabled ([write] enabled = false)".into()) }
+}
+
+/// Run a plan: preview on dry run, confirmation gate, apply with verification.
+pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
+    let mut preview = plan.preview();
+    if let Some(n) = &notice {
+        preview["notice"] = json!(n);
+    }
+    if o.dry_run {
+        return Ok(preview);
+    }
+    if perms::needs_confirm(cfg, gate) && o.confirm != Some(preview["confirm"].as_str().unwrap_or("")) {
+        preview["confirmation_required"] = json!(format!(
+            "{gate} needs the owner's approval: show this dry run to the owner and, once approved, call again with confirm=\"{}\"",
+            preview["confirm"].as_str().unwrap_or("")
+        ));
+        return Ok(preview);
+    }
+    let ctx = Context { root: &ws.root, audit_log: &cfg.write.audit_log, actor: &o.caller.actor, room: &o.caller.room, tool: o.tool, targets };
+    let res = plan.apply(&ctx, || {
+        ws.invalidate();
+        ws.snapshot().map(|_| ())
+    })?;
+    ws.invalidate();
+    let mut out = json!({"ok": true, "changed": res["changed"]});
+    if let Some(n) = notice {
+        out["notice"] = json!(n);
+    }
+    Ok(out)
+}
+
+fn today(cfg: &Config) -> String {
+    util::today(cfg.settings.utc_offset_hours)
+}
+
+fn event(cfg: &Config, ev: &EventsDef, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
+    let mut e = Map::new();
+    if let Some(o) = &ev.order {
+        e.insert(o.clone(), json!(today(cfg)));
+    }
+    e.insert(ev.op.clone(), json!(op));
+    e.insert(ev.key.clone(), json!(key));
+    for (k, v) in fields {
+        e.insert(k, v);
+    }
+    e
+}
+
+fn folder_of(n: &Node) -> String {
+    n.get_str("_path")
+}
+
+fn doc_plan(ws: &Workspace, cfg: &Config, plan: &mut Plan, ty: &str, folder: &str, docs: &Map<String, Value>, creating: bool) -> Result<(), String> {
+    let allowed = cfg.write.docs.get(ty).cloned().unwrap_or_default();
+    for (name, text) in docs {
+        if !creating && !allowed.contains(name) {
+            return Err(format!("doc {name} of {ty} is not writable (allowed: {})", allowed.join(", ")));
+        }
+        let text = text.as_str().ok_or_else(|| format!("doc {name} must be a string"))?;
+        if folder.is_empty() {
+            return Err("node has no folder for docs".into());
+        }
+        plan.put(&ws.root, &format!("{folder}/{name}"), Some(text.as_bytes().to_vec()))?;
+    }
+    Ok(())
+}
+
+pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let cfg = &s.cfg;
+    writable(cfg)?;
+    let t = type_def(cfg, ty)?;
+    let ev = events_of(t).ok_or_else(|| format!("type {ty} has no event log; create is not supported"))?;
+    let w = ev.write.as_ref().ok_or_else(|| format!("type {ty}: events.write is not configured"))?;
+    for r in &w.required {
+        if !fields.contains_key(r) {
+            return Err(format!("missing field {r}"));
+        }
+    }
+    let id = match fields.remove("id").or_else(|| fields.remove(&ev.key)) {
+        Some(v) => value_str(&v),
+        None => {
+            let max = s.graph.of_type(ty).filter_map(|(_, n)| n.id.parse::<u64>().ok()).max().unwrap_or(0);
+            let width = w.id_width.unwrap_or(1);
+            format!("{:0width$}", max + 1)
+        }
+    };
+    if s.graph.node(ty, &id).is_some() {
+        return Err(format!("{ty} {id} already exists (ids are never reused; use node_restore)"));
+    }
+    let slug = fields.remove("slug").map(|v| value_str(&v)).unwrap_or_default();
+    if !slug.is_empty() && !slug.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err("slug must be lowercase ascii letters, digits and '-'".into());
+    }
+    let mut folder = String::new();
+    if let (Some(ff), Some(tpl)) = (&w.folder_field, &w.folder) {
+        let name = util::render_template(tpl, |k| match k {
+            "id" => Some(id.clone()),
+            "slug" => Some(slug.clone()),
+            _ => fields.get(k).map(value_str),
+        });
+        let mut ordered = Map::new();
+        ordered.insert(ff.clone(), json!(name));
+        ordered.extend(std::mem::take(&mut fields));
+        fields = ordered;
+        folder = match &w.folder_root {
+            Some(r) => format!("{r}/{name}"),
+            None => name,
+        };
+        if ws.root.join(&folder).exists() {
+            return Err(format!("{folder} already exists"));
+        }
+    }
+    let mut plan = Plan::default();
+    let line = event_line(&event(cfg, ev, &w.create, &id, fields.clone()));
+    plan.append_line(&ws.root, &ev.path, &line)?;
+    if !folder.is_empty() {
+        let mut all_docs = Map::new();
+        if let Some(tpls) = cfg.write.templates.get(ty) {
+            for (doc, tpl_path) in tpls {
+                let tpl = util::read_text(&ws.root.join(tpl_path))?;
+                let text = util::render_template(&tpl, |k| match k {
+                    "id" => Some(id.clone()),
+                    "date" => Some(today(cfg)),
+                    _ => fields.get(k).map(value_str),
+                });
+                all_docs.insert(doc.clone(), json!(text));
+            }
+        }
+        for (k, v) in docs {
+            all_docs.insert(k, v);
+        }
+        doc_plan(ws, cfg, &mut plan, ty, &folder, &all_docs, true)?;
+    }
+    let mut r = finish(ws, cfg, plan, o, "node_create", vec![format!("{ty}:{id}")], cfg.write.notices.get(ty).cloned())?;
+    r["id"] = json!(id);
+    Ok(r)
+}
+
+fn existing<'a>(s: &'a crate::store::Snapshot, id: &str, ty: Option<&str>) -> Result<(usize, &'a Node), String> {
+    let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
+    let i = bundle::resolve(&s.graph, id, &types)?;
+    Ok((i, &s.graph.nodes[i]))
+}
+
+/// Change, end, reopen, suspend or resume through the event log.
+fn lifecycle(ws: &Workspace, id: &str, ty: Option<&str>, which: &str, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts, gate: &str) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let cfg = &s.cfg;
+    writable(cfg)?;
+    let (_, n) = existing(&s, id, ty)?;
+    let t = type_def(cfg, &n.ty)?;
+    let mut plan = Plan::default();
+    match events_of(t) {
+        Some(ev) => {
+            let w = ev.write.as_ref().ok_or_else(|| format!("type {}: events.write is not configured", n.ty))?;
+            let op = match which {
+                "update" => Some(w.update.clone()),
+                "end" => Some(w.end.clone()),
+                "reopen" => Some(w.reopen.clone()),
+                "suspend" => Some(w.suspend.clone().ok_or("this type has no suspend op")?),
+                "resume" => Some(w.resume.clone().ok_or("this type has no resume op")?),
+                _ => None,
+            };
+            let mut changed = Map::new();
+            for (k, v) in fields {
+                if k == "reason" || n.fields.get(&k) != Some(&v) {
+                    changed.insert(k, v);
+                }
+            }
+            let needs_event = which != "update" || changed.keys().any(|k| k != "reason");
+            if let Some(op) = op
+                && needs_event
+            {
+                let line = event_line(&event(cfg, ev, &op, &n.id, changed));
+                plan.append_line(&ws.root, &ev.path, &line)?;
+            }
+        }
+        None if !fields.is_empty() || which != "update" => return Err(format!("type {} has no event log; only docs can be updated", n.ty)),
+        None => {}
+    }
+    doc_plan(ws, cfg, &mut plan, &n.ty, &folder_of(n), &docs, false)?;
+    if plan.changed().is_empty() {
+        return Ok(json!({"ok": true, "changed": [], "note": "nothing to change"}));
+    }
+    finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], cfg.write.notices.get(&n.ty).cloned())
+}
+
+pub fn node_update(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    lifecycle(ws, id, ty, "update", fields, docs, o, "node_update")
+}
+
+pub fn node_replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let (_, n) = existing(&s, id, ty)?;
+    let t = type_def(&s.cfg, &n.ty)?;
+    if let Some(w) = events_of(t).and_then(|e| e.write.as_ref()) {
+        for r in w.required.iter().filter(|r| r.as_str() != "slug") {
+            if !fields.contains_key(r) {
+                return Err(format!("replace needs every field; missing {r}"));
+            }
+        }
+    }
+    lifecycle(ws, id, ty, "update", fields, docs, o, "node_replace")
+}
+
+pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
+    if reason.trim().is_empty() {
+        return Err("reason is required".into());
+    }
+    if purge {
+        let s = ws.snapshot()?;
+        let (_, n) = existing(&s, id, ty)?;
+        if !s.cfg.write.purge.contains(&n.ty) {
+            return Err(format!("purging {} is not allowed by configuration; nodes are archived instead", n.ty));
+        }
+        let mut plan = Plan::default();
+        for d in &n.docs {
+            if !d.path.is_empty() {
+                plan.put(&ws.root, &d.path, None)?;
+            }
+        }
+        return finish(ws, &s.cfg, plan, o, "node_delete:purge", vec![format!("{}:{}", n.ty, n.id)], None);
+    }
+    let mut f = Map::new();
+    f.insert("reason".into(), json!(reason));
+    lifecycle(ws, id, ty, "end", f, Map::new(), o, "node_delete")
+}
+
+pub fn node_restore(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    lifecycle(ws, id, ty, "reopen", fields, Map::new(), o, "node_restore")
+}
+
+pub fn node_suspend(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, resume: bool, o: &Opts) -> Result<Value, String> {
+    let mut f = Map::new();
+    if !reason.is_empty() {
+        f.insert("reason".into(), json!(reason));
+    }
+    lifecycle(ws, id, ty, if resume { "resume" } else { "suspend" }, f, Map::new(), o, if resume { "node_resume" } else { "node_suspend" })
+}
+
+// ------------------------------------------------------------------ resources
+
+fn mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
+        "webp" => "image/webp",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "md" => "text/markdown",
+        "txt" => "text/plain",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "mp4" => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+pub struct RegisterArgs<'a> {
+    pub owner: &'a str,
+    pub kind: &'a str,
+    pub path: Option<&'a str>,
+    pub source: Option<&'a str>,
+    pub description: &'a str,
+}
+
+pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let cfg = &s.cfg;
+    writable(cfg)?;
+    let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let kind = rc.kinds.iter().find(|k| k.name == a.kind).ok_or_else(|| format!("unknown resource kind {}", a.kind))?;
+    let oi = bundle::resolve(&s.graph, a.owner, &kind.owner_types)?;
+    let owner = &s.graph.nodes[oi];
+    let mut plan = Plan::default();
+    let (rel, data) = match kind.mode.as_str() {
+        "link" => {
+            let rel = a.path.ok_or("link resources need `path` (workspace-relative)")?;
+            let p = txn::safe_path(&ws.root, rel)?;
+            (rel.to_string(), std::fs::read(&p).map_err(|e| format!("{rel}: {e}"))?)
+        }
+        "copy" => {
+            let src = a.source.ok_or("copy resources need `source`")?;
+            let data = std::fs::read(src).map_err(|e| format!("{src}: {e}"))?;
+            let file = Path::new(src).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
+            let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
+            let rel = util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) });
+            if Plan::read(&ws.root, &rel)?.is_some() {
+                return Err(format!("{rel} already exists"));
+            }
+            plan.put(&ws.root, &rel, Some(data.clone()))?;
+            (rel, data)
+        }
+        m => return Err(format!("unknown resource mode {m}")),
+    };
+    if s.graph.of_type(&rc.node_type).any(|(_, n)| n.get_str("path") == rel && n.get_str("status") == "active") {
+        return Err(format!("{rel} is already registered"));
+    }
+    let hash = txn::sha256(&data);
+    let id = format!("r-{}", &txn::sha256(format!("{}|{rel}|{}", owner.id, util::now_rfc3339()).as_bytes())[..12]);
+    let ev = json!({"date": today(cfg), "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": a.kind, "path": rel, "sha256": hash, "bytes": data.len(), "mime": mime(&rel), "description": a.description, "mode": kind.mode});
+    plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
+    let mut r = finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)?;
+    r["id"] = json!(id);
+    Ok(r)
+}
+
+pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, replace_with: Option<&str>, o: &Opts) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let cfg = &s.cfg;
+    writable(cfg)?;
+    let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
+    let n = &s.graph.nodes[i];
+    let mut plan = Plan::default();
+    let mut ev = json!({"date": today(cfg), "op": "update", "id": id});
+    if let Some(d) = description {
+        ev["description"] = json!(d);
+    }
+    if let Some(src) = replace_with {
+        let data = std::fs::read(src).map_err(|e| format!("{src}: {e}"))?;
+        plan.put(&ws.root, &n.get_str("path"), Some(data.clone()))?;
+        ev["sha256"] = json!(txn::sha256(&data));
+        ev["bytes"] = json!(data.len());
+    }
+    plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
+    finish(ws, cfg, plan, o, "resource_update", vec![id.to_string()], None)
+}
+
+pub fn resource_delete(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let cfg = &s.cfg;
+    writable(cfg)?;
+    let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
+    let n = &s.graph.nodes[i];
+    let mut plan = Plan::default();
+    let op = if purge { "purge" } else { "archive" };
+    if purge {
+        if n.get_str("mode") != "copy" {
+            return Err("only copied resources can be purged; linked files belong to their owner".into());
+        }
+        plan.put(&ws.root, &n.get_str("path"), None)?;
+    }
+    let ev = json!({"date": today(cfg), "op": op, "id": id, "reason": reason});
+    plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
+    finish(ws, cfg, plan, o, if purge { "resource_delete:purge" } else { "resource_delete" }, vec![id.to_string()], None)
+}
+
+pub fn resource_list(ws: &Workspace, owner: Option<&str>, kind: Option<&str>, status: Option<&str>) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let owner_id = owner.map(|o| bundle::resolve(&s.graph, o, &[]).map(|i| s.graph.nodes[i].id.clone())).transpose()?;
+    let status = status.unwrap_or("active");
+    let mut out = Vec::new();
+    for (_, n) in s.graph.of_type(&rc.node_type) {
+        if owner_id.as_ref().is_some_and(|o| &n.get_str("owner") != o) || kind.is_some_and(|k| n.get_str("kind") != k) || (status != "all" && n.get_str("status") != status) {
+            continue;
+        }
+        out.push(resource_json(ws, n, false));
+    }
+    Ok(json!({"count": out.len(), "resources": out}))
+}
+
+fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
+    let mut v = json!({"id": n.id});
+    for (k, x) in &n.fields {
+        if !k.starts_with('_') {
+            v[k] = x.clone();
+        }
+    }
+    let abs = ws.root.join(n.get_str("path"));
+    v["absolute_path"] = json!(abs.to_string_lossy().replace('\\', "/"));
+    v["exists"] = json!(abs.is_file());
+    if verify {
+        v["hash_ok"] = json!(std::fs::read(&abs).ok().map(|d| txn::sha256(&d) == n.get_str("sha256")));
+    }
+    v
+}
+
+pub fn resource_get(ws: &Workspace, id: &str) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
+    Ok(resource_json(ws, &s.graph.nodes[i], true))
+}
+
+// ------------------------------------------------------------------ commit
+
+fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    let out = std::process::Command::new("git").args(args).current_dir(root).output().map_err(|e| format!("git: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Commit the files seogo changed since the last `seogo commit`.
+pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
+    let cfg = ws.config()?;
+    let audit = ws.root.join(&cfg.write.audit_log);
+    let state_path = ws.root.join(".seogo/commit-state.json");
+    let last: usize = std::fs::read_to_string(&state_path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["last_line"].as_u64()).unwrap_or(0) as usize;
+    let mut text = std::fs::read_to_string(&audit).unwrap_or_default();
+    // memory writes are logged by the memory store's files; include its folder too
+    let lines: Vec<String> = text.lines().map(String::from).collect();
+    text.clear();
+    let new: Vec<Value> = lines.iter().skip(last).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
+    let mut latest: std::collections::BTreeMap<String, Option<String>> = std::collections::BTreeMap::new();
+    let mut summary = Vec::new();
+    for e in &new {
+        summary.push(format!("- {} {} {} {} {}", e["time"].as_str().unwrap_or(""), e["actor"].as_str().unwrap_or(""), e["room"].as_str().unwrap_or(""), e["tool"].as_str().unwrap_or(""), e["targets"].as_array().map(|a| a.iter().map(value_str).collect::<Vec<_>>().join(",")).unwrap_or_default()));
+        for f in e["files"].as_array().cloned().unwrap_or_default() {
+            latest.insert(value_str(&f["path"]), f["after"].as_str().map(String::from));
+        }
+    }
+    let mut include = Vec::new();
+    let mut skipped = Vec::new();
+    for (path, after) in &latest {
+        if !globs.is_empty() && !globs.iter().any(|g| g.is_match(path)) {
+            skipped.push(json!({"path": path, "why": "not in commit.paths"}));
+            continue;
+        }
+        let now = std::fs::read(ws.root.join(path)).ok().map(|d| txn::sha256(&d));
+        if &now != after {
+            skipped.push(json!({"path": path, "why": "changed by someone else after seogo wrote it"}));
+            continue;
+        }
+        include.push(path.clone());
+    }
+    let day = util::today(cfg.settings.utc_offset_hours);
+    let mut msg = format!("seogo: {day} changes ({} audit entries, {} files)\n\n{}\n", new.len(), include.len(), summary.join("\n"));
+    if !cfg.commit.trailer.is_empty() {
+        msg.push('\n');
+        msg.push_str(&cfg.commit.trailer.join("\n"));
+        msg.push('\n');
+    }
+    let report = json!({"ok": true, "dry_run": dry_run, "files": include, "skipped": skipped, "message": msg, "pushed": false});
+    if dry_run || include.is_empty() {
+        return Ok(report);
+    }
+    let git_dir = git(&ws.root, &["rev-parse", "--git-dir"])?;
+    let gd = ws.root.join(&git_dir);
+    if ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].iter().any(|x| gd.join(x).exists()) {
+        return Ok(json!({"ok": false, "error": "a merge or rebase is in progress; not committing"}));
+    }
+    if git(&ws.root, &["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD" {
+        return Ok(json!({"ok": false, "error": "detached HEAD; not committing"}));
+    }
+    let mut add = vec!["add", "--"];
+    add.extend(include.iter().map(String::as_str));
+    git(&ws.root, &add)?;
+    std::fs::create_dir_all(ws.root.join(".seogo")).map_err(|e| e.to_string())?;
+    std::fs::write(ws.root.join(".seogo/commit-msg.txt"), &msg).map_err(|e| e.to_string())?;
+    // relative to the repository folder (git runs there)
+    let mut c = vec!["commit", "--only", "-F", ".seogo/commit-msg.txt", "--"];
+    c.extend(include.iter().map(String::as_str));
+    git(&ws.root, &c)?;
+    let head = git(&ws.root, &["rev-parse", "--short", "HEAD"])?;
+    std::fs::write(&state_path, json!({"last_line": lines.len(), "commit": head}).to_string()).map_err(|e| e.to_string())?;
+    let mut r = report;
+    r["commit"] = json!(head);
+    Ok(r)
+}

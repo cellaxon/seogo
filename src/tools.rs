@@ -1,0 +1,301 @@
+//! Tool implementations shared by the MCP server and the CLI.
+//! Every function returns JSON (or Markdown for bundles).
+
+use crate::bundle;
+use crate::filter::Filter;
+use crate::graph::{Graph, Lookup, Node};
+use crate::memory::{ListFilter, MemoryItem};
+use crate::search;
+use crate::store::{Snapshot, Workspace};
+use serde_json::{Map, Value, json};
+use std::sync::Arc;
+
+pub fn snap(ws: &Workspace) -> Result<Arc<Snapshot>, String> {
+    ws.snapshot()
+}
+
+pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_rel: bool) -> Value {
+    let n = &g.nodes[i];
+    let mut f = Map::new();
+    for (k, v) in &n.fields {
+        if fields.is_empty() || fields.contains(k) {
+            f.insert(k.clone(), v.clone());
+        }
+    }
+    let mut out = json!({"type": n.ty, "id": n.id, "label": n.label, "fields": f});
+    let list: Vec<Value> = n.docs.iter().map(|d| json!({"name": d.name, "path": d.path, "bytes": d.text.len()})).collect();
+    out["docs"] = Value::Array(list);
+    if !docs.is_empty() {
+        let mut texts = Map::new();
+        for d in docs {
+            if let Some(doc) = n.doc(d) {
+                texts.insert(d.clone(), Value::String(doc.text.clone()));
+            }
+        }
+        out["text"] = Value::Object(texts);
+    }
+    if with_rel {
+        let mut rels: Map<String, Value> = Map::new();
+        for &e in &g.out[i] {
+            let ed = &g.edges[e];
+            let k = ed.rel.clone();
+            let entry = rels.entry(k).or_insert_with(|| Value::Array(vec![]));
+            entry.as_array_mut().unwrap().push(json!(format!("{}:{}", g.nodes[ed.to].ty, g.nodes[ed.to].id)));
+        }
+        for &e in &g.inc[i] {
+            let ed = &g.edges[e];
+            let k = format!("<-{}", ed.rel);
+            let entry = rels.entry(k).or_insert_with(|| Value::Array(vec![]));
+            entry.as_array_mut().unwrap().push(json!(format!("{}:{}", g.nodes[ed.from].ty, g.nodes[ed.from].id)));
+        }
+        out["relations"] = Value::Object(rels);
+    }
+    out
+}
+
+pub fn list_types(ws: &Workspace) -> Result<Value, String> {
+    let s = snap(ws)?;
+    let mut types = Vec::new();
+    let mut names: Vec<String> = s.cfg.types.iter().map(|t| t.name.clone()).collect();
+    if let Some(m) = &s.cfg.memory {
+        names.push(m.node_type.clone());
+    }
+    for name in names {
+        let nodes: Vec<&Node> = s.graph.of_type(&name).map(|(_, n)| n).collect();
+        let mut fields: Vec<String> = nodes.iter().flat_map(|n| n.fields.keys().cloned()).collect();
+        fields.sort();
+        fields.dedup();
+        let desc = s.cfg.types.iter().find(|t| t.name == name).map(|t| t.description.clone()).unwrap_or_default();
+        types.push(json!({"name": name, "description": desc, "count": nodes.len(), "fields": fields}));
+    }
+    let rels: Vec<Value> = s.cfg.relations.iter().map(|r| json!({"name": r.name(), "from": r.ends().0, "to": r.ends().1})).collect();
+    let bundles: Vec<Value> = s.cfg.bundles.iter().map(|b| json!({"name": b.name, "target": b.target, "description": b.description})).collect();
+    Ok(json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64}))
+}
+
+pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: &[String]) -> Result<Value, String> {
+    let s = snap(ws)?;
+    let g = &s.graph;
+    let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
+    match g.lookup(id, &types) {
+        Lookup::Found(i) => {
+            let docs = if docs.is_empty() { default_docs(&s, &g.nodes[i]) } else { docs.to_vec() };
+            Ok(node_json(g, i, fields, &docs, true))
+        }
+        Lookup::Missing => Err(format!("nothing matches {id:?}")),
+        Lookup::Ambiguous(c) => Ok(json!({"candidates": c.iter().take(20).map(|i| json!({"type": g.nodes[*i].ty, "id": g.nodes[*i].id, "label": g.nodes[*i].label, "status": g.nodes[*i].get_str("status")})).collect::<Vec<_>>()})),
+    }
+}
+
+fn default_docs(s: &Snapshot, n: &Node) -> Vec<String> {
+    s.cfg.types.iter().find(|t| t.name == n.ty).map(|t| t.default_docs.clone()).unwrap_or_default()
+}
+
+pub fn get_many(ws: &Workspace, ids: &[String], ty: Option<&str>, filter: Option<&Value>, fields: &[String], docs: &[String], limit: usize) -> Result<Value, String> {
+    let s = snap(ws)?;
+    let g = &s.graph;
+    let mut out = Vec::new();
+    if !ids.is_empty() {
+        let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
+        for id in ids {
+            let i = bundle::resolve(g, id, &types)?;
+            out.push(node_json(g, i, fields, docs, false));
+        }
+    } else {
+        let ty = ty.ok_or("give ids or type")?;
+        let f = Filter::parse(filter)?;
+        for (i, n) in g.of_type(ty) {
+            if n.matches(&f) {
+                out.push(node_json(g, i, fields, docs, false));
+                if out.len() >= limit {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(json!({"count": out.len(), "nodes": out}))
+}
+
+pub fn query(ws: &Workspace, ty: &str, filter: Option<&Value>, fields: &[String], limit: usize) -> Result<Value, String> {
+    get_many(ws, &[], Some(ty), filter, fields, &[], limit)
+}
+
+pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Value>, limit: usize) -> Result<Value, String> {
+    let s = snap(ws)?;
+    let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
+    let f = Filter::parse(filter)?;
+    let hits = search::search(&s.graph, text, &types, &f, limit, s.cfg.settings.snippet_chars);
+    Ok(json!({"count": hits.len(), "hits": hits}))
+}
+
+pub fn related(ws: &Workspace, id: &str, relation: Option<&str>, depth: usize) -> Result<Value, String> {
+    let s = snap(ws)?;
+    let g = &s.graph;
+    let start = bundle::resolve(g, id, &[])?;
+    let mut seen = vec![start];
+    let mut frontier = vec![start];
+    let mut out = Vec::new();
+    for d in 1..=depth.max(1) {
+        let mut next = Vec::new();
+        for &n in &frontier {
+            let edges = g.out[n].iter().map(|e| (e, true)).chain(g.inc[n].iter().map(|e| (e, false)));
+            for (&e, outgoing) in edges {
+                let ed = &g.edges[e];
+                if relation.is_some_and(|r| r != ed.rel) {
+                    continue;
+                }
+                let other = if outgoing { ed.to } else { ed.from };
+                if seen.contains(&other) {
+                    continue;
+                }
+                seen.push(other);
+                next.push(other);
+                let o = &g.nodes[other];
+                out.push(json!({"type": o.ty, "id": o.id, "label": o.label, "status": o.get_str("status"), "relation": ed.rel, "direction": if outgoing {"out"} else {"in"}, "depth": d, "via": g.nodes[n].id}));
+            }
+        }
+        frontier = next;
+    }
+    Ok(json!({"from": {"type": g.nodes[start].ty, "id": g.nodes[start].id, "label": g.nodes[start].label}, "count": out.len(), "related": out}))
+}
+
+pub fn bundle(ws: &Workspace, name: &str, target: &str, people: &[String], include: &[String]) -> Result<String, String> {
+    let s = snap(ws)?;
+    bundle::render(&s.cfg, &s.graph, &bundle::Request { name, target, people, include })
+}
+
+pub fn check(ws: &Workspace) -> Result<Value, String> {
+    let s = snap(ws)?;
+    let g = &s.graph;
+    let mut errors: Vec<String> = Vec::new();
+    for ((rel, i), errs) in &g.rel_errors {
+        for e in errs {
+            errors.push(format!("{rel} {}: {e}", g.nodes[*i].id));
+        }
+    }
+    // every bundle on every target must render
+    for b in &s.cfg.bundles {
+        for (i, n) in g.of_type(&b.target) {
+            let _ = i;
+            let picks = b.cases.iter().any(|c| c.pick);
+            if let Err(e) = bundle::render(&s.cfg, g, &bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[] })
+                && !e.contains("no case for")
+            {
+                errors.push(format!("bundle {} {}: {e}", b.name, n.id));
+            }
+            let _ = picks;
+        }
+    }
+    let mut wiki_total = 0;
+    if let Some(w) = &s.cfg.wiki {
+        let lint = crate::wiki::lint(&s, w, &ws.root, 0);
+        wiki_total = lint.get("total").and_then(Value::as_u64).unwrap_or(0);
+    }
+    errors.sort();
+    Ok(json!({"ok": errors.is_empty(), "errors": errors, "warnings": g.warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64}))
+}
+
+// ---------- memory ----------
+
+fn memsvc(ws: &Workspace) -> Result<Arc<crate::memory::MemoryService>, String> {
+    ws.memory()?.ok_or_else(|| "no [memory] store configured".into())
+}
+
+/// Resolve a memory owner to the canonical node id.
+pub fn memory_owner(ws: &Workspace, owner: &str) -> Result<String, String> {
+    let s = snap(ws)?;
+    let types = s.cfg.memory.as_ref().map(|m| m.owner_types.clone()).unwrap_or_default();
+    let i = bundle::resolve(&s.graph, owner, &types)?;
+    Ok(s.graph.nodes[i].id.clone())
+}
+
+fn items_json(items: &[MemoryItem]) -> Value {
+    json!({"count": items.len(), "items": items})
+}
+
+/// Secrets are never stored.
+pub fn refuse_secrets(text: &str, extra: &[String]) -> Result<(), String> {
+    let re = regex::Regex::new(r"(?i)ghp_[a-z0-9]{20,}|github_pat_|sk-[a-z0-9]{20,}|akia[0-9a-z]{16}|-----begin [a-z ]*private key|password\s*[:=]\s*\S|\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b").unwrap();
+    let hit = re.is_match(text) || extra.iter().any(|p| regex::Regex::new(p).map(|r| r.is_match(text)).unwrap_or(false));
+    if hit { Err("refused: the text looks like a secret (password, key, token or card number)".into()) } else { Ok(()) }
+}
+
+fn secret_patterns(ws: &Workspace) -> Vec<String> {
+    ws.config().map(|c| c.settings.secret_patterns.clone()).unwrap_or_default()
+}
+
+pub fn memory_add(ws: &Workspace, owner: &str, text: &str, tags: &[String], date: Option<&str>, expires: Option<&str>, source: &str, dry_run: bool) -> Result<Value, String> {
+    refuse_secrets(text, &secret_patterns(ws))?;
+    let svc = memsvc(ws)?;
+    let owner = memory_owner(ws, owner)?;
+    // idempotent: same owner, date and normalised text
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let day = date.map(String::from).unwrap_or_else(|| crate::util::today(svc.utc_offset_hours));
+    if let Some(m) = svc.list(Some(&owner), &ListFilter::default())?.into_iter().find(|m| m.date == day && norm(&m.text) == norm(text)) {
+        return Ok(json!({"duplicate": true, "item": m}));
+    }
+    if dry_run {
+        return Ok(json!({"dry_run": true, "would_add": {"owner": owner, "text": text.trim(), "tags": tags, "date": day}}));
+    }
+    let mut item = svc.add(&owner, text, tags, Some(&day), source)?;
+    if let Some(x) = expires.filter(|x| !x.is_empty()) {
+        if !crate::util::is_date(x) {
+            return Err("expires must be YYYY-MM-DD".into());
+        }
+        let mut upd = item.clone();
+        upd.expires = x.to_string();
+        svc.backend.apply(&owner, &[crate::memory::Change::Replace { item: upd.clone(), expected_updated: item.updated.clone() }])?;
+        item = upd;
+    }
+    ws.invalidate();
+    Ok(json!({"item": item}))
+}
+
+pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool) -> Result<Value, String> {
+    refuse_secrets(text, &secret_patterns(ws))?;
+    let svc = memsvc(ws)?;
+    if dry_run {
+        let old = svc.backend.get(id)?.ok_or_else(|| format!("memory {id} not found"))?;
+        return Ok(json!({"dry_run": true, "mode": svc.update_mode, "old": old, "new_text": text.trim()}));
+    }
+    let (new, old) = svc.update(id, text)?;
+    ws.invalidate();
+    Ok(json!({"item": new, "archived": old}))
+}
+
+pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool) -> Result<Value, String> {
+    let svc = memsvc(ws)?;
+    if dry_run {
+        let old = svc.backend.get(id)?.ok_or_else(|| format!("memory {id} not found"))?;
+        return Ok(json!({"dry_run": true, "would_archive": old, "reason": reason}));
+    }
+    let item = svc.forget(id, reason)?;
+    ws.invalidate();
+    Ok(json!({"archived": item}))
+}
+
+pub fn memory_list(ws: &Workspace, owner: Option<&str>, f: &ListFilter) -> Result<Value, String> {
+    let svc = memsvc(ws)?;
+    let owner = owner.map(|o| memory_owner(ws, o)).transpose()?;
+    Ok(items_json(&svc.list(owner.as_deref(), f)?))
+}
+
+pub fn memory_search(ws: &Workspace, text: &str, owner: Option<&str>, include_archived: bool) -> Result<Value, String> {
+    let svc = memsvc(ws)?;
+    let owner = owner.map(|o| memory_owner(ws, o)).transpose()?;
+    Ok(items_json(&svc.search(text, owner.as_deref(), include_archived)?))
+}
+
+/// Record a memory write in the audit log so `seogo commit` can pick up the
+/// owner's file (markdown backend only; a database file is never committed).
+pub fn audit_memory(ws: &Workspace, caller: &crate::perms::Caller, tool: &str, owner: &str) -> Result<(), String> {
+    let cfg = ws.config()?;
+    let Some(m) = &cfg.memory else { return Ok(()) };
+    if m.backend != "markdown" {
+        return Ok(());
+    }
+    let rel = format!("{}/{owner}.md", m.path.trim_end_matches('/'));
+    let after = std::fs::read(ws.root.join(&rel)).ok().map(|d| crate::txn::sha256(&d));
+    let entry = json!({"time": crate::util::now_rfc3339(), "actor": caller.actor, "room": caller.room, "tool": tool, "targets": [owner], "files": [{"path": rel, "after": after}]});
+    crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry)
+}

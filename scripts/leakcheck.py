@@ -13,6 +13,8 @@ Checks (all files except LICENSE texts and Cargo.lock):
   * Hangul text outside tests/fixtures/ (the project is English; fixtures may use
     fake CJK names for search tests)
   * the organisation name outside the repository URL
+  * client / agent product names in the core (src/, tests/, Cargo.toml): the
+    core knows no client; integrations live in docs/clients/ and adapters/
   * every literal in a private deny-list file, case-insensitive:
     $SEOGO_LEAK_DENYLIST or .leak-denylist.txt (git-ignored; one entry per line,
     e.g. real names generated with `seogo aliases`)
@@ -35,6 +37,11 @@ RULES = [
 HANGUL = re.compile("[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
 ORG_RE = re.compile(ORG, re.I)
 ORG_OK = re.compile(r"github\.com/" + ORG + r"/seogo", re.I)
+CLIENT_NAMES = re.compile(r"\b(?:orca|claude|codex|gemini|antigravity)\b", re.I)
+
+
+def is_core(rel):
+    return rel.startswith(("src/", "tests/")) or rel in ("Cargo.toml", "build.rs")
 
 
 def files(argv):
@@ -56,6 +63,7 @@ def denylist():
 
 
 def main(argv):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     deny = denylist()
     findings = []
     for path in files(argv):
@@ -75,6 +83,8 @@ def main(argv):
                     findings.append((rel, n, name, line))
             if HANGUL.search(line) and not fixture:
                 findings.append((rel, n, "non-fixture Hangul", line))
+            if is_core(rel) and CLIENT_NAMES.search(line):
+                findings.append((rel, n, "client name in core", line))
             if ORG_RE.search(ORG_OK.sub("", line)):
                 findings.append((rel, n, "organisation name", line))
             low = line.lower()

@@ -1,0 +1,191 @@
+//! Workspace: configuration + cached graph snapshot with mtime-based refresh.
+
+use crate::config::{Config, SourceDef};
+use crate::graph::Graph;
+use crate::memory::{self, MemoryService};
+use crate::util;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+pub struct Snapshot {
+    pub cfg: Arc<Config>,
+    pub graph: Graph,
+    pub load_ms: u128,
+    pub loaded_at: String,
+}
+
+pub struct Workspace {
+    pub root: PathBuf,
+    pub config_path: PathBuf,
+    cache: Mutex<Option<(u64, Result<Arc<Snapshot>, String>)>>,
+    cfg_cache: Mutex<Option<((u128, u64), Arc<Config>)>>,
+    memory: Mutex<Option<(String, Arc<MemoryService>)>>,
+    /// Hold the memory store presence lock (servers do, CLI tools do not).
+    pub hold_memory: bool,
+}
+
+impl Workspace {
+    pub fn open(root: &Path, config: Option<&Path>) -> Result<Workspace, String> {
+        let root = root.canonicalize().map_err(|e| format!("workspace {}: {e}", root.display()))?;
+        let config_path = match config {
+            Some(c) if c.is_absolute() => c.to_path_buf(),
+            Some(c) => std::env::current_dir().map_err(|e| e.to_string())?.join(c),
+            None => root.join("seogo.toml"),
+        };
+        let ws = Workspace { root, config_path, cache: Mutex::new(None), cfg_cache: Mutex::new(None), memory: Mutex::new(None), hold_memory: false };
+        ws.config()?;
+        Ok(ws)
+    }
+
+    pub fn config(&self) -> Result<Arc<Config>, String> {
+        let st = util::stamp(&self.config_path);
+        let mut c = self.cfg_cache.lock().unwrap();
+        if let Some((s, cfg)) = c.as_ref()
+            && *s == st
+        {
+            return Ok(cfg.clone());
+        }
+        let cfg = Arc::new(Config::load(&self.config_path)?);
+        *c = Some((st, cfg.clone()));
+        Ok(cfg)
+    }
+
+    /// Memory service for the configured store (None when not configured).
+    pub fn memory(&self) -> Result<Option<Arc<MemoryService>>, String> {
+        let cfg = self.config()?;
+        let Some(m) = &cfg.memory else { return Ok(None) };
+        let path = self.root.join(&m.path);
+        self.guard_memory_path(&cfg, &path)?;
+        memory::guard_location(&path, &cfg.settings.protected_paths)?;
+        let key = format!("{}|{}|{}|{}", m.backend, path.display(), m.read_only, m.update_mode);
+        let mut slot = self.memory.lock().unwrap();
+        if let Some((k, svc)) = slot.as_ref()
+            && *k == key
+        {
+            return Ok(Some(svc.clone()));
+        }
+        let backend = memory::open_with(&m.backend, &path, &m.active_heading, &m.archived_heading)?;
+        let svc = Arc::new(MemoryService::new(backend, m, cfg.settings.utc_offset_hours, self.hold_memory)?);
+        *slot = Some((key, svc.clone()));
+        Ok(Some(svc))
+    }
+
+    /// The memory store must not live inside a source folder of the graph.
+    fn guard_memory_path(&self, cfg: &Config, path: &Path) -> Result<(), String> {
+        let rel = util::rel(&self.root, path);
+        if rel.starts_with("..") || Path::new(&rel).is_absolute() {
+            return Err("memory.path must be inside the workspace".into());
+        }
+        for t in &cfg.types {
+            for s in &t.sources {
+                let bases: Vec<String> = match s {
+                    SourceDef::Files { pattern, .. } | SourceDef::Dirs { pattern, .. } => pattern.list().iter().map(|p| util::glob_base(p)).collect(),
+                    SourceDef::Records { path, .. } | SourceDef::Sections { path, .. } => vec![path.clone()],
+                    SourceDef::Events(e) => vec![e.path.clone()],
+                    SourceDef::Inline { .. } => vec![],
+                };
+                for b in bases {
+                    if b.is_empty() {
+                        continue;
+                    }
+                    if rel == b || rel.starts_with(&format!("{b}/")) {
+                        return Err(format!("memory.path {rel} is inside source folder {b}; choose a separate folder"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Cheap signature of every source the graph depends on.
+    pub fn signature(&self, cfg: &Config) -> u64 {
+        let mut s = String::new();
+        let st = |p: &Path, s: &mut String| {
+            let (t, l) = util::stamp(p);
+            s.push_str(&format!("{}:{t}:{l};", p.display()));
+        };
+        st(&self.config_path, &mut s);
+        let ex = &cfg.settings.exclude;
+        for t in &cfg.types {
+            for src in &t.sources {
+                match src {
+                    SourceDef::Files { pattern, .. } => {
+                        for p in pattern.list() {
+                            for f in util::walk_glob(&self.root, &p, ex, false).unwrap_or_default() {
+                                st(&f, &mut s);
+                            }
+                        }
+                    }
+                    SourceDef::Dirs { pattern, docs, detail, .. } => {
+                        for p in pattern.list() {
+                            for d in util::walk_glob(&self.root, &p, ex, true).unwrap_or_default() {
+                                st(&d, &mut s);
+                                for doc in docs {
+                                    st(&d.join(doc), &mut s);
+                                }
+                                for g in detail {
+                                    for f in util::walk_glob(&d, g, ex, false).unwrap_or_default() {
+                                        st(&f, &mut s);
+                                    }
+                                    // folder listing for new detail files
+                                    let base = util::glob_base(g);
+                                    if !base.is_empty() {
+                                        st(&d.join(base), &mut s);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    SourceDef::Records { path, .. } | SourceDef::Sections { path, .. } => st(&self.root.join(path), &mut s),
+                    SourceDef::Events(e) => st(&self.root.join(&e.path), &mut s),
+                    SourceDef::Inline { .. } => {}
+                }
+            }
+        }
+        for b in &cfg.bundles {
+            for c in &b.cases {
+                for p in &c.pick_docs {
+                    st(&self.root.join(p), &mut s);
+                }
+            }
+        }
+        if let Some(r) = &cfg.resources {
+            st(&self.root.join(&r.registry), &mut s);
+        }
+        if let Ok(Some(m)) = self.memory() {
+            s.push_str(&m.backend.signature());
+        }
+        util::fnv64(s.as_bytes())
+    }
+
+    /// Current snapshot; reloads when any source changed since the last call.
+    pub fn snapshot(&self) -> Result<Arc<Snapshot>, String> {
+        let cfg = self.config()?;
+        let sig = self.signature(&cfg);
+        let mut cache = self.cache.lock().unwrap();
+        if let Some((s, r)) = cache.as_ref()
+            && *s == sig
+        {
+            return r.clone();
+        }
+        let r = self.load(cfg);
+        *cache = Some((sig, r.clone()));
+        r
+    }
+
+    /// Drop the cache (after our own writes).
+    pub fn invalidate(&self) {
+        *self.cache.lock().unwrap() = None;
+    }
+
+    fn load(&self, cfg: Arc<Config>) -> Result<Arc<Snapshot>, String> {
+        let start = Instant::now();
+        let mems = match self.memory()? {
+            Some(m) => m.backend.all()?,
+            None => Vec::new(),
+        };
+        let graph = Graph::build(&cfg, &self.root, &mems)?;
+        Ok(Arc::new(Snapshot { cfg, graph, load_ms: start.elapsed().as_millis(), loaded_at: util::now_rfc3339() }))
+    }
+}

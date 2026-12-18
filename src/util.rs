@@ -1,0 +1,228 @@
+//! Small helpers: globbing, newline normalisation, dates, hashing, templates.
+
+use regex::Regex;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Universal newlines, like Python's text mode: CRLF and lone CR become LF.
+pub fn normalize_newlines(s: &str) -> String {
+    if !s.contains('\r') {
+        return s.to_string();
+    }
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+pub fn read_text(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
+    Ok(normalize_newlines(text.strip_prefix('\u{feff}').unwrap_or(&text)))
+}
+
+/// Workspace-relative path with forward slashes.
+pub fn rel(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+/// Translate a glob (`*`, `**`, `?`, `[...]`) into an anchored regex.
+pub fn glob_regex(glob: &str) -> Result<Regex, String> {
+    let mut re = String::from("^");
+    let chars: Vec<char> = glob.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '*' if i + 1 < chars.len() && chars[i + 1] == '*' => {
+                i += 1;
+                if i + 1 < chars.len() && chars[i + 1] == '/' {
+                    i += 1;
+                    re.push_str("(?:[^/]+/)*");
+                } else {
+                    re.push_str(".*");
+                }
+            }
+            '*' => re.push_str("[^/]*"),
+            '?' => re.push_str("[^/]"),
+            '[' => {
+                let end = chars[i..].iter().position(|&x| x == ']').map(|p| p + i);
+                match end {
+                    Some(e) => {
+                        let inner: String = chars[i + 1..e].iter().collect();
+                        let inner = inner.strip_prefix('!').map(|r| format!("^{r}")).unwrap_or(inner);
+                        re.push('[');
+                        re.push_str(&inner.replace('\\', "\\\\"));
+                        re.push(']');
+                        i = e;
+                    }
+                    None => re.push_str("\\["),
+                }
+            }
+            _ => re.push_str(&regex::escape(&c.to_string())),
+        }
+        i += 1;
+    }
+    re.push('$');
+    Regex::new(&re).map_err(|e| format!("glob {glob}: {e}"))
+}
+
+/// Static directory prefix of a glob ("teams/0*.md" -> "teams").
+pub fn glob_base(glob: &str) -> String {
+    let mut parts = Vec::new();
+    for seg in glob.split('/') {
+        if seg.contains(['*', '?', '[']) {
+            break;
+        }
+        parts.push(seg);
+    }
+    if parts.len() == glob.split('/').count() {
+        parts.pop();
+    }
+    parts.join("/")
+}
+
+/// Walk `root/base` and return (relative path, is_dir) of entries matching `glob`.
+pub fn walk_glob(root: &Path, glob: &str, exclude: &[String], want_dirs: bool) -> Result<Vec<PathBuf>, String> {
+    let re = glob_regex(glob)?;
+    let base = glob_base(glob);
+    let deep = glob.contains("**");
+    let depth = glob.split('/').count();
+    let mut out = Vec::new();
+    let start = if base.is_empty() { root.to_path_buf() } else { root.join(&base) };
+    if !start.is_dir() {
+        return Ok(out);
+    }
+    let mut stack = vec![start];
+    while let Some(dir) = stack.pop() {
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let ft = match entry.file_type() {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let is_dir = ft.is_dir();
+            if is_dir && exclude.iter().any(|x| x == &name) {
+                continue;
+            }
+            let r = rel(root, &path);
+            if is_dir == want_dirs && re.is_match(&r) {
+                out.push(path.clone());
+            }
+            if is_dir && (deep || r.split('/').count() < depth) {
+                stack.push(path);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// (mtime nanos, len) of a path, or (0, u64::MAX) when missing.
+pub fn stamp(path: &Path) -> (u128, u64) {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
+            (t, m.len())
+        }
+        Err(_) => (0, u64::MAX),
+    }
+}
+
+/// FNV-1a 64-bit hash (stable across runs and platforms).
+pub fn fnv64(data: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in data {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Days since 1970-01-01 -> (year, month, day). Howard Hinnant's algorithm.
+pub fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+pub fn now_secs() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Today as YYYY-MM-DD at the given UTC offset.
+pub fn today(offset_hours: i32) -> String {
+    let secs = now_secs() + offset_hours as i64 * 3600;
+    let (y, m, d) = civil(secs.div_euclid(86400));
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Current UTC time as RFC 3339 with millisecond precision.
+pub fn now_rfc3339() -> String {
+    let dur = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = dur.as_secs() as i64;
+    let (y, m, d) = civil(secs.div_euclid(86400));
+    let s = secs.rem_euclid(86400);
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", s / 3600, s / 60 % 60, s % 60, dur.subsec_millis())
+}
+
+pub fn is_date(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+        && (1..=12).contains(&s[5..7].parse::<u32>().unwrap_or(0))
+        && (1..=31).contains(&s[8..10].parse::<u32>().unwrap_or(0))
+}
+
+/// String form of a field value (strings unquoted).
+pub fn value_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// Render "{field}" placeholders from a lookup function.
+pub fn render_template(tpl: &str, get: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::new();
+    let mut rest = tpl;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        match rest[start + 1..].find('}') {
+            Some(end) => {
+                let key = &rest[start + 1..start + 1 + end];
+                out.push_str(&get(key).unwrap_or_default());
+                rest = &rest[start + 2 + end..];
+            }
+            None => {
+                out.push_str(&rest[start..]);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Lowercase and drop whitespace, for alias lookup.
+pub fn norm(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// Python-style `str.strip()` check.
+pub fn is_blank(s: &str) -> bool {
+    s.trim().is_empty()
+}

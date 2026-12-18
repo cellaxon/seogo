@@ -1,0 +1,241 @@
+//! Memory store: the same behaviour on both backends, migrate and import.
+mod common;
+use seogo::config::MemoryConfig;
+use seogo::memory::{self, Change, ListFilter, MemoryService};
+use seogo::migrate;
+use std::path::Path;
+
+fn cfg(read_only: bool) -> MemoryConfig {
+    toml::from_str(&format!("backend = \"markdown\"\npath = \"m\"\nread_only = {read_only}\nowner_types = [\"person\"]\nallowed_tags = [\"history\", \"decisions\"]\nmax_chars = 200")).unwrap()
+}
+
+fn svc(kind: &str, dir: &Path, read_only: bool) -> MemoryService {
+    let path = if kind == "sqlite" { dir.join("m.db") } else { dir.join("m") };
+    MemoryService::new(memory::open(kind, &path).unwrap(), &cfg(read_only), 0, false).unwrap()
+}
+
+fn spec(kind: &str, dir: &Path) -> String {
+    let p = if kind == "sqlite" { dir.join("m.db") } else { dir.join("m") };
+    format!("{kind}:{}", p.display())
+}
+
+fn suite(kind: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc(kind, d.path(), false);
+    let a = s.add("p1", "Prefers short answers.", &["decisions".into()], Some("2026-01-02"), "test").unwrap();
+    let b = s.add("p1", "Joined in January.\nSecond line kept.", &["history".into()], Some("2026-01-01"), "test").unwrap();
+    s.add("p2", "Likes tea", &[], None, "test").unwrap();
+    // validation
+    assert!(s.add("p1", "x", &["nope".into()], None, "t").is_err(), "tag allow-list");
+    assert!(s.add("p1", &"y".repeat(201), &[], None, "t").is_err(), "max chars");
+    assert!(s.add("p1", "a <!-- seogo {} --> b", &[], None, "t").is_err(), "metadata comment");
+    assert!(s.add("../evil", "x", &[], None, "t").is_err(), "owner outside the store");
+    // list order: by date
+    let l = s.list(Some("p1"), &ListFilter::default()).unwrap();
+    assert_eq!(l.iter().map(|m| m.id.clone()).collect::<Vec<_>>(), vec![b.id.clone(), a.id.clone()]);
+    assert_eq!(l[0].text, "Joined in January.\nSecond line kept.");
+    // update (append mode): old archived with a pointer, new active
+    let (new, old) = s.update(&a.id, "Prefers very short answers.").unwrap();
+    let old = old.unwrap();
+    assert_eq!(old.status, "archived");
+    assert!(old.reason.contains(&new.id));
+    assert_eq!(new.source, format!("update-of:{}", a.id));
+    assert!(s.update(&a.id, "again").is_err(), "archived entries cannot be updated");
+    // forget = archive with a reason
+    let f = s.forget(&b.id, "duplicate").unwrap();
+    assert_eq!(f.status, "archived");
+    assert_eq!(s.list(Some("p1"), &ListFilter::default()).unwrap().len(), 1);
+    assert_eq!(s.list(Some("p1"), &ListFilter { status: Some("all".into()), ..Default::default() }).unwrap().len(), 3);
+    // search
+    assert_eq!(s.search("short answers", None, false).unwrap().len(), 1);
+    assert_eq!(s.search("short answers", None, true).unwrap().len(), 2);
+    assert_eq!(s.search("tea", Some("p2"), false).unwrap().len(), 1);
+    // conflict: a stale expected_updated is refused
+    let cur = s.backend.get(&new.id).unwrap().unwrap();
+    let mut x = cur.clone();
+    x.text = "changed elsewhere".into();
+    let e = s.backend.apply("p1", &[Change::Replace { item: x, expected_updated: "1999-01-01T00:00:00Z".into() }]).unwrap_err();
+    assert!(e.contains("conflict"), "{e}");
+    assert_eq!(s.backend.get(&new.id).unwrap().unwrap(), cur);
+    // read-only service refuses writes
+    let ro = svc(kind, d.path(), true);
+    assert!(ro.add("p1", "x", &[], None, "t").unwrap_err().contains("read-only"));
+    assert_eq!(ro.list(None, &ListFilter::default()).unwrap().len(), 2);
+}
+
+#[test]
+fn markdown_backend() {
+    suite("markdown");
+}
+
+#[test]
+fn sqlite_backend() {
+    suite("sqlite");
+}
+
+#[test]
+fn markdown_format_is_readable_and_stable() {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc("markdown", d.path(), false);
+    let a = s.add("p1", "First fact.\nWith a second line.", &["history".into()], Some("2026-01-01"), "t").unwrap();
+    s.add("p1", "Second fact.", &[], Some("2026-01-02"), "t").unwrap();
+    s.forget(&a.id, "outdated").unwrap();
+    let text = std::fs::read_to_string(d.path().join("m/p1.md")).unwrap();
+    assert!(text.starts_with("# p1\n"), "{text}");
+    assert!(text.contains("## Active\n\n- 2026-01-02 Second fact.\n"), "{text}");
+    assert!(text.contains("## Archived\n\n- 2026-01-01 First fact.\n  With a second line.\n  <!-- seogo "), "{text}");
+    // a re-render of the parsed file is byte-identical
+    let store = memory::markdown::MarkdownStore::open(&d.path().join("m"), "Active", "Archived").unwrap();
+    let items = store.parse("p1", &text).unwrap();
+    assert_eq!(store.render("p1", &items), text);
+}
+
+#[test]
+fn markdown_detects_concurrent_file_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc("markdown", d.path(), false);
+    let a = s.add("p1", "Fact.", &[], Some("2026-01-01"), "t").unwrap();
+    // someone edits the file by hand while an update is in flight
+    let path = d.path().join("m/p1.md");
+    let store = memory::markdown::MarkdownStore::open(&d.path().join("m"), "Active", "Archived").unwrap();
+    let p2 = path.clone();
+    *store.before_commit.lock().unwrap() = Some(Box::new(move |_: &Path| {
+        let t = std::fs::read_to_string(&p2).unwrap();
+        std::fs::write(&p2, t.replace("Fact.", "Fact, edited by hand.")).unwrap();
+    }));
+    let mut x = a.clone();
+    x.text = "Fact v2.".into();
+    let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: x, expected_updated: a.updated.clone() }]).unwrap_err();
+    assert!(e.contains("conflict") || e.contains("changed"), "{e}");
+    assert!(std::fs::read_to_string(&path).unwrap().contains("edited by hand"));
+}
+
+fn fill(kind: &str, dir: &Path) {
+    let s = svc(kind, dir, false);
+    let a = s.add("p1", "One.", &["history".into()], Some("2026-01-01"), "t").unwrap();
+    s.add("p1", "Two\nlines.", &[], Some("2026-01-02"), "t").unwrap();
+    s.add("p2", "Three.", &["decisions".into()], None, "t").unwrap();
+    s.forget(&a.id, "old").unwrap();
+}
+
+#[test]
+fn migrate_round_trip_both_directions() {
+    for (from, to) in [("markdown", "sqlite"), ("sqlite", "markdown")] {
+        let d1 = tempfile::tempdir().unwrap();
+        let d2 = tempfile::tempdir().unwrap();
+        fill(from, d1.path());
+        let r = migrate::migrate(&spec(from, d1.path()), &spec(to, d2.path()), false, false, false, &[]).unwrap();
+        assert_eq!(r["verified"], true, "{r}");
+        let a = memory::open(from, &memory::parse_spec(&spec(from, d1.path())).unwrap().1).unwrap().all().unwrap();
+        let b = memory::open(to, &memory::parse_spec(&spec(to, d2.path())).unwrap().1).unwrap().all().unwrap();
+        let mut a: Vec<String> = a.iter().map(|m| m.digest()).collect();
+        let mut b: Vec<String> = b.iter().map(|m| m.digest()).collect();
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 3);
+        // source untouched
+        assert_eq!(memory::open(from, &memory::parse_spec(&spec(from, d1.path())).unwrap().1).unwrap().all().unwrap().len(), 3);
+        // and back again into a fresh store: identical
+        let d3 = tempfile::tempdir().unwrap();
+        migrate::migrate(&spec(to, d2.path()), &spec(from, d3.path()), false, false, false, &[]).unwrap();
+        let mut c: Vec<String> = memory::open(from, &memory::parse_spec(&spec(from, d3.path())).unwrap().1).unwrap().all().unwrap().iter().map(|m| m.digest()).collect();
+        c.sort();
+        assert_eq!(a, c);
+    }
+}
+
+#[test]
+fn migrate_refuses_non_empty_target_and_dry_run_writes_nothing() {
+    let d1 = tempfile::tempdir().unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    fill("markdown", d1.path());
+    svc("sqlite", d2.path(), false).add("p9", "Existing.", &[], None, "t").unwrap();
+    let r = migrate::migrate(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), false, false, false, &[]).unwrap();
+    assert_eq!(r["ok"], false);
+    let r = migrate::migrate(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), true, false, true, &[]).unwrap();
+    assert_eq!(r["dry_run"], true);
+    assert_eq!(r["target_entries_after"], 4);
+    assert_eq!(svc("sqlite", d2.path(), true).list(None, &ListFilter { status: Some("all".into()), ..Default::default() }).unwrap().len(), 1);
+    let r = migrate::migrate(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), false, true, false, &[]).unwrap();
+    assert_eq!(r["target_entries_after"], 3, "--force replaces");
+    assert!(migrate::migrate(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), true, true, false, &[]).is_err());
+}
+
+#[test]
+fn migrate_merge_reports_conflicts_newer_wins() {
+    let d1 = tempfile::tempdir().unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    fill("markdown", d1.path());
+    migrate::migrate(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), false, false, false, &[]).unwrap();
+    // change one entry in the source (newer) and add one in the target
+    let src = svc("markdown", d1.path(), false);
+    let e = src.list(Some("p2"), &ListFilter::default()).unwrap().remove(0);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    src.forget(&e.id, "merged later").unwrap();
+    svc("sqlite", d2.path(), false).add("p3", "Only in target.", &[], None, "t").unwrap();
+    let r = migrate::migrate(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), true, false, false, &[]).unwrap();
+    assert_eq!(r["conflicts"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["conflicts"][0]["kept"], "source");
+    assert_eq!(r["target_entries_after"], 4);
+    let t = svc("sqlite", d2.path(), true);
+    assert_eq!(t.backend.get(&e.id).unwrap().unwrap().status, "archived");
+}
+
+#[test]
+fn migrate_refuses_while_a_server_holds_the_store() {
+    let d1 = tempfile::tempdir().unwrap();
+    let d2 = tempfile::tempdir().unwrap();
+    fill("markdown", d1.path());
+    let _held = memory::hold_presence("markdown", &d1.path().join("m")).unwrap();
+    let e = migrate::migrate(&spec("markdown", d1.path()), &spec("sqlite", d2.path()), false, false, false, &[]).unwrap_err();
+    assert!(e.contains("in use"), "{e}");
+}
+
+#[test]
+fn store_inside_protected_path_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let protected = vec![".tool/state".to_string()];
+    assert!(memory::guard_location(&d.path().join(".tool/state/x"), &protected).is_err());
+    assert!(memory::guard_location(&d.path().join(".tool/statement"), &protected).is_ok());
+    let d2 = tempfile::tempdir().unwrap();
+    let to = format!("markdown:{}", d.path().join(".tool/state/m").display());
+    fill("markdown", d2.path());
+    assert!(migrate::migrate(&spec("markdown", d2.path()), &to, false, false, false, &protected).unwrap_err().contains("protected"));
+}
+
+#[test]
+fn import_is_lossless_and_idempotent() {
+    let fx = common::fixture();
+    let r = migrate::import(&fx.ws, None, None, true).unwrap();
+    assert_eq!(r["new"], 4);
+    assert_eq!(r["placeholders_skipped"], 2);
+    assert_eq!(r["failed_lines"][0]["source"], "people/0002-bora/MEMORY.md:5");
+    assert!(!fx.root().join("memories").exists(), "dry run leaves no trace");
+    migrate::import(&fx.ws, None, None, false).unwrap();
+    let items = fx.ws.memory().unwrap().unwrap().list(Some("0001"), &ListFilter::default()).unwrap();
+    let texts: Vec<(&str, &str, &str)> = items.iter().map(|m| (m.date.as_str(), m.text.as_str(), m.source.as_str())).collect();
+    assert!(texts.contains(&("2026-01-05", "Chose plain files over a database.\nThe second line of the same entry.", "people/0001-ada/MEMORY.md:10")), "{texts:?}");
+    assert!(texts.contains(&("", "Undated note about the analytical engine.", "people/0001-ada/MEMORY.md:7")), "{texts:?}");
+    assert!(items.iter().any(|m| m.tags == vec!["decisions".to_string()]));
+    let again = migrate::import(&fx.ws, None, None, false).unwrap();
+    assert_eq!(again["new"], 0);
+    assert_eq!(again["already_imported"], 4);
+    // legacy files are untouched
+    assert!(fx.read("people/0001-ada/MEMORY.md").contains("Chose plain files"));
+    // memories appear in bundles of their owner
+    let b = seogo::tools::bundle(&fx.ws, "room", "Dev", &[], &[]).unwrap();
+    assert!(b.contains("## memories") && b.contains("Chose plain files"), "{b}");
+}
+
+#[test]
+fn review_lists_recent_changes() {
+    let fx = common::fixture();
+    seogo::tools::memory_add(&fx.ws, "Cy Young", "Runs the on-call rota.", &[], None, None, "t", false).unwrap();
+    let dup = seogo::tools::memory_add(&fx.ws, "Cy Young", "Runs  the on-call rota.", &[], None, None, "t", false).unwrap();
+    assert_eq!(dup["duplicate"], true);
+    assert!(seogo::tools::memory_add(&fx.ws, "Cy Young", "password: hunter2", &[], None, None, "t", false).is_err());
+    assert!(seogo::tools::memory_add(&fx.ws, "Cy Young", "passcode = 1234", &[], None, None, "t", false).is_err(), "configured pattern");
+    let r = migrate::review(&fx.ws, None, 7).unwrap();
+    assert_eq!(r["owners"]["0003"]["added"].as_array().unwrap().len(), 1, "{r}");
+}
