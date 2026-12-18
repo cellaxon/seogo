@@ -82,6 +82,30 @@ First public version.
 - install.ps1 moves a running `seogo.exe` aside before replacing it;
   install.sh looks up the checksum by exact file name.
 - `scripts/leakcheck.py --history` also scans the lines every commit added.
+- Recovery checks every journal before acting on it: the local state
+  folders must not be links, paths must be safe workspace paths, staged and
+  backup names are rebuilt, and a journal it cannot read or trust stops
+  every write (`seogo serve` still starts for reads). A write is marked
+  `committed` before its journal is removed, so a failed cleanup never
+  rolls back a write that was reported as done.
+- `seogo migrate` refuses a missing source, an entry that does not parse,
+  a folder that cannot be listed or a duplicate id (in either store, also
+  with `--force`), and puts the target back when verification fails.
+- Token files are only created when missing, never overwritten; server,
+  room and client tokens share one format check; secret files must not be
+  links or inside the workspace; room tokens are issued under a lock.
+- `seogo commit` holds a file someone changed between two seogo writes or
+  that has other content staged, commits only the blobs it checked, and
+  leaves real index entries someone changed meanwhile alone.
+- `.gitignore`/`.gitattributes` that cannot be read, are not UTF-8 or are
+  links are an error instead of being treated as empty; `seogo sync`
+  updates and commits the blocks under the write lock.
+- `scripts/leakcheck.py --staged` reads the index; `sk-...-` keys with
+  inner dashes match; findings print the place and rule only.
+- List tools take `limit` 1 to 1000 (0 is refused); a first item over
+  `max_bytes` is returned with `item_over_max_bytes`.
+- The README quick start sets `SEOGO_TOKEN` and shows how to verify the
+  installer; release workflow actions are pinned to commit SHAs.
 
 ### Added
 
@@ -159,5 +183,22 @@ First public version.
   not retried the same day. `seogo call` runs without local hooks.
 - `seogo doctor` and `seogo check` run git; use them in repositories you
   trust.
+- Local hooks and setup commands run with the workspace as the working
+  folder: a local hook that calls a script from the repository trusts that
+  script's current content.
+- A journal under `.seogo/local/txn/` is local state; seogo checks its
+  shape and paths but cannot tell whether a person or another program wrote
+  it. Keep `.seogo/local/` out of git (the managed `.gitignore` block does).
+- `seogo commit` resets the real index only for paths nobody changed
+  during the commit; there is still a short window between that check and
+  `git reset` in which a `git add` of the same path is overwritten.
+- A wiki workspace serves every `**/*.md` file in its sources to its
+  readers; keep private drafts out of a served folder.
+- The memory group in `[permissions.roles]` gives add, update and forget
+  together; there is no add-only memory role yet.
+- Paging keeps the first item of a page even when it alone is over
+  `max_bytes` (marked `item_over_max_bytes`); there is no per-item summary.
+- Interoperability with several MCP clients at once (session resume, large
+  streams) is tested only with the bundled test clients.
 
 See [docs/ROADMAP.md](docs/ROADMAP.md) for what is planned.

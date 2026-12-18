@@ -52,6 +52,15 @@ not change without a version bump.
 
 ## Data and audit
 
+- A separate `memory_write` group (add only) next to `memory` (add, update,
+  forget), so ordinary rooms can record without archiving.
+- Large single list items: return a summary with a follow-up argument
+  instead of the whole item.
+- Hold the write lock across `git reset` in `seogo commit` through a git
+  index lock, closing the last window for a concurrent `git add`.
+- Interoperability tests with several real MCP clients (session resume,
+  large streams).
+
 - Audit entries for the SQLite memory store; audit log rotation; a cancel
   mark for an audit entry whose transaction never reached `committing`.
 - Unicode normalisation (NFC) in search and names; IANA time zones next to
@@ -62,7 +71,8 @@ not change without a version bump.
 ## Packaging
 
 - Static Linux builds (musl) next to the glibc builds.
-- Release workflow actions pinned to commit SHAs.
+- Pin the CI workflow's actions to commit SHAs as well (the release
+  workflow already is), with an update bot.
 - Follow the install steps on clean machines after the first tag (see
   CONTRIBUTING).
 - Recover a Markdown memory write or migration interrupted by a crash.
