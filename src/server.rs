@@ -1518,8 +1518,12 @@ impl ServerHandler for Seogo {
 
 // ------------------------------------------------------------------ run
 
-/// Per-user state folder for instance locks ($SEOGO_STATE_DIR overrides).
+/// Per-user state folder for instance locks ($SEOGO_STATE_DIR overrides;
+/// `local::isolate_state` overrides both, as `<dir>/state`).
 fn lock_dir() -> PathBuf {
+    if let Some(d) = crate::local::state_override() {
+        return d.join("state");
+    }
     std::env::var("SEOGO_STATE_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(perms::expand("%LOCALAPPDATA%/seogo")))
 }
 

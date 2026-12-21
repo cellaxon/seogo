@@ -3,10 +3,9 @@ mod common;
 
 #[test]
 fn hooks_come_only_from_the_local_config() {
-    let cfg_dir = tempfile::tempdir().unwrap();
-    // SAFETY: this test binary has a single test, so nothing reads the environment concurrently.
-    unsafe { std::env::set_var("SEOGO_CONFIG_DIR", cfg_dir.path()) };
+    // the per-PC config folder is the test's own (common::isolate_state)
     let fx = common::fixture();
+    let cfg_dir = common::isolate_state();
     // a pulled seogo.toml adds a hook: it is ignored and reported
     let cfg = fx.read("seogo.toml");
     fx.write("seogo.toml", &format!("{cfg}\n[hooks]\non_change = [\"git\", \"init\", \"pwned\"]\n"));
@@ -15,7 +14,7 @@ fn hooks_come_only_from_the_local_config() {
     assert!(seogo::local::load(fx.root()).unwrap().hooks.on_change.is_empty());
     // the local file lives outside the workspace and is stable per folder
     let p = seogo::local::path(fx.root());
-    assert!(p.starts_with(cfg_dir.path()) && !p.starts_with(fx.root()), "{}", p.display());
+    assert!(p.starts_with(&cfg_dir) && !p.starts_with(fx.root()), "{}", p.display());
     assert_eq!(p, seogo::local::path(fx.root()));
     assert_eq!(v["local_config"], seogo::util::display_path(&p));
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();

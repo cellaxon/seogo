@@ -156,9 +156,7 @@ fn free_port() -> u16 {
 #[test]
 fn http_server_health_bundle_and_single_instance() {
     let fx = common::fixture();
-    let state = fx.dir.path().join("state");
-    // SAFETY: only this test in this binary reads the variable.
-    unsafe { std::env::set_var("SEOGO_STATE_DIR", &state) };
+    // instance locks go to the test's own state folder (common::isolate_state)
     let port = free_port();
     let root = fx.root().to_path_buf();
     std::thread::spawn(move || {

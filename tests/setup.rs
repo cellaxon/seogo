@@ -164,6 +164,9 @@ register = ["git", "branch", "scheduled"]
     let again = setup::setup(&fx.ws, false).unwrap();
     assert!(again["actions"].as_array().unwrap().iter().all(|a| a["status"] != "would"), "{again}");
     let doc = setup::doctor(&fx.ws);
+    // doctor read the test's own call log, never this PC's (common::isolate_state)
+    let log = doc["items"].as_array().unwrap().iter().find(|i| i["check"] == "call log").unwrap()["detail"].as_str().unwrap().replace('\\', "/");
+    assert!(log.contains("seogo-state/setup/logs"), "{log}");
     let bad: Vec<_> = doc["items"].as_array().unwrap().iter().filter(|i| i["status"] == "warn" || i["status"] == "error").collect();
     assert!(bad.is_empty(), "{doc}");
 }

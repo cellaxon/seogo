@@ -42,6 +42,9 @@ const SECRET_KEYS: &[&str] = &["room_token", "confirm", "text", "token", "passwo
 
 /// Where call logs go, or None when logging is off.
 pub fn default_dir() -> Option<PathBuf> {
+    if let Some(d) = crate::local::state_override() {
+        return Some(d.join("logs"));
+    }
     if std::env::var("SEOGO_LOG").is_ok_and(|v| v.eq_ignore_ascii_case("off") || v == "0") {
         return None;
     }
