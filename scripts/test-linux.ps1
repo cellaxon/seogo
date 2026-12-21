@@ -2,7 +2,11 @@
 # Uses wslc when present, otherwise docker; pick one with -Engine.
 # The work folder is mounted at /src; the build output and the cargo registry
 # live in named volumes inside the container engine, never in the work folder.
-# Extra arguments go to cargo test, e.g. ./scripts/test-linux.ps1 --test server
+# -Engine, -Image and -Fresh are taken by name only; every other argument goes
+# to cargo test, e.g. ./scripts/test-linux.ps1 --no-fail-fast --test server
+# PowerShell itself takes a bare -- and short flags such as -v: put -- before
+# them, e.g. ./scripts/test-linux.ps1 -- -v --test server -- --nocapture
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [ValidateSet("auto", "wslc", "docker")][string]$Engine = "auto",
     [string]$Image = "rust:1",
