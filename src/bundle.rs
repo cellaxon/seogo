@@ -60,14 +60,77 @@ fn find<'a>(cfg: &'a Config, name: &str) -> Result<&'a BundleDef, String> {
 }
 
 pub fn resolve(g: &Graph, key: &str, types: &[String]) -> Result<usize, String> {
+    resolve_read(g, key, types).map_err(|a| a.message)
+}
+
+/// Most candidates an ambiguity lists.
+const MAX_CANDIDATES: usize = 20;
+
+/// A lookup that did not find exactly one node. `candidates` (`{type, id,
+/// label, status}`) is empty when nothing matched.
+#[derive(Debug)]
+pub struct LookupError {
+    pub message: String,
+    pub hint: Option<String>,
+    pub candidates: Vec<serde_json::Value>,
+}
+
+impl From<String> for LookupError {
+    fn from(message: String) -> LookupError {
+        LookupError { message, hint: None, candidates: vec![] }
+    }
+}
+
+impl From<&str> for LookupError {
+    fn from(message: &str) -> LookupError {
+        message.to_string().into()
+    }
+}
+
+impl From<LookupError> for String {
+    fn from(e: LookupError) -> String {
+        e.message
+    }
+}
+
+/// Resolve a read target (partial names allowed). An ambiguous key is an
+/// error that lists the candidates and says how to pick one: with `type` when
+/// they differ in type, else with an id.
+pub fn resolve_read(g: &Graph, key: &str, types: &[String]) -> Result<usize, LookupError> {
     match g.lookup(key, types) {
         Lookup::Found(i) => Ok(i),
-        Lookup::Missing => Err(format!("no {} matches {key:?}", types.join("/"))),
-        Lookup::Ambiguous(c) => {
-            let names: Vec<String> = c.iter().take(10).map(|i| format!("{} ({})", g.nodes[*i].label, g.nodes[*i].id)).collect();
-            Err(format!("{key:?} is ambiguous: {}", names.join(", ")))
+        Lookup::Missing => {
+            let what = if types.is_empty() { "node".to_string() } else { types.join("/") };
+            Err(LookupError { message: format!("no {what} matches {key:?}"), hint: None, candidates: vec![] })
+        }
+        Lookup::Ambiguous(c) => Err(ambiguity(g, key, &c)),
+    }
+}
+
+/// The error for a key that matched several nodes.
+pub fn ambiguity(g: &Graph, key: &str, c: &[usize]) -> LookupError {
+    let mut kinds: Vec<&str> = Vec::new();
+    for i in c {
+        if !kinds.contains(&g.nodes[*i].ty.as_str()) {
+            kinds.push(&g.nodes[*i].ty);
         }
     }
+    let names: Vec<String> = c.iter().take(10).map(|i| format!("{} {} ({})", g.nodes[*i].ty, g.nodes[*i].id, g.nodes[*i].label)).collect();
+    let more = if c.len() > 10 { format!(" and {} more", c.len() - 10) } else { String::new() };
+    let (how, hint) = if kinds.len() > 1 {
+        (format!("give type ({})", kinds.join(" or ")), format!("call again with type set to one of: {}", kinds.join(", ")))
+    } else {
+        ("use the id of one".to_string(), "call again with the id of one candidate".to_string())
+    };
+    let candidates = c
+        .iter()
+        .take(MAX_CANDIDATES)
+        .map(|i| {
+            let n = &g.nodes[*i];
+            serde_json::json!({"type": n.ty, "id": n.id, "label": n.label, "status": n.get_str("status")})
+        })
+        .collect();
+    LookupError { message: format!("{key:?} is ambiguous: it matches {}{more}; {how}", names.join(", ")), hint: Some(hint), candidates }
 }
 
 /// Resolve a write target: exact id or registered alias only. On failure the
@@ -76,7 +139,7 @@ pub fn resolve_exact(g: &Graph, key: &str, types: &[String]) -> Result<usize, St
     let label = |i: &usize| format!("{} ({} {})", g.nodes[*i].label, g.nodes[*i].ty, g.nodes[*i].id);
     match g.lookup_exact(key, types) {
         Lookup::Found(i) => Ok(i),
-        Lookup::Ambiguous(c) => Err(format!("{key:?} matches several targets; use the id: {}", c.iter().take(10).map(label).collect::<Vec<_>>().join(", "))),
+        Lookup::Ambiguous(c) => Err(ambiguity(g, key, &c).message),
         Lookup::Missing => {
             let cands: Vec<usize> = match g.lookup(key, types) {
                 Lookup::Found(i) => vec![i],

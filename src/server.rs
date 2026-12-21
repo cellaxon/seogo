@@ -132,12 +132,14 @@ pub struct Empty {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeGetReq {
-    /// One node: id or alias (partial names are matched; several matches return candidates).
+    /// One node: id or alias (partial names are matched; several matches are an error with candidates:
+    /// give `type` or one candidate's id).
     #[serde(default)]
     pub id: Option<String>,
     /// Several nodes by id or alias.
     #[serde(default)]
     pub ids: Vec<String>,
+    /// Type of the node(s): needed when an id or name is shared by several types.
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
     /// Instead of ids: all nodes of `type` matching this filter (see node_query).
@@ -202,7 +204,9 @@ pub struct NodeSearchReq {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NodeRelatedReq {
+    /// Start node: id or alias (partial names are matched; several matches are an error with candidates).
     pub id: String,
+    /// Type of the start node (needed when its id or name is shared by several types).
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
     /// Relation name (outgoing edges); "<-name" follows it backwards. Default: all relations, both directions.
@@ -211,6 +215,9 @@ pub struct NodeRelatedReq {
     /// Steps to follow (1-10, default 1).
     #[serde(default)]
     pub depth: Option<usize>,
+    /// Only return nodes of this type (the walk still passes through other types). Default: all types.
+    #[serde(default)]
+    pub related_type: Option<String>,
     #[serde(default)]
     #[schemars(range(min = 1, max = 1000))]
     pub limit: Option<usize>,
@@ -558,7 +565,7 @@ pub fn error_json(message: &str) -> String {
     } else if has(&["timed out"]) {
         ("busy", "another write is running; retry shortly (the message names the lock file)")
     } else if has(&["matches several", "ambiguous", "did you mean"]) {
-        ("ambiguous", "use the exact id (node_search or node_query shows ids)")
+        ("ambiguous", "give `type`, or use the exact id (node_search or node_query shows types and ids)")
     } else if has(&["no page matches", "nothing matches", "not found", "has the id or alias", "no node", "unknown bundle", "unknown type", "unknown resource"])
         || m.starts_with("no ")
     {
@@ -575,6 +582,21 @@ pub fn error_json(message: &str) -> String {
 
 fn fail(e: String) -> String {
     error_json(&e)
+}
+
+/// A lookup error: an ambiguous one adds its own hint and the candidates
+/// (`{type, id, label, status}`) to the error object.
+fn fail_lookup(e: crate::bundle::LookupError) -> String {
+    let mut v: Value = serde_json::from_str(&error_json(&e.message)).unwrap();
+    if let Some(h) = e.hint {
+        v["error"]["hint"] = json!(h);
+    }
+    if !e.candidates.is_empty() {
+        // the code from the candidates, not from words a label may contain
+        v["error"]["code"] = json!("ambiguous");
+        v["error"]["candidates"] = json!(e.candidates);
+    }
+    v.to_string()
 }
 
 /// A tool result with `isError` and the JSON error as its text.
@@ -846,7 +868,7 @@ impl Seogo {
             if !r.ids.is_empty() || r.filter.is_some() {
                 return Err(fail("give id, or ids, or type with filter".into()));
             }
-            let mut v = tools::get(&self.ws, id, r.ty.as_deref(), &r.fields, &r.docs).map_err(fail)?;
+            let mut v = tools::get(&self.ws, id, r.ty.as_deref(), &r.fields, &r.docs).map_err(fail_lookup)?;
             // doc texts within max_bytes; one doc can be read on from an offset
             if let Some(texts) = v.get("text").and_then(Value::as_object).cloned() {
                 let single = texts.len() == 1;
@@ -880,7 +902,7 @@ impl Seogo {
         }
         let limit = lim(r.limit, 50).map_err(fail)?;
         let v = tools::get_many(&self.ws, &r.ids, r.ty.as_deref(), r.filter.as_ref(), &r.fields, &r.docs, offset.saturating_add(limit).saturating_add(1))
-            .map_err(fail)?;
+            .map_err(fail_lookup)?;
         ok(page_list(v, "nodes", offset, limit, max, "node_get"))
     }
 
@@ -904,12 +926,13 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Nodes related to a node (both directions), optionally one relation and depth.",
+        description = "Nodes related to a node (both directions), optionally one relation, a depth and only nodes of related_type.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn node_related(&self, Parameters(r): Parameters<NodeRelatedReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        let v = tools::related(&self.ws, &r.id, r.ty.as_deref(), r.relation.as_deref(), r.depth.unwrap_or(1)).map_err(fail)?;
+        let v = tools::related_of_type(&self.ws, &r.id, r.ty.as_deref(), r.relation.as_deref(), r.depth.unwrap_or(1), r.related_type.as_deref())
+            .map_err(fail_lookup)?;
         ok(page_list(v, "related", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_related"))
     }
 

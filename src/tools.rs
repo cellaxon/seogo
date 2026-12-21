@@ -1,7 +1,7 @@
 //! Tool implementations shared by the MCP server and the CLI.
 //! Every function returns JSON (or Markdown for bundles).
 
-use crate::bundle;
+use crate::bundle::{self, LookupError};
 use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
 use crate::memory::{ListFilter, MemoryItem};
@@ -57,9 +57,8 @@ pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_r
     out
 }
 
-pub fn list_types(ws: &Workspace) -> Result<Value, String> {
-    let s = snap(ws)?;
-    let mut types = Vec::new();
+/// Every node type: the configured ones, then memory, wiki and resources.
+fn type_names(s: &Snapshot) -> Vec<String> {
     let mut names: Vec<String> = s.cfg.types.iter().map(|t| t.name.clone()).collect();
     if let Some(m) = &s.cfg.memory {
         names.push(m.node_type.clone());
@@ -71,7 +70,13 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         names.push(r.node_type.clone());
     }
     names.dedup();
-    for name in names {
+    names
+}
+
+pub fn list_types(ws: &Workspace) -> Result<Value, String> {
+    let s = snap(ws)?;
+    let mut types = Vec::new();
+    for name in type_names(&s) {
         let nodes: Vec<&Node> = s.graph.of_type(&name).map(|(_, n)| n).collect();
         let mut fields: Vec<String> = nodes.iter().flat_map(|n| n.fields.keys().cloned()).collect();
         fields.sort();
@@ -95,7 +100,9 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     Ok(json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64}))
 }
 
-pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: &[String]) -> Result<Value, String> {
+/// One node by id, alias or partial name. Nothing, or several nodes, is an
+/// error; an ambiguous one lists the candidates.
+pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: &[String]) -> Result<Value, LookupError> {
     let s = snap(ws)?;
     let g = &s.graph;
     let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
@@ -106,10 +113,8 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
             presence(ws, &s, i, &mut v);
             Ok(v)
         }
-        Lookup::Missing => Err(format!("nothing matches {id:?}")),
-        Lookup::Ambiguous(c) => Ok(
-            json!({"candidates": c.iter().take(20).map(|i| json!({"type": g.nodes[*i].ty, "id": g.nodes[*i].id, "label": g.nodes[*i].label, "status": g.nodes[*i].get_str("status")})).collect::<Vec<_>>()}),
-        ),
+        Lookup::Missing => Err(format!("nothing matches {id:?}").into()),
+        Lookup::Ambiguous(c) => Err(bundle::ambiguity(g, id, &c)),
     }
 }
 
@@ -137,14 +142,14 @@ pub fn get_many(
     fields: &[String],
     docs: &[String],
     limit: usize,
-) -> Result<Value, String> {
+) -> Result<Value, LookupError> {
     let s = snap(ws)?;
     let g = &s.graph;
     let mut out = Vec::new();
     if !ids.is_empty() {
         let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
         for id in ids {
-            let i = bundle::resolve(g, id, &types)?;
+            let i = bundle::resolve_read(g, id, &types)?;
             let mut v = node_json(g, i, fields, docs, false);
             presence(ws, &s, i, &mut v);
             out.push(v);
@@ -167,7 +172,7 @@ pub fn get_many(
 }
 
 pub fn query(ws: &Workspace, ty: &str, filter: Option<&Value>, fields: &[String], limit: usize) -> Result<Value, String> {
-    get_many(ws, &[], Some(ty), filter, fields, &[], limit)
+    get_many(ws, &[], Some(ty), filter, fields, &[], limit).map_err(String::from)
 }
 
 pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Value>, limit: usize) -> Result<Value, String> {
@@ -178,11 +183,35 @@ pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Valu
     Ok(json!({"count": hits.len(), "hits": hits}))
 }
 
-pub fn related(ws: &Workspace, id: &str, ty: Option<&str>, relation: Option<&str>, depth: usize) -> Result<Value, String> {
+pub fn related(ws: &Workspace, id: &str, ty: Option<&str>, relation: Option<&str>, depth: usize) -> Result<Value, LookupError> {
+    related_of_type(ws, id, ty, relation, depth, None)
+}
+
+/// [`related`], keeping only nodes of `related_type` in the answer. The walk
+/// still goes through nodes of other types, so with depth 2 a person reaches
+/// the other members of their rooms.
+pub fn related_of_type(
+    ws: &Workspace,
+    id: &str,
+    ty: Option<&str>,
+    relation: Option<&str>,
+    depth: usize,
+    related_type: Option<&str>,
+) -> Result<Value, LookupError> {
     let s = snap(ws)?;
     let g = &s.graph;
+    if let Some(t) = related_type {
+        let known = type_names(&s);
+        if !known.iter().any(|k| k == t) {
+            return Err(LookupError {
+                message: format!("unknown type {t:?} in related_type (known: {})", known.join(", ")),
+                hint: Some("use one of the type names workspace_types lists".into()),
+                candidates: vec![],
+            });
+        }
+    }
     let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
-    let start = bundle::resolve(g, id, &types)?;
+    let start = bundle::resolve_read(g, id, &types)?;
     // "name" = outgoing edges of that relation, "<-name" = incoming, none = both
     let (rel, dir) = match relation {
         Some(r) => match r.strip_prefix("<-") {
@@ -212,7 +241,11 @@ pub fn related(ws: &Workspace, id: &str, ty: Option<&str>, relation: Option<&str
                 }
                 next.push(other);
                 let o = &g.nodes[other];
-                out.push(json!({"type": o.ty, "id": o.id, "label": o.label, "status": o.get_str("status"), "relation": ed.rel, "direction": if outgoing {"out"} else {"in"}, "depth": d, "via": g.nodes[n].id}));
+                if related_type.is_some_and(|t| t != o.ty) {
+                    continue;
+                }
+                let via = &g.nodes[n];
+                out.push(json!({"type": o.ty, "id": o.id, "label": o.label, "status": o.get_str("status"), "relation": ed.rel, "direction": if outgoing {"out"} else {"in"}, "depth": d, "via": via.id, "via_type": via.ty}));
             }
         }
         frontier = next;

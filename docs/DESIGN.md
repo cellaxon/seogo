@@ -69,12 +69,33 @@ that, e.g., every roster record has a folder and vice versa.
 
 - `derive`: regex-replace one field into another (e.g. a short label).
 - `aliases`: fields used for lookup; `alias_split` adds parts (e.g. text in parentheses).
-  Lookup = exact id, then normalised alias, then unique substring; ambiguous lookups return
-  candidates instead of guessing.
+  The ids and file names of a configured type's nodes are aliases too. Lookup (2.4) never
+  guesses.
 - `maps`: small lookup tables usable in templates (`{map.dept[team]}`).
 - `checks`: `pattern`, `unique`, `count_per_group`, `equal_fields`, `require_files`, `doc_size`. `seogo check` runs them all.
 
-### 2.4 Relations
+### 2.4 Lookup rules
+
+Tools that take a node `id` (or `ids`) find nodes the same way (wiki pages resolve their own
+way, by path, title or file name):
+
+1. Only nodes of `type` count when the tool's `type` is given.
+2. **Exact id.** One node with that id: found. Several (types may reuse ids, e.g. a room `08`
+   and a team `08`): ambiguous; the later steps are not tried.
+3. **Exact alias**, normalised (case and whitespace ignored): an alias field, the id, the
+   file name, and the `alias_split` parts. One node: found; several (a room and a team both
+   called "Strategy"): ambiguous.
+4. **Substring** of an alias, for reads only. One node: found; several: ambiguous.
+
+Write targets stop after step 3 (a partial name never picks what to change). An ambiguous
+lookup is an error with code `ambiguous`, never a pick: the message names the candidates by
+type and id and says what to add, `type` when they differ in type, else the id of one of
+them. `node_get` and `node_related` also put `candidates` (`type`, `id`, `label`, `status`,
+at most 20) in the error object and that advice in `hint`. With `type` (or that id) the same
+call finds exactly one node. Ids are not unique across types, so answers name nodes by `type`
+and `id` together (`node_related` also gives `via_type`).
+
+### 2.5 Relations
 
 | kind | meaning |
 |---|---|
@@ -85,7 +106,7 @@ that, e.g., every roster record has a folder and vice versa.
 | `parent` | folder hierarchy |
 | `cross` | every `from` (filtered) to every `to` (filtered), e.g. "all active members are in the all-hands room" |
 
-### 2.5 Filters
+### 2.6 Filters
 
 One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundle cases). Tools also take a short form: `{"status": "active", "team": ["01", "02"]}` (all must hold; a list means `in`).
 
@@ -97,7 +118,7 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
 { all = [ ... ] }  { any = [ ... ] }  { not = { ... } }
 ```
 
-### 2.6 Index, search and refresh
+### 2.7 Index, search and refresh
 
 - All sources are read at start. Before each call the server compares a cheap signature
   (path, mtime, size of every source file and folder listing); if anything changed it reloads.
@@ -108,7 +129,7 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
   both backends return the same results.
 - `as_of` (planned): replay event logs only up to a date for point-in-time questions.
 
-### 2.7 Write safety (applies to every write tool)
+### 2.8 Write safety (applies to every write tool)
 
 - Disabled unless `[write] enabled = true`; per-type, per-doc, per-caller allow-lists.
 - `dry_run`: returns the list of files and a unified diff; nothing is written.
@@ -139,7 +160,7 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
 - Event logs are only ever appended to.
 - Paths are resolved inside the workspace; `..`, absolute paths and symlinks are refused.
 
-### 2.8 Memory store and backends
+### 2.9 Memory store and backends
 
 Memory entries: `id, owner, text, tags, date, created, updated, status (active|archived),
 source, reason, expires?`. Owners are graph nodes (any configured owner type).
@@ -170,7 +191,7 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
   for every entry. `--dry-run` reports per-owner counts and unparsed lines.
 - `seogo export`: writes the configured store as Markdown to a folder.
 
-### 2.9 Server runtime
+### 2.10 Server runtime
 
 - Transports: Streamable HTTP on `127.0.0.1` (shared, one per machine and workspace) and stdio
   (development, tests, single-client setups).
@@ -193,7 +214,7 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
   ends with seogow (stopping the task stops the server). Names, paths and the time reach
   the registration script only as base64, never as script text.
 
-### 2.10 Git
+### 2.11 Git
 
 `seogo commit [--dry-run]` (CLI, or the server's opt-in daily schedule): commits exactly the paths seogo changed since the last
 commit point (from the audit log), built in a temporary index. It skips a file that was edited
@@ -244,7 +265,7 @@ Daily run, pick one: `[commit.schedule] enabled = true, at = "HH:MM"` (the HTTP 
 logs `scheduled_commit` in the audit log, then runs the local `on_commit` hook), an OS scheduler (Task
 Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's automation.
 
-### 2.11 Setting up a PC
+### 2.12 Setting up a PC
 
 `.seogo/setup.toml` is committed with the workspace (the rest of `.seogo/` is tracked too; only
 `.seogo/local/` is per-PC and ignored). It holds no secrets and no absolute paths:
@@ -359,6 +380,7 @@ never move on); the first item of a page is always returned, with `item_over_max
 Unknown arguments are refused.
 Errors are tool results with `isError: true` and the text `{"error": {"code", "message",
 "hint"}}`, also for arguments that do not fit the schema and for a connection's bound identity.
+An `ambiguous` error from a read lookup also carries `candidates` (2.4).
 Only a tool that does not exist or is not listed for the connection is a JSON-RPC error
 (`-32602`); its `data` is the same object. Tools for parts that are not configured,
 or writes the connection's room may not do, are not listed.
@@ -367,10 +389,10 @@ or writes the connection's room may not do, are not listed.
 |---|---|---|---|
 | `workspace_types` | - | types, counts, fields, relations, bundles | |
 | `workspace_check` | - | errors and warnings | |
-| `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; candidates if ambiguous | |
+| `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
 | `node_query` | `type, filter?, fields?, limit?, offset?, max_bytes?` | nodes | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
-| `node_related` | `id, type?, relation?, depth?, limit?, offset?, max_bytes?` | connected nodes with relation, direction and depth | |
+| `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
 | `context_bundle` | `name, id, ids?, include?, mode? (full or toc), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
 | `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |
 | `memory_update` | `id, text` | new entry + archived old (append mode) | yes |
@@ -397,8 +419,8 @@ or writes the connection's room may not do, are not listed.
 | `wiki_page_update` | `id, text` | page written | yes |
 | `wiki_page_archive` | `id, reason` | page archived, index and log updated | yes |
 
-Write targets resolve only by exact id or registered alias; reads also accept partial names and
-return candidates. A connection can be bound to a room (headers `X-Seogo-Room` and
+Write targets resolve only by exact id or registered alias; reads also accept partial names (2.4);
+an ambiguous target is an error with candidates. A connection can be bound to a room (headers `X-Seogo-Room` and
 `X-Seogo-Room-Token`, or `?room_token=` in the MCP URL); write tools then fill in `room` and
 `room_token` and refuse different values. The token travels in the conversation: it prevents
 mistakes and is not a security boundary.
