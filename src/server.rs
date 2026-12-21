@@ -1555,12 +1555,20 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
     crate::watch::start(&ws, log.clone());
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     if !http {
-        return rt.block_on(async move {
+        let ws_end = ws.clone();
+        let res = rt.block_on(async move {
             use rmcp::ServiceExt;
             let svc = Seogo::with_hooks(ws, hooks).with_log(log).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
-            svc.waiting().await.map_err(|e| e.to_string())?;
+            // the client closing stdin, Ctrl+C or a stop signal all end here
+            tokio::select! {
+                r = svc.waiting() => { r.map_err(|e| e.to_string())?; }
+                _ = shutdown_signal() => {}
+            }
             Ok(())
         });
+        // memory changes still held in memory go to the file before exit
+        ws_end.close_memory();
+        return res;
     }
     let (lock_path, info_path) = instance_paths(&ws);
     std::fs::create_dir_all(lock_dir()).map_err(|e| e.to_string())?;
@@ -1575,6 +1583,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
         json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started}).to_string(),
     )
     .map_err(|e| e.to_string())?;
+    let ws_flush = ws.clone();
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
         let ws2 = ws.clone();
@@ -1591,15 +1600,19 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
                 // file reads run off the async threads
                 let root = crate::util::display_path(&ws.root);
                 let ws_watch = ws.watcher().cloned();
-                let snap = tokio::task::spawn_blocking(move || ws.snapshot().map(|s| (s.graph.nodes.len(), s.load_ms as u64, s.loaded_at.clone())))
+                let snap = tokio::task::spawn_blocking(move || ws.snapshot().map(|s| (s.graph.nodes.len(), s.load_ms as u64, s.loaded_at.clone(), ws.memory_sync_status())))
                     .await
                     .unwrap_or_else(|e| Err(format!("health check failed: {e}")));
-                let (ok, detail) = match snap {
-                    Ok((nodes, ms, at)) => (true, json!({"nodes": nodes, "load_ms": ms, "loaded_at": at})),
-                    Err(e) => (false, json!({"error": e})),
+                let (ok, detail, sync) = match snap {
+                    Ok((nodes, ms, at, sync)) => (true, json!({"nodes": nodes, "load_ms": ms, "loaded_at": at}), sync),
+                    Err(e) => (false, json!({"error": e}), None),
                 };
                 let watch = ws_watch.as_ref().map(|w| w.status());
-                axum::Json(json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": root, "pid": std::process::id(), "started": started, "graph": detail, "watch": watch}))
+                let mut v = json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": root, "pid": std::process::id(), "started": started, "graph": detail, "watch": watch});
+                if let Some(s) = sync {
+                    v["memory_sync"] = s;
+                }
+                axum::Json(v)
             }
         };
         let ws4 = ws.clone();
@@ -1663,13 +1676,18 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
         eprintln!("seogo serving {} on http://127.0.0.1:{port}/mcp/<token> (token in {})", crate::util::display_path(&ws.root), perms::expand(&cfg.server.token_file));
+        let ws_end = ws.clone();
         axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
+            .with_graceful_shutdown(async move {
+                shutdown_signal().await;
+                // write memory changes at once: open connections may keep
+                // the graceful shutdown waiting
+                let _ = tokio::task::spawn_blocking(move || ws_end.close_memory()).await;
             })
             .await
             .map_err(|e| e.to_string())
     });
+    ws_flush.close_memory();
     let _ = std::fs::remove_file(&info_path);
     drop(lock);
     res
@@ -1983,4 +2001,33 @@ pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String
         let text: String = r["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
         Ok((r["isError"] == true, text))
     })
+}
+
+/// Resolves on Ctrl+C, and on SIGTERM (Unix) or a console close, logoff or
+/// shutdown (Windows), so the server can write what it holds before exit.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async { match term.as_mut() { Some(t) => { t.recv().await; } None => std::future::pending().await } } => {}
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_close, ctrl_logoff, ctrl_shutdown};
+        let (mut close, mut logoff, mut shutdown) = (ctrl_close().ok(), ctrl_logoff().ok(), ctrl_shutdown().ok());
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = async { match close.as_mut() { Some(s) => { s.recv().await; } None => std::future::pending().await } } => {}
+            _ = async { match logoff.as_mut() { Some(s) => { s.recv().await; } None => std::future::pending().await } } => {}
+            _ = async { match shutdown.as_mut() { Some(s) => { s.recv().await; } None => std::future::pending().await } } => {}
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

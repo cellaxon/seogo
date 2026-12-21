@@ -42,6 +42,28 @@ happens to belong to. The rules are written down in
   [config.md](docs/config.md#call-log-per-pc).
 - `seogo doctor` shows the call log folder and, for the last 24 hours, the
   failed calls and the calls that took 10 s or more or never finished.
+- `memory.sqlite_sync` (`"idle"`, the default, or `"immediate"`) chooses
+  when a server writes sqlite memory changes to the database file.
+  Memory write answers, `workspace_check` and `/health` show `memory_sync`
+  (changes waiting for the file, last write to the file, conflicts), and
+  `seogo doctor` shows it per running server and reports changes left by a
+  server that ended early. The call log has each sync (`"job": "memory_sync"`)
+  and the steps `memory.pull` and `memory.pending_file`.
+
+### Changed
+
+- A server with the sqlite memory backend now loads the database into memory
+  at start, reads, writes and searches (FTS5) there, and writes only the rows
+  it changed back to the file as a job of the idle scheduler (once no call
+  came for 2 s, or at the latest 30 s after the first unwritten change; this
+  PC's `[idle]` settings), and at shutdown (stdin closed, Ctrl+C, SIGTERM,
+  console close). Rows other writers (`seogo memory add`,
+  other servers) changed are read first and kept; a row changed on both sides
+  keeps the later `updated`. Every change is first written to a small pending
+  file, so a killed server loses nothing: the next server start writes it.
+  `memory.sqlite_sync = "immediate"` keeps the earlier behaviour (every read
+  and write on the file). Command-line tools always use the file. See
+  [DESIGN.md 2.9](docs/DESIGN.md#29-memory-store-and-backends).
 
 ### Breaking
 

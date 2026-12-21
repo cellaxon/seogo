@@ -318,6 +318,7 @@ docs and memories.
 | `active_heading` | string | `"Active"` | Section heading of the older per-owner Markdown layout. |
 | `archived_heading` | string | `"Archived"` | Same, for archived entries. |
 | `import` | table | see below | How `seogo import` reads legacy memory files. |
+| `sqlite_sync` | string | `"idle"` | sqlite backend in a server: `idle` (the server works on a copy of the database in memory and writes its changes to the file when idle, timed by this PC's [`[idle]`](#local-config) settings, and at shutdown) or `immediate` (every read and write uses the file). Command-line tools always use the file. See [DESIGN.md 2.9](DESIGN.md#29-memory-store-and-backends). |
 
 `[memory.import]`:
 
@@ -634,9 +635,13 @@ Now:
   `seogo doctor` show the watcher: watching or checking every call (and why), changes waiting,
   the last apply, overflows and errors.
 
-Other background jobs (for example syncing an in-memory store to its file) implement the same
-`IdleJob` trait (`waiting`, `run`, `tick`) and register with the workspace's scheduler
-(`Workspace::scheduler`), so they share these settings and run only when the server is idle.
+Other background jobs implement the same `IdleJob` trait (`waiting`, `run`, `tick`) and register
+with the workspace's scheduler (`Workspace::scheduler`), so they share these settings and run only
+when the server is idle. The second job is `memory_sync`: with the sqlite memory backend and
+`memory.sqlite_sync = "idle"` (the default) it writes the memory changes a server holds in memory
+to the database file (see [DESIGN.md 2.9](DESIGN.md#29-memory-store-and-backends)). Its runs are
+in the call log as `"event": "apply"` with `"job": "memory_sync"`, the number of changes written,
+`ms`, `conflicts` and its steps.
 
 ---
 

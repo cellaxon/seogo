@@ -948,6 +948,15 @@ pub fn doctor(ws: &Workspace) -> Value {
         None => (crate::agents::DEFAULT_FILE.to_string(), false),
     };
     items.extend(crate::agents::doctor_items(&ws.root, &agents_file, managed, &crate::server::Seogo::tool_names()));
+    // sqlite memory held in a server's memory: what is not in the file yet
+    if let Some(m) = &cfg.memory
+        && m.backend == "sqlite"
+        && let Ok(path) = crate::txn::safe_path(&ws.root, m.path.trim_end_matches('/'))
+    {
+        for (status, msg) in crate::memory::sqlite_mem::doctor_items(&path) {
+            items.push(item("memory sync", status, msg));
+        }
+    }
     let Some(setup) = setup else {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));
         return finish_doctor(items);

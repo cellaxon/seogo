@@ -935,6 +935,12 @@ pub struct MemoryConfig {
     pub archived_heading: String,
     #[serde(default)]
     pub import: ImportConfig,
+    /// sqlite backend in a server. "idle" (default): the server works on a
+    /// copy in memory and writes its changes to the file when idle (the
+    /// workspace's idle scheduler, [`crate::idle`]) and at shutdown.
+    /// "immediate": every read and write uses the file.
+    #[serde(default = "default_sqlite_sync")]
+    pub sqlite_sync: String,
 }
 
 /// How legacy Markdown memory files (bullet entries under `##` sections)
@@ -978,6 +984,9 @@ fn default_owner_rel() -> String {
 }
 fn default_update_mode() -> String {
     "append".into()
+}
+fn default_sqlite_sync() -> String {
+    "idle".into()
 }
 fn default_max_chars() -> usize {
     500
@@ -1023,6 +1032,9 @@ impl Config {
             }
             if !matches!(m.update_mode.as_str(), "append" | "replace") {
                 return Err("memory.update_mode must be append or replace".into());
+            }
+            if !matches!(m.sqlite_sync.as_str(), "idle" | "immediate") {
+                return Err(format!("memory.sqlite_sync must be idle or immediate, got {}", m.sqlite_sync));
             }
             if names.contains(m.node_type.as_str()) {
                 return Err(format!("memory.node_type {} clashes with a type", m.node_type));
