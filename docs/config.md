@@ -590,6 +590,39 @@ found from the current folder upwards and holds no secrets (tokens are reference
 
 ---
 
+## Call log (per PC)
+
+Every MCP tool call to `seogo serve` (stdio or HTTP) and `seogo call` adds one JSON line to a
+log on this PC, outside every workspace, so it is never committed. There is nothing to set in
+`seogo.toml` or `.seogo/setup.toml`: the same build logs the same way on every PC after a
+clone.
+
+- Folder: `$SEOGO_LOG_DIR`; else `<config dir>/logs` on Windows (`%APPDATA%/seogo/logs`) and
+  whenever `$SEOGO_CONFIG_DIR` is set; else `~/Library/Logs/seogo` on macOS; else
+  `$XDG_STATE_HOME/seogo/logs` (`~/.local/state/seogo/logs`). `SEOGO_LOG=off` turns it off.
+- Files: `calls-<UTC date>.jsonl`; a day file that reaches 5 MB goes on in
+  `calls-<date>.1.jsonl`, `.2`, and so on. Files older than 14 days are deleted, then the oldest
+  ones until the folder holds at most 50 MB (the current file is always kept).
+- One line per call: `ts` (start, UTC), `call` (random id), `tool`, `ms`, `ok`, `bytes` (answer
+  text), `transport` (`stdio`, `http` or `call`), `pid`, `workspace`, `room` (when the
+  connection is bound to a room), `args`, `error` (`code` and `message`) on failure, and `steps`:
+  milliseconds and count per named step inside the server (`wait.thread`,
+  `snapshot.signature`, the change check before every call; `snapshot.wait`, waiting for
+  another call's reload; `snapshot.reload`, `load.memory`, `load.graph`, `graph.sources`,
+  `graph.relations`, `bundle.render`, `check.*` for each part of `workspace_check`, including its git
+  questions). A call still running after 10 s also writes an `"event": "running"` line, so a
+  call that never finishes leaves a trace.
+- Never logged: argument values. Strings and lists are logged by length (`"str:16"`,
+  `"list:2"`), objects by key count; numbers and booleans as they are. Error messages are cut to
+  300 characters, and the values of `room_token`, `confirm`, `text` and every key naming a
+  token, secret or password, plus every run of 24 or more hex digits, are replaced by
+  `<redacted>`.
+- `seogo doctor` shows the folder and, for the last 24 hours, the number of calls, failures
+  (and how many were not caused by the request, such as internal errors or `busy`), and calls
+  that took 10 s or more or never finished; either of the last two makes it a warning.
+
+---
+
 ## Environment variables
 
 | variable | read by | meaning |
@@ -597,6 +630,8 @@ found from the current folder upwards and holds no secrets (tokens are reference
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server | Folder for instance locks (default `%LOCALAPPDATA%/seogo`). |
+| `SEOGO_LOG_DIR` | server, `seogo call`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
+| `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_CONFIG_HOME` | path expansion | `%VAR%` and `$VAR` in token files, the room token file, `import_roots`, the mirror path and client paths are replaced by these; `~/` is the home folder. Without `APPDATA`/`LOCALAPPDATA` they fall back to `$XDG_CONFIG_HOME`, else `$HOME/.config`; without `USERPROFILE`, to `$HOME`. |
 | `SEOGO_TEST_PANIC_TOOL` | server | Test suite only. |
 

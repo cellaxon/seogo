@@ -194,15 +194,15 @@ impl Workspace {
 
     /// Current snapshot; reloads when any source changed since the last call.
     pub fn snapshot(&self) -> Result<Arc<Snapshot>, String> {
-        let cfg = self.config()?;
-        let sig = self.signature(&cfg);
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = crate::calllog::phase("snapshot.config", || self.config())?;
+        let sig = crate::calllog::phase("snapshot.signature", || self.signature(&cfg));
+        let mut cache = crate::calllog::phase("snapshot.wait", || self.cache.lock().unwrap_or_else(|e| e.into_inner()));
         if let Some((s, r)) = cache.as_ref()
             && *s == sig
         {
             return r.clone();
         }
-        let r = self.load(cfg);
+        let r = crate::calllog::phase("snapshot.reload", || self.load(cfg));
         *cache = Some((sig, r.clone()));
         r
     }
@@ -214,11 +214,13 @@ impl Workspace {
 
     fn load(&self, cfg: Arc<Config>) -> Result<Arc<Snapshot>, String> {
         let start = Instant::now();
-        let mems = match self.memory()? {
-            Some(m) => m.backend.all()?,
-            None => Vec::new(),
-        };
-        let graph = Graph::build(&cfg, &self.root, &mems)?;
+        let mems = crate::calllog::phase("load.memory", || -> Result<_, String> {
+            Ok(match self.memory()? {
+                Some(m) => m.backend.all()?,
+                None => Vec::new(),
+            })
+        })?;
+        let graph = crate::calllog::phase("load.graph", || Graph::build(&cfg, &self.root, &mems))?;
         Ok(Arc::new(Snapshot { cfg, graph, load_ms: start.elapsed().as_millis(), loaded_at: util::now_rfc3339() }))
     }
 }

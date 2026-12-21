@@ -8,6 +8,20 @@ Lookups by id or name no longer depend on which type a short id or a name
 happens to belong to. The rules are written down in
 [DESIGN.md 2.4](docs/DESIGN.md#24-lookup-rules).
 
+### Added
+
+- A per-PC call log: every MCP tool call adds one JSON line (time, tool,
+  duration, outcome, answer size, argument names with sizes, and the time
+  spent in each step inside the server) to `%APPDATA%/seogo/logs` on Windows,
+  `~/.local/state/seogo/logs` on Linux and `~/Library/Logs/seogo` on macOS
+  (`SEOGO_LOG_DIR` moves it, `SEOGO_LOG=off` turns it off). It is rotated by
+  day and size and kept to 14 days and 50 MB. Argument values, tokens,
+  confirm codes and text bodies are never written. A call still running after
+  10 s is logged while it runs. See
+  [config.md](docs/config.md#call-log-per-pc).
+- `seogo doctor` shows the call log folder and, for the last 24 hours, the
+  failed calls and the calls that took 10 s or more or never finished.
+
 ### Breaking
 
 - `node_get` with one `id` that matches several nodes answers with an error
@@ -20,6 +34,13 @@ happens to belong to. The rules are written down in
 
 ### Fixed
 
+- `workspace_check` over stdio no longer hangs on Windows when the workspace
+  is a git repository. Its `git check-ignore` inherited the server's stdin,
+  the MCP pipe, and could block on it until the client gave up ("The
+  operation timed out."); later calls on the connection still answered. git
+  now runs with no stdin, captured output and a 10 s limit, and a git error
+  is a warning instead of a wrong answer. Hooks no longer inherit the
+  server's stdout either (in a stdio server it is the MCP channel).
 - An id that several types share (a room `08` and a team `08`) is ambiguous
   even when only one of them also has it as an alias; before, the alias step
   could pick one of them without saying so (for example a resource and a

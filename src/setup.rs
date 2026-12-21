@@ -903,6 +903,7 @@ pub fn doctor(ws: &Workspace) -> Value {
         Ok(c) => items.push(item("workspace", "error", format!("check: {}", c["errors"]))),
         Err(e) => items.push(item("workspace", "error", e)),
     }
+    items.push(call_log_item(crate::calllog::default_dir().as_deref()));
     // a journal left by an interrupted write or a failed rollback: only one
     // seogo will not act on needs a person
     let protected = ws.config().map(|c| crate::write::protected_paths(ws, &c)).unwrap_or_default();
@@ -1059,6 +1060,25 @@ fn lfs_hooked(root: &Path) -> bool {
             std::fs::read_to_string(p).is_ok_and(|t| t.contains("git lfs") || t.contains("git-lfs"))
         })
         .unwrap_or(false)
+}
+
+/// Where this PC logs tool calls and what the last 24 hours show: a warning
+/// for server-side failures and for slow or unfinished calls.
+pub fn call_log_item(dir: Option<&Path>) -> Value {
+    let Some(dir) = dir else { return item("call log", "info", "off (SEOGO_LOG=off)") };
+    let r = crate::calllog::recent(dir, 24);
+    let mut detail = format!(
+        "{}; last 24 h: {} calls, {} failed ({} not caused by the request), {} slow (10 s or more, or unfinished)",
+        crate::util::display_path(dir),
+        r.calls,
+        r.failed,
+        r.server_failed,
+        r.slow
+    );
+    if let Some(l) = &r.last {
+        detail.push_str(&format!("; newest: {l}"));
+    }
+    item("call log", if r.server_failed > 0 || r.slow > 0 { "warn" } else { "ok" }, detail)
 }
 
 fn finish_doctor(items: Vec<Value>) -> Value {

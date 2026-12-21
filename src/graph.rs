@@ -201,9 +201,12 @@ impl Graph {
     /// Build the graph. `memories` are exposed as nodes when configured.
     pub fn build(cfg: &Config, root: &Path, memories: &[MemoryItem]) -> Result<Graph, String> {
         let mut g = Graph::default();
-        for t in &cfg.types {
-            load_type(cfg, root, t, &mut g)?;
-        }
+        crate::calllog::phase("graph.sources", || -> Result<(), String> {
+            for t in &cfg.types {
+                load_type(cfg, root, t, &mut g)?;
+            }
+            Ok(())
+        })?;
         if let Some(m) = &cfg.memory {
             for item in memories {
                 let mut fields = Map::new();
@@ -231,9 +234,12 @@ impl Graph {
         g.out = vec![Vec::new(); g.nodes.len()];
         g.inc = vec![Vec::new(); g.nodes.len()];
         let mut seen = HashSet::new();
-        for r in &cfg.relations {
-            build_relation(&mut g, r, &mut seen)?;
-        }
+        crate::calllog::phase("graph.relations", || -> Result<(), String> {
+            for r in &cfg.relations {
+                build_relation(&mut g, r, &mut seen)?;
+            }
+            Ok(())
+        })?;
         if let Some(m) = &cfg.memory {
             let owners: Vec<(usize, usize)> = g
                 .of_type(&m.node_type)

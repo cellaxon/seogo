@@ -22,6 +22,7 @@ impl Stdio1 {
         let mut child = Command::new(EXE)
             .args(["--workspace", fx.root().to_str().unwrap(), "serve"])
             .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
+            .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -208,6 +209,7 @@ fn http_token_in_path_or_bearer_header_and_host_check() {
         Command::new(EXE)
             .args(["--workspace", fx.root().to_str().unwrap(), "serve", "--http", "--port", &port.to_string()])
             .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
+            .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -475,6 +477,7 @@ fn start_http(fx: &common::Fx) -> (Server, u16, String) {
         Command::new(EXE)
             .args(["--workspace", fx.root().to_str().unwrap(), "serve", "--http", "--port", &port.to_string()])
             .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
+            .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
@@ -535,7 +538,14 @@ fn http_connections_can_be_bound_to_a_room() {
 // ------------------------------------------------------------------ CLI (clap, seogo call)
 
 fn cli(fx: &common::Fx, args: &[&str]) -> (i32, String, String) {
-    let o = Command::new(EXE).arg("--workspace").arg(fx.root()).args(args).env("SEOGO_STATE_DIR", fx.dir.path().join("state")).output().unwrap();
+    let o = Command::new(EXE)
+        .arg("--workspace")
+        .arg(fx.root())
+        .args(args)
+        .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
+        .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
+        .output()
+        .unwrap();
     (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).to_string(), String::from_utf8_lossy(&o.stderr).to_string())
 }
 
@@ -782,4 +792,77 @@ fn ambiguous_lookup_is_an_error_with_candidates() {
     assert_eq!(rooms["related"][0]["via_type"], "person", "{rooms}");
     let e: Value = serde_json::from_str(&s.call("node_related", json!({"id": "0001", "related_type": "nope"})).unwrap_err()).unwrap();
     assert!(e["error"]["message"].as_str().unwrap().contains("unknown type"), "{e}");
+}
+
+// ------------------------------------------------------------------ call log
+
+/// Every tool call over stdio leaves one log line with its time, tool,
+/// outcome, size and steps, and never a token, confirm code or text body.
+/// workspace_check in a git repository answers over stdio (git once
+/// inherited the MCP pipe as its stdin and hung on Windows).
+#[test]
+fn stdio_calls_are_logged_without_secrets_and_check_answers() {
+    let fx = common::fixture();
+    git_in(fx.root(), &["init", "-q"]);
+    let logs = fx.dir.path().join("logs");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let fx = std::sync::Arc::new(fx);
+    let fx2 = fx.clone();
+    std::thread::spawn(move || {
+        let mut s = Stdio1::start(&fx2);
+        let check = s.call("workspace_check", json!({}));
+        let added = s.call("memory_add", json!({"id": "0001", "text": "PRIVATE-BODY tea", "dry_run": true, "room": "Dev", "actor": "a"}));
+        let refused = s.call("memory_add", json!({"id": "0001", "text": "PRIVATE-BODY two", "room": "HR", "room_token": "WRONG-TOKEN-abcdefgh0123", "confirm": "CONFIRM-CODE-77", "actor": "a"}));
+        let _ = tx.send((check, added, refused));
+        // keep the server running until the log has been read
+        let _ = done_rx.recv_timeout(Duration::from_secs(30));
+    });
+    let (check, added, refused) = rx.recv_timeout(Duration::from_secs(120)).expect("workspace_check over stdio did not answer in 120 s");
+    assert!(check.unwrap()["nodes"].as_u64().unwrap() > 0);
+    added.unwrap();
+    refused.unwrap_err();
+    // log lines are written off the request path: wait for all three
+    let mut all = String::new();
+    for _ in 0..100 {
+        all = seogo::calllog::files(&logs).iter().map(|f| std::fs::read_to_string(&f.2).unwrap()).collect();
+        if all.lines().count() >= 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let _ = done_tx.send(());
+    let entries: Vec<Value> = all.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(entries.len(), 3, "{all}");
+    for secret in ["PRIVATE-BODY", "WRONG-TOKEN", "abcdefgh0123", "CONFIRM-CODE"] {
+        assert!(!all.contains(secret), "{secret} in the log: {all}");
+    }
+    let check = entries.iter().find(|e| e["tool"] == "workspace_check").unwrap();
+    assert_eq!(check["ok"], true);
+    assert_eq!(check["transport"], "stdio");
+    assert!(check["bytes"].as_u64().unwrap() > 0 && check["ms"].as_f64().is_some(), "{check}");
+    for step in ["snapshot.signature", "check.bundles", "check.git_check_ignore", "wait.thread"] {
+        assert!(check["steps"][step]["ms"].as_f64().is_some(), "{step} missing: {check}");
+    }
+    let refused = entries.iter().find(|e| e["ok"] == false).unwrap();
+    assert_eq!(refused["tool"], "memory_add");
+    assert_eq!(refused["error"]["code"], "permission_denied", "{refused}");
+    assert_eq!(refused["args"]["room_token"], "str:24");
+    assert_eq!(refused["args"]["text"], "str:16");
+    assert_eq!(refused["args"]["confirm"], "str:15");
+    // doctor reads the same folder
+    let o = Command::new(EXE).arg("--workspace").arg(fx.root()).arg("doctor").env("SEOGO_LOG_DIR", &logs).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let item = v["items"].as_array().unwrap().iter().find(|i| i["check"] == "call log").unwrap().clone();
+    assert!(item["detail"].as_str().unwrap().contains("3 calls, 1 failed (0 not caused by the request)"), "{item}");
+}
+
+/// `SEOGO_LOG=off` turns the log off.
+#[test]
+fn the_call_log_can_be_turned_off() {
+    let fx = common::fixture();
+    let mut s = Stdio1::start_env(&fx, &[("SEOGO_LOG", "off")]);
+    s.call("workspace_types", json!({})).unwrap();
+    drop(s);
+    assert!(seogo::calllog::files(&fx.dir.path().join("logs")).is_empty());
 }
