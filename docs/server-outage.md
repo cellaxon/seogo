@@ -90,7 +90,7 @@ How the queue applies entries:
   retry, or the same entry queued twice, adds one memory.
 - **One process at a time.** Only one process applies the queue
   (`.seogo/local/pending.lock`). A second one skips the queue and reports
-  `busy`; it does not wait.
+  `busy` after waiting at most a second.
 - **Cleanup.** The file of an entry that was written, or found to be a
   duplicate, is removed.
 - **Failures stay.** An entry that fails again stays in the queue. Its file

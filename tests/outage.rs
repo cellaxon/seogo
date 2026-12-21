@@ -38,7 +38,7 @@ fn add(fx: &common::Fx, text: &str, extra: &[&str]) -> (i32, Value, String) {
 fn hold_owner_lock(fx: &common::Fx, owner: &str) -> std::fs::File {
     let d = fx.root().join("memories/.locks");
     seogo::memory::lock_dir(&d).unwrap();
-    seogo::txn::lock_file(&d.join(format!("{owner}.lock")), std::time::Duration::ZERO).unwrap()
+    seogo::txn::lock_file(&d.join(format!("{owner}.lock")), std::time::Duration::from_secs(10)).unwrap()
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn pending_entries_are_written_once_and_failures_stay() {
     assert_eq!(left["attempts"], 2);
     // only one process applies at a time; a second one skips
     let d = seogo::txn::local_folder(fx.root(), &[], true).unwrap();
-    let _held = seogo::txn::lock_file(&d.join("pending.lock"), std::time::Duration::ZERO).unwrap();
+    let _held = seogo::txn::lock_file(&d.join("pending.lock"), std::time::Duration::from_secs(10)).unwrap();
     let r = seogo::pending::apply(&fx.ws);
     assert_eq!(r["busy"], true, "{r}");
 }

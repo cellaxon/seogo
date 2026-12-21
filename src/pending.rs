@@ -10,7 +10,7 @@
 //!   duplicate and is not written twice (`memory_add` is idempotent on
 //!   owner, date and text);
 //! - only one process applies at a time (`.seogo/local/pending.lock`); a
-//!   second one skips instead of waiting;
+//!   second one waits at most a second, then skips;
 //! - a written (or duplicate) entry's file is removed; an entry that fails
 //!   again stays, with the number of attempts and the last error.
 //!
@@ -119,7 +119,7 @@ pub fn apply(ws: &Workspace) -> Value {
     if files.is_empty() {
         return json!({"applied": [], "duplicates": [], "failed": [], "left": 0});
     }
-    let lock = txn::local_folder(&ws.root, &[], true).and_then(|d| txn::lock_file(&d.join("pending.lock"), std::time::Duration::ZERO));
+    let lock = txn::local_folder(&ws.root, &[], true).and_then(|d| txn::lock_file(&d.join("pending.lock"), std::time::Duration::from_secs(1)));
     let Ok(_lock) = lock else {
         return json!({"busy": true, "applied": [], "duplicates": [], "failed": [], "left": files.len(), "note": "another seogo is applying the pending entries"});
     };
