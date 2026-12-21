@@ -3,9 +3,9 @@
 //! spent in named steps inside the server (loading, checks, git, ...).
 //!
 //! The log never holds argument values: strings and lists are logged by
-//! length only, numbers and booleans by value. Error messages are cut short
-//! and every secret value seen in the call (room tokens, confirm codes, text
-//! bodies, any long hex run) is replaced by `<redacted>`.
+//! length only, numbers and booleans by value. Error messages are not kept
+//! either (they name nodes, people and files): an error is its code, the
+//! length of its message and a short hash of it ([`error_entry`]).
 //!
 //! Location (outside every workspace, never committed): `$SEOGO_LOG_DIR`,
 //! else `<config dir>/logs` on Windows (`%APPDATA%/seogo/logs`) and when
@@ -206,6 +206,15 @@ pub fn scrub(message: &str, secrets: &[String]) -> String {
     out
 }
 
+/// What the log keeps of an error: its code, the length of its message in
+/// characters and a short hash of the message (secrets scrubbed first), so
+/// repeats of one error can be told apart without storing the text. Messages
+/// name nodes, people and files, so the text itself is never logged.
+pub fn error_entry(code: &str, message: &str, secrets: &[String]) -> Value {
+    let h = crate::txn::sha256(scrub(message, secrets).as_bytes());
+    json!({"code": code, "chars": message.chars().count(), "hash": &h[..12]})
+}
+
 /// The error code and message of a tool's JSON error text
 /// (`{"error": {"code", "message"}}`), or ("error", text).
 pub fn error_of(text: &str) -> (String, String) {
@@ -360,6 +369,12 @@ pub struct Recent {
     pub slow: usize,
     /// The newest failure or slow call: `tool code at time`.
     pub last: Option<String>,
+    /// Background file reloads of the watcher (`"event": "apply"`) that took
+    /// [`SLOW_MS`] or longer. They are not calls, so they do not count as
+    /// slow calls (a reload after the PC wakes from sleep can take minutes).
+    pub slow_applies: usize,
+    /// The newest slow reload: `reload took N s at time`.
+    pub last_apply: Option<String>,
 }
 
 /// A call this long is reported as slow (clients often give up after 30 to 60 s).
@@ -385,6 +400,18 @@ pub fn recent(dir: &Path, hours: u64) -> Recent {
             }
             // a client-reported incident (`seogo log-incident`) is not a call
             if v["event"] == "incident" {
+                continue;
+            }
+            // nor is a watcher reload: reported apart, never as a slow call
+            if v["event"] == "apply" {
+                if v["ms"].as_f64().is_some_and(|ms| ms >= SLOW_MS as f64) {
+                    r.slow_applies += 1;
+                    r.last_apply = Some(format!("reload took {:.1} s at {ts}", v["ms"].as_f64().unwrap_or(0.0) / 1000.0));
+                }
+                continue;
+            }
+            // any other non-call line a later seogo adds is not a call either
+            if v["tool"].is_null() {
                 continue;
             }
             let tool = v["tool"].as_str().unwrap_or("?");

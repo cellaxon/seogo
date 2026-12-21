@@ -98,6 +98,14 @@ pub struct Graph {
     /// rest of the workspace stays readable; `check` reports them as errors
     /// and a write that adds one is rolled back.
     pub load_errors: Vec<String>,
+    /// Ids a sections source found more than once in one file (two headings
+    /// with the same `{#anchor}`, or the same title without one). The first
+    /// section keeps the id; every later one becomes its own node
+    /// `<id>@<line>` so no text is merged away. One message per repeat
+    /// (also in `warnings`).
+    pub duplicates: Vec<String>,
+    /// A note for nodes involved in a duplicate id, shown when they are read.
+    pub notes: HashMap<usize, String>,
 }
 
 pub enum Lookup {
@@ -506,7 +514,8 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             SourceDef::Sections { path, levels } => {
                 let full = root.join(path);
                 let text = read_text(&full)?;
-                for (raw, level, body) in split_sections(&text, levels) {
+                let mut secs = Vec::new();
+                for (raw, level, body, line) in split_sections(&text, levels) {
                     // `## Title {#anchor}`: the anchor is a stable id that survives
                     // renaming the title; the title stays available as `heading`
                     let (heading, id, body) = match section_anchor(&raw) {
@@ -516,10 +525,52 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                         }
                         None => (raw.clone(), raw.clone(), body),
                     };
+                    secs.push((raw, heading, id, body, level, line));
+                }
+                // id -> line of the first heading (in file order) that has it
+                let mut first_line: HashMap<String, usize> = HashMap::new();
+                for s in &secs {
+                    let e = first_line.entry(s.2.clone()).or_insert(s.5);
+                    *e = (*e).min(s.5);
+                }
+                let mut dups: Vec<(String, String, String)> = Vec::new();
+                for (raw, heading, id, body, level, line) in secs {
+                    // a repeated id would merge two sections into one node and
+                    // hide the later text: keep the first, give the later its
+                    // own id and say so
+                    let (id, dup) = match first_line.get(&id).copied().filter(|f| *f != line) {
+                        Some(first) => {
+                            let moved = format!("{id}@{line}");
+                            let what = if raw == heading { "title" } else { "anchor" };
+                            let msg = format!(
+                                "{} {path}:{line} repeats the {what} {id:?} of {path}:{first}; the first keeps the id, this section is {} {moved:?} until it gets its own {what}",
+                                t.name, t.name
+                            );
+                            g.warnings.push(msg.clone());
+                            g.duplicates.push(msg.clone());
+                            (moved, Some((id, msg)))
+                        }
+                        None => (id, None),
+                    };
                     let mut fields = system_fields(path, &id, &id);
                     fields.insert("heading".into(), Value::String(heading));
                     fields.insert("level".into(), Value::from(level));
-                    upsert(g, &t.name, id, fields, vec![Doc::new("body", path.clone(), body)]);
+                    upsert(g, &t.name, id.clone(), fields, vec![Doc::new("body", path.clone(), body)]);
+                    if let Some((orig, msg)) = dup {
+                        dups.push((orig, id, msg));
+                    }
+                }
+                // every node involved notes the repeat when it is read
+                for (orig, moved, msg) in dups {
+                    for k in [orig, moved] {
+                        if let Some(i) = g.node(&t.name, &k) {
+                            let note = g.notes.entry(i).or_default();
+                            if !note.is_empty() {
+                                note.push_str("; ");
+                            }
+                            note.push_str(&msg);
+                        }
+                    }
                 }
             }
             SourceDef::Events(ev) => {
@@ -708,7 +759,6 @@ fn record_key(obj: &Map<String, Value>, key: &str) -> Option<String> {
     (!k.is_empty()).then_some(k)
 }
 
-/// Split Markdown into (heading, level, text) sections. Fenced code is skipped.
 /// `Title {#anchor}` -> (Title, anchor).
 fn section_anchor(heading: &str) -> Option<(String, String)> {
     let h = heading.trim_end();
@@ -721,30 +771,33 @@ fn section_anchor(heading: &str) -> Option<(String, String)> {
     Some((rest[..at].trim_end().to_string(), anchor.to_string()))
 }
 
-pub fn split_sections(text: &str, levels: &[usize]) -> Vec<(String, usize, String)> {
-    let mut out: Vec<(String, usize, String)> = Vec::new();
+/// Split Markdown into (heading, level, text, 1-based heading line) sections,
+/// in the order they close (a section after the sections inside it). Fenced
+/// code is skipped.
+pub fn split_sections(text: &str, levels: &[usize]) -> Vec<(String, usize, String, usize)> {
+    let mut out: Vec<(String, usize, String, usize)> = Vec::new();
     let mut fence = false;
-    let mut open: Vec<(String, usize, Vec<&str>)> = Vec::new();
-    for line in text.lines() {
+    let mut open: Vec<(String, usize, Vec<&str>, usize)> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
         if line.trim_start().starts_with("```") {
             fence = !fence;
         }
         let level = if fence { 0 } else { line.chars().take_while(|c| *c == '#').count() };
         if level > 0 && line[level..].starts_with(' ') {
-            while open.last().is_some_and(|(_, l, _)| *l >= level) {
-                let (h, l, body) = open.pop().unwrap();
-                out.push((h, l, body.join("\n") + "\n"));
+            while open.last().is_some_and(|(_, l, _, _)| *l >= level) {
+                let (h, l, body, at) = open.pop().unwrap();
+                out.push((h, l, body.join("\n") + "\n", at));
             }
             if levels.contains(&level) {
-                open.push((line[level..].trim().to_string(), level, Vec::new()));
+                open.push((line[level..].trim().to_string(), level, Vec::new(), n + 1));
             }
         }
-        for (_, _, body) in &mut open {
+        for (_, _, body, _) in &mut open {
             body.push(line);
         }
     }
-    while let Some((h, l, body)) = open.pop() {
-        out.push((h, l, body.join("\n") + "\n"));
+    while let Some((h, l, body, at)) = open.pop() {
+        out.push((h, l, body.join("\n") + "\n", at));
     }
     out
 }

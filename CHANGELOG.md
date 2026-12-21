@@ -32,6 +32,32 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - The wiki write tools are listed when `[wiki]` or any area is writable.
 - Archiving a page replaces `status` where it stands in the front matter
   instead of moving it to the end.
+- The call log no longer keeps error messages, which name nodes, people and
+  files. An error is logged as its code, the length of its message
+  (`chars`) and a 12-digit `hash` of it (`{"code", "chars", "hash"}`
+  instead of `{"code", "message"}`).
+- AGENTS.md template: the `outage` section (now v3) says
+  `seogo bundle <bundle> --room <room> --direct` with the bundle the room
+  prepares with. Without a name the command uses the default bundle
+  (`room`), which in a workspace with a session bundle leaves out the
+  room's rules. `seogo doctor` reports an untouched v2 section as behind;
+  `seogo setup --apply` updates it.
+
+### Fixed
+
+- Two sections of one file with the same id (the same `{#anchor}`, or the
+  same title without an anchor) were merged into one node, and reads showed
+  only the first body. Now the first section keeps the id and every later
+  one becomes its own node `<id>@<line>` (the line of its heading), so no
+  text is lost. `workspace_check` lists each repeat with both places in
+  `warnings` and `duplicate_ids`, `seogo doctor` shows a `duplicate ids`
+  warning, and reading either node (`node_get`, `seogo get`) adds a
+  `warning` with the same text. Give the later section its own anchor to
+  clear it.
+- `seogo doctor` counted the file watcher's background reloads
+  (`"event": "apply"` lines in the call log) as slow calls, shown as
+  `newest: ? took 91.0 s`. They are no longer calls: a slow reload is
+  mentioned in the call log item and does not make it a warning.
 
 ## 0.2.0 (2026-12-22)
 

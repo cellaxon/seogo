@@ -135,3 +135,53 @@ fn section_anchors_are_stable_ids() {
     assert_eq!(tools::get(&fx.ws, "Photo requests", Some("rule"), &[], &[]).unwrap()["id"], "photos");
     assert_eq!(tools::get(&fx.ws, "Plain title", Some("rule"), &[], &[]).unwrap()["id"], "Plain title");
 }
+
+#[test]
+fn repeated_section_ids_are_kept_apart_and_reported() {
+    let fx = common::fixture();
+    // two sections share {#tools}; two others share a plain title; the third
+    // {#tools} is nested inside a section, so it closes before its parent
+    fx.write(
+        "GUIDE.md",
+        "# Guide\n\n## Tools {#tools}\n\nFirst text.\n\n## Notes\n\nNote one.\n\n## Tools again {#tools}\n\nSecond text.\n\n## Notes\n\nNote two.\n\n## Outer\n\n### Inner {#tools}\n\nThird text.\n",
+    );
+    let cfg = fx.read("seogo.toml");
+    fx.write(
+        "seogo.toml",
+        &format!("{cfg}\n[[types]]\nname = \"rule\"\naliases = [\"heading\"]\n[[types.sources]]\nkind = \"sections\"\npath = \"GUIDE.md\"\nlevels = [2, 3]\n"),
+    );
+    fx.ws.invalidate();
+    let body = |id: &str| {
+        let r = tools::get(&fx.ws, id, Some("rule"), &[], &["body".into()]).unwrap();
+        assert_eq!(r["id"], id, "{r}");
+        (r["text"]["body"].as_str().unwrap().to_string(), r["warning"].as_str().unwrap_or_default().to_string())
+    };
+    // the first section keeps the id and only its own text
+    let (first, note) = body("tools");
+    assert!(first.contains("First text.") && !first.contains("Second text."), "{first}");
+    assert!(note.contains("GUIDE.md:11 repeats the anchor \"tools\" of GUIDE.md:3"), "{note}");
+    assert!(note.contains("GUIDE.md:21"), "{note}");
+    // the later ones are their own nodes, named by their heading line
+    let (second, note) = body("tools@11");
+    assert!(second.contains("Second text.") && !second.contains("First text."), "{second}");
+    assert!(note.contains("rule \"tools@11\""), "{note}");
+    assert!(body("tools@21").0.contains("Third text."));
+    assert!(body("Notes@15").0.contains("Note two."));
+    assert!(body("Notes").0.contains("Note one."));
+    // workspace_check and doctor warn with both places; nothing is an error
+    let c = tools::check(&fx.ws).unwrap();
+    let dups = c["duplicate_ids"].as_array().unwrap();
+    assert_eq!(dups.len(), 3, "{c}");
+    assert!(dups.iter().any(|d| d.as_str().unwrap().contains("GUIDE.md:15 repeats the title \"Notes\" of GUIDE.md:7")), "{c}");
+    assert!(c["warnings"].to_string().contains("GUIDE.md:11 repeats the anchor"), "{c}");
+    assert_eq!(c["ok"], true, "{c}");
+    let d = seogo::setup::doctor(&fx.ws);
+    let item = d["items"].as_array().unwrap().iter().find(|i| i["check"] == "duplicate ids").cloned().unwrap_or_default();
+    assert_eq!(item["status"], "warn", "{d}");
+    assert!(item["detail"].as_str().unwrap().contains("GUIDE.md:11"), "{item}");
+    // unique anchors: no warning, no note
+    fx.write("GUIDE.md", "# Guide\n\n## Tools {#tools}\n\nFirst text.\n\n## Tools again {#tools-2}\n\nSecond text.\n");
+    fx.ws.invalidate();
+    assert!(tools::check(&fx.ws).unwrap()["duplicate_ids"].as_array().unwrap().is_empty());
+    assert!(tools::get(&fx.ws, "tools", Some("rule"), &[], &[]).unwrap().get("warning").is_none());
+}

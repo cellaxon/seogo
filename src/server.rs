@@ -1481,7 +1481,7 @@ impl ServerHandler for Seogo {
         }
         entry["args"] = args;
         if let Some((code, message)) = error {
-            entry["error"] = json!({"code": code, "message": crate::calllog::scrub(&message, &secrets)});
+            entry["error"] = crate::calllog::error_entry(&code, &message, &secrets);
         }
         entry["steps"] = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(w) = self.ws.watcher().filter(|w| w.active()) {

@@ -104,3 +104,36 @@ fn doctor_counts_failures_slow_and_unfinished_calls() {
     assert_eq!(seogo::setup::call_log_item(Some(d2.path()))["status"], "ok");
     assert_eq!(seogo::setup::call_log_item(None)["status"], "info");
 }
+
+#[test]
+fn watcher_reloads_are_not_slow_calls() {
+    let d = tempfile::tempdir().unwrap();
+    let log = CallLog::new(d.path().to_path_buf());
+    let now = seogo::util::now_rfc3339();
+    log.write(&json!({"ts": now, "call": "a", "tool": "node_get", "ms": 12.0, "ok": true}));
+    // a reload after the PC slept: slow, but no call waited on it
+    log.write(&json!({"ts": now, "event": "apply", "job": "files", "reason": "idle", "reloaded": true, "ms": 91018.2}));
+    log.write(&json!({"ts": now, "event": "apply", "job": "files", "reason": "periodic", "reloaded": false, "ms": 40.0}));
+    let r = calllog::recent(d.path(), 24);
+    assert_eq!((r.calls, r.failed, r.slow, r.slow_applies), (1, 0, 0, 1), "{r:?}");
+    assert!(r.last.is_none(), "{r:?}");
+    let item = seogo::setup::call_log_item(Some(d.path()));
+    assert_eq!(item["status"], "ok", "{item}");
+    let detail = item["detail"].as_str().unwrap();
+    assert!(detail.contains("1 calls") && detail.contains("1 slow file reloads by the watcher (not calls), newest: reload took 91.0 s"), "{item}");
+    assert!(!detail.contains("? took"), "{item}");
+}
+
+#[test]
+fn errors_are_logged_as_code_length_and_hash() {
+    let e = calllog::error_entry("not_found", "nothing matches \"Kim Minji\" (room Board Office)", &[]);
+    let text = e.to_string();
+    assert!(!text.contains("Kim") && !text.contains("Board"), "{text}");
+    assert_eq!(e["code"], "not_found");
+    assert_eq!(e["chars"], 47);
+    assert_eq!(e["hash"].as_str().unwrap().len(), 12);
+    assert!(e.get("message").is_none(), "{text}");
+    // the same message hashes the same; another one differently
+    assert_eq!(e["hash"], calllog::error_entry("not_found", "nothing matches \"Kim Minji\" (room Board Office)", &[])["hash"]);
+    assert_ne!(e["hash"], calllog::error_entry("not_found", "nothing matches \"Lee\"", &[])["hash"]);
+}

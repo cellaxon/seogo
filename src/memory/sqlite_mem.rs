@@ -138,7 +138,7 @@ impl IdleJob for SyncJob {
             let mut e = json!({"ts": ts, "event": "apply", "job": self.name(), "reason": reason.as_str(), "pending_changes": n, "ms": s.last_sync_ms,
                 "pid": std::process::id(), "file": crate::util::display_path(&i.path), "conflicts": s.conflicts, "steps": steps});
             if let Err(x) = r {
-                e["error"] = json!({"code": "memory_sync", "message": crate::calllog::scrub(&x, &[])});
+                e["error"] = crate::calllog::error_entry("memory_sync", &x, &[]);
             }
             log.write(&e);
         }
