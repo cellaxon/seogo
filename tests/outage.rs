@@ -175,15 +175,22 @@ fn log_incident_keeps_only_safe_fields_and_doctor_counts_them() {
     let fx = common::fixture();
     let (code, v, err) = seogo(&fx, &["log-incident", "--tool", "workspace_check", "--room", "R1", "--kind", "timeout", "--note", "no answer in 60s"]);
     assert_eq!(code, 0, "{v} {err}");
-    let file = fx.dir.path().join("config/logs/incidents.jsonl");
-    let text = std::fs::read_to_string(&file).unwrap();
-    let line: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+    // it goes into the call log folder, as an incident line
+    let logs = fx.dir.path().join("config/logs");
+    let lines = || -> Vec<Value> {
+        seogo::calllog::files(&logs)
+            .iter()
+            .flat_map(|f| std::fs::read_to_string(&f.2).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<Value>>())
+            .collect()
+    };
+    let line = lines()[0].clone();
+    assert_eq!(line["event"], "incident");
     assert_eq!(line["tool"], "workspace_check");
     assert_eq!(line["room"], "R1");
     assert_eq!(line["kind"], "timeout");
     assert_eq!(line["note"], "no answer in 60s");
     let keys: Vec<&String> = line.as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["time", "workspace", "tool", "room", "kind", "seogo", "note"], "{line}");
+    assert_eq!(keys, ["ts", "event", "tool", "room", "kind", "workspace", "seogo", "note"], "{line}");
     // no option for tokens, confirm codes or texts
     for bad in [&["--room-token", "x"][..], &["--confirm", "x"], &["--token", "x"], &["--text", "x"]] {
         let mut a = vec!["log-incident", "--tool", "t", "--room", "R1", "--kind", "error"];
@@ -209,12 +216,25 @@ fn log_incident_keeps_only_safe_fields_and_doctor_counts_them() {
     assert_eq!(code, 1);
     let (code, _, _) = seogo(&fx, &["log-incident", "--tool", "t", "--room", "R1", "--kind", "slow"]);
     assert_eq!(code, 2);
-    assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 1, "refused incidents are not written");
+    assert_eq!(lines().len(), 1, "refused incidents are not written");
     seogo(&fx, &["log-incident", "--tool", "memory_add", "--room", "R2", "--kind", "error"]);
     let (_, d, _) = seogo(&fx, &["doctor"]);
     let item = d["items"].as_array().unwrap().iter().find(|i| i["check"] == "incidents").unwrap().clone();
     assert!(item["detail"].as_str().unwrap().starts_with("2 client-reported"), "{item}");
     assert!(item["detail"].as_str().unwrap().contains("1 timeout(s), 1 error(s)"), "{item}");
+    // incidents are not counted as calls in the call log item
+    let calls = d["items"].as_array().unwrap().iter().find(|i| i["check"] == "call log").unwrap().clone();
+    assert!(calls["detail"].as_str().unwrap().contains("last 24 h: 0 calls"), "{calls}");
+    // with the call log off nothing is recorded
+    let o = Command::new(EXE)
+        .args(["--workspace", fx.root().to_str().unwrap(), "log-incident", "--tool", "t", "--room", "R1", "--kind", "error"])
+        .env("SEOGO_CONFIG_DIR", fx.dir.path().join("config"))
+        .env("SEOGO_LOG", "off")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("off"));
+    assert_eq!(lines().len(), 2);
     // another workspace's incidents are not counted
     let other = common::fixture();
     let o = Command::new(EXE)

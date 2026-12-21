@@ -86,7 +86,7 @@ happens to belong to. The rules are written down in
   - `workspace_ping`: a liveness check that loads nothing, for room start.
   - `seogo log-incident --tool <tool> --room <room> --kind timeout|error
     [--note ...]` records a call a client saw time out or fail, one line in
-    `<config dir>/logs/incidents.jsonl`. It takes no tokens, confirm codes
+    the call log (`"event": "incident"`). It takes no tokens, confirm codes
     or texts.
   - `seogo memory add` queues an entry in `.seogo/local/pending/` when
     every check passed but the write could not be made (the owner's lock

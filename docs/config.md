@@ -676,7 +676,10 @@ clone.
   another call's reload; `snapshot.reload`, `load.memory`, `load.graph`, `graph.sources`,
   `graph.relations`, `bundle.render`, `check.*` for each part of `workspace_check`, including its git
   questions). A call still running after 10 s also writes an `"event": "running"` line, so a
-  call that never finishes leaves a trace.
+  call that never finishes leaves a trace. `seogo log-incident` adds an `"event": "incident"`
+  line for a call a client saw time out or fail: `ts`, `tool`, `room`, `kind` (`timeout` or
+  `error`), an optional short `note`, `workspace`, `seogo` (see
+  [server-outage.md](server-outage.md)). Incident lines are not counted as calls.
 - Never logged: argument values. Strings and lists are logged by length (`"str:16"`,
   `"list:2"`), objects by key count; numbers and booleans as they are. Error messages are cut to
   300 characters, and the values of `room_token`, `confirm`, `text` and every key naming a
@@ -695,7 +698,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server | Folder for instance locks (default `%LOCALAPPDATA%/seogo`). |
-| `SEOGO_LOG_DIR` | server, `seogo call`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
+| `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_WATCH` | server | `off`: no file watcher; check every source on every call (`[idle] watch = false`). |
 | `SEOGO_IDLE_QUIET_MS`, `SEOGO_IDLE_MAX_DELAY_MS` | server | Override `[idle] quiet_ms` and `max_delay_ms`. |

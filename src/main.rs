@@ -189,7 +189,7 @@ enum Cmd {
         action: String,
     },
     /// Record a seogo call a client saw time out or fail (one line in
-    /// <config dir>/logs/incidents.jsonl). Never takes tokens or texts.
+    /// the call log, see `seogo doctor`). Never takes tokens or texts.
     LogIncident {
         /// The tool that was called, e.g. workspace_check.
         #[arg(long)]
@@ -671,7 +671,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             let root = root_of(&ws_arg);
             let settings = workspace().ok().and_then(|w| w.config().ok()).map(|c| c.settings.clone()).unwrap_or_default();
             let i = seogo::incident::Incident { tool: &tool, room: &room, kind: &kind, note: note.as_deref() };
-            print(&seogo::incident::log(&root, &i, &settings)?);
+            print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
         Cmd::Init => {

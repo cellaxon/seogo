@@ -10,7 +10,7 @@ server does not answer. This page shows how to:
 
 Nothing here needs new settings. A fresh clone on another PC behaves the same
 way. Every file below is per PC: `.seogo/local/` is never committed, and the
-logs folder is in the per-user config folder.
+call log folder is outside every workspace.
 
 ## 1. A light check at session start
 
@@ -41,11 +41,14 @@ enough: `workspace_ping` does no work.
    - `--note` is optional: one line, at most 200 characters.
    - The command has no option for tokens, room tokens, confirm codes or
      request and answer texts. A note that looks like a secret is refused.
-   - The line goes to `<config dir>/logs/incidents.jsonl`, where
-     `<config dir>` is `$SEOGO_CONFIG_DIR`, else `%APPDATA%/seogo` on Windows,
-     else `~/.config/seogo`. It keeps the time, the workspace folder, the
-     tool, the room, the kind, the note and the seogo version. When the file
-     passes 1 MiB, it is renamed to `incidents.1.jsonl` and a new file starts.
+   - The line goes into the call log, the same files where the server logs
+     its calls (`%APPDATA%/seogo/logs` on Windows, `~/Library/Logs/seogo` on
+     macOS, `~/.local/state/seogo/logs` on Linux; `$SEOGO_LOG_DIR` overrides;
+     see [config.md](config.md)). It is marked `"event": "incident"` and
+     keeps the time, the tool, the room, the kind, the note, the workspace
+     folder and the seogo version. The call log is pruned as usual (14
+     days). With `SEOGO_LOG=off` nothing is recorded, and the command says
+     so.
 
 2. Read the files instead of calling the server:
 

@@ -1029,13 +1029,17 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
             ),
         ));
     }
+    let Some(dir) = crate::calllog::default_dir() else {
+        items.push(item("incidents", "info", "the call log is off (SEOGO_LOG=off), so are incidents"));
+        return;
+    };
     let since = crate::incident::days_ago(7);
-    let inc = crate::incident::recent(&ws.root, &since);
+    let inc = crate::incident::recent(&dir, &ws.root, &since);
     if inc.is_empty() {
         items.push(item("incidents", "ok", "no client-reported timeouts or errors in the last 7 days"));
     } else {
         let timeouts = inc.iter().filter(|v| v["kind"] == "timeout").count();
-        let last = inc.iter().filter_map(|v| v["time"].as_str()).max().unwrap_or("");
+        let last = inc.iter().filter_map(|v| v["ts"].as_str()).max().unwrap_or("");
         items.push(item(
             "incidents",
             "info",
@@ -1043,7 +1047,7 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
                 "{} client-reported in the last 7 days ({timeouts} timeout(s), {} error(s)), last {last}; see {}",
                 inc.len(),
                 inc.len() - timeouts,
-                crate::util::display_path(&crate::incident::file())
+                crate::util::display_path(&dir)
             ),
         ));
     }
