@@ -111,13 +111,21 @@ impl Graph {
         self.index.get(&(ty.to_string(), id.to_string())).copied()
     }
 
-    /// Resolve an id or alias, optionally restricted to some types.
+    /// Resolve an id or alias, optionally restricted to some types: exact id,
+    /// then exact normalised alias, then a unique substring of an alias. The
+    /// first step that matches anything decides; when it matches more than
+    /// one node (an id two types share, a name a room and a team share) the
+    /// answer is ambiguous, never a pick.
     pub fn lookup(&self, key: &str, types: &[String]) -> Lookup {
         let ok = |i: &usize| types.is_empty() || types.contains(&self.nodes[*i].ty);
         // exact id first
         let exact: Vec<usize> = self.nodes.iter().enumerate().filter(|(i, n)| n.id == key && ok(i)).map(|(i, _)| i).collect();
         if exact.len() == 1 {
             return Lookup::Found(exact[0]);
+        }
+        if exact.len() > 1 {
+            // the same id in several types: a later step must not pick one of them
+            return Lookup::Ambiguous(exact);
         }
         let k = norm(key);
         if k.is_empty() {

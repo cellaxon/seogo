@@ -158,3 +158,118 @@ fn managed_block_leaves_the_rest_of_the_file_alone() {
     assert_eq!(with_block(&appended, &[]).unwrap(), "x\n");
     assert_eq!(with_block("", &lines).unwrap(), format!("{BEGIN}\n/a merge=union\n{END}\n"));
 }
+
+/// The fixture plus a `team` type read from the same room files, so team 01
+/// and room 01 share an id and a title ("Dev room"), and an `in_team` relation.
+fn fixture_with_teams() -> (common::Fx, seogo::store::Workspace) {
+    let fx = common::fixture();
+    let team = r#"[[types]]
+name = "team"
+label = "{team_name}"
+aliases = ["team_name", "title"]
+[[types.sources]]
+kind = "files"
+pattern = "rooms/*.md"
+id = { from = "stem", pattern = '^(\d\d)-' }
+extract = [{ field = "team_name", pattern = '^- Room name:\s*(.+)$' }, { field = "title", pattern = '\A# (.+)$' }]
+
+[[relations]]
+kind = "field"
+name = "in_team"
+from = "person"
+to = "team"
+field = "team"
+from_where = { field = "status", eq = "active" }
+
+"#;
+    let room_extract = r#"extract = [{ field = "room_name", pattern = '^- Room name:\s*(.+)$' }]"#;
+    let cfg = fx
+        .read("seogo.toml")
+        .replacen("[[relations]]\n", &format!("{team}[[relations]]\n"), 1)
+        .replacen("aliases = [\"room_name\"]", "aliases = [\"room_name\", \"title\"]", 1)
+        .replacen(room_extract, &room_extract.replace("]", r#", { field = "title", pattern = '\A# (.+)$' }]"#), 1);
+    fx.write("seogo.toml", &cfg);
+    let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    (fx, ws)
+}
+
+/// An id or a name two types share is an error that lists both candidates
+/// and asks for `type`; with `type` the lookup is exact.
+#[test]
+fn shared_id_or_name_needs_a_type() {
+    let (_fx, ws) = fixture_with_teams();
+    for key in ["01", "Dev room", "dev room"] {
+        let e = tools::get(&ws, key, None, &[], &[]).unwrap_err();
+        assert!(e.message.contains("is ambiguous") && e.message.contains("give type (room or team)"), "{}", e.message);
+        assert_eq!(e.hint.as_deref(), Some("call again with type set to one of: room, team"));
+        let c: Vec<(&str, &str)> = e.candidates.iter().map(|c| (c["type"].as_str().unwrap(), c["id"].as_str().unwrap())).collect();
+        assert_eq!(c, [("room", "01"), ("team", "01")], "{key}");
+        for ty in ["room", "team"] {
+            let v = tools::get(&ws, key, Some(ty), &[], &[]).unwrap();
+            assert_eq!((v["type"].as_str(), v["id"].as_str()), (Some(ty), Some("01")), "{key} {ty}");
+        }
+    }
+    // several ids, and node_related, refuse the same way
+    let e = tools::get_many(&ws, &["01".into()], None, None, &[], &[], 10).unwrap_err();
+    assert_eq!(e.candidates.len(), 2, "{}", e.message);
+    let e = tools::related(&ws, "Dev room", None, None, 1).unwrap_err();
+    assert_eq!(e.candidates.len(), 2, "{}", e.message);
+    assert_eq!(tools::related(&ws, "Dev room", Some("team"), None, 1).unwrap()["from"]["type"], "team");
+    // a write target is refused the same way (it takes `type` too)
+    let e = seogo::bundle::resolve_exact(&ws.snapshot().unwrap().graph, "01", &[]).unwrap_err();
+    assert!(e.contains("give type (room or team)"), "{e}");
+    // ids only one type has still resolve without a type
+    assert_eq!(tools::get(&ws, "home", None, &[], &[]).unwrap()["type"], "room");
+    assert_eq!(tools::get(&ws, "0001", None, &[], &[]).unwrap()["type"], "person");
+}
+
+/// An exact id shared by two types is ambiguous even when only one of them
+/// also has it as an alias (a resource has no aliases).
+#[test]
+fn shared_exact_id_does_not_fall_through() {
+    let fx = common::fixture();
+    fx.write(
+        "resources.jsonl",
+        "{\"date\": \"2026-01-01\", \"op\": \"register\", \"id\": \"01\", \"owner\": \"0001\", \"owner_type\": \"person\", \"kind\": \"avatar\", \"path\": \"media/a.jpg\", \"sha256\": \"x\", \"bytes\": 1, \"mime\": \"image/jpeg\", \"description\": \"\", \"mode\": \"link\"}\n",
+    );
+    let e = tools::get(&fx.ws, "01", None, &[], &[]).unwrap_err();
+    let c: Vec<&str> = e.candidates.iter().map(|c| c["type"].as_str().unwrap()).collect();
+    assert_eq!(c, ["room", "resource"], "{}", e.message);
+    assert_eq!(tools::get(&fx.ws, "01", Some("resource"), &[], &[]).unwrap()["type"], "resource");
+}
+
+/// A partial name several nodes of one type match asks for an id, not a type.
+#[test]
+fn partial_name_of_one_type_asks_for_an_id() {
+    let fx = common::fixture();
+    let e = tools::get(&fx.ws, "o", Some("person"), &[], &[]).unwrap_err();
+    assert!(e.candidates.len() > 1 && e.candidates.iter().all(|c| c["type"] == "person"), "{}", e.message);
+    assert_eq!(e.hint.as_deref(), Some("call again with the id of one candidate"));
+    assert!(e.message.contains("use the id of one"), "{}", e.message);
+}
+
+/// `related_type` keeps only nodes of that type; the walk still passes
+/// through others. Without it the answer is unchanged.
+#[test]
+fn related_type_filters_the_answer() {
+    let (_fx, ws) = fixture_with_teams();
+    let all = tools::related(&ws, "0001", None, None, 1).unwrap();
+    let types: std::collections::BTreeSet<&str> = all["related"].as_array().unwrap().iter().map(|r| r["type"].as_str().unwrap()).collect();
+    assert!(types.contains("room") && types.contains("team"), "{all}");
+    assert_eq!(all, tools::related_of_type(&ws, "0001", None, None, 1, None).unwrap());
+
+    let teams = tools::related_of_type(&ws, "0001", None, None, 1, Some("team")).unwrap();
+    let r = teams["related"].as_array().unwrap();
+    assert_eq!(teams["count"], 1, "{teams}");
+    assert_eq!((r[0]["type"].as_str(), r[0]["id"].as_str(), r[0]["via_type"].as_str()), (Some("team"), Some("01"), Some("person")));
+
+    // depth 2: other people reached through rooms and teams, and only people
+    let people = tools::related_of_type(&ws, "0001", None, None, 2, Some("person")).unwrap();
+    let r = people["related"].as_array().unwrap();
+    assert!(!r.is_empty() && r.iter().all(|x| x["type"] == "person" && x["depth"] == 2), "{people}");
+    assert!(r.iter().any(|x| x["id"] == "0002"), "{people}");
+    assert!(r.iter().all(|x| x["id"] != "0001"), "{people}");
+
+    let e = tools::related_of_type(&ws, "0001", None, None, 1, Some("nope")).unwrap_err();
+    assert!(e.message.contains("unknown type \"nope\""), "{}", e.message);
+}

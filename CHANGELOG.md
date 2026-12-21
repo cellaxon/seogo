@@ -2,6 +2,47 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+Lookups by id or name no longer depend on which type a short id or a name
+happens to belong to. The rules are written down in
+[DESIGN.md 2.4](docs/DESIGN.md#24-lookup-rules).
+
+### Breaking
+
+- `node_get` with one `id` that matches several nodes answers with an error
+  (`isError: true`, code `ambiguous`) instead of a successful
+  `{"candidates": [...]}`. The candidates, in the same shape (`type`, `id`,
+  `label`, `status`), are now in `error.candidates`, and `error.hint` says
+  what to add. Change to make: on code `ambiguous`, read `error.candidates`
+  and call again with `type` (or one candidate's `id`). `seogo get` prints
+  the error and exits with 1. Calls that matched one node answer as before.
+
+### Fixed
+
+- An id that several types share (a room `08` and a team `08`) is ambiguous
+  even when only one of them also has it as an alias; before, the alias step
+  could pick one of them without saying so (for example a resource and a
+  room with the same id gave the room).
+- Ambiguity errors name each candidate by type and id and say how to pick
+  one: "give type (team or room)" when the candidates differ in type, else
+  "use the id of one". Before, a room and a team with the same name were
+  listed as two identical labels, and the hint asked for the exact id, which
+  both share. `node_get` (also with `ids`) and `node_related` add
+  `candidates` and a matching `hint` to the error object; write tools give
+  the same message.
+
+### Added
+
+- `node_related` takes an optional `related_type`: only nodes of that type
+  are returned, while the walk still passes through nodes of other types
+  (with `depth: 2` a person reaches the other members of their rooms). An
+  unknown type is refused. Without it the answer is the same as before.
+- `node_related` items carry `via_type` next to `via`, since ids are not
+  unique across types.
+- `node_get` and `node_related` describe `type` in their input schema as the
+  way to pick between nodes that share an id or a name.
+
 ## 0.1.1 (2026-12-19)
 
 ### Upgrading from 0.1.0 on Windows

@@ -749,3 +749,37 @@ fn room_token_auth_uses_the_issuing_rules() {
         eprintln!("symlinks not permitted here; link case skipped");
     }
 }
+
+/// Over MCP an ambiguous lookup is an error result with `code: ambiguous`,
+/// a hint and the candidates; `type` picks one, and node_related takes the
+/// optional `related_type`.
+#[test]
+fn ambiguous_lookup_is_an_error_with_candidates() {
+    let fx = common::fixture();
+    fx.write(
+        "resources.jsonl",
+        "{\"date\": \"2026-01-01\", \"op\": \"register\", \"id\": \"01\", \"owner\": \"0001\", \"owner_type\": \"person\", \"kind\": \"avatar\", \"path\": \"media/a.jpg\", \"sha256\": \"x\", \"bytes\": 1, \"mime\": \"image/jpeg\", \"description\": \"\", \"mode\": \"link\"}\n",
+    );
+    let mut s = Stdio1::start(&fx);
+    for (tool, args) in [("node_get", json!({"id": "01"})), ("node_get", json!({"ids": ["01"]})), ("node_related", json!({"id": "01"}))] {
+        let e: Value = serde_json::from_str(&s.call(tool, args).unwrap_err()).unwrap();
+        let err = &e["error"];
+        assert_eq!(err["code"], "ambiguous", "{e}");
+        assert_eq!(err["hint"], "call again with type set to one of: room, resource", "{e}");
+        let c: Vec<(&str, &str)> = err["candidates"].as_array().unwrap().iter().map(|c| (c["type"].as_str().unwrap(), c["id"].as_str().unwrap())).collect();
+        assert_eq!(c, [("room", "01"), ("resource", "01")], "{e}");
+        assert!(err["message"].as_str().unwrap().contains("give type"), "{e}");
+    }
+    assert_eq!(s.call("node_get", json!({"id": "01", "type": "room"})).unwrap()["type"], "room");
+    // related_type: optional; without it the answer is the same as before
+    let all = s.call("node_related", json!({"id": "01", "type": "room"})).unwrap();
+    assert!(all["related"].as_array().unwrap().iter().any(|r| r["type"] == "person"), "{all}");
+    let people = s.call("node_related", json!({"id": "0001", "depth": 2, "related_type": "person"})).unwrap();
+    let r = people["related"].as_array().unwrap();
+    assert!(!r.is_empty() && r.iter().all(|x| x["type"] == "person"), "{people}");
+    let rooms = s.call("node_related", json!({"id": "0001", "related_type": "room"})).unwrap();
+    assert_eq!(rooms["count"], 1, "{rooms}");
+    assert_eq!(rooms["related"][0]["via_type"], "person", "{rooms}");
+    let e: Value = serde_json::from_str(&s.call("node_related", json!({"id": "0001", "related_type": "nope"})).unwrap_err()).unwrap();
+    assert!(e["error"]["message"].as_str().unwrap().contains("unknown type"), "{e}");
+}
