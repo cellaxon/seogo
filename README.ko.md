@@ -4,7 +4,7 @@
 
 **일반 파일 위에서 동작하는 범용 컨텍스트 서버이자 멀티 페르소나 관리자, LLM 위키 — MCP로 에이전트에게 제공합니다.**
 
-> 상태: 정식 출시 전(0.1). 인터페이스가 아직 바뀔 수 있습니다.
+> 상태: 정식 출시 전(0.2). 인터페이스가 아직 바뀔 수 있습니다.
 
 ## 빠른 시작
 
@@ -125,7 +125,7 @@ seogo [--workspace DIR] [--config FILE] <command>
 ```
 
 설계: [docs/DESIGN.md](docs/DESIGN.md). 설정 레퍼런스: [docs/config.md](docs/config.md).
-예시: [examples/](examples/). 호환성(0.x)과 MSRV: [docs/compatibility.md](docs/compatibility.md). 예정된 작업: [docs/ROADMAP.md](docs/ROADMAP.md).
+예시: [examples/](examples/). 호환성(0.x)과 MSRV: [docs/compatibility.md](docs/compatibility.md). 0.1에서 올리기: [docs/upgrade-0.2.md](docs/upgrade-0.2.md). 예정된 작업: [docs/ROADMAP.md](docs/ROADMAP.md).
 변경 내역: [CHANGELOG.md](CHANGELOG.md).
 
 ## 라이선스
