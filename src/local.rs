@@ -22,6 +22,26 @@ pub struct LocalConfig {
     /// Folder (e.g. a NAS share) that excluded files are mirrored to.
     #[serde(default)]
     pub mirror: Option<MirrorLocal>,
+    /// When a server on this PC does background work ([`crate::idle`]).
+    #[serde(default)]
+    pub idle: Option<IdleLocal>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct IdleLocal {
+    /// false: no file watcher; check every source on every call.
+    #[serde(default)]
+    pub watch: Option<bool>,
+    /// Run waiting work after this many milliseconds without a call (default 2000).
+    #[serde(default)]
+    pub quiet_ms: Option<u64>,
+    /// Run waiting work at the latest this many milliseconds after it arrived (default 30000).
+    #[serde(default)]
+    pub max_delay_ms: Option<u64>,
+    /// Run every job (for the watcher: a full check) this often while idle, in minutes (default 10).
+    #[serde(default)]
+    pub full_check_minutes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]

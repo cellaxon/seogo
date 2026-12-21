@@ -866,3 +866,49 @@ fn the_call_log_can_be_turned_off() {
     drop(s);
     assert!(seogo::calllog::files(&fx.dir.path().join("logs")).is_empty());
 }
+
+// ------------------------------------------------------------------ file watcher
+
+/// A change made outside seogo waits until the server is quiet; meanwhile
+/// reads answer from the loaded snapshot and say so.
+#[test]
+fn reads_say_when_outside_changes_wait() {
+    let fx = common::fixture();
+    // never quiet, never overdue during the test: the change stays waiting
+    let mut s = Stdio1::start_env(&fx, &[("SEOGO_IDLE_QUIET_MS", "600000"), ("SEOGO_IDLE_MAX_DELAY_MS", "600000")]);
+    let v = s.call("node_get", json!({"id": "0001", "type": "person", "docs": ["NOTES.md"]})).unwrap();
+    assert!(v.get("snapshot_stale").is_none(), "{v}");
+    fx.write("people/0001-ada/NOTES.md", "# Notes — Ada Lovelace\n\nLikes coffee.\n");
+    let t = std::time::Instant::now();
+    let v = loop {
+        let v = s.call("node_get", json!({"id": "0001", "type": "person", "docs": ["NOTES.md"]})).unwrap();
+        if v.get("snapshot_stale").is_some() || t.elapsed() > Duration::from_secs(10) {
+            break v;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!(v["snapshot_stale"], true, "{v}");
+    assert!(v["pending_changes"].as_u64().unwrap() >= 1, "{v}");
+    assert!(v["snapshot_loaded_at"].as_str().unwrap().ends_with('Z'), "{v}");
+    assert!(v.to_string().contains("Likes tea."), "the loaded snapshot answers: {v}");
+    // text answers carry the same note as a last line
+    let b = s.call("context_bundle", json!({"name": "room", "id": "Dev"})).unwrap();
+    assert!(b.as_str().unwrap().trim_end().ends_with("-->") && b.as_str().unwrap().contains("<!-- seogo: snapshot_stale pending_changes="), "{b}");
+    // a write plans on the files as they are now and makes the change visible
+    s.call("memory_add", json!({"id": "0001", "text": "Plays chess.", "room": "Dev", "actor": "a"})).unwrap();
+    let v = s.call("node_get", json!({"id": "0001", "type": "person", "docs": ["NOTES.md"]})).unwrap();
+    assert!(v.to_string().contains("Likes coffee."), "{v}");
+}
+
+/// `seogo doctor` reports the running server's watcher.
+#[test]
+fn doctor_shows_the_server_watcher() {
+    let fx = common::fixture();
+    let (_srv, port, _t) = start_http(&fx);
+    set_config(&fx, "port = 47821", &format!("port = {port}"));
+    let (_, out, _) = cli(&fx, &["doctor"]);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let item = v["items"].as_array().unwrap().iter().find(|i| i["check"] == "watch").cloned().unwrap_or_default();
+    assert_eq!(item["status"], "ok", "{v}");
+    assert!(item["detail"].as_str().unwrap().starts_with("watching;"), "{item}");
+}

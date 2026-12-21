@@ -120,9 +120,12 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
 
 ### 2.7 Index, search and refresh
 
-- All sources are read at start. Before each call the server compares a cheap signature
-  (path, mtime, size of every source file and folder listing); if anything changed it reloads.
-  No watcher thread is needed.
+- All sources are read at start. A cheap signature (path, mtime, size of every source file and
+  folder listing) tells whether anything changed; then the graph is reloaded. The CLI compares it
+  before every call. A server watches the source folders instead and applies changes in the
+  background when it is idle (at the latest after a set delay); reads answer from the loaded
+  snapshot at once and say when changes are waiting, while writes and checks compare the
+  signature first. See [config.md](config.md#background-work-and-the-file-watcher).
 - Search: in-memory, case-insensitive, all terms must match; results are grouped by node with
   the matching passages (doc, line, snippet). Memory search uses SQLite FTS5 (trigram) when the
   SQLite backend is selected and an equivalent scan for Markdown; final matching is shared so

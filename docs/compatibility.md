@@ -22,7 +22,7 @@ seogo is pre-1.0. Until 1.0:
 - **Unknown keys are errors** in every configuration file and every tool
   request, so a typo or a key from a newer version is reported instead of
   being ignored.
-- **Minimum supported Rust version (MSRV): 1.89**, checked in CI. Raising it
+- **Minimum supported Rust version (MSRV): 1.100**, checked in CI. Raising it
   is a minor-version change.
 - `seogo check` output is JSON; fields are added, not renamed, within a minor
   version.

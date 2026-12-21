@@ -4,7 +4,7 @@ version = "0.1.1"
 authors = ["CELLAXON Inc. and seogo contributors"]
 edition = "2024"
 # Oldest Rust that builds seogo; CI checks it (see docs/compatibility.md).
-rust-version = "1.89"
+rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 description = "General-purpose context server, multi-persona manager and LLM wiki over plain files, served over MCP."
 readme = "README.md"
@@ -17,6 +17,8 @@ repository = "https://github.com/cellaxon/seogo"
 axum = "0.8.9"
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
+notify = "9.0.1"
+notify-debouncer-full = "0.8.0"
 regex = "1.13.2"
 rmcp = { version = "3.16.0", features = ["server", "transport-io", "macros", "transport-streamable-http-server"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }

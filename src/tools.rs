@@ -266,7 +266,9 @@ pub fn bundle_with(ws: &Workspace, req: &bundle::Request) -> Result<String, Stri
 const CHECK_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn check(ws: &Workspace) -> Result<Value, String> {
-    let s = snap(ws)?;
+    // a check looks at the files as they are now, not at a snapshot a watcher
+    // has not updated yet
+    let s = crate::store::fresh(|| snap(ws))?;
     let g = &s.graph;
     let mut errors: Vec<String> = g.load_errors.clone();
     for ((rel, i), errs) in &g.rel_errors {

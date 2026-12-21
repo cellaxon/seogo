@@ -558,6 +558,7 @@ empty config; an invalid one is a `check` error.
 | `schema_version` | integer | none | Format version; newer than this build (`1`) is refused. |
 | `hooks` | table | empty | Commands run by the HTTP server (below). |
 | `mirror` | table | none | Mirror folder (below). |
+| `idle` | table | none | Background work and the file watcher of a server (below). |
 
 `[hooks]` (argv lists, run in the workspace folder, in the background):
 
@@ -571,6 +572,70 @@ empty config; an invalid one is a `check` error.
 | key | type | default | meaning |
 |---|---|---|---|
 | `path` | string | none | Folder (e.g. a network share) that excluded files are mirrored to. Variables are expanded. |
+
+`[idle]`: when a server does background work (see [Background work](#background-work-and-the-file-watcher)):
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `watch` | bool | `true` | Watch the source folders and apply outside changes in the background. `false`: check every source on every call, as earlier versions did. |
+| `quiet_ms` | integer | `2000` | Run waiting work after this many milliseconds without a call. |
+| `max_delay_ms` | integer | `30000` | Run waiting work at the latest this many milliseconds after it arrived, even when calls keep coming. |
+| `full_check_minutes` | integer | `10` | Run every job once this often while idle (for the watcher: check every source, in case an event was missed). |
+
+---
+
+## Background work and the file watcher
+
+A server (`seogo serve`, stdio or HTTP) keeps work that can wait out of the request path. One
+idle scheduler per workspace runs it on its own thread, one job after another: when a job has
+work waiting and no call has run for `quiet_ms`, or at the latest `max_delay_ms` after the work
+arrived, and once every `full_check_minutes` while idle. The settings are per PC (`[idle]` in
+the local config above, or `SEOGO_IDLE_QUIET_MS`, `SEOGO_IDLE_MAX_DELAY_MS` and `SEOGO_WATCH=off`
+in the environment, which win); nothing about it is in the workspace, so a clone behaves the same
+on every PC. Why these defaults: 2 s lets a burst of writes (a sync, a batch job) finish before
+the reload starts; 30 s is under the time-outs of common MCP clients and still batches a burst;
+10 min bounds how long a missed event can go unnoticed.
+
+The first job is the file watcher. Before it, every call checked the path, mtime and size of every
+source file and reloaded the graph when one had changed, and the call waited for both: on a slow
+or busy disk that was seconds per call, and one long reload made every call in every room wait.
+Now:
+
+- The watcher (inotify on Linux, FSEvents on macOS, ReadDirectoryChangesW on Windows) watches the
+  folders the sources live in: the base folder of every glob (recursively), the folder of every
+  single source file (records, event logs, sections, bundle documents, the resource registry, the
+  config). Changes under `.git`, `.seogo/local`, `.locks` and media files (images, video, audio,
+  archives) are ignored.
+- **Reads answer at once from the loaded snapshot.** Changed paths are collected; the scheduler
+  applies them by the same check and reload as before, on its thread. When the reload is done the
+  new snapshot replaces the old one in one step. Reads never wait for it.
+- **Freshness changes.** A read may answer from a snapshot that does not have a change made
+  outside seogo yet: for up to `quiet_ms` after calls stop, at most `max_delay_ms` while calls keep
+  coming, plus the time the reload takes. Such an answer says so: a JSON answer gets
+  `"snapshot_stale": true`, `"pending_changes"` (paths seen; some may turn out to change nothing)
+  and `"snapshot_loaded_at"`; a text answer (a bundle) ends with
+  `<!-- seogo: snapshot_stale pending_changes=N snapshot_loaded_at=... -->`.
+- **Writes and checks see the files as they are.** Write tools, approval gates and
+  `workspace_check` check every source first, as before, and wait for a reload when one is
+  needed. After seogo's own write the graph is reloaded in the writing call, so the next read
+  sees it; the events the write causes find nothing new and do not reload again.
+- **Safety nets.** An overflowing event queue, a watch error, a watched folder that is removed or
+  replaced, or a config change that moves source folders leads to a full check and a new watch.
+  Every `full_check_minutes` while idle a full check runs anyway. Where no watch can be set up
+  (some network drives) the server falls back to checking every source on every call, and tries
+  to watch again every `full_check_minutes`.
+- Limits: a change the operating system does not report at all (some network file systems) is
+  seen by the periodic full check at the latest. The CLI (`seogo get`, `seogo call`, ...) has no
+  watcher: it checks the files on every run, as before.
+- The call log records every apply (`"event": "apply"`, reason `idle`, `max_delay` or
+  `periodic`, the number of changes, whether it reloaded, and its steps), and the
+  `pending_changes` of every call answered while changes waited. `GET /health/<token>` and
+  `seogo doctor` show the watcher: watching or checking every call (and why), changes waiting,
+  the last apply, overflows and errors.
+
+Other background jobs (for example syncing an in-memory store to its file) implement the same
+`IdleJob` trait (`waiting`, `run`, `tick`) and register with the workspace's scheduler
+(`Workspace::scheduler`), so they share these settings and run only when the server is idle.
 
 ---
 
@@ -632,6 +697,8 @@ clone.
 | `SEOGO_STATE_DIR` | server | Folder for instance locks (default `%LOCALAPPDATA%/seogo`). |
 | `SEOGO_LOG_DIR` | server, `seogo call`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
+| `SEOGO_WATCH` | server | `off`: no file watcher; check every source on every call (`[idle] watch = false`). |
+| `SEOGO_IDLE_QUIET_MS`, `SEOGO_IDLE_MAX_DELAY_MS` | server | Override `[idle] quiet_ms` and `max_delay_ms`. |
 | `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_CONFIG_HOME` | path expansion | `%VAR%` and `$VAR` in token files, the room token file, `import_roots`, the mirror path and client paths are replaced by these; `~/` is the home folder. Without `APPDATA`/`LOCALAPPDATA` they fall back to `$XDG_CONFIG_HOME`, else `$HOME/.config`; without `USERPROFILE`, to `$HOME`. |
 | `SEOGO_TEST_PANIC_TOOL` | server | Test suite only. |
 
