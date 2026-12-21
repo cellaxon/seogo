@@ -188,6 +188,21 @@ enum Cmd {
         #[arg(value_parser = ["install", "uninstall"])]
         action: String,
     },
+    /// Record a seogo call a client saw time out or fail (one line in
+    /// <config dir>/logs/incidents.jsonl). Never takes tokens or texts.
+    LogIncident {
+        /// The tool that was called, e.g. workspace_check.
+        #[arg(long)]
+        tool: String,
+        /// The room (client) that saw it.
+        #[arg(long)]
+        room: String,
+        #[arg(long, value_parser = ["timeout", "error"])]
+        kind: String,
+        /// A short one-line note (no request or answer texts, no secrets).
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Print the server URL with its token (creates it); --room issues a room token.
     Token {
         #[arg(long)]
@@ -217,6 +232,19 @@ enum MemCmd {
         actor: String,
         #[arg(long)]
         dry_run: bool,
+        /// Seconds to wait for the owner's memory lock before giving up.
+        #[arg(long, default_value_t = 30)]
+        lock_wait: u64,
+        /// Fail instead of queuing the entry in .seogo/local/pending/ when
+        /// it cannot be written now.
+        #[arg(long)]
+        no_queue: bool,
+    },
+    /// Entries `memory add` queued because they could not be written then
+    /// (lists them; --apply writes them; every server start does too).
+    Pending {
+        #[arg(long)]
+        apply: bool,
     },
     /// List entries.
     List {
@@ -492,7 +520,7 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Memory { cmd } => {
             let ws = workspace()?;
             let v = match cmd {
-                MemCmd::Add { owner, text, tags, date, room, room_token, actor, dry_run } => {
+                MemCmd::Add { owner, text, tags, date, room, room_token, actor, dry_run, lock_wait, no_queue } => {
                     if room.trim().is_empty() || actor.trim().is_empty() {
                         return Err("memory add needs --room and --actor (recorded in the audit log)".into());
                     }
@@ -508,22 +536,59 @@ fn run(cli: Cli) -> Result<i32, String> {
                             write: true,
                         },
                     )?;
-                    let v = tools::memory_add(
-                        &ws,
-                        tools::NewMemory {
-                            owner: &owner,
-                            text: &text,
-                            tags: &tags,
-                            date: date.as_deref(),
-                            source: &format!("cli:{room}:{actor}"),
-                            dry_run,
-                            ..Default::default()
-                        },
-                    )?;
+                    let source = format!("cli:{room}:{actor}");
+                    let new = |date: Option<&str>, dry_run: bool| {
+                        tools::memory_add(
+                            &ws,
+                            tools::NewMemory { owner: &owner, text: &text, tags: &tags, date, source: &source, dry_run, ..Default::default() },
+                        )
+                    };
+                    // every check first (a refused entry is never queued)
+                    let plan = new(date.as_deref(), true)?;
+                    if dry_run || plan.get("duplicate").is_some() {
+                        print(&plan);
+                        return Ok(0);
+                    }
+                    let item = &plan["would_add"];
+                    let (oid, day) = (item["owner"].as_str().unwrap_or_default().to_string(), item["date"].as_str().unwrap_or_default().to_string());
+                    let written = tools::memory_lock_free(&ws, &oid, std::time::Duration::from_secs(lock_wait)).and_then(|_| new(Some(&day), false));
+                    let v = match written {
+                        Ok(v) => v,
+                        Err(e) if no_queue => return Err(e),
+                        Err(e) => {
+                            let entry = seogo::pending::MemoryEntry {
+                                owner: oid,
+                                text: text.clone(),
+                                tags: tags.clone(),
+                                date: day,
+                                expires: None,
+                                source,
+                                room,
+                                actor,
+                            };
+                            let f = seogo::pending::enqueue(&ws.root, &entry, &e)?;
+                            print(&serde_json::json!({
+                                "queued": true,
+                                "file": util::display_path(&f),
+                                "error": e,
+                                "note": "not written yet; `seogo memory pending --apply` or the next server start writes it"
+                            }));
+                            return Ok(2);
+                        }
+                    };
                     if let Some(o) = v["item"]["owner"].as_str().filter(|_| !dry_run && v.get("duplicate").is_none()) {
                         tools::audit_memory(&ws, &caller, "memory_add", o, &[v["item"]["id"].as_str().unwrap_or_default()], &Default::default())?;
                     }
                     v
+                }
+                MemCmd::Pending { apply } => {
+                    if !apply {
+                        print(&seogo::pending::list(&ws.root));
+                        return Ok(0);
+                    }
+                    let r = seogo::pending::apply(&ws);
+                    print(&r);
+                    return Ok(if r["failed"].as_array().is_some_and(|f| !f.is_empty()) || r["busy"] == true { 1 } else { 0 });
                 }
                 MemCmd::List { owner, all } => {
                     let f = seogo::memory::ListFilter { status: all.then(|| "all".to_string()), ..Default::default() };
@@ -599,6 +664,14 @@ fn run(cli: Cli) -> Result<i32, String> {
             let ws = workspace()?;
             let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
             print(&seogo::setup::mirror(&ws, dry_run)?);
+            Ok(0)
+        }
+        Cmd::LogIncident { tool, room, kind, note } => {
+            // works even when the workspace config cannot be read
+            let root = root_of(&ws_arg);
+            let settings = workspace().ok().and_then(|w| w.config().ok()).map(|c| c.settings.clone()).unwrap_or_default();
+            let i = seogo::incident::Incident { tool: &tool, room: &room, kind: &kind, note: note.as_deref() };
+            print(&seogo::incident::log(&root, &i, &settings)?);
             Ok(0)
         }
         Cmd::Init => {

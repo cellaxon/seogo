@@ -1082,6 +1082,16 @@ fn commit_state_path(root: &Path) -> std::path::PathBuf {
     txn::local_dir(root).join("commit-state.json")
 }
 
+/// Files the last `seogo commit` left out because someone changed them:
+/// path -> {why, first, last} (RFC 3339 times it was first and last left out).
+pub fn commit_skipped(root: &Path) -> Map<String, Value> {
+    std::fs::read_to_string(commit_state_path(root))
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v["skipped"].as_object().cloned())
+        .unwrap_or_default()
+}
+
 /// Commit the files seogo changed since the last `seogo commit`.
 ///
 /// Candidates come from the audit log after the last entry the previous run
@@ -1247,12 +1257,28 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     }
     let last_id = entries.last().and_then(|e| e["id"].as_str()).map(String::from);
     let first_sha = text.lines().next().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
+    // files left out because someone changed them, with when that was first
+    // and last seen (`seogo doctor` shows them); a file leaves the list once
+    // it is committed or its change is committed or reverted
+    let now = util::now_rfc3339();
+    let mut held = Map::new();
+    for s in &skipped {
+        let path = value_str(&s["path"]);
+        if !pending.contains_key(&path) {
+            continue;
+        }
+        let first = state["skipped"][&path]["first"].as_str().map(String::from).unwrap_or_else(|| now.clone());
+        held.insert(path, json!({"why": s["why"], "first": first, "last": now}));
+    }
     let save_state = |head: Option<&str>| -> Result<(), String> {
         // entries without an id (older logs) fall back to a line count
-        let st = match &last_id {
+        let mut st = match &last_id {
             Some(id) => json!({"last_id": id, "pending": pending, "commit": head}),
             None => json!({"last_line": entries.len(), "first_line": first_sha, "pending": pending, "commit": head}),
         };
+        if !held.is_empty() {
+            st["skipped"] = json!(held);
+        }
         txn::local_folder(&ws.root, &[], true)?;
         util::replace_file(&state_path, st.to_string().as_bytes())?;
         let _ = std::fs::remove_file(ws.root.join(".seogo/commit-state.json"));

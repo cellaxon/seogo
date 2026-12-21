@@ -1,0 +1,145 @@
+# When the seogo server is slow or stuck
+
+The files stay the source of truth, so a room can keep working when the MCP
+server does not answer. This page shows how to:
+
+- notice that the server is down,
+- record what the room saw,
+- keep working from the files,
+- and find all of this again later with `seogo doctor`.
+
+Nothing here needs new settings. A fresh clone on another PC behaves the same
+way. Every file below is per PC: `.seogo/local/` is never committed, and the
+logs folder is in the per-user config folder.
+
+## 1. A light check at session start
+
+Call `workspace_ping` once when a room or session starts. It loads nothing and
+checks nothing. It only answers `{"ok": true, "seogo": "<version>", "time":
+"..."}`, so it shows that the server is reachable and that its tool calls
+work.
+
+| Check | Cost | Use |
+|---|---|---|
+| `workspace_ping` | no workspace load | room start, before a long task |
+| `workspace_types` | loads the workspace (cached after the first call) | when the room also needs the types |
+| `workspace_check` | loads everything and runs every check | not as a liveness check |
+
+Give the call a short time limit on the client side. A few seconds is
+enough: `workspace_ping` does no work.
+
+## 2. When the check (or any call) times out or fails
+
+1. Record it with one line:
+
+   ```sh
+   seogo log-incident --tool workspace_ping --room <room> --kind timeout
+   seogo log-incident --tool workspace_check --room <room> --kind error --note "no answer after 60s"
+   ```
+
+   - `--kind` is `timeout` or `error`.
+   - `--note` is optional: one line, at most 200 characters.
+   - The command has no option for tokens, room tokens, confirm codes or
+     request and answer texts. A note that looks like a secret is refused.
+   - The line goes to `<config dir>/logs/incidents.jsonl`, where
+     `<config dir>` is `$SEOGO_CONFIG_DIR`, else `%APPDATA%/seogo` on Windows,
+     else `~/.config/seogo`. It keeps the time, the workspace folder, the
+     tool, the room, the kind, the note and the seogo version. When the file
+     passes 1 MiB, it is renamed to `incidents.1.jsonl` and a new file starts.
+
+2. Read the files instead of calling the server:
+
+   - `seogo bundle --direct --room <room>` prints the room's bundle from the
+     files without asking the server.
+   - `seogo get`, `seogo query` and `seogo search` always read the files.
+
+3. Write memories with `seogo memory add`. It does not go through the server
+   (see "Locks" below). If it cannot write now, it queues the entry (next
+   section).
+
+## 3. Memory entries that could not be written: the pending queue
+
+`seogo memory add` first runs every check: the secret patterns, the owner,
+the tags and duplicates. An entry that fails a check is refused with exit
+code 1, as before, and is never queued.
+
+If every check passes but the write fails, the entry is saved as one file in
+`.seogo/local/pending/`. The write can fail in two ways:
+
+- the owner's memory lock stays busy for longer than `--lock-wait` seconds
+  (default 30);
+- the write fails with an I/O error.
+
+When an entry is queued, the command prints `{"queued": true, ...}` and exits
+with code **2**.
+
+| Command | What it does |
+|---|---|
+| `seogo memory add ... --lock-wait 5` | gives up on the lock after 5 seconds instead of 30 |
+| `seogo memory add ... --no-queue` | fails instead of queuing (the old behaviour) |
+| `seogo memory pending` | lists the waiting entries and changes nothing |
+| `seogo memory pending --apply` | writes the waiting entries now |
+
+Every server start also writes the waiting entries before it serves. Its
+stderr shows how many were written.
+
+How the queue applies entries:
+
+- **No double writes.** Each queued entry keeps its date. Writing the same
+  owner, date and text a second time is recognised as a duplicate, so a
+  retry, or the same entry queued twice, adds one memory.
+- **One process at a time.** Only one process applies the queue
+  (`.seogo/local/pending.lock`). A second one skips the queue and reports
+  `busy`; it does not wait.
+- **Cleanup.** The file of an entry that was written, or found to be a
+  duplicate, is removed.
+- **Failures stay.** An entry that fails again stays in the queue. Its file
+  counts `attempts` and keeps `last_error`. `seogo memory pending` shows
+  both. A person decides what to do with it, for example when the owner was
+  removed in the meantime.
+- **Audit log.** A written entry goes into the audit log under its original
+  room and actor, so `seogo commit` picks it up.
+- **No room tokens.** Room tokens are not stored. The entry was authorized
+  when it was queued.
+
+## 4. `seogo doctor`
+
+`seogo doctor` has three items about outages. It always shows them, also
+without `.seogo/setup.toml`.
+
+| Item | Shows |
+|---|---|
+| `pending memory` | how many entries wait in the queue, and how many already failed when applied (`warn` when there are any) |
+| `commit skipped` | the files `seogo commit` keeps leaving out because someone changed them after seogo wrote them, why, and the day it last happened (`warn`) |
+| `incidents` | the timeouts and errors that clients reported for this workspace in the last 7 days, and the time of the last one (`info`) |
+
+`seogo commit` records the files it leaves out in
+`.seogo/local/commit-state.json` under `skipped`, with the time each was
+first and last left out. A file leaves the list once seogo commits it, or
+once the other change is committed or reverted.
+
+## Locks: what can block what
+
+- **Memory writes.** `seogo memory add` and the server's `memory_add` use
+  the same lock: the Markdown store's per-owner lock file
+  `<memory dir>/.locks/<owner>.lock`. SQLite stores use SQLite's own write
+  lock, which waits 5 seconds. A server holds that lock only while it
+  writes one entry, so a command waits only if the server is stuck in the
+  middle of a memory write for the same owner. A server that is busy or
+  stuck in any other call (for example `workspace_check`) holds no memory
+  lock.
+- **Other writes.** Node, wiki and resource writes, `seogo commit` and
+  `seogo mirror` use the workspace write lock `.seogo/local/write.lock`.
+  `memory add` does not use it.
+- **The server's presence lock.** A running server holds a shared presence
+  lock on the memory store. It stops only `seogo migrate` and
+  `seogo export`, never `memory add`.
+
+## Suggested room instructions
+
+> At session start call `workspace_ping`. If it or any later seogo call times
+> out or fails, run `seogo log-incident --tool <tool> --room <room> --kind
+> timeout|error`, then read the files instead (`seogo bundle --direct
+> --room <room>`). Do not retry the same call over and over. Write memories
+> with `seogo memory add`. If it answers `queued` (exit code 2), the entry
+> is kept and is written later. Do not add it again.

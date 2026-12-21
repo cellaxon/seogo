@@ -301,7 +301,9 @@ in `adapters/`).
 - `seogo doctor` only looks: version, port, workspace check, the call log (folder, failed and slow calls in the last 24 hours), tokens present (never their values),
   clients, autostart and schedule as recorded on this PC, the managed `.gitignore`/`.gitattributes`
   blocks, excluded files that are committed anyway (read-only git), git-lfs hooks, registered
-  resources missing on this PC, the mirror.
+  resources missing on this PC, the mirror, and what a slow or stuck server left behind: queued
+  memory entries, files `seogo commit` keeps leaving out, client-reported incidents
+  ([server-outage.md](server-outage.md)).
 - `seogo setup` prints the plan (`ok`, `would`, `skipped`, `manual`) and changes nothing; each
   command step lists its commands. `seogo setup --apply` asks on the terminal (or takes `--yes`)
   and then writes the managed blocks, creates missing tokens, runs each command step's check and,
@@ -396,6 +398,7 @@ or writes the connection's room may not do, are not listed.
 
 | tool | args | returns | writes |
 |---|---|---|---|
+| `workspace_ping` | - | `ok`, version, time; loads nothing (liveness check, [server-outage.md](server-outage.md)) | |
 | `workspace_types` | - | types, counts, fields, relations, bundles | |
 | `workspace_check` | - | errors and warnings | |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |

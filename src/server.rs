@@ -862,6 +862,14 @@ impl Seogo {
     }
 
     #[tool(
+        description = "Cheap liveness check: answers without loading the workspace. Call at session start; if it fails or times out, read the files directly.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn workspace_ping(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
+        ok(json!({"ok": true, "seogo": env!("CARGO_PKG_VERSION"), "time": crate::util::now_rfc3339()}))
+    }
+
+    #[tool(
         description = "Load everything and run all consistency checks.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
@@ -1523,6 +1531,17 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
     // warm up (fails fast on a broken config)
     ws.snapshot()?;
     ws.memory()?;
+    // memory entries `seogo memory add` queued while it could not write
+    if cfg.memory.as_ref().is_some_and(|m| !m.read_only) && !crate::pending::files(&ws.root).is_empty() {
+        let r = crate::pending::apply(&ws);
+        eprintln!(
+            "seogo: pending memory entries: {} written, {} already there, {} failed, {} left",
+            r["applied"].as_array().map_or(0, Vec::len),
+            r["duplicates"].as_array().map_or(0, Vec::len),
+            r["failed"].as_array().map_or(0, Vec::len),
+            r["left"]
+        );
+    }
     // outside changes are applied in the background (falls back to a check
     // on every call where folders cannot be watched)
     crate::watch::start(&ws, log.clone());

@@ -923,6 +923,7 @@ pub fn doctor(ws: &Workspace) -> Value {
             ),
         });
     }
+    outage_items(ws, &cfg, &mut items);
     let Some(setup) = setup else {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));
         return finish_doctor(items);
@@ -987,6 +988,65 @@ pub fn doctor(ws: &Workspace) -> Value {
     }
     storage_items(ws, &setup, &mut items);
     finish_doctor(items)
+}
+
+/// What a slow or stuck server left behind: memory entries waiting in the
+/// pending queue, files `seogo commit` keeps leaving out, and calls clients
+/// reported as timed out or failed (last 7 days).
+fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
+    if cfg.memory.is_some() {
+        let p = crate::pending::list(&ws.root);
+        let n = p["pending"].as_u64().unwrap_or(0);
+        let tried = p["items"].as_array().map_or(0, |a| a.iter().filter(|i| i["attempts"].as_u64().unwrap_or(0) > 0).count());
+        items.push(match (n, tried) {
+            (0, _) => item("pending memory", "ok", "no memory entries waiting"),
+            (n, 0) => item(
+                "pending memory",
+                "warn",
+                format!("{n} entr(ies) waiting in .seogo/local/pending/; `seogo memory pending --apply` or the next server start writes them"),
+            ),
+            (n, t) => item(
+                "pending memory",
+                "warn",
+                format!("{n} entr(ies) waiting in .seogo/local/pending/, {t} failed again when applied; `seogo memory pending` shows the errors"),
+            ),
+        });
+    }
+    let skipped = crate::write::commit_skipped(&ws.root);
+    if skipped.is_empty() {
+        items.push(item("commit skipped", "ok", "the last commit left no file out"));
+    } else {
+        let last = skipped.values().filter_map(|v| v["last"].as_str()).max().unwrap_or("").chars().take(10).collect::<String>();
+        let list: Vec<String> = skipped.iter().take(10).map(|(p, v)| format!("{p} ({})", v["why"].as_str().unwrap_or(""))).collect();
+        items.push(item(
+            "commit skipped",
+            "warn",
+            format!(
+                "{} file(s) left out of commits, last on {last}: {}{}; commit or revert the other change, then `seogo commit`",
+                skipped.len(),
+                list.join(", "),
+                if skipped.len() > 10 { ", ..." } else { "" }
+            ),
+        ));
+    }
+    let since = crate::incident::days_ago(7);
+    let inc = crate::incident::recent(&ws.root, &since);
+    if inc.is_empty() {
+        items.push(item("incidents", "ok", "no client-reported timeouts or errors in the last 7 days"));
+    } else {
+        let timeouts = inc.iter().filter(|v| v["kind"] == "timeout").count();
+        let last = inc.iter().filter_map(|v| v["time"].as_str()).max().unwrap_or("");
+        items.push(item(
+            "incidents",
+            "info",
+            format!(
+                "{} client-reported in the last 7 days ({timeouts} timeout(s), {} error(s)), last {last}; see {}",
+                inc.len(),
+                inc.len() - timeouts,
+                crate::util::display_path(&crate::incident::file())
+            ),
+        ));
+    }
 }
 
 fn server_schedule(cfg: &Config, sc: &ScheduleSetup) -> Value {
