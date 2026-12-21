@@ -6,7 +6,8 @@ Thanks for helping. A few rules keep this public repository safe and the code si
 
 1. Enable the hook once: `git config core.hooksPath .githooks`. It runs the leak check on
    staged files.
-2. Run `python scripts/leakcheck.py` (whole tree) and `cargo test`.
+2. Run `python scripts/leakcheck.py` (whole tree) and `cargo test`. On Windows,
+   `./scripts/test-linux.ps1` runs `cargo test` in a Linux container (wslc or docker).
 3. Never add real data. Tests use the fake fixtures in `tests/fixtures/`. If you test against a
    real workspace, use the opt-in comparison test (see README) and keep its config outside
    this repository.
