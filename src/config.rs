@@ -228,6 +228,104 @@ pub struct WikiConfig {
     /// Lint for unsourced numbers: lines with digits and no link/footnote.
     #[serde(default = "default_true")]
     pub lint_unsourced: bool,
+    /// Per-folder rules (`[[wiki.areas]]`). A page follows the area with the
+    /// longest `path` that contains it; keys an area leaves out come from
+    /// `[wiki]`. Pages outside every area follow `[wiki]`.
+    #[serde(default)]
+    pub areas: Vec<WikiArea>,
+}
+
+/// One `[[wiki.areas]]` entry: rules for the pages under a folder.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct WikiArea {
+    /// Workspace-relative folder, e.g. `"decisions"` or `"wiki/business"`.
+    pub path: String,
+    /// Default: `[wiki] read_only`.
+    #[serde(default)]
+    pub read_only: Option<bool>,
+    /// Folder for pages created in this area (`wiki_page_create` with
+    /// `area`). Default: the area's `path`. Must be inside `path`.
+    #[serde(default)]
+    pub page_dir: Option<String>,
+    /// Default: `[wiki] lint_unsourced`.
+    #[serde(default)]
+    pub lint_unsourced: Option<bool>,
+    /// Default: `[wiki] stale_days`.
+    #[serde(default)]
+    pub stale_days: Option<u64>,
+}
+
+/// The rules that apply to one wiki path (its area, else `[wiki]`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WikiRules {
+    /// The area's path; None = the path is in no area.
+    pub area: Option<String>,
+    pub read_only: bool,
+    pub page_dir: Option<String>,
+    pub lint_unsourced: bool,
+    pub stale_days: u64,
+}
+
+impl WikiConfig {
+    /// The area a workspace-relative path is in (longest folder match).
+    pub fn area_of(&self, path: &str) -> Option<&WikiArea> {
+        self.areas.iter().filter(|a| in_folder(path, &a.path)).max_by_key(|a| a.path.len())
+    }
+
+    /// The rules for a path: its area's keys, then `[wiki]`'s.
+    pub fn rules(&self, path: &str) -> WikiRules {
+        match self.area_of(path) {
+            Some(a) => WikiRules {
+                area: Some(a.path.clone()),
+                read_only: a.read_only.unwrap_or(self.read_only),
+                page_dir: Some(a.page_dir.clone().unwrap_or_else(|| a.path.clone())),
+                lint_unsourced: a.lint_unsourced.unwrap_or(self.lint_unsourced),
+                stale_days: a.stale_days.unwrap_or(self.stale_days),
+            },
+            None => WikiRules {
+                area: None,
+                read_only: self.read_only,
+                page_dir: self.page_dir.clone(),
+                lint_unsourced: self.lint_unsourced,
+                stale_days: self.stale_days,
+            },
+        }
+    }
+
+    /// Whether any part of the wiki takes writes.
+    pub fn any_writable(&self) -> bool {
+        !self.read_only || self.areas.iter().any(|a| !a.read_only.unwrap_or(self.read_only))
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for a in &self.areas {
+            check_rel_dir(&format!("wiki.areas path {:?}", a.path), &a.path)?;
+            if !seen.insert(a.path.as_str()) {
+                return Err(format!("wiki.areas: duplicate path {:?}", a.path));
+            }
+            if let Some(d) = &a.page_dir {
+                check_rel_dir(&format!("wiki.areas page_dir {d:?}"), d)?;
+                if !in_folder(d, &a.path) {
+                    return Err(format!("wiki.areas: page_dir {d:?} is not inside the area's path {:?}", a.path));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `path` is `dir` or inside it (whole path segments).
+pub fn in_folder(path: &str, dir: &str) -> bool {
+    path == dir || path.strip_prefix(dir).is_some_and(|r| r.starts_with('/'))
+}
+
+/// A workspace-relative folder written plainly: `a/b`, no `.`/`..`, no
+/// leading or trailing slash, no backslash, drive or glob characters.
+pub fn check_rel_dir(what: &str, d: &str) -> Result<(), String> {
+    let bad = d.is_empty() || d.contains(['\\', '*', '?', '[', ']', ':']) || d.split('/').any(|s| s.is_empty() || s == "." || s == "..");
+    if bad { Err(format!("{what}: use a plain relative folder like \"wiki/business\" (no leading or trailing /, no . or .., no glob)")) } else { Ok(()) }
 }
 
 fn default_stale() -> u64 {
@@ -1073,6 +1171,9 @@ impl Config {
             .chain(self.resources.as_ref().map(|r| r.node_type.as_str()))
             .chain(self.wiki.as_ref().map(|w| w.node_type.as_str()))
             .collect();
+        if let Some(w) = &self.wiki {
+            w.validate()?;
+        }
         crate::perms::validate(&self.permissions, &all)?;
         crate::bundle::check_wrap(&self.bundles)?;
         for p in &self.settings.secret_patterns {

@@ -408,6 +408,61 @@ programs running as the same OS user.
 | `node_type` | string | `"page"` | Type name of page nodes. |
 | `roots` | array of strings | `[]` | Entry pages, never reported as orphans. |
 | `lint_unsourced` | bool | `true` | Report lines with numbers but no link or footnote. |
+| `areas` | array of tables | `[]` | Per-folder rules, below. |
+
+#### `[[wiki.areas]]`
+
+An area gives the pages under one folder their own rules. The `[wiki]` keys
+above stay the defaults, so a config without areas works as before.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `path` | string | required | Workspace-relative folder, e.g. `"decisions"` or `"wiki/business"` (no leading or trailing `/`, no `.`, `..` or glob). |
+| `read_only` | bool | `[wiki] read_only` | Wiki tools refuse to create, update or archive pages here. |
+| `page_dir` | string | the area's `path` | Folder for pages created with `wiki_page_create` `area = "<path>"`. Must be inside `path`. |
+| `lint_unsourced` | bool | `[wiki] lint_unsourced` | Unsourced-number check for pages here. |
+| `stale_days` | integer | `[wiki] stale_days` | Stale threshold for pages here. |
+
+Precedence: a path follows the area with the longest `path` that contains it
+(whole folder names: `wiki/bus` does not contain `wiki/business/x.md`); keys
+that area leaves out come from `[wiki]`; a path in no area follows `[wiki]`.
+Areas are rules over paths, not page lists: a page still has to match
+`[wiki] pages`. A new page's path is checked the same way, so `dir` can lead
+into a nested area and that area's `read_only` applies. Ingested raw files
+follow the area of `raw_dir` (usually none, so `[wiki] read_only`). The wiki
+write tools are listed when `[write] enabled = true` and `[wiki]` or any area
+is writable. `[write] protected` still blocks every seogo write, wiki or not.
+
+```toml
+[wiki]
+pages = ["decisions/[0-9]*.md", "wiki/**/*.md"]
+page_dir = "wiki"
+raw_dir = "wiki-raw"
+index = "wiki/INDEX.md"
+log = "wiki/LOG.md"
+read_only = false
+stale_days = 365
+lint_unsourced = true
+
+# owner decisions: readable as wiki pages, never written by wiki tools
+[[wiki.areas]]
+path = "decisions"
+read_only = true
+
+# moved business reviews: older and mostly unsourced figures
+[[wiki.areas]]
+path = "wiki/business"
+lint_unsourced = false
+stale_days = 730
+```
+
+Page writes (see [DESIGN.md section 5](DESIGN.md#5-wiki-layer)):
+`wiki_page_create` takes `area` (an area's path, else `[wiki] page_dir`), `dir`
+(a subfolder under that page_dir) and `frontmatter` (extra keys: strings,
+numbers, booleans or lists of those; `title` and `updated` are set by seogo).
+`wiki_page_update` takes `expect_sha` (the `sha256` from `wiki_page_get`),
+`body_only` (keep the front matter) and `refresh_updated` (default `true`:
+front matter `updated` becomes today).
 
 ### `[server]`
 

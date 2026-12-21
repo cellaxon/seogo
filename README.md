@@ -95,7 +95,8 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   append-only event log; templates for new personas; batch lookups.
 - **LLM wiki** — ingest raw sources, let the model write interlinked pages with `[[links]]`,
   keep an index and a log automatically, and lint for broken links, orphans, stale pages,
-  unsourced claims and contradictions.
+  unsourced claims and contradictions. Per-folder areas make a folder read-only or give it its
+  own lint rules; page edits can check a content hash so a concurrent edit is never overwritten.
 - **Memory store** — dated one-line facts owned by personas, auto-recorded and periodically
   consolidated. Two interchangeable backends: Markdown (git-reviewable) or SQLite (FTS5), with
   lossless migration in both directions.

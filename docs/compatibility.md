@@ -53,6 +53,18 @@ Settings added in 0.2 (0.1.x refuses them):
 | `[agents]` | `.seogo/setup.toml` | yes |
 | `[idle]` | local config (per PC, outside the workspace) | no |
 
+Added after 0.2.0 (Unreleased; 0.2.0 refuses them):
+
+| setting or argument | where | shared |
+|---|---|---|
+| `[[wiki.areas]]` | `seogo.toml` | yes |
+| `wiki_page_create` `area`, `dir`, `frontmatter` | MCP tool arguments | n/a |
+| `wiki_page_update` `expect_sha`, `body_only`, `refresh_updated` | MCP tool arguments | n/a |
+
+A config without `[[wiki.areas]]` behaves as before. A room whose agents use
+the new tool arguments needs a server that knows them; an older server
+answers `invalid_argument` (unknown field).
+
 Going back from 0.2 to 0.1.1 needs no data change: 0.2 writes no new format
 into the workspace. Remove the 0.2 settings above first, write or apply what
 0.2 queued (`seogo memory pending --apply`; with the sqlite backend stop the

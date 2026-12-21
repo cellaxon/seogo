@@ -511,18 +511,48 @@ pub struct WikiLintReq {
 write_req! {
     pub struct WikiPageCreateReq {
         pub title: String,
+        /// Page body (seogo writes the front matter and the `# title` line).
         pub text: String,
+        /// File name without `.md`; default: from the title.
         #[serde(default)]
         pub slug: Option<String>,
+        /// A `[[wiki.areas]]` path: create the page under that area's page_dir
+        /// (default: `[wiki] page_dir`).
+        #[serde(default)]
+        pub area: Option<String>,
+        /// Subfolder under the page_dir, e.g. `business` or `a/b`. No `..`, no
+        /// absolute path.
+        #[serde(default)]
+        pub dir: Option<String>,
+        /// Extra front matter keys after `title` and `updated`: strings,
+        /// numbers, booleans or lists of those, e.g. {"kind": "research",
+        /// "authors": ["00000049"]}.
+        #[serde(default)]
+        pub frontmatter: Option<serde_json::Map<String, Value>>,
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 write_req! {
     pub struct WikiPageUpdateReq {
         /// Page path, title or file name.
         pub id: String,
-        /// Full new page text.
+        /// Full new page text, or only the body with body_only.
         pub text: String,
+        /// The page's sha256 from wiki_page_get: refused if the page changed
+        /// since (the error names the current sha256).
+        #[serde(default)]
+        pub expect_sha: Option<String>,
+        /// Keep the page's front matter and replace only the body after it.
+        #[serde(default)]
+        pub body_only: bool,
+        /// Set front matter `updated` to today (default true; only when the
+        /// page has front matter).
+        #[serde(default = "default_true")]
+        pub refresh_updated: bool,
     }
 }
 
@@ -576,6 +606,13 @@ pub fn error_json(message: &str) -> String {
         ("check_failed", "the change was rolled back because the workspace checks failed; fix the input")
     } else {
         ("invalid_argument", "see the tool's input schema and description")
+    };
+    // a wiki_page_update expect_sha conflict names the page's current hash
+    let hint = match message.split_once("current sha256 ").map(|(_, r)| r.trim_end_matches(')')) {
+        Some(sha) if code == "conflict" => format!(
+            "the page changed since it was read; its current sha256 is {sha}: read it again with wiki_page_get, merge your change, and retry with expect_sha={sha}"
+        ),
+        _ => hint.to_string(),
     };
     json!({"error": {"code": code, "message": message, "hint": hint}}).to_string()
 }
@@ -832,7 +869,7 @@ impl Seogo {
         let configured = match family {
             "memory" => cfg.memory.as_ref().is_some_and(|m| !write_tool || !m.read_only),
             "resource" => cfg.resources.is_some() && (!write_tool || cfg.write.enabled),
-            "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (!w.read_only && cfg.write.enabled)),
+            "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (w.any_writable() && cfg.write.enabled)),
             "node" => !write_tool || cfg.write.enabled,
             _ => true,
         };
@@ -1231,20 +1268,32 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Create a wiki page (index and log are updated).",
+        description = "Create a wiki page with its front matter in one step (index and log are updated). `area` and `dir` choose the folder.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     fn wiki_page_create(&self, Parameters(r): Parameters<WikiPageCreateReq>) -> Result<String, String> {
         let c = self.auth("wiki", None, &r.who(), true).map_err(fail)?;
         let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "wiki_page_create", r.diff, wiki::page_create(&self.ws, &r.title, &r.text, r.slug.as_deref(), &o))
+        let p = wiki::NewPage {
+            title: &r.title,
+            body: &r.text,
+            slug: r.slug.as_deref(),
+            area: r.area.as_deref(),
+            dir: r.dir.as_deref(),
+            frontmatter: r.frontmatter.as_ref(),
+        };
+        self.wrote(&c, "wiki_page_create", r.diff, wiki::page_create_with(&self.ws, &p, &o))
     }
 
-    #[tool(description = "Replace a wiki page's text.", annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false))]
+    #[tool(
+        description = "Replace a wiki page's text, or only its body (body_only keeps the front matter). Give expect_sha from wiki_page_get to refuse a page someone changed meanwhile; `updated` is set to today.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
     fn wiki_page_update(&self, Parameters(r): Parameters<WikiPageUpdateReq>) -> Result<String, String> {
         let c = self.auth("wiki", None, &r.who(), true).map_err(fail)?;
         let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
-        self.wrote(&c, "wiki_page_update", r.diff, wiki::page_update(&self.ws, &r.id, &r.text, &o))
+        let e = wiki::PageEdit { text: &r.text, expect_sha: r.expect_sha.as_deref(), body_only: r.body_only, refresh_updated: r.refresh_updated };
+        self.wrote(&c, "wiki_page_update", r.diff, wiki::page_update_with(&self.ws, &r.id, &e, &o))
     }
 
     #[tool(
