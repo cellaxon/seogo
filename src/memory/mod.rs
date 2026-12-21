@@ -6,6 +6,7 @@
 
 pub mod markdown;
 pub mod sqlite;
+pub mod sqlite_mem;
 
 use crate::util;
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,16 @@ pub trait Backend: Send + Sync {
     fn candidates(&self, terms: &[String], owner: Option<&str>) -> Result<Vec<MemoryItem>, String> {
         let _ = terms;
         Ok(self.all()?.into_iter().filter(|m| owner.is_none_or(|o| m.owner == o)).collect())
+    }
+    /// Sync state of a store that writes to its file later (pending writes,
+    /// last write to the file, conflicts); None when every write goes
+    /// straight to the store.
+    fn sync_status(&self) -> Option<Value> {
+        None
+    }
+    /// Write pending changes to the store now (server shutdown).
+    fn flush(&self) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -261,7 +272,12 @@ pub struct ListFilter {
 impl MemoryService {
     pub fn new(backend: Box<dyn Backend>, cfg: &crate::config::MemoryConfig, utc_offset_hours: i32, hold: bool) -> Result<Self, String> {
         let presence = if hold { Some(hold_presence(backend.kind(), backend.location())?) } else { None };
-        Ok(MemoryService {
+        Ok(Self::with_presence(backend, cfg, utc_offset_hours, presence))
+    }
+
+    /// Like `new`, with a presence lock taken before the backend was opened.
+    pub fn with_presence(backend: Box<dyn Backend>, cfg: &crate::config::MemoryConfig, utc_offset_hours: i32, presence: Option<File>) -> Self {
+        MemoryService {
             backend,
             read_only: cfg.read_only,
             update_mode: cfg.update_mode.clone(),
@@ -269,7 +285,7 @@ impl MemoryService {
             max_chars: cfg.max_chars,
             utc_offset_hours,
             _presence: presence,
-        })
+        }
     }
 
     fn writable(&self) -> Result<(), String> {

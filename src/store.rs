@@ -124,11 +124,46 @@ impl Workspace {
         {
             return Ok(Some(svc.clone()));
         }
-        let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].clone());
-        let backend = memory::open_typed(&m.backend, &path, &m.active_heading, &m.archived_heading, owner_type)?;
-        let svc = Arc::new(MemoryService::new(backend, m, cfg.settings.utc_offset_hours, self.hold_memory)?);
+        // a store being replaced writes what it still holds first
+        if let Some((_, old)) = slot.take()
+            && let Err(e) = old.backend.flush()
+        {
+            eprintln!("seogo: memory sync: {e}");
+        }
+        let svc = if m.backend == "sqlite" && m.sqlite_sync == "idle" && self.hold_memory {
+            // servers only: a copy in memory, written to the file when idle
+            // (the presence lock first: a migration must not run meanwhile)
+            let presence = memory::hold_presence(&m.backend, &path)?;
+            let backend = memory::sqlite_mem::MemSqliteStore::open(&path)?;
+            self.scheduler().register(backend.idle_job(crate::calllog::CallLog::open_default().map(Arc::new)));
+            MemoryService::with_presence(Box::new(backend), m, cfg.settings.utc_offset_hours, Some(presence))
+        } else {
+            let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].clone());
+            let backend = memory::open_typed(&m.backend, &path, &m.active_heading, &m.archived_heading, owner_type)?;
+            MemoryService::new(backend, m, cfg.settings.utc_offset_hours, self.hold_memory)?
+        };
+        let svc = Arc::new(svc);
         *slot = Some((key, svc.clone()));
         Ok(Some(svc))
+    }
+
+    /// Server shutdown: write memory changes a server holds in memory to the
+    /// store and close it (a later call opens it again). Does nothing for
+    /// stores that write straight away.
+    pub fn close_memory(&self) {
+        let svc = self.memory.lock().unwrap_or_else(|e| e.into_inner()).take().map(|(_, s)| s);
+        if let Some(svc) = svc {
+            if let Err(e) = svc.backend.flush() {
+                eprintln!("seogo: memory sync: {e}");
+            }
+            // the last holder closes the store: its pending and status files go
+            drop(svc);
+        }
+    }
+
+    /// Sync state of the memory store, when it writes to its file later.
+    pub fn memory_sync_status(&self) -> Option<serde_json::Value> {
+        self.memory.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|(_, s)| s.backend.sync_status())
     }
 
     /// The memory store must not live inside a source folder of the graph.

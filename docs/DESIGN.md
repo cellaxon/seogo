@@ -194,6 +194,76 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
   for every entry. `--dry-run` reports per-owner counts and unparsed lines.
 - `seogo export`: writes the configured store as Markdown to a folder.
 
+#### sqlite in a server: memory first, file when idle
+
+With `memory.sqlite_sync = "idle"` (the default) a server copies the database
+file into an in-memory database at start (SQLite backup API, one consistent
+snapshot). Every read, write and search, and the FTS5 index, use that copy.
+Command-line tools (`seogo memory add`, `migrate`, `export`, ...) and
+`sqlite_sync = "immediate"` use the file directly, as before.
+
+The file has other writers (the command line, other server processes, e.g. a
+stdio server next to the HTTP one), so the copy is never written back whole. A
+sync, in one write transaction on the file:
+
+1. finds the rows others changed since the last sync: `PRAGMA data_version`
+   says whether anyone else committed, and a list of `id -> updated` as last
+   agreed with the file says which rows;
+2. writes the rows this server changed (by id, `INSERT ... ON CONFLICT DO
+   UPDATE`). A row changed on both sides keeps the later `updated` (the
+   file's on a tie); each such row counts as a conflict and is logged;
+3. copies the other writers' rows into memory.
+
+Other writers' rows reach the copy without waiting for a sync of ours: the
+file watcher ([config.md](config.md#background-work-and-the-file-watcher))
+sees the database file change and its idle reload checks `data_version` (so
+does every call where no watcher runs, and every write call). The check is
+skipped while a sync runs, so a read never waits for the file.
+
+When: the sync is the `memory_sync` job of the workspace's idle scheduler, the
+same one that applies outside file changes, with the same settings (this PC's
+local config `[idle]`, or `SEOGO_IDLE_QUIET_MS` and `SEOGO_IDLE_MAX_DELAY_MS`):
+after `quiet_ms` (2 s) without calls, or `max_delay_ms` (30 s) after the first
+unwritten change even when calls keep coming, every `full_check_minutes` while
+idle, and at shutdown: stdin closed, Ctrl+C, SIGTERM (Unix), console close,
+logoff or shutdown (Windows). A failed sync is tried again after 5 s. No
+setting is needed, so a clone on another PC behaves the same.
+
+State: memory write answers, `workspace_check` and `/health` show
+`memory_sync` (`pending`, `last_sync`, `last_sync_ms`, `conflicts`, `written`,
+`imported`, `recovered`, `last_error`). Each server keeps
+`.locks/<db>.sync-<pid>-<n>.json` next to the database for `seogo doctor`. The
+call log has every sync (`"event": "apply"`, `"job": "memory_sync"`, reason,
+changes written, `ms`, `conflicts`) and, inside calls, the steps `memory.pull`
+(other writers' rows picked up) and `memory.pending_file` (the pending-file
+write).
+
+**Risk of losing writes, and what limits it.** A change lives in memory until
+the next sync. So that a server that is killed (Task Manager, `kill -9`,
+stopping the seogow task, a crash) or loses power does not lose it, every
+change is first appended to `.locks/<db>.pending-<pid>-<n>.jsonl` and flushed
+to disk (`fsync`) before the write call returns; the file is emptied after
+each sync. The next server start writes the rows of pending files whose server
+is gone (later `updated` wins, so a newer command-line write is kept) and
+deletes them; `seogo doctor` reports them meanwhile. What remains:
+
+- Until a server starts again, other readers of the file (the command line,
+  `seogo export`, git) do not see a killed server's last changes.
+- A disk that loses data it reported as written (no power-loss protection),
+  or a pending file deleted by hand, loses those changes.
+- Another server does not see this server's changes until its next sync (at
+  most `max_delay_ms`, 30 s); a command-line write is seen by the server at
+  its next idle time (or its next write call).
+- Two servers changing the same row between syncs: the later `updated` wins,
+  the other change is overwritten (counted in `conflicts`). Memory updates are
+  rare and usually append-only, so this is rare too.
+- Commit or copy the database only while no server holds unwritten changes
+  (`seogo doctor`: 0 waiting), or stop the server first; as before, export to
+  Markdown before `seogo sync`.
+
+`immediate` has none of these delays; choose it when other programs read the
+database file while the server runs.
+
 ### 2.10 Server runtime
 
 - Transports: Streamable HTTP on `127.0.0.1` (shared, one per machine and workspace) and stdio

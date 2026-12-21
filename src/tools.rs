@@ -357,9 +357,20 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             ),
         });
     }
-    Ok(
-        json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64, "local_config": crate::util::display_path(&local)}),
-    )
+    let mut out = json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64, "local_config": crate::util::display_path(&local)});
+    if let Some(sync) = ws.memory_sync_status() {
+        out["memory_sync"] = sync;
+    }
+    Ok(out)
+}
+
+/// Add the memory store's sync state (pending writes, last write to the
+/// file, conflicts) to a write answer, when the store writes to its file later.
+fn with_sync(svc: &crate::memory::MemoryService, mut v: Value) -> Value {
+    if let Some(s) = svc.backend.sync_status() {
+        v["memory_sync"] = s;
+    }
+    v
 }
 
 // ---------- memory ----------
@@ -477,7 +488,7 @@ pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
     }
     svc.insert(&item)?;
     ws.invalidate();
-    Ok(json!({"item": item, "target": target}))
+    Ok(with_sync(&svc, json!({"item": item, "target": target})))
 }
 
 /// Wait up to `wait` for the owner's memory lock and let it go again: lets a
@@ -501,7 +512,7 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool) -> Res
         return Ok(json!({"dry_run": true, "mode": svc.update_mode, "item": new, "archived": old}));
     }
     ws.invalidate();
-    Ok(json!({"item": new, "archived": old}))
+    Ok(with_sync(&svc, json!({"item": new, "archived": old})))
 }
 
 pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool) -> Result<Value, String> {
@@ -511,7 +522,7 @@ pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool) -> R
         return Ok(json!({"dry_run": true, "would_archive": item}));
     }
     ws.invalidate();
-    Ok(json!({"archived": item}))
+    Ok(with_sync(&svc, json!({"archived": item})))
 }
 
 pub fn memory_list(ws: &Workspace, owner: Option<&str>, f: &ListFilter) -> Result<Value, String> {
