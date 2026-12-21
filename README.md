@@ -1,5 +1,7 @@
 # seogo
 
+**English** | [한국어](README.ko.md)
+
 **A general-purpose context server, multi-persona manager and LLM wiki over plain files — served to agents over MCP.**
 
 > Status: pre-release (0.1). Interfaces may still change.

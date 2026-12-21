@@ -13,6 +13,8 @@ Thanks for helping. A few rules keep this public repository safe and the code si
 4. Put private names you must never commit in `.leak-denylist.txt` (git-ignored) or point
    `SEOGO_LEAK_DENYLIST` at a file. `seogo aliases --type <persona type>` prints the aliases
    of a workspace for that purpose.
+5. `README.md` and `README.ko.md` say the same thing: when you change one, change the other in
+   the same commit.
 
 ## Code
 
