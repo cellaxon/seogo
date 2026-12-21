@@ -16,7 +16,9 @@ Checks (all files except LICENSE texts and Cargo.lock):
   * credentials (GitHub/OpenAI/AWS/Slack tokens, private keys)
   * e-mail addresses other than example/noreply domains
   * Hangul text outside tests/fixtures/ (the project is English; fixtures may use
-    fake CJK names for search tests)
+    fake CJK names for search tests). Two exact exceptions: the Korean README
+    README.ko.md, and the one language-switch line of README.md. Every other rule
+    still applies to both files.
   * the organisation name outside the repository URL
   * client / agent product names in the core (src/, tests/, Cargo.toml): the
     core knows no client; integrations live in docs/clients/ and adapters/
@@ -43,6 +45,9 @@ RULES = [
     ("e-mail", re.compile(r"[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net|invalid)\b|users\.noreply\.github\.com\b|noreply\.)[A-Za-z0-9-]+\.[A-Za-z.]{2,}")),
 ]
 HANGUL = re.compile("[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
+HANGUL_OK_FILE = "README.ko.md"  # the exact path, not a pattern
+# README.md may hold Hangul on this exact line only: "**English** | [Korean](README.ko.md)"
+HANGUL_OK_LINE = ("README.md", "**English** | [\ud55c\uad6d\uc5b4](README.ko.md)")
 ORG_RE = re.compile(ORG, re.I)
 ORG_OK = re.compile(r"github\.com/" + ORG + r"/seogo|" + ORG.upper() + r" Inc\.")
 CLIENT_NAMES = re.compile(r"\b(?:orca|claude|codex|gemini|antigravity)\b", re.I)
@@ -148,7 +153,7 @@ def scan(rel, data, deny, findings):
         for name, rule in RULES:
             if rule.search(line):
                 findings.append((rel, n, name))
-        if HANGUL.search(line) and not fixture:
+        if HANGUL.search(line) and not fixture and rel != HANGUL_OK_FILE and (rel, line) != HANGUL_OK_LINE:
             findings.append((rel, n, "non-fixture Hangul"))
         if is_core(rel) and CLIENT_NAMES.search(line):
             findings.append((rel, n, "client name in core"))

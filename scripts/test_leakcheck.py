@@ -78,6 +78,36 @@ class LeakcheckTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertNotIn(KEY[:12], out)
 
+    def test_hangul_only_in_the_korean_readme_and_the_language_line(self):
+        ko = "\ud55c\uad6d\uc5b4"  # escaped so this file holds no Hangul
+        switch = f"**English** | [{ko}](README.ko.md)"
+        (self.root / "README.ko.md").write_text(f"# seogo\n\n{ko}\n", encoding="utf-8")
+        (self.root / "README.md").write_text(f"# seogo\n\n{switch}\n", encoding="utf-8")
+        code, out = leakcheck(self.root)
+        self.assertEqual(code, 0, out)
+        # any other Hangul in README.md, or a near-copy of the switch line, is still found
+        for line in (ko, switch + " ", f"**English** | [{ko}](other.md)"):
+            (self.root / "README.md").write_text(f"{switch}\n{line}\n", encoding="utf-8")
+            code, out = leakcheck(self.root)
+            self.assertEqual(code, 1, out)
+            self.assertIn("README.md:2: non-fixture Hangul", out)
+        (self.root / "README.md").write_text(f"{switch}\n", encoding="utf-8")
+        # the exemption is the exact path: no other *.ko.md file, no README.ko.md in a subfolder
+        for rel in ("CHANGELOG.ko.md", "docs/README.ko.md"):
+            p = self.root / rel
+            p.parent.mkdir(exist_ok=True)
+            p.write_text(f"{ko}\n", encoding="utf-8")
+            code, out = leakcheck(self.root)
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"{rel}:1: non-fixture Hangul", out)
+            p.unlink()
+        # the other rules still apply to README.ko.md
+        (self.root / "README.ko.md").write_text(f"{ko} {KEY}\n", encoding="utf-8")
+        code, out = leakcheck(self.root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("README.ko.md:1: credential", out)
+        self.assertNotIn("non-fixture Hangul", out)
+
 
 if __name__ == "__main__":
     unittest.main()
