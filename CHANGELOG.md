@@ -2,7 +2,7 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-22)
 
 Lookups by id or name no longer depend on which type a short id or a name
 happens to belong to. The rules are written down in

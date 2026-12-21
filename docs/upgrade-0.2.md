@@ -2,7 +2,7 @@
 
 How to replace running 0.1.x HTTP servers with 0.2.0 on a PC, what the rooms
 notice, how to check the result and how to go back. What changed is in
-[CHANGELOG.md](../CHANGELOG.md#020-unreleased); the version rules are in
+[CHANGELOG.md](../CHANGELOG.md#020-2026-12-22); the version rules are in
 [compatibility.md](compatibility.md#mixed-versions).
 
 The commands are for Windows, where `seogo setup --apply` (or `seogo service
