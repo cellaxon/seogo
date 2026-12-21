@@ -76,6 +76,12 @@ it (from the running server, or straight from the files) — ideal for a
 session-start hook. A project's room and workspace go in
 [`.seogo/client.toml`](docs/clients/client-toml.md).
 
+**5. Tell the agents** — add `[agents]` to `.seogo/setup.toml` and run
+`seogo setup --apply`: the workspace's `AGENTS.md` gets seogo's rules for every
+agent (preparing a room, tools and write rights, approvals, server failures,
+memory), and later versions update the sections nobody edited. `seogo doctor`
+flags tool names that changed. See [docs/agents-md.md](docs/agents-md.md).
+
 seogo loads a folder of Markdown, JSONL, TOML and YAML files into an in-memory graph and lets
 agents fetch exactly the context they need in one call. The files stay the source of truth.
 

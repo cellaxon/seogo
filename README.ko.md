@@ -76,6 +76,12 @@ claude mcp add --scope project --transport http seogo "http://127.0.0.1:47821/mc
 프로젝트의 룸과 워크스페이스는
 [`.seogo/client.toml`](docs/clients/client-toml.md)에 적습니다.
 
+**5. 에이전트에게 알리기** — `.seogo/setup.toml`에 `[agents]`를 넣고
+`seogo setup --apply`를 실행하면 워크스페이스의 `AGENTS.md`에 모든 에이전트가 따를
+seogo 규칙(룸 준비, 도구와 쓰기 권한, 승인, 서버 장애, 기억)이 들어가고, 이후 버전은
+아무도 고치지 않은 절만 갱신합니다. `seogo doctor`는 바뀐 도구 이름을 알려 줍니다.
+[docs/agents-md.md](docs/agents-md.md)를 보세요.
+
 seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의 그래프로 읽어 들이고,
 에이전트가 필요한 컨텍스트를 한 번의 호출로 정확히 가져가게 합니다. 원본은 언제나 파일입니다.
 
