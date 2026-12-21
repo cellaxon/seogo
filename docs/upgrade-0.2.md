@@ -92,15 +92,16 @@ run the server in a terminal to see its error:
 
 ### What the rooms notice
 
-- Between stop and start (normally 1 to 3 s; loading a workspace of a few
-  hundred nodes takes well under a second) calls fail with a connection
+- Between stop and start (normally 1 to 3 s; a workspace of about 430 nodes
+  was answering again 1.4 s after its server was stopped) calls fail with a connection
   error. A call that was running when the server stopped fails the same way;
   a read can simply be repeated. A write that was cut off either finished
   or was rolled back by the transaction layer (the next server start
   recovers its journal); repeat it with `dry_run` first to see which.
-- MCP sessions live in the server's memory, so they end with it. A client
-  that follows the MCP specification opens a new session on the next call by
-  itself. A client that does not keeps failing until it reconnects (Claude
+- MCP sessions live in the server's memory, so they end with it: the new
+  server answers a request with an old session id with HTTP 404 `Session not
+  found`. A client that follows the MCP specification opens a new session on
+  the next call by itself. A client that does not keeps failing until it reconnects (Claude
   Code: `/mcp`, then reconnect `seogo`; other clients: restart the session).
 - Rooms whose `AGENTS.md` has the seogo outage rules (from
   [agents-md.md](agents-md.md)) handle the gap as a server outage: check
