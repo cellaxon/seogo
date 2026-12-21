@@ -26,16 +26,18 @@ seogo never rewrites this section.
 - **Workspace notes**: <WORKSPACE_DOC> (where this workspace documents its seogo setup).
 <!-- seogo:agents end id=values -->
 
-<!-- seogo:agents begin id=room-prep v=1 -->
+<!-- seogo:agents begin id=room-prep v=2 -->
 ## Preparing a room with seogo {#seogo-room-prep}
 
 seogo serves this workspace's files (people, rooms, memory, wiki) over MCP.
 The files are the source of truth; seogo reads them and writes them only in
 the ways described below.
 
-1. When a session starts, and the seogo tools are available, call
-   `context_bundle` once with the bundle and the room this session is for
-   (`id` = the room name). Prepare from its answer before reading any file.
+1. When a session starts, call `workspace_ping` once with a short time limit
+   (a few seconds). It loads nothing; if it times out or fails, follow
+   "When the seogo server fails". Otherwise call `context_bundle` once with
+   the bundle and the room this session is for (`id` = the room name).
+   Prepare from its answer before reading any file.
 2. If the answer ends with a `<!-- seogo: truncated ... offset=N -->` note,
    call again with `offset=N` until nothing is left (`max_bytes=0` asks for
    everything at once).
@@ -48,11 +50,12 @@ the ways described below.
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->
 
-<!-- seogo:agents begin id=tools v=1 -->
+<!-- seogo:agents begin id=tools v=2 -->
 ## seogo tools and write rights {#seogo-tools}
 
-- **Read**: `workspace_types` (types, relations, bundles), `node_get` (one
-  node by `id`, several by `ids`), `node_query`, `node_search`,
+- **Read**: `workspace_ping` (is the server up; loads nothing),
+  `workspace_types` (types, relations, bundles), `node_get` (one node by
+  `id`, several by `ids`), `node_query`, `node_search`,
   `node_related`, `context_bundle`, `workspace_check`.
 - **Memory**: `memory_add`, `memory_update`, `memory_forget`, `memory_list`,
   `memory_search`.
@@ -103,22 +106,34 @@ the code changes too: start again from the dry run. When the workspace uses
 terminal first.
 <!-- seogo:agents end id=confirm -->
 
-<!-- seogo:agents begin id=outage v=1 -->
+<!-- seogo:agents begin id=outage v=2 -->
 ## When the seogo server fails {#seogo-outage}
 
-If a seogo tool does not answer, times out or the tools are missing:
+If `workspace_ping` or any other seogo tool times out, fails, or the tools
+are missing:
 
-- Keep the conversation going by reading the files directly, and tell the
-  **Home room** once, briefly.
-- Write memory only with the command line, which does not need the server:
-  `seogo memory add --owner <id> --text <fact> --tags <tag> --room <room> --actor <name>`
-  (a write room adds `--room-token`). If that fails too, do not write the
-  memory: hand the line to the Home room to record later.
-- Never edit files that seogo writes (people documents, memory files, event
-  logs) by hand to work around the failure. A hand-edited file is left out
-  of seogo's automatic commit and has to be sorted out by a person.
-- Do not retry a failed write in a loop. `seogo doctor` shows what is wrong
-  on this PC; leave fixing it to a person.
+1. Record it once with one line (no tokens, codes or texts in it):
+   `seogo log-incident --tool <tool> --room <room> --kind timeout` (or
+   `--kind error`; an optional one-line `--note` of at most 200 characters).
+   Then tell the **Home room** once, briefly.
+2. Keep the conversation going from the files: `seogo bundle --direct --room <room>`
+   prints the room's bundle without the server; `seogo get`, `seogo query`
+   and `seogo search` read the files too. Do not retry the same call in a loop.
+3. Write memory only with the command line, which does not need the server:
+   `seogo memory add --owner <id> --text <fact> --tags <tag> --room <room> --actor <name>`
+   (a write room adds `--room-token`).
+   - Exit code 2 with `"queued": true`: the entry is kept and written later
+     (by the next server start or `seogo memory pending --apply`). Do not
+     add it again.
+   - Exit code 1: the entry was refused (secret, owner, tag or duplicate);
+     fix it or leave it, do not queue it by hand.
+   - If the command itself cannot run, do not write the memory: hand the
+     line to the Home room to record later.
+4. Never edit files that seogo writes (people documents, memory files, event
+   logs) by hand to work around the failure. A hand-edited file is left out
+   of seogo's automatic commit and has to be sorted out by a person.
+5. `seogo doctor` shows queued memories, incidents and skipped commits on
+   this PC; leave fixing the server to a person.
 <!-- seogo:agents end id=outage -->
 
 <!-- seogo:agents begin id=memory v=1 -->

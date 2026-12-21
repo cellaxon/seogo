@@ -19,10 +19,10 @@ one file serves every agent and every PC.
 | id | heading anchor | what it says |
 |---|---|---|
 | `values` | `{#seogo-values}` | Your values: the approver, the home room, the write rooms, the id form, where your setup is documented. Written once, never updated. |
-| `room-prep` | `{#seogo-room-prep}` | Prepare a session with one `context_bundle` call; tools before files. |
+| `room-prep` | `{#seogo-room-prep}` | Check the server with `workspace_ping`, then prepare with one `context_bundle` call; tools before files. |
 | `tools` | `{#seogo-tools}` | Every tool by name, targets and bodies, write rights, room tokens. |
 | `confirm` | `{#seogo-confirm}` | Gated writes: dry run, the approver's explicit approval, then `confirm`. |
-| `outage` | `{#seogo-outage}` | When the server fails: read files, write memory on the command line, never hand-edit seogo's files. |
+| `outage` | `{#seogo-outage}` | When the server fails: `seogo log-incident`, `seogo bundle --direct`, memory on the command line (exit 2 = queued, do not add again), never hand-edit seogo's files. See [server-outage.md](server-outage.md). |
 | `memory` | `{#seogo-memory}` | When and how to record memory; never delete. |
 
 The other sections refer to the values ("the **Approver**", "the **Home
@@ -35,7 +35,7 @@ pick them by id.
 ## Markers
 
 ```markdown
-<!-- seogo:agents begin id=tools v=1 sha=0ff8e4c3251b -->
+<!-- seogo:agents begin id=tools v=2 sha=1b8c79781a57 -->
 ## seogo tools and write rights {#seogo-tools}
 ...
 <!-- seogo:agents end id=tools -->

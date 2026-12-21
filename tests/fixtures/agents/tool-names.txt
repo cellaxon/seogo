@@ -28,4 +28,5 @@ wiki_page_get
 wiki_page_list
 wiki_page_update
 workspace_check
+workspace_ping
 workspace_types
