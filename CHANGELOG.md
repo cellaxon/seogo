@@ -99,6 +99,16 @@ happens to belong to. The rules are written down in
     last time).
   - `seogo doctor` items `pending memory`, `commit skipped` and
     `incidents` (last 7 days).
+- An AGENTS.md template ([templates/AGENTS.md](templates/AGENTS.md),
+  [docs/agents-md.md](docs/agents-md.md)): the workspace-independent seogo
+  rules (preparing a room, tools and write rights, approvals, server
+  failures, memory) as marked sections. With `[agents]` in
+  `.seogo/setup.toml`, `seogo setup` lists missing, outdated and edited
+  sections, and `--apply` adds missing ones and replaces only the ones
+  nobody edited (edited ones are shown as a diff). `seogo doctor` reports
+  old or unknown tool names in `AGENTS.md` with their replacements,
+  sections behind this seogo and unfilled values. A setup.toml with
+  `[agents]` needs this seogo or newer.
 - `node_related` takes an optional `related_type`: only nodes of that type
   are returned, while the walk still passes through nodes of other types
   (with `depth: 2` a person reaches the other members of their rooms). An

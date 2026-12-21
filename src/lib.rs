@@ -1,6 +1,7 @@
 //! seogo: a general-purpose context server, multi-persona manager and LLM wiki
 //! over plain files, served over MCP.
 
+pub mod agents;
 pub mod approval;
 pub mod bundle;
 pub mod calllog;

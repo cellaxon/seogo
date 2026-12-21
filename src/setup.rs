@@ -44,6 +44,21 @@ pub struct Setup {
     pub schedule: Option<ScheduleSetup>,
     #[serde(default)]
     pub resources: ResourcePolicy,
+    /// Keep the seogo sections of the agent instructions file current.
+    #[serde(default)]
+    pub agents: Option<AgentsSetup>,
+}
+
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct AgentsSetup {
+    /// Workspace-relative file ("AGENTS.md").
+    #[serde(default = "default_agents_file")]
+    pub file: String,
+}
+
+fn default_agents_file() -> String {
+    crate::agents::DEFAULT_FILE.into()
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]
@@ -173,6 +188,9 @@ pub fn load(root: &Path) -> Result<Option<Setup>, String> {
         if sc.runner == "command" && (sc.check.is_empty() || sc.register.is_empty()) {
             return Err(format!("{SETUP_FILE}: schedule with runner = \"command\" needs check and register"));
         }
+    }
+    if let Some(a) = &s.agents {
+        crate::agents::check_file_name(&a.file).map_err(|e| format!("{SETUP_FILE}: {e}"))?;
     }
     for c in &s.clients {
         if c.check.is_empty() || c.register.is_empty() {
@@ -924,6 +942,12 @@ pub fn doctor(ws: &Workspace) -> Value {
         });
     }
     outage_items(ws, &cfg, &mut items);
+    // agent instructions: the [agents] file, else an AGENTS.md that is there
+    let (agents_file, managed) = match setup.as_ref().and_then(|s| s.agents.as_ref()) {
+        Some(a) => (a.file.clone(), true),
+        None => (crate::agents::DEFAULT_FILE.to_string(), false),
+    };
+    items.extend(crate::agents::doctor_items(&ws.root, &agents_file, managed, &crate::server::Seogo::tool_names()));
     let Some(setup) = setup else {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));
         return finish_doctor(items);
@@ -1221,6 +1245,9 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
         if ch.is_empty() { "current".into() } else { format!("update the seogo block in {}", ch.join(", ")) },
         &mut || ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", "))),
     );
+    if let Some(a) = &setup.agents {
+        agents_action(ws, &a.file, apply, &mut actions);
+    }
     // server token
     let tok = crate::perms::expand(&cfg.server.token_file);
     let has = Path::new(&tok).is_file();
@@ -1299,6 +1326,34 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     }
     let failed = actions.iter().any(|a| a["status"] == "failed");
     Ok(json!({"ok": !failed, "applied": apply, "actions": actions}))
+}
+
+/// The seogo sections of the agent instructions file: missing and untouched
+/// outdated sections are written with --apply; edited ones are only shown.
+fn agents_action(ws: &Workspace, file: &str, apply: bool, actions: &mut Vec<Value>) {
+    let plan = match crate::agents::plan(&ws.root, file) {
+        Ok(p) => p,
+        Err(e) => {
+            actions.push(json!({"step": file, "status": "failed", "detail": e}));
+            return;
+        }
+    };
+    let (status, detail) = match (&plan.new_text, apply) {
+        (None, _) => ("ok", plan.summary()),
+        (Some(_), false) => ("would", plan.summary()),
+        (Some(_), true) => match crate::agents::apply(&ws.root, file) {
+            Ok(p) => ("done", p.summary()),
+            Err(e) => ("failed", e),
+        },
+    };
+    actions.push(json!({"step": file, "status": status, "detail": detail, "sections": plan.to_json()["sections"]}));
+    if plan.count(crate::agents::Status::Modified) > 0 {
+        actions.push(json!({
+            "step": format!("{file} edited sections"),
+            "status": "manual",
+            "detail": "sections edited by hand are never replaced; compare each section's `diff` (your text -> this seogo's template) and merge by hand",
+        }));
+    }
 }
 
 fn act(actions: &mut Vec<Value>, apply: bool, step: &str, needed: bool, detail: String, f: &mut dyn FnMut() -> Result<String, String>) {

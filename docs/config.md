@@ -478,6 +478,7 @@ recorded steps again.
 | `clients` | array of tables | `[]` | Client registrations (below). |
 | `schedule` | table | none | Daily `seogo commit` (below). |
 | `resources` | table | see below | Storage rules for heavy files and the mirror. |
+| `agents` | table | none | Keep the seogo sections of the agent instructions file current: `file` (workspace-relative, default `"AGENTS.md"`). `seogo setup` adds missing sections and replaces unedited old ones; edited sections are only shown as a diff. See [agents-md.md](agents-md.md). |
 
 `[server]`:
 

@@ -1,0 +1,142 @@
+# Agent instructions (AGENTS.md)
+
+seogo serves the files; the agents that use it learn how from the workspace's
+agent instructions file, usually `AGENTS.md`. Most agents read that file
+(some read another name; any Markdown file works). seogo ships the
+workspace-independent part of it as a template, [templates/AGENTS.md](../templates/AGENTS.md),
+and keeps it current:
+
+- `seogo setup` adds the template's sections to your file and later updates
+  the sections nobody edited.
+- `seogo doctor` reports tool names that changed or do not exist, sections
+  that are behind this seogo, and values still to fill in.
+
+The template names no company, person, client, operating system or path, so
+one file serves every agent and every PC.
+
+## Sections
+
+| id | heading anchor | what it says |
+|---|---|---|
+| `values` | `{#seogo-values}` | Your values: the approver, the home room, the write rooms, the id form, where your setup is documented. Written once, never updated. |
+| `room-prep` | `{#seogo-room-prep}` | Check the server with `workspace_ping`, then prepare with one `context_bundle` call; tools before files. |
+| `tools` | `{#seogo-tools}` | Every tool by name, targets and bodies, write rights, room tokens. |
+| `confirm` | `{#seogo-confirm}` | Gated writes: dry run, the approver's explicit approval, then `confirm`. |
+| `outage` | `{#seogo-outage}` | When the server fails: `seogo log-incident`, `seogo bundle --direct`, memory on the command line (exit 2 = queued, do not add again), never hand-edit seogo's files. See [server-outage.md](server-outage.md). |
+| `memory` | `{#seogo-memory}` | When and how to record memory; never delete. |
+
+The other sections refer to the values ("the **Approver**", "the **Home
+room**"), so you fill in your names once in `values` and the rest stays
+exactly as seogo wrote it. Put your own rules outside the seogo sections:
+seogo never touches text outside its markers. Because the headings carry
+`{#anchor}` ids, a bundle that reads `AGENTS.md` as a `sections` source can
+pick them by id.
+
+## Markers
+
+```markdown
+<!-- seogo:agents begin id=tools v=2 sha=1b8c79781a57 -->
+## seogo tools and write rights {#seogo-tools}
+...
+<!-- seogo:agents end id=tools -->
+```
+
+- `id` names the section; `v` is its template version.
+- `sha` is the hash of the text seogo wrote (12 hex digits of SHA-256 over the
+  body, with `\n` newlines and trailing spaces removed). It tells seogo
+  whether you edited the section since.
+- A file copied by hand from the template has no `sha`; seogo counts such a
+  section as unedited when its text matches the template, and adds the `sha`.
+
+## Setting it up
+
+1. Add to `.seogo/setup.toml` (committed, so every clone does the same):
+
+   ```toml
+   [agents]
+   file = "AGENTS.md"   # the default; any workspace-relative path
+   ```
+
+2. `seogo setup` shows the plan. For the agent file it lists each section as
+   `missing`, `outdated`, `modified`, `current`, `values` or `retired`, and
+   prints a diff for each modified one. Nothing is written.
+3. `seogo setup --apply` (after you confirm, or with `--yes`):
+   - no file: writes the whole template;
+   - a file without seogo sections: appends them at the end, after your text;
+   - `missing` sections: appended; `outdated` sections (unedited, older
+     text): replaced; `current` sections with an old marker: marker refreshed;
+   - `modified` sections: never replaced. The plan's `diff` shows your text
+     against this seogo's template; merge by hand what you want. To take the
+     template text, delete the section (markers included) and run
+     `seogo setup --apply` again;
+   - `values`: never touched after it was written;
+   - `retired` (a section this seogo no longer ships): left alone; delete it
+     when you no longer need it.
+
+   The file keeps its newline style (CRLF stays CRLF) and its other text byte
+   for byte. Commit the change like any other edit.
+4. Fill in the `<...>` placeholders of the `values` section.
+
+Markers seogo cannot read (a begin without an end, a section twice, nested
+sections) stop the plan with the line number; nothing is written until they
+are fixed by hand.
+
+## seogo doctor
+
+`seogo doctor` checks the `[agents]` file, or `AGENTS.md` when there is no
+`[agents]` table (then only if the file exists, and without asking for the
+seogo sections):
+
+- **Tool names**: code spans such as `` `node_get` ``, `` `node_end:purge` ``
+  or `` `node_get(...)` `` are compared with the tools this seogo serves. An
+  old name is reported with its replacement (`` `bundle` `` is now
+  `context_bundle`); a name with a tool prefix (`node_`, `memory_`, `wiki_`,
+  `resource_`, `workspace_`, `context_`) that is no tool is reported as
+  unknown. A name that could be a word or a config key (`get`, `node_type`)
+  counts only as a call, with a variant, or on a line about tools (one that
+  says "tool" or names a current tool). Lines that mention a rename or an
+  "old name", and an old name on a line that also names its replacement,
+  are skipped, so a migration note does not warn.
+- **Sections**: sections behind this seogo, missing sections (with
+  `[agents]`), sections edited by hand, retired sections.
+- **Values**: placeholders left in the `values` section.
+
+The tools are the ones this seogo binary serves: run `seogo doctor` with the
+same seogo that runs the server.
+
+## Tool renames
+
+When a tool is renamed, seogo keeps the old name in one table
+(`TOOL_RENAMES` in `src/agents.rs`) that `seogo doctor` uses to say what to
+write instead:
+
+| old name | now |
+|---|---|
+| `list_types` | `workspace_types` |
+| `get` | `node_get` |
+| `get_many` | `node_get` with `ids` |
+| `query` | `node_query` |
+| `search` | `node_search` |
+| `related` | `node_related` |
+| `bundle` | `context_bundle` |
+| `check` | `workspace_check` |
+| `node_replace` | `node_update` with `replace=true` |
+| `node_delete` | `node_end` |
+
+The confirmation gates in `[permissions] confirm` have their own old names
+(`seogo check` warns about them; see [config.md](config.md)).
+
+For seogo developers: the tool names come from the server's tool router, and
+`tests/agents.rs` fails when the template, the rename table, the gates or the
+docs disagree with it. The tool list and the section versions are locked in
+`tests/fixtures/agents/`; a rename or a template edit fails CI until the
+template, `TOOL_RENAMES` and the section `v` are updated and the lock is
+refreshed with `SEOGO_BLESS=1 cargo test --test agents`.
+
+## Languages
+
+The template is English, like the rest of seogo. Agents follow English
+instructions whatever language they speak in. A workspace that wants the
+rules in another language can translate a section in place: seogo then
+reports it as edited, keeps it, and shows the English changes of later
+versions as a diff to carry over.
