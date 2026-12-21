@@ -736,6 +736,14 @@ impl Seogo {
         self.via
     }
 
+    /// Every tool this seogo serves (before any role hides some), sorted.
+    /// The one source of the current tool names (see `agents`).
+    pub fn tool_names() -> Vec<String> {
+        let mut names: Vec<String> = Self::tool_router().list_all().into_iter().map(|t| t.name.to_string()).collect();
+        names.sort();
+        names
+    }
+
     /// Reads need the "read" group in the caller's role: the role of the room
     /// the connection is bound to, or the default role.
     fn read(&self, node_type: Option<&str>) -> Result<(), String> {

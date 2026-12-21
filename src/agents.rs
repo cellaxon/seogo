@@ -1,0 +1,539 @@
+//! The seogo sections of a workspace's agent instructions file (AGENTS.md).
+//!
+//! `templates/AGENTS.md` holds sections between marker comments:
+//!
+//! ```text
+//! <!-- seogo:agents begin id=tools v=2 sha=0123456789ab -->
+//! ## seogo tools and write rights {#seogo-tools}
+//! ...
+//! <!-- seogo:agents end id=tools -->
+//! ```
+//!
+//! `v` is the section's template version; `sha` is written by seogo and is
+//! the hash of the body it wrote, so a later seogo can tell an untouched
+//! section (replaced by a newer version) from an edited one (reported with a
+//! diff, never replaced). Text outside the markers is never changed. The
+//! `values` section holds the workspace's own values and is written once.
+//!
+//! The current tool names come from the server's tool router; [`TOOL_RENAMES`]
+//! is the one table of old names, used by `seogo doctor` to say what an old
+//! name became. The tests keep the template, this table and the tool list in
+//! step.
+
+use regex::Regex;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::LazyLock;
+
+/// The template, as shipped with this seogo.
+pub const TEMPLATE: &str = include_str!("../templates/AGENTS.md");
+
+/// The section seogo writes once and never replaces.
+pub const VALUES_SECTION: &str = "values";
+
+/// The file `[agents]` manages when it names none.
+pub const DEFAULT_FILE: &str = "AGENTS.md";
+
+/// Tool names that were renamed: (old name, current tool, how to call it).
+/// Add a line here whenever a tool is renamed, and bump the version of the
+/// template sections that name it.
+pub const TOOL_RENAMES: &[(&str, &str, &str)] = &[
+    ("list_types", "workspace_types", ""),
+    ("get", "node_get", ""),
+    ("get_many", "node_get", "with ids"),
+    ("query", "node_query", ""),
+    ("search", "node_search", ""),
+    ("related", "node_related", ""),
+    ("bundle", "context_bundle", ""),
+    ("check", "workspace_check", ""),
+    ("node_replace", "node_update", "with replace=true"),
+    ("node_delete", "node_end", ""),
+];
+
+/// Prefixes of tool names: an unknown name with one of them is reported.
+const TOOL_FAMILIES: &[&str] = &["workspace_", "node_", "context_", "memory_", "resource_", "wiki_"];
+
+static BEGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!-- seogo:agents begin id=([a-z0-9-]+) v=([0-9]+)(?: sha=([0-9a-f]+))? -->\s*$").unwrap());
+static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!-- seogo:agents end id=([a-z0-9-]+) -->\s*$").unwrap());
+/// A code span holding one name, optionally `name:variant` or `name(...)`.
+static CODE_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([a-z][a-z0-9_]*)(:[a-z]+)?(\([^`]*\))?`").unwrap());
+static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[A-Z][A-Z0-9_]+>").unwrap());
+
+/// One marked section of a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub id: String,
+    pub v: u32,
+    pub sha: Option<String>,
+    /// The lines between the markers, joined with '\n', without a trailing newline.
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Part {
+    Text(String),
+    Section(Section),
+}
+
+/// A file split into free text and marked sections (newlines normalized).
+#[derive(Debug, Clone)]
+pub struct Doc {
+    parts: Vec<Part>,
+}
+
+impl Doc {
+    pub fn parse(text: &str) -> Result<Doc, String> {
+        let text = text.replace("\r\n", "\n");
+        let mut parts = Vec::new();
+        let mut free = String::new();
+        // (id, version, sha, body lines, line of the begin marker)
+        type Open<'a> = (String, u32, Option<String>, Vec<&'a str>, usize);
+        let mut open: Option<Open> = None;
+        let mut seen = std::collections::HashSet::new();
+        for (n, line) in text.split_inclusive('\n').enumerate() {
+            let bare = line.trim_end_matches('\n');
+            if let Some(c) = BEGIN.captures(bare) {
+                if let Some((id, ..)) = &open {
+                    return Err(format!("line {}: a section begins inside section {id}", n + 1));
+                }
+                let id = c[1].to_string();
+                if !seen.insert(id.clone()) {
+                    return Err(format!("line {}: section {id} appears twice", n + 1));
+                }
+                let v = c[2].parse().map_err(|_| format!("line {}: bad version", n + 1))?;
+                if !free.is_empty() {
+                    parts.push(Part::Text(std::mem::take(&mut free)));
+                }
+                open = Some((id, v, c.get(3).map(|m| m.as_str().to_string()), Vec::new(), n + 1));
+            } else if let Some(c) = END.captures(bare) {
+                let Some((id, v, sha, body, _)) = open.take() else {
+                    return Err(format!("line {}: section end {} without a begin", n + 1, &c[1]));
+                };
+                if c[1] != id {
+                    return Err(format!("line {}: section {id} ends as {}", n + 1, &c[1]));
+                }
+                parts.push(Part::Section(Section { id, v, sha, body: body.join("\n") }));
+                // the end marker's newline belongs to the section
+            } else if let Some((.., body, _)) = open.as_mut() {
+                body.push(bare);
+            } else if bare.contains("seogo:agents") && bare.trim_start().starts_with("<!--") && bare.trim_end().ends_with("-->") {
+                return Err(format!("line {}: a seogo:agents marker seogo cannot read", n + 1));
+            } else {
+                free.push_str(line);
+            }
+        }
+        if let Some((id, .., at)) = open {
+            return Err(format!("line {at}: section {id} has no end marker"));
+        }
+        if !free.is_empty() {
+            parts.push(Part::Text(free));
+        }
+        Ok(Doc { parts })
+    }
+
+    pub fn sections(&self) -> impl Iterator<Item = &Section> {
+        self.parts.iter().filter_map(|p| match p {
+            Part::Section(s) => Some(s),
+            Part::Text(_) => None,
+        })
+    }
+
+    pub fn section(&self, id: &str) -> Option<&Section> {
+        self.sections().find(|s| s.id == id)
+    }
+
+    /// The text with '\n' newlines; sections carry their sha.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for p in &self.parts {
+            match p {
+                Part::Text(t) => out.push_str(t),
+                Part::Section(s) => {
+                    let sha = s.sha.clone().unwrap_or_else(|| sha(&s.body));
+                    out.push_str(&format!("<!-- seogo:agents begin id={} v={} sha={sha} -->\n", s.id, s.v));
+                    if !s.body.is_empty() {
+                        out.push_str(&s.body);
+                        out.push('\n');
+                    }
+                    out.push_str(&format!("<!-- seogo:agents end id={} -->\n", s.id));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The hash seogo records for a section body: 12 hex digits of SHA-256 over
+/// the body with '\n' newlines and no trailing whitespace on its lines.
+pub fn sha(body: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::digest(normalized(body).as_bytes());
+    h.iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+/// '\n' newlines, no trailing whitespace on lines or at the end.
+fn normalized(body: &str) -> String {
+    body.replace("\r\n", "\n").lines().map(str::trim_end).collect::<Vec<_>>().join("\n").trim_end().to_string()
+}
+
+fn same_body(a: &str, b: &str) -> bool {
+    normalized(a) == normalized(b)
+}
+
+/// The template's sections, in order.
+pub fn template() -> Doc {
+    Doc::parse(TEMPLATE).expect("templates/AGENTS.md has valid markers")
+}
+
+/// The whole template with section hashes, for a new file.
+pub fn render_template() -> String {
+    template().render()
+}
+
+/// What to do with one template section in a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Not in the file: added at the end.
+    Missing,
+    /// Same as this seogo's template.
+    Current,
+    /// Untouched since seogo wrote it, and the template has changed: replaced.
+    Outdated,
+    /// Edited by hand: left alone, the diff to the template is shown.
+    Modified,
+    /// The workspace's own values: written once, never replaced.
+    Values,
+    /// In the file, but this seogo's template has no such section: left alone.
+    Retired,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Missing => "missing",
+            Status::Current => "current",
+            Status::Outdated => "outdated",
+            Status::Modified => "modified",
+            Status::Values => "values",
+            Status::Retired => "retired",
+        }
+    }
+}
+
+/// One section's state: (id, status, version in the file, template version, diff).
+#[derive(Debug, Clone)]
+pub struct SectionPlan {
+    pub id: String,
+    pub status: Status,
+    pub have: Option<u32>,
+    pub want: Option<u32>,
+    /// Modified sections: the change from the file's text to the template's.
+    pub diff: Option<String>,
+}
+
+/// The plan for one file.
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub exists: bool,
+    pub sections: Vec<SectionPlan>,
+    /// The new file content (with the file's newline style), when anything changes.
+    pub new_text: Option<String>,
+}
+
+impl Plan {
+    pub fn count(&self, st: Status) -> usize {
+        self.sections.iter().filter(|s| s.status == st).count()
+    }
+
+    pub fn to_json(&self) -> Value {
+        let secs: Vec<Value> = self
+            .sections
+            .iter()
+            .map(|s| {
+                let mut v = json!({"id": s.id, "status": s.status.as_str()});
+                if let Some(h) = s.have {
+                    v["have"] = json!(h);
+                }
+                if let Some(w) = s.want {
+                    v["want"] = json!(w);
+                }
+                if let Some(d) = &s.diff {
+                    v["diff"] = json!(d);
+                }
+                v
+            })
+            .collect();
+        json!({"exists": self.exists, "changes": self.new_text.is_some(), "sections": secs})
+    }
+
+    /// One line for setup and doctor.
+    pub fn summary(&self) -> String {
+        let mut bits = Vec::new();
+        if !self.exists {
+            bits.push("create the file from the template".to_string());
+        }
+        for (st, what) in [(Status::Missing, "add"), (Status::Outdated, "update"), (Status::Modified, "edited by hand, left alone (diff shown)")] {
+            let ids: Vec<String> = self.sections.iter().filter(|s| s.status == st).map(fmt_section).collect();
+            if !ids.is_empty() && (self.exists || st != Status::Missing) {
+                bits.push(format!("{what}: {}", ids.join(", ")));
+            }
+        }
+        if bits.is_empty() { "seogo sections are current".into() } else { bits.join("; ") }
+    }
+}
+
+fn fmt_section(s: &SectionPlan) -> String {
+    match (s.have, s.want) {
+        (Some(h), Some(w)) if h != w => format!("{} (v{h} -> v{w})", s.id),
+        (_, Some(w)) => format!("{} (v{w})", s.id),
+        _ => s.id.clone(),
+    }
+}
+
+/// Compare a file's text (None: no file) with this seogo's template.
+pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
+    let tpl = template();
+    let Some(text) = text else {
+        let sections = tpl.sections().map(|s| SectionPlan { id: s.id.clone(), status: Status::Missing, have: None, want: Some(s.v), diff: None }).collect();
+        return Ok(Plan { exists: false, sections, new_text: Some(tpl.render()) });
+    };
+    let crlf = text.contains("\r\n");
+    let bom = text.starts_with('\u{feff}');
+    let mut doc = Doc::parse(text.trim_start_matches('\u{feff}'))?;
+    let mut plans = Vec::new();
+    let mut changed = false;
+    for t in tpl.sections() {
+        let Some(cur) = doc.section(&t.id).cloned() else {
+            plans.push(SectionPlan { id: t.id.clone(), status: Status::Missing, have: None, want: Some(t.v), diff: None });
+            // appended after a blank line, in template order
+            match doc.parts.last_mut() {
+                None => {}
+                Some(Part::Text(s)) => {
+                    if !s.ends_with('\n') {
+                        s.push('\n');
+                    }
+                    if !s.ends_with("\n\n") {
+                        s.push('\n');
+                    }
+                }
+                Some(Part::Section(_)) => doc.parts.push(Part::Text("\n".into())),
+            }
+            doc.parts.push(Part::Section(Section { sha: None, ..t.clone() }));
+            changed = true;
+            continue;
+        };
+        let untouched = cur.sha.as_deref().is_some_and(|s| s == sha(&cur.body));
+        let (status, diff) = if t.id == VALUES_SECTION {
+            (Status::Values, None)
+        } else if same_body(&cur.body, &t.body) {
+            if cur.v != t.v || !untouched {
+                // same text, old marker: refresh the marker only
+                set_section(&mut doc, Section { sha: None, ..t.clone() });
+                changed = true;
+            }
+            (Status::Current, None)
+        } else if untouched {
+            set_section(&mut doc, Section { sha: None, ..t.clone() });
+            changed = true;
+            (Status::Outdated, None)
+        } else {
+            (Status::Modified, Some(crate::txn::diff(Some(cur.body.as_bytes()), Some(t.body.as_bytes()))))
+        };
+        plans.push(SectionPlan { id: t.id.clone(), status, have: Some(cur.v), want: Some(t.v), diff });
+    }
+    for s in doc.sections() {
+        if tpl.section(&s.id).is_none() {
+            plans.push(SectionPlan { id: s.id.clone(), status: Status::Retired, have: Some(s.v), want: None, diff: None });
+        }
+    }
+    let new_text = changed.then(|| {
+        let mut out = doc.render();
+        if crlf {
+            out = out.replace('\n', "\r\n");
+        }
+        if bom {
+            out.insert(0, '\u{feff}');
+        }
+        out
+    });
+    Ok(Plan { exists: true, sections: plans, new_text })
+}
+
+fn set_section(doc: &mut Doc, new: Section) {
+    for p in &mut doc.parts {
+        if let Part::Section(s) = p
+            && s.id == new.id
+        {
+            *s = new;
+            return;
+        }
+    }
+}
+
+/// Check that a configured file name stays inside the workspace.
+pub fn check_file_name(file: &str) -> Result<(), String> {
+    if file.is_empty() || file.starts_with('/') || file.contains('\\') || file.split('/').any(|c| c == ".." || c.is_empty()) || Path::new(file).is_absolute() {
+        return Err(format!("agents.file {file:?} must be a workspace-relative path with '/'"));
+    }
+    Ok(())
+}
+
+/// The plan for `<root>/<file>`.
+pub fn plan(root: &Path, file: &str) -> Result<Plan, String> {
+    check_file_name(file)?;
+    let p = root.join(file);
+    let text = match std::fs::read(&p) {
+        Ok(b) => Some(String::from_utf8(b).map_err(|_| format!("{file}: not UTF-8 text"))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{file}: {e}")),
+    };
+    plan_text(text.as_deref()).map_err(|e| format!("{file}: {e}"))
+}
+
+/// Carry a plan out: write the new text (a new file must still be missing,
+/// an existing one must still hold what the plan read).
+pub fn apply(root: &Path, file: &str) -> Result<Plan, String> {
+    let plan = plan(root, file)?;
+    if let Some(text) = &plan.new_text {
+        let p = root.join(file);
+        if plan.exists {
+            crate::util::replace_file(&p, text.as_bytes())?;
+        } else {
+            if let Some(dir) = p.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| format!("{file}: {e}"))?;
+            }
+            crate::util::write_new_file(&p, text.as_bytes()).map_err(|e| format!("{file}: {e}"))?;
+        }
+    }
+    Ok(plan)
+}
+
+/// A tool name found in a text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NameUse {
+    pub line: usize,
+    pub name: String,
+    /// "current", "old" or "unknown".
+    pub kind: &'static str,
+    /// Old names: what to write instead.
+    pub instead: Option<String>,
+}
+
+/// The tool names in a text: code spans that hold exactly one name
+/// (`node_get`, `node_end:purge`, `node_get(...)`). Old names say what
+/// replaced them; names with a tool prefix (`node_`, `memory_`, ...) that are
+/// no tool are "unknown". Where a name could be a plain word or a config key
+/// (`get`, `node_type`), it counts only as a call (`get(...)`), with a
+/// variant (`x:purge`) or on a line about tools: one that says "tool" or
+/// names a current tool. Lines about renames or old names, and an old name
+/// on a line that also names its replacement, are skipped.
+pub fn scan_tool_names(text: &str, tools: &[String]) -> Vec<NameUse> {
+    let is_tool = |n: &str| tools.iter().any(|t| t == n);
+    let mut out = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let low = line.to_lowercase();
+        if low.contains("rename") || low.contains("old name") {
+            continue;
+        }
+        let spans: Vec<regex::Captures> = CODE_NAME.captures_iter(line).collect();
+        let tool_line = low.contains("tool") || spans.iter().any(|c| is_tool(&c[1]));
+        for c in spans {
+            let name = &c[1];
+            let sure = c.get(2).is_some() || c.get(3).is_some() || tool_line;
+            if is_tool(name) {
+                out.push(NameUse { line: n + 1, name: name.into(), kind: "current", instead: None });
+            } else if let Some((_, new, how)) = TOOL_RENAMES.iter().find(|(old, ..)| *old == name) {
+                // a line that names the replacement too documents the rename
+                let documents = line.contains(&format!("`{new}`"));
+                if (name.contains('_') || sure) && !documents {
+                    let instead = if how.is_empty() { (*new).to_string() } else { format!("{new} {how}") };
+                    out.push(NameUse { line: n + 1, name: name.into(), kind: "old", instead: Some(instead) });
+                }
+            } else if sure && TOOL_FAMILIES.iter().any(|f| name.starts_with(f) && name.len() > f.len()) {
+                out.push(NameUse { line: n + 1, name: name.into(), kind: "unknown", instead: None });
+            }
+        }
+    }
+    out
+}
+
+/// Placeholders (`<APPROVER>`) still in the values section.
+pub fn placeholders(doc: &Doc) -> Vec<String> {
+    doc.section(VALUES_SECTION).map(|s| PLACEHOLDER.find_iter(&s.body).map(|m| m.as_str().to_string()).collect()).unwrap_or_default()
+}
+
+/// `seogo doctor` items for an agent instructions file. `managed`: the file
+/// is named in `[agents]` (missing sections are then worth a warning).
+pub fn doctor_items(root: &Path, file: &str, managed: bool, tools: &[String]) -> Vec<Value> {
+    let item = |status: &str, detail: String| json!({"check": file, "status": status, "detail": detail});
+    let mut items = Vec::new();
+    let text = match std::fs::read(root.join(file)) {
+        Ok(b) => String::from_utf8_lossy(&b).to_string(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if managed {
+                items.push(item("warn", "missing; `seogo setup` shows it, `seogo setup --apply` creates it from the template".into()));
+            }
+            return items;
+        }
+        Err(e) => return vec![item("error", e.to_string())],
+    };
+    // tool names
+    let uses = scan_tool_names(&text, tools);
+    let bad: Vec<String> = uses
+        .iter()
+        .filter(|u| u.kind != "current")
+        .map(|u| match &u.instead {
+            Some(new) => format!("line {}: `{}` is an old tool name, now `{new}`", u.line, u.name),
+            None => format!("line {}: `{}` is not a seogo tool", u.line, u.name),
+        })
+        .collect();
+    let current = uses.iter().filter(|u| u.kind == "current").count();
+    if bad.is_empty() {
+        if current > 0 {
+            items.push(item("ok", format!("{current} tool name(s), all current")));
+        }
+    } else {
+        items.push(item("warn", bad.join("; ")));
+    }
+    // sections
+    let doc = match Doc::parse(&text) {
+        Ok(d) => d,
+        Err(e) => {
+            items.push(item("error", format!("seogo section markers: {e}; fix them by hand, `seogo setup` does not touch the file until then")));
+            return items;
+        }
+    };
+    if !managed && doc.sections().next().is_none() {
+        return items;
+    }
+    match plan_text(Some(&text)) {
+        Ok(p) => {
+            let behind: Vec<String> =
+                p.sections.iter().filter(|s| s.status == Status::Outdated || (s.status == Status::Modified && s.have < s.want)).map(fmt_section).collect();
+            let missing: Vec<String> = p.sections.iter().filter(|s| s.status == Status::Missing).map(fmt_section).collect();
+            let edited: Vec<String> = p.sections.iter().filter(|s| s.status == Status::Modified).map(|s| s.id.clone()).collect();
+            let retired: Vec<String> = p.sections.iter().filter(|s| s.status == Status::Retired).map(|s| s.id.clone()).collect();
+            if !behind.is_empty() {
+                items.push(item("warn", format!("template sections behind this seogo: {}; `seogo setup` shows the update", behind.join(", "))));
+            }
+            if !missing.is_empty() && managed {
+                items.push(item("warn", format!("template sections missing: {}; `seogo setup --apply` adds them", missing.join(", "))));
+            }
+            if !edited.is_empty() {
+                items.push(item("info", format!("sections edited by hand (kept; `seogo setup` shows the difference): {}", edited.join(", "))));
+            }
+            if !retired.is_empty() {
+                items.push(item("info", format!("sections this seogo no longer ships (kept): {}", retired.join(", "))));
+            }
+            if behind.is_empty() && missing.is_empty() && edited.is_empty() {
+                items.push(item("ok", "seogo sections are current".into()));
+            }
+        }
+        Err(e) => items.push(item("error", e)),
+    }
+    let ph = placeholders(&doc);
+    if !ph.is_empty() {
+        items.push(item("warn", format!("values to fill in: {}", ph.join(", "))));
+    }
+    items
+}

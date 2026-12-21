@@ -1,0 +1,147 @@
+<!--
+seogo AGENTS.md template. Every agent that reads AGENTS.md follows these
+sections; they name no client, operating system or path.
+
+`seogo setup` writes the sections between `seogo:agents begin` and
+`seogo:agents end` markers when `.seogo/setup.toml` has `[agents]`. A later
+seogo replaces a section only if nobody edited it since (the `sha` in its
+begin marker); an edited section is reported with a diff and left alone.
+Text outside the markers is yours. The `seogo-values` section is written
+once and never replaced: fill in its values there, and the other sections
+stay unedited. Guide:
+https://github.com/cellaxon/seogo/blob/main/docs/agents-md.md
+-->
+# Agent instructions
+
+<!-- seogo:agents begin id=values v=1 -->
+## seogo workspace values {#seogo-values}
+
+The other seogo sections of this file refer to these values. Fill them in;
+seogo never rewrites this section.
+
+- **Approver**: <APPROVER> (the person who approves gated changes and reads reports).
+- **Home room**: <HOME_ROOM> (the room where problems and reports go).
+- **Write rooms**: <WRITE_ROOMS> (rooms with a room token that may change people, resources and wiki pages).
+- **Owner ids**: <OWNER_ID_FORMAT> (the exact id form of memory owners and write targets, e.g. `00000001`).
+- **Workspace notes**: <WORKSPACE_DOC> (where this workspace documents its seogo setup).
+<!-- seogo:agents end id=values -->
+
+<!-- seogo:agents begin id=room-prep v=1 -->
+## Preparing a room with seogo {#seogo-room-prep}
+
+seogo serves this workspace's files (people, rooms, memory, wiki) over MCP.
+The files are the source of truth; seogo reads them and writes them only in
+the ways described below.
+
+1. When a session starts, and the seogo tools are available, call
+   `context_bundle` once with the bundle and the room this session is for
+   (`id` = the room name). Prepare from its answer before reading any file.
+2. If the answer ends with a `<!-- seogo: truncated ... offset=N -->` note,
+   call again with `offset=N` until nothing is left (`max_bytes=0` asks for
+   everything at once).
+3. When you know who will speak, call `context_bundle` again with their ids
+   in `ids` to get their documents and active memories.
+4. Use the seogo tools before reading or searching files yourself. Read files
+   directly only when the tools are missing or fail (see "When the seogo
+   server fails").
+5. Prepare again when the room's rules, people or memories change, or when
+   earlier context was lost (for example after a summary).
+<!-- seogo:agents end id=room-prep -->
+
+<!-- seogo:agents begin id=tools v=1 -->
+## seogo tools and write rights {#seogo-tools}
+
+- **Read**: `workspace_types` (types, relations, bundles), `node_get` (one
+  node by `id`, several by `ids`), `node_query`, `node_search`,
+  `node_related`, `context_bundle`, `workspace_check`.
+- **Memory**: `memory_add`, `memory_update`, `memory_forget`, `memory_list`,
+  `memory_search`.
+- **People and other nodes**: `node_create`, `node_update` (`replace=true`
+  replaces a document), `node_end`, `node_restore`, `node_suspend`,
+  `node_resume`.
+- **Resources**: `resource_register`, `resource_update`, `resource_delete`,
+  `resource_list`, `resource_get`.
+- **Wiki**: `wiki_page_get`, `wiki_page_list`, `wiki_lint`, `wiki_history`,
+  `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`.
+
+Arguments: the target is always `id` (several: `ids`), a body is `text`.
+Names and labels are for reading and finding only: write targets must be
+exact ids (see **Owner ids** under "seogo workspace values"). If a name
+matches several nodes, seogo answers with candidates and writes nothing.
+Check the `target` in a write's answer.
+
+Every write takes `room` (this room's name) and `actor` (who is speaking)
+and supports `dry_run=true`. Only the **Write rooms** may change people,
+resources and wiki pages; every other room reads and writes memory only.
+
+Room tokens: a write room proves itself with its room token. Prefer a
+connection bound to the room (the client's per-room server URL or headers);
+then seogo fills in the room by itself. Only when the connection cannot be
+bound, read the token with `seogo token --room <room>` and pass it as
+`room_token`. A token passed as an argument stays in the conversation log;
+never copy it into a file or the repository. Room tokens prevent mistakes
+and false claims; they are not a security boundary.
+<!-- seogo:agents end id=tools -->
+
+<!-- seogo:agents begin id=confirm v=1 -->
+## Changes that need approval {#seogo-confirm}
+
+Some writes need a confirmation (the workspace's `[permissions] confirm`
+list, for example `node_end` or `node_update` with `replace=true`).
+
+1. Call the tool with `dry_run=true`. The answer shows the change and a
+   confirmation code.
+2. Show the change and the code to the **Approver** and wait.
+3. Only after the Approver clearly approves this change, call again with
+   the same arguments and `confirm=<code>`.
+
+Never send `confirm` without the Approver's explicit approval, even when the
+workspace lets the code alone approve (`approval = "code"`): then this rule
+is the only safeguard. If anything in the request changes after approval,
+the code changes too: start again from the dry run. When the workspace uses
+`approval = "terminal"`, the Approver runs `seogo approve <code>` in a
+terminal first.
+<!-- seogo:agents end id=confirm -->
+
+<!-- seogo:agents begin id=outage v=1 -->
+## When the seogo server fails {#seogo-outage}
+
+If a seogo tool does not answer, times out or the tools are missing:
+
+- Keep the conversation going by reading the files directly, and tell the
+  **Home room** once, briefly.
+- Write memory only with the command line, which does not need the server:
+  `seogo memory add --owner <id> --text <fact> --tags <tag> --room <room> --actor <name>`
+  (a write room adds `--room-token`). If that fails too, do not write the
+  memory: hand the line to the Home room to record later.
+- Never edit files that seogo writes (people documents, memory files, event
+  logs) by hand to work around the failure. A hand-edited file is left out
+  of seogo's automatic commit and has to be sorted out by a person.
+- Do not retry a failed write in a loop. `seogo doctor` shows what is wrong
+  on this PC; leave fixing it to a person.
+<!-- seogo:agents end id=outage -->
+
+<!-- seogo:agents begin id=memory v=1 -->
+## Recording memory {#seogo-memory}
+
+Memory lives in seogo's memory store, one owner per entry. Older memory
+files that the store replaced are read-only.
+
+Record a memory only when:
+- the Approver asks for it,
+- the Approver decides something about that person (role, title, way of
+  speaking), or
+- that person's opinion is adopted by the Approver's decision.
+
+How:
+- `memory_add` with `id` (the owner's exact id), `text` (one confirmed fact
+  per entry), `tags`, `date` (the day it takes effect), `room` and `actor`.
+  Record it as the memory of the person the decision or opinion belongs to.
+- Never delete. A wrong entry is corrected with `memory_update` (the old
+  entry is archived); an entry that no longer holds is archived with
+  `memory_forget` and a reason.
+- Write facts, not guesses. Never write passwords, keys, codes, card or
+  account numbers; the store refuses them.
+- Do not commit. seogo's scheduled `seogo commit` commits what seogo wrote,
+  and pushing is up to a person.
+<!-- seogo:agents end id=memory -->
