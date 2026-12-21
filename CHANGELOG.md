@@ -2,11 +2,53 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.2.0 (unreleased)
 
 Lookups by id or name no longer depend on which type a short id or a name
 happens to belong to. The rules are written down in
 [DESIGN.md 2.4](docs/DESIGN.md#24-lookup-rules).
+
+### Upgrading from 0.1.x
+
+Step by step for a PC that runs HTTP servers at login:
+[docs/upgrade-0.2.md](docs/upgrade-0.2.md).
+
+- Install over 0.1.x with `install.ps1` / `install.sh` while the servers
+  run, then restart each server (Windows: `Stop-ScheduledTask` and
+  `Start-ScheduledTask` on its `seogo-<folder>-<hash>` task). A running
+  server keeps the old binary until it restarts; rooms see a few seconds
+  without an answer.
+- Clients that read `candidates` from a successful `node_get` answer must
+  read `error.candidates` from the `ambiguous` error instead (see
+  Breaking).
+- New settings are optional and their defaults need no change:
+  - `[idle]` in the per-PC local config (`quiet_ms`, `max_delay_ms`,
+    `full_check_minutes`, `watch`);
+  - `memory.sqlite_sync` in `seogo.toml` (only for the sqlite backend);
+  - `[agents]` in `.seogo/setup.toml`.
+  0.1.x refuses unknown keys, so add `memory.sqlite_sync` or `[agents]` to
+  a shared workspace only once every PC that serves or checks it runs
+  0.2.0, and set `min_seogo = "0.2.0"` in `.seogo/setup.toml` then.
+- Building from source needs Rust 1.100 or newer.
+- New per-PC files, all outside the workspace: the call log
+  (`%APPDATA%/seogo/logs`, `~/.local/state/seogo/logs`,
+  `~/Library/Logs/seogo`). Inside the workspace only git-ignored folders
+  are used (`.seogo/local/pending/`, the memory `.locks` folder).
+
+### Breaking
+
+- The minimum supported Rust version is 1.100 (was 1.89): seogo now uses the
+  `notify` crate for file watching, which needs a newer Rust, and the MSRV
+  follows the current stable release while seogo is in 0.x pre-release.
+  Prebuilt binaries are not affected. `notify` is licensed CC0-1.0, now on
+  the cargo-deny allow list.
+- `node_get` with one `id` that matches several nodes answers with an error
+  (`isError: true`, code `ambiguous`) instead of a successful
+  `{"candidates": [...]}`. The candidates, in the same shape (`type`, `id`,
+  `label`, `status`), are now in `error.candidates`, and `error.hint` says
+  what to add. Change to make: on code `ambiguous`, read `error.candidates`
+  and call again with `type` (or one candidate's `id`). `seogo get` prints
+  the error and exits with 1. Calls that matched one node answer as before.
 
 ### Added
 
@@ -30,7 +72,6 @@ happens to belong to. The rules are written down in
 - `GET /health/<token>` has a `watch` object and `seogo doctor` a `watch`
   item: watching or checking every call (and why), changes waiting, the last
   apply, overflows and errors.
-
 - A per-PC call log: every MCP tool call adds one JSON line (time, tool,
   duration, outcome, answer size, argument names with sizes, and the time
   spent in each step inside the server) to `%APPDATA%/seogo/logs` on Windows,
@@ -49,59 +90,6 @@ happens to belong to. The rules are written down in
   `seogo doctor` shows it per running server and reports changes left by a
   server that ended early. The call log has each sync (`"job": "memory_sync"`)
   and the steps `memory.pull` and `memory.pending_file`.
-
-### Changed
-
-- A server with the sqlite memory backend now loads the database into memory
-  at start, reads, writes and searches (FTS5) there, and writes only the rows
-  it changed back to the file as a job of the idle scheduler (once no call
-  came for 2 s, or at the latest 30 s after the first unwritten change; this
-  PC's `[idle]` settings), and at shutdown (stdin closed, Ctrl+C, SIGTERM,
-  console close). Rows other writers (`seogo memory add`,
-  other servers) changed are read first and kept; a row changed on both sides
-  keeps the later `updated`. Every change is first written to a small pending
-  file, so a killed server loses nothing: the next server start writes it.
-  `memory.sqlite_sync = "immediate"` keeps the earlier behaviour (every read
-  and write on the file). Command-line tools always use the file. See
-  [DESIGN.md 2.9](docs/DESIGN.md#29-memory-store-and-backends).
-
-### Breaking
-
-- The minimum supported Rust version is 1.100 (was 1.89): seogo now uses the
-  `notify` crate for file watching, which needs a newer Rust, and the MSRV
-  follows the current stable release while seogo is in 0.x pre-release.
-  Prebuilt binaries are not affected. `notify` is licensed CC0-1.0, now on
-  the cargo-deny allow list.
-- `node_get` with one `id` that matches several nodes answers with an error
-  (`isError: true`, code `ambiguous`) instead of a successful
-  `{"candidates": [...]}`. The candidates, in the same shape (`type`, `id`,
-  `label`, `status`), are now in `error.candidates`, and `error.hint` says
-  what to add. Change to make: on code `ambiguous`, read `error.candidates`
-  and call again with `type` (or one candidate's `id`). `seogo get` prints
-  the error and exits with 1. Calls that matched one node answer as before.
-
-### Fixed
-
-- `workspace_check` over stdio no longer hangs on Windows when the workspace
-  is a git repository. Its `git check-ignore` inherited the server's stdin,
-  the MCP pipe, and could block on it until the client gave up ("The
-  operation timed out."); later calls on the connection still answered. git
-  now runs with no stdin, captured output and a 10 s limit, and a git error
-  is a warning instead of a wrong answer. Hooks no longer inherit the
-  server's stdout either (in a stdio server it is the MCP channel).
-- An id that several types share (a room `08` and a team `08`) is ambiguous
-  even when only one of them also has it as an alias; before, the alias step
-  could pick one of them without saying so (for example a resource and a
-  room with the same id gave the room).
-- Ambiguity errors name each candidate by type and id and say how to pick
-  one: "give type (team or room)" when the candidates differ in type, else
-  "use the id of one". Before, a room and a team with the same name were
-  listed as two identical labels, and the hint asked for the exact id, which
-  both share. `node_get` (also with `ids`) and `node_related` add
-  `candidates` and a matching `hint` to the error object; write tools give
-  the same message.
-
-### Added
 
 - Working through a slow or stuck server
   ([docs/server-outage.md](docs/server-outage.md)):
@@ -139,6 +127,42 @@ happens to belong to. The rules are written down in
   unique across types.
 - `node_get` and `node_related` describe `type` in their input schema as the
   way to pick between nodes that share an id or a name.
+
+### Changed
+
+- A server with the sqlite memory backend now loads the database into memory
+  at start, reads, writes and searches (FTS5) there, and writes only the rows
+  it changed back to the file as a job of the idle scheduler (once no call
+  came for 2 s, or at the latest 30 s after the first unwritten change; this
+  PC's `[idle]` settings), and at shutdown (stdin closed, Ctrl+C, SIGTERM,
+  console close). Rows other writers (`seogo memory add`,
+  other servers) changed are read first and kept; a row changed on both sides
+  keeps the later `updated`. Every change is first written to a small pending
+  file, so a killed server loses nothing: the next server start writes it.
+  `memory.sqlite_sync = "immediate"` keeps the earlier behaviour (every read
+  and write on the file). Command-line tools always use the file. See
+  [DESIGN.md 2.9](docs/DESIGN.md#29-memory-store-and-backends).
+
+### Fixed
+
+- `workspace_check` over stdio no longer hangs on Windows when the workspace
+  is a git repository. Its `git check-ignore` inherited the server's stdin,
+  the MCP pipe, and could block on it until the client gave up ("The
+  operation timed out."); later calls on the connection still answered. git
+  now runs with no stdin, captured output and a 10 s limit, and a git error
+  is a warning instead of a wrong answer. Hooks no longer inherit the
+  server's stdout either (in a stdio server it is the MCP channel).
+- An id that several types share (a room `08` and a team `08`) is ambiguous
+  even when only one of them also has it as an alias; before, the alias step
+  could pick one of them without saying so (for example a resource and a
+  room with the same id gave the room).
+- Ambiguity errors name each candidate by type and id and say how to pick
+  one: "give type (team or room)" when the candidates differ in type, else
+  "use the id of one". Before, a room and a team with the same name were
+  listed as two identical labels, and the hint asked for the exact id, which
+  both share. `node_get` (also with `ids`) and `node_related` add
+  `candidates` and a matching `hint` to the error object; write tools give
+  the same message.
 
 ## 0.1.1 (2026-12-19)
 

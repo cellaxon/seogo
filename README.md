@@ -4,7 +4,7 @@
 
 **A general-purpose context server, multi-persona manager and LLM wiki over plain files — served to agents over MCP.**
 
-> Status: pre-release (0.1). Interfaces may still change.
+> Status: pre-release (0.2). Interfaces may still change.
 
 ## Quick start
 
@@ -125,7 +125,7 @@ seogo [--workspace DIR] [--config FILE] <command>
 ```
 
 Design: [docs/DESIGN.md](docs/DESIGN.md). Configuration reference: [docs/config.md](docs/config.md).
-Examples: [examples/](examples/). Compatibility (0.x) and MSRV: [docs/compatibility.md](docs/compatibility.md). Planned work: [docs/ROADMAP.md](docs/ROADMAP.md).
+Examples: [examples/](examples/). Compatibility (0.x) and MSRV: [docs/compatibility.md](docs/compatibility.md). Upgrading from 0.1: [docs/upgrade-0.2.md](docs/upgrade-0.2.md). Planned work: [docs/ROADMAP.md](docs/ROADMAP.md).
 Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## License

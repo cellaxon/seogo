@@ -1,6 +1,6 @@
 # seogo design
 
-Status: describes seogo 0.1.1. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
+Status: describes seogo 0.2.0. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
 
 ## 1. Product definition
 

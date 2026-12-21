@@ -27,4 +27,36 @@ seogo is pre-1.0. Until 1.0:
 - `seogo check` output is JSON; fields are added, not renamed, within a minor
   version.
 
+## Mixed versions
+
+A workspace is often served and checked by more than one seogo: several PCs
+on one clone, or a PC that upgrades before the others.
+
+- **One HTTP server per workspace folder on a PC, whatever its version.** The
+  instance lock (`%LOCALAPPDATA%/seogo/<hash>.lock`, `$SEOGO_STATE_DIR`
+  overrides) has the same name in every version, so a 0.2 server refuses to
+  start next to a running 0.1 server for the same folder ("a seogo server is
+  already running"). Stop the old one first.
+- **Settings a newer version adds are errors in an older one** (unknown keys
+  are errors). Add them to a shared workspace only when every PC runs the
+  version that knows them, and raise `min_seogo` in `.seogo/setup.toml` at
+  the same time, so an older seogo says "upgrade seogo" instead of failing
+  on the key.
+- **Per-PC settings and state** (`[idle]` in the local config, the call log,
+  `.seogo/local/`) never reach the other PCs.
+
+Settings added in 0.2 (0.1.x refuses them):
+
+| setting | file | shared |
+|---|---|---|
+| `memory.sqlite_sync` | `seogo.toml` | yes |
+| `[agents]` | `.seogo/setup.toml` | yes |
+| `[idle]` | local config (per PC, outside the workspace) | no |
+
+Going back from 0.2 to 0.1.1 needs no data change: 0.2 writes no new format
+into the workspace. Remove the 0.2 settings above first, write or apply what
+0.2 queued (`seogo memory pending --apply`; with the sqlite backend stop the
+server cleanly so it writes its changes to the database file), then install
+0.1.1. See [upgrade-0.2.md](upgrade-0.2.md#going-back-to-011).
+
 After 1.0 the usual semantic versioning applies.
