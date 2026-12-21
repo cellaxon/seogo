@@ -710,6 +710,10 @@ pub struct Seogo {
     ws: Arc<Workspace>,
     hooks: crate::config::HooksConfig,
     tool_router: ToolRouter<Self>,
+    /// Where every tool call is logged (None: not logged; see [`crate::calllog`]).
+    log: Option<Arc<crate::calllog::CallLog>>,
+    /// How calls arrive when not over HTTP: "stdio", or "call" for `seogo call`.
+    via: &'static str,
 }
 
 impl Seogo {
@@ -719,7 +723,17 @@ impl Seogo {
 
     /// `hooks`: commands from the per-PC local config (never from the repository).
     pub fn with_hooks(ws: Arc<Workspace>, hooks: crate::config::HooksConfig) -> Self {
-        Seogo { ws, hooks, tool_router: Self::tool_router() }
+        Seogo { ws, hooks, tool_router: Self::tool_router(), log: None, via: "stdio" }
+    }
+
+    /// Log every tool call to `log` (servers and `seogo call` do; tests choose).
+    pub fn with_log(mut self, log: Option<Arc<crate::calllog::CallLog>>) -> Self {
+        self.log = log;
+        self
+    }
+
+    fn transport(&self) -> &'static str {
+        self.via
     }
 
     /// Reads need the "read" group in the caller's role: the role of the room
@@ -1228,17 +1242,22 @@ impl Seogo {
     }
 }
 
-#[tool_handler(router = self.tool_router)]
-impl ServerHandler for Seogo {
+/// The steps of one call (filled on the tool's thread, read after it ends).
+type PhaseSlot = Arc<std::sync::Mutex<Value>>;
+
+impl Seogo {
     /// Every tool runs on a blocking thread (file and git work never stalls the
     /// async runtime), and a panic becomes an error result instead of taking
     /// the connection down. A write interrupted by a panic is rolled back from
     /// its journal by the next write. A connection bound to a room fills in
     /// `room` and `room_token` for write tools and refuses different values.
-    async fn call_tool(
+    /// With `phases`, the time spent waiting for a thread and in each named
+    /// step is recorded there.
+    async fn run_tool(
         &self,
         mut request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        phases: Option<PhaseSlot>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         let name = request.name.to_string();
         let bound_role = self.bound_role(&context.extensions);
@@ -1273,7 +1292,12 @@ impl ServerHandler for Seogo {
         let this = self.clone();
         let handle = tokio::runtime::Handle::current();
         let tool = name.clone();
+        let queued = std::time::Instant::now();
         let joined = tokio::task::spawn_blocking(move || {
+            let waited = queued.elapsed();
+            if phases.is_some() {
+                crate::calllog::begin();
+            }
             #[cfg(debug_assertions)]
             if std::env::var("SEOGO_TEST_PANIC_TOOL").ok().as_deref() == Some(tool.as_str()) {
                 panic!("test panic in {tool}");
@@ -1284,6 +1308,11 @@ impl ServerHandler for Seogo {
             let tcc = rmcp::handler::server::tool::ToolCallContext::new(&this, request, context);
             let r = handle.block_on(this.tool_router.call(tcc));
             READ_WHO.with(|w| *w.borrow_mut() = None);
+            if let Some(slot) = phases {
+                let mut steps = crate::calllog::finish();
+                steps["wait.thread"] = json!({"ms": (waited.as_secs_f64() * 10_000.0).round() / 10.0, "n": 1});
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = steps;
+            }
             r
         })
         .await;
@@ -1303,6 +1332,67 @@ impl ServerHandler for Seogo {
             }
             Err(e) => Ok(tool_error(&format!("{name}: {e}"))),
         }
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Seogo {
+    /// Run the tool ([`Seogo::run_tool`]) and log the call when logging is on.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let Some(log) = self.log.clone() else { return self.run_tool(request, context, None).await };
+        let start = std::time::Instant::now();
+        let ts = crate::util::now_rfc3339();
+        let tool = request.name.to_string();
+        let args = crate::calllog::summarize_args(request.arguments.as_ref());
+        let mut secrets = crate::calllog::secrets_in(request.arguments.as_ref());
+        let transport = if context.extensions.get::<axum::http::request::Parts>().is_some() { "http" } else { self.transport() };
+        let bound = self.bound_identity(&context.extensions).ok().flatten();
+        let room = bound.as_ref().map(|(r, _)| r.clone());
+        secrets.extend(bound.map(|(_, t)| t));
+        let slot: PhaseSlot = Arc::new(std::sync::Mutex::new(json!({})));
+        let call = crate::util::random_hex();
+        let run = self.run_tool(request, context, Some(slot.clone()));
+        tokio::pin!(run);
+        // a call that runs long is logged while it runs too, so a hang leaves a trace
+        let r = tokio::select! {
+            r = &mut run => r,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(crate::calllog::SLOW_MS)) => {
+                let running = json!({"ts": ts, "event": "running", "call": call, "tool": tool, "after_ms": crate::calllog::SLOW_MS, "transport": transport, "pid": std::process::id(), "room": room, "args": args});
+                let l = log.clone();
+                tokio::task::spawn_blocking(move || l.write(&running));
+                run.await
+            }
+        };
+        let ms = (start.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+        let (ok, bytes, error) = match &r {
+            Ok(rmcp::model::CallToolResponse::Complete(res)) => {
+                let text: String = res.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect();
+                if res.is_error == Some(true) {
+                    let (code, message) = crate::calllog::error_of(&text);
+                    (false, text.len(), Some((code, message)))
+                } else {
+                    (true, text.len(), None)
+                }
+            }
+            Ok(_) => (true, 0, None),
+            Err(e) => (false, 0, Some((e.data.as_ref().and_then(|d| d["error"]["code"].as_str()).unwrap_or("protocol").to_string(), e.message.to_string()))),
+        };
+        let mut entry = json!({"ts": ts, "call": call, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "transport": transport, "pid": std::process::id(), "workspace": crate::util::display_path(&self.ws.root)});
+        if let Some(room) = room {
+            entry["room"] = json!(room);
+        }
+        entry["args"] = args;
+        if let Some((code, message)) = error {
+            entry["error"] = json!({"code": code, "message": crate::calllog::scrub(&message, &secrets)});
+        }
+        entry["steps"] = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        // file work stays off the async threads
+        tokio::task::spawn_blocking(move || log.write(&entry));
+        r
     }
 
     async fn list_tools(
@@ -1394,6 +1484,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
         }
     }
     let ws = Arc::new(ws);
+    let log = crate::calllog::CallLog::open_default().map(Arc::new);
     // warm up (fails fast on a broken config)
     ws.snapshot()?;
     ws.memory()?;
@@ -1401,7 +1492,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
     if !http {
         return rt.block_on(async move {
             use rmcp::ServiceExt;
-            let svc = Seogo::with_hooks(ws, hooks).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
+            let svc = Seogo::with_hooks(ws, hooks).with_log(log).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
             svc.waiting().await.map_err(|e| e.to_string())?;
             Ok(())
         });
@@ -1423,8 +1514,10 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
         let ws2 = ws.clone();
         let hooks2 = hooks.clone();
-        let service =
-            StreamableHttpService::new(move || Ok(Seogo::with_hooks(ws2.clone(), hooks2.clone())), Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
+        let log2 = log.clone();
+        let service = StreamableHttpService::new(
+            move || Ok(Seogo::with_hooks(ws2.clone(), hooks2.clone()).with_log(log2.clone())),
+            Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
         let ws3 = ws.clone();
         let health = move || {
             let ws = ws3.clone();
@@ -1779,7 +1872,9 @@ pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String
         let (sr, sw) = tokio::io::split(server);
         // serve() waits for the handshake, so it runs alongside the client side
         let server_task = tokio::spawn(async move {
-            if let Ok(svc) = Seogo::new(ws).serve((sr, sw)).await {
+            let mut seogo = Seogo::new(ws).with_log(crate::calllog::CallLog::open_default().map(Arc::new));
+            seogo.via = "call";
+            if let Ok(svc) = seogo.serve((sr, sw)).await {
                 let _ = svc.waiting().await;
             }
         });

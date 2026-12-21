@@ -206,6 +206,12 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
   File locks and hash checks remain for writers outside the server (CLI, humans).
 - `seogo status` / `GET /health/<token>`: `ok`, `name`, `version`, `workspace`, `pid`, `started`
   and `graph` (node count, load time and last reload, or the load error).
+- Call log: every tool call adds one JSON line (tool, time, duration, outcome, answer size,
+  argument names with sizes, time per step inside the server) to a per-PC log outside the
+  workspace, rotated by size and age; argument values and secrets are never written. See
+  [config.md](config.md#call-log-per-pc).
+- Child processes (git in `workspace_check`, hooks) never inherit the server's stdin or
+  stdout: in a stdio server those are the MCP channel.
 - Autostart helpers print the OS command (Task Scheduler, launchd, systemd user unit); seogo
   does not change system settings itself. On Windows the task is registered for the current
   user only (PowerShell `Register-ScheduledTask`, a logon trigger for that user, `Limited`
@@ -289,7 +295,7 @@ in `adapters/`).
   person confirmed. What `--apply` set up is recorded per PC
   (`.seogo/local/setup-state.json`, keyed by the exact commands); a changed command is a new
   step again, and `--recheck` checks recorded steps again.
-- `seogo doctor` only looks: version, port, workspace check, tokens present (never their values),
+- `seogo doctor` only looks: version, port, workspace check, the call log (folder, failed and slow calls in the last 24 hours), tokens present (never their values),
   clients, autostart and schedule as recorded on this PC, the managed `.gitignore`/`.gitattributes`
   blocks, excluded files that are committed anyway (read-only git), git-lfs hooks, registered
   resources missing on this PC, the mirror.

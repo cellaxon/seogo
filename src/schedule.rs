@@ -45,7 +45,10 @@ pub fn run_hook(root: &Path, argv: &[String], var: &str, value: &str) -> Result<
         .args(args)
         .current_dir(root)
         .env(var, value)
+        // never the server's own stdin and stdout: in a stdio server they are
+        // the MCP channel, which a hook must not read from or write into
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("hook {cmd}: {e}"))?;
     let start = std::time::Instant::now();

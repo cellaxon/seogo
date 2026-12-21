@@ -259,8 +259,11 @@ pub fn bundle(ws: &Workspace, name: &str, target: &str, people: &[String], inclu
 
 pub fn bundle_with(ws: &Workspace, req: &bundle::Request) -> Result<String, String> {
     let s = snap(ws)?;
-    bundle::render(&s.cfg, &s.graph, req)
+    crate::calllog::phase("bundle.render", || bundle::render(&s.cfg, &s.graph, req))
 }
+
+/// Longest a git question in `check` may take (git normally answers in milliseconds).
+const CHECK_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub fn check(ws: &Workspace) -> Result<Value, String> {
     let s = snap(ws)?;
@@ -272,18 +275,20 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         }
     }
     // every bundle on every target must render
-    for b in &s.cfg.bundles {
-        for (_, n) in g.of_type(&b.target) {
-            if let Err(e) = bundle::render(&s.cfg, g, &bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[], recent_memories: None })
-                && !e.contains("no case for")
-            {
-                errors.push(format!("bundle {} {}: {e}", b.name, n.id));
+    crate::calllog::phase("check.bundles", || {
+        for b in &s.cfg.bundles {
+            for (_, n) in g.of_type(&b.target) {
+                if let Err(e) = bundle::render(&s.cfg, g, &bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[], recent_memories: None })
+                    && !e.contains("no case for")
+                {
+                    errors.push(format!("bundle {} {}: {e}", b.name, n.id));
+                }
             }
         }
-    }
+    });
     let mut wiki_total = 0;
     if let Some(w) = &s.cfg.wiki {
-        let lint = crate::wiki::lint(&s, w, &ws.root, 0);
+        let lint = crate::calllog::phase("check.wiki_lint", || crate::wiki::lint(&s, w, &ws.root, 0));
         wiki_total = lint.get("total").and_then(Value::as_u64).unwrap_or(0);
     }
     errors.sort();
@@ -298,17 +303,25 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         }
     }
     // per-PC state must never be committed
-    let in_git = std::process::Command::new("git").args(["rev-parse", "--git-dir"]).current_dir(&ws.root).output().is_ok_and(|o| o.status.success());
+    // git runs with no standard input and captured output: in a stdio server
+    // stdin and stdout are the MCP channel, and a child that inherits them can
+    // hang on the pipe (Windows) or write into the protocol
+    let git = |args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(args).current_dir(&ws.root);
+        crate::util::run_command(cmd, CHECK_GIT_TIMEOUT)
+    };
+    let in_git = crate::calllog::phase("check.git_rev_parse", || git(&["rev-parse", "--git-dir"])).is_ok_and(|o| o.code == Some(0));
     if in_git {
-        let ignored = std::process::Command::new("git")
-            .args(["check-ignore", "-q", "--no-index", ".seogo/local/probe"])
-            .current_dir(&ws.root)
-            .status()
-            .is_ok_and(|s| s.success());
-        if !ignored {
-            warnings.push("add `/.seogo/local/` to .gitignore: it holds per-PC locks, journals, approvals and the audit log".into());
+        match crate::calllog::phase("check.git_check_ignore", || git(&["check-ignore", "-q", "--no-index", ".seogo/local/probe"])) {
+            Ok(o) if o.code == Some(0) => {}
+            Ok(o) if o.code == Some(1) => {
+                warnings.push("add `/.seogo/local/` to .gitignore: it holds per-PC locks, journals, approvals and the audit log".into())
+            }
+            Ok(o) => warnings.push(format!("could not ask git whether .seogo/local/ is ignored: {}", String::from_utf8_lossy(&o.stderr).trim())),
+            Err(e) => warnings.push(format!("could not ask git whether .seogo/local/ is ignored: {e}")),
         }
-        match crate::setup::ensure_blocks(ws, true) {
+        match crate::calllog::phase("check.git_blocks", || crate::setup::ensure_blocks(ws, true)) {
             Ok(ch) if !ch.is_empty() => warnings.push(format!(
                 "the seogo block in {} is missing or out of date (append-only logs need merge=union to sync without conflicts); `seogo sync` or `seogo setup --apply` updates it",
                 ch.join(", ")
@@ -327,11 +340,11 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         errors.push(format!("local config: {e}"));
     }
     if let Ok(Some(svc)) = ws.memory() {
-        for p in svc.backend.problems() {
+        for p in crate::calllog::phase("check.memory", || svc.backend.problems()) {
             errors.push(format!("memory: {p}"));
         }
     }
-    for (d, status) in crate::txn::leftover_status(&ws.root, &crate::write::protected_paths(ws, &s.cfg)) {
+    for (d, status) in crate::calllog::phase("check.journals", || crate::txn::leftover_status(&ws.root, &crate::write::protected_paths(ws, &s.cfg))) {
         use crate::txn::Leftover;
         warnings.push(match status {
             Leftover::CleanupPending => format!("{d}: a finished write left its journal folder; the next write removes it (nothing is blocked)"),

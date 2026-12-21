@@ -3,6 +3,7 @@
 
 pub mod approval;
 pub mod bundle;
+pub mod calllog;
 pub mod client;
 pub mod config;
 pub mod filter;
