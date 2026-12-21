@@ -89,9 +89,13 @@ fn stdio_lists_tools_and_answers_reads() {
     let mut s = Stdio1::start(&fx);
     let tools = s.request("tools/list", json!({}));
     let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    for t in ["workspace_types", "node_get", "context_bundle", "memory_add", "node_create", "wiki_lint"] {
+    for t in ["workspace_ping", "workspace_types", "node_get", "context_bundle", "memory_add", "node_create", "wiki_lint"] {
         assert!(names.contains(&t), "{t} missing from {names:?}");
     }
+    // the liveness check answers without loading anything
+    let p = s.call("workspace_ping", json!({})).unwrap();
+    assert_eq!(p["ok"], true, "{p}");
+    assert_eq!(p["seogo"], env!("CARGO_PKG_VERSION"));
     // list_types shows wiki and resource types and built-in relations
     let lt = s.call("workspace_types", json!({})).unwrap();
     let types: Vec<&str> = lt["types"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();

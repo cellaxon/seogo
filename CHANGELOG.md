@@ -81,6 +81,24 @@ happens to belong to. The rules are written down in
 
 ### Added
 
+- Working through a slow or stuck server
+  ([docs/server-outage.md](docs/server-outage.md)):
+  - `workspace_ping`: a liveness check that loads nothing, for room start.
+  - `seogo log-incident --tool <tool> --room <room> --kind timeout|error
+    [--note ...]` records a call a client saw time out or fail, one line in
+    the call log (`"event": "incident"`). It takes no tokens, confirm codes
+    or texts.
+  - `seogo memory add` queues an entry in `.seogo/local/pending/` when
+    every check passed but the write could not be made (the owner's lock
+    stayed busy past `--lock-wait`, default 30 s, or an I/O error), and
+    exits with 2. `seogo memory pending [--apply]` and every server start
+    write queued entries once each; failed ones stay with their error.
+    `--no-queue` keeps the old behaviour.
+  - `seogo commit` records the files it leaves out because someone changed
+    them (`skipped` in `.seogo/local/commit-state.json`, with first and
+    last time).
+  - `seogo doctor` items `pending memory`, `commit skipped` and
+    `incidents` (last 7 days).
 - `node_related` takes an optional `related_type`: only nodes of that type
   are returned, while the walk still passes through nodes of other types
   (with `depth: 2` a person reaches the other members of their rooms). An

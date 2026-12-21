@@ -480,6 +480,19 @@ pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
     Ok(json!({"item": item, "target": target}))
 }
 
+/// Wait up to `wait` for the owner's memory lock and let it go again: lets a
+/// command give up sooner than the store's own wait. Only the Markdown store
+/// has a per-owner lock file; SQLite waits on its own (a few seconds).
+pub fn memory_lock_free(ws: &Workspace, owner: &str, wait: std::time::Duration) -> Result<(), String> {
+    let svc = memsvc(ws)?;
+    if svc.backend.kind() != "markdown" {
+        return Ok(());
+    }
+    let d = svc.backend.location().join(".locks");
+    crate::memory::lock_dir(&d)?;
+    crate::txn::lock_file(&d.join(format!("{owner}.lock")), wait).map(drop)
+}
+
 pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool) -> Result<Value, String> {
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;

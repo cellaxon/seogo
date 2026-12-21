@@ -245,7 +245,8 @@ impl CallLog {
         let _ = self.try_write(entry);
     }
 
-    fn try_write(&self, entry: &Value) -> std::io::Result<()> {
+    /// Append one entry; errors are returned (for commands that report them).
+    pub fn try_write(&self, entry: &Value) -> std::io::Result<()> {
         let mut last = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::create_dir_all(&self.dir)?;
         let day = crate::util::today(0);
@@ -380,6 +381,10 @@ pub fn recent(dir: &Path, hours: u64) -> Recent {
             let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
             let ts = v["ts"].as_str().unwrap_or("?");
             if ts_secs(ts).is_none_or(|t| t < since) {
+                continue;
+            }
+            // a client-reported incident (`seogo log-incident`) is not a call
+            if v["event"] == "incident" {
                 continue;
             }
             let tool = v["tool"].as_str().unwrap_or("?");
