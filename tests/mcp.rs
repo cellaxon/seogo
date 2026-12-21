@@ -916,3 +916,30 @@ fn doctor_shows_the_server_watcher() {
     assert_eq!(item["status"], "ok", "{v}");
     assert!(item["detail"].as_str().unwrap().starts_with("watching;"), "{item}");
 }
+
+#[test]
+fn wiki_create_and_update_take_the_new_arguments() {
+    let fx = common::fixture();
+    let cfg = seogo::store::Workspace::open(fx.root(), None).unwrap().config().unwrap();
+    let token = seogo::perms::issue_room_token(&cfg, "HR").unwrap();
+    let mut s = Stdio1::start(&fx);
+    let who = |mut v: Value| {
+        v["room"] = json!("HR");
+        v["room_token"] = json!(token);
+        v["actor"] = json!("a");
+        v
+    };
+    let v = s
+        .call("wiki_page_create", who(json!({"title": "Note", "text": "body", "dir": "research", "frontmatter": {"kind": "research", "rooms": ["HR"]}})))
+        .unwrap();
+    assert_eq!(v["path"], "wiki/pages/research/note.md", "{v}");
+    let e = s.call("wiki_page_create", who(json!({"title": "Bad", "text": "x", "dir": "../out"}))).unwrap_err();
+    assert!(e.contains("invalid_argument"), "{e}");
+    let g = s.call("wiki_page_get", json!({"id": "wiki/pages/research/note"})).unwrap();
+    assert!(g["text"].as_str().unwrap().contains("rooms: [\"HR\"]"), "{g}");
+    let e = s.call("wiki_page_update", who(json!({"id": "Note", "text": "new", "body_only": true, "expect_sha": "00"}))).unwrap_err();
+    let sha = g["sha256"].as_str().unwrap();
+    assert!(e.contains("\"code\":\"conflict\"") && e.contains(&format!("expect_sha={sha}")), "{e}");
+    s.call("wiki_page_update", who(json!({"id": "Note", "text": "new", "body_only": true, "expect_sha": sha}))).unwrap();
+    assert!(fx.read("wiki/pages/research/note.md").contains("kind: \"research\""));
+}

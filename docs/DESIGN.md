@@ -437,7 +437,9 @@ An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> in
 | part | design |
 |---|---|
 | raw sources | `wiki_ingest(title, text, source_url?)` stores the original under `raw/` unchanged, with the source, hash and date in frontmatter. Raw files are never edited. (planned) ingest from a file path |
-| pages | `wiki/<slug>.md` with frontmatter (`title`, `sources`, `updated`, `authors`, `tags`) |
+| pages | `<page_dir>/[<dir>/]<slug>.md` with frontmatter (`title`, `updated`, plus any keys given to `wiki_page_create`'s `frontmatter`, e.g. `kind`, `authors`) |
+| areas | `[[wiki.areas]]` give a folder its own `read_only`, `page_dir`, `lint_unsourced` and `stale_days`; a page follows the area with the longest path that contains it, else `[wiki]` |
+| safe edits | `wiki_page_update` takes `expect_sha` (the `sha256` from `wiki_page_get`) and refuses a page that changed since; `body_only` keeps the front matter; `updated` is set to today unless `refresh_updated = false` |
 | links | `[[Page title]]` or `[[slug]]`, resolved by title/alias; backlinks are computed |
 | index | `wiki/index.md` regenerated on every page write (title, one-line summary, tags) |
 | log | `wiki/log.md` appended on every write (date, actor, page, action) |
@@ -492,13 +494,13 @@ or writes the connection's room may not do, are not listed.
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
 | `resource_list` | `id? (owner), kind?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
 | `resource_get` | `id` | metadata with hash check | |
-| `wiki_page_get` | `id, offset?, max_bytes?` | page with links and backlinks | |
+| `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |
 | `wiki_page_list` | `prefix?, limit?, offset?, max_bytes?` | pages | |
 | `wiki_lint` | `limit?` | findings per category | |
 | `wiki_history` | `id` | changes seogo made | |
 | `wiki_ingest` | `title, text, source_url?` | raw file written | yes |
-| `wiki_page_create` | `title, text, slug?` | page, index and log written | yes |
-| `wiki_page_update` | `id, text` | page written | yes |
+| `wiki_page_create` | `title, text, slug?, area?, dir?, frontmatter?` | page, index and log written | yes |
+| `wiki_page_update` | `id, text, expect_sha?, body_only?, refresh_updated?` | page written | yes |
 | `wiki_page_archive` | `id, reason` | page archived, index and log updated | yes |
 
 Write targets resolve only by exact id or registered alias; reads also accept partial names (2.4);

@@ -106,3 +106,228 @@ fn wiki_writes_are_well_formed() {
     // secrets are refused in pages too
     assert!(wiki::page_create(&fx.ws, "Keys", "password: hunter2", None, &o).is_err());
 }
+
+// ------------------------------------------------------------------ areas
+
+fn add_areas(fx: &common::Fx, pages: &str, areas: &str) {
+    let cfg = fx.read("seogo.toml").replacen("pages = [\"wiki/**/*.md\"]", pages, 1);
+    fx.write("seogo.toml", &format!("{cfg}\n{areas}"));
+}
+
+fn opts(c: &seogo::perms::Caller) -> wiki::WriteOpts<'_> {
+    wiki::WriteOpts { caller: c, dry_run: false, confirm: None }
+}
+
+#[test]
+fn old_single_wiki_table_still_loads_with_the_same_rules() {
+    let fx = common::fixture();
+    let cfg = fx.ws.config().unwrap();
+    let w = cfg.wiki.as_ref().unwrap();
+    assert!(w.areas.is_empty());
+    let r = w.rules("wiki/pages/alpha.md");
+    assert_eq!((r.area, r.read_only, r.page_dir.as_deref(), r.lint_unsourced, r.stale_days), (None, false, Some("wiki/pages"), true, 365));
+    assert!(w.any_writable());
+}
+
+#[test]
+fn areas_make_a_folder_read_only_and_set_lint_rules() {
+    let fx = common::fixture();
+    fx.write("decisions/0001-adopt.md", "---\ntitle: Adopt\nupdated: 2000-01-01\n---\n\n# Adopt\n\nBudget: 40% more.\n");
+    fx.write("wiki/business/plan.md", "---\ntitle: Plan\nupdated: 2000-01-01\n---\n\n# Plan\n\nSee [[Alpha]]. Revenue grew 40% last year.\n");
+    fx.write("wiki/pages/old.md", "---\ntitle: Old\nupdated: 2000-01-01\n---\n\n# Old\n\nSee [[Alpha]]. Costs fell 12%.\n");
+    add_areas(
+        &fx,
+        "pages = [\"wiki/**/*.md\", \"decisions/*.md\"]",
+        "[[wiki.areas]]\npath = \"decisions\"\nread_only = true\nstale_days = 100000\n\n[[wiki.areas]]\npath = \"wiki/business\"\nlint_unsourced = false\nstale_days = 100000\n",
+    );
+    let c = common::hr();
+    // decisions: readable, not writable by any wiki tool
+    let d = wiki::page_get(&fx.ws, "decisions/0001-adopt").unwrap();
+    assert_eq!((d["area"].as_str(), d["read_only"].as_bool()), (Some("decisions"), Some(true)), "{d}");
+    let e = wiki::page_update(&fx.ws, "decisions/0001-adopt", "# Adopt\n\nchanged\n", &opts(&c)).unwrap_err();
+    assert!(e.contains("read-only") && e.contains("decisions"), "{e}");
+    assert!(wiki::page_archive(&fx.ws, "decisions/0001-adopt", "old", &opts(&c)).unwrap_err().contains("read-only"));
+    // the rest of the wiki stays writable
+    assert_eq!(wiki::page_get(&fx.ws, "wiki/pages/alpha").unwrap()["read_only"], false);
+    // lint: business pages skip the unsourced and stale checks; other pages do not
+    let v = wiki::lint_ws(&fx.ws, 100).unwrap();
+    let pages = |k: &str| -> Vec<String> { v[k]["items"].as_array().unwrap().iter().map(|x| x["page"].as_str().unwrap().to_string()).collect() };
+    let un = pages("unsourced_claims");
+    assert!(!un.contains(&"wiki/business/plan.md".into()) && un.contains(&"wiki/pages/old.md".into()), "{un:?}");
+    let stale = pages("stale");
+    assert!(!stale.contains(&"wiki/business/plan.md".into()) && !stale.contains(&"decisions/0001-adopt.md".into()), "{stale:?}");
+    assert!(stale.contains(&"wiki/pages/old.md".into()), "{stale:?}");
+    // a new page in an area goes to the area's folder (its path, as page_dir is not set)
+    let p = wiki::NewPage { title: "Drone market", body: "x", area: Some("wiki/business"), ..Default::default() };
+    assert_eq!(wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap()["path"], "wiki/business/drone-market.md");
+    // dir into a read-only area is refused; an unknown area is an error
+    let p = wiki::NewPage { title: "Sneak", body: "x", area: Some("decisions"), ..Default::default() };
+    assert!(wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap_err().contains("read-only"));
+    let p = wiki::NewPage { title: "Lost", body: "x", area: Some("nowhere"), ..Default::default() };
+    assert!(wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap_err().contains("no wiki area"));
+}
+
+#[test]
+fn a_writable_area_in_a_read_only_wiki() {
+    let fx = common::fixture();
+    let cfg = fx.read("seogo.toml").replace("read_only = false\nroots", "read_only = true\nroots");
+    fx.write("seogo.toml", &cfg);
+    add_areas(&fx, "pages = [\"wiki/**/*.md\"]", "[[wiki.areas]]\npath = \"wiki/pages\"\nread_only = false\npage_dir = \"wiki/pages/new\"\n");
+    let c = common::hr();
+    let w = fx.ws.config().unwrap().wiki.clone().unwrap();
+    assert!(w.read_only && w.any_writable());
+    let p = wiki::NewPage { title: "Fresh", body: "x", area: Some("wiki/pages"), ..Default::default() };
+    assert_eq!(wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap()["path"], "wiki/pages/new/fresh.md");
+    // [wiki] page_dir (wiki/pages) is inside the writable area too
+    wiki::page_create(&fx.ws, "Plain", "x", None, &opts(&c)).unwrap();
+    // the raw folder is outside the area, so it follows [wiki] read_only
+    assert!(wiki::ingest(&fx.ws, "Note", "x", None, &opts(&c)).unwrap_err().contains("read-only"));
+}
+
+#[test]
+fn bad_areas_are_config_errors() {
+    for (areas, want) in [
+        ("[[wiki.areas]]\npath = \"../x\"\n", "plain relative folder"),
+        ("[[wiki.areas]]\npath = \"/abs\"\n", "plain relative folder"),
+        ("[[wiki.areas]]\npath = \"wiki/\"\n", "plain relative folder"),
+        ("[[wiki.areas]]\npath = \"wiki/*\"\n", "plain relative folder"),
+        ("[[wiki.areas]]\npath = \"a\"\n[[wiki.areas]]\npath = \"a\"\n", "duplicate"),
+        ("[[wiki.areas]]\npath = \"a\"\npage_dir = \"b\"\n", "not inside"),
+        ("[[wiki.areas]]\npath = \"a\"\nlint = true\n", "unknown field"),
+    ] {
+        let fx = common::fixture();
+        add_areas(&fx, "pages = [\"wiki/**/*.md\"]", areas);
+        let e = fx.ws.config().map(|_| ()).unwrap_err();
+        assert!(e.contains(want), "{areas}: {e}");
+    }
+}
+
+// ------------------------------------------------------------------ create with dir and frontmatter
+
+#[test]
+fn create_takes_a_subfolder_and_front_matter() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let fm: serde_json::Map<String, serde_json::Value> = serde_json::from_value(serde_json::json!({
+        "status": "active", "kind": "research", "authors": ["00000049", "00000050"], "confidence": "checked", "draft": false, "rank": 3
+    }))
+    .unwrap();
+    let p = wiki::NewPage {
+        title: "Café Plan",
+        body: "## Summary\n\nBody.",
+        slug: Some("20261222_café_plan"),
+        dir: Some("research/2026"),
+        frontmatter: Some(&fm),
+        ..Default::default()
+    };
+    let v = wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap();
+    assert_eq!(v["path"], "wiki/pages/research/2026/20261222_café_plan.md");
+    let text = fx.read("wiki/pages/research/2026/20261222_café_plan.md");
+    let today = seogo::util::today(0);
+    assert!(
+        text.starts_with(&format!(
+            "---\ntitle: \"Café Plan\"\nupdated: {today}\nstatus: \"active\"\nkind: \"research\"\nauthors: [\"00000049\", \"00000050\"]\nconfidence: \"checked\"\ndraft: false\nrank: 3\n---\n\n# Café Plan\n\n## Summary"
+        )),
+        "{text}"
+    );
+    let g = wiki::page_get(&fx.ws, "wiki/pages/research/2026/20261222_café_plan").unwrap();
+    assert_eq!((g["title"].as_str(), g["status"].as_str()), (Some("Café Plan"), Some("active")), "{g}");
+    assert!(fx.read("wiki/index.md").contains("- [Café Plan](pages/research/2026/20261222_café_plan.md)"), "{}", fx.read("wiki/index.md"));
+}
+
+#[test]
+fn create_refuses_escaping_dirs_and_bad_front_matter() {
+    let fx = common::fixture();
+    let c = common::hr();
+    for d in ["..", "../x", "a/../../b", "/abs", "x:y", "a\\b", "./a", "a//b", "*"] {
+        let p = wiki::NewPage { title: "T", body: "x", dir: Some(d), ..Default::default() };
+        let e = wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap_err();
+        assert!(e.contains("plain relative folder"), "{d}: {e}");
+    }
+    for (fm, want) in [
+        (serde_json::json!({"title": "x"}), "set by seogo"),
+        (serde_json::json!({"updated": "2020-01-01"}), "set by seogo"),
+        (serde_json::json!({"status": "archived"}), "wiki_page_archive"),
+        (serde_json::json!({"a b": "x"}), "letters, digits"),
+        (serde_json::json!({"nested": {"a": 1}}), "string, number"),
+        (serde_json::json!({"list": [[1]]}), "list items"),
+        (serde_json::json!({"gone": null}), "string, number"),
+        (serde_json::json!({"note": "password: hunter2"}), "secret"),
+    ] {
+        let m: serde_json::Map<String, serde_json::Value> = serde_json::from_value(fm.clone()).unwrap();
+        let p = wiki::NewPage { title: "T", body: "x", frontmatter: Some(&m), ..Default::default() };
+        let e = wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap_err();
+        assert!(e.to_lowercase().contains(want), "{fm}: {e}");
+    }
+    // a string value with a newline stays on one line (quoted)
+    let m: serde_json::Map<String, serde_json::Value> = serde_json::from_value(serde_json::json!({"note": "a\nstatus: archived"})).unwrap();
+    let p = wiki::NewPage { title: "Quoted", body: "x", frontmatter: Some(&m), ..Default::default() };
+    wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap();
+    assert_eq!(wiki::page_get(&fx.ws, "Quoted").unwrap()["status"], "active");
+    // a folder that [wiki] pages does not cover is refused
+    add_areas(&fx, "pages = [\"wiki/pages/*.md\", \"wiki/index.md\"]", "");
+    let p = wiki::NewPage { title: "Deep", body: "x", dir: Some("sub"), ..Default::default() };
+    assert!(wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap_err().contains("not matched by [wiki] pages"));
+    assert!(!fx.root().join("wiki/pages/sub").exists());
+}
+
+// ------------------------------------------------------------------ update: expect_sha, updated, body_only
+
+#[test]
+fn update_checks_the_hash_and_refreshes_updated() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let today = seogo::util::today(0);
+    let g = wiki::page_get(&fx.ws, "Alpha").unwrap();
+    let sha = g["sha256"].as_str().unwrap().to_string();
+    // someone edits the page after we read it
+    fx.write("wiki/pages/alpha.md", &format!("{}\nAdded by hand.\n", fx.read("wiki/pages/alpha.md")));
+    let mut e = wiki::PageEdit::new("---\ntitle: Alpha\nupdated: 2026-01-01\n---\n\n# Alpha\n\nMine.\n");
+    e.expect_sha = Some(&sha);
+    let err = wiki::page_update_with(&fx.ws, "Alpha", &e, &opts(&c)).unwrap_err();
+    let now = seogo::txn::sha256(fx.read("wiki/pages/alpha.md").as_bytes());
+    assert!(err.starts_with("conflict:") && err.contains(&now), "{err}");
+    let j: serde_json::Value = serde_json::from_str(&seogo::server::error_json(&err)).unwrap();
+    assert_eq!(j["error"]["code"], "conflict");
+    assert!(j["error"]["hint"].as_str().unwrap().contains(&format!("expect_sha={now}")), "{j}");
+    assert!(fx.read("wiki/pages/alpha.md").contains("Added by hand."), "nothing written");
+    // with the current hash (any case, optional sha256: prefix) it goes through and `updated` becomes today
+    let upper = format!("sha256:{}", now.to_uppercase());
+    e.expect_sha = Some(&upper);
+    wiki::page_update_with(&fx.ws, "Alpha", &e, &opts(&c)).unwrap();
+    let t = fx.read("wiki/pages/alpha.md");
+    assert_eq!(t, format!("---\ntitle: Alpha\nupdated: {today}\n---\n\n# Alpha\n\nMine.\n"));
+    // refresh_updated = false keeps the given date
+    let mut e = wiki::PageEdit::new("---\ntitle: Alpha\nupdated: 2025-05-05\n---\n\n# Alpha\n\nTypo fix.\n");
+    e.refresh_updated = false;
+    wiki::page_update_with(&fx.ws, "Alpha", &e, &opts(&c)).unwrap();
+    assert!(fx.read("wiki/pages/alpha.md").contains("updated: 2025-05-05"));
+    // a page without front matter gets none added
+    wiki::page_update(&fx.ws, "Alpha", "# Alpha\n\nBare.\n", &opts(&c)).unwrap();
+    assert_eq!(fx.read("wiki/pages/alpha.md"), "# Alpha\n\nBare.\n");
+}
+
+#[test]
+fn body_only_keeps_the_front_matter() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let today = seogo::util::today(0);
+    fx.write("wiki/pages/beta.md", "---\ntitle: Beta\nupdated: 2000-01-01\nkind: research\nauthors: [\"0049\"]\n---\n\n# Beta\n\nOld body.\n");
+    let mut e = wiki::PageEdit::new("# Beta\n\nNew body with [[Alpha]].");
+    e.body_only = true;
+    wiki::page_update_with(&fx.ws, "Beta", &e, &opts(&c)).unwrap();
+    assert_eq!(
+        fx.read("wiki/pages/beta.md"),
+        format!("---\ntitle: Beta\nupdated: {today}\nkind: research\nauthors: [\"0049\"]\n---\n\n# Beta\n\nNew body with [[Alpha]].\n")
+    );
+    // body_only with front matter in the text is refused (it would add a second block)
+    let mut e = wiki::PageEdit::new("---\ntitle: X\n---\n\nbody\n");
+    e.body_only = true;
+    assert!(wiki::page_update_with(&fx.ws, "Beta", &e, &opts(&c)).unwrap_err().contains("body_only"));
+    // body_only on a page without front matter replaces the whole text
+    fx.write("wiki/pages/gamma.md", "# Gamma\n\nold\n");
+    let mut e = wiki::PageEdit::new("# Gamma\n\nnew\n");
+    e.body_only = true;
+    wiki::page_update_with(&fx.ws, "Gamma", &e, &opts(&c)).unwrap();
+    assert_eq!(fx.read("wiki/pages/gamma.md"), "# Gamma\n\nnew\n");
+}

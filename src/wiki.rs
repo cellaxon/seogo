@@ -249,8 +249,9 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
                 Err(()) => broken.push(json!({"page": d.path, "line": line, "target": t})),
             }
         }
+        let rules = w.rules(&d.path);
         let age = n.get("age_days").and_then(|v| v.as_i64()).unwrap_or(0);
-        if age > w.stale_days as i64 && n.get_str("status") == "active" {
+        if age > rules.stale_days as i64 && n.get_str("status") == "active" {
             stale.push(json!({"page": d.path, "age_days": age}));
         }
         // A page that cites anything (markdown link, bare URL or footnote) counts as sourced.
@@ -275,7 +276,7 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
                     claims.entry(key).or_default().push((d.path.clone(), c[2].trim().to_string(), ln + 1));
                 }
             }
-            if w.lint_unsourced && unsourced_re().is_match(line) && !line.contains("](") && !line.contains("[^") && !page_has_sources {
+            if rules.lint_unsourced && unsourced_re().is_match(line) && !line.contains("](") && !line.contains("[^") && !page_has_sources {
                 unsourced.push(json!({"page": d.path, "line": ln + 1, "text": line.chars().take(160).collect::<String>()}));
             }
         }
@@ -343,12 +344,18 @@ pub fn page_get(ws: &Workspace, key: &str) -> Result<Value, String> {
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let names = |v: Vec<usize>| v.into_iter().map(|j| s.graph.nodes[j].get_str("_path")).collect::<Vec<_>>();
+    let text = n.doc("page").map(|d| d.text.clone()).unwrap_or_default();
+    let path = n.get_str("_path");
+    let rules = w.rules(&path);
     Ok(json!({
-        "path": n.get_str("_path"),
+        "path": path,
         "title": n.label,
         "updated": n.get_str("updated"),
         "status": n.get_str("status"),
-        "text": n.doc("page").map(|d| d.text.clone()).unwrap_or_default(),
+        "area": rules.area,
+        "read_only": rules.read_only,
+        "sha256": txn::sha256(text.as_bytes()),
+        "text": text,
         "links": names(s.graph.follow(i, "links_to")),
         "backlinks": names(s.graph.follow(i, "<-links_to")),
     }))
@@ -368,8 +375,66 @@ pub fn page_list(ws: &Workspace, prefix: Option<&str>) -> Result<Value, String> 
     Ok(json!({"count": out.len(), "pages": out}))
 }
 
-fn writable(w: &WikiConfig) -> Result<(), String> {
-    if w.read_only { Err("the wiki is read-only in this workspace ([wiki] read_only = true)".into()) } else { Ok(()) }
+/// Refuse a write to `path` when its area (or `[wiki]`) is read-only.
+fn writable(w: &WikiConfig, path: &str) -> Result<(), String> {
+    match w.rules(path) {
+        r if !r.read_only => Ok(()),
+        crate::config::WikiRules { area: Some(a), .. } => Err(format!("{path} is read-only: it is in wiki area {a:?} ([[wiki.areas]] read_only)")),
+        _ => Err(format!("{path} is read-only: the wiki is read-only in this workspace ([wiki] read_only = true)")),
+    }
+}
+
+/// `path` is matched by `[wiki] pages`, so a file written there is a page.
+fn is_page_path(w: &WikiConfig, path: &str) -> Result<bool, String> {
+    for p in w.pages.list() {
+        if util::glob_regex(&p)?.is_match(path) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Keys `wiki_page_create` writes itself.
+const RESERVED_KEYS: &[&str] = &["title", "updated"];
+
+/// Front matter lines from a key-value table: strings, numbers, booleans and
+/// lists of those, each on one line (seogo and agents read it line by line).
+fn frontmatter_lines(fm: &Map<String, Value>) -> Result<Vec<String>, String> {
+    let key_ok =
+        |k: &str| k.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let scalar = |v: &Value| -> Option<String> {
+        match v {
+            Value::String(s) => Some(yaml_str(s)),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }
+    };
+    let mut out = Vec::new();
+    for (k, v) in fm {
+        if !key_ok(k) {
+            return Err(format!("frontmatter key {k:?}: use letters, digits, _ and - (starting with a letter or _)"));
+        }
+        if RESERVED_KEYS.contains(&k.as_str()) {
+            return Err(format!("frontmatter key {k:?} is set by seogo: give the title as `title`; `updated` is today's date"));
+        }
+        if k == "status" && v.as_str() != Some("active") {
+            return Err("frontmatter status: a new page is active; archive it later with wiki_page_archive".into());
+        }
+        let val = match v {
+            Value::Array(a) => {
+                let items = a
+                    .iter()
+                    .map(scalar)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| format!("frontmatter {k}: list items must be strings, numbers or booleans"))?;
+                format!("[{}]", items.join(", "))
+            }
+            v => scalar(v).ok_or_else(|| format!("frontmatter {k}: use a string, number, boolean or a list of those"))?,
+        };
+        out.push(format!("{k}: {val}"));
+    }
+    Ok(out)
 }
 
 fn slugify(title: &str) -> String {
@@ -445,18 +510,29 @@ fn one_line(what: &str, s: &str) -> Result<(), String> {
 }
 
 /// Set (or replace) keys in a page's frontmatter, adding one if missing.
+/// A key that is already there keeps its place.
 fn set_frontmatter(text: &str, keys: &[(&str, String)]) -> String {
-    let names: Vec<&str> = keys.iter().map(|(k, _)| *k).collect();
-    let new_lines: Vec<String> = keys.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+    let key_of = |l: &str| l.split_once(':').map(|(k, _)| k.trim().to_string());
     if let Some(rest) = text.strip_prefix("---\n")
         && let Some(end) = rest.find("\n---")
     {
         let fm = &rest[..end];
-        let mut lines: Vec<String> =
-            fm.lines().filter(|l| !names.iter().any(|n| l.split_once(':').is_some_and(|(k, _)| k.trim() == *n))).map(String::from).collect();
-        lines.extend(new_lines);
+        let mut done: Vec<&str> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
+        for l in fm.lines() {
+            match keys.iter().find(|(k, _)| key_of(l).as_deref() == Some(*k)) {
+                Some((k, _)) if done.contains(k) => {}
+                Some((k, v)) => {
+                    done.push(k);
+                    lines.push(format!("{k}: {v}"));
+                }
+                None => lines.push(l.to_string()),
+            }
+        }
+        lines.extend(keys.iter().filter(|(k, _)| !done.contains(k)).map(|(k, v)| format!("{k}: {v}")));
         return format!("---\n{}{}", lines.join("\n"), &rest[end..]);
     }
+    let new_lines: Vec<String> = keys.iter().map(|(k, v)| format!("{k}: {v}")).collect();
     format!("---\n{}\n---\n\n{text}", new_lines.join("\n"))
 }
 
@@ -467,7 +543,7 @@ pub struct WriteOpts<'a> {
 }
 
 fn run(ws: &Workspace, cfg: &Config, plan: Plan, o: &WriteOpts, tool: &str, target: String) -> Result<Value, String> {
-    // the global switch applies to the wiki too ([wiki] read_only is checked by each tool)
+    // the global switch applies to the wiki too ([wiki] read_only and the areas are checked by each tool)
     if !cfg.write.enabled {
         return Err("writes are disabled ([write] enabled = false)".into());
     }
@@ -475,23 +551,70 @@ fn run(ws: &Workspace, cfg: &Config, plan: Plan, o: &WriteOpts, tool: &str, targ
     crate::write::finish(ws, cfg, plan, &wo, tool, vec![target], None)
 }
 
+/// A page to create (`wiki_page_create`).
+#[derive(Default)]
+pub struct NewPage<'a> {
+    pub title: &'a str,
+    pub body: &'a str,
+    /// File name without `.md`; default: from the title.
+    pub slug: Option<&'a str>,
+    /// A `[[wiki.areas]]` path: the page goes under that area's page_dir.
+    pub area: Option<&'a str>,
+    /// Subfolder under the page_dir (`a/b`; no `..`, no absolute path).
+    pub dir: Option<&'a str>,
+    /// Extra front matter keys after `title` and `updated`.
+    pub frontmatter: Option<&'a Map<String, Value>>,
+}
+
 pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, o: &WriteOpts) -> Result<Value, String> {
+    page_create_with(ws, &NewPage { title, body, slug, ..Default::default() }, o)
+}
+
+pub fn page_create_with(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
-    writable(&w)?;
-    let dir = w.page_dir.clone().ok_or("[wiki] page_dir is not set; pages cannot be created")?;
+    let title = p.title;
+    let base = match p.area {
+        Some(a) => {
+            let a = a.trim_end_matches('/');
+            let Some(area) = w.areas.iter().find(|x| x.path == a) else {
+                let known: Vec<&str> = w.areas.iter().map(|x| x.path.as_str()).collect();
+                return Err(format!("no wiki area {a:?} (areas: {})", if known.is_empty() { "none".into() } else { known.join(", ") }));
+            };
+            area.page_dir.clone().unwrap_or_else(|| area.path.clone())
+        }
+        None => w.page_dir.clone().ok_or("[wiki] page_dir is not set; pages cannot be created (or give `area`)")?,
+    };
+    let base = base.trim_end_matches('/').to_string();
+    let folder = match p.dir.map(|d| d.trim_end_matches('/')).filter(|d| !d.is_empty()) {
+        Some(d) => {
+            crate::config::check_rel_dir(&format!("dir {d:?}"), d)?;
+            format!("{base}/{d}")
+        }
+        None => base,
+    };
     one_line("title", title)?;
-    crate::tools::refuse_secrets(&format!("{title}\n{body}"), &s.cfg.settings)?;
-    let slug = slug.map(String::from).unwrap_or_else(|| slugify(title));
+    let slug = p.slug.map(String::from).unwrap_or_else(|| slugify(title));
     if slug.is_empty() || slug.contains(['/', '\\', '.']) {
         return Err("invalid slug".into());
     }
-    let path = format!("{}/{slug}.md", dir.trim_end_matches('/'));
+    let path = format!("{folder}/{slug}.md");
+    writable(&w, &path)?;
+    if !is_page_path(&w, &path)? {
+        return Err(format!("{path} is not matched by [wiki] pages, so it would not be a wiki page: use another dir or widen pages"));
+    }
+    let extra = match p.frontmatter {
+        Some(fm) => frontmatter_lines(fm)?,
+        None => Vec::new(),
+    };
+    crate::tools::refuse_secrets(&format!("{title}\n{}\n{}", extra.join("\n"), p.body), &s.cfg.settings)?;
     if Plan::read(&ws.root, &path)?.is_some() {
         return Err(format!("{path} already exists"));
     }
     let today = util::today(s.cfg.settings.utc_offset_hours);
-    let text = format!("---\ntitle: {}\nupdated: {today}\n---\n\n# {title}\n\n{}\n", yaml_str(title), body.trim_end());
+    let mut head = vec![format!("title: {}", yaml_str(title)), format!("updated: {today}")];
+    head.extend(extra);
+    let text = format!("---\n{}\n---\n\n# {title}\n\n{}\n", head.join("\n"), util::normalize_newlines(p.body).trim_end());
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(text.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title.to_string())], &[])?;
@@ -501,20 +624,71 @@ pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, 
     Ok(r)
 }
 
+/// A page change (`wiki_page_update`).
+pub struct PageEdit<'a> {
+    /// The full new page text, or only the body when `body_only`.
+    pub text: &'a str,
+    /// Refuse unless the page's current sha256 (from wiki_page_get) is this.
+    pub expect_sha: Option<&'a str>,
+    /// Keep the current front matter and replace only what follows it.
+    pub body_only: bool,
+    /// Set `updated` to today when the result has front matter.
+    pub refresh_updated: bool,
+}
+
+impl<'a> PageEdit<'a> {
+    pub fn new(text: &'a str) -> Self {
+        PageEdit { text, expect_sha: None, body_only: false, refresh_updated: true }
+    }
+}
+
 pub fn page_update(ws: &Workspace, key: &str, text: &str, o: &WriteOpts) -> Result<Value, String> {
+    page_update_with(ws, key, &PageEdit::new(text), o)
+}
+
+pub fn page_update_with(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
-    writable(&w)?;
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let path = n.get_str("_path");
+    writable(&w, &path)?;
     if w.index.as_ref() == Some(&path) || w.log.as_ref() == Some(&path) {
         return Err("the index and log pages are maintained by seogo".into());
     }
-    crate::tools::refuse_secrets(text, &s.cfg.settings)?;
+    // the file as it is now (the same text wiki_page_get hashes)
+    let current = util::read_text(&ws.root.join(&path))?;
+    if let Some(want) = e.expect_sha {
+        let have = txn::sha256(current.as_bytes());
+        let want = want.trim().trim_start_matches("sha256:").to_ascii_lowercase();
+        if want != have {
+            return Err(format!("conflict: {path} changed since it was read (expect_sha {want}, current sha256 {have})"));
+        }
+    }
+    let given = util::normalize_newlines(e.text);
+    let mut new = if e.body_only {
+        if given.starts_with("---\n") {
+            return Err("body_only takes the body without front matter; leave body_only out to replace the whole page".into());
+        }
+        let body = given.trim_start_matches('\n');
+        match crate::graph::frontmatter(&current) {
+            Some(fm) => format!("---\n{fm}---\n\n{body}"),
+            None => body.to_string(),
+        }
+    } else {
+        given
+    };
+    if !new.is_empty() && !new.ends_with('\n') && e.body_only {
+        new.push('\n');
+    }
+    if e.refresh_updated && crate::graph::frontmatter(&new).is_some() {
+        new = set_frontmatter(&new, &[("updated", util::today(s.cfg.settings.utc_offset_hours))]);
+    }
+    crate::tools::refuse_secrets(&new, &s.cfg.settings)?;
     let mut plan = Plan::default();
-    plan.put(&ws.root, &path, Some(util::normalize_newlines(text).into_bytes()))?;
-    regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title_of(text, &n.get_str("_stem")))], &[])?;
+    let title = title_of(&new, &n.get_str("_stem"));
+    plan.put(&ws.root, &path, Some(new.into_bytes()))?;
+    regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title)], &[])?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "update", (&n.label, &path), "")?;
     run(ws, &s.cfg, plan, o, "wiki_page_update", path)
 }
@@ -523,13 +697,13 @@ pub fn page_update(ws: &Workspace, key: &str, text: &str, o: &WriteOpts) -> Resu
 pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
-    writable(&w)?;
     if reason.trim().is_empty() {
         return Err("reason is required".into());
     }
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let path = n.get_str("_path");
+    writable(&w, &path)?;
     if w.index.as_ref() == Some(&path) || w.log.as_ref() == Some(&path) {
         return Err("the index and log pages are maintained by seogo".into());
     }
@@ -547,7 +721,6 @@ pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> R
 pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&str>, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
-    writable(&w)?;
     let raw = w.raw_dir.clone().ok_or("[wiki] raw_dir is not set; ingest is disabled")?;
     one_line("title", title)?;
     crate::tools::refuse_secrets(&format!("{title}\n{content}"), &s.cfg.settings)?;
@@ -557,6 +730,7 @@ pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&st
     }
     let today = util::today(s.cfg.settings.utc_offset_hours);
     let raw_path = format!("{}/{today}-{slug}.md", raw.trim_end_matches('/'));
+    writable(&w, &raw_path)?;
     if Plan::read(&ws.root, &raw_path)?.is_some() {
         return Err(format!("{raw_path} already exists"));
     }

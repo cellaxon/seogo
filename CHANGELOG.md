@@ -2,6 +2,37 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+### Added
+
+- `[[wiki.areas]]`: per-folder wiki rules with `path`, `read_only`,
+  `page_dir`, `lint_unsourced` and `stale_days`. A page follows the area
+  with the longest path that contains it; keys an area leaves out come from
+  `[wiki]`. A folder such as `decisions/` can be a read-only area instead of
+  `[write] protected`, and `wiki/business/` can have its own lint settings.
+  The single `[wiki]` keys work as before
+  ([config.md](docs/config.md#wikiareas)).
+- `wiki_page_create` takes `area`, `dir` (a subfolder under the page
+  folder; `..`, absolute paths and globs are refused) and `frontmatter`
+  (extra keys: strings, numbers, booleans or lists of those), so a page with
+  its front matter is created in one call.
+- `wiki_page_update` takes `expect_sha` (refuses a page that changed since
+  it was read; the `conflict` error's hint names the current sha256) and
+  `body_only` (keeps the front matter, replaces the body).
+- `wiki_page_get` answers `sha256`, `area` and `read_only`.
+
+### Changed
+
+- `wiki_page_update` sets front matter `updated` to today when the new text
+  has front matter. Pass `refresh_updated: false` to keep the date you
+  give. Pages without front matter get none added.
+- `wiki_page_create` refuses a path that `[wiki] pages` does not match (the
+  file would not have been a page).
+- The wiki write tools are listed when `[wiki]` or any area is writable.
+- Archiving a page replaces `status` where it stands in the front matter
+  instead of moving it to the end.
+
 ## 0.2.0 (2026-12-22)
 
 Lookups by id or name no longer depend on which type a short id or a name
