@@ -1246,6 +1246,31 @@ impl Seogo {
 type PhaseSlot = Arc<std::sync::Mutex<Value>>;
 
 impl Seogo {
+    /// A read answered from a snapshot while outside changes wait to be
+    /// applied says so: `snapshot_stale`, `pending_changes` (paths seen, some
+    /// may change nothing) and `snapshot_loaded_at` in a JSON object, or a
+    /// last `<!-- seogo: snapshot_stale ... -->` line in text.
+    fn mark_stale(&self, mut res: rmcp::model::CallToolResult) -> rmcp::model::CallToolResult {
+        let Some(w) = self.ws.watcher().filter(|w| w.active()) else { return res };
+        let n = w.pending();
+        if n == 0 || res.is_error == Some(true) || res.content.len() != 1 {
+            return res;
+        }
+        let Some(t) = res.content[0].as_text() else { return res };
+        let loaded_at = self.ws.loaded().and_then(|r| r.ok()).map(|s| s.loaded_at.clone()).unwrap_or_default();
+        let text = match serde_json::from_str::<Value>(&t.text) {
+            Ok(Value::Object(mut o)) => {
+                o.insert("snapshot_stale".into(), json!(true));
+                o.insert("pending_changes".into(), json!(n));
+                o.insert("snapshot_loaded_at".into(), json!(loaded_at));
+                Value::Object(o).to_string()
+            }
+            _ => format!("{}\n<!-- seogo: snapshot_stale pending_changes={n} snapshot_loaded_at={loaded_at} -->\n", t.text.trim_end()),
+        };
+        res.content = vec![rmcp::model::ContentBlock::text(text)];
+        res
+    }
+
     /// Every tool runs on a blocking thread (file and git work never stalls the
     /// async runtime), and a panic becomes an error result instead of taking
     /// the connection down. A write interrupted by a panic is rolled back from
@@ -1259,6 +1284,8 @@ impl Seogo {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
         phases: Option<PhaseSlot>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        // background work (applying outside changes) waits while calls run
+        let _busy = self.ws.scheduler().call_guard();
         let name = request.name.to_string();
         let bound_role = self.bound_role(&context.extensions);
         if self.tool_router.get(&name).is_none() || !self.visible(&name, bound_role.as_deref()) {
@@ -1306,7 +1333,8 @@ impl Seogo {
             let who = read_bound.map(|(room, token)| Who { room: Some(room), room_token: Some(token), actor: None });
             READ_WHO.with(|w| *w.borrow_mut() = who);
             let tcc = rmcp::handler::server::tool::ToolCallContext::new(&this, request, context);
-            let r = handle.block_on(this.tool_router.call(tcc));
+            // writes and approval gates plan on the files as they are now
+            let r = if read_only { handle.block_on(this.tool_router.call(tcc)) } else { crate::store::fresh(|| handle.block_on(this.tool_router.call(tcc))) };
             READ_WHO.with(|w| *w.borrow_mut() = None);
             if let Some(slot) = phases {
                 let mut steps = crate::calllog::finish();
@@ -1326,6 +1354,7 @@ impl Seogo {
                 let text = res.content[0].as_text().map(|t| t.text.clone()).unwrap_or_default();
                 Ok(tool_error(&format!("invalid arguments: {}", text.trim_start_matches("failed to deserialize parameters:").trim())))
             }
+            Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if read_only => Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res))),
             Ok(r) => r,
             Err(e) if e.is_panic() => {
                 Ok(tool_error(&format!("internal error in {name} (panic); a partial write, if any, is rolled back by the next write; see the server log")))
@@ -1390,6 +1419,12 @@ impl ServerHandler for Seogo {
             entry["error"] = json!({"code": code, "message": crate::calllog::scrub(&message, &secrets)});
         }
         entry["steps"] = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(w) = self.ws.watcher().filter(|w| w.active()) {
+            let n = w.pending();
+            if n > 0 {
+                entry["pending_changes"] = json!(n);
+            }
+        }
         // file work stays off the async threads
         tokio::task::spawn_blocking(move || log.write(&entry));
         r
@@ -1488,6 +1523,9 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
     // warm up (fails fast on a broken config)
     ws.snapshot()?;
     ws.memory()?;
+    // outside changes are applied in the background (falls back to a check
+    // on every call where folders cannot be watched)
+    crate::watch::start(&ws, log.clone());
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     if !http {
         return rt.block_on(async move {
@@ -1525,6 +1563,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
             async move {
                 // file reads run off the async threads
                 let root = crate::util::display_path(&ws.root);
+                let ws_watch = ws.watcher().cloned();
                 let snap = tokio::task::spawn_blocking(move || ws.snapshot().map(|s| (s.graph.nodes.len(), s.load_ms as u64, s.loaded_at.clone())))
                     .await
                     .unwrap_or_else(|e| Err(format!("health check failed: {e}")));
@@ -1532,7 +1571,8 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
                     Ok((nodes, ms, at)) => (true, json!({"nodes": nodes, "load_ms": ms, "loaded_at": at})),
                     Err(e) => (false, json!({"error": e})),
                 };
-                axum::Json(json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": root, "pid": std::process::id(), "started": started, "graph": detail}))
+                let watch = ws_watch.as_ref().map(|w| w.status());
+                axum::Json(json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": root, "pid": std::process::id(), "started": started, "graph": detail, "watch": watch}))
             }
         };
         let ws4 = ws.clone();

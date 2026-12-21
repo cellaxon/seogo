@@ -904,6 +904,7 @@ pub fn doctor(ws: &Workspace) -> Value {
         Err(e) => items.push(item("workspace", "error", e)),
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
+    items.push(watch_item(&cfg));
     // a journal left by an interrupted write or a failed rollback: only one
     // seogo will not act on needs a person
     let protected = ws.config().map(|c| crate::write::protected_paths(ws, &c)).unwrap_or_default();
@@ -1079,6 +1080,41 @@ pub fn call_log_item(dir: Option<&Path>) -> Value {
         detail.push_str(&format!("; newest: {l}"));
     }
     item("call log", if r.server_failed > 0 || r.slow > 0 { "warn" } else { "ok" }, detail)
+}
+
+/// The running HTTP server's file watcher (from its /health): watching or
+/// checking every call, changes waiting, the last apply, overflows and
+/// errors. A stdio server is not asked (its watcher is in the call log).
+pub fn watch_item(cfg: &crate::config::Config) -> Value {
+    let port = cfg.server.port;
+    let Some(token) = crate::client::read_token(&cfg.server.token_file) else {
+        return item("watch", "info", "no server token on this PC; the watcher runs inside `seogo serve`");
+    };
+    let health = crate::client::get(port, &format!("/health/{token}"), std::time::Duration::from_millis(300), std::time::Duration::from_secs(10));
+    let Ok((200, body)) = health else {
+        return item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"));
+    };
+    let v: Value = serde_json::from_str(&body).unwrap_or_default();
+    let w = &v["watch"];
+    if !w.is_object() {
+        return item("watch", "info", "the running server has no file watcher (older seogo)");
+    }
+    let watching = w["mode"] == "watching";
+    let mut detail = format!(
+        "{}{}; {} changes waiting; last apply {} ({} ms); {} overflows, {} errors",
+        w["mode"].as_str().unwrap_or("?"),
+        w["fallback_reason"].as_str().map(|r| format!(" ({r})")).unwrap_or_default(),
+        w["pending_changes"].as_u64().unwrap_or(0),
+        w["last_apply"].as_str().unwrap_or("never"),
+        w["last_apply_ms"].as_f64().unwrap_or(0.0),
+        w["overflows"].as_u64().unwrap_or(0),
+        w["errors"].as_u64().unwrap_or(0),
+    );
+    if let Some(e) = w["last_error"].as_str() {
+        detail.push_str(&format!("; last error: {e}"));
+    }
+    let off = w["fallback_reason"].as_str().is_some_and(|r| r.starts_with("turned off"));
+    item("watch", if watching || off { "ok" } else { "warn" }, detail)
 }
 
 fn finish_doctor(items: Vec<Value>) -> Value {

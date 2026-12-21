@@ -16,6 +16,8 @@ allow = [
   "Apache-2.0 WITH LLVM-exception",
   "BSD-3-Clause",
   "BSL-1.0",
+  # notify (file watching, src/watch.rs)
+  "CC0-1.0",
   "ISC",
   "Unicode-3.0",
   "Unlicense",

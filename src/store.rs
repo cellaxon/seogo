@@ -1,4 +1,5 @@
-//! Workspace: configuration + cached graph snapshot with mtime-based refresh.
+//! Workspace: configuration + cached graph snapshot, refreshed by an mtime
+//! check on every call or, in a server, by a file watcher ([`crate::watch`]).
 
 use crate::config::{Config, SourceDef};
 use crate::graph::Graph;
@@ -25,6 +26,29 @@ pub struct Workspace {
     memory: Cached<String, Arc<MemoryService>>,
     /// Hold the memory store presence lock (servers do, CLI tools do not).
     pub hold_memory: bool,
+    /// One reload at a time.
+    reload: Mutex<()>,
+    /// seogo wrote since the last check.
+    self_dirty: std::sync::atomic::AtomicBool,
+    /// The file watcher of a server ([`crate::watch`]).
+    watch: std::sync::OnceLock<Arc<crate::watch::Watch>>,
+    /// Background work that waits for idle time ([`crate::idle`]).
+    scheduler: std::sync::OnceLock<Arc<crate::idle::Scheduler>>,
+}
+
+thread_local! {
+    /// Set while a write tool runs: its snapshots are always checked.
+    static FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with snapshots that are checked against the files first, even
+/// when a watcher serves reads from memory (write tools and approval gates
+/// must not plan on a snapshot that misses an outside change).
+pub fn fresh<T>(f: impl FnOnce() -> T) -> T {
+    let before = FRESH.with(|x| x.replace(true));
+    let r = f();
+    FRESH.with(|x| x.set(before));
+    r
 }
 
 impl Workspace {
@@ -38,7 +62,18 @@ impl Workspace {
         // resolved like the root, so a config file inside the workspace is
         // recognised (and protected) whatever spelling --config used
         let config_path = config_path.canonicalize().unwrap_or(config_path);
-        let ws = Workspace { root, config_path, cache: Mutex::new(None), cfg_cache: Mutex::new(None), memory: Mutex::new(None), hold_memory: false };
+        let ws = Workspace {
+            root,
+            config_path,
+            cache: Mutex::new(None),
+            cfg_cache: Mutex::new(None),
+            memory: Mutex::new(None),
+            hold_memory: false,
+            reload: Mutex::new(()),
+            self_dirty: std::sync::atomic::AtomicBool::new(false),
+            watch: std::sync::OnceLock::new(),
+            scheduler: std::sync::OnceLock::new(),
+        };
         ws.config()?;
         Ok(ws)
     }
@@ -192,24 +227,83 @@ impl Workspace {
         util::fnv64(s.as_bytes())
     }
 
-    /// Current snapshot; reloads when any source changed since the last call.
+    /// The current snapshot.
+    ///
+    /// Without a watcher (the CLI, or a server whose watcher could not start)
+    /// every call checks the sources (path, mtime and size of every file) and
+    /// reloads when anything changed. With a watcher ([`crate::watch`]) a read
+    /// gets the last loaded snapshot at once; changes are applied in the
+    /// background. Inside [`fresh`] (write tools) the check always runs.
     pub fn snapshot(&self) -> Result<Arc<Snapshot>, String> {
-        let cfg = crate::calllog::phase("snapshot.config", || self.config())?;
-        let sig = crate::calllog::phase("snapshot.signature", || self.signature(&cfg));
-        let mut cache = crate::calllog::phase("snapshot.wait", || self.cache.lock().unwrap_or_else(|e| e.into_inner()));
-        if let Some((s, r)) = cache.as_ref()
-            && *s == sig
+        if !FRESH.with(|f| f.get())
+            && self.watch.get().is_some_and(|w| w.active())
+            && let Some((_, r)) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
         {
             return r.clone();
         }
-        let r = crate::calllog::phase("snapshot.reload", || self.load(cfg));
-        *cache = Some((sig, r.clone()));
-        r
+        self.refresh().map(|(r, _)| r)?
     }
 
-    /// Drop the cache (after our own writes).
+    /// Check the sources and reload when they changed. Returns the snapshot
+    /// and whether it was reloaded. One reload runs at a time; with a watcher,
+    /// reads do not wait for it.
+    pub fn refresh(&self) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+        let _one = crate::calllog::phase("snapshot.wait", || self.reload.lock().unwrap_or_else(|e| e.into_inner()));
+        // after seogo's own write, reload even when mtime and size look the
+        // same; a write after this point sets the flag again
+        let forced = self.self_dirty.swap(false, std::sync::atomic::Ordering::SeqCst);
+        let cfg = crate::calllog::phase("snapshot.config", || self.config())?;
+        let sig = crate::calllog::phase("snapshot.signature", || self.signature(&cfg));
+        if !forced
+            && let Some((s, r)) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            && *s == sig
+        {
+            return Ok((r.clone(), false));
+        }
+        #[cfg(feature = "fault-injection")]
+        if let Some(w) = self.watch.get() {
+            w.test_delay();
+        }
+        let r = crate::calllog::phase("snapshot.reload", || self.load(cfg));
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((sig, r.clone()));
+        Ok((r, true))
+    }
+
+    /// After seogo's own writes: the next snapshot checks the sources. With a
+    /// watcher the check runs now, in the writing call, so the next read
+    /// sees the write.
     pub fn invalidate(&self) {
-        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.self_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.watch.get().is_some_and(|w| w.active()) {
+            let _ = self.refresh();
+        }
+    }
+
+    /// The idle scheduler of this workspace (created on first use with this
+    /// PC's `[idle]` settings). Background jobs register here; servers mark
+    /// their calls with [`crate::idle::Scheduler::call_guard`].
+    pub fn scheduler(&self) -> &Arc<crate::idle::Scheduler> {
+        self.scheduler.get_or_init(|| crate::idle::Scheduler::new(crate::idle::Settings::for_workspace(&self.root)))
+    }
+
+    /// Use this scheduler instead of one with this PC's settings (before
+    /// first use). False when the workspace already has one.
+    pub fn set_scheduler(&self, s: Arc<crate::idle::Scheduler>) -> bool {
+        self.scheduler.set(s).is_ok()
+    }
+
+    /// The watcher, when this workspace has one.
+    pub fn watcher(&self) -> Option<&Arc<crate::watch::Watch>> {
+        self.watch.get()
+    }
+
+    pub(crate) fn set_watcher(&self, w: Arc<crate::watch::Watch>) -> bool {
+        self.watch.set(w).is_ok()
+    }
+
+    /// The loaded snapshot, if any, without checking the sources.
+    pub fn loaded(&self) -> Option<Result<Arc<Snapshot>, String>> {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, r)| r.clone())
     }
 
     fn load(&self, cfg: Arc<Config>) -> Result<Arc<Snapshot>, String> {

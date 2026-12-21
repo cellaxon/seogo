@@ -10,6 +10,27 @@ happens to belong to. The rules are written down in
 
 ### Added
 
+- Servers watch the source folders and apply outside changes in the
+  background, when no call has run for 2 s or at the latest after 30 s.
+  Reads answer from the loaded snapshot at once instead of checking about a
+  thousand files and waiting for a reload; one slow reload on a busy disk no
+  longer makes every call in every room time out. While changes wait, JSON
+  answers carry `snapshot_stale`, `pending_changes` and `snapshot_loaded_at`,
+  and text answers end with a `<!-- seogo: snapshot_stale ... -->` line.
+  Writes, approval gates and `workspace_check` still see the files as they
+  are, and seogo's own writes are visible to the next read. Overflows, watch
+  errors and replaced folders lead to a full check; a full check also runs
+  every 10 minutes while idle; where folders cannot be watched the server
+  checks on every call as before. The timing is set per PC in the local
+  config `[idle]` (`quiet_ms`, `max_delay_ms`, `full_check_minutes`,
+  `watch`). See
+  [config.md](docs/config.md#background-work-and-the-file-watcher).
+- An idle scheduler shared by background jobs (`seogo::idle`): a job
+  implements `IdleJob` and registers with `Workspace::scheduler`.
+- `GET /health/<token>` has a `watch` object and `seogo doctor` a `watch`
+  item: watching or checking every call (and why), changes waiting, the last
+  apply, overflows and errors.
+
 - A per-PC call log: every MCP tool call adds one JSON line (time, tool,
   duration, outcome, answer size, argument names with sizes, and the time
   spent in each step inside the server) to `%APPDATA%/seogo/logs` on Windows,
@@ -24,6 +45,11 @@ happens to belong to. The rules are written down in
 
 ### Breaking
 
+- The minimum supported Rust version is 1.100 (was 1.89): seogo now uses the
+  `notify` crate for file watching, which needs a newer Rust, and the MSRV
+  follows the current stable release while seogo is in 0.x pre-release.
+  Prebuilt binaries are not affected. `notify` is licensed CC0-1.0, now on
+  the cargo-deny allow list.
 - `node_get` with one `id` that matches several nodes answers with an error
   (`isError: true`, code `ambiguous`) instead of a successful
   `{"candidates": [...]}`. The candidates, in the same shape (`type`, `id`,
