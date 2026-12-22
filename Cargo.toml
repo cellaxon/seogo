@@ -6,7 +6,7 @@ edition = "2024"
 # Oldest Rust that builds seogo; CI checks it (see docs/compatibility.md).
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
-description = "General-purpose context server, multi-persona manager and LLM wiki over plain files, served over MCP."
+description = "A shared library for a team of AI agents: plain files that give every session its context and keep what it learns, served over MCP."
 readme = "README.md"
 publish = false
 # `seogow` (src/bin/seogow.rs) is the console-less launcher for Windows tasks

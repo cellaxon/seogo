@@ -5,7 +5,8 @@ use seogo::store::Workspace;
 use seogo::{migrate, server, tools, util, write};
 use std::path::PathBuf;
 
-/// Context server, multi-persona manager and LLM wiki over plain files.
+/// A shared library for a team of AI agents: plain files that give every
+/// session its context and keep what it learns, served over MCP.
 #[derive(Parser)]
 #[command(
     name = "seogo",
