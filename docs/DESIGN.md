@@ -342,6 +342,15 @@ database file while the server runs.
 - `GET /bundle/<token>?name=&target=&people=&include=&workspace=` returns a bundle as text; the
   `seogo bundle` CLI asks it first and reads the files itself when no server answers (the
   output is identical either way).
+- `POST /call` (bearer token) runs one tool for the command line: `{"workspace", "tool", "args"}` ->
+  `{"seogo": version, "is_error", "text"}`. `seogo call` and `seogo memory add` use it when a server
+  holds the instance lock of the workspace, so that writes go through one process. Permissions
+  are those of an unbound connection: `room`, `room_token`, `actor` and `confirm` come from
+  the arguments and follow the same rules as without a server.
+- Request numbers: a write with a `request_id` runs at most once. `src/requests.rs` alone keeps
+  the numbers, one small file each in `<state dir>/requests/<workspace>/` (per PC, outside the
+  workspace), shared by servers and the command line. See
+  [write-guarantees.md](write-guarantees.md#one-write-per-request-number).
 - Single instance per workspace: exclusive lock file + port bind check.
 - Concurrency: one process; reads use an immutable snapshot, writes go through one queue.
   File locks and hash checks remain for writers outside the server (CLI, humans).
@@ -527,7 +536,8 @@ link to personas with `[[persona name]]`. Today pages link to pages only (`links
 The server's tool list (`tools/list`) is the source of truth; `tests/mcp.rs` checks that this
 table names exactly the same tools. Conventions: the target is `id`, several targets `ids`, a
 body `text`. Every write tool also takes `dry_run`, `diff` (full diffs in a dry run; default is a
-summary per file), `confirm`, `room`, `room_token` and `actor`. List answers take `limit`,
+summary per file), `confirm`, `room`, `room_token`, `actor` and `request_id`
+([one write per number](write-guarantees.md#one-write-per-request-number)). List answers take `limit`,
 `offset` and `max_bytes` and add `truncated` and `next` when cut. `limit` is 1 to 1000 (0 is refused: it would
 never move on); the first item of a page is always returned, with `item_over_max_bytes` when it alone is over `max_bytes`.
 Unknown arguments are refused.
@@ -580,7 +590,10 @@ an ambiguous target is an error with candidates. A connection can be bound to a 
 `room_token` and refuse different values. The token travels in the conversation: it prevents
 mistakes and is not a security boundary.
 
-CLI: `seogo call <tool> --json '{...}'` runs any tool through the same MCP path.
+CLI: `seogo call <tool> --json '{...}'` runs any tool: the running server does it, or, without one
+(or with `--direct`), the command itself through the same MCP path. Answers and exit codes are the
+same. Through a server the local config's `[hooks] on_change` runs after a write; on its own the
+command runs no hooks.
 
 ## 7. Repository hygiene
 

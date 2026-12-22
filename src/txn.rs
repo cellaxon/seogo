@@ -827,6 +827,11 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
         }
         match j.state.as_str() {
             "staging" => {
+                // stopped between the audit entry and the first change
+                if let Err(e) = unaudit(root, audit_log, &j.txn) {
+                    bad.push(format!("{}: {e}", j.txn));
+                    continue;
+                }
                 discard(root, &dir, &j, true);
                 out.push(format!("{}: dropped (nothing was written)", j.txn));
             }
@@ -850,6 +855,21 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
         ));
     }
     Ok(out)
+}
+
+/// Note in the audit log that a transaction never happened, if it is there.
+fn unaudit(root: &Path, audit_log: &str, txn: &str) -> Result<(), String> {
+    let text = match std::fs::read(safe_path(root, audit_log)?) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("audit: {e}")),
+    };
+    let entries: Vec<Value> =
+        text.lines().filter(|l| l.contains(txn)).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["txn"] == txn).collect();
+    if entries.is_empty() || entries.iter().any(|v| v["rolled_back"] == true) {
+        return Ok(());
+    }
+    append_audit(root, audit_log, &json!({"time": util::now_rfc3339(), "txn": txn, "rolled_back": true, "complete": true, "recovered": true}))
 }
 
 /// A journal save file: `journal.json.tmp-` and 16 lowercase hex digits
@@ -994,6 +1014,8 @@ pub fn leftovers(root: &Path) -> Vec<String> {
     out
 }
 
+/// Append one entry. The entry of a numbered request names the number
+/// ([`crate::requests`]).
 pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), String> {
     let path = safe_path(root, audit_log)?;
     if let Some(d) = path.parent() {
@@ -1008,6 +1030,11 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
         m.insert("id".into(), json!(util::ulid()));
         m.extend(std::mem::take(o));
         *o = m;
+    }
+    if let Some(id) = crate::requests::current()
+        && entry["rolled_back"] != true
+    {
+        entry["request_id"] = json!(id);
     }
     let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
     // never append through a second name of a file elsewhere

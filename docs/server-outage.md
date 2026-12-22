@@ -58,10 +58,35 @@ enough: `workspace_ping` does no work.
      uses `bundle` from `.seogo/client.toml`, else `room`, which in a
      workspace with a session bundle leaves out the room's rules.
    - `seogo get`, `seogo query` and `seogo search` always read the files.
+     `seogo call` with a read tool asks the server first and reads the files
+     when it gets no answer (`--wait` seconds, default 60; `--direct` skips
+     the server).
 
-3. Write memories with `seogo memory add`. It does not go through the server
-   (see "Locks" below). If it cannot write now, it queues the entry (next
-   section).
+3. Write memories with `seogo memory add`. It hands the entry to a running
+   server, and writes it itself when none runs. If neither works now, it
+   queues the entry (section 3).
+
+## Writes from the command line: `seogo call`
+
+| The server | What `seogo call <write tool>` does |
+|---|---|
+| does not run, or refuses the connection | writes by itself, as before |
+| answers | prints the server's answer, exit code as before |
+| gives no answer within `--wait` seconds, or the connection breaks | **does not write.** Error `no_answer`, exit code 1: it is not known whether the server wrote it |
+| does not accept the connection in time | does not write. Error `no_answer`: the request was not sent, nothing was written |
+| is another version that does not know the tool or an argument | prints the error, and on stderr that the versions differ. Nothing was written |
+| does not take calls from the command line (0.2.1 and earlier), or has another token | error `server_refused`, nothing was written |
+
+After `no_answer`, send exactly the same request again with the number the
+command printed:
+
+```sh
+seogo call wiki_page_update --request-id <request_id> --json - < request.json
+```
+
+It is never written twice: you get the first answer, or it is written now.
+This also works after the server was restarted, and without a server. Do not
+send it with a new number, and do not use `--direct` without the number.
 
 ## 3. Memory entries that could not be written: the pending queue
 
@@ -70,11 +95,14 @@ the tags and duplicates. An entry that fails a check is refused with exit
 code 1, as before, and is never queued.
 
 If every check passes but the write fails, the entry is saved as one file in
-`.seogo/local/pending/`. The write can fail in two ways:
+`.seogo/local/pending/`. This happens when:
 
 - the owner's memory lock stays busy for longer than `--lock-wait` seconds
   (default 30);
-- the write fails with an I/O error.
+- the write fails with an I/O error;
+- a running server gives no answer (it gets `--lock-wait` seconds, at least
+  10). The entry keeps the number of the request, so it is not added twice if
+  the server wrote it after all.
 
 When an entry is queued, the command prints `{"queued": true, ...}` and exits
 with code **2**.
@@ -82,6 +110,7 @@ with code **2**.
 | Command | What it does |
 |---|---|
 | `seogo memory add ... --lock-wait 5` | gives up on the lock after 5 seconds instead of 30 |
+| `seogo memory add ... --direct` | writes without asking a running server |
 | `seogo memory add ... --no-queue` | fails instead of queuing (the old behaviour) |
 | `seogo memory pending` | lists the waiting entries and changes nothing |
 | `seogo memory pending --apply` | writes the waiting entries now |

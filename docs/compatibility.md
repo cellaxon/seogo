@@ -72,6 +72,19 @@ Added in 0.2.1 (0.2.0 refuses them):
 | `wiki_page_move` | MCP tool | n/a |
 | `wiki_page_move` in `[permissions] confirm` | `seogo.toml` | yes |
 
+Added after 0.2.1 (0.2.1 refuses them):
+
+| setting or argument | where | shared |
+|---|---|---|
+| `request_id` | MCP tool argument of every write tool | n/a |
+| `[requests]` | local config (per PC, outside the workspace) | no |
+
+**Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
+work to the running server. A server of 0.2.1 or earlier does not take it: writes then end with an
+error that names its version (`server_refused`) and nothing is written, until the server is
+restarted with the new version. `--direct` writes without the server, as earlier versions did. Reads
+fall back to the files.
+
 A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server
 answers `invalid_argument` (unknown field).

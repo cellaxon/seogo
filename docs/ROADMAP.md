@@ -48,7 +48,7 @@ not change without a version bump.
 - Quote path rules with spaces in `.gitattributes`.
 - Mirror: compare size and time before hashing large excluded files.
 - Daily schedule windows across midnight, with a retry after a failed run.
-- `seogo call` with the local hooks.
+- `seogo call` with the local hooks when no server runs.
 
 ## Data and audit
 

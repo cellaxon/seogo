@@ -11,10 +11,12 @@ The log keeps 14 days, so save the table when you need it later.
 
 What the log can and cannot say:
   * Dry runs are known (`args.dry_run`) and counted apart, as are failed calls.
-  * A write that only answered "confirmation_required" (nothing written) looks like a
-    real write, because the log does not say whether anything was written.
-  * Call lines do not name the seogo version: give it with --version and limit the
-    period to it with --since/--until. Lines that do name one (`seogo`) show it.
+  * Lines after 0.2.1 say whether a write changed anything (`wrote`). Answers that did
+    not (approval needed, duplicate, unchanged, a repeated request) are counted apart.
+    In older lines they look like real writes.
+  * Lines after 0.2.1 name the seogo version (`seogo`). For older ones give it with
+    --version and limit the period to it with --since/--until.
+  * Calls the command line handed to the server (`client`: "cli") have their own row.
   * "running" lines (a call that passed 10 s) name no workspace: one that never
     finished is counted only if the same process logged a line for this workspace.
   * The load on the PC is not logged.
@@ -33,7 +35,7 @@ WRITE_TOOLS = {
     "resource_register", "resource_update", "resource_delete",
     "wiki_page_create", "wiki_page_update", "wiki_page_archive", "wiki_page_move", "wiki_ingest",
 }
-TRANSPORTS = {"http": "server (http)", "stdio": "server (stdio)", "call": "command line"}
+TRANSPORTS = {"http": "server (http)", "http cli": "command line, through the server", "stdio": "server (stdio)", "call": "command line, on its own"}
 
 
 def default_log_dir(env=os.environ, platform=sys.platform):
@@ -78,6 +80,12 @@ def step(line, name):
     return ((line.get("steps") or {}).get(name) or {}).get("ms", 0.0)
 
 
+def way(line):
+    """How a call came in (a key of TRANSPORTS)."""
+    t = line.get("transport", "?")
+    return "http cli" if t == "http" and line.get("client") == "cli" else t
+
+
 def reload_parts(line):
     """One reload split into parts that add up to its time."""
     graph, sources = step(line, "load.graph"), step(line, "graph.sources")
@@ -94,7 +102,10 @@ def reload_parts(line):
 
 def collect(lines, names, since=None, until=None, version=None, slow_ms=10000.0):
     """The numbers for the workspace called one of `names` in the log."""
-    writes = {t: {"times": [], "dry_run": 0, "failed": {}, "slow": 0} for t in TRANSPORTS}
+    def empty():
+        return {"times": [], "dry_run": 0, "not_written": 0, "failed": {}, "slow": 0}
+
+    writes = {t: empty() for t in TRANSPORTS}
     applies, checks, failed_applies, in_memory = [], 0, 0, []
     incidents, versions, pids, stamps = {}, set(), set(), []
     running, finished = {}, set()
@@ -125,13 +136,15 @@ def collect(lines, names, since=None, until=None, version=None, slow_ms=10000.0)
                 checks += 1
         elif event is None and tool in WRITE_TOOLS:
             finished.add(v.get("call"))
-            w = writes.setdefault(v.get("transport", "?"), {"times": [], "dry_run": 0, "failed": {}, "slow": 0})
+            w = writes.setdefault(way(v), empty())
             w["slow"] += v["ms"] >= slow_ms
             if not v.get("ok"):
                 code = (v.get("error") or {}).get("code", "error")
                 w["failed"][code] = w["failed"].get(code, 0) + 1
             elif (v.get("args") or {}).get("dry_run") is True:
                 w["dry_run"] += 1
+            elif v.get("wrote") is False:
+                w["not_written"] += 1
             else:
                 w["times"].append(v["ms"])
                 if "snapshot.in_memory" in (v.get("steps") or {}):
@@ -148,7 +161,7 @@ def collect(lines, names, since=None, until=None, version=None, slow_ms=10000.0)
         "to": max(stamps, default=None),
         "lines": len(stamps),
         "slow_ms": slow_ms,
-        "writes": {t: {**times(w["times"]), "dry_run": w["dry_run"], "failed": w["failed"], "slow": w["slow"]} for t, w in writes.items()},
+        "writes": {t: {**times(w["times"]), "dry_run": w["dry_run"], "not_written": w["not_written"], "failed": w["failed"], "slow": w["slow"]} for t, w in writes.items()},
         "unfinished_writes": unfinished,
         "reloads": {**times([v["ms"] for v in applies]), "slow": sum(v["ms"] >= slow_ms for v in applies), "failed": failed_applies, "checks_without_change": checks},
         "reload_parts": {n: {"median_ms": round(percentile(ms, 50), 1), "share": round(sum(ms) / total, 3) if total else 0} for n, ms in parts.items()},
@@ -169,13 +182,13 @@ def render(s):
 
     slow = f"{s['slow_ms'] / 1000:g} s or more"
     out = [f"seogo {s['version']}, {s['from']} to {s['to']} (UTC), {s['lines']} log lines", ""]
-    out += [row("", "count", "median ms", "p95 ms", "max ms", slow, "dry runs", "failed"), row(*["---"] * 8)]
+    out += [row("", "count", "median ms", "p95 ms", "max ms", slow, "dry runs", "nothing to write", "failed"), row(*["---"] * 9)]
     for t, w in s["writes"].items():
-        out.append(row(f"writes, {TRANSPORTS.get(t, t)}", *nums(w), w["slow"], w["dry_run"], failures(w["failed"])))
+        out.append(row(f"writes, {TRANSPORTS.get(t, t)}", *nums(w), w["slow"], w["dry_run"], w["not_written"], failures(w["failed"])))
     r = s["reloads"]
-    out.append(row("reloads of outside changes", *nums(r), r["slow"], "-", r["failed"]))
-    out.append(row("rebuilds in memory, per write", *nums(s["in_memory"]), "-", "-", "-"))
-    out += ["", f"Times are of writes that succeeded; the \"{slow}\" column also counts dry runs and failures."]
+    out.append(row("reloads of outside changes", *nums(r), r["slow"], "-", "-", r["failed"]))
+    out.append(row("rebuilds in memory, per write", *nums(s["in_memory"]), "-", "-", "-", "-"))
+    out += ["", f"Times are of writes that changed something; the \"{slow}\" column counts every request."]
     out.append(f"Writes that never finished: {s['unfinished_writes']}. Checks that found no change: {r['checks_without_change']}.")
     i = s["incidents"]
     others = sum(n for k, n in i.items() if k != "timeout")

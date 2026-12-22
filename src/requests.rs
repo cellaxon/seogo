@@ -1,0 +1,302 @@
+//! One write per request number (`request_id`).
+//!
+//! A caller that did not get an answer sends the same request again with the
+//! same number and gets the first answer; the write is not done twice, also
+//! after a restart and whether the request comes through a server or from the
+//! command line. This module is the only place that knows how numbers are
+//! remembered: callers use [`start`] and [`Ticket::finish`].
+//!
+//! Each number has one small file on this PC, outside the workspace:
+//! `<state dir>/requests/<workspace>/<hash of the number>.jsonl`. The file is
+//! locked while the request runs. Its first line is written before the write
+//! begins, its second line holds the answer. A request that failed wrote
+//! nothing, so its file is emptied and the number can be used again.
+//!
+//! A first line without a second one means that the process stopped in
+//! between. Then the audit log, which names the number, says whether the
+//! write happened ([`audited`]). A memory entry in a database is not in that
+//! log; it is added again with the date of the first try, which the store
+//! recognises as a duplicate.
+
+use crate::store::Workspace;
+use crate::{accept, txn, util};
+use serde_json::{Map, Value, json};
+use std::cell::RefCell;
+use std::io::{Read as _, Seek as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+/// How long a number is remembered unless the local config says otherwise.
+pub const KEEP_DAYS: u64 = 7;
+
+/// How the error of a number used for something else starts.
+pub const REUSED: &str = "request_id was already used for a different request";
+
+thread_local! {
+    /// The number of the write running on this thread, for the audit log.
+    static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The number of the write running on this thread.
+pub(crate) fn current() -> Option<String> {
+    CURRENT.with(|c| c.borrow().clone())
+}
+
+/// A new number.
+pub fn new_id() -> String {
+    util::ulid()
+}
+
+/// One numbered write request.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub id: String,
+    pub tool: String,
+    /// Hash of the tool and its arguments (without the number and the token).
+    pub hash: String,
+    /// The day the entry gets when the request names none.
+    pub date: Option<String>,
+}
+
+impl Request {
+    /// The number must be 8 to 128 letters, digits, `-`, `_`, `.` or `:`.
+    pub fn new(id: &str, tool: &str, args: &Map<String, Value>) -> Result<Request, String> {
+        Self::with_hash(id, tool, content_hash(tool, args))
+    }
+
+    /// A request whose hash was taken earlier (the queue of memory entries).
+    pub fn with_hash(id: &str, tool: &str, hash: String) -> Result<Request, String> {
+        if !(8..=128).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b)) {
+            return Err("request_id must be 8 to 128 letters, digits, `-`, `_`, `.` or `:`".into());
+        }
+        Ok(Request { id: id.into(), tool: tool.into(), hash, date: None })
+    }
+}
+
+/// What makes two requests the same: the tool and every argument, whatever
+/// their order. `null` and `dry_run: false` are the same as not given.
+fn content_hash(tool: &str, args: &Map<String, Value>) -> String {
+    fn sorted(v: &Value) -> Value {
+        match v {
+            Value::Object(o) => {
+                let mut keys: Vec<&String> = o.keys().collect();
+                keys.sort();
+                Value::Object(keys.into_iter().map(|k| (k.clone(), sorted(&o[k]))).collect())
+            }
+            Value::Array(a) => Value::Array(a.iter().map(sorted).collect()),
+            _ => v.clone(),
+        }
+    }
+    let mut args = args.clone();
+    args.retain(|k, v| !v.is_null() && !matches!(k.as_str(), "request_id" | "room_token") && !(k == "dry_run" && *v == false));
+    txn::sha256(sorted(&json!([tool, args])).to_string().as_bytes())
+}
+
+/// What to do with a request.
+pub enum Start {
+    /// It was done before: the answer.
+    Done(String),
+    /// Do it now, then call [`Ticket::finish`].
+    Run(Ticket),
+}
+
+/// The right to do one numbered write. Dropped without [`Ticket::finish`] (a
+/// panic) it leaves the request open, as a stopped process does.
+pub struct Ticket {
+    file: std::fs::File,
+    id: String,
+    /// The day of the first try, for an entry without a date.
+    pub date: String,
+    /// An earlier try with this number stopped before it answered.
+    unfinished: bool,
+}
+
+/// Look a request up and, when it is new, remember that it runs from now on.
+/// Waits while the same number runs somewhere else.
+pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
+    let keep = keep(ws);
+    let dir = folder(&ws.root)?;
+    prune(&dir, keep);
+    let path = dir.join(format!("{}.jsonl", &txn::sha256(r.id.as_bytes())[..32]));
+    let mut file = lock(&path)?;
+    let cannot = |e| not_recorded(&path, e);
+    let mut text = String::new();
+    // a file cut short by a power failure may hold anything
+    if file.read_to_string(&mut text).is_err() {
+        text.clear();
+    }
+    let mut lines = text.lines().map_while(|l| serde_json::from_str::<Value>(l).ok());
+    let first = lines.next().filter(|f| f["at"].as_i64().is_some_and(|t| util::now_secs() - t < keep.as_secs() as i64));
+    let mut date = r.date.clone();
+    let unfinished = first.is_some();
+    if let Some(f) = first {
+        if f["hash"] != r.hash.as_str() {
+            return Err(format!("{REUSED}; nothing was written"));
+        }
+        if let Some(answer) = lines.next().and_then(|l| l["answer"].as_str().map(String::from)) {
+            return Ok(Start::Done(repeated(&answer, None)));
+        }
+        if let Some(entry) = audited(ws, &r.id)? {
+            let answer = json!({"ok": true, "targets": entry["targets"], "changed": entry["files"], "request_id": r.id}).to_string();
+            let _ = append(&mut file, &json!({"answer": answer}));
+            return Ok(Start::Done(repeated(&answer, Some("the first answer was lost; this one is from the audit log"))));
+        }
+        date = f["date"].as_str().map(String::from).or(date);
+    }
+    let date = match date {
+        Some(d) => d,
+        None => util::today(ws.config()?.settings.utc_offset_hours),
+    };
+    if !unfinished {
+        clear(&mut file).map_err(cannot)?;
+        append(&mut file, &json!({"at": util::now_secs(), "tool": r.tool, "hash": r.hash, "date": date})).map_err(cannot)?;
+    }
+    CURRENT.with(|c| *c.borrow_mut() = Some(r.id.clone()));
+    Ok(Start::Run(Ticket { file, id: r.id.clone(), date, unfinished }))
+}
+
+impl Ticket {
+    /// Remember the answer (or, after an error, that nothing was written) and
+    /// return it with the request number added.
+    pub fn finish(mut self, is_error: bool, text: &str) -> String {
+        let mut v = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
+        if is_error {
+            if !self.unfinished {
+                let _ = clear(&mut self.file);
+            } else if v["error"].is_object() {
+                v["error"]["note"] =
+                    json!("an earlier try with this request_id stopped before it answered and may have been written; read the target before you try again");
+                return v.to_string();
+            }
+            return text.to_string();
+        }
+        if v.is_object() {
+            v["request_id"] = json!(self.id);
+        }
+        let text = if v.is_object() { v.to_string() } else { text.to_string() };
+        // still waiting for an approval: nothing was written
+        if v.get("confirmation_required").is_some() {
+            let _ = clear(&mut self.file);
+        } else {
+            // if this fails the request stays open and the audit log answers for it
+            let _ = append(&mut self.file, &json!({"answer": text}));
+        }
+        text
+    }
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        CURRENT.with(|c| *c.borrow_mut() = None);
+    }
+}
+
+fn not_recorded(path: &Path, e: std::io::Error) -> String {
+    format!("{}the request number could not be recorded ({}: {e}); nothing was written", accept::NOT_ACCEPTED, util::display_path(path))
+}
+
+fn repeated(answer: &str, note: Option<&str>) -> String {
+    let Ok(Value::Object(mut o)) = serde_json::from_str::<Value>(answer) else { return answer.to_string() };
+    o.insert("repeated".into(), json!(true));
+    if let Some(n) = note {
+        o.insert("note".into(), json!(n));
+    }
+    Value::Object(o).to_string()
+}
+
+fn clear(f: &mut std::fs::File) -> std::io::Result<()> {
+    f.set_len(0)?;
+    f.rewind()
+}
+
+fn append(f: &mut std::fs::File, v: &Value) -> std::io::Result<()> {
+    f.seek(std::io::SeekFrom::End(0))?;
+    f.write_all(format!("{v}\n").as_bytes())?;
+    f.sync_data()
+}
+
+/// The audit entry of the write with this number, if the write is in place. A
+/// write that a stopped process left half done is rolled back first.
+fn audited(ws: &Workspace, id: &str) -> Result<Option<Value>, String> {
+    let cfg = ws.config()?;
+    if !txn::leftovers(&ws.root).is_empty() {
+        let _lock = accept::lock_file(&txn::write_lock_path(&ws.root)?)?;
+        txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg))?;
+    }
+    let path = txn::safe_path(&ws.root, &cfg.write.audit_log)?;
+    let text = match std::fs::read(&path) {
+        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("audit: {e}")),
+    };
+    let mut found: Option<Value> = None;
+    for l in text.lines().filter(|l| l.contains(id) || l.contains("rolled_back")) {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        if v["rolled_back"] == true {
+            if found.as_ref().is_some_and(|f| f["txn"].is_string() && f["txn"] == v["txn"]) {
+                found = None;
+            }
+        } else if v["request_id"] == id {
+            found = Some(v);
+        }
+    }
+    Ok(found)
+}
+
+fn keep(ws: &Workspace) -> Duration {
+    let days = crate::local::load(&ws.root).ok().and_then(|c| c.requests).and_then(|r| r.keep_days).unwrap_or(KEEP_DAYS);
+    Duration::from_secs(days.clamp(1, 3650) * 86_400)
+}
+
+/// The folder of this workspace's numbers. Answers name people and files, so
+/// only this user may read it.
+fn folder(root: &Path) -> Result<PathBuf, String> {
+    let d = crate::server::state_dir().join("requests").join(crate::server::instance_key(root));
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(&d).map_err(|e| not_recorded(&d, e))?;
+    Ok(d)
+}
+
+/// Open and lock one number's file. A server's request gives up before its
+/// time limit; other commands wait as long as they do for any lock.
+fn lock(path: &Path) -> Result<std::fs::File, String> {
+    let until = accept::look_until(0.8).unwrap_or_else(|| Instant::now() + txn::LOCK_TIMEOUT);
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    let f = o.open(path).map_err(|e| not_recorded(path, e))?;
+    loop {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err("timed out: the first request with this request_id is still running; send it again with the same number to get its answer".into());
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", util::display_path(path))),
+        }
+    }
+}
+
+/// Delete old numbers, at most once a day.
+fn prune(dir: &Path, keep: Duration) {
+    let age = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    let mark = dir.join("pruned");
+    if mark.exists() && age(&mark).is_none_or(|a| a < Duration::from_secs(86_400)) {
+        return;
+    }
+    let _ = std::fs::write(&mark, b"");
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "jsonl")
+            && age(&p).is_some_and(|a| a > keep)
+            && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p)
+            && f.try_lock().is_ok()
+        {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+}

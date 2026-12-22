@@ -624,13 +624,14 @@ empty config; an invalid one is a `check` error.
 | `hooks` | table | empty | Commands run by the HTTP server (below). |
 | `mirror` | table | none | Mirror folder (below). |
 | `idle` | table | none | Background work and the file watcher of a server (below). |
+| `requests` | table | none | Request numbers (below). |
 
 `[hooks]` (argv lists, run in the workspace folder, in the background):
 
 | key | type | default | meaning |
 |---|---|---|---|
 | `on_commit` | array of strings | `[]` | After a scheduled commit; the result JSON is in `SEOGO_COMMIT_RESULT`. |
-| `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. |
+| `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. Also for writes that `seogo call` and `seogo memory add` hand to the server; without a server, or with `--direct`, they run no hooks. |
 
 `[mirror]`:
 
@@ -646,6 +647,12 @@ empty config; an invalid one is a `check` error.
 | `quiet_ms` | integer | `2000` | Run waiting work after this many milliseconds without a call. |
 | `max_delay_ms` | integer | `30000` | Run waiting work at the latest this many milliseconds after it arrived, even when calls keep coming. |
 | `full_check_minutes` | integer | `10` | Run every job once this often while idle (for the watcher: check every source, in case an event was missed). |
+
+`[requests]`:
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `keep_days` | integer | `7` | Days a `request_id` is remembered on this PC (see [write-guarantees.md](write-guarantees.md#one-write-per-request-number)). |
 
 ---
 
@@ -705,8 +712,8 @@ Now:
   (some network drives) the server falls back to checking every source on every call, and tries
   to watch again every `full_check_minutes`.
 - Limits: a change the operating system does not report at all (some network file systems) is
-  seen by the periodic full check at the latest. The CLI (`seogo get`, `seogo call`, ...) has no
-  watcher: it checks the files on every run, as before.
+  seen by the periodic full check at the latest. The CLI (`seogo get`, `seogo query`, and `seogo call`
+  without a server) has no watcher: it checks the files on every run, as before.
 - The call log records every apply (`"event": "apply"`, reason `idle`, `max_delay`, `lookup` or
   `periodic`, the number of changes, whether it reloaded, `files_read`, and its steps), and the
   `pending_changes` of every call answered while changes waited. `GET /health/<token>` and
@@ -754,7 +761,10 @@ clone.
   `calls-<date>.1.jsonl`, `.2`, and so on. Files older than 14 days are deleted, then the oldest
   ones until the folder holds at most 50 MB (the current file is always kept).
 - One line per call: `ts` (start, UTC), `call` (random id), `tool`, `ms`, `ok`, `bytes` (answer
-  text), `transport` (`stdio`, `http` or `call`), `pid`, `workspace`, `room` (when the
+  text), `transport` (`stdio`, `http`, or `call` for a command that did the work itself), `client` (`cli` for
+  `seogo call`, and for `seogo memory add` through a server; not there for MCP clients), `seogo` (the version), `wrote` (write
+  tools: whether the call changed anything; false for errors, dry runs, duplicates, unchanged
+  targets, repeated requests and requests for approval), `pid`, `workspace`, `room` (when the
   connection is bound to a room), `args`, `error` (`code` and `message`) on failure, and `steps`:
   milliseconds and count per named step inside the server (`wait.thread`,
   `snapshot.signature`, the change check before every call; `snapshot.wait`, waiting for
@@ -786,7 +796,7 @@ clone.
 |---|---|---|
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
-| `SEOGO_STATE_DIR` | server | Folder for instance locks (default `%LOCALAPPDATA%/seogo`). |
+| `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |

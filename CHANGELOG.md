@@ -32,6 +32,34 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `scripts/bench_writes.py` times a fixed mix of writes on a copy of a workspace, and
   `scripts/call_stats.py` makes the same tables from the call log (see CONTRIBUTING.md).
 
+### The command line writes through the running server
+
+- `seogo call` and `seogo memory add` hand their work to the HTTP server that
+  runs for the workspace, instead of loading every file themselves. Answers and
+  exit codes stay the same. Without a server they work as before; `--direct`
+  never asks the server.
+- When the server gives no answer, the command does not write by itself: it
+  ends with the error `no_answer`, says that it is not known whether the change
+  was written, and names the request number to try again with. `memory add`
+  queues the entry instead, as it does when a lock is held. Reads fall back to
+  the files. `seogo call --wait` sets how long to wait (default 60 seconds).
+- **Restart the servers with this version when you upgrade.** With a server of
+  0.2.1 or earlier, writes from the command line end with an error and nothing
+  is written (`--direct` still writes).
+- Through a server, writes from the command line run the per-PC hook
+  `on_change`. Before, they never did.
+- New argument `request_id` on every write tool, made up by the command line
+  when not given (`--request-id`). The same number and request is written once,
+  also after a restart; later tries get the first answer. The same number with
+  another request is the error `request_id_reused`. Numbers are kept for 7 days
+  in the per-PC state folder (`[requests] keep_days` in the local config).
+  Answers and audit entries show the number.
+- The call log names the seogo version (`seogo`), says whether a write changed
+  anything (`wrote`) and marks calls of the command line (`client`).
+  `scripts/call_stats.py` uses them and still reads older logs.
+- Details: [write-guarantees.md](docs/write-guarantees.md#one-write-per-request-number),
+  [server-outage.md](docs/server-outage.md), [compatibility.md](docs/compatibility.md#mixed-versions).
+
 ### Writes no longer wait for a reload
 
 - A write tool reads only the files it changes. Before, every write waited for

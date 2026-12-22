@@ -229,6 +229,15 @@ pub fn error_of(text: &str) -> (String, String) {
     }
 }
 
+/// Whether a write tool's successful answer says that something was written:
+/// not a dry run, a repeated answer, a duplicate, an unchanged target or a
+/// request for approval.
+pub fn wrote(answer: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(answer) else { return false };
+    let not = ["dry_run", "repeated", "duplicate", "unchanged"].iter().any(|k| v[k] == true) || v.get("confirmation_required").is_some();
+    !not && (v["changed"].as_array().is_some_and(|c| !c.is_empty()) || v["item"].is_object() || v["archived"].is_object())
+}
+
 // ------------------------------------------------------------------ files
 
 /// An open call log (a folder).
@@ -355,8 +364,18 @@ fn day_minus(day: &str, n: i64) -> Option<String> {
 }
 
 /// Error codes that describe the caller's request, not a server problem.
-const CALLER_CODES: &[&str] =
-    &["invalid_argument", "not_found", "ambiguous", "permission_denied", "approval_required", "unavailable", "conflict", "forbidden_path", "check_failed"];
+const CALLER_CODES: &[&str] = &[
+    "invalid_argument",
+    "not_found",
+    "ambiguous",
+    "permission_denied",
+    "approval_required",
+    "unavailable",
+    "conflict",
+    "forbidden_path",
+    "check_failed",
+    "request_id_reused",
+];
 
 /// What the log says about the last hours (for `seogo doctor`).
 #[derive(Debug, Default, PartialEq)]

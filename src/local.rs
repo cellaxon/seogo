@@ -25,6 +25,17 @@ pub struct LocalConfig {
     /// When a server on this PC does background work ([`crate::idle`]).
     #[serde(default)]
     pub idle: Option<IdleLocal>,
+    /// How long request numbers are remembered ([`crate::requests`]).
+    #[serde(default)]
+    pub requests: Option<RequestsLocal>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct RequestsLocal {
+    /// Days a `request_id` is remembered (default 7).
+    #[serde(default)]
+    pub keep_days: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]

@@ -1,10 +1,14 @@
-//! Client side: `.seogo/client.toml` discovery and the server-first bundle
-//! fetch used by `seogo bundle` (falls back to reading files directly).
+//! Client side: `.seogo/client.toml` discovery, the server-first bundle
+//! fetch used by `seogo bundle` (falls back to reading files directly), and
+//! tool calls handed to the running server ([`call`]).
 
+use crate::store::Workspace;
 use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Per-project client settings (`.seogo/client.toml`). Holds no secrets:
 /// tokens are referenced by file path.
@@ -86,18 +90,51 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
     out
 }
 
+fn connect(port: u16, limit: Duration) -> std::io::Result<TcpStream> {
+    TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), limit)
+}
+
 /// Plain HTTP GET to 127.0.0.1. Ok((status, body)).
-pub fn get(port: u16, path: &str, connect: Duration, read: Duration) -> Result<(u16, String), String> {
-    let mut s = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), connect).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(read)).ok();
-    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+pub fn get(port: u16, path: &str, wait: Duration, read: Duration) -> Result<(u16, String), String> {
+    let s = connect(port, wait).map_err(|e| e.to_string())?;
+    exchange(s, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"), read)
+}
+
+/// Send one request (with `Connection: close`) and read the answer, at most
+/// `wait` in all. An answer cut short is an error.
+fn exchange(mut s: TcpStream, request: &str, wait: Duration) -> Result<(u16, String), String> {
+    let until = Instant::now() + wait;
+    s.set_write_timeout(Some(wait)).ok();
+    // a server that refuses a request may answer before it has read it all
+    let sent = s.write_all(request.as_bytes());
     let mut buf = Vec::new();
-    s.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let mut part = [0u8; 1 << 16];
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!("no answer within {:.0} s", wait.as_secs_f64()));
+        }
+        s.set_read_timeout(Some(left)).ok();
+        match s.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&part[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+            Err(_) if !buf.is_empty() => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if buf.is_empty() {
+        return Err(sent.err().map_or("the connection closed without an answer".into(), |e| e.to_string()));
+    }
     let split = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad response")?;
     let head = String::from_utf8_lossy(&buf[..split]).to_string();
     let mut body = buf[split + 4..].to_vec();
     if head.to_lowercase().contains("transfer-encoding: chunked") {
         body = dechunk(&body);
+    }
+    let length = head.lines().filter_map(|l| l.split_once(':')).find(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+    if length.and_then(|(_, v)| v.trim().parse::<usize>().ok()).is_some_and(|n| body.len() < n) {
+        return Err("the connection closed in the middle of the answer".into());
     }
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     Ok((status, String::from_utf8_lossy(&body).to_string()))
@@ -126,3 +163,86 @@ pub fn bundle_from_server(port: u16, token: &str, workspace: &Path, q: &BundleQu
         _ => Err(format!("server answered {status}: {}", body.trim())),
     }
 }
+
+/// What became of a tool call handed to the server of a workspace.
+#[derive(Debug)]
+pub enum Reach {
+    /// No server runs for this workspace: do the call in this process.
+    NoServer,
+    /// The server ran the tool.
+    Answer { version: String, is_error: bool, text: String },
+    /// The server did not run the tool, and says why.
+    Refused(String),
+    /// No answer. `sent`: the server may have run the tool.
+    Silent { sent: bool, why: String },
+}
+
+/// How long the server may take to accept a connection. A closed port is
+/// refused sooner (about 2 s on Windows, at once elsewhere).
+const CONNECT: Duration = Duration::from_secs(4);
+
+/// Hand one tool call to the HTTP server that runs for this workspace. The
+/// server is found through its instance lock and state file, so a server of
+/// another workspace is never asked. `source` is "cli" for `memory add`.
+pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, source: &str, wait: Duration) -> Result<Reach, String> {
+    let Some(port) = crate::server::running_port(ws)? else { return Ok(Reach::NoServer) };
+    let Some(token) = read_token(&ws.config()?.server.token_file) else {
+        return Ok(Reach::Refused("a server runs for this workspace, but its token file cannot be read".into()));
+    };
+    let s = match connect(port, CONNECT) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Ok(Reach::Silent { sent: false, why: "it does not accept the connection".into() }),
+        // it is starting or stopping
+        Err(_) => return Ok(Reach::NoServer),
+    };
+    let body = json!({"workspace": ws.root.to_string_lossy(), "tool": tool, "args": args, "source": source}).to_string();
+    if body.len() > crate::server::MAX_BODY {
+        return Ok(Reach::Refused(format!("the request is {} bytes; the server takes at most {}", body.len(), crate::server::MAX_BODY)));
+    }
+    let request = format!(
+        "POST /call HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, body) = match exchange(s, &request, wait) {
+        Ok(r) => r,
+        Err(why) => return Ok(Reach::Silent { sent: true, why }),
+    };
+    Ok(match status {
+        200 => match serde_json::from_str::<Value>(&body) {
+            Ok(v) if v["text"].is_string() => Reach::Answer {
+                version: v["seogo"].as_str().unwrap_or("?").into(),
+                is_error: v["is_error"] == true,
+                text: v["text"].as_str().unwrap_or_default().into(),
+            },
+            _ => Reach::Silent { sent: true, why: "the answer could not be read".into() },
+        },
+        // the token file or the port changed while the server ran
+        401 | 403 | 409 => Reach::Refused(format!("a server runs for this workspace, but port {port} does not accept this command (HTTP {status})")),
+        // a server from before `/call`, or another program
+        404 | 405 => match get(port, &format!("/health/{token}"), CONNECT, Duration::from_secs(10)) {
+            Ok((200, h)) => {
+                let h: Value = serde_json::from_str(&h).unwrap_or(Value::Null);
+                Reach::Refused(format!("the running server (seogo {}) does not take calls from the command line", h["version"].as_str().unwrap_or("?")))
+            }
+            Ok(_) => Reach::Refused(format!("a server runs for this workspace, but port {port} does not accept this command (HTTP {status})")),
+            Err(why) => Reach::Silent { sent: false, why },
+        },
+        500.. => Reach::Silent { sent: true, why: format!("the server answered HTTP {status}: {}", body.trim()) },
+        _ => Reach::Refused(format!("the server answered HTTP {status}: {}", body.trim())),
+    })
+}
+
+/// A sentence for an answer that shows that the server is another build than
+/// this command: it does not know the tool or an argument.
+pub fn other_build(version: &str, tool: &str, args: &Map<String, Value>, text: &str) -> Option<String> {
+    let mine = env!("CARGO_PKG_VERSION");
+    let argument = text.contains("unknown field");
+    if !(argument || text.contains("is not available here")) || !(version != mine || (argument && crate::server::Seogo::knows(tool, args))) {
+        return None;
+    }
+    let versions = if version == mine { format!("another build of seogo {mine}") } else { format!("seogo {version}, this command is seogo {mine}") };
+    Some(format!("the running server is {versions}, so it may not know this tool or argument. Nothing was written. {RESTART}"))
+}
+
+/// What to do about a server that does not take the call.
+pub const RESTART: &str = "Restart the server if its version or token is not the current one, or add --direct to run the command without the server";
