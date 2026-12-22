@@ -52,8 +52,11 @@ enough: `workspace_ping` does no work.
 
 2. Read the files instead of calling the server:
 
-   - `seogo bundle --direct --room <room>` prints the room's bundle from the
-     files without asking the server.
+   - `seogo bundle <bundle> --room <room> --direct` prints a bundle from the
+     files without asking the server. Name the bundle the room prepares
+     with (`context_bundle`), for example `session`: without a name seogo
+     uses `bundle` from `.seogo/client.toml`, else `room`, which in a
+     workspace with a session bundle leaves out the room's rules.
    - `seogo get`, `seogo query` and `seogo search` always read the files.
 
 3. Write memories with `seogo memory add`. It does not go through the server
@@ -142,7 +145,7 @@ once the other change is committed or reverted.
 
 > At session start call `workspace_ping`. If it or any later seogo call times
 > out or fails, run `seogo log-incident --tool <tool> --room <room> --kind
-> timeout|error`, then read the files instead (`seogo bundle --direct
-> --room <room>`). Do not retry the same call over and over. Write memories
+> timeout|error`, then read the files instead (`seogo bundle <bundle>
+> --room <room> --direct`, with the bundle the room prepares with). Do not retry the same call over and over. Write memories
 > with `seogo memory add`. If it answers `queued` (exit code 2), the entry
 > is kept and is written later. Do not add it again.

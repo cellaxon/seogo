@@ -126,7 +126,7 @@ documents become fields; the file text becomes one doc.
 | `key` | string | `"id"` | Field holding the id. |
 | `records` | array of tables | required | The records. |
 
-**`kind = "sections"`**: one node per heading section of a Markdown file (rule documents). The id is the heading text, or the anchor when the heading ends in `{#anchor}` (a stable id that survives renaming; the title stays in the `heading` field and the anchor is stripped from the text).
+**`kind = "sections"`**: one node per heading section of a Markdown file (rule documents). The id is the heading text, or the anchor when the heading ends in `{#anchor}` (a stable id that survives renaming; the title stays in the `heading` field and the anchor is stripped from the text). Ids must be unique within the file: when two sections have the same id, the first keeps it and each later one becomes `<id>@<line>` (its heading line), with a warning in `workspace_check` (`warnings`, `duplicate_ids`), in `seogo doctor` and on the nodes when they are read. No section is merged into another.
 The node id and `heading` field are the heading text; `level` is the heading level.
 
 | key | type | default | meaning |
@@ -742,10 +742,12 @@ clone.
   `error`), an optional short `note`, `workspace`, `seogo` (see
   [server-outage.md](server-outage.md)). Incident lines are not counted as calls.
 - Never logged: argument values. Strings and lists are logged by length (`"str:16"`,
-  `"list:2"`), objects by key count; numbers and booleans as they are. Error messages are cut to
-  300 characters, and the values of `room_token`, `confirm`, `text` and every key naming a
-  token, secret or password, plus every run of 24 or more hex digits, are replaced by
-  `<redacted>`.
+  `"list:2"`), objects by key count; numbers and booleans as they are. Nor error messages, which name nodes, people and
+  files: an error is logged as its code, the length of its message (`chars`) and a 12-digit
+  `hash` of the message, so repeats of one error can be matched (`{"code": "not_found",
+  "chars": 31, "hash": "3f2a..."}`). The message is hashed after the values of `room_token`,
+  `confirm`, `text`, every key naming a token, secret or password, and every run of 24 or more
+  hex digits are replaced by `<redacted>`.
 - `seogo doctor` shows the folder and, for the last 24 hours, the number of calls, failures
   (and how many were not caused by the request, such as internal errors or `busy`), and calls
   that took 10 s or more or never finished; either of the last two makes it a warning.

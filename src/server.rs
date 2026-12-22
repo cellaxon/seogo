@@ -1481,7 +1481,7 @@ impl ServerHandler for Seogo {
         }
         entry["args"] = args;
         if let Some((code, message)) = error {
-            entry["error"] = json!({"code": code, "message": crate::calllog::scrub(&message, &secrets)});
+            entry["error"] = crate::calllog::error_entry(&code, &message, &secrets);
         }
         entry["steps"] = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(w) = self.ws.watcher().filter(|w| w.active()) {
@@ -1518,8 +1518,12 @@ impl ServerHandler for Seogo {
 
 // ------------------------------------------------------------------ run
 
-/// Per-user state folder for instance locks ($SEOGO_STATE_DIR overrides).
+/// Per-user state folder for instance locks ($SEOGO_STATE_DIR overrides;
+/// `local::isolate_state` overrides both, as `<dir>/state`).
 fn lock_dir() -> PathBuf {
+    if let Some(d) = crate::local::state_override() {
+        return d.join("state");
+    }
     std::env::var("SEOGO_STATE_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(perms::expand("%LOCALAPPDATA%/seogo")))
 }
 

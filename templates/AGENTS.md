@@ -106,7 +106,7 @@ the code changes too: start again from the dry run. When the workspace uses
 terminal first.
 <!-- seogo:agents end id=confirm -->
 
-<!-- seogo:agents begin id=outage v=2 -->
+<!-- seogo:agents begin id=outage v=3 -->
 ## When the seogo server fails {#seogo-outage}
 
 If `workspace_ping` or any other seogo tool times out, fails, or the tools
@@ -116,9 +116,12 @@ are missing:
    `seogo log-incident --tool <tool> --room <room> --kind timeout` (or
    `--kind error`; an optional one-line `--note` of at most 200 characters).
    Then tell the **Home room** once, briefly.
-2. Keep the conversation going from the files: `seogo bundle --direct --room <room>`
-   prints the room's bundle without the server; `seogo get`, `seogo query`
-   and `seogo search` read the files too. Do not retry the same call in a loop.
+2. Keep the conversation going from the files:
+   `seogo bundle <bundle> --room <room> --direct` prints, without the
+   server, the bundle you prepare with through `context_bundle` (for
+   example `session`). Name it: without a name the default bundle is used,
+   which may leave out the room's rules. `seogo get`, `seogo query` and
+   `seogo search` read the files too. Do not retry the same call in a loop.
 3. Write memory only with the command line, which does not need the server:
    `seogo memory add --owner <id> --text <fact> --tags <tag> --room <room> --actor <name>`
    (a write room adds `--room-token`).

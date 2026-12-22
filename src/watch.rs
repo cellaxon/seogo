@@ -399,7 +399,7 @@ impl Watch {
         if let Some(log) = &self.log {
             let mut e = json!({"ts": ts, "event": "apply", "job": self.name(), "reason": reason.as_str(), "pending_changes": n, "reloaded": reloaded, "ms": ms, "pid": std::process::id(), "workspace": crate::util::display_path(&ws.root), "steps": steps});
             if let Some(err) = error {
-                e["error"] = json!({"code": "load", "message": crate::calllog::scrub(&err, &[])});
+                e["error"] = crate::calllog::error_entry("load", &err, &[]);
             }
             log.write(&e);
         }

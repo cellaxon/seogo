@@ -917,8 +917,18 @@ pub fn doctor(ws: &Workspace) -> Value {
         Err(e) => return json!({"ok": false, "items": [item("setup", "error", e)]}),
     };
     match crate::tools::check(ws) {
-        Ok(c) if c["ok"] == true => items.push(item("workspace", "ok", format!("{} nodes, check passes", c["nodes"]))),
-        Ok(c) => items.push(item("workspace", "error", format!("check: {}", c["errors"]))),
+        Ok(c) => {
+            if c["ok"] == true {
+                items.push(item("workspace", "ok", format!("{} nodes, check passes", c["nodes"])));
+            } else {
+                items.push(item("workspace", "error", format!("check: {}", c["errors"])));
+            }
+            // two sections with one id: the later one was kept apart under another id
+            let dups: Vec<&str> = c["duplicate_ids"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            if !dups.is_empty() {
+                items.push(item("duplicate ids", "warn", format!("{}; give each section its own anchor", dups.join("; "))));
+            }
+        }
         Err(e) => items.push(item("workspace", "error", e)),
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
@@ -1175,6 +1185,13 @@ pub fn call_log_item(dir: Option<&Path>) -> Value {
     );
     if let Some(l) = &r.last {
         detail.push_str(&format!("; newest: {l}"));
+    }
+    // slow watcher reloads are information, not a warning: no call waited on them
+    if r.slow_applies > 0 {
+        detail.push_str(&format!("; {} slow file reloads by the watcher (not calls)", r.slow_applies));
+        if let Some(l) = &r.last_apply {
+            detail.push_str(&format!(", newest: {l}"));
+        }
     }
     item("call log", if r.server_failed > 0 || r.slow > 0 { "warn" } else { "ok" }, detail)
 }

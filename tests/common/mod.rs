@@ -40,8 +40,25 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// Point this test process's per-PC state (config folder, call log,
+/// instance locks) at one temp folder, so no test reads or writes the
+/// developer's real seogo state. Every fixture calls it; it is set once per
+/// test binary, to a folder under cargo's test temp dir that is emptied
+/// first (so call log lines of an earlier run do not count).
+pub fn isolate_state() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    let d = DIR.get_or_init(|| {
+        let d = Path::new(env!("CARGO_TARGET_TMPDIR")).join("seogo-state").join(env!("CARGO_CRATE_NAME"));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    });
+    seogo::local::isolate_state(d.clone())
+}
+
 /// A fresh copy of tests/fixtures/team with token files inside the temp dir.
 pub fn fixture() -> Fx {
+    isolate_state();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("ws");
     copy_dir(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/team"), &root);

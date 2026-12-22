@@ -51,8 +51,30 @@ pub struct MirrorLocal {
     pub path: Option<String>,
 }
 
+/// A folder that replaces every per-PC location of this process, set by
+/// [`isolate_state`].
+static STATE_OVERRIDE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Keep this process away from the PC's real seogo state: the config folder
+/// (per-workspace local configs, setup records, approvals) becomes `dir`, and
+/// the call log `dir/logs`, whatever `SEOGO_CONFIG_DIR`, `SEOGO_LOG_DIR`,
+/// `SEOGO_LOG` or the OS defaults say. For tests, which run in parallel
+/// threads and must not change the environment; the first call wins and
+/// later calls return that folder.
+pub fn isolate_state(dir: PathBuf) -> PathBuf {
+    STATE_OVERRIDE.get_or_init(|| dir).clone()
+}
+
+/// The folder set by [`isolate_state`], if any.
+pub fn state_override() -> Option<&'static Path> {
+    STATE_OVERRIDE.get().map(PathBuf::as_path)
+}
+
 /// Per-user seogo config folder.
 pub fn config_dir() -> PathBuf {
+    if let Some(d) = state_override() {
+        return d.to_path_buf();
+    }
     std::env::var("SEOGO_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(crate::perms::expand("%APPDATA%/seogo")))
 }
 

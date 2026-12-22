@@ -23,6 +23,10 @@ pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_r
         }
     }
     let mut out = json!({"type": n.ty, "id": n.id, "label": n.label, "fields": f});
+    // a section whose id was repeated in its file: say so where it is read
+    if let Some(note) = g.notes.get(&i) {
+        out["warning"] = json!(note);
+    }
     // asking for fields means: only those (no doc list, no relations)
     let only_fields = !fields.is_empty();
     if !only_fields {
@@ -357,7 +361,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             ),
         });
     }
-    let mut out = json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64, "local_config": crate::util::display_path(&local)});
+    let mut out = json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "duplicate_ids": g.duplicates, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64, "local_config": crate::util::display_path(&local)});
     if let Some(sync) = ws.memory_sync_status() {
         out["memory_sync"] = sync;
     }
