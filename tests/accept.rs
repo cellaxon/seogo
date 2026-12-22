@@ -230,13 +230,13 @@ fn writes_without_a_watcher_match_the_files() {
 /// the same code and the same details, and accepts what that one accepted.
 #[test]
 fn the_check_before_writing_refuses_what_the_check_after_it_did() {
-    type Try = (&'static str, Box<dyn Fn(&Workspace) -> Result<Value, String>>);
+    type Write = Box<dyn Fn(&Workspace) -> Result<Value, String>>;
     let c = common::hr();
-    let update = |id: &'static str, fields: Value, docs: Value| -> Box<dyn Fn(&Workspace) -> Result<Value, String>> {
+    let update = |id: &'static str, fields: Value, docs: Value| -> Write {
         let c = c.clone();
         Box::new(move |ws| write::node_update(ws, id, None, obj(fields.clone()), obj(docs.clone()), &opts(&c, "node_update")))
     };
-    let create = |f: Map<String, Value>| -> Box<dyn Fn(&Workspace) -> Result<Value, String>> {
+    let create = |f: Map<String, Value>| -> Write {
         let c = c.clone();
         Box::new(move |ws| write::node_create(ws, "person", f.clone(), Map::new(), &opts(&c, "node_create")))
     };
@@ -248,7 +248,7 @@ fn the_check_before_writing_refuses_what_the_check_after_it_did() {
         let c = c.clone();
         Box::new(move |ws: &Workspace| write::node_delete(ws, "0001", None, "left", false, &opts(&c, "check")))
     };
-    let tries: Vec<Try> = vec![
+    let tries: Vec<(&str, Write)> = vec![
         ("second lead", update("0002", json!({"lead": true}), json!({}))),
         ("no lead", update("0001", json!({"lead": false}), json!({}))),
         ("lead leaves", end),
