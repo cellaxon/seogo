@@ -128,7 +128,7 @@ seogo [--workspace DIR] [--config FILE] <command>
 ```
 
 Design: [docs/DESIGN.md](docs/DESIGN.md). Configuration reference: [docs/config.md](docs/config.md).
-Examples: [examples/](examples/). Compatibility (0.x) and MSRV: [docs/compatibility.md](docs/compatibility.md). Upgrading from 0.1: [docs/upgrade-0.2.md](docs/upgrade-0.2.md). Planned work: [docs/ROADMAP.md](docs/ROADMAP.md).
+Examples: [examples/](examples/). Compatibility (0.x) and MSRV: [docs/compatibility.md](docs/compatibility.md). Upgrading from 0.1: [docs/upgrade-0.2.md](docs/upgrade-0.2.md). Replacing a running server and going back: [docs/release-checklist.md](docs/release-checklist.md). Planned work: [docs/ROADMAP.md](docs/ROADMAP.md).
 Changes: [CHANGELOG.md](CHANGELOG.md).
 
 ## License

@@ -57,6 +57,8 @@ command, so releases can be compared. `python <script> --help` lists every optio
 
 ## Releases (maintainers)
 
+First go through [docs/release-checklist.md](docs/release-checklist.md#1-before-a-release). Then:
+
 1. `scripts/leakcheck.py` and `scripts/leakcheck.py --history` report nothing.
 2. Push only `main` and the release tag by name (`git push origin main`, `git push origin
    v<version>`). Never `--all`, `--mirror` or `--tags`: local review branches and tool

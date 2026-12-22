@@ -128,7 +128,7 @@ seogo [--workspace DIR] [--config FILE] <command>
 ```
 
 설계: [docs/DESIGN.md](docs/DESIGN.md). 설정 레퍼런스: [docs/config.md](docs/config.md).
-예시: [examples/](examples/). 호환성(0.x)과 MSRV: [docs/compatibility.md](docs/compatibility.md). 0.1에서 올리기: [docs/upgrade-0.2.md](docs/upgrade-0.2.md). 예정된 작업: [docs/ROADMAP.md](docs/ROADMAP.md).
+예시: [examples/](examples/). 호환성(0.x)과 MSRV: [docs/compatibility.md](docs/compatibility.md). 0.1에서 올리기: [docs/upgrade-0.2.md](docs/upgrade-0.2.md). 실행 중인 서버 교체와 되돌리기: [docs/release-checklist.md](docs/release-checklist.md). 예정된 작업: [docs/ROADMAP.md](docs/ROADMAP.md).
 변경 내역: [CHANGELOG.md](CHANGELOG.md).
 
 ## 라이선스

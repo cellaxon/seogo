@@ -88,6 +88,8 @@ end with the error `server_refused` and nothing is written, and `seogo memory ad
 fall back to the files. The same goes for a stdio server of this version next to an older HTTP server
 (`seogo serve --direct` writes without it).
 
+How to replace a running server, and how to go back, step by step: [release-checklist.md](release-checklist.md).
+
 **Older versions next to this one.** Every version takes `.seogo/local/write.lock` for node, wiki and
 resource writes, commit and sync. Memory writes of 0.2.1 and earlier take only the owner's lock, so they
 do not wait for a commit or sync of another process; two memory writes still never overwrite each other.
