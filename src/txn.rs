@@ -5,7 +5,7 @@ use crate::{util, writer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 pub fn sha256(data: &[u8]) -> String {
@@ -879,11 +879,7 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
 
 /// Note in the audit log that a transaction never happened, if it is there.
 fn unaudit(root: &Path, audit_log: &str, txn: &str) -> Result<(), String> {
-    let text = match std::fs::read(safe_path(root, audit_log)?) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(format!("audit: {e}")),
-    };
+    let text = crate::audit::text(&safe_path(root, audit_log)?)?;
     let entries: Vec<Value> =
         text.lines().filter(|l| l.contains(txn)).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["txn"] == txn).collect();
     if entries.is_empty() || entries.iter().any(|v| v["rolled_back"] == true) {
@@ -1056,13 +1052,24 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
         entry["request_id"] = json!(id);
         entry["request_hash"] = json!(hash);
     }
-    let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
+    let mut f = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
     // never append through a second name of a file elsewhere
     if !f.metadata().is_ok_and(|m| m.is_file()) || !util::one_name(&f) {
         return Err(format!("audit: {} is not a plain file with one name (a hard link?); seogo does not append to it", util::display_path(&path)));
     }
+    // a last line that was cut (the disk was full, the power failed) must not
+    // swallow this entry
+    let mut whole = || -> std::io::Result<bool> {
+        let mut last = *b"\n";
+        if f.seek(SeekFrom::End(0))? > 0 {
+            f.seek(SeekFrom::End(-1))?;
+            f.read_exact(&mut last)?;
+        }
+        Ok(last == *b"\n")
+    };
+    let start = if whole().map_err(|e| format!("audit: {e}"))? { "" } else { "\n" };
     // in one piece: other processes append too
-    f.write_all(format!("{entry}\n").as_bytes()).map_err(|e| format!("audit: {e}"))
+    f.write_all(format!("{start}{entry}\n").as_bytes()).map_err(|e| format!("audit: {e}"))
 }
 
 /// How two texts differ, line by line.

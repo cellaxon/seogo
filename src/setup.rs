@@ -1091,6 +1091,66 @@ pub fn doctor(ws: &Workspace) -> Value {
     finish_doctor(items)
 }
 
+/// Days after which a change that is not committed or pushed is a warning: a
+/// daily run would have taken it twice.
+const BACKUP_DAYS: i64 = 2;
+
+/// What is only on this PC: changes of seogo that are not committed, and
+/// commits that are not pushed, each with the age of the oldest. The remote is
+/// not asked. Without git or an upstream branch there is nothing to say.
+fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
+    let git = |args: &[&str]| crate::write::git(&ws.root, args);
+    if git(&["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+        return;
+    }
+    match crate::write::uncommitted(ws) {
+        Ok(files) if files.is_empty() => items.push(waits("uncommitted", 0, None, "every change of seogo is committed")),
+        Ok(files) => {
+            let oldest = files.values().flatten().filter_map(|t| crate::util::rfc3339_secs(t)).min();
+            let names = files.keys().take(5).cloned().collect::<Vec<_>>().join(", ");
+            let more = if files.len() > 5 { ", ..." } else { "" };
+            let n = files.len();
+            items.push(waits("uncommitted", n, oldest, &format!("{n} file(s) changed by seogo are not committed: {names}{more}; `seogo commit` commits them")));
+        }
+        Err(e) => items.push(item("uncommitted", "warn", format!("could not be found out: {e}"))),
+    }
+    let Ok(up) = git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) else { return };
+    let seen = format!("as {up} was at the last fetch or push; the remote was not asked");
+    // the author's date: a rebase makes every commit new
+    match git(&["log", "--format=%at", "@{u}..HEAD"]) {
+        Ok(t) => {
+            let at: Vec<i64> = t.lines().filter_map(|l| l.trim().parse().ok()).collect();
+            let what = match at.len() {
+                0 => format!("every commit is pushed ({seen})"),
+                n => format!("{n} commit(s) are not pushed ({seen}); `seogo sync --push` pushes them"),
+            };
+            items.push(waits("unpushed", at.len(), at.iter().min().copied(), &what));
+        }
+        Err(e) => items.push(item("unpushed", "warn", format!("could not be found out: {e}"))),
+    }
+}
+
+/// An item about `n` things that wait, the oldest since `oldest` (seconds since 1970).
+fn waits(name: &str, n: usize, oldest: Option<i64>, detail: &str) -> Value {
+    let age = oldest.map(|t| (crate::util::now_secs() - t).max(0));
+    let status = match age {
+        _ if n == 0 => "ok",
+        Some(a) if a >= BACKUP_DAYS * 86_400 => "warn",
+        _ => "info",
+    };
+    let old = age.map_or(String::new(), |a| match a {
+        172_800.. => format!("; the oldest is {} days old", a / 86_400),
+        7200.. => format!("; the oldest is {} hours old", a / 3600),
+        _ => format!("; the oldest is {} minutes old", a / 60),
+    });
+    let mut v = item(name, status, format!("{detail}{old}"));
+    v["count"] = json!(n);
+    if let Some(a) = age {
+        v["oldest_seconds"] = json!(a);
+    }
+    v
+}
+
 /// What a slow or stuck server left behind: memory entries waiting in the
 /// pending queue, files `seogo commit` keeps leaving out, and calls clients
 /// reported as timed out or failed (last 7 days).
@@ -1130,6 +1190,7 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
             ),
         ));
     }
+    backup_items(ws, items);
     let Some(dir) = crate::calllog::default_dir() else {
         items.push(item("incidents", "info", "the call log is off (SEOGO_LOG=off), so are incidents"));
         return;

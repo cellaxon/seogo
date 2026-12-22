@@ -4,6 +4,39 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### The nightly commit and push no longer gets stuck
+
+- `seogo sync` goes on when files have uncommitted changes that seogo did not
+  write, as long as the remote has no new commits: what is committed is pushed,
+  and the files are listed under `dirty` and in `warnings`. Before, one
+  unfinished edit stopped every push. With new commits on the remote it stops as
+  before. seogo never commits, stashes or changes such files, and never forces a push.
+- **Exit code:** in that case `seogo sync` now ends with 0 and `ok: true` instead
+  of 1 and `ok: false`. A script that used the exit code to find
+  uncommitted files should look at `dirty`.
+- An unfinished edit that does not pass `check` does not stop the push
+  either when the committed files pass alone.
+- Fixed: a write of another process between the commit and the rebase of `seogo
+  sync` made it fail with a wrong reason ("conflict with local commits"). It is
+  now committed first (`committed_again`); other reasons why git does not rebase
+  are named.
+- A push that fails is now part of the report (`push.error`, `ok: false`) instead of
+  only a line on standard error. The exit code stays 1.
+- `seogo doctor` shows changes that are not committed (`uncommitted`) and commits
+  that are not pushed (`unpushed`), with the age of the oldest, and warns from 2 days
+  on. It compares with the last fetch and does not use the network.
+- `seogo check` warns about folders in the wiki settings that do not exist.
+- Fixed: a memory added while `seogo migrate` replaced the store of a workspace
+  could be lost. `migrate` and `export` into a workspace now hold the writer lock.
+- Fixed: after a cut last line in the audit log the next entry was unreadable
+  too, and after a cut inside a letter `seogo commit` found nothing to commit.
+- Fixed: a server did not notice an audit log that was replaced by one of the
+  same length or longer, so the page index could miss a page until the next page write.
+- Fixed: after other processes wrote very much, every page write of a server could end with
+  `not_accepted`. The next try now goes on where the last one stopped.
+- Details: [scheduling.md](docs/clients/scheduling.md#nightly-backup-commit-and-push),
+  [DESIGN.md](docs/DESIGN.md#211-git).
+
 ### See how large a bundle is, and keep it small
 
 - `seogo bundle <name> [target] --size` prints the size of one target's text, or

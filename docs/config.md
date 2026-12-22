@@ -486,6 +486,11 @@ above stay the defaults, so a config without areas works as before.
 | `lint_unsourced` | bool | `[wiki] lint_unsourced` | Unsourced-number check for pages here. |
 | `stale_days` | integer | `[wiki] stale_days` | Stale threshold for pages here. |
 
+`seogo check` (also `workspace_check`) warns when a folder named in `[wiki]
+pages`, `page_dir`, `raw_dir` or an area's `path` or `page_dir` does not exist.
+It is a typo or a folder that was moved, or it is simply not there yet: the
+first page or source seogo puts there creates it. It is never an error.
+
 Precedence: a path follows the area with the longest `path` that contains it
 (whole folder names: `wiki/bus` does not contain `wiki/business/x.md`); keys
 that area leaves out come from `[wiki]`; a path in no area follows `[wiki]`.

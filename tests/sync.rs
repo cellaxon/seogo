@@ -201,7 +201,7 @@ fn a_real_conflict_is_reported_and_nothing_changes() {
 }
 
 #[test]
-fn uncommitted_hand_edits_stop_the_sync_and_dry_run_changes_nothing() {
+fn uncommitted_hand_edits_are_left_alone_and_dry_run_changes_nothing() {
     let (fx, _b, _t) = two_pcs();
     remember(&fx.ws, "0001", "Pending.");
     let head = git(fx.root(), &["rev-parse", "HEAD"]);
@@ -212,7 +212,8 @@ fn uncommitted_hand_edits_stop_the_sync_and_dry_run_changes_nothing() {
     assert!(!fx.root().join(".gitattributes").exists());
     fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nhand note\n"));
     let r = sync::sync(&fx.ws, false).unwrap();
-    assert_eq!(r["ok"], false, "{r}");
+    // the remote has nothing new, so the edit stops nothing
+    assert_eq!((&r["ok"], &r["incoming"]), (&json!(true), &json!(0)), "{r}");
     assert_eq!(r["dirty"], json!(["rooms/02-ops.md"]), "{r}");
     // seogo's own change was still committed
     assert_ne!(git(fx.root(), &["rev-parse", "HEAD"]), head);
@@ -249,7 +250,7 @@ fn sync_never_commits_a_persons_gitattributes_edit() {
     fx.write(".gitattributes", "*.psd binary\n*.ai binary\n");
     remember(&fx.ws, "0001", "Fact.");
     let r = sync::sync(&fx.ws, false).unwrap();
-    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["dirty"], json!([".gitattributes"]), "{r}");
     assert!(r["warnings"].to_string().contains(".gitattributes has uncommitted changes"), "{r}");
     let committed = git(fx.root(), &["show", "HEAD:.gitattributes"]);
@@ -306,6 +307,23 @@ fn sync_in_a_subfolder_workspace() {
     std::fs::write(ws_dir.join("rooms/02-ops.md"), "edited\n").unwrap();
     let r = sync::sync(&ws, true).unwrap();
     assert_eq!(r["dirty"], json!(["rooms/02-ops.md"]), "{r}");
+    // the committed files of the subfolder are checked alone
+    let good = std::fs::read_to_string(ws_dir.join("people.jsonl")).unwrap();
+    std::fs::write(ws_dir.join("people.jsonl"), good + "{\"half\": \n").unwrap();
+    let r = sync::sync(&ws, false).unwrap();
+    assert_eq!((&r["ok"], &r["check"]["ok"], &r["dirty"]), (&json!(true), &json!(false), &json!(["people.jsonl", "rooms/02-ops.md"])), "{r}");
+    sync::push(&ws).unwrap();
+    // an edit outside the workspace also keeps git from rebasing: say that
+    git(&repo, &["checkout", "-q", "--", "team"]);
+    let b = tmp.path().join("b");
+    git(tmp.path(), &["clone", "-q", remote.to_str().unwrap(), "b"]);
+    identity(&b);
+    git(&b, &["commit", "-q", "--allow-empty", "-m", "B"]);
+    git(&b, &["push", "-q"]);
+    let r = sync::sync(&ws, false).unwrap();
+    let m = r["message"].as_str().unwrap();
+    assert!(r["ok"] == false && m.contains("could not rebase") && !m.contains("conflict with local commits"), "{r}");
+    assert_eq!(std::fs::read_to_string(repo.join("README.md")).unwrap(), "outside, edited\n");
 }
 
 /// With `core.autocrlf=true` (the Git for Windows default) git hands back
@@ -345,4 +363,209 @@ fn commit_and_sync_work_with_autocrlf() {
     assert_eq!(rb["ok"], true, "{rb}");
     assert_eq!(rb["commit"]["skipped"], json!([]), "{rb}");
     assert_eq!(git(&b, &["status", "--porcelain", "--untracked-files=no"]), "");
+}
+
+/// What the nightly job runs: (exit code, answer).
+fn nightly(root: &Path) -> (i32, serde_json::Value) {
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+            .args(["--workspace", root.to_str().unwrap()])
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let o = run(&["commit"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = run(&["sync", "--push", "--yes"]);
+    let v = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
+    (o.status.code().unwrap(), v)
+}
+
+/// Everything of a person's work in progress: the files, what is staged, and
+/// that nothing was stashed.
+fn hands_off(root: &Path) -> String {
+    [&["diff"][..], &["diff", "--cached"], &["stash", "list"]].map(|a| git(root, a)).join("\n---\n")
+}
+
+/// PC A with its first sync pushed, and two edits of a person: one staged, one not.
+fn with_a_persons_edits(fx: &common::Fx) -> (String, serde_json::Value) {
+    assert_eq!(nightly(fx.root()).0, 0);
+    fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nhalf a sentence\n"));
+    fx.write("rooms/01-dev.md", &(fx.read("rooms/01-dev.md") + "\nstaged\n"));
+    git(fx.root(), &["add", "rooms/01-dev.md"]);
+    (hands_off(fx.root()), json!(["rooms/01-dev.md", "rooms/02-ops.md"]))
+}
+
+#[test]
+fn the_nightly_push_goes_on_beside_a_persons_edits() {
+    let (fx, _b, _t) = two_pcs();
+    let (theirs, files) = with_a_persons_edits(&fx);
+    remember(&fx.ws, "0001", "Worth a backup.");
+    let (code, r) = nightly(fx.root());
+    assert_eq!((code, &r["ok"], &r["push"]["pushed"]), (0, &json!(true), &json!(true)), "{r}");
+    assert_eq!(r["dirty"], files, "{r}");
+    assert!(r["warnings"].to_string().contains("rooms/02-ops.md"), "{r}");
+    assert_eq!(hands_off(fx.root()), theirs);
+    let remote = git(fx.root(), &["ls-remote", "origin", "refs/heads/main"]);
+    assert!(remote.starts_with(&git(fx.root(), &["rev-parse", "HEAD"])), "{remote}");
+    let pushed = git(fx.root(), &["log", "-p", "origin/main"]);
+    assert!(pushed.contains("Worth a backup.") && !pushed.contains("half a sentence") && !pushed.contains("+staged"));
+}
+
+#[test]
+fn a_persons_edits_still_stop_a_sync_that_needs_a_rebase() {
+    let (fx, b, _t) = two_pcs();
+    let (theirs, files) = with_a_persons_edits(&fx);
+    let wb = Workspace::open(&b, None).unwrap();
+    remember(&wb, "0002", "From B.");
+    assert_eq!(nightly(&b).0, 0);
+    let on_remote = git(&b, &["rev-parse", "HEAD"]);
+    remember(&fx.ws, "0001", "Worth a backup.");
+    let (code, r) = nightly(fx.root());
+    assert_eq!((code, &r["ok"], &r["incoming"], &r["dirty"]), (1, &json!(false), &json!(1), &files), "{r}");
+    assert!(r["message"].as_str().unwrap().contains("a rebase is needed") && r.get("push").is_none(), "{r}");
+    assert_eq!(hands_off(fx.root()), theirs);
+    assert!(git(fx.root(), &["ls-remote", "origin", "refs/heads/main"]).starts_with(&on_remote));
+    // the commit is kept, and goes out once the edits are committed
+    assert!(git(fx.root(), &["log", "-p", "-1"]).contains("Worth a backup."));
+    git(fx.root(), &["commit", "-q", "-am", "by hand"]);
+    let (code, r) = nightly(fx.root());
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+}
+
+/// A half-finished edit that does not even load: the commits are checked without it.
+#[test]
+fn a_persons_broken_edit_does_not_hold_up_the_commits() {
+    let (fx, _b, _t) = two_pcs();
+    assert_eq!(nightly(fx.root()).0, 0);
+    let good = fx.read("people.jsonl");
+    fx.write("people.jsonl", &(good.clone() + "{\"half\": \n"));
+    remember(&fx.ws, "0001", "Worth a backup.");
+    let (code, r) = nightly(fx.root());
+    assert_eq!((code, &r["push"]["pushed"], &r["check"]["ok"]), (0, &json!(true), &json!(false)), "{r}");
+    assert!(r["warnings"].to_string().contains("do not pass check"), "{r}");
+    assert_eq!(fx.read("people.jsonl"), good + "{\"half\": \n");
+    // the same line in a commit is not pushed, with or without other edits
+    git(fx.root(), &["commit", "-q", "-am", "broken"]);
+    fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nmore\n"));
+    let (code, r) = nightly(fx.root());
+    assert_eq!((code, &r["ok"]), (1, &json!(false)), "{r}");
+    assert!(r.get("push").is_none() && r["message"].as_str().unwrap().contains("Nothing was pushed"), "{r}");
+}
+
+#[test]
+fn a_refused_push_is_reported_and_loses_nothing() {
+    let (fx, b, t) = two_pcs();
+    let (theirs, _) = with_a_persons_edits(&fx);
+    let remote = t.path().join("remote.git");
+    git(&remote, &["config", "receive.hideRefs", "refs/heads/main"]);
+    remember(&fx.ws, "0001", "Worth a backup.");
+    let (code, r) = nightly(fx.root());
+    assert_eq!((code, &r["ok"], &r["push"]["pushed"]), (1, &json!(false), &json!(false)), "{r}");
+    assert!(r["push"]["error"].as_str().unwrap().contains("push"), "{r}");
+    assert_eq!(git(fx.root(), &["rev-list", "--count", "origin/main..HEAD"]), "1");
+    git(&remote, &["config", "--unset", "receive.hideRefs"]);
+    // another PC pushes between the fetch and the push: never forced
+    let mut r = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!((&r["ok"], &r["outgoing"]), (&json!(true), &json!(1)), "{r}");
+    remember(&Workspace::open(&b, None).unwrap(), "0002", "From B.");
+    assert_eq!(nightly(&b).0, 0);
+    let on_remote = git(&remote, &["rev-parse", "main"]);
+    sync::push_into(&fx.ws, &mut r);
+    assert_eq!((&r["ok"], &r["push"]["pushed"]), (&json!(false), &json!(false)), "{r}");
+    assert_eq!(git(&remote, &["rev-parse", "main"]), on_remote);
+    assert_eq!(hands_off(fx.root()), theirs);
+    // the next night has it after the edits are committed
+    git(fx.root(), &["commit", "-q", "-am", "by hand"]);
+    assert_eq!(nightly(fx.root()).0, 0);
+    assert_eq!(git(&remote, &["rev-parse", "main"]), git(fx.root(), &["rev-parse", "HEAD"]));
+}
+
+/// Two clones, B one pushed commit ahead of A.
+fn b_is_ahead() -> (common::Fx, PathBuf, tempfile::TempDir) {
+    let (fx, b, t) = two_pcs();
+    assert_eq!(nightly(fx.root()).0, 0);
+    remember(&Workspace::open(&b, None).unwrap(), "0002", "From B.");
+    assert_eq!(nightly(&b).0, 0);
+    remember(&fx.ws, "0001", "From A.");
+    (fx, b, t)
+}
+
+#[test]
+fn a_write_during_the_sync_is_committed_and_the_rebase_goes_on() {
+    let (fx, _b, _t) = b_is_ahead();
+    let root = fx.root().to_path_buf();
+    seogo::txn::fault::on("sync_committed", move || {
+        // changes a tracked file, which a rebase does not accept
+        let other = Workspace::open(&root, None).unwrap();
+        let c = common::hr();
+        let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+        write::node_update(&other, "0002", None, json!({"note": "just now"}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
+    });
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!((&r["ok"], &r["incoming"], &r["outgoing"]), (&json!(true), &json!(1), &json!(2)), "{r}");
+    assert_eq!(r["committed_again"][0]["files"], json!(["people.jsonl"]), "{r}");
+    assert_eq!(git(fx.root(), &["status", "--porcelain", "--untracked-files=no"]), "");
+    let log = git(fx.root(), &["log", "-p"]);
+    assert!(["From A.", "From B.", "just now"].iter().all(|t| log.contains(t)));
+}
+
+#[test]
+fn an_edit_right_before_the_rebase_is_named_as_the_reason() {
+    let (fx, _b, _t) = b_is_ahead();
+    let (p, text) = (fx.root().join("rooms/02-ops.md"), fx.read("rooms/02-ops.md") + "\njust in time\n");
+    let t = text.clone();
+    seogo::txn::fault::on("sync_rebase", move || std::fs::write(p, t).unwrap());
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!((&r["ok"], &r["dirty"], &r["conflicts"]), (&json!(false), &json!(["rooms/02-ops.md"]), &json!([])), "{r}");
+    let m = r["message"].as_str().unwrap();
+    assert!(m.contains("changed while syncing") && !m.contains("conflict with local commits"), "{m}");
+    assert_eq!(fx.read("rooms/02-ops.md"), text);
+}
+
+/// `seogo doctor` says what is only on this PC, without asking the remote.
+#[test]
+fn doctor_shows_what_is_not_committed_and_not_pushed() {
+    let (fx, b, _t) = two_pcs();
+    let items = |ws: &Workspace| {
+        let d = seogo::setup::doctor(ws);
+        let of = |n: &str| d["items"].as_array().unwrap().iter().find(|i| i["check"] == n).cloned();
+        (of("uncommitted"), of("unpushed"))
+    };
+    assert_eq!(nightly(fx.root()).0, 0);
+    let (u, p) = items(&fx.ws);
+    let (u, p) = (u.unwrap(), p.unwrap());
+    assert_eq!((&u["status"], &u["count"], &p["status"], &p["count"]), (&json!("ok"), &json!(0), &json!("ok"), &json!(0)), "{u} {p}");
+    // a person's edit is not seogo's
+    fx.write("rooms/02-ops.md", "# by hand\n");
+    remember(&fx.ws, "0001", "Fresh.");
+    let u = items(&fx.ws).0.unwrap();
+    assert_eq!((&u["status"], &u["count"]), (&json!("info"), &json!(1)), "{u}");
+    // the same three days later
+    let log = ".seogo/local/audit.jsonl";
+    let before = fx.read(log);
+    let old = before.lines().map(|l| {
+        let mut v: serde_json::Value = serde_json::from_str(l).unwrap();
+        v["time"] = json!(seogo::util::rfc3339_days_ago(3));
+        format!("{v}\n")
+    });
+    fx.write(log, &old.collect::<String>());
+    let u = items(&fx.ws).0.unwrap();
+    assert!(u["status"] == "warn" && u["detail"].as_str().unwrap().contains("the oldest is 3 days old"), "{u}");
+    write::commit(&fx.ws, false).unwrap();
+    git(fx.root(), &["-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "old", "--date", &format!("@{} +0000", seogo::util::now_secs() - 5 * 86_400)]);
+    // the remote has something new and cannot be reached: neither matters
+    remember(&Workspace::open(&b, None).unwrap(), "0002", "From B.");
+    assert_eq!(nightly(&b).0, 0);
+    git(fx.root(), &["remote", "set-url", "origin", "/no/such/place"]);
+    let (u, p) = items(&fx.ws);
+    let (u, p) = (u.unwrap(), p.unwrap());
+    assert_eq!((&u["count"], &p["status"], &p["count"]), (&json!(0), &json!("warn"), &json!(2)), "{u} {p}");
+    let d = p["detail"].as_str().unwrap();
+    assert!(d.contains("5 days old") && d.contains("the remote was not asked"), "{d}");
+    // no upstream, no git: nothing to say
+    git(fx.root(), &["branch", "--unset-upstream"]);
+    assert!(matches!(items(&fx.ws), (Some(_), None)));
+    assert!(matches!(items(&common::fixture().ws), (None, None)));
 }

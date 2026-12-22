@@ -1,6 +1,7 @@
 //! Wiki layer: links, backlinks, lint, page writes, index and log.
 mod common;
-use seogo::wiki;
+use seogo::store::Workspace;
+use seogo::{tools, wiki};
 
 #[test]
 fn lint_finds_problems() {
@@ -571,4 +572,29 @@ fn move_honours_read_only_areas() {
     assert_eq!(v["path"], format!("wiki/{KR}/gamma.md").as_str(), "{v}");
     assert_eq!(v["links_not_updated"], serde_json::json!(["wiki/locked/note.md"]), "{v}");
     assert!(fx.read("wiki/locked/note.md").contains("(../pages/gamma.md)"));
+}
+
+/// A folder the wiki settings name but nobody made: a warning, never an error.
+#[test]
+fn check_warns_about_wiki_folders_that_do_not_exist() {
+    let fx = common::fixture();
+    let about = |ws: &Workspace| -> Vec<String> {
+        let c = tools::check(ws).unwrap();
+        assert_eq!(c["ok"], true, "{c}");
+        c["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()).filter(|w| w.contains("does not exist")).map(String::from).collect()
+    };
+    std::fs::create_dir_all(fx.root().join("wiki/raw")).unwrap();
+    assert_eq!(about(&fx.ws), Vec::<String>::new());
+    add_areas(
+        &fx,
+        "pages = [\"wiki/**/*.md\", \"decisons/*.md\"]",
+        "[[wiki.areas]]\npath = \"decisons\"\nread_only = true\n\n[[wiki.areas]]\npath = \"wiki/pages\"\npage_dir = \"wiki/pages/new\"\n",
+    );
+    let w = about(&Workspace::open(fx.root(), None).unwrap());
+    assert_eq!(w.len(), 2, "{w:?}");
+    assert!(w[0].starts_with("wiki.pages \"decisons/*.md\", wiki.areas path: the folder \"decisons\""), "{w:?}");
+    assert!(w[1].starts_with("wiki.areas page_dir: the folder \"wiki/pages/new\""), "{w:?}");
+    std::fs::create_dir_all(fx.root().join("decisons")).unwrap();
+    std::fs::create_dir_all(fx.root().join("wiki/pages/new")).unwrap();
+    assert_eq!(about(&Workspace::open(fx.root(), None).unwrap()), Vec::<String>::new());
 }

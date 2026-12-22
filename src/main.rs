@@ -623,10 +623,14 @@ fn run(cli: Cli) -> Result<i32, String> {
             let ok = r["ok"] == true;
             if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
                 let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")))?;
-                r["push"] = if go { seogo::sync::push(&ws)? } else { serde_json::json!({"pushed": false, "note": "not confirmed"}) };
+                if go {
+                    seogo::sync::push_into(&ws, &mut r);
+                } else {
+                    r["push"] = serde_json::json!({"pushed": false, "note": "not confirmed"});
+                }
             }
             print(&r);
-            Ok(if ok { 0 } else { 1 })
+            Ok(if r["ok"] == true { 0 } else { 1 })
         }
         Cmd::Setup { apply, yes, recheck } => {
             let ws = workspace()?;

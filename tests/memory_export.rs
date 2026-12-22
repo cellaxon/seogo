@@ -596,3 +596,23 @@ fn a_markdown_workspace_is_left_as_it_was() {
     assert!(setup::ensure_blocks(&fx.ws, true).unwrap().iter().all(|f| f != ".gitignore"));
     assert!(doctor(&fx.ws, "ok").is_empty());
 }
+
+/// Entries that are only in the database count as not committed, and a
+/// person's broken edit does not keep them from the remote.
+#[test]
+fn entries_are_backed_up_beside_a_broken_edit() {
+    let a = Pc::new();
+    assert_eq!(sync::sync(a.ws(), false).unwrap()["ok"], true);
+    let id = add(a.ws(), "0001", "Only in the database.");
+    set(a.ws(), &id, "Only in the database.", &seogo::util::rfc3339_days_ago(4));
+    let uncommitted = || setup::doctor(a.ws())["items"].as_array().unwrap().iter().find(|i| i["check"] == "uncommitted").unwrap().clone();
+    let u = uncommitted();
+    assert!(u["status"] == "warn" && u["count"] == 1 && u["detail"].as_str().unwrap().contains("4 days old"), "{u}");
+    a.fx.write("people.jsonl", &(a.fx.read("people.jsonl") + "{\"half\": \n"));
+    let mut r = sync::sync(a.ws(), false).unwrap();
+    assert_eq!((&r["ok"], &r["check"]["ok"], &r["dirty"]), (&json!(true), &json!(false), &json!(["people.jsonl"])), "{r}");
+    sync::push_into(a.ws(), &mut r);
+    assert_eq!(r["push"]["pushed"], true, "{r}");
+    assert!(git(&a.remote, &["log", "-p", "main"]).contains("Only in the database."));
+    assert_eq!(uncommitted()["count"], 0);
+}

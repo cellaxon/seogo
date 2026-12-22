@@ -206,6 +206,15 @@ fn open_spec(spec: &str, protected: &[String], owner_type: Option<&str>) -> Resu
     Ok((k, p, b))
 }
 
+/// The workspace a store is in: the nearest folder above it with a config or
+/// the state seogo keeps in a workspace. None for a store of its own.
+fn workspace_of(store: &Path) -> Option<std::path::PathBuf> {
+    let store = std::path::absolute(store).ok()?;
+    let root = |p: &Path| p.ancestors().skip(1).find(|d| d.join("seogo.toml").is_file() || d.join(".seogo/local").is_dir()).map(Path::to_path_buf);
+    // as named first: a folder of the workspace may be a link to another place
+    root(&store).or_else(|| root(&store.canonicalize().ok()?)).and_then(|r| r.canonicalize().ok())
+}
+
 /// Copy every entry from one store to another, losslessly.
 pub fn migrate(from: &str, to: &str, merge: bool, force: bool, dry_run: bool, protected: &[String]) -> Result<Value, String> {
     migrate_typed(from, to, merge, force, dry_run, protected, None)
@@ -228,6 +237,12 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     if !exists {
         return Err(format!("source {from} does not exist; nothing changed"));
     }
+    // a store of a workspace changes like its other files: one writer at a
+    // time. Without this an entry added between reading and replacing was gone
+    let _writer = match workspace_of(&memory::parse_spec(to)?.1) {
+        Some(root) if !dry_run => Some(crate::txn::write_lock(&root)?),
+        _ => None,
+    };
     let (fk, fp, src) = open_spec(from, protected, owner_type)?;
     let (tk, tp, dst) = open_spec(to, protected, owner_type)?;
     if fk == tk && fp == tp {
@@ -283,6 +298,7 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     if dry_run {
         return Ok(report);
     }
+    crate::txn::fault::run("migrate_read");
     dst.replace_all(&result)?;
     // verify: every written entry reads back identical, and nothing else
     let verify = || -> Result<(), String> {

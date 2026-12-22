@@ -412,3 +412,41 @@ fn a_killed_writer_is_replaced_by_itself() {
     assert_eq!(memories(&fx, "Past it."), 0);
     all_there(&fx, &["after".into()]);
 }
+
+/// An entry added while `seogo migrate` replaces the workspace's store: either
+/// the add says that it did not write, or the entry is there afterwards.
+#[test]
+fn an_entry_added_during_a_migrate_is_not_lost() {
+    for backend in ["markdown", "sqlite"] {
+        let fx = std::rc::Rc::new(common::fixture());
+        if backend == "sqlite" {
+            let (from, to) = ("backend = \"markdown\"\npath = \"memories\"\n", "backend = \"sqlite\"\npath = \"memories/m.db\"\n");
+            fx.write("seogo.toml", &fx.read("seogo.toml").replacen(from, to, 1));
+        }
+        let add = |fx: &common::Fx, text: &str| {
+            let to = ["memory", "add", "--owner", "0001", "--room", "R1", "--actor", "t", "--direct", "--no-queue", "--lock-wait", "0", "--text", text];
+            let (code, _, err) = run(fx, &to, "");
+            (code, err)
+        };
+        assert_eq!(add(&fx, "Before.").0, 0);
+        let store = format!("{backend}:{}", fx.root().join(if backend == "sqlite" { "memories/m.db" } else { "memories" }).display());
+        let copy = format!("markdown:{}", fx.dir.path().join("copy").display());
+        let migrate = |from: &str, to: &str, merge: bool| seogo::migrate::migrate(from, to, merge, !merge, false, &[]).unwrap();
+        // out of the workspace: only read, nobody waits
+        let f = fx.clone();
+        seogo::txn::fault::on("migrate_read", move || assert_eq!(add(&f, "Beside a copy.").0, 0));
+        migrate(&store, &copy, false);
+        for merge in [false, true] {
+            let (f, seen) = (fx.clone(), std::rc::Rc::new(std::cell::Cell::new(None)));
+            let s = seen.clone();
+            seogo::txn::fault::on("migrate_read", move || s.set(Some(add(&f, "Meanwhile."))));
+            assert_eq!(migrate(&copy, &store, merge)["verified"], true);
+            let (code, err) = seen.take().unwrap();
+            let there = run(&fx, &["memory", "list", "--owner", "0001"], "").1.to_string();
+            assert!(there.contains("Before."), "{there}");
+            assert_eq!(code == 0, there.contains("Meanwhile."), "{backend}: exit {code} {err}\n{there}");
+            assert!(code != 0 && err.contains("write.lock"), "{err}");
+        }
+        assert_eq!(add(&fx, "Afterwards.").0, 0);
+    }
+}

@@ -876,7 +876,7 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
     git_env(root, args, &[])
 }
 
-fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
+pub(crate) fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
     git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())
 }
 
@@ -904,9 +904,13 @@ fn git_changed(root: &Path, paths: &[String]) -> Result<std::collections::HashSe
     if paths.is_empty() {
         return Ok(Default::default());
     }
-    let mut args = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"];
-    args.extend(paths.iter().map(String::as_str));
-    status_paths(root, &args)
+    let mut out = std::collections::HashSet::new();
+    for batch in batches(&paths.iter().map(String::as_str).collect::<Vec<_>>()) {
+        let mut args = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"];
+        args.extend(batch);
+        out.extend(status_paths(root, &args)?);
+    }
+    Ok(out)
 }
 
 /// Workspace-relative paths from `git status --porcelain=v1 -z` (the old
@@ -1341,6 +1345,117 @@ pub fn commit_skipped(root: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
+/// A file seogo wrote since the last commit, by the audit log.
+struct Noted {
+    /// The content before seogo first wrote it.
+    before: Option<String>,
+    /// The content seogo last wrote.
+    after: Option<String>,
+    /// Someone changed it between two seogo writes.
+    gap: bool,
+    /// When seogo first wrote it.
+    first: Option<String>,
+}
+
+/// The audit log since the last `seogo commit`.
+struct SinceCommit {
+    /// What that commit remembered.
+    state: Value,
+    /// Hash of the first line and number of entries of the whole log.
+    first_sha: String,
+    entries: usize,
+    last_id: Option<String>,
+    /// The entries since then, without writes that were rolled back.
+    new: Vec<Value>,
+    files: std::collections::BTreeMap<String, Noted>,
+    notes: Vec<String>,
+}
+
+fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
+    // state from before the .seogo/local split is read once
+    let state: Value = std::fs::read_to_string(commit_state_path(&ws.root))
+        .or_else(|_| std::fs::read_to_string(ws.root.join(".seogo/commit-state.json")))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(json!({}));
+    let text = crate::audit::text(&ws.root.join(&cfg.write.audit_log))?;
+    let mut entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let first_sha = text.lines().next().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
+    let mut notes = Vec::new();
+    let start = if let Some(id) = state["last_id"].as_str() {
+        match entries.iter().position(|e| e["id"].as_str() == Some(id)) {
+            Some(i) => i + 1,
+            None => {
+                notes.push("the audit log no longer has the last entry seen; reading it from the start".to_string());
+                0
+            }
+        }
+    } else if let Some(n) = state["last_line"].as_u64() {
+        // older state: a line count
+        if n as usize > entries.len() || state["first_line"].as_str().is_some_and(|f| f != first_sha) {
+            notes.push("the audit log was replaced or rotated; reading it from the start".to_string());
+            0
+        } else {
+            n as usize
+        }
+    } else {
+        0
+    };
+    let (count, last_id) = (entries.len(), entries.last().and_then(|e| e["id"].as_str()).map(String::from));
+    let mut new = entries.split_off(start.min(count));
+    let rolled_back: std::collections::HashSet<String> =
+        new.iter().filter(|e| e["rolled_back"] == true).filter_map(|e| e["txn"].as_str().map(String::from)).collect();
+    new.retain(|e| e["rolled_back"] != true && !e["txn"].as_str().is_some_and(|t| rolled_back.contains(t)));
+    let text_of = |v: &Value| v.as_str().map(String::from);
+    let mut files = std::collections::BTreeMap::new();
+    for (path, v) in state["pending"].as_object().into_iter().flatten() {
+        let first = text_of(&state["skipped"][path]["first"]);
+        files.insert(path.clone(), Noted { before: text_of(&v["before"]), after: text_of(&v["after"]), gap: v["gap"] == true, first });
+    }
+    for e in &new {
+        for f in e["files"].as_array().into_iter().flatten() {
+            let (before, after) = (text_of(&f["before"]), text_of(&f["after"]));
+            match files.entry(value_str(&f["path"])) {
+                std::collections::btree_map::Entry::Occupied(mut x) => {
+                    let x: &mut Noted = x.get_mut();
+                    // the next write must start from what the last one left
+                    x.gap |= x.after != before;
+                    x.after = after;
+                }
+                std::collections::btree_map::Entry::Vacant(x) => {
+                    x.insert(Noted { before, after, gap: false, first: text_of(&e["time"]) });
+                }
+            }
+        }
+    }
+    Ok(SinceCommit { state, first_sha, entries: count, last_id, new, files, notes })
+}
+
+/// Files changed by seogo that are not committed yet, with when seogo first
+/// wrote each since the last commit (RFC 3339; None = not known). Changes
+/// nothing and takes no lock.
+pub(crate) fn uncommitted(ws: &Workspace) -> Result<std::collections::BTreeMap<String, Option<String>>, String> {
+    let cfg = ws.config()?;
+    let noted = since_commit(ws, &cfg)?.files;
+    let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
+    let candidates: Vec<String> = noted.keys().filter(|p| globs.is_empty() || globs.iter().any(|g| g.is_match(p))).cloned().collect();
+    let changed = git_changed(&ws.root, &candidates)?;
+    let mut out: std::collections::BTreeMap<String, Option<String>> =
+        noted.into_iter().filter(|(p, _)| changed.contains(p)).map(|(p, n)| (p, n.first)).collect();
+    // entries of a sqlite store, by the time in the entry itself
+    let memory = export_memory(ws, &cfg, true)?.files;
+    if !memory.is_empty() {
+        let all = ws.memory()?.map(|s| s.backend.all()).transpose()?.unwrap_or_default();
+        let at: std::collections::HashMap<&str, &str> = all.iter().map(|m| (m.id.as_str(), m.updated.as_str())).collect();
+        out.extend(memory.into_iter().map(|(p, _)| {
+            let id = p.rsplit('/').next().and_then(|f| f.strip_suffix(".md")).unwrap_or_default();
+            let when = at.get(id).filter(|t| !t.is_empty()).map(|t| t.to_string());
+            (p, when)
+        }));
+    }
+    Ok(out)
+}
+
 /// Commit the files seogo changed since the last `seogo commit`.
 ///
 /// Candidates come from the audit log after the last entry the previous run
@@ -1356,13 +1471,20 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     // first everything accepted is saved, then it is exported and committed
     let waiting = if dry_run { Vec::new() } else { ws.save_waiting_writes()? };
     let _lock = txn::write_lock(&ws.root)?;
+    commit_held(ws, &cfg, dry_run, waiting)
+}
+
+/// [`commit`] for a caller that has the writer lock. `waiting` are notes about
+/// accepted writes that are not in the files; saving those takes other locks
+/// that come before this one.
+pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>) -> Result<Value, String> {
     // a write a crash left half done is rolled back before anything is
     // committed; one that could not be rolled back needs a person
-    let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log, &protected_paths(ws, &cfg))? };
+    let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log, &protected_paths(ws, cfg))? };
     // a finished write whose folder is still there blocks nothing (also in a
     // dry run, which does not clean it up)
     let left: Vec<String> =
-        txn::leftover_status(&ws.root, &protected_paths(ws, &cfg)).into_iter().filter(|(_, s)| *s != txn::Leftover::CleanupPending).map(|(d, _)| d).collect();
+        txn::leftover_status(&ws.root, &protected_paths(ws, cfg)).into_iter().filter(|(_, s)| *s != txn::Leftover::CleanupPending).map(|(d, _)| d).collect();
     if !left.is_empty() {
         return Ok(json!({
             "ok": false,
@@ -1370,80 +1492,28 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             "recovered": recovered,
         }));
     }
-    let audit = ws.root.join(&cfg.write.audit_log);
     let state_path = commit_state_path(&ws.root);
-    // state from before the .seogo/local split is read once
-    let state: Value = std::fs::read_to_string(&state_path)
-        .or_else(|_| std::fs::read_to_string(ws.root.join(".seogo/commit-state.json")))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(json!({}));
-    let text = std::fs::read_to_string(&audit).unwrap_or_default();
-    let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let since = since_commit(ws, cfg)?;
+    let (state, new, latest) = (&since.state, &since.new, &since.files);
     let mut notes: Vec<String> = recovered.iter().map(|r| format!("recovered an interrupted write: {r}")).collect();
     notes.extend(waiting);
-    let start = if let Some(id) = state["last_id"].as_str() {
-        match entries.iter().position(|e| e["id"].as_str() == Some(id)) {
-            Some(i) => i + 1,
-            None => {
-                notes.push("the audit log no longer has the last entry seen; reading it from the start".to_string());
-                0
-            }
-        }
-    } else if let Some(n) = state["last_line"].as_u64() {
-        // older state: a line count
-        let first_sha = text.lines().next().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
-        if n as usize > entries.len() || state["first_line"].as_str().is_some_and(|f| f != first_sha) {
-            notes.push("the audit log was replaced or rotated; reading it from the start".to_string());
-            0
-        } else {
-            n as usize
-        }
-    } else {
-        0
-    };
-    let parsed = &entries[start.min(entries.len())..];
-    let rolled_back: std::collections::HashSet<String> =
-        parsed.iter().filter(|e| e["rolled_back"] == true).filter_map(|e| e["txn"].as_str().map(String::from)).collect();
-    let new: Vec<&Value> = parsed.iter().filter(|e| e["rolled_back"] != true && !e["txn"].as_str().is_some_and(|t| rolled_back.contains(t))).collect();
+    notes.extend(since.notes.iter().cloned());
     let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
-    // path -> (content before seogo first wrote it, content seogo last
-    // wrote, someone changed it between two seogo writes)
-    let mut latest: std::collections::BTreeMap<String, (Option<String>, Option<String>, bool)> = std::collections::BTreeMap::new();
-    if let Some(p) = state["pending"].as_object() {
-        for (path, v) in p {
-            latest.insert(path.clone(), (v["before"].as_str().map(String::from), v["after"].as_str().map(String::from), v["gap"] == true));
-        }
-    }
-    let mut summary = Vec::new();
-    for e in &new {
-        summary.push(format!(
-            "- {} {} {} {} {}",
-            e["time"].as_str().unwrap_or(""),
-            e["actor"].as_str().unwrap_or(""),
-            e["room"].as_str().unwrap_or(""),
-            e["tool"].as_str().unwrap_or(""),
-            e["targets"].as_array().map(|a| a.iter().map(value_str).collect::<Vec<_>>().join(",")).unwrap_or_default()
-        ));
-        for f in e["files"].as_array().cloned().unwrap_or_default() {
-            let before = f["before"].as_str().map(String::from);
-            let after = f["after"].as_str().map(String::from);
-            match latest.get_mut(&value_str(&f["path"])) {
-                Some(x) => {
-                    // the next write must start from what the last one left
-                    if x.1 != before {
-                        x.2 = true;
-                    }
-                    x.1 = after;
-                }
-                None => {
-                    latest.insert(value_str(&f["path"]), (before, after, false));
-                }
-            }
-        }
-    }
+    let mut summary: Vec<String> = new
+        .iter()
+        .map(|e| {
+            format!(
+                "- {} {} {} {} {}",
+                e["time"].as_str().unwrap_or(""),
+                e["actor"].as_str().unwrap_or(""),
+                e["room"].as_str().unwrap_or(""),
+                e["tool"].as_str().unwrap_or(""),
+                e["targets"].as_array().map(|a| a.iter().map(value_str).collect::<Vec<_>>().join(",")).unwrap_or_default()
+            )
+        })
+        .collect();
     let in_git = git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
-    let memory = if in_git { export_memory(ws, &cfg, dry_run) } else { Ok(MemoryFiles::default()) };
+    let memory = if in_git { export_memory(ws, cfg, dry_run) } else { Ok(MemoryFiles::default()) };
     let memory = match memory {
         Ok(m) => m,
         // never a commit that silently leaves memory behind
@@ -1463,7 +1533,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     } else {
         None
     };
-    for (path, (before, after, gap)) in &latest {
+    for (path, Noted { before, after, gap, .. }) in latest {
         if !candidates.contains(path) {
             skipped.push(json!({"path": path, "why": "not in commit.paths"}));
             continue;
@@ -1525,8 +1595,6 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if dry_run {
         return Ok(report);
     }
-    let last_id = entries.last().and_then(|e| e["id"].as_str()).map(String::from);
-    let first_sha = text.lines().next().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
     // files left out because someone changed them, with when that was first
     // and last seen (`seogo doctor` shows them); a file leaves the list once
     // it is committed or its change is committed or reverted
@@ -1542,9 +1610,9 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     }
     let save_state = |head: Option<&str>| -> Result<(), String> {
         // entries without an id (older logs) fall back to a line count
-        let mut st = match &last_id {
+        let mut st = match &since.last_id {
             Some(id) => json!({"last_id": id, "pending": pending, "commit": head}),
-            None => json!({"last_line": entries.len(), "first_line": first_sha, "pending": pending, "commit": head}),
+            None => json!({"last_line": since.entries, "first_line": since.first_sha, "pending": pending, "commit": head}),
         };
         if !held.is_empty() {
             st["skipped"] = json!(held);

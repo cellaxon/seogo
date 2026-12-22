@@ -4,6 +4,7 @@
 pub mod accept;
 pub mod agents;
 pub mod approval;
+mod audit;
 pub mod bundle;
 pub mod calllog;
 pub mod client;
