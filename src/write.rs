@@ -860,7 +860,14 @@ pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Resu
 /// [`git_run`] with `input` on git's standard input.
 fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
     let mut cmd = std::process::Command::new("git");
-    cmd.args(args).current_dir(root);
+    // the person's git settings must not change what seogo reads or writes
+    let set: &[&str] = match args.first() {
+        // no signature check between the lines; text is UTF-8
+        Some(&"log") => &["-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8"],
+        Some(&"commit") => &["-c", "i18n.commitEncoding=UTF-8"],
+        _ => &[],
+    };
+    cmd.args(set).args(args).current_dir(root);
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -1066,6 +1073,7 @@ pub(crate) struct Committed {
 /// committed: `git commit` would make it the end of that.
 pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg: &str) -> Result<Committed, String> {
     not_busy(root)?;
+    crate::held::settle(root, None)?;
     let local = txn::local_folder(root, &[], true)?;
     let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
     let old_head = git(root, &["rev-parse", "HEAD"])?;
@@ -1112,7 +1120,9 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         let tree = git_env(root, &["write-tree"], &env)?;
         txn::fault::run("commit_before_commit");
         // the message goes on standard input: no file is written
-        crate::held::begin(root, &old_head, msg, full.into_iter().collect())?;
+        let action = crate::held::begin(root, &old_head, msg, full.into_iter().collect())?;
+        let env = [env[0], ("GIT_REFLOG_ACTION", Path::new(&action))];
+        txn::fault::run("commit_noted");
         not_busy(root).and_then(|()| git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))).inspect_err(|_| {
             if git(root, &["rev-parse", "HEAD"]).is_ok_and(|h| h == old_head) {
                 let _ = crate::held::cancel(root);
@@ -1123,15 +1133,16 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     })();
     let _ = std::fs::remove_file(&index);
     let ours = result?;
-    // while it is not known what the commit holds, its note stays and is looked at before a push
-    let what = crate::held::finish(root, &ours).map_err(|e| format!("commit {ours} was made, but not checked: {e}"))?;
-    let held = (!what.is_empty()).then(|| crate::held::advice(&ours, &what));
     let old_tree = tree_blobs(root, &old_head, &paths)?;
     let new_tree = tree_blobs(root, &ours, &paths)?;
     let index_kept = reset_index_locked(root, &local, &paths, |p, now| {
         // mode and blob: an index entry whose mode alone changed is kept
         now == before_index.get(p) && (now == old_tree.get(p) || now == new_tree.get(p))
     })?;
+    // last: until then the note tells the next seogo that this one was stopped.
+    // While it is not known what the commit holds, it stays and is looked at before a push
+    let what = crate::held::finish(root, &ours).map_err(|e| format!("commit {ours} was made, but not checked: {e}"))?;
+    let held = (!what.is_empty()).then(|| crate::held::advice(&ours, &what));
     Ok(Committed { head: git(root, &["rev-parse", "--short", &ours])?, index_kept, held })
 }
 
@@ -1255,6 +1266,24 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
     done
 }
 
+/// Let the real index follow a commit whose seogo was stopped before it did
+/// that: the entries of `paths` (repository paths) that still are what they
+/// were in `from`, the HEAD before `commit`. Anything else was staged by a
+/// person and stays. False = git's index was in use.
+pub(crate) fn index_follows(root: &Path, from: &str, commit: &str, paths: &[String]) -> Result<bool, String> {
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    let paths: Vec<&str> = paths.iter().filter_map(|p| p.strip_prefix(prefix.as_str())).collect();
+    let (old, new, head) = (tree_blobs(root, from, &paths)?, tree_blobs(root, commit, &paths)?, tree_blobs(root, "HEAD", &paths)?);
+    let index = index_blobs(root, &paths, &[])?;
+    let behind: Vec<&str> =
+        paths.into_iter().filter(|p| index.get(*p) == old.get(*p) && index.get(*p) != head.get(*p) && head.get(*p) == new.get(*p)).collect();
+    if behind.is_empty() {
+        return Ok(true);
+    }
+    let local = txn::local_folder(root, &[], true)?;
+    Ok(reset_index_locked(root, &local, &behind, |p, now| now == old.get(p))?.is_empty())
+}
+
 /// Whether a staged index entry (that differs from HEAD) is exactly what
 /// seogo wrote: for a deletion, no entry at all (`git add -A` of the
 /// deletion); otherwise the expected blob with the mode HEAD has (100644
@@ -1339,6 +1368,24 @@ fn export_memory(ws: &Workspace, cfg: &Config, dry_run: bool) -> Result<MemoryFi
             out.skipped.push(json!({"path": path, "why": "changed by someone else after seogo wrote it"}));
         }
     }
+    // HEAD can have the content already while git's index has something else:
+    // `git status` names the file, but there is nothing to commit
+    let paths: Vec<&str> = out.files.iter().map(|(p, _)| p.as_str()).collect();
+    let (index, head) = (index_blobs(&ws.root, &paths, &[])?, tree_blobs(&ws.root, "HEAD", &paths).unwrap_or_default());
+    let mut files = Vec::new();
+    for (p, data) in std::mem::take(&mut out.files) {
+        // in a dry run the new content is not written yet
+        let later = dry_run && p.strip_prefix(&format!("{dir}/")).is_some_and(|f| r.written.iter().any(|w| w == f));
+        let same = !later
+            && match head.get(&p) {
+                Some((_, blob)) if index.get(&p) != head.get(&p) => expected_blob(&ws.root, &p, data.as_deref())?.as_ref() == Some(blob),
+                _ => false,
+            };
+        if !same {
+            files.push((p, data));
+        }
+    }
+    out.files = files;
     out.report = Some(report);
     Ok(out)
 }
@@ -1539,6 +1586,11 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
             "recovered": recovered,
         }));
     }
+    let in_git = git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
+    // a commit whose seogo was stopped: first, because git's index may still lack it
+    if in_git && !dry_run && git_busy(&ws.root)?.is_none() {
+        crate::held::settle(&ws.root, None)?;
+    }
     let state_path = commit_state_path(&ws.root);
     let since = since_commit(ws, cfg)?;
     let (state, new, latest) = (&since.state, &since.new, &since.files);
@@ -1559,7 +1611,6 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
             )
         })
         .collect();
-    let in_git = git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
     let memory = if in_git { export_memory(ws, cfg, dry_run) } else { Ok(MemoryFiles::default()) };
     let memory = match memory {
         Ok(m) => m,

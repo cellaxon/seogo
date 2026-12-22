@@ -30,6 +30,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   sync` made it fail with a wrong reason ("conflict with local commits"). It is
   now committed first (`committed_again`); other reasons why git does not rebase
   are named.
+- Fixed: when seogo was stopped right after its commit, `git status` went on showing the files as
+  changed, and with sqlite memory every later `seogo commit` failed on an empty commit. The
+  next run now brings git's index up to date and leaves alone what a person staged.
+- In the reflog seogo's commits are named `seogo-<id>: ...` instead of `commit: ...`.
+- The person's git settings (`log.showSignature`, output encoding, quoted file names) no longer change
+  what seogo reads from git. With signed commits, `log.showSignature` and `color.ui = always`
+  a commit a hook added files to could be pushed.
 - A push that fails is now part of the report (`push.error`, `ok: false`) instead of
   only a line on standard error. The exit code stays 1.
 - `seogo doctor` shows changes that are not committed (`uncommitted`) and commits
