@@ -759,6 +759,11 @@ Now:
   call log), waits for them at most 5 s and repeats the lookup. If they still wait after that, the
   `not_found` error carries `snapshot_stale`, `pending_changes` and `snapshot_loaded_at`, and its
   hint says to retry. Other reads never wait.
+- **Only what was reported is checked.** An apply looks at the reported paths and takes everything
+  else from the last reload. A report about a folder, or about something that is gone, counts for
+  everything below it. When a report cannot be matched with what was read (a folder reached through
+  a link, a short 8.3 name), and after a changed config or a write that failed midway, the apply
+  checks every source. The call log says which it was (`checked`: `paths` or `all`).
 - **A reload reads only changed files.** The texts of the source files stay in memory; a file is
   read again when its mtime or size changed (or it changed in the last 2 s). `max_delay_ms`
   bounds when a reload starts, not how long it takes.
@@ -775,14 +780,15 @@ Now:
   reload when one is needed.
 - **Safety nets.** An overflowing event queue, a watch error, a watched folder that is removed or
   replaced, or a config change that moves source folders leads to a full check and a new watch.
-  Every `full_check_minutes` while idle a full check runs anyway. Where no watch can be set up
+  Every `full_check_minutes` a full check runs anyway: while idle, or as the next apply when
+  changes keep coming. Where no watch can be set up
   (some network drives) the server falls back to checking every source on every call, and tries
   to watch again every `full_check_minutes`.
-- Limits: a change the operating system does not report at all (some network file systems) is
-  seen by the periodic full check at the latest. The CLI (`seogo get`, `seogo query`, and `seogo call`
+- Limits: a change the operating system does not report (some network file systems, the target of
+  a link inside a source folder) is seen by the periodic full check at the latest. The CLI (`seogo get`, `seogo query`, and `seogo call`
   without a server) has no watcher: it checks the files on every run, as before.
 - The call log records every apply (`"event": "apply"`, reason `idle`, `max_delay`, `lookup` or
-  `periodic`, the number of changes, whether it reloaded, `files_read`, and its steps), and the
+  `periodic`, the number of changes, whether it reloaded, `checked`, `paths_looked_at`, `files_read`, and its steps), and the
   `pending_changes` of every call answered while changes waited. `GET /health/<token>` and
   `seogo doctor` show the watcher: watching or checking every call (and why), changes waiting,
   the last apply, overflows and errors. `seogo doctor` warns when a reload took 30 s or more,
