@@ -1085,3 +1085,24 @@ fn a_commit_that_outlives_its_seogo_is_not_forgotten() {
         assert_eq!(on_remote(a), remote);
     }
 }
+
+/// git lists a name that starts with a space first; the space is part of it.
+#[test]
+fn a_name_that_starts_with_a_space_is_read_as_it_is() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    fx.write(" memo.md", "mine\n");
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!(r["untracked"], json!([" memo.md"]), "{r}");
+    std::fs::remove_file(a.join(" memo.md")).unwrap();
+    // what a hook added
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let h = hook(a, "echo x > ' extra.md'; git add ' extra.md'");
+    let (code, _) = seogo_cmd(a, &["commit"]);
+    assert_eq!(code, 1);
+    std::fs::remove_file(h).unwrap();
+    git(a, &["reset", "-q"]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!(r["held_commits"][0]["files"], json!([" extra.md"]), "{r}");
+}

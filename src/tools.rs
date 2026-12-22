@@ -598,7 +598,7 @@ pub fn refuse_secrets(text: &str, settings: &crate::config::Settings) -> Result<
         }
     }
     for (i, p) in settings.secret_patterns.iter().enumerate() {
-        if let Some(m) = regex::Regex::new(p).ok().and_then(|r| r.find(text)) {
+        if let Some(m) = crate::util::regex(p).ok().and_then(|r| r.find(text)) {
             return refuse(&format!("settings.secret_patterns[{i}]"), m.start());
         }
     }

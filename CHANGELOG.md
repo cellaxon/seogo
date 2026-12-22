@@ -45,8 +45,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Fixed: a server that read the workspace during the rebase of a `seogo sync` could
   leave pages out of the index at its next page write.
 - `seogo check` warns about folders in the wiki settings that do not exist.
+- Writes rebuild the workspace in memory faster: each pattern is compiled once, not again for every write.
 - Fixed: a memory added while `seogo migrate` replaced the store of a workspace
   could be lost. `migrate` and `export` into a workspace now hold the writer lock.
+- Fixed: when the first file in a list from git had a name that starts with a space, seogo read the
+  name without the space.
 - Fixed: after a cut last line in the audit log the next entry was unreadable
   too, and after a cut inside a letter `seogo commit` found nothing to commit.
 - Fixed: a server did not notice an audit log that was replaced by one of the

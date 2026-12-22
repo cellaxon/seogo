@@ -57,9 +57,10 @@ pub(crate) fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Resu
     git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())
 }
 
-/// The names a git command with `-z` prints.
+/// The names a git command with `-z` prints. Unlike [`git`] this trims nothing:
+/// a name can start with a space.
 pub(crate) fn git_names(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
-    Ok(git(root, args)?.split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
+    Ok(String::from_utf8_lossy(&git_run(root, args, &[])?).split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
 }
 
 /// Whether content with this hash (None = no file) is what HEAD has for

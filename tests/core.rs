@@ -1,6 +1,6 @@
 //! Core graph, lookup, search, relations and bundles.
 mod common;
-use seogo::tools;
+use seogo::{tools, util};
 
 #[test]
 fn check_passes_on_fixture() {
@@ -272,4 +272,50 @@ fn related_type_filters_the_answer() {
 
     let e = tools::related_of_type(&ws, "0001", None, None, 1, Some("nope")).unwrap_err();
     assert!(e.message.contains("unknown type \"nope\""), "{}", e.message);
+}
+
+/// A kept regex is the one its pattern makes, and a bad pattern says the same.
+#[test]
+fn a_kept_regex_finds_what_a_new_one_finds() {
+    let text = "a1 b22\n- Emoji: x\n**wide** [l](t.md)\nteams/01-dev.md";
+    let patterns = [r"^(\S+) ", r"(?m)^- Emoji:\s*(.+)$", r"\d+", r"\[[^\]]*\]\(([^)\s]+)\)", "", "(", r"[z-a]", r"(?i)WIDE"];
+    // twice: made, then kept
+    for p in patterns.iter().chain(&patterns) {
+        match (util::regex(p), regex::Regex::new(p)) {
+            (Ok(kept), Ok(new)) => {
+                let all = |r: &regex::Regex| r.captures_iter(text).map(|c| c.iter().map(|m| m.map(|m| m.range())).collect()).collect::<Vec<Vec<_>>>();
+                assert_eq!((kept.as_str(), all(&kept)), (new.as_str(), all(&new)), "{p}");
+            }
+            (Err(kept), Err(new)) => assert_eq!(kept.to_string(), new.to_string()),
+            (kept, new) => panic!("{p}: {kept:?} {new:?}"),
+        }
+    }
+    // more patterns than are kept, and one from before that
+    for n in 0..1100 {
+        assert!(util::regex(&format!("^x{n}$")).unwrap().is_match(&format!("x{n}")));
+    }
+    assert!(util::regex(r"^(\S+) ").unwrap().is_match("a b"));
+    for g in ["teams/0[1-8]-*.md", "a/**/b?.md", "x[!0-9].md", "a.b"] {
+        assert_eq!(util::glob(g).unwrap().as_str(), util::glob_regex(g).unwrap().as_str());
+    }
+    assert!(!util::glob("a.b").unwrap().is_match("axb") && util::glob("a/**/b?.md").unwrap().is_match("a/c/d/b1.md"));
+}
+
+/// Patterns come from the settings: a changed one counts at once, and so does
+/// the old one when it comes back.
+#[test]
+fn a_changed_pattern_in_the_settings_counts_at_once() {
+    let fx = common::fixture();
+    let emoji = || {
+        let s = fx.ws.snapshot().unwrap();
+        let n = &s.graph.nodes[s.graph.node("person", "0001").unwrap()];
+        n.get_str("emoji")
+    };
+    let (cfg, before) = (fx.read("seogo.toml"), emoji());
+    let old = r"'^- Emoji:\s*(.+)$'";
+    assert!(!before.is_empty() && cfg.contains(old));
+    fx.write("seogo.toml", &cfg.replace(old, r"'^- (Emoji:.+)$'"));
+    assert_eq!(emoji(), format!("Emoji: {before}"));
+    fx.write("seogo.toml", &cfg);
+    assert_eq!(emoji(), before);
 }

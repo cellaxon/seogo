@@ -382,7 +382,7 @@ fn id_from(rule: &IdRule, name: &str, stem: &str, path: &str) -> Result<Option<S
     match &rule.pattern {
         None => Ok(Some(src.to_string())),
         Some(p) => {
-            let re = Regex::new(p).map_err(|e| format!("id pattern: {e}"))?;
+            let re = util::regex(p).map_err(|e| format!("id pattern: {e}"))?;
             Ok(re.captures(src).map(|c| c.get(1).or(c.get(0)).unwrap().as_str().to_string()))
         }
     }
@@ -594,7 +594,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
     }
     // derived fields
     for d in &t.derive {
-        let re = Regex::new(&d.pattern).map_err(|e| format!("derive {}: {e}", d.field))?;
+        let re = util::regex(&d.pattern).map_err(|e| format!("derive {}: {e}", d.field))?;
         for n in &mut g.nodes[range.clone()] {
             if let Some(v) = n.fields.get(&d.from).map(value_str)
                 && let Some(c) = re.captures(&v)
@@ -620,7 +620,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
         }
     }
     // aliases
-    let split = t.alias_split.as_deref().map(Regex::new).transpose().map_err(|e| format!("alias_split: {e}"))?;
+    let split = t.alias_split.as_deref().map(util::regex).transpose().map_err(|e| format!("alias_split: {e}"))?;
     for i in range {
         let n = &g.nodes[i];
         let mut keys: Vec<String> = vec![n.id.clone(), n.get_str("_name")];
@@ -662,7 +662,7 @@ fn run_check(c: &CheckDef, nodes: &[Node], ty: &str, root: &Path, maps: &Maps) -
                     Some(t) => n.render_maps(t, maps),
                     None => pattern.clone(),
                 };
-                let re = Regex::new(&pat).map_err(|e| (format!("check pattern: {e}"), *warn))?;
+                let re = util::regex(&pat).map_err(|e| (format!("check pattern: {e}"), *warn))?;
                 if !re.is_match(&n.get_str(field)) {
                     return Err((format!("{ty} {}: field {field} does not match {pat}", n.id), *warn));
                 }
@@ -739,10 +739,10 @@ fn run_check(c: &CheckDef, nodes: &[Node], ty: &str, root: &Path, maps: &Maps) -
     Ok(())
 }
 
-type Extract<'a> = (&'a crate::config::ExtractDef, Regex, bool);
+type Extract<'a> = (&'a crate::config::ExtractDef, std::sync::Arc<Regex>, bool);
 
 fn compile_extracts(list: &[crate::config::ExtractDef]) -> Result<Vec<Extract<'_>>, String> {
-    list.iter().map(|e| Ok((e, Regex::new(&format!("(?m){}", e.pattern)).map_err(|x| format!("extract {}: {x}", e.field))?, e.all))).collect()
+    list.iter().map(|e| Ok((e, util::regex(&format!("(?m){}", e.pattern)).map_err(|x| format!("extract {}: {x}", e.field))?, e.all))).collect()
 }
 
 fn apply_extract(fields: &mut Map<String, Value>, field: &str, re: &Regex, all: bool, text: &str) {
@@ -1118,7 +1118,7 @@ fn build_relation(g: &mut Graph, r: &RelationDef, seen: &mut HashSet<(String, us
             }
         }
         RelationDef::Links { name, from, to, doc } => {
-            let re = Regex::new(r"\[[^\]]*\]\(([^)\s]+)\)").unwrap();
+            let re = util::regex(r"\[[^\]]*\]\(([^)\s]+)\)").unwrap();
             let mut by_path: HashMap<String, usize> = HashMap::new();
             for (i, n) in g.of_type(to) {
                 by_path.insert(n.get_str("_path"), i);
@@ -1195,7 +1195,7 @@ fn join_rel(base: &Path, link: &str) -> Option<String> {
 fn build_table(g: &mut Graph, t: &TableRelation, seen: &mut HashSet<(String, usize, usize)>) -> Result<(), String> {
     let ff = Filter::parse(t.from_where.as_ref())?;
     let tf = Filter::parse(t.to_where.as_ref())?;
-    let re = Regex::new(&t.pattern).map_err(|e| format!("table pattern: {e}"))?;
+    let re = util::regex(&t.pattern).map_err(|e| format!("table pattern: {e}"))?;
     let mut targets: HashMap<String, usize> = HashMap::new();
     for i in type_nodes(g, &t.to, &tf) {
         targets.insert(g.nodes[i].get_str(&t.target_field), i);
