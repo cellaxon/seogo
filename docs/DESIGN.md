@@ -335,7 +335,8 @@ database file while the server runs.
 ### 2.10 Server runtime
 
 - Transports: Streamable HTTP on `127.0.0.1` (shared, one per machine and workspace) and stdio
-  (development, tests, single-client setups).
+  (development, tests, single-client setups). A stdio server hands its calls to the HTTP server while
+  one runs, through `POST /call` (`src/client.rs`, the same way and rules as `seogo call`), looking for it at every call.
 - Auth: random token generated on first start, stored outside the workspace; part of every
   URL (`/mcp/<token>`, `/health/<token>`, `/bundle/<token>`) so clients that can only store a
   URL work. Wrong tokens get 404.
@@ -343,7 +344,7 @@ database file while the server runs.
   `seogo bundle` CLI asks it first and reads the files itself when no server answers (the
   output is identical either way).
 - `GET /hello?nonce=...` (no token) answers `{"proof"}`: an HMAC-SHA256 of the nonce and the port
-  under the server token. A command asks this first and sends its token and request, on the same
+  under the server token. A command (also `status`, `bundle` and `doctor`) asks this first and sends its token and request, on the same
   connection, only when the proof fits: the port in the state file may be that of a server that
   is gone, with another program on it by now.
 - `POST /call` (bearer token) runs one tool for the command line: `{"workspace", "config", "tool", "args"}` ->
@@ -357,8 +358,10 @@ database file while the server runs.
   workspace), shared by servers and the command line. See
   [write-guarantees.md](write-guarantees.md#one-write-per-request-number).
 - Single instance per workspace: exclusive lock file + port bind check.
-- Concurrency: one process; reads use an immutable snapshot, writes go through one queue.
-  File locks and hash checks remain for writers outside the server (CLI, humans).
+- Concurrency: reads use an immutable snapshot. Writes of every process take the workspace's writer
+  lock (`src/writer.rs`): an OS lock on `.seogo/local/write.lock`, in-process turns for the
+  threads of one process, and `keep` for a process that must stay the writer between writes. See
+  [write-guarantees.md](write-guarantees.md#one-writer-at-a-time). Hash checks remain for people and other programs.
 - `seogo status` / `GET /health/<token>`: `ok`, `name`, `version`, `workspace`, `pid`, `started`
   and `graph` (node count, load time and last reload, or the load error).
 - Call log: every tool call adds one JSON line (tool, time, duration, outcome, answer size,

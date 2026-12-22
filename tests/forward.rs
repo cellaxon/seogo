@@ -1,177 +1,12 @@
 //! The command line hands calls to the running server, and a numbered write
 //! (`request_id`) happens once whatever goes wrong on the way.
 mod common;
+#[path = "common/running.rs"]
+mod running;
+use running::*;
 use serde_json::{Value, json};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::Duration;
-
-const EXE: &str = env!("CARGO_BIN_EXE_seogo");
-
-fn command(fx: &common::Fx) -> Command {
-    let mut c = Command::new(EXE);
-    c.arg("--workspace").arg(fx.root());
-    for (k, d) in [("SEOGO_CONFIG_DIR", "config"), ("SEOGO_STATE_DIR", "state"), ("SEOGO_LOG_DIR", "logs")] {
-        c.env(k, fx.dir.path().join(d));
-    }
-    c.env_remove("SEOGO_ROOM_TOKEN").env_remove("SEOGO_LOG");
-    c
-}
-
-/// Run the CLI: (exit code, stdout as JSON or text, stderr).
-fn run(fx: &common::Fx, args: &[&str], stdin: &str) -> (i32, Value, String) {
-    let mut p = command(fx).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    p.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
-    let o = p.wait_with_output().unwrap();
-    let out = String::from_utf8(o.stdout).unwrap();
-    (o.status.code().unwrap_or(-1), serde_json::from_str(&out).unwrap_or(Value::String(out)), String::from_utf8_lossy(&o.stderr).into())
-}
-
-/// `seogo call <tool>` with the arguments on standard input.
-fn call(fx: &common::Fx, tool: &str, args: &Value, extra: &[&str]) -> (i32, Value, String) {
-    run(fx, &[&["call", tool, "--json", "-"], extra].concat(), &args.to_string())
-}
-
-struct Server(Child);
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn state_file(fx: &common::Fx, ext: &str) -> PathBuf {
-    fx.dir.path().join("state").join(format!("{}.{ext}", seogo::server::instance_key(fx.root())))
-}
-
-fn serve(fx: &common::Fx) -> (Server, u16) {
-    let file = fx.ws.config().unwrap().server.token_file.clone();
-    // another test may take the free port first: then this server ends
-    for _ in 0..5 {
-        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut s = Server(command(fx).args(["serve", "--http", "--port", &port.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-        while s.0.try_wait().unwrap().is_none() {
-            if let Some(t) = seogo::client::read_token(&file)
-                && let Ok((200, h)) = seogo::client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5))
-            {
-                assert_eq!(serde_json::from_str::<Value>(&h).unwrap()["pid"], s.0.id());
-                return (s, port);
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
-    panic!("the server did not start");
-}
-
-fn token(fx: &common::Fx) -> String {
-    seogo::server::load_or_create_token(&fx.ws.config().unwrap().server.token_file).unwrap()
-}
-
-/// Another program on the port in the state file. `answer` gets each first
-/// request and the connection.
-fn other_program(fx: &common::Fx, answer: impl Fn(String, TcpStream) + Send + 'static) {
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    std::fs::create_dir_all(fx.dir.path().join("state")).unwrap();
-    std::fs::write(state_file(fx, "json"), json!({"port": l.local_addr().unwrap().port()}).to_string()).unwrap();
-    std::thread::spawn(move || {
-        for s in l.incoming() {
-            let mut s = s.unwrap();
-            let request = read_http(&mut s);
-            answer(request, s);
-        }
-    });
-}
-
-fn instance_lock(fx: &common::Fx) -> std::fs::File {
-    seogo::txn::lock_file(&state_file(fx, "lock"), Duration::from_secs(5)).unwrap()
-}
-
-/// A stand-in for a server: it holds the instance lock and knows the token.
-/// `answer` gets each request that comes after the proof, and the connection.
-fn fake(fx: &common::Fx, answer: impl Fn(String, TcpStream) + Send + 'static) -> std::fs::File {
-    let token = token(fx);
-    other_program(fx, move |hello, mut s| {
-        let nonce = hello.split_whitespace().nth(1).unwrap().strip_prefix("/hello?nonce=").expect("the proof comes first").to_string();
-        let port = s.local_addr().unwrap().port();
-        respond(s.try_clone().unwrap(), 200, &json!({"proof": seogo::client::proof(&token, &nonce, port)}));
-        let request = read_http(&mut s);
-        answer(request, s);
-    });
-    instance_lock(fx)
-}
-
-/// One HTTP message with its body.
-fn read_http(s: &mut TcpStream) -> String {
-    let mut buf = Vec::new();
-    let mut part = [0u8; 4096];
-    loop {
-        let text = String::from_utf8_lossy(&buf).to_string();
-        if let Some((head, _)) = text.split_once("\r\n\r\n") {
-            let n: usize = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse().unwrap())).unwrap_or(0);
-            if buf.len() >= head.len() + 4 + n {
-                return text;
-            }
-        }
-        let n = s.read(&mut part).unwrap();
-        if n == 0 {
-            return text;
-        }
-        buf.extend_from_slice(&part[..n]);
-    }
-}
-
-fn respond(mut s: TcpStream, status: u16, body: &Value) {
-    let body = body.to_string();
-    let _ = write!(s, "HTTP/1.1 {status} x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-}
-
-fn hr(fx: &common::Fx, mut args: Value) -> Value {
-    let token = seogo::perms::issue_room_token(&fx.ws.config().unwrap(), "HR").unwrap();
-    for (k, v) in [("room", "HR"), ("room_token", token.as_str()), ("actor", "t")] {
-        args[k] = json!(v);
-    }
-    args
-}
-
-fn page(fx: &common::Fx, title: &str) -> Value {
-    hr(fx, json!({"title": title, "text": "Some words.\n"}))
-}
-
-/// Audit entries of one tool.
-fn audited(fx: &common::Fx, tool: &str) -> usize {
-    let t = std::fs::read_to_string(fx.root().join(".seogo/local/audit.jsonl")).unwrap_or_default();
-    t.lines().filter(|l| serde_json::from_str::<Value>(l).unwrap()["tool"] == tool).count()
-}
-
-fn log(fx: &common::Fx, tool: &str) -> Vec<Value> {
-    let mut v: Vec<Value> = Vec::new();
-    // lines are written after the answer
-    for _ in 0..100 {
-        v = seogo::calllog::files(&fx.dir.path().join("logs"))
-            .iter()
-            .flat_map(|f| std::fs::read_to_string(&f.2).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<Value>>())
-            .filter(|l: &Value| l["tool"] == tool)
-            .collect();
-        if !v.is_empty() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    v
-}
-
-fn pending(fx: &common::Fx) -> usize {
-    seogo::pending::files(fx.root()).len()
-}
-
-const ADD: &[&str] = &["memory", "add", "--owner", "0001", "--room", "R1", "--actor", "t", "--text"];
-
-fn memories(fx: &common::Fx, text: &str) -> usize {
-    let (_, l, _) = run(fx, &["memory", "list", "--owner", "0001", "--all"], "");
-    l["items"].as_array().unwrap().iter().filter(|m| m["text"] == text).count()
-}
+use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
 
 #[test]
 fn calls_go_through_the_server_with_the_same_answers() {
@@ -183,7 +18,7 @@ fn calls_go_through_the_server_with_the_same_answers() {
     let approval = call(&fx, "node_end", &gated, &[]);
     assert_eq!((direct.0, refused.0, bad_token.0, approval.0), (0, 1, 1, 0));
     assert!(approval.1["confirmation_required"].is_string(), "{}", approval.1);
-    let direct_log = log(&fx, "node_get");
+    let direct_log = log(&fx, "node_get", 1);
     assert_eq!((direct_log[0]["transport"].as_str(), direct_log[0]["client"].as_str()), (Some("call"), Some("cli")));
 
     let (_s, _) = serve(&fx);
@@ -204,20 +39,20 @@ fn calls_go_through_the_server_with_the_same_answers() {
     let (code, v, err) = call(&fx, "wiki_page_create", &page(&fx, "Through"), &[]);
     assert_eq!(code, 0, "{v} {err}");
     assert!(v["request_id"].as_str().is_some_and(|i| i.len() >= 8), "{v}");
-    let l = log(&fx, "wiki_page_create");
+    let l = log(&fx, "wiki_page_create", 3);
     let l = l.last().unwrap();
     assert_eq!((l["transport"].as_str(), l["client"].as_str(), l["wrote"].as_bool()), (Some("http"), Some("cli"), Some(true)), "{l}");
     assert_eq!(l["seogo"], env!("CARGO_PKG_VERSION"));
     // --direct leaves the server alone
     let (code, _, _) = call(&fx, "wiki_page_create", &page(&fx, "Around"), &["--direct"]);
     assert_eq!(code, 0);
-    assert_eq!(log(&fx, "wiki_page_create").last().unwrap()["transport"], "call");
+    assert_eq!(log(&fx, "wiki_page_create", 4).last().unwrap()["transport"], "call");
 
     // memory add: the same answer shape and source as without a server
     let (code, v, err) = run(&fx, &[ADD, &["Likes tea."]].concat(), "");
     assert_eq!(code, 0, "{v} {err}");
     assert_eq!(v["item"]["source"], "cli:R1:t", "{v}");
-    assert_eq!(log(&fx, "memory_add").last().unwrap()["client"], "cli");
+    assert_eq!(log(&fx, "memory_add", 3).last().unwrap()["client"], "cli");
     let (code, v, _) = run(&fx, &[ADD, &["Likes tea.", "--dry-run"]].concat(), "");
     assert_eq!((code, v["duplicate"].as_bool()), (0, Some(true)), "{v}");
     let (code, _, err) = run(&fx, &[ADD, &["passcode: 1234"]].concat(), "");
@@ -367,11 +202,13 @@ fn a_number_is_remembered_across_restarts_and_for_one_content_only() {
     let (s, _) = serve(&fx);
     let (code, first, _) = call(&fx, "wiki_page_create", &args, &id);
     assert_eq!(code, 0, "{first}");
+    // a server that is killed right after its answer may not have logged it yet
+    log(&fx, "wiki_page_create", 1);
     drop(s);
     let (_s, _) = serve(&fx);
     let (code, v, _) = call(&fx, "wiki_page_create", &args, &id);
     assert_eq!((code, v["repeated"].as_bool(), &v["changed"]), (0, Some(true), &first["changed"]));
-    assert_eq!(log(&fx, "wiki_page_create").last().unwrap()["wrote"], false);
+    assert_eq!(log(&fx, "wiki_page_create", 2).last().unwrap()["wrote"], false);
     let mut other = args.clone();
     other["text"] = json!("Other words.\n");
     let (code, v, _) = call(&fx, "wiki_page_create", &other, &id);
@@ -419,7 +256,7 @@ fn a_large_korean_page_arrives_whole() {
     let title = "\u{d55c}\u{ae00} \u{cabd}";
     let (code, v, err) = call(&fx, "wiki_page_create", &hr(&fx, json!({"title": title, "slug": "large", "text": text})), &[]);
     assert_eq!(code, 0, "{v} {err}");
-    assert_eq!(log(&fx, "wiki_page_create").last().unwrap()["transport"], "http");
+    assert_eq!(log(&fx, "wiki_page_create", 1).last().unwrap()["transport"], "http");
     assert!(fx.read("wiki/pages/large.md").contains(&text));
     let (code, v, _) = call(&fx, "wiki_page_get", &json!({"id": title, "max_bytes": 0}), &[]);
     assert_eq!(code, 0);
@@ -541,7 +378,7 @@ fn a_command_with_another_config_does_not_write_by_the_servers() {
     // the same file by another way is the same config
     let same = fx.root().join("wiki/../seogo.toml");
     assert_eq!(run(&fx, &["--config", same.to_str().unwrap(), "call", "wiki_page_create", "--json", "-"], &args).0, 0);
-    assert_eq!(log(&fx, "wiki_page_create").last().unwrap()["transport"], "http");
+    assert_eq!(log(&fx, "wiki_page_create", 2).last().unwrap()["transport"], "http");
 }
 
 #[test]
@@ -567,6 +404,61 @@ fn a_damaged_record_is_looked_up_in_the_audit_log() {
     std::fs::write(d.join(format!("{}.jsonl", &seogo::txn::sha256(b"torn-0003")[..32])), b"{").unwrap();
     let (code, v, _) = call(&fx, "wiki_page_update", &text("third"), &["--request-id", "torn-0003"]);
     assert_eq!((code, v.get("repeated")), (0, None), "{v}");
+}
+
+/// A number whose record was forgotten is used for another request, and that
+/// one stops before it writes: its next try is written, not answered with the
+/// old write.
+#[test]
+fn a_number_used_again_is_not_answered_with_the_old_write() {
+    let fx = common::fixture();
+    assert_eq!(call(&fx, "wiki_page_create", &page(&fx, "Reused"), &[]).0, 0);
+    let write =
+        |t: &str, id: &str| call(&fx, "wiki_page_update", &hr(&fx, json!({"id": "reused", "text": format!("# Reused\n\n{t}\n")})), &["--request-id", id]);
+    for (t, id) in [("first", "again-0001"), ("second", "again-0002"), ("third", "again-0003")] {
+        assert_eq!(write(t, id).0, 0);
+    }
+    let d = fx.dir.path().join("state/requests").join(seogo::server::instance_key(fx.root()));
+    let file = |id: &str| d.join(format!("{}.jsonl", &seogo::txn::sha256(id.as_bytes())[..32]));
+    let started = std::fs::read_to_string(file("again-0002")).unwrap().lines().next().unwrap().to_string();
+    std::fs::write(file("again-0001"), started + "\n").unwrap();
+    let (code, v, _) = write("second", "again-0001");
+    assert_eq!((code, v.get("repeated")), (0, None), "{v}");
+    assert!(fx.read("wiki/pages/reused.md").contains("second"));
+    assert_eq!(write("second", "again-0001").1["repeated"], true);
+}
+
+/// `status`, `bundle` and `doctor` send the server token only to the server.
+#[test]
+fn the_token_goes_only_to_a_server_that_proves_itself() {
+    let fx = common::fixture();
+    let token = token(&fx);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let all = seen.clone();
+    let port = other_program(&fx, move |r, s| {
+        all.lock().unwrap().push(r);
+        respond(s, 404, &json!(null));
+    });
+    // bundle and doctor ask on the port of the config
+    let cfg = fx.read("seogo.toml");
+    let set = |port: u16| fx.write("seogo.toml", &cfg.replace("\nport = 47821\n", &format!("\nport = {port}\n")));
+    assert!(cfg.contains("\nport = 47821\n"));
+    set(port);
+    let bundle = ["bundle", "room", "01", "--time"];
+    let (code, v, _) = run(&fx, &["status"], "");
+    assert_eq!((code, v["running"].as_bool()), (1, Some(false)), "{v}");
+    let (code, _, err) = run(&fx, &bundle, "");
+    assert!(code == 0 && err.contains("files:"), "{err}");
+    run(&fx, &["doctor"], "");
+    let got = seen.lock().unwrap().clone();
+    assert!(got.len() >= 3 && got.iter().all(|r| r.starts_with("GET /hello") && !r.contains(&token)), "{got:?}");
+    // the server itself answers as before
+    let (_s, port) = serve(&fx);
+    set(port);
+    let (code, v, _) = run(&fx, &["status"], "");
+    assert_eq!(code, 0, "{v}");
+    let (code, _, err) = run(&fx, &bundle, "");
+    assert!(code == 0 && err.contains("server:"), "{err}");
 }
 
 #[test]
@@ -600,4 +492,25 @@ fn very_long_waits_and_very_large_requests_end_with_an_answer() {
     assert_eq!((code, v["error"]["code"].as_str()), (1, Some("server_refused")), "{v}");
     let hint = v["error"]["hint"].as_str().unwrap();
     assert!(hint.contains("--direct") && !hint.contains("Restart"), "{hint}");
+}
+
+/// A dry run has no request number. Without an answer it says that nothing was
+/// written, whether the server hangs or ends in the middle.
+#[test]
+fn a_dry_run_without_an_answer_says_that_nothing_was_written() {
+    let fx = common::fixture();
+    let mut args = page(&fx, "Only a try");
+    args["dry_run"] = json!(true);
+    let held = std::sync::Mutex::new(Vec::new());
+    let check = |(code, v, err): (i32, Value, String)| {
+        assert_eq!(code, 1, "{v} {err}");
+        let message = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(v["error"]["code"] == "no_answer" && message.contains("nothing was written") && !message.contains("not known"), "{v}");
+    };
+    let lock = fake(&fx, move |_, s| held.lock().unwrap().push(s));
+    check(call(&fx, "wiki_page_create", &args, &["--wait", "1"]));
+    drop(lock);
+    let _lock = fake(&fx, |_, s| drop(s));
+    check(call(&fx, "wiki_page_create", &args, &["--wait", "1"]));
+    assert_eq!(audited(&fx, "wiki_page_create"), 0);
 }

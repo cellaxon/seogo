@@ -1332,7 +1332,8 @@ pub fn watch_item(cfg: &crate::config::Config) -> Value {
     let Some(token) = crate::client::read_token(&cfg.server.token_file) else {
         return item("watch", "info", "no server token on this PC; the watcher runs inside `seogo serve`");
     };
-    let health = crate::client::get(port, &format!("/health/{token}"), std::time::Duration::from_millis(300), std::time::Duration::from_secs(10));
+    let health =
+        crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_millis(300), std::time::Duration::from_secs(10));
     let Ok((200, body)) = health else {
         return item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"));
     };
@@ -1412,7 +1413,10 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
         "git files",
         !ch.is_empty(),
         if ch.is_empty() { "current".into() } else { format!("update the seogo block in {}", ch.join(", ")) },
-        &mut || ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", "))),
+        &mut || {
+            let _lock = crate::txn::write_lock(&ws.root)?;
+            ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", ")))
+        },
     );
     if let Some(a) = &setup.agents {
         agents_action(ws, &a.file, apply, &mut actions);

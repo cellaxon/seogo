@@ -69,6 +69,9 @@ pub struct Workspace {
     publish: Mutex<()>,
     /// seogo wrote since the last check.
     self_dirty: std::sync::atomic::AtomicBool,
+    /// The audit log up to here (bytes) is in the snapshots of this process:
+    /// writes other processes noted after it may be missing.
+    audit_seen: std::sync::atomic::AtomicU64,
     /// The file watcher of a server ([`crate::watch`]).
     watch: std::sync::OnceLock<Arc<crate::watch::Watch>>,
     /// Background work that waits for idle time ([`crate::idle`]).
@@ -113,10 +116,13 @@ impl Workspace {
             own: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
+            audit_seen: Default::default(),
             watch: std::sync::OnceLock::new(),
             scheduler: std::sync::OnceLock::new(),
         };
-        ws.config()?;
+        // before the first load, so nothing falls in between
+        let cfg = ws.config()?;
+        ws.audit_seen.store(ws.audit_len(&cfg), Ordering::SeqCst);
         Ok(ws)
     }
 
@@ -513,6 +519,63 @@ impl Workspace {
                 false
             }
         })
+    }
+
+    fn audit_len(&self, cfg: &Config) -> u64 {
+        std::fs::metadata(self.root.join(&cfg.write.audit_log)).map_or(0, |m| m.len())
+    }
+
+    /// Files that other processes wrote and `base` does not have, as they are
+    /// now. Asked with the writer lock held: a file made from the whole
+    /// workspace (the page index) would otherwise leave out their new pages.
+    pub(crate) fn others_wrote(&self, base: &Snapshot) -> Result<crate::accept::Files, String> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let rel = &base.cfg.write.audit_log;
+        let (len, seen) = (self.audit_len(&base.cfg), self.audit_seen.load(Ordering::SeqCst));
+        if len == seen {
+            return Ok(Vec::new());
+        }
+        // shorter: another log, or one that was replaced
+        let from = if len < seen { 0 } else { seen };
+        let mut text = Vec::new();
+        std::fs::File::open(self.root.join(rel))
+            .and_then(|mut f| {
+                f.seek(SeekFrom::Start(from))?;
+                f.read_to_end(&mut text)
+            })
+            // moved away: this process starts a new one
+            .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(0) } else { Err(e) })
+            .map_err(|e| format!("{rel}: {e}"))?;
+        let mut paths = std::collections::BTreeSet::new();
+        // memory entries are not part of any file made from the whole workspace
+        let memory = base.cfg.memory.as_ref().map(|m| m.path.trim_end_matches('/').to_string());
+        for line in String::from_utf8_lossy(&text).lines() {
+            let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            paths.extend(
+                entry["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f["path"].as_str())
+                    .filter(|p| !memory.as_ref().is_some_and(|m| crate::config::in_folder(p, m)))
+                    .map(String::from),
+            );
+        }
+        let mut files = Vec::new();
+        for p in paths {
+            // a path that cannot be used is no reason to stop every write
+            let Ok(now) = crate::txn::Plan::read(&self.root, &p) else { continue };
+            if !base.inputs.has(&self.root.join(&p), now.as_deref()) {
+                files.push((p, now));
+            }
+        }
+        Ok(files)
+    }
+
+    /// The published snapshot has every write noted so far. Called with the
+    /// writer lock held.
+    pub(crate) fn seen_all(&self, cfg: &Config) {
+        self.audit_seen.store(self.audit_len(cfg), Ordering::SeqCst);
     }
 
     /// `base` with these files as they are now.

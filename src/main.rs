@@ -37,6 +37,9 @@ enum Cmd {
         stdio: bool,
         #[arg(long)]
         port: Option<u16>,
+        /// stdio: never hand calls to the running HTTP server.
+        #[arg(long, conflicts_with = "http")]
+        direct: bool,
     },
     /// Query a running HTTP server's /health.
     Status,
@@ -371,13 +374,16 @@ fn run(cli: Cli) -> Result<i32, String> {
     let cfg_arg = cli.config.clone();
     let open = |root: Option<PathBuf>| Workspace::open(&root_of(&root), cfg_arg.as_deref());
     let workspace = || open(ws_arg.clone());
-    match cli.command.unwrap_or(Cmd::Serve { http: false, stdio: true, port: None }) {
-        Cmd::Serve { http, port, .. } => {
+    if !matches!(cli.command, None | Some(Cmd::Serve { .. })) {
+        seogo::writer::set_role("a seogo command");
+    }
+    match cli.command.unwrap_or(Cmd::Serve { http: false, stdio: true, port: None, direct: false }) {
+        Cmd::Serve { http, port, direct, .. } => {
             // before the first file is read: starting up is slow at low priority too
             seogo::priority::restore_normal();
             let mut ws = workspace()?;
             ws.hold_memory = true;
-            server::run_with(ws, http, port)?;
+            server::run_with(ws, http, port, direct)?;
             Ok(0)
         }
         Cmd::Status => server::status(&workspace()?),

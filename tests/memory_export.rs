@@ -132,8 +132,8 @@ fn round_trip(crlf: &str) {
     let kept = add(ws, "0001", "Likes tea.\n\n---\nSecond part: \"quoted\", # not a comment.");
     let changed = add(ws, "0001", "Works on the search page.");
     let gone = add(ws, "0002", "Sits near the window.");
-    tools::memory_update(ws, &changed, "Works on the index page.", false).unwrap();
-    tools::memory_forget(ws, &gone, "moved: \"new\" desk", false).unwrap();
+    tools::memory_update(ws, &changed, "Works on the index page.", false, None).unwrap();
+    tools::memory_forget(ws, &gone, "moved: \"new\" desk", false, None).unwrap();
     let r = commit_push(ws);
     assert_eq!(r["memory_export"]["written"], 4, "{r}");
     assert_eq!(r["files"].as_array().unwrap().len(), 4, "{r}");
@@ -177,7 +177,7 @@ fn sync_carries_changes_both_ways_and_ignores_the_database() {
     assert_eq!(git(a.root(), &["status", "--porcelain"]), "", "git add -A does not pick the database up");
     let b = a.clone_to("b");
     // B archives A's entry and adds one; A adds one meanwhile
-    tools::memory_forget(&b, &first, "over", false).unwrap();
+    tools::memory_forget(&b, &first, "over", false, None).unwrap();
     add(&b, "0002", "From B.");
     add(a.ws(), "0003", "Later from A.");
     assert_eq!(sync::sync(&b, false).unwrap()["ok"], true);
@@ -319,7 +319,7 @@ fn a_change_on_both_sides_keeps_both_and_says_so() {
         assert_eq!((c.text.as_str(), c.status.as_str()), (lost, "archived"));
     }
     // visible in a write answer, check, doctor
-    let w = tools::memory_forget(a.ws(), &x, "checked", false).unwrap();
+    let w = tools::memory_forget(a.ws(), &x, "checked", false, None).unwrap();
     assert_eq!(w["memory_conflicts"], 2, "{w}");
     let c = tools::check(a.ws()).unwrap();
     assert_eq!(c["memory_conflicts"].as_array().unwrap().len(), 2, "{c}");
@@ -338,7 +338,7 @@ fn a_change_after_an_entry_from_a_fast_clock_is_later_than_it() {
     let x = add(a.ws(), "0001", "Start.");
     set(a.ws(), &x, "From the future.", "2090-01-01T23:59:59.999Z");
     commit(a.ws());
-    let m = tools::memory_forget(a.ws(), &x, "over", false).unwrap();
+    let m = tools::memory_forget(a.ws(), &x, "over", false, None).unwrap();
     assert_eq!(m["archived"]["updated"], "2090-01-02T00:00:00.000Z");
     commit_push(a.ws());
     assert_eq!(get(&a.clone_to("b"), &x).status, "archived");
@@ -460,7 +460,7 @@ fn a_folder_exported_by_hand_is_taken_over() {
     git(a.root(), &["add", DIR, "by-hand"]);
     git(a.root(), &["commit", "-q", "-m", "by hand"]);
     // stale since: archived and one more entry
-    tools::memory_forget(a.ws(), &x, "over", false).unwrap();
+    tools::memory_forget(a.ws(), &x, "over", false, None).unwrap();
     add(a.ws(), "0001", "Newer.");
     let r = commit_push(a.ws());
     assert_eq!(r["files"].as_array().unwrap().len(), 2, "{r}");

@@ -61,8 +61,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **Restart the servers with this version when you upgrade.** With a server of
   0.2.1 or earlier, `seogo call` writes end with an error, `memory add` queues
   the entry, and nothing is written until the restart (`--direct` still writes).
-- A command sends its token and request only to a server that has proved to
-  know the token, and never to one that uses another config file (`--config`).
+- A command sends the server token only to a server that has proved to know it:
+  `seogo call`, `memory add`, `status`, `bundle` and `doctor`. With a server of
+  0.2.1 or earlier `status` says that it is not running and `bundle` reads the files.
+- `seogo call` and `memory add` never write by a server that uses another config
+  file (`--config`).
 - Through a server, writes from the command line run the per-PC hook
   `on_change`. Before, they never did.
 - New argument `request_id` on every write tool, made up by the command line
@@ -76,6 +79,25 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `scripts/call_stats.py` uses them and still reads older logs.
 - Details: [write-guarantees.md](docs/write-guarantees.md#one-write-per-request-number),
   [server-outage.md](docs/server-outage.md), [compatibility.md](docs/compatibility.md#mixed-versions).
+
+### One writer per workspace
+
+- A stdio server hands its tool calls to the HTTP server while one runs, with
+  the same rules as `seogo call`: a write that gets no answer is not done
+  a second time, and the error names the `request_id` to try again with. It looks
+  for the HTTP server at every call. `seogo serve --direct` never does.
+- Every write takes the workspace's writer lock `.seogo/local/write.lock`, now
+  also memory writes, the queue, `seogo import` and the git files step of
+  `seogo setup --apply`. **New:** a memory write waits while a commit or sync runs;
+  after 5 seconds it ends with `not_accepted` (`seogo memory add`
+  waits `--lock-wait` seconds and queues the entry).
+- Fixed: when two processes created wiki pages at the same time, the page index
+  could lose the page of one of them until a later page write. A write
+  now takes in what other processes wrote before it had the lock.
+- The error of a wait in vain says that nothing was written and which process
+  has the lock. When that process is killed the next one goes on by itself.
+- Details: [write-guarantees.md](docs/write-guarantees.md#one-writer-at-a-time),
+  [server-outage.md](docs/server-outage.md#stdio-servers).
 
 ### Writes no longer wait for a reload
 

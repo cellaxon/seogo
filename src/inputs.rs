@@ -247,6 +247,12 @@ impl Inputs {
             (None, now) => self.present.get(path).is_none_or(|p| *p == now.is_some()),
         }
     }
+
+    /// Like [`Inputs::same`], but a file the load never looked at is only had
+    /// when it does not exist: it may be new.
+    pub(crate) fn has(&self, path: &Path, now: Option<&[u8]>) -> bool {
+        self.same(path, now) && (now.is_none() || self.files.contains_key(path) || self.present.contains_key(path))
+    }
 }
 
 fn with<T>(f: impl FnOnce(&mut Load) -> T) -> Option<T> {

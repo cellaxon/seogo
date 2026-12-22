@@ -222,11 +222,13 @@ fn a_rollback_is_only_done_when_the_audit_log_says_so() {
         }
         assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "old\n");
         assert_eq!((txn::leftovers(root).len(), log_len(root)), (1, before + 1));
-        // the next one notes it
+        // a person may change the file meanwhile; the next one notes it
+        std::fs::write(root.join("a.md"), "by hand\n").unwrap();
         txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap();
         assert!(txn::leftovers(root).is_empty());
         assert!(log().lines().last().unwrap().contains("\"rolled_back\":true"), "{}", log());
-        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "old\n");
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "by hand\n");
+        std::fs::write(root.join("a.md"), "old\n").unwrap();
     }
 }
 
@@ -537,7 +539,7 @@ fn leftover_folders_are_told_apart() {
     assert!(matches!(&txn::leftover_status(root, &["n.md".to_string()])[0].1, txn::Leftover::NeedsPerson(w) if w.contains("protected")));
     std::fs::write(root.join("n.md"), "a person typed this\n").unwrap();
     let e = txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
-    assert!(e.contains("memory entries use their own lock and are not"), "{e}");
+    assert!(e.contains("memory entries are not"), "{e}");
     assert!(matches!(&txn::leftover_status(root, &[])[0].1, txn::Leftover::NeedsPerson(w) if w.contains("did not finish")));
     assert!(dir.exists());
 }

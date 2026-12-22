@@ -132,6 +132,7 @@ pub fn import(ws: &Workspace, owner: Option<&str>, file: Option<&str>, dry_run: 
         }
     }
     let svc = ws.memory()?.ok_or("no memory store")?;
+    let _writer = if dry_run { None } else { Some(crate::txn::write_lock(&ws.root)?) };
     let existing: HashMap<String, MemoryItem> = svc.backend.all()?.into_iter().map(|x| (x.id.clone(), x)).collect();
     let now = util::now_rfc3339();
     let mut per_owner = Vec::new();

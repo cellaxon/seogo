@@ -149,6 +149,26 @@ fn complete(buf: &[u8]) -> bool {
     head.lines().find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok()).is_some_and(|n| buf.len() >= split + 4 + n)
 }
 
+/// Ask whoever is on this connection to prove that it knows the token
+/// ([`proof`]). False: a server from before `/hello`, one with another token,
+/// or another program.
+fn proves(s: &mut TcpStream, port: u16, token: &str, wait: Duration) -> Result<bool, String> {
+    let nonce = crate::server::random_token();
+    let (status, body) = exchange(s, &format!("GET /hello?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"), wait)?;
+    let answer: Value = serde_json::from_str(&body).unwrap_or_default();
+    Ok(status == 200 && answer["proof"].as_str().is_some_and(|p| crate::perms::same_secret(p, &proof(token, &nonce, port))))
+}
+
+/// GET a path that holds the server token: sent only after the server proved
+/// that it knows the token, on the same connection.
+pub fn get_with_token(port: u16, token: &str, path: &str, wait: Duration, read: Duration) -> Result<(u16, String), String> {
+    let mut s = connect(port, wait).map_err(|e| e.to_string())?;
+    if !proves(&mut s, port, token, read)? {
+        return Err(format!("what answers on port {port} is not a seogo of this version with this token; the token was not sent"));
+    }
+    exchange(&mut s, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"), read)
+}
+
 /// What a server answers to `GET /hello?nonce=...`: only who has the token can
 /// make it (HMAC-SHA256), and it says nothing about the token. The port is part
 /// of it, so an answer taken from the server on another port does not fit.
@@ -181,11 +201,23 @@ pub fn bundle_from_server(port: u16, token: &str, workspace: &Path, q: &BundleQu
         enc(&q.include.join(",")),
         enc(&workspace.to_string_lossy())
     );
-    let (status, body) = get(port, &path, Duration::from_millis(300), Duration::from_secs(20))?;
+    let (status, body) = get_with_token(port, token, &path, Duration::from_millis(300), Duration::from_secs(20))?;
     match status {
         200 => Ok(body),
         _ => Err(format!("server answered {status}: {}", body.trim())),
     }
+}
+
+/// Who hands a call to the server: the server logs it, and the `source` of a
+/// memory entry says "cli" for `seogo memory add`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Caller {
+    /// `seogo call`.
+    Command,
+    /// `seogo memory add`.
+    MemoryAdd,
+    /// A stdio server.
+    Stdio,
 }
 
 /// What became of a tool call handed to the server of a workspace.
@@ -213,10 +245,12 @@ pub const MAX_WAIT: u64 = 86_400;
 /// server is found through its instance lock and state file. Another program
 /// may have the port by now, so the server first proves that it knows the
 /// token ([`proof`]); the token and the request go only to that server, on the
-/// same connection. `source` is "cli" for `memory add`.
-pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, source: &str, wait: Duration) -> Result<Reach, String> {
+/// same connection.
+pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, from: Caller, wait: Duration) -> Result<Reach, String> {
     let until = Instant::now() + wait;
-    let refused = |why: String| Ok(Reach::Refused { why, hint: RESTART, queue: true });
+    let hint = |command: &'static str, stdio: &'static str| if from == Caller::Stdio { stdio } else { command };
+    let restart = hint(RESTART, "restart the HTTP server of this workspace, so that it has the current version and token, then send the request again");
+    let refused = |why: String| Ok(Reach::Refused { why, hint: restart, queue: true });
     let port = match crate::server::running(ws) {
         Running::No => return Ok(Reach::NoServer),
         Running::Port(p) => p,
@@ -231,25 +265,22 @@ pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, source: &str,
         // it is starting or stopping
         Err(_) => return Ok(Reach::NoServer),
     };
-    let nonce = crate::server::random_token();
-    let hello = format!("GET /hello?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    match exchange(&mut s, &hello, wait) {
+    match proves(&mut s, port, &token, wait) {
         Err(why) => return Ok(Reach::Silent { sent: false, why }),
-        Ok((200, b))
-            if serde_json::from_str::<Value>(&b)
-                .is_ok_and(|v| v["proof"].as_str().is_some_and(|p| crate::perms::same_secret(p, &proof(&token, &nonce, port)))) => {}
-        // a server from before `/hello`, one with another token, or another program
-        Ok(_) => {
+        Ok(true) => {}
+        Ok(false) => {
             return refused(format!(
                 "a server runs for this workspace, but what answers on port {port} is not a seogo of this version with this token; the request was not sent"
             ));
         }
     }
-    let body = json!({"workspace": ws.root.to_string_lossy(), "config": ws.config_path.to_string_lossy(), "tool": tool, "args": args, "source": source});
+    let source = if from == Caller::MemoryAdd { "cli" } else { "" };
+    let client = if from == Caller::Stdio { "stdio" } else { "cli" };
+    let body = json!({"workspace": ws.root.to_string_lossy(), "config": ws.config_path.to_string_lossy(), "tool": tool, "args": args, "source": source, "client": client});
     let body = body.to_string();
     if body.len() > crate::server::MAX_BODY {
         let why = format!("the request is {} bytes; the server takes at most {}", body.len(), crate::server::MAX_BODY);
-        return Ok(Reach::Refused { why, hint: TOO_LARGE, queue: true });
+        return Ok(Reach::Refused { why, hint: hint(TOO_LARGE, "make the request smaller"), queue: true });
     }
     let request = format!(
         "POST /call HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -268,7 +299,11 @@ pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, source: &str,
             },
             _ => Reach::Silent { sent: true, why: "the answer could not be read".into() },
         },
-        412 => Reach::Refused { why: "the running server uses another config file than this command".into(), hint: OTHER_CONFIG, queue: false },
+        412 => Reach::Refused {
+            why: "the running server uses another config file than this command".into(),
+            hint: hint(OTHER_CONFIG, "start the stdio server and the HTTP server with the same config file, or the stdio server with --direct"),
+            queue: false,
+        },
         500.. => Reach::Silent { sent: true, why: format!("the server answered HTTP {status}: {}", body.trim()) },
         _ => return refused(format!("the server answered HTTP {status}: {}", body.trim())),
     })
@@ -283,7 +318,32 @@ pub fn other_build(version: &str, tool: &str, args: &Map<String, Value>, text: &
         return None;
     }
     let versions = if version == mine { format!("another build of seogo {mine}") } else { format!("seogo {version}, this command is seogo {mine}") };
-    Some(format!("the running server is {versions}, so it may not know this tool or argument. Nothing was written. {RESTART}"))
+    Some(format!("the running server is {versions}, so it may not know this tool or argument. Nothing was written"))
+}
+
+/// The answer to a write the server did not take. `hint`: what to do.
+pub fn refused(why: &str, hint: &str) -> String {
+    json!({"error": {"code": "server_refused", "message": format!("{why}; nothing was written"), "hint": hint}}).to_string()
+}
+
+/// The answer to a write the server did not answer. `again`: how to send the
+/// request with this number once more. A dry run has no number and wrote nothing.
+pub fn silent(args: &Map<String, Value>, again: impl Fn(&str) -> String, sent: bool, why: &str) -> String {
+    if args.get("dry_run") == Some(&json!(true)) {
+        let message = format!("no answer from the server ({why}); this was a dry run, so nothing was written");
+        return json!({"error": {"code": "no_answer", "message": message, "hint": "send the dry run again when the server answers"}}).to_string();
+    }
+    let id = args.get("request_id").and_then(Value::as_str);
+    let message = if sent {
+        format!("no answer from the server ({why}): it is not known whether this was written")
+    } else {
+        format!("the server does not answer ({why}); the request was not sent and nothing was written")
+    };
+    let hint = match id.map(again) {
+        Some(how) => format!("send exactly the same request with the same number, now or later: {how}; it is never written twice"),
+        None => "read the target before you try again".into(),
+    };
+    json!({"error": {"code": "no_answer", "message": message, "hint": hint}, "request_id": id}).to_string()
 }
 
 /// What to do about a server that does not take the call.

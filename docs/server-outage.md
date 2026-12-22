@@ -90,6 +90,23 @@ It is never written twice: you get the first answer, or it is written now.
 This also works after the server was restarted, and without a server. Do not
 send it with a new number, and do not use `--direct` without the number.
 
+## stdio servers
+
+A stdio server (`seogo serve`) does the same as `seogo call`: it looks for the
+HTTP server of the workspace at every tool call and hands the call to it, so
+either may start or stop at any time. Without one it does the work itself. The
+rules of the table above hold; the answers are the tool's (`no_answer`,
+`server_refused`) and the hint of `no_answer` names the `request_id` to send the
+same call again with.
+
+- A write waits 50 seconds for its answer (many clients give up after 60), a
+  read 20. A read without an answer comes from the files, and so do all reads
+  of the next minute.
+- A dry run without an answer is the error `no_answer` too, and says that nothing was written.
+- A write larger than 4 MiB is refused while an HTTP server runs. Make it smaller, or send it with
+  a stdio server started with `--direct`.
+- `seogo serve --direct` never asks the HTTP server.
+
 ## 3. Memory entries that could not be written: the pending queue
 
 `seogo memory add` first runs every check: the secret patterns, the owner,
@@ -99,7 +116,7 @@ code 1, as before, and is never queued.
 If every check passes but the write fails, the entry is saved as one file in
 `.seogo/local/pending/`. This happens when:
 
-- the owner's memory lock stays busy for longer than `--lock-wait` seconds
+- another process writes, or the owner's memory lock stays busy, for longer than `--lock-wait` seconds
   (default 30);
 - the write fails with an I/O error;
 - a running server gives no answer (it gets `--lock-wait` seconds, at least
@@ -133,7 +150,8 @@ How the queue applies entries:
   retry, or the same entry queued twice, adds one memory.
 - **One process at a time.** Only one process applies the queue
   (`.seogo/local/pending.lock`). A second one skips the queue and reports
-  `busy` after waiting at most a second.
+  `busy` after waiting at most a second. So does one that finds another
+  process writing for 5 seconds.
 - **Cleanup.** The file of an entry that was written, or found to be a
   duplicate, is removed.
 - **Failures stay.** An entry that fails again stays in the queue. Its file
@@ -166,17 +184,18 @@ once the other change is committed or reverted.
 
 ## Locks: what can block what
 
-- **Memory writes.** `seogo memory add` and the server's `memory_add` use
-  the same lock: the Markdown store's per-owner lock file
-  `<memory dir>/.locks/<owner>.lock`. SQLite stores use SQLite's own write
-  lock, which waits 5 seconds. A server holds that lock only while it
-  writes one entry, so a command waits only if the server is stuck in the
-  middle of a memory write for the same owner. A server that is busy or
-  stuck in any other call (for example `workspace_check`) holds no memory
-  lock.
-- **Other writes.** Node, wiki and resource writes, `seogo commit` and
-  `seogo mirror` use the workspace write lock `.seogo/local/write.lock`.
-  `memory add` does not use it.
+- **Writes.** Every write takes the workspace's writer lock
+  `.seogo/local/write.lock`, whichever process does it: servers, `seogo call`,
+  `memory add`, the queue, `memory upgrade`, `commit`, `sync`, `mirror`. A
+  server holds it only while it writes, so a command waits only while another
+  write, a commit or a sync runs, or when a server is stuck in the middle of a
+  write. A server that is busy or stuck in any other call (for example
+  `workspace_check`) holds no lock. The error of a wait in vain names the
+  process. If it hangs for good, end it: the next one goes on by itself. See
+  [write-guarantees.md](write-guarantees.md#one-writer-at-a-time).
+- **Memory writes** also take the Markdown store's per-owner lock file
+  `<memory dir>/.locks/<owner>.lock`, which earlier versions use alone; SQLite
+  stores use SQLite's own write lock, which waits 5 seconds.
 - **The server's presence lock.** A running server holds a shared presence
   lock on the memory store. It stops only `seogo migrate` and
   `seogo export`, never `memory add`.

@@ -539,7 +539,7 @@ and logs `move ... from <old path> (by <actor>, room <room>)`.
 | key | type | default | meaning |
 |---|---|---|---|
 | `port` | integer | `47821` | HTTP port on `127.0.0.1` (`seogo serve --http --port` overrides). |
-| `token_file` | string | this workspace's own file | Server token file, created on first use (`seogo token`, `seogo serve --http`), outside the workspace. The default is `<config dir>/workspaces/<folder>-<hash>.token`, one per workspace folder, so two workspaces never share a token; the config dir is `$SEOGO_CONFIG_DIR`, else `%APPDATA%/seogo` on Windows, else `$XDG_CONFIG_HOME/seogo` or `~/.config/seogo`. Variables in a value you set are expanded. A path inside the workspace is refused when the config loads. Only a missing file is created; a file that cannot be read or does not hold one line of 16 to 256 letters, digits, `-` or `_` is an error and is left as it is. |
+| `token_file` | string | this workspace's own file | Server token file, created on first use (`seogo token`, `seogo serve --http`), outside the workspace. The default is `<config dir>/workspaces/<folder>-<hash>.token`, one per workspace folder, so two workspaces never share a token; the config dir is `$SEOGO_CONFIG_DIR`, else `%APPDATA%/seogo` on Windows, else `$XDG_CONFIG_HOME/seogo` or `~/.config/seogo`. Variables in a value you set are expanded. A path inside the workspace is refused when the config loads. Only a missing file is created; a file that cannot be read or does not hold one line of 16 to 256 letters, digits, `-` or `_` is an error and is left as it is. Use the token seogo makes (random, 192 bits): any program on this PC may ask the server for a proof that it knows the token and try guesses against it, so a token made up by a person can be found. |
 
 ### `[commit]`
 
@@ -824,7 +824,8 @@ clone.
   ones until the folder holds at most 50 MB (the current file is always kept).
 - One line per call: `ts` (start, UTC), `call` (random id), `tool`, `ms`, `ok`, `bytes` (answer
   text), `transport` (`stdio`, `http`, or `call` for a command that did the work itself), `client` (`cli` for
-  `seogo call`, and for `seogo memory add` through a server; not there for MCP clients), `seogo` (the version), `wrote` (write
+  `seogo call`, and for `seogo memory add` through a server; `stdio` for a call a stdio server handed on, which
+  only the HTTP server logs; not there for MCP clients), `seogo` (the version), `wrote` (write
   tools: whether the call changed anything; false for errors, dry runs, duplicates, unchanged
   targets, repeated requests and requests for approval), `pid`, `workspace`, `room` (when the
   connection is bound to a room), `args`, `error` (`code` and `message`) on failure, and `steps`:

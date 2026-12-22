@@ -15,7 +15,7 @@
 //! written later.
 
 use crate::store::{Snapshot, Workspace};
-use crate::txn;
+use crate::{txn, writer};
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
@@ -69,10 +69,13 @@ fn not_accepted(why: &str) -> String {
     format!("{NOT_ACCEPTED}{why}; nothing was written, and this request will not be written later")
 }
 
+/// (workspace-relative path, content now; None = no file)
+pub(crate) type Files = Vec<(String, Option<Vec<u8>>)>;
+
 /// Why a write is planned again.
 enum Again {
     /// These files are not what the snapshot has: (path, content now).
-    Files(Vec<(String, Option<Vec<u8>>)>),
+    Files(Files),
     /// Another write was published before this one had the write lock.
     Newer,
     /// The error may only be due to outside changes that are not loaded yet.
@@ -85,8 +88,11 @@ struct Op {
     /// `loaded`, up to date with the files this write looked at.
     base: Arc<Snapshot>,
     again: Option<Again>,
+    /// What other processes wrote before this write had the lock, once it was
+    /// looked up; `base` has it.
+    others: Option<Files>,
     /// The workspace write lock, kept while the write is planned again.
-    lock: Option<std::fs::File>,
+    lock: Option<writer::Held>,
 }
 
 thread_local! {
@@ -139,6 +145,13 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
     txn::lock_file(path, g.until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
 }
 
+/// Become the writer of the workspace. A server's request stops waiting a
+/// moment before its time limit, so that its error says who has the lock.
+pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {
+    let Some(until) = look_until(0.95) else { return txn::write_lock(&ws.root) };
+    writer::hold(&ws.root, until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
+}
+
 /// Accept the request: called with every lock held and every check passed,
 /// right before the first file changes.
 pub(crate) fn begin() -> Result<(), String> {
@@ -170,8 +183,23 @@ pub(crate) fn has_lock() -> bool {
     with_op(|o| o.lock.is_some()).unwrap_or(false)
 }
 
+/// What other processes wrote since the snapshot this write plans on, looked
+/// up once, with the lock held. When there is something, the write has to be
+/// planned again with it.
+pub(crate) fn others(ws: &Workspace) -> Result<Files, String> {
+    let Some(Some(base)) = with_op(|o| o.others.is_none().then(|| o.base.clone())) else { return Ok(Vec::new()) };
+    let files = ws.others_wrote(&base)?;
+    with_op(|o| o.others = Some(files.clone()));
+    Ok(files)
+}
+
+/// What [`others`] found for this write.
+pub(crate) fn others_found() -> Files {
+    with_op(|o| o.others.clone()).flatten().unwrap_or_default()
+}
+
 /// Keep the workspace write lock until this write is done.
-pub(crate) fn hold(lock: std::fs::File) {
+pub(crate) fn hold(lock: writer::Held) {
     with_op(|o| o.lock = Some(lock));
 }
 
@@ -232,9 +260,9 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
         r => r,
     };
     let (mut loaded, mut base) = start()?;
-    let mut lock = None;
+    let (mut lock, mut others) = (None, None);
     for _ in 0..ROUNDS {
-        OP.with(|o| *o.borrow_mut() = Some(Op { loaded: loaded.clone(), base: base.clone(), again: None, lock: lock.take() }));
+        OP.with(|o| *o.borrow_mut() = Some(Op { loaded: loaded.clone(), base: base.clone(), again: None, others: others.take(), lock: lock.take() }));
         let end = End;
         let r = f();
         let op = OP.with(|o| o.borrow_mut().take());
@@ -244,7 +272,7 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
         let not_found = || matches!(&r, Err(e) if matches!(crate::server::error_code(e), "not_found" | "ambiguous"));
         match op.again {
             Some(Again::Files(files)) => match ws.with_files(&base, files) {
-                Ok(b) => base = b,
+                Ok(b) => (base, others) = (b, op.others),
                 // the changed files do not load without other outside changes
                 Err(e) => {
                     lock = None;

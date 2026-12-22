@@ -41,6 +41,15 @@ fn rebasing(root: &std::path::Path) -> bool {
     gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists()
 }
 
+/// The writer lock for a step after the local commit, whose error says what
+/// is done already.
+fn take_over(root: &std::path::Path, commit: &Value) -> Result<crate::writer::Held, String> {
+    crate::writer::hold(root, crate::txn::command_wait()).map_err(|e| {
+        let done = commit["commit"].as_str().map_or("nothing was committed".to_string(), |c| format!("the local commit {c} is made"));
+        format!("{e}; {done}, and nothing was pulled into the workspace. Sync again later")
+    })
+}
+
 /// Commit, pull with rebase and check. Never pushes.
 pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let root = ws.root.clone();
@@ -85,7 +94,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if !dry_run && !blocks.is_empty() {
         // from the update to the commit under the write lock; a file a person
         // changed meanwhile is held, and the commit takes exactly what was written
-        let _lock = crate::txn::write_lock(&root)?;
+        let _lock = take_over(&root, &commit)?;
         let now = dirty(&root)?;
         let (late, ok): (Vec<String>, Vec<String>) = blocks.into_iter().partition(|f| now.contains(f) || untracked_with_content(f));
         for f in &late {
@@ -122,7 +131,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
         return Ok(report);
     }
-    let _lock = crate::txn::write_lock(&root)?;
+    let _lock = take_over(&root, &report["commit"])?;
     let before = git(&root, &["rev-parse", "HEAD"])?;
     // errors this PC already had are not the merge's fault
     let check_errors = |ws: &Workspace| -> (Value, Vec<String>) {

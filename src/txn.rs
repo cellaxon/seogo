@@ -1,7 +1,7 @@
 //! Atomic multi-file write transactions with conflict detection, rollback,
 //! dry-run diffs and an append-only audit log.
 
-use crate::util;
+use crate::{util, writer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::OpenOptions;
@@ -457,15 +457,19 @@ pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::F
     }
 }
 
-/// The workspace write lock (`.seogo/local/write.lock`), shared by writes and
-/// commits. Write tools wait for it at most [`crate::accept::LIMIT`].
-pub fn write_lock(root: &Path) -> Result<std::fs::File, String> {
-    lock_file(&write_lock_path(root)?, LOCK_TIMEOUT)
+/// [`LOCK_TIMEOUT`]; tests of a debug build may set less.
+pub(crate) fn command_wait() -> std::time::Duration {
+    #[cfg(debug_assertions)]
+    if let Some(s) = std::env::var("SEOGO_TEST_LOCK_SECS").ok().and_then(|s| s.parse().ok()) {
+        return std::time::Duration::from_secs(s);
+    }
+    LOCK_TIMEOUT
 }
 
-pub(crate) fn write_lock_path(root: &Path) -> Result<PathBuf, String> {
-    check_local_chain(root)?;
-    Ok(local_folder(root, &[], true)?.join("write.lock"))
+/// Become the writer of the workspace ([`crate::writer`]) for a command, which
+/// waits longer than a write tool ([`crate::accept::LIMIT`]).
+pub fn write_lock(root: &Path) -> Result<writer::Held, String> {
+    writer::hold(root, command_wait()).map_err(|e| format!("{e}; nothing was written"))
 }
 
 /// `.seogo`, `.seogo/local` and `.seogo/local/txn` must be real folders
@@ -752,9 +756,14 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
     let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": failed.is_empty(), "recovered": recovered});
     let noted = if fault::hit("rollback_note") { Err("injected failure".to_string()) } else { append_audit(root, audit_log, &note) };
     if failed.is_empty() {
-        // without the note the audit log says that the write is in place: the
-        // journal stays, and the next recovery rolls back and notes it again
-        noted.map_err(|e| format!("the old files are back, but this could not be recorded ({e}); the next write tries again"))?;
+        // without the note the audit log says that the write is in place, so the
+        // journal stays for the next recovery. As "staging" it only says that
+        // nothing was written: the files are a person's to change again
+        if let Err(e) = noted {
+            j.state = "staging".into();
+            let _ = j.save(dir);
+            return Err(format!("the old files are back, but this could not be recorded ({e}); the next write tries again"));
+        }
         remove_new_dirs(root, j);
         let _ = remove_txn_dir(dir);
         Ok(())
@@ -775,6 +784,11 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
 /// (`write::protected_paths`): a journal that names one is not acted on
 /// either. Returns what was done.
 pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
+    // a server starts also while another process stays the writer
+    check_local_chain(root)?;
+    if !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|mut d| d.next().is_none()) {
+        return Ok(Vec::new());
+    }
     let _lock = write_lock(root)?;
     recover_locked(root, audit_log, protected)
 }
@@ -962,8 +976,7 @@ fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
 
 /// What a journal folder stops. Memory entries are not in this list: they
 /// use their own per-owner lock and no journal (docs/write-guarantees.md).
-pub const BLOCKED: &str =
-    "file writes are blocked (node, resource and wiki writes, event-log changes and `seogo commit`; memory entries use their own lock and are not)";
+pub const BLOCKED: &str = "file writes are blocked (node, resource and wiki writes, event-log changes and `seogo commit`; memory entries are not)";
 
 /// What a folder in `.seogo/local/txn/` means for the next write.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1048,7 +1061,8 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
     if !f.metadata().is_ok_and(|m| m.is_file()) || !util::one_name(&f) {
         return Err(format!("audit: {} is not a plain file with one name (a hard link?); seogo does not append to it", util::display_path(&path)));
     }
-    writeln!(f, "{}", serde_json::to_string(&entry).unwrap()).map_err(|e| format!("audit: {e}"))
+    // in one piece: other processes append too
+    f.write_all(format!("{entry}\n").as_bytes()).map_err(|e| format!("audit: {e}"))
 }
 
 /// How two texts differ, line by line.

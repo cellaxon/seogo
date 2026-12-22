@@ -16,7 +16,7 @@ What the log can and cannot say:
     In older lines they look like real writes.
   * Lines after 0.2.1 name the seogo version (`seogo`). For older ones give it with
     --version and limit the period to it with --since/--until.
-  * Calls the command line handed to the server (`client`: "cli") have their own row.
+  * Calls the command line or a stdio server handed to the server (`client`: "cli", "stdio") have their own row.
   * "running" lines (a call that passed 10 s) name no workspace: one that never
     finished is counted only if the same process logged a line for this workspace.
   * The load on the PC is not logged.
@@ -35,7 +35,7 @@ WRITE_TOOLS = {
     "resource_register", "resource_update", "resource_delete",
     "wiki_page_create", "wiki_page_update", "wiki_page_archive", "wiki_page_move", "wiki_ingest",
 }
-TRANSPORTS = {"http": "server (http)", "http cli": "command line, through the server", "stdio": "server (stdio)", "call": "command line, on its own"}
+TRANSPORTS = {"http": "server (http)", "http cli": "command line, through the server", "http stdio": "stdio server, through the server", "stdio": "server (stdio)", "call": "command line, on its own"}
 
 
 def default_log_dir(env=os.environ, platform=sys.platform):
@@ -83,7 +83,7 @@ def step(line, name):
 def way(line):
     """How a call came in (a key of TRANSPORTS)."""
     t = line.get("transport", "?")
-    return "http cli" if t == "http" and line.get("client") == "cli" else t
+    return f"http {line['client']}" if t == "http" and line.get("client") in ("cli", "stdio") else t
 
 
 def reload_parts(line):

@@ -138,11 +138,11 @@ fn write_everything(fx: &Fx, ws: &Workspace) {
     assert_eq!(count(list()), before + 1);
     assert!(tools::memory_search(ws, "zither", None, false).unwrap().to_string().contains(&id));
     assert!(tools::bundle(ws, "room", "Dev", &[], &[]).unwrap().contains("zither"));
-    let v = quick("memory_update", || tools::memory_update(ws, &id, "Plays the theremin.", false));
+    let v = quick("memory_update", || tools::memory_update(ws, &id, "Plays the theremin.", false, None));
     let id = v["item"]["id"].as_str().unwrap().to_string();
     let b = tools::bundle(ws, "room", "Dev", &[], &[]).unwrap();
     assert!(b.contains("theremin") && !b.contains("zither"), "{b}");
-    quick("memory_forget", || tools::memory_forget(ws, &id, "wrong", false));
+    quick("memory_forget", || tools::memory_forget(ws, &id, "wrong", false, None));
     assert!(!tools::bundle(ws, "room", "Dev", &[], &[]).unwrap().contains("theremin"));
 
     let v = quick("wiki_page_create", || wiki::page_create(ws, "Delta Quokka", "First quokka text.", None, &o));
@@ -674,5 +674,34 @@ fn a_commit_exports_what_a_server_accepted_during_a_reload() {
     wait_for("the pulled entry is loaded", || tools::bundle(&ws, "room", "Dev", &[], &[]).unwrap().contains("Pulled fact."));
     assert!(tools::bundle(&ws, "room", "Dev", &[], &[]).unwrap().contains("Served fact."));
     assert!(wiki::page_get(&ws, "zeta").is_ok());
+    same_as_disk(&fx, &ws);
+}
+
+/// Another process makes a page right before this one takes the lock: the index
+/// this one writes has both, and so has what it reads afterwards.
+#[test]
+fn a_page_of_another_process_stays_in_the_index() {
+    let fx = common::fixture();
+    let (ws, w) = served(&fx);
+    pause_reload(&fx, &w, false);
+    fn page(ws: &Workspace, title: &str) {
+        wiki::page_create(ws, title, "x\n", None, &WriteOpts { caller: &common::hr(), dry_run: false, confirm: None }).unwrap();
+    }
+    let root = fx.root().to_path_buf();
+    fault::on("planned", move || {
+        let other = move || {
+            let other = Workspace::open(&root, None).unwrap();
+            page(&other, "theirs");
+            page(&other, "more");
+        };
+        std::thread::spawn(other).join().unwrap();
+    });
+    page(&ws, "mine");
+    page(&ws, "later");
+    let (index, log) = (fx.read("wiki/index.md"), fx.read("wiki/log.md"));
+    for t in ["theirs", "more", "mine", "later"] {
+        assert_eq!((index.matches(&format!("[{t}]")).count(), log.matches(&format!("[{t}]")).count()), (1, 1), "{t}:\n{index}\n{log}");
+    }
+    finish_reload(&w);
     same_as_disk(&fx, &ws);
 }

@@ -802,12 +802,42 @@ pub struct Seogo {
     log: Option<Arc<crate::calllog::CallLog>>,
     /// How calls arrive when not over HTTP: "stdio", or "call" for `seogo call`.
     via: &'static str,
-    /// Who sent the call when not an MCP client: "cli" for the command line.
+    /// Who sent the call when not an MCP client: "cli" for the command line,
+    /// "stdio" for a stdio server.
     client: Option<&'static str>,
     /// What the `source` of a new memory entry starts with.
     source: &'static str,
     /// Longest a write waits before it is accepted.
     accept: std::time::Duration,
+    /// Set in a stdio server that hands its calls to the HTTP server.
+    forward: Option<Arc<Forward>>,
+}
+
+/// How a stdio server hands calls to the HTTP server of its workspace. It looks
+/// for one at every call, so either may start or stop at any time.
+#[derive(Default)]
+struct Forward {
+    /// When the HTTP server last left a call without an answer.
+    silent: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl Forward {
+    /// How long a write waits for its answer: MCP clients often give up after 60 s.
+    const WRITE: std::time::Duration = std::time::Duration::from_secs(50);
+    /// How long a read waits; then it is answered from the files.
+    const READ: std::time::Duration = std::time::Duration::from_secs(20);
+    /// How long reads then stay with the files.
+    const PAUSE: std::time::Duration = std::time::Duration::from_secs(60);
+}
+
+/// What came of handing a call on.
+enum Handed {
+    /// The HTTP server answered (and logged the call).
+    Answer(rmcp::model::CallToolResponse),
+    /// It did not: the error for a write.
+    Failed(rmcp::model::CallToolResponse),
+    /// This server runs the call itself.
+    Here,
 }
 
 impl Seogo {
@@ -817,7 +847,7 @@ impl Seogo {
 
     /// `hooks`: commands from the per-PC local config (never from the repository).
     pub fn with_hooks(ws: Arc<Workspace>, hooks: crate::config::HooksConfig) -> Self {
-        Seogo { ws, hooks, tool_router: Self::tool_router(), log: None, via: "stdio", client: None, source: "mcp", accept: crate::accept::LIMIT }
+        Seogo { ws, hooks, tool_router: Self::tool_router(), log: None, via: "stdio", client: None, source: "mcp", accept: crate::accept::LIMIT, forward: None }
     }
 
     /// Log every tool call to `log` (servers and `seogo call` do; tests choose).
@@ -829,6 +859,12 @@ impl Seogo {
     /// Another limit than [`crate::accept::LIMIT`] (tests).
     pub fn with_accept_limit(mut self, limit: std::time::Duration) -> Self {
         self.accept = limit;
+        self
+    }
+
+    /// Hand calls to the HTTP server of the workspace while one runs.
+    fn forwarding(mut self, on: bool) -> Self {
+        self.forward = on.then(Default::default);
         self
     }
 
@@ -879,15 +915,6 @@ impl Seogo {
             let i = crate::bundle::resolve_exact(&s.graph, id, &types).or_else(|e| write::current_records(&self.ws, &s.cfg).and(Err(e)))?;
             Ok(s.graph.nodes[i].ty.clone())
         })
-    }
-
-    /// Record a memory write for `seogo commit`. The write already happened,
-    /// so a failure is reported in the result instead of failing the call.
-    fn audit_memory(&self, v: &mut Value, caller: &Caller, tool: &str, owner: &str, ids: &[&str], before: &std::collections::BTreeMap<String, Option<String>>) {
-        if let Err(e) = tools::audit_memory(&self.ws, caller, tool, owner, ids, before) {
-            v["warning"] = json!(format!("written, but the audit log could not be updated ({e}); `seogo commit` will not pick this change up"));
-        }
-        self.changed(caller, tool, &json!([owner]));
     }
 
     /// on_change hook after a successful write.
@@ -1121,13 +1148,12 @@ impl Seogo {
                 expires: r.expires.as_deref(),
                 source: &src,
                 dry_run: r.dry_run,
+                caller: Some(&c),
             },
         )
         .map_err(fail)?;
-        let mut v = v;
-        if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run && v.get("duplicate").is_none()).map(String::from) {
-            let id = v["item"]["id"].as_str().unwrap_or_default().to_string();
-            self.audit_memory(&mut v, &c, "memory_add", &o, &[&id], &Default::default());
+        if !r.dry_run && v.get("duplicate").is_none() {
+            self.changed(&c, "memory_add", &json!([v["item"]["owner"]]));
         }
         ok(v)
     }
@@ -1138,11 +1164,9 @@ impl Seogo {
     )]
     fn memory_update(&self, Parameters(r): Parameters<MemoryUpdateReq>) -> Result<String, String> {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
-        let before = if r.dry_run { Default::default() } else { tools::memory_files_before(&self.ws, &[&r.id]) };
-        let mut v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run).map_err(fail)?;
-        if let Some(o) = v["item"]["owner"].as_str().filter(|_| !r.dry_run).map(String::from) {
-            let id = v["item"]["id"].as_str().unwrap_or_default().to_string();
-            self.audit_memory(&mut v, &c, "memory_update", &o, &[&id, &r.id], &before);
+        let v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run, Some(&c)).map_err(fail)?;
+        if !r.dry_run {
+            self.changed(&c, "memory_update", &json!([v["item"]["owner"]]));
         }
         ok(v)
     }
@@ -1153,10 +1177,9 @@ impl Seogo {
     )]
     fn memory_forget(&self, Parameters(r): Parameters<MemoryForgetReq>) -> Result<String, String> {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
-        let before = if r.dry_run { Default::default() } else { tools::memory_files_before(&self.ws, &[&r.id]) };
-        let mut v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run).map_err(fail)?;
-        if let Some(o) = v["archived"]["owner"].as_str().filter(|_| !r.dry_run).map(String::from) {
-            self.audit_memory(&mut v, &c, "memory_forget", &o, &[&r.id], &before);
+        let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run, Some(&c)).map_err(fail)?;
+        if !r.dry_run {
+            self.changed(&c, "memory_forget", &json!([v["archived"]["owner"]]));
         }
         ok(v)
     }
@@ -1465,6 +1488,61 @@ impl Seogo {
         res
     }
 
+    /// Hand a call to the HTTP server that runs for this workspace, by the rules
+    /// of `seogo call`: a write that server does not answer is not done here.
+    async fn hand_on(&self, request: &rmcp::model::CallToolRequestParams) -> Handed {
+        use crate::client::{self, Reach};
+        let Some(f) = self.forward.clone() else { return Handed::Here };
+        let tool = request.name.to_string();
+        // an unknown tool is this server's error
+        let Some(writes) = Self::writes(&tool).filter(|_| self.tool_router.get(&tool).is_some() && self.visible(&tool, None)) else { return Handed::Here };
+        let silent = |v| *f.silent.lock().unwrap_or_else(|e| e.into_inner()) = v;
+        if !writes && f.silent.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < Forward::PAUSE) {
+            return Handed::Here;
+        }
+        let mut args = request.arguments.clone().unwrap_or_default();
+        if writes && args.get("dry_run") != Some(&json!(true)) && args.get("request_id").is_none_or(Value::is_null) {
+            args.insert("request_id".into(), json!(crate::requests::new_id()));
+        }
+        let wait = if writes { Forward::WRITE } else { Forward::READ };
+        #[cfg(debug_assertions)]
+        let wait = std::env::var("SEOGO_TEST_FORWARD_SECS").ok().and_then(|s| s.parse().ok()).map_or(wait, std::time::Duration::from_secs);
+        let (ws, name, sent_args) = (self.ws.clone(), tool.clone(), args.clone());
+        let reach = tokio::task::spawn_blocking(move || client::call(&ws, &name, &sent_args, client::Caller::Stdio, wait)).await;
+        let failed = |text: String| Handed::Failed(rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(text)]).into());
+        match reach.unwrap_or_else(|e| Ok(Reach::Silent { sent: true, why: e.to_string() })) {
+            Ok(Reach::NoServer) => {
+                silent(None);
+                Handed::Here
+            }
+            Ok(Reach::Answer { version, is_error, mut text }) => {
+                silent(None);
+                if is_error
+                    && let Some(note) = client::other_build(&version, &tool, &args, &text)
+                    && let Ok(mut v) = serde_json::from_str::<Value>(&text)
+                {
+                    v["error"]["hint"] = json!(format!("{note}; restart the HTTP server of this workspace, then send the request again"));
+                    text = v.to_string();
+                }
+                let content = vec![rmcp::model::ContentBlock::text(text)];
+                Handed::Answer(if is_error { rmcp::model::CallToolResult::error(content) } else { rmcp::model::CallToolResult::success(content) }.into())
+            }
+            Ok(Reach::Refused { why, hint, .. }) if writes => failed(client::refused(&why, hint)),
+            Ok(Reach::Silent { sent, why }) if writes => {
+                silent(Some(std::time::Instant::now()));
+                let again = |id: &str| format!("call {tool} with request_id \"{id}\"");
+                failed(client::silent(&args, again, sent, &why))
+            }
+            Ok(Reach::Silent { why, .. }) => {
+                silent(Some(std::time::Instant::now()));
+                eprintln!("seogo: no answer from the HTTP server ({why}); reading the files directly");
+                Handed::Here
+            }
+            Err(e) if writes => failed(error_json(&format!("{e}; nothing was written"))),
+            Ok(Reach::Refused { .. }) | Err(_) => Handed::Here,
+        }
+    }
+
     /// Run a write tool, at most once per `request_id` ([`crate::requests`]).
     fn write_once(
         &self,
@@ -1643,9 +1721,19 @@ impl ServerHandler for Seogo {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        let Some(log) = self.log.clone() else { return self.run_tool(request, context, None).await };
         let start = std::time::Instant::now();
         let ts = crate::util::now_rfc3339();
+        let failed = match self.hand_on(&request).await {
+            Handed::Answer(r) => return Ok(r),
+            Handed::Failed(r) => Some(r),
+            Handed::Here => None,
+        };
+        let Some(log) = self.log.clone() else {
+            return match failed {
+                Some(r) => Ok(r),
+                None => self.run_tool(request, context, None).await,
+            };
+        };
         let tool = request.name.to_string();
         let args = crate::calllog::summarize_args(request.arguments.as_ref());
         let mut secrets = crate::calllog::secrets_in(request.arguments.as_ref());
@@ -1656,7 +1744,12 @@ impl ServerHandler for Seogo {
         secrets.extend(bound.map(|(_, t)| t));
         let slot: PhaseSlot = Arc::new(std::sync::Mutex::new(json!({})));
         let call = crate::util::random_hex();
-        let run = self.run_tool(request, context, Some(slot.clone()));
+        let run = async {
+            match failed {
+                Some(r) => Ok(r),
+                None => self.run_tool(request, context, Some(slot.clone())).await,
+            }
+        };
         tokio::pin!(run);
         // a call that runs long is logged while it runs too, so a hang leaves a trace
         let r = tokio::select! {
@@ -1785,7 +1878,7 @@ pub(crate) fn running(ws: &Workspace) -> Running {
 }
 
 pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
-    run_with(ws, http, port)
+    run_with(ws, http, port, false)
 }
 
 /// Largest MCP or HTTP request body accepted (bytes).
@@ -1818,7 +1911,9 @@ pub fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
         .is_some_and(|(_, t)| perms::same_secret(t.trim(), token))
 }
 
-pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
+/// `direct`: a stdio server that never hands calls to the HTTP server.
+pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> Result<(), String> {
+    crate::writer::set_role(if http { "the HTTP server" } else { "a stdio server" });
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;
@@ -1826,8 +1921,10 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
         eprintln!("seogo: [hooks] in the workspace config is ignored; put hooks in {}", crate::util::display_path(&crate::local::path(&ws.root)));
     }
     let port = port.unwrap_or(cfg.server.port);
+    // next to a running HTTP server, what waits for a writer is that server's
+    let second = !http && !matches!(running(&ws), Running::No);
     // finish transactions a crash left behind (only when writes are on)
-    if cfg.write.enabled {
+    if cfg.write.enabled && !second {
         // a journal seogo will not act on blocks writes (each write reports
         // it), not reading
         match crate::txn::recover(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(&ws, &cfg)) {
@@ -1845,7 +1942,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
     ws.snapshot()?;
     ws.memory()?;
     // memory entries `seogo memory add` queued while it could not write
-    if cfg.memory.as_ref().is_some_and(|m| !m.read_only) && !crate::pending::files(&ws.root).is_empty() {
+    if !second && cfg.memory.as_ref().is_some_and(|m| !m.read_only) && !crate::pending::files(&ws.root).is_empty() {
         let r = crate::pending::apply(&ws);
         eprintln!(
             "seogo: pending memory entries: {} written, {} already there, {} failed, {} left",
@@ -1863,7 +1960,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
         let ws_end = ws.clone();
         let res = rt.block_on(async move {
             use rmcp::ServiceExt;
-            let svc = Seogo::with_hooks(ws, hooks).with_log(log).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
+            let svc = Seogo::with_hooks(ws, hooks).with_log(log).forwarding(!direct).serve(rmcp::transport::stdio()).await.map_err(|e| e.to_string())?;
             // the client closing stdin, Ctrl+C or a stop signal all end here
             tokio::select! {
                 r = svc.waiting() => { r.map_err(|e| e.to_string())?; }
@@ -2024,7 +2121,7 @@ fn serves(ws: &Workspace, folder: &str) -> bool {
     Path::new(folder).canonicalize().is_ok_and(|p| p == ws.root)
 }
 
-/// The body of `POST /call`: one tool call of the command line.
+/// The body of `POST /call`: one tool call of the command line or a stdio server.
 #[derive(Deserialize)]
 pub(crate) struct CliCall {
     workspace: String,
@@ -2035,6 +2132,9 @@ pub(crate) struct CliCall {
     /// What the `source` of a memory entry starts with ("cli" for `seogo memory add`).
     #[serde(default)]
     source: String,
+    /// "stdio" for a stdio server, else the command line.
+    #[serde(default)]
+    client: String,
 }
 
 /// `POST /call` (bearer token): run one tool as `seogo call` does in its own
@@ -2049,7 +2149,7 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
     if Path::new(&c.config).canonicalize().ok() != seogo.ws.config_path.canonicalize().ok() {
         return (StatusCode::PRECONDITION_FAILED, "this server uses another config file").into_response();
     }
-    (seogo.via, seogo.client) = ("http", Some("cli"));
+    (seogo.via, seogo.client) = ("http", Some(if c.client == "stdio" { "stdio" } else { "cli" }));
     if c.source == "cli" {
         seogo.source = "cli";
     }
@@ -2099,7 +2199,7 @@ pub fn status(ws: &Workspace) -> Result<i32, String> {
             return Ok(1);
         }
     };
-    match crate::client::get(port, &format!("/health/{token}"), std::time::Duration::from_secs(2), std::time::Duration::from_secs(10)) {
+    match crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_secs(2), std::time::Duration::from_secs(10)) {
         Ok((200, body)) => {
             println!("{}", body.trim());
             Ok(0)
