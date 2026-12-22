@@ -215,6 +215,69 @@ fn a_page_that_is_more_than_a_page_is_checked_before_the_answer() {
     assert!(said[0].contains("verification failed"), "{}", said[0]);
 }
 
+/// The check that is left out for pages would never have said no.
+#[test]
+fn no_text_of_a_page_is_refused_only_by_the_full_check() {
+    let (a, b) = (common::fixture(), common::fixture());
+    let ((now, _), (later, _s)) = (open(a.root(), false), open(b.root(), true));
+    let c = common::hr();
+    let texts = [
+        "",
+        "---\n: : [\n---\n\n# Broken front matter\n",
+        "---\nid: 0001\ntype: person\nstatus: [a, b]\n---\n",
+        "---\nnever closed\n",
+        "{\"op\": \"create\", \"id\": \"0001\"}\n",
+        "[[Alpha]] [[nobody]] [x](../../../out.md) [y](/people/0001-ada/PROFILE.md) [z](%zz.md)\n",
+        "# Alpha\n\n```\n# Beta\n",
+        "\u{0}\u{feff}\u{2028} | a | b |\r\n|---|\r\n",
+        "password: hunter2hunter2\n",
+    ];
+    for (i, text) in texts.iter().enumerate() {
+        let all = |ws: &Workspace| {
+            let page = format!("Odd {i}");
+            let of = |r: Result<Value, String>| r.map(|v| v["ok"].clone());
+            let made = [
+                of(wiki::page_update(ws, "Beta", text, &o(&c))),
+                of(wiki::page_create(ws, &page, text, None, &o(&c))),
+                of(wiki::page_move(ws, "Beta", &PageMove { slug: Some("beta-2"), ..Default::default() }, &o(&c))),
+                of(wiki::page_move(ws, "wiki/pages/beta-2", &PageMove { slug: Some("beta"), ..Default::default() }, &o(&c))),
+            ];
+            (made, ws.snapshot().unwrap().graph.load_errors.clone(), wiki::page_list(ws, None).unwrap())
+        };
+        assert_eq!(all(&later), all(&now), "{text:?}");
+    }
+}
+
+/// What a person changed goes into git by their hand only.
+#[test]
+fn a_page_that_was_put_together_is_not_committed() {
+    let fx = common::fixture();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(fx.root()).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    fx.write(ALPHA, "# Alpha\n\nfirst\n\nmiddle\n\nlast\n");
+    fx.write(".gitignore", "/.seogo/local/\n");
+    git(&["init", "-q", "-b", "main"]);
+    for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+        git(&["config", k, v]);
+    }
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "init"]);
+    let (ws, _s) = open(fx.root(), true);
+    let c = common::hr();
+    wiki::page_update(&ws, "Alpha", "# Alpha\n\nFIRST\n\nmiddle\n\nlast\n", &o(&c)).unwrap();
+    wiki::page_create(&ws, "Delta Plan", "x", None, &o(&c)).unwrap();
+    fx.write(ALPHA, "# Alpha\n\nfirst\n\nmiddle\n\nprivate\n");
+    // it saves what waits first
+    let r = seogo::write::commit(&ws, false).unwrap();
+    assert_eq!(fx.read(ALPHA), "# Alpha\n\nFIRST\n\nmiddle\n\nprivate\n");
+    let said = git(&["show", "--stat", "--format=", "HEAD"]);
+    assert!(said.contains("delta-plan.md") && !said.contains("alpha.md"), "{r} {said}");
+    assert!(r["skipped"].as_array().unwrap().iter().any(|s| s["path"] == ALPHA), "{r}");
+}
+
 #[test]
 fn an_approval_is_used_once_and_saving_does_not_spoil_it() {
     let fx = common::fixture();
