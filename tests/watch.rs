@@ -14,6 +14,8 @@ fn settings(quiet_ms: u64, max_delay_ms: u64) -> Settings {
 /// A fixture workspace with a watcher using `s`.
 fn watched(s: Settings) -> (common::Fx, Arc<Workspace>, Arc<seogo::watch::Watch>) {
     let fx = common::fixture();
+    // a file of the last 2 s is looked at by every reload, reported or not
+    age_files(fx.root());
     // there from the start, so it is watched from the start
     std::fs::create_dir_all(fx.root().join("memories")).unwrap();
     let ws = Arc::new(Workspace::open(fx.root(), None).unwrap());
