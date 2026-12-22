@@ -211,7 +211,7 @@ fn overlay(list: &mut Vec<PathBuf>, changes: &Changes, root: &Path, glob: &str, 
     if near.is_empty() {
         return Ok(());
     }
-    let re = crate::util::glob_regex(glob)?;
+    let re = crate::util::glob(glob)?;
     for (path, there) in near {
         // the folders from the start of the walk down to the file
         let mut parents: Vec<&Path> = path.ancestors().skip(1).take_while(|d| *d != start && d.starts_with(&start)).collect();

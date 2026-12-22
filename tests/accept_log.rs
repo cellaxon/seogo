@@ -1,5 +1,5 @@
 //! The log of accepted writes, the layer of waiting writes, and the number and
-//! the mark that tie the log to its workspace. Nothing uses them yet.
+//! the mark that tie the log to its workspace. Saving is in saver.rs.
 
 mod common;
 
@@ -451,12 +451,21 @@ fn an_older_seogo_stops_at_the_mark() {
     let d = tempfile::tempdir().unwrap();
     let (ws, log) = (d.path().join("ws"), d.path().join("log"));
     marked(&ws, &log);
+    // this version knows what it is, and that nothing waits
+    assert_eq!(txn::recover(&ws, "audit.jsonl", &[]).unwrap(), Vec::<String>::new());
+    assert!(txn::leftover_status(&ws, &[]).is_empty() && txn::leftovers(&ws).is_empty());
+    drop(txn::write_lock(&ws).unwrap());
+    // under another name it is to this version what it is to the older ones
+    let txns = ws.join(".seogo/local/txn");
+    std::fs::create_dir(txns.join("seen-by-an-older-one")).unwrap();
+    std::fs::copy(txns.join(MARK).join("journal.json"), txns.join("seen-by-an-older-one/journal.json")).unwrap();
     let e = txn::recover(&ws, "audit.jsonl", &[]).unwrap_err();
     assert!(e.contains(txn::BLOCKED) && e.contains("Do not delete this folder") && e.contains("seogo flush"), "{e}");
     assert!(matches!(&txn::leftover_status(&ws, &[])[..], [(_, Leftover::NeedsPerson(_))]));
     // all that those versions read, in the types they expect
     let folder = ws.join(".seogo/local/txn").join(MARK);
     let j: Value = serde_json::from_slice(&std::fs::read(folder.join("journal.json")).unwrap()).unwrap();
+    std::fs::remove_dir_all(txns.join("seen-by-an-older-one")).unwrap();
     assert!(j["txn"].is_string() && j["txn"] != MARK && j["state"] == "staging" && j["files"] == json!([]) && j["new_dirs"] == json!([]));
 
     // a save that was cut short is no reason to keep it

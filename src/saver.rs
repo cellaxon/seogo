@@ -1,0 +1,1067 @@
+//! Writes that are answered at once and put into the workspace files later.
+//!
+//! One [`Saver`] per workspace, in the process that has its accept log
+//! ([`crate::accept_log`]). It has two threads:
+//!
+//! - **accept** puts writes in order: it checks that no other write came in
+//!   between, puts them in the log (one flush for all that are there), adds
+//!   them to the layer everybody reads through ([`crate::waiting`]) and
+//!   answers. It never waits for a file of the workspace.
+//! - **save** puts them into the files when nobody has called for a while, when
+//!   the oldest has waited long enough, or when somebody asks ([`Saver::flush`]).
+//!
+//! The order of saving makes sure that a process killed anywhere neither loses
+//! an answered write nor saves it twice:
+//!
+//! 1. the audit entries, which name the write (`op`), then the files, in one
+//!    transaction ([`crate::txn`]), all on disk;
+//! 2. the answer, for the request number ([`crate::requests`]);
+//! 3. the line in the log that it is done;
+//! 4. only then the write leaves the layer, and later its line the log.
+//!
+//! A write whose `op` is in the audit log (and not taken back) is in the files:
+//! after a restart only steps 2 to 4 are left. A file that is not what the first
+//! waiting write started from was changed by someone else: that stays, and what
+//! was accepted for it goes to `.seogo/local/conflicts/`.
+
+use crate::accept::Gate;
+use crate::accept_log::{Accept, Contents, Entry, FileOp, Log, Refused};
+use crate::accept_place::{self, Mark};
+use crate::idle::Scheduler;
+use crate::store::Workspace;
+use crate::txn::fault;
+use crate::waiting::{Waiting, add_line};
+use crate::{accept, git, requests, txn, util, writer};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// More than this waiting is saved without waiting for a quiet time; if saving
+/// fails, nothing more is accepted.
+const MOST_WRITES: usize = 5000;
+const MOST_BYTES: usize = 256 << 20;
+
+/// Files in one transaction (writes that belong together are not split).
+const BATCH: usize = 50;
+
+/// How long a [`Saver::flush`] goes on without saving anything.
+pub const PATIENCE: Duration = Duration::from_secs(60);
+
+/// How long a round of saving waits for another process that writes.
+const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Failures are tried again after 1, 2, 4 ... seconds, at most this.
+const MOST_PAUSE: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// Save after this long without a call.
+    pub quiet: Duration,
+    /// Save at the latest this long after the oldest write, calls or not.
+    pub max_delay: Duration,
+    /// Folder of the log (None: in the state folder of this PC).
+    pub dir: Option<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { quiet: Duration::from_secs(600), max_delay: Duration::from_secs(1800), dir: None }
+    }
+}
+
+/// Why a write was not accepted.
+#[derive(Debug, PartialEq)]
+pub enum No {
+    /// Another write to one of its files came first: plan it again.
+    Again,
+    /// Nothing is accepted now; the write can be made directly.
+    Closed(String),
+    /// It is not accepted and will not be written later.
+    Refused(String),
+    /// It may be in the log.
+    Unknown(String),
+}
+
+type Reply<T> = Sender<T>;
+
+/// A write with its place, on its way into the log.
+type Ordered = (u64, Box<Accept>, Reply<Result<u64, No>>);
+
+type Work = Box<dyn FnOnce(&Workspace, &Saver) + Send>;
+
+enum Msg {
+    Accept {
+        from: u64,
+        write: Box<Accept>,
+        gate: Option<Arc<Gate>>,
+        reply: Reply<Result<u64, No>>,
+    },
+    /// Lines about writes that are done.
+    Note {
+        entry: Entry,
+        reply: Reply<Result<(), String>>,
+    },
+    /// A round of saving is over.
+    Sweep,
+    Stop,
+}
+
+/// A write that waits.
+struct Item {
+    write: Arc<Accept>,
+    since: Instant,
+    bytes: usize,
+}
+
+/// Saving did not work.
+#[derive(Debug, Clone)]
+struct Trouble {
+    tries: u32,
+    since: Instant,
+    next: Instant,
+    at: Instant,
+    error: String,
+    /// The first file concerned.
+    path: String,
+    /// Git is in the middle of something: this is waiting, not failing.
+    git: bool,
+}
+
+#[derive(Default)]
+struct State {
+    accepting: bool,
+    stopping: bool,
+    /// The threads are gone.
+    over: bool,
+    /// By number.
+    queue: BTreeMap<u64, Item>,
+    bytes: usize,
+    /// How many writes were kept aside until now.
+    aside: usize,
+    /// Number of the last write that was put in order, and of the last one that
+    /// everybody can see.
+    given: u64,
+    shown: u64,
+    /// The last write of each file.
+    last: HashMap<String, u64>,
+    /// Save everything up to this number now.
+    now: u64,
+    /// A round has tried everything up to this number: what is left of it has
+    /// its trouble.
+    tried: u64,
+    /// Saved writes that a power failure undid: the audit log has them, the
+    /// files do not.
+    again: HashSet<String>,
+    /// Failures by the first write concerned, and those that concern all ("").
+    trouble: BTreeMap<String, Trouble>,
+    damaged: Vec<PathBuf>,
+    /// The last error of the log, until it works again.
+    log_error: Option<String>,
+}
+
+pub struct Saver {
+    pub settings: Settings,
+    pub mark: Mark,
+    to: Sender<Msg>,
+    index: Sender<u64>,
+    state: Mutex<State>,
+    /// Something changed: for the save thread and for those who wait for it.
+    changed: Condvar,
+    calls: Arc<Scheduler>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// What the threads work with.
+struct Hands {
+    log: Log,
+    inbox: Receiver<Msg>,
+    to_index: Receiver<u64>,
+}
+
+fn size(w: &Accept) -> usize {
+    let len = |f: &FileOp| match f {
+        FileOp::Put { before, after, .. } => before.as_ref().map_or(0, String::len) + after.len(),
+        FileOp::Remove { before, .. } => before.len(),
+        FileOp::Line { line, .. } => line.len(),
+        FileOp::Derive { .. } => 0,
+    };
+    w.files.iter().map(len).sum::<usize>() + 500
+}
+
+/// The folder of writes that could not be merged with someone else's.
+pub fn conflicts_dir(root: &Path) -> PathBuf {
+    txn::local_dir(root).join("conflicts")
+}
+
+/// The kept writes nobody has dealt with yet.
+pub fn conflicts(root: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> =
+        std::fs::read_dir(conflicts_dir(root)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("info.json").is_file()).collect();
+    v.sort();
+    v
+}
+
+/// Whether what a flush left keeps `seogo sync` from pushing. A write that
+/// could not be saved does. One that was kept aside in a conflict does not: the
+/// files are whole, and the push is the backup of all the others.
+pub fn holds_back_push(flushed: &Value) -> bool {
+    flushed["ok"] == false
+}
+
+impl Saver {
+    /// Take the log of this workspace and everything it still holds.
+    fn open(ws: &Workspace, settings: Settings, accepting: bool) -> Result<(Saver, Hands), String> {
+        let (mark, log, mut contents) = {
+            let held = writer::hold(&ws.root, txn::command_wait())?;
+            let id = accept_place::workspace_id(&ws.root, &held)?;
+            // what waits is where the mark says, whatever the settings say now
+            let old = accept_place::mark(&ws.root)?;
+            if let Some(m) = old.as_ref().filter(|m| m.id != id) {
+                return Err(format!("the mark of the accept log speaks of another workspace; answered writes may wait in {}", util::display_path(&m.log)));
+            }
+            let wanted = Mark { log: settings.dir.as_ref().map_or_else(|| accept_place::default_log(&id), |d| d.join(&id)), id };
+            let here = old.clone().unwrap_or_else(|| wanted.clone());
+            let (mut log, mut contents) = Log::open(&here.log, &ws.root, LOCK_WAIT)?;
+            let mut mark = here;
+            if accepting && mark != wanted && contents.writes.iter().all(|w| w.done.is_some()) {
+                drop(log);
+                (log, contents) = Log::open(&wanted.log, &ws.root, LOCK_WAIT)?;
+                mark = wanted;
+            }
+            if (accepting && old.is_none()) || old.is_some_and(|o| o != mark) {
+                accept_place::set_mark(&ws.root, &mark, &held)?;
+            }
+            (mark, log, contents)
+        };
+        let ((to, inbox), (index, to_index)) = (mpsc::channel(), mpsc::channel());
+        let saver = Saver {
+            settings,
+            mark,
+            to,
+            index,
+            state: Mutex::new(State { accepting, damaged: contents.damaged.iter().map(|(p, _)| p.clone()).collect(), ..Default::default() }),
+            changed: Condvar::new(),
+            calls: ws.scheduler().clone(),
+            threads: Default::default(),
+        };
+        let mut hands = Hands { log, inbox, to_index };
+        saver.state().again = lost_by_power_failure(&ws.root, &mut contents, util::booted());
+        hands.log.unfinished(&saver.state().again);
+        saver.take_in(ws, contents);
+        Ok((saver, hands))
+    }
+
+    /// Accept writes for this workspace from now on; what an earlier process
+    /// left is visible when this returns, and is saved in the background.
+    /// Without `accepting` only that is done.
+    pub fn start(ws: &Arc<Workspace>, settings: Settings, accepting: bool) -> Result<Arc<Saver>, String> {
+        let (saver, Hands { log, inbox, to_index }) = Saver::open(ws, settings, accepting)?;
+        let saver = Arc::new(saver);
+        if !ws.set_saver(saver.clone()) {
+            return Err("this process saves writes for the workspace already".into());
+        }
+        let thread = |name: &str, f: Work| {
+            let (ws, s) = (ws.clone(), saver.clone());
+            std::thread::Builder::new().name(name.into()).spawn(move || f(&ws, &s)).map_err(|e| format!("{name}: {e}"))
+        };
+        let threads = [
+            thread("seogo-accept", Box::new(move |ws, s| s.accept_loop(ws, log, &inbox)))?,
+            thread("seogo-save", Box::new(|ws, s| s.save_loop(ws)))?,
+            thread(
+                "seogo-index",
+                Box::new(move |ws, s| {
+                    while let Ok(n) = to_index.recv() {
+                        // the last of those that are there has them all
+                        let n = to_index.try_iter().last().unwrap_or(n);
+                        if n == 0 {
+                            return;
+                        }
+                        ws.index(n);
+                        s.changed.notify_all();
+                    }
+                }),
+            )?,
+        ];
+        lock(&saver.threads).extend(threads);
+        Ok(saver)
+    }
+
+    /// Save what a process that is gone left in the log, in this process and
+    /// now. None: there was nothing. Not for a thread that has the writer lock.
+    pub fn absorb(ws: &Workspace, patience: Duration) -> Result<Option<Value>, String> {
+        if accept_place::mark(&ws.root)?.is_none() {
+            return Ok(None);
+        }
+        let (saver, Hands { log, inbox, .. }) = Saver::open(ws, Settings::default(), false)?;
+        let saver = &saver;
+        std::thread::scope(|t| {
+            t.spawn(move || saver.accept_loop(ws, log, &inbox));
+            t.spawn(|| saver.save_loop(ws));
+            let r = saver.flush(ws, patience);
+            saver.stop(ws, Duration::ZERO);
+            Ok(Some(r))
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    /// Take in what the log has and this process does not know.
+    fn take_in(&self, ws: &Workspace, c: Contents) {
+        let mut s = self.state();
+        for w in c.writes.into_iter().filter(|w| w.done.is_none()) {
+            s.given += 1;
+            let n = s.given;
+            add(&mut s, n, Arc::new(w.write), ws);
+        }
+        // there is no reason to wait with these
+        s.now = s.given;
+    }
+
+    /// What a write is planned on: hand it to [`Saver::accept`]. Asked before the
+    /// first file is read.
+    pub fn number(&self) -> u64 {
+        self.state().shown
+    }
+
+    pub fn accepting(&self) -> bool {
+        self.state().accepting
+    }
+
+    /// Accept a write that was planned after [`Saver::number`] said `from`. When
+    /// this returns Ok it is on disk in the log and everybody sees it.
+    pub fn accept(&self, from: u64, write: Accept) -> Result<u64, No> {
+        let (reply, answer) = mpsc::channel();
+        let gone = || No::Closed("this seogo is stopping".into());
+        self.to.send(Msg::Accept { from, write: Box::new(write), gate: accept::gate(), reply }).map_err(|_| gone())?;
+        // no answer: the thread ended with this write in hand
+        answer.recv().unwrap_or_else(|_| if self.state().over { Err(gone()) } else { Err(No::Unknown("the accepting thread ended".into())) })
+    }
+
+    /// The accepted write with this request number, while it waits.
+    pub(crate) fn answered(&self, request: &str) -> Option<Arc<Accept>> {
+        self.state().queue.values().find(|i| i.write.request.as_ref().is_some_and(|r| r.id == request)).map(|i| i.write.clone())
+    }
+
+    fn accept_loop(&self, ws: &Workspace, log: Log, inbox: &Receiver<Msg>) {
+        let mut log = Some(log);
+        loop {
+            let first = match inbox.recv_timeout(if log.is_none() { Duration::from_secs(1) } else { Duration::from_secs(3600) }) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => return,
+            };
+            if log.is_none() {
+                log = self.reopen(ws);
+            }
+            let (mut writes, mut stop) = (Vec::new(), false);
+            for m in first.into_iter().chain(inbox.try_iter()) {
+                match m {
+                    Msg::Accept { from, write, gate, reply } => match self.order(from, &write, gate, log.is_some()) {
+                        Ok(n) => writes.push((n, write, reply)),
+                        Err(no) => _ = reply.send(Err(no)),
+                    },
+                    Msg::Note { entry, reply } => {
+                        // it speaks of writes answered long ago: those of this turn are not among them
+                        let r = append(&mut log, &[entry]);
+                        let _ = reply.send(r.map_err(|e| self.failed(&mut log, e)));
+                    }
+                    Msg::Sweep => {
+                        if let Some(Err(e)) = log.as_mut().map(Log::sweep) {
+                            eprintln!("seogo: accept log: {e}");
+                        }
+                    }
+                    Msg::Stop => stop = true,
+                }
+            }
+            self.put(ws, &mut log, writes);
+            if stop {
+                return;
+            }
+        }
+    }
+
+    /// Give a write its place, if it can be accepted.
+    fn order(&self, from: u64, w: &Accept, gate: Option<Arc<Gate>>, open: bool) -> Result<u64, No> {
+        let mut s = self.state();
+        if !s.accepting || !open {
+            return Err(No::Closed(s.log_error.clone().unwrap_or_else(|| "writes are not accepted for later now".into())));
+        }
+        if w.files.iter().any(|f| !matches!(f, FileOp::Line { .. } | FileOp::Derive { .. }) && s.last.get(f.path()).is_some_and(|n| *n > from)) {
+            return Err(No::Again);
+        }
+        if s.full() && s.failing() {
+            let why = s.error().unwrap_or_default();
+            return Err(No::Refused(accept::not_accepted(&format!("storage_full: {} writes wait and cannot be put into the files ({why})", s.queue.len()))));
+        }
+        if let Some(g) = gate {
+            g.accept().map_err(No::Refused)?;
+        }
+        s.given += 1;
+        let n = s.given;
+        for f in &w.files {
+            s.last.insert(f.path().into(), n);
+        }
+        Ok(n)
+    }
+
+    /// Put writes in the log, show them, answer.
+    fn put(&self, ws: &Workspace, log: &mut Option<Log>, writes: Vec<Ordered>) {
+        let entries: Vec<Entry> = writes.iter().map(|(_, w, _)| Entry::Accept(w.clone())).collect();
+        if entries.is_empty() {
+            return;
+        }
+        match append(log, &entries) {
+            Ok(()) => {}
+            // on a full disk a small one may still have room
+            Err(Refused::Clean(_)) if writes.len() > 1 => return writes.into_iter().for_each(|w| self.put(ws, log, vec![w])),
+            Err(e) => {
+                let clean = matches!(e, Refused::Clean(_));
+                let e = self.failed(log, e);
+                for (n, _, reply) in writes {
+                    // nothing of it is there to wait for
+                    self.state().shown = n;
+                    let no = if clean {
+                        No::Refused(accept::not_accepted(&format!("accept_log_full: the write could not be recorded ({e})")))
+                    } else {
+                        No::Unknown(e.clone())
+                    };
+                    let _ = reply.send(Err(no));
+                }
+                return;
+            }
+        }
+        fault::run("log_synced");
+        let mut s = self.state();
+        s.log_error = None;
+        for (n, w, reply) in writes {
+            let seq = add(&mut s, n, Arc::new(*w), ws);
+            fault::run("accepted");
+            let _ = reply.send(Ok(n));
+            let _ = self.index.send(seq);
+        }
+        drop(s);
+        self.changed.notify_all();
+    }
+
+    /// Note an error of the log. After one whose outcome is unknown it is
+    /// opened again, which finds out.
+    fn failed(&self, log: &mut Option<Log>, e: Refused) -> String {
+        let (Refused::Clean(text) | Refused::Unknown(text)) = &e;
+        if matches!(e, Refused::Unknown(_)) {
+            *log = None;
+        }
+        self.state().log_error = Some(text.clone());
+        text.clone()
+    }
+
+    fn reopen(&self, ws: &Workspace) -> Option<Log> {
+        let (log, contents) = Log::open(&self.mark.log, &ws.root, Duration::ZERO).map_err(|e| self.state().log_error = Some(e)).ok()?;
+        let mut s = self.state();
+        let known: HashSet<String> = s.queue.values().map(|i| i.write.op.clone()).collect();
+        // whoever sent these was told that the outcome is not known: it is now
+        for w in contents.writes.into_iter().filter(|w| w.done.is_none() && !known.contains(&w.write.op)) {
+            s.given += 1;
+            let n = s.given;
+            let seq = add(&mut s, n, Arc::new(w.write), ws);
+            let _ = self.index.send(seq);
+        }
+        s.log_error = None;
+        Some(log)
+    }
+
+    fn save_loop(&self, ws: &Workspace) {
+        let mut s = self.state();
+        while !s.stopping {
+            match self.due(&s) {
+                None => s = self.changed.wait(s).unwrap_or_else(|e| e.into_inner()),
+                Some(wait) if !wait.is_zero() => s = self.changed.wait_timeout(s, wait).unwrap_or_else(|e| e.into_inner()).0,
+                Some(_) => {
+                    drop(s);
+                    self.round(ws);
+                    self.changed.notify_all();
+                    s = self.state();
+                }
+            }
+        }
+    }
+
+    /// How long until something has to be saved (None: until something changes).
+    fn due(&self, s: &State) -> Option<Duration> {
+        s.queue.first_key_value()?;
+        let now = Instant::now();
+        let ready = |t: &Trouble| t.next.saturating_duration_since(now);
+        // what concerns all writes holds up all
+        let pause = s.trouble.get("").map(ready).unwrap_or_default();
+        let retry = s.trouble.iter().filter(|(k, _)| !k.is_empty()).map(|(_, t)| ready(t)).min();
+        let calm = self.calls.quiet_for().map_or(self.settings.quiet, |q| self.settings.quiet.saturating_sub(q));
+        let fresh = s
+            .queue
+            .range(s.tried + 1..)
+            .next()
+            .map(|(n, item)| if *n <= s.now || s.full() { Duration::ZERO } else { calm.min(self.settings.max_delay.saturating_sub(item.since.elapsed())) });
+        let wait = retry.into_iter().chain(fresh).min().unwrap_or_default().max(pause);
+        // calls come and go without a word to this thread
+        Some(if wait.is_zero() { wait } else { wait.clamp(Duration::from_millis(5), Duration::from_secs(1)) })
+    }
+
+    /// Save everything that waits and may be tried now.
+    fn round(&self, ws: &Workspace) {
+        let upto = self.state().shown;
+        let waiting = ws.waiting();
+        let groups = {
+            let s = self.state();
+            let now = Instant::now();
+            let mut g = groups(&waiting);
+            g.retain(|g| s.trouble.get(&g[0].op).is_none_or(|t| t.next <= now));
+            g
+        };
+        // after a kill, or when the log could not take the note: these are in the files
+        let saved = match self.in_place(ws, &waiting) {
+            Ok(s) => s,
+            Err(Failed::Git(e)) => return self.trouble(&[], e, true),
+            Err(Failed::All(e) | Failed::These(e)) => return self.trouble(&[], e, false),
+        };
+        let mut batch: Vec<Group> = Vec::new();
+        let mut files = 0;
+        let mut groups = groups.into_iter().peekable();
+        while let Some(g) = groups.next() {
+            files += g.iter().map(|w| w.files.len()).sum::<usize>();
+            batch.push(g);
+            if files < BATCH && groups.peek().is_some() {
+                continue;
+            }
+            files = 0;
+            let batch = std::mem::take(&mut batch);
+            let r = match self.save(ws, &batch, &saved) {
+                // find out which one it is, and save the others
+                Err(Failed::These(_)) if batch.len() > 1 => batch.iter().try_for_each(|g| match self.save(ws, std::slice::from_ref(g), &saved) {
+                    Err(Failed::These(e)) => {
+                        self.trouble(g, e, false);
+                        Ok(())
+                    }
+                    r => r,
+                }),
+                Err(Failed::These(e)) => {
+                    self.trouble(&batch[0], e, false);
+                    Ok(())
+                }
+                r => r,
+            };
+            match r {
+                Err(Failed::All(e)) => return self.trouble(&[], e, false),
+                Err(Failed::Git(e)) => return self.trouble(&[], e, true),
+                _ => {}
+            }
+            if self.state().stopping {
+                break;
+            }
+        }
+        {
+            let mut s = self.state();
+            s.trouble.remove("");
+            s.tried = upto;
+        }
+        fault::run("save_noted");
+        let _ = self.to.send(Msg::Sweep);
+    }
+
+    /// Note a failure of these writes (none: of all).
+    fn trouble(&self, group: &[Arc<Accept>], error: String, git: bool) {
+        let now = Instant::now();
+        let mut s = self.state();
+        let path = group.first().and_then(|w| w.files.first()).map(|f| f.path().to_string()).unwrap_or_default();
+        let key = group.first().map(|w| w.op.clone()).unwrap_or_default();
+        let t = s.trouble.entry(key).or_insert(Trouble { tries: 0, since: now, next: now, at: now, error: String::new(), path, git });
+        if t.git != git {
+            (t.tries, t.since) = (0, now);
+        }
+        t.tries += 1;
+        (t.at, t.error, t.git) = (now, error, git);
+        t.next = now + Duration::from_secs(1 << (t.tries - 1).min(6)).min(MOST_PAUSE);
+    }
+
+    /// The writer lock, when the files are nobody's now and no transaction is
+    /// left half done.
+    fn enter(&self, ws: &Workspace) -> Result<(writer::Held, Arc<crate::config::Config>), Failed> {
+        let cfg = ws.config().map_err(Failed::All)?;
+        let held = writer::hold(&ws.root, LOCK_WAIT).map_err(Failed::All)?;
+        // files belong to git until this is over (no repository: no matter)
+        if let Ok(Some(what)) = git::git_busy(&ws.root) {
+            return Err(Failed::Git(format!("a {what} is in progress in git; seogo saves when it is over")));
+        }
+        txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg)).map_err(Failed::All)?;
+        Ok((held, cfg))
+    }
+
+    /// Which waiting writes the audit log has: they are in the files. What a kill
+    /// left half done is taken back first: its entries are in the audit log too.
+    fn in_place(&self, ws: &Workspace, waiting: &Waiting) -> Result<HashSet<String>, Failed> {
+        let (_held, cfg) = self.enter(ws)?;
+        let again = self.state().again.clone();
+        let ops: HashSet<&str> = waiting.writes().iter().map(|w| w.op.as_str()).filter(|o| !again.contains(*o)).collect();
+        let text = txn::safe_path(&ws.root, &cfg.write.audit_log).and_then(|p| crate::audit::text(&p)).map_err(Failed::All)?;
+        let mut found: HashMap<String, Vec<String>> = HashMap::new();
+        for l in text.lines().filter(|l| l.contains("\"op\":") || l.contains("rolled_back")) {
+            let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+            let txn = util::value_str(&v["txn"]);
+            if v["rolled_back"] == true {
+                found.remove(&txn);
+            } else if let Some(op) = v["op"].as_str().filter(|o| ops.contains(o)) {
+                found.entry(txn).or_default().push(op.into());
+            }
+        }
+        Ok(found.into_values().flatten().collect())
+    }
+
+    /// Save these writes in one transaction; `saved` are in the files already.
+    fn save(&self, ws: &Workspace, batch: &[Group], saved: &HashSet<String>) -> Result<(), Failed> {
+        let root = &ws.root;
+        fault::run("save_begin");
+        let (_held, cfg) = self.enter(ws)?;
+        let protected = crate::write::protected_paths(ws, &cfg);
+        let mut done: Vec<Arc<Accept>> = Vec::new();
+        let mut plan = Draft::new(root);
+        let mut apart = Vec::new();
+        for g in batch {
+            let (old, new): (Vec<_>, Vec<_>) = g.iter().cloned().partition(|w| saved.contains(&w.op));
+            if !old.is_empty() {
+                // it is not known whether the process that did this got to the end
+                let audit = txn::safe_path(root, &cfg.write.audit_log).map_err(Failed::All)?;
+                txn::sync_file(&audit).map_err(Failed::All)?;
+                for f in old.iter().flat_map(|w| &w.files) {
+                    let p = txn::safe_path(root, f.path()).map_err(Failed::These)?;
+                    if p.exists() {
+                        txn::sync_file(&p).map_err(Failed::These)?;
+                    }
+                }
+                done.extend(old);
+            }
+            match plan.add(&new).map_err(Failed::These)? {
+                true => done.extend(new),
+                false => apart.push(new),
+            }
+        }
+        if !plan.entries.is_empty() {
+            let ctx = txn::Context { root, audit_log: &cfg.write.audit_log, actor: "", room: "", tool: "", targets: Vec::new(), protected: &protected };
+            let mut all = std::mem::take(&mut plan.entries);
+            let entries = |stamp: &str, _: &[Value]| {
+                all.iter_mut().for_each(|e| e["txn"] = json!(stamp));
+                all
+            };
+            plan.plan().apply_noted(&ctx, true, entries, || Ok(())).map_err(Failed::These)?;
+        }
+        self.finish(ws, &done, None)?;
+        for g in apart {
+            let archive = Draft::keep(root, &g).map_err(Failed::These)?;
+            self.finish(ws, &g, Some(archive))?;
+        }
+        Ok(())
+    }
+
+    /// Everything after the files: the answers, the note in the log, the layer.
+    fn finish(&self, ws: &Workspace, done: &[Arc<Accept>], archive: Option<String>) -> Result<(), Failed> {
+        if done.is_empty() {
+            return Ok(());
+        }
+        fault::run("save_files");
+        done.iter().try_for_each(|w| requests::remember(ws, w)).map_err(Failed::All)?;
+        fault::run("save_answers");
+        let ops: Vec<String> = done.iter().map(|w| w.op.clone()).collect();
+        let at = util::now_rfc3339();
+        let aside = archive.is_some();
+        let entry = match archive {
+            None => Entry::Saved { at, ops: ops.clone() },
+            Some(archive) => Entry::Conflict { at, ops: ops.clone(), archive },
+        };
+        let (reply, answer) = mpsc::channel();
+        let gone = || Failed::All("the accepting thread ended".into());
+        self.to.send(Msg::Note { entry, reply }).map_err(|_| gone())?;
+        answer.recv().map_err(|_| gone())?.map_err(Failed::All)?;
+        ws.saved(&ops);
+        let mut s = self.state();
+        s.aside += if aside { ops.len() } else { 0 };
+        let ops: HashSet<&String> = ops.iter().collect();
+        s.trouble.retain(|k, _| !ops.contains(k));
+        s.again.retain(|o| !ops.contains(o));
+        let mut gone = 0;
+        s.queue.retain(|_, i| {
+            let keep = !ops.contains(&i.write.op);
+            gone += if keep { 0 } else { i.bytes };
+            keep
+        });
+        s.bytes -= gone;
+        drop(s);
+        self.changed.notify_all();
+        Ok(())
+    }
+
+    /// Save every write accepted until now and wait for it. Ends early when
+    /// nothing was saved for `patience`, or when only a person can help.
+    pub fn flush(&self, ws: &Workspace, patience: Duration) -> Value {
+        self.flush_until(ws, patience, None)
+    }
+
+    fn flush_until(&self, ws: &Workspace, patience: Duration, until: Option<Instant>) -> Value {
+        let begun = Instant::now();
+        let mut s = self.state();
+        let upto = s.given;
+        s.now = s.now.max(upto);
+        // whoever asks may have removed the reason of a failure
+        s.trouble.values_mut().for_each(|t| t.next = begun);
+        self.changed.notify_all();
+        let left = |s: &State| s.queue.range(..=upto).count();
+        let all = left(&s);
+        let (mut now, mut moved) = (all, begun);
+        let before = s.aside;
+        while now > 0 && !s.stopping && !s.over && moved.elapsed() < patience && until.is_none_or(|u| Instant::now() < u) {
+            if s.trouble.get("").is_some_and(|t| t.at >= begun && (t.git || t.error.contains(txn::BLOCKED))) {
+                break;
+            }
+            s = self.changed.wait_timeout(s, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
+            let n = left(&s);
+            if n < now {
+                (now, moved) = (n, Instant::now());
+            }
+        }
+        let failed: Vec<Value> = s.trouble.iter().map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();
+        let kept = s.aside - before;
+        drop(s);
+        let mut out = json!({"ok": now == 0, "saved": all - now, "left": now});
+        if kept > 0 {
+            // they are done, but not in the files
+            out["saved"] = json!((all - now).saturating_sub(kept));
+            out["set_aside"] = json!(kept);
+        }
+        out["conflicts"] = json!(conflicts(&ws.root).len());
+        if now > 0 {
+            let why = failed.first().map_or("it takes too long".into(), |f| util::value_str(&f["error"]));
+            out["failed"] = json!(failed);
+            out["error"] = json!(format!("{now} answered write(s) are not in the files yet: {why}. They are safe in {}", util::display_path(&self.mark.log)));
+        }
+        out
+    }
+
+    /// Accept nothing more, save what waits for up to `limit`, and end. What is
+    /// left stays in the log for the next process.
+    pub fn stop(&self, ws: &Workspace, limit: Duration) {
+        self.close();
+        if !limit.is_zero() {
+            self.flush_until(ws, limit, Some(Instant::now() + limit));
+        }
+        self.state().stopping = true;
+        self.changed.notify_all();
+        let mut threads = std::mem::take(&mut *lock(&self.threads)).into_iter();
+        // the save thread needs the other until it is done
+        let accept = threads.next();
+        let save = threads.next();
+        let _ = save.map(JoinHandle::join);
+        if self.state().queue.is_empty()
+            && let Ok(held) = writer::hold(&ws.root, Duration::from_secs(1))
+            && let Err(e) = accept_place::clear_mark(&ws.root, &held)
+        {
+            eprintln!("seogo: {e}");
+        }
+        let _ = self.to.send(Msg::Stop);
+        let _ = self.index.send(0);
+        let _ = accept.map(JoinHandle::join);
+        let _ = threads.next().map(JoinHandle::join);
+        self.state().over = true;
+        self.changed.notify_all();
+    }
+
+    /// Accept nothing more; the writes that wait are still saved.
+    pub fn close(&self) {
+        self.state().accepting = false;
+    }
+
+    /// For `/health` and `seogo doctor`.
+    pub fn status(&self, root: &Path) -> Value {
+        let s = self.state();
+        let oldest = s.queue.first_key_value().map(|(_, i)| i.since.elapsed());
+        let conflicts = conflicts(root).len();
+        let failing = s.trouble.values().filter(|t| !t.git).map(|t| t.since.elapsed()).max();
+        let long = |d: Option<Duration>, most: u64| d.is_some_and(|d| d > Duration::from_secs(most));
+        let state = if !s.damaged.is_empty() || s.error().is_some_and(|e| e.contains(txn::BLOCKED)) {
+            "damaged"
+        } else if long(failing, 3600) || (s.full() && s.failing()) {
+            "stuck"
+        } else if long(failing, 60) || s.trouble.values().any(|t| !t.git && t.tries >= 3) || s.log_error.is_some() {
+            "failing"
+        } else if conflicts > 0 {
+            "conflict"
+        } else if long(oldest, self.settings.max_delay.as_secs() + 300) {
+            "late"
+        } else if oldest.is_some() {
+            "waiting"
+        } else {
+            "ok"
+        };
+        json!({
+            "state": state,
+            "accepting": s.accepting,
+            "waiting": s.queue.len(),
+            "bytes": s.bytes,
+            "oldest_s": oldest.map(|d| d.as_secs()),
+            "failing_s": failing.map(|d| d.as_secs()),
+            "last_error": s.error().or(s.log_error.clone()),
+            "conflicts": conflicts,
+            "log": util::display_path(&self.mark.log),
+        })
+    }
+}
+
+impl State {
+    fn full(&self) -> bool {
+        self.queue.len() > MOST_WRITES || self.bytes > MOST_BYTES
+    }
+
+    fn failing(&self) -> bool {
+        self.trouble.values().any(|t| !t.git)
+    }
+
+    fn error(&self) -> Option<String> {
+        self.trouble.values().max_by_key(|t| t.at).map(|t| t.error.clone())
+    }
+}
+
+fn append(log: &mut Option<Log>, entries: &[Entry]) -> Result<(), Refused> {
+    log.as_mut().map_or_else(|| Err(Refused::Clean("the log of accepted writes is closed".into())), |l| l.append(entries))
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Write number `n` is in the log: everybody sees it from now on. The state is
+/// locked meanwhile, so [`Saver::number`] never names a write that is not there.
+fn add(s: &mut State, n: u64, w: Arc<Accept>, ws: &Workspace) -> u64 {
+    let bytes = size(&w);
+    s.bytes += bytes;
+    for f in &w.files {
+        s.last.insert(f.path().into(), n);
+    }
+    let seq = ws.accepted(w.clone());
+    s.queue.insert(n, Item { write: w, since: Instant::now(), bytes });
+    s.shown = n;
+    seq
+}
+
+/// Why a batch was not saved.
+enum Failed {
+    /// Something about these writes.
+    These(String),
+    /// Nothing can be saved now.
+    All(String),
+    Git(String),
+}
+
+/// Writes that change the same files, oldest first: saved together or not.
+type Group = Vec<Arc<Accept>>;
+
+/// What a write does to one file: (its place among the writes, before, after).
+type Step<'a> = (usize, Option<&'a str>, Option<&'a str>);
+
+fn whole(f: &FileOp) -> Option<(&str, Option<&str>, Option<&str>)> {
+    match f {
+        FileOp::Put { path, before, after } => Some((path, before.as_deref(), Some(after))),
+        FileOp::Remove { path, before } => Some((path, Some(before), None)),
+        FileOp::Line { .. } | FileOp::Derive { .. } => None,
+    }
+}
+
+/// Lines added to a common list do not tie writes together: each can be added
+/// without the others.
+fn groups(waiting: &Waiting) -> Vec<Group> {
+    let mut groups: Vec<Option<Group>> = Vec::new();
+    let mut of: HashMap<&str, usize> = HashMap::new();
+    for w in waiting.writes() {
+        let paths: Vec<&str> = w.files.iter().filter_map(whole).map(|(p, ..)| p).collect();
+        let mut mine: Vec<usize> = paths.iter().filter_map(|p| of.get(p).copied()).collect();
+        mine.sort_unstable();
+        mine.dedup();
+        let to = match mine.split_first() {
+            None => {
+                groups.push(Some(Vec::new()));
+                groups.len() - 1
+            }
+            Some((to, others)) => {
+                for o in others {
+                    let moved = groups[*o].take().unwrap_or_default();
+                    groups[*to].get_or_insert_default().extend(moved);
+                    of.values_mut().filter(|g| *g == o).for_each(|g| *g = *to);
+                }
+                *to
+            }
+        };
+        groups[to].get_or_insert_default().push(w.clone());
+        paths.iter().for_each(|p| _ = of.insert(p, to));
+    }
+    // two groups that became one have to be in the order of the writes again
+    let at: HashMap<&str, usize> = waiting.writes().iter().enumerate().map(|(i, w)| (w.op.as_str(), i)).collect();
+    let mut out: Vec<Group> = groups.into_iter().flatten().collect();
+    out.iter_mut().for_each(|g| g.sort_by_key(|w| at[w.op.as_str()]));
+    out
+}
+
+type Text = Option<Vec<u8>>;
+
+/// One transaction being put together.
+struct Draft<'a> {
+    root: &'a Path,
+    /// Each file as it was read, once, and as it will be.
+    files: BTreeMap<String, (Text, Text)>,
+    /// One audit entry per write.
+    entries: Vec<Value>,
+}
+
+impl<'a> Draft<'a> {
+    fn new(root: &'a Path) -> Self {
+        Draft { root, files: Default::default(), entries: Vec::new() }
+    }
+
+    fn file(&mut self, rel: &str) -> Result<&mut Text, String> {
+        if !self.files.contains_key(rel) {
+            let now = txn::Plan::read(self.root, rel)?;
+            self.files.insert(rel.into(), (now.clone(), now));
+        }
+        Ok(&mut self.files.get_mut(rel).expect("it was just added").1)
+    }
+
+    fn plan(self) -> txn::Plan {
+        let files = self.files.into_iter().map(|(rel, (before, after))| txn::FileChange { rel, before, after }).collect();
+        txn::Plan { files, ..Default::default() }
+    }
+
+    /// Add writes that belong together. False: a file they start from was
+    /// changed by someone else, and none of them was added.
+    fn add(&mut self, group: &[Arc<Accept>]) -> Result<bool, String> {
+        // files that say already what they should: they are left alone
+        let mut same: HashSet<&str> = HashSet::new();
+        let mut ends: BTreeMap<&str, (Option<&str>, Option<&str>)> = BTreeMap::new();
+        for (path, before, after) in group.iter().flat_map(|w| &w.files).filter_map(whole) {
+            ends.entry(path).or_insert((before, after)).1 = after;
+        }
+        for (path, (before, after)) in ends {
+            let now = self.file(path)?;
+            if now.as_deref() == before.map(str::as_bytes) {
+                continue;
+            }
+            if now.as_deref() != after.map(str::as_bytes) {
+                return Ok(false);
+            }
+            same.insert(path);
+        }
+        for w in group {
+            let mut files = Vec::new();
+            for f in &w.files {
+                let rel = f.path();
+                if same.contains(rel) {
+                    continue;
+                }
+                let before = self.file(rel)?.clone();
+                let after: Text = match f {
+                    FileOp::Put { after, .. } => Some(after.clone().into_bytes()),
+                    FileOp::Remove { .. } => None,
+                    FileOp::Line { line, .. } => {
+                        let mut t = before.clone().unwrap_or_default();
+                        add_line(&mut t, line);
+                        Some(t)
+                    }
+                    FileOp::Derive { path } => return Err(format!("{path}: this seogo does not know how to make it")),
+                };
+                let hash = |t: &Text| t.as_ref().map(|t| txn::sha256(t));
+                files.push(json!({"path": rel, "before": hash(&before), "after": hash(&after)}));
+                *self.file(rel)? = after;
+            }
+            if files.is_empty() {
+                continue;
+            }
+            let mut e = json!({"time": util::now_rfc3339(), "txn": null, "op": w.op, "accepted_at": w.at, "actor": w.actor, "room": w.room, "tool": w.tool, "targets": w.targets, "files": files});
+            if let Some(r) = &w.request {
+                e["request_id"] = json!(r.id);
+                e["request_hash"] = json!(r.hash);
+            }
+            self.entries.push(e);
+        }
+        Ok(true)
+    }
+
+    /// Keep writes that cannot be saved: what they started from, what they
+    /// wanted, and what the file says. Returns the folder.
+    fn keep(root: &Path, group: &[Arc<Accept>]) -> Result<String, String> {
+        let last = group.last().ok_or("no writes")?;
+        let dir = txn::local_folder(root, &["conflicts", &last.op], true)?;
+        let mut files = Vec::new();
+        let mut layer = Waiting::default();
+        group.iter().for_each(|w| layer.add(w.clone()));
+        for (i, path) in layer.paths().enumerate() {
+            let person = txn::Plan::read(root, path)?;
+            let seogo = layer.content(path, || Ok::<_, String>(person.clone()))?;
+            let base = layer.base(path).map(|b| b.map(|t| t.as_bytes().to_vec()));
+            let mut names = json!({"path": path});
+            for (kind, text) in [("base", base.flatten()), ("seogo", seogo), ("person", person)] {
+                let Some(t) = text else { continue };
+                let name = format!("{i}.{kind}");
+                util::replace_file(&dir.join(&name), &t)?;
+                names[kind] = json!(name);
+            }
+            files.push(names);
+        }
+        let writes: Vec<Value> = group
+            .iter()
+            .map(|w| json!({"op": w.op, "at": w.at, "tool": w.tool, "room": w.room, "actor": w.actor, "targets": w.targets, "request": w.request.as_ref().map(|r| &r.id)}))
+            .collect();
+        // last: without it the folder is not finished
+        let info = json!({"at": util::now_rfc3339(), "writes": writes, "files": files});
+        util::replace_file(&dir.join("info.json"), serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes())?;
+        dir.ancestors().take(4).try_for_each(txn::sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
+        Ok(format!(".seogo/local/conflicts/{}", last.op))
+    }
+}
+
+/// Writes the log calls saved whose files are what they were before, because
+/// the power failed: Windows does not promise that a renamed file stays
+/// renamed. Only when the PC started after they were saved and nobody wrote the
+/// file since: a person who brings back old content on purpose keeps it.
+/// `booted`: when the PC started, in seconds since 1970 (None: such a thing
+/// does not happen here).
+/// They wait again, without the lines they added to lists: those may be there.
+fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>) -> HashSet<String> {
+    let Some(booted) = booted else { return HashSet::new() };
+    let mut steps: BTreeMap<&str, Vec<Step>> = BTreeMap::new();
+    for (i, w) in c.writes.iter().enumerate() {
+        for (path, before, after) in w.write.files.iter().filter_map(whole) {
+            steps.entry(path).or_default().push((i, before, after));
+        }
+    }
+    let mut lost = HashSet::new();
+    for (path, steps) in steps {
+        let done = |i: &usize| c.writes[*i].done.as_ref().filter(|d| d.archive.is_none()).and_then(|d| util::rfc3339_secs(&d.at));
+        let Some((_, _, after)) = steps.iter().rfind(|(i, ..)| done(i).is_some()) else { continue };
+        let Ok(now) = txn::Plan::read(root, path) else { continue };
+        if now.as_deref() == after.map(str::as_bytes) {
+            continue;
+        }
+        let Some(k) = steps.iter().rposition(|(i, before, _)| done(i).is_some() && now.as_deref() == before.map(str::as_bytes)) else { continue };
+        let saved = done(&steps[k].0).unwrap_or_default();
+        // of a file that is not there, its folder tells
+        let p = root.join(path);
+        let changed = std::fs::metadata(&p).or_else(|_| p.parent().map_or(Err(std::io::ErrorKind::NotFound.into()), std::fs::metadata));
+        let changed = changed.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        if booted > saved && changed.is_some_and(|c| c <= saved) {
+            lost.extend(steps[k..].iter().map(|(i, ..)| *i).filter(|i| done(i).is_some()));
+        }
+    }
+    let ops = lost.iter().map(|i| c.writes[*i].write.op.clone()).collect();
+    for i in lost {
+        c.writes[i].done = None;
+        c.writes[i].write.files.retain(|f| whole(f).is_some());
+    }
+    ops
+}

@@ -11,6 +11,7 @@
 use crate::util::value_str;
 use regex::Regex;
 use serde_json::Value;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub enum Filter {
@@ -21,7 +22,7 @@ pub enum Filter {
     Eq(String, Value),
     Ne(String, Value),
     In(String, Vec<Value>),
-    Matches(String, Regex),
+    Matches(String, Arc<Regex>),
     Exists(String, bool),
     Contains(String, String),
 }
@@ -73,7 +74,7 @@ impl Filter {
                 "ne" => parts.push(Filter::Ne(need()?, val.clone())),
                 "in" => parts.push(Filter::In(need()?, val.as_array().cloned().ok_or("in must be an array")?)),
                 "matches" => {
-                    let re = Regex::new(&value_str(val)).map_err(|e| format!("filter regex: {e}"))?;
+                    let re = crate::util::regex(&value_str(val)).map_err(|e| format!("filter regex: {e}"))?;
                     parts.push(Filter::Matches(need()?, re));
                 }
                 "exists" => parts.push(Filter::Exists(need()?, val.as_bool().ok_or("exists must be a boolean")?)),

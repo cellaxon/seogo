@@ -93,6 +93,22 @@ fn content_hash(tool: &str, args: &Map<String, Value>) -> String {
     txn::sha256(sorted(&json!([tool, args])).to_string().as_bytes())
 }
 
+fn file_name(id: &str) -> String {
+    format!("{}.jsonl", &txn::sha256(id.as_bytes())[..32])
+}
+
+/// Remember the answer of an accepted write, on disk when this returns. Until
+/// its line in the accept log goes, that line answers for it.
+pub(crate) fn remember(ws: &Workspace, w: &crate::accept_log::Accept) -> Result<(), String> {
+    let Some(r) = &w.request else { return Ok(()) };
+    let path = folder(&ws.root)?.join(file_name(&r.id));
+    let mut f = lock(&path)?;
+    let first = json!({"at": util::rfc3339_secs(&w.at).unwrap_or_else(util::now_secs), "tool": w.tool, "hash": r.hash, "date": w.date});
+    let both = format!("{first}\n{}\n", json!({"answer": w.answer.to_string()}));
+    clear(&mut f).and_then(|()| f.write_all(both.as_bytes())).and_then(|()| f.sync_all()).map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
+    path.parent().map_or(Ok(()), txn::sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&path)))
+}
+
 /// What to do with a request.
 pub enum Start {
     /// It was done before: the answer.
@@ -118,8 +134,15 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
     let keep = keep(ws);
     let dir = folder(&ws.root)?;
     prune(&dir, keep);
-    let path = dir.join(format!("{}.jsonl", &txn::sha256(r.id.as_bytes())[..32]));
+    let path = dir.join(file_name(&r.id));
     let mut file = lock(&path)?;
+    // answered, and not in the files yet: its record here is made when it is
+    if let Some(w) = ws.saver().and_then(|s| s.answered(&r.id)) {
+        if w.request.as_ref().is_some_and(|q| q.hash != r.hash) {
+            return Err(format!("{REUSED}; nothing was written"));
+        }
+        return Ok(Start::Done(repeated(&w.answer.to_string(), None)));
+    }
     let cannot = |e| not_recorded(&path, e);
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
