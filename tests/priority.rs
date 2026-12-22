@@ -2,46 +2,27 @@
 //! puts itself back to normal. One test: it changes this whole process.
 #![cfg(windows)]
 mod common;
+#[path = "common/running.rs"]
+mod running;
 use serde_json::{Value, json};
-use std::process::{Child, Command, Stdio};
 use std::time::Duration;
-
-struct Kill(Child);
-impl Drop for Kill {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 /// The priority a server reports that was started by this process at low
 /// priority. This process goes back to normal right after the start, so a
 /// busy PC does not hold up the test itself.
 fn server_priority() -> Value {
     let fx = common::fixture();
-    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let _srv = Kill(
-        Command::new(env!("CARGO_BIN_EXE_seogo"))
-            .args(["--workspace", fx.root().to_str().unwrap(), "serve", "--http", "--port", &port.to_string()])
-            .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
-            .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
-            .env_remove("SEOGO_PRIORITY")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    seogo::priority::restore_normal();
-    let cfg = fx.ws.config().unwrap();
-    for _ in 0..1200 {
-        std::thread::sleep(Duration::from_millis(50));
-        if let Some(t) = seogo::client::read_token(&cfg.server.token_file)
-            && let Ok((200, body)) = seogo::client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5))
-        {
-            return serde_json::from_str::<Value>(&body).unwrap()["priority"].clone();
-        }
-    }
-    panic!("server did not start");
+    // started at low priority each time, also when the port was taken
+    let start = |c: &mut std::process::Command| {
+        seogo::priority::lower_like_a_task();
+        let child = c.env_remove("SEOGO_PRIORITY").spawn().unwrap();
+        seogo::priority::restore_normal();
+        child
+    };
+    let (_srv, port) = running::serve_as(&fx, "state", start);
+    let token = running::token(&fx);
+    let (_, body) = seogo::client::get(port, &format!("/health/{token}"), Duration::from_secs(1), Duration::from_secs(5)).unwrap();
+    serde_json::from_str::<Value>(&body).unwrap()["priority"].clone()
 }
 
 #[test]

@@ -55,15 +55,26 @@ pub struct MarkdownStore {
     problems: Mutex<Vec<String>>,
     /// The workspace and its answered writes that are not in the files yet.
     over: Option<(PathBuf, Shared)>,
-    /// Entries read for [`Backend::of_owner`], by owner and file name.
+    /// The entries as they were last read, by owner and file name.
     read: Mutex<HashMap<String, HashMap<String, Read>>>,
 }
 
 /// An entry file as it was read (None: not an entry), with its time and size.
-type Read = ((SystemTime, u64), Option<MemoryItem>);
+type Read = (Stamp, Option<MemoryItem>);
 
 /// A file changed this recently may change again without a new time.
 const TOO_NEW: Duration = Duration::from_secs(3);
+
+type Stamp = (SystemTime, u64);
+
+fn stamp(m: &std::fs::Metadata) -> Option<Stamp> {
+    m.modified().ok().map(|t| (t, m.len()))
+}
+
+/// The same stamp later will mean the same content.
+fn settled(s: &Stamp) -> bool {
+    s.0.elapsed().is_ok_and(|age| age > TOO_NEW)
+}
 
 /// The files of the store with the waiting writes on top, as they are at one
 /// moment: taken before the first file is read, because a write leaves the
@@ -122,6 +133,10 @@ impl MarkdownStore {
     /// the files.
     pub(crate) fn over(self, root: &Path, waiting: Shared) -> Self {
         MarkdownStore { over: Some((root.to_path_buf(), waiting)), ..self }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashMap<String, Read>>> {
+        self.read.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn view(&self) -> View {
@@ -188,9 +203,9 @@ impl MarkdownStore {
                 [owner, file] if file.ends_with(".md") => (&mut l.items, owner.clone()),
                 _ => continue,
             };
-            list.retain(|(_, p)| *p != path);
+            list.retain(|(_, p, _)| *p != path);
             if view.bytes(&path).is_some() {
-                list.push((owner, path));
+                list.push((owner, path, None));
             }
         }
         l.items.sort();
@@ -230,7 +245,7 @@ impl MarkdownStore {
             };
             if ft.is_file() {
                 if name.ends_with(".md") {
-                    l.legacy.push((name.trim_end_matches(".md").to_string(), e.path()));
+                    l.legacy.push((name.trim_end_matches(".md").to_string(), e.path(), None));
                 }
                 continue;
             }
@@ -258,7 +273,7 @@ impl MarkdownStore {
                     continue;
                 }
                 match f.file_type() {
-                    Ok(t) if t.is_file() => l.items.push((name.clone(), f.path())),
+                    Ok(t) if t.is_file() => l.items.push((name.clone(), f.path(), f.metadata().ok().as_ref().and_then(stamp))),
                     Ok(_) => {}
                     Err(err) => l.errors.push(format!("{name}/{fname}: {err}")),
                 }
@@ -275,16 +290,29 @@ impl MarkdownStore {
         let view = self.view();
         let listing = self.listing(&view);
         problems.extend(listing.errors);
-        for (owner, path) in listing.items {
-            match view.text(&path).and_then(|t| parse_item(&t)) {
+        // what was read stays for the first write to each owner, and for the
+        // next look at a store of which one file changed
+        let was = std::mem::take(&mut *self.kept());
+        let mut now: HashMap<String, HashMap<String, Read>> = HashMap::new();
+        for (owner, path, stamp) in listing.items {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let kept = was.get(&owner).and_then(|f| f.get(&name)).filter(|(s, _)| Some(*s) == stamp).and_then(|(_, m)| m.clone());
+            let read = kept.map_or_else(|| view.text(&path).and_then(|t| parse_item(&t)), Ok);
+            match read {
                 Ok(m) if m.owner != owner => problems.push(format!("{}: owner {} does not match its folder", rel(&path), m.owner)),
                 Ok(m) if path.file_stem().is_none_or(|s| s.to_string_lossy() != m.id) => {
                     problems.push(format!("{}: id {} does not match the file name", rel(&path), m.id))
                 }
-                Ok(m) => items.push(m),
+                Ok(m) => {
+                    if let Some(s) = stamp.filter(settled) {
+                        now.entry(owner).or_default().insert(name, (s, Some(m.clone())));
+                    }
+                    items.push(m)
+                }
                 Err(e) => problems.push(format!("{}: {e}", rel(&path))),
             }
         }
+        *self.kept() = now;
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut dup = Vec::new();
         for m in &items {
@@ -293,7 +321,7 @@ impl MarkdownStore {
             }
         }
         problems.extend(dup);
-        for (owner, path) in listing.legacy {
+        for (owner, path, _) in listing.legacy {
             match view.text(&path).and_then(|t| self.parse(&owner, &t)) {
                 Ok(list) => {
                     for m in list {
@@ -546,7 +574,7 @@ impl MarkdownStore {
         let mut entries = 0;
         let listing = self.on_disk();
         let mut problems = listing.errors;
-        for (owner, path) in listing.legacy {
+        for (owner, path, _) in listing.legacy {
             let items = match util::read_text(&path).and_then(|t| self.parse(&owner, &t)) {
                 Ok(v) => v,
                 Err(e) => {
@@ -598,10 +626,11 @@ pub(crate) fn put_in_order(items: &mut Vec<MemoryItem>, m: &MemoryItem) {
 /// What one walk of the memory folder found.
 #[derive(Default)]
 struct Listing {
-    /// (owner, path) of every entry file.
-    items: Vec<(String, PathBuf)>,
-    /// (owner, path) of every legacy owner file.
-    legacy: Vec<(String, PathBuf)>,
+    /// (owner, path, time and size) of every entry file; None: a write waits
+    /// for it.
+    items: Vec<(String, PathBuf, Option<Stamp>)>,
+    /// The same of every legacy owner file.
+    legacy: Vec<(String, PathBuf, Option<Stamp>)>,
     /// Folders or entries that could not be listed.
     errors: Vec<String>,
 }
@@ -837,26 +866,25 @@ impl Backend for MarkdownStore {
         let entry = |n: &str| n.ends_with(".md") && !n.starts_with('.');
         let read = |n: &str| self.read_item(&view, owner, n.trim_end_matches(".md"));
         // a write must not open every file of its owner again
-        let cache = || self.read.lock().unwrap_or_else(|e| e.into_inner());
-        let mut was = cache().remove(owner).unwrap_or_default();
+        let mut was = self.kept().remove(owner).unwrap_or_default();
         let (mut now, mut found) = (HashMap::new(), BTreeMap::new());
         let files = Self::no_symlink(&folder).ok().and_then(|()| std::fs::read_dir(&folder).ok());
         for e in files.into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().to_string();
             // (time, size) as the folder tells them: a link is never followed
             let Some(m) = e.metadata().ok().filter(|m| m.is_file() && entry(&name)) else { continue };
-            let stamp = m.modified().ok().map(|t| (t, m.len()));
+            let stamp = stamp(&m);
             let item = match was.remove(&name) {
                 Some((s, item)) if Some(s) == stamp => item,
                 _ => read(&name),
             };
             let waits = view.waiting.has(&view.rel(&e.path()));
-            if let Some(s) = stamp.filter(|s| !waits && s.0.elapsed().is_ok_and(|age| age > TOO_NEW)) {
+            if let Some(s) = stamp.filter(|s| !waits && settled(s)) {
                 now.insert(name.clone(), (s, item.clone()));
             }
             found.insert(name, item);
         }
-        cache().insert(owner.to_string(), now);
+        self.kept().insert(owner.to_string(), now);
         for p in view.waiting.paths() {
             let path = view.root.join(p);
             if let Some(name) = path.strip_prefix(&folder).ok().and_then(|n| n.to_str()).filter(|n| entry(n)) {
@@ -924,14 +952,14 @@ impl Backend for MarkdownStore {
         if !listing.errors.is_empty() {
             return Err(format!("the memory folder could not be listed completely ({}); nothing changed", listing.errors.join("; ")));
         }
-        for (owner, path) in listing.items {
+        for (owner, path, _) in listing.items {
             let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             if !keep.contains(&(owner, id)) {
                 let before = std::fs::read(&path).ok();
                 ops.push(Op { path, before, after: None });
             }
         }
-        for (_, path) in listing.legacy {
+        for (_, path, _) in listing.legacy {
             let before = std::fs::read(&path).ok();
             ops.push(Op { path, before, after: None });
         }
@@ -944,7 +972,7 @@ impl Backend for MarkdownStore {
         for w in view.waiting.writes() {
             s.push_str(&w.op);
         }
-        for (o, p) in l.legacy.into_iter().chain(l.items) {
+        for (o, p, _) in l.legacy.into_iter().chain(l.items) {
             let (t, l) = util::stamp(&p);
             s.push_str(&format!("{o}/{}:{t}:{l};", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
         }

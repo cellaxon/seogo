@@ -157,24 +157,23 @@ fn free_port() -> u16 {
 fn http_server_health_bundle_and_single_instance() {
     let fx = common::fixture();
     // instance locks go to the test's own state folder (common::isolate_state)
-    let port = free_port();
-    let root = fx.root().to_path_buf();
-    std::thread::spawn(move || {
-        let ws = seogo::store::Workspace::open(&root, None).unwrap();
-        server::run(ws, true, Some(port)).unwrap();
-    });
     let cfg = fx.ws.config().unwrap();
-    let mut token = None;
-    for _ in 0..100 {
-        std::thread::sleep(Duration::from_millis(50));
-        if let Some(t) = client::read_token(&cfg.server.token_file)
-            && client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5)).is_ok()
-        {
-            token = Some(t);
-            break;
+    let start = || {
+        let (port, root) = (free_port(), fx.root().to_path_buf());
+        let server = std::thread::spawn(move || server::run(seogo::store::Workspace::open(&root, None).unwrap(), true, Some(port)));
+        while !server.is_finished() {
+            std::thread::sleep(Duration::from_millis(50));
+            // only this server knows the token
+            if let Some(t) = client::read_token(&cfg.server.token_file)
+                && let Ok((200, _)) = client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5))
+            {
+                return Some((port, t));
+            }
         }
-    }
-    let token = token.expect("server did not start");
+        None
+    };
+    // another test may take the free port first: then this server ends
+    let (port, token) = (0..5).find_map(|_| start()).expect("server did not start");
     let (code, body) = client::get(port, &format!("/health/{token}"), Duration::from_secs(1), Duration::from_secs(5)).unwrap();
     assert_eq!(code, 200, "{body}");
     assert!(body.contains("\"ok\":true"), "{body}");
