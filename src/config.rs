@@ -387,6 +387,9 @@ pub struct HooksConfig {
     /// After any successful write tool; summary JSON in SEOGO_CHANGE.
     #[serde(default)]
     pub on_change: Vec<String>,
+    /// When an answered write was kept aside; summary JSON in SEOGO_CONFLICT.
+    #[serde(default)]
+    pub on_conflict: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]

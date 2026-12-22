@@ -133,11 +133,19 @@ commit, a sync, a migration or its own end. So far the memory writes (`memory_ad
 - **Every tool sees it at once.** Programs that read
   the files themselves see it when it is saved: call `workspace_flush` or run `seogo flush` first. The
   `on_change` hook runs when the write is saved; it does not run for a write that was kept aside or was saved after a restart.
-- **Someone else's change wins.** When a file is not what the write started from any more, the file
-  stays, and the write is kept in `.seogo/local/conflicts/<op>/`: `base` (what it started
+- **Someone else's change wins.** When a wiki page is not what the write started from any more and both changed
+  different lines, saving puts them together (the audit entry has `merged: true` and, as `before`, what was in the file, so
+  `seogo commit` leaves the file to the person who changed it). Line ends stay as that person has them, and of two
+  `updated` days the later one counts. Until then reads show seogo's text. When both changed the same lines, when the page
+  was deleted, or when it is another kind of file, the file stays (no conflict marks are written into it), and the write is kept in `.seogo/local/conflicts/<op>/`: `base` (what it started
   from), `seogo` (what it wanted), `person` (what the file said), and `info.json`. Writes that
-  build on each other, and all files of one write, are kept together: a page move whose links someone else changed moves nothing. `seogo check`, `seogo doctor` and `seogo sync`
-  mention it; a folder that is dealt with can be deleted. A conflict does not stop a push.
+  build on each other, and all files of one write, are kept together: a page move moves nothing when one page it changes cannot be put together. `seogo check`, `seogo doctor` and `seogo sync`
+  mention it, `context_bundle` starts with a line about it, `wiki_page_get` of such a page has `conflict`, and the local config's
+  `[hooks] on_conflict` runs. A conflict does not stop a push.
+- **Settling it:** the tool `write_resolve` (`seogo call write_resolve`) lists the writes that were kept aside, with `op` shows the texts of one, and with
+  `keep` settles it: `person` leaves the files, `seogo` writes the kept texts, `text` writes the `text` you give, both put
+  together. The last two are writes like any other, only for wiki pages, and are refused when the page changed again
+  since. Nothing is deleted: the folder gets a `resolved.json` and is not mentioned any more.
 - **The wiki index and log** are written when the pages are saved, once for all of them: the index from the pages there are then,
   the log with one line per write in the order of the answers (more than 50 files at a time are saved in several steps, each in that
   order). A write that is kept aside is in neither. After a kill between the files and the note that they are saved, `wiki/log` may show the lines of

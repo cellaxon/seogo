@@ -132,6 +132,12 @@ fn now_nanos() -> u128 {
 
 impl Load {
     fn read(&mut self, path: &Path) -> Result<String, String> {
+        // made by this load: whatever was known of it before is older
+        if self.derived.contains(path)
+            && let Some(t) = self.new.files.get(path)
+        {
+            return t.text.clone().map(|t| t.to_string());
+        }
         let (From::Disk(_, changes) | From::Memory(_, changes)) = &self.from;
         match changes.get(path) {
             Some(Some(b)) => {

@@ -125,7 +125,7 @@ fn all_reads(fx: &common::Fx) -> Vec<(String, Value)> {
         ("node_search".into(), json!({"text": "superseded"})),
         ("node_get".into(), json!({"id": "wiki/pages/alpha"})),
         ("node_related".into(), json!({"id": "wiki/pages/alpha"})),
-        ("context_bundle".into(), json!({"case": "chat", "id": "0001", "text": "What does the delta plan say?"})),
+        ("context_bundle".into(), json!({"name": "wiki", "id": "Dev"})),
         ("wiki_page_get".into(), json!({"id": "wiki/pages/delta-plan"})),
     ];
     for p in ["Alpha", "Beta", "Gamma", "Delta Plan", "Delta", "wiki/index", "wiki/log"] {
@@ -135,9 +135,14 @@ fn all_reads(fx: &common::Fx) -> Vec<(String, Value)> {
         }
     }
     let ask = |(tool, args): (String, Value)| {
-        let (_, mut v, _) = call(fx, &tool, &args, &[]);
+        let (code, mut v, err) = call(fx, &tool, &args, &[]);
+        // this one was moved away
+        assert_eq!(code, i32::from(args["id"] == "wiki/pages/delta-plan"), "{tool} {args}: {v} {err}");
         for k in ["elapsed_ms", "snapshot_stale", "pending_changes", "snapshot_loaded_at", "load_ms"] {
             v.as_object_mut().map(|o| o.remove(k));
+        }
+        if let Some(t) = v.as_str() {
+            v = json!(t.lines().filter(|l| !l.starts_with("<!-- seogo: snapshot_stale")).collect::<Vec<_>>());
         }
         (format!("{tool} {args}"), v)
     };
@@ -149,6 +154,8 @@ fn all_reads(fx: &common::Fx) -> Vec<(String, Value)> {
 #[test]
 fn every_tool_sees_an_answered_page_as_if_it_were_in_its_file() {
     let fx = early();
+    let bundle = "\n[[bundles]]\nname = \"wiki\"\ntarget = \"room\"\n[[bundles.cases]]\npick = true\npick_docs = [\"wiki/pages/alpha.md\", \"wiki/pages/plans/delta-plan.md\", \"wiki/index.md\", \"wiki/log.md\"]\n";
+    fx.write("seogo.toml", &(fx.read("seogo.toml") + bundle));
     let (_s, _) = serve(&fx);
     let before = files(fx.root());
     let ok = |tool: &str, args: Value| {
@@ -185,7 +192,7 @@ fn the_wiki_reads_no_file_by_itself() {
     let (load, _) = load.split_once("\n}\n").unwrap();
     let rest = src.replace(load, "");
     for past in ["std::fs", "read_text(", "Plan::read", ".exists()", ".is_file()", ".is_dir()", "File::open", "&ws.root,", "&ws.root)"] {
-        let found: Vec<&str> = rest.lines().filter(|l| l.replace("ws.exists(", "").contains(past)).collect();
+        let found: Vec<&str> = rest.lines().filter(|l| l.replace("ws.exists(", "").replace("resolve::of_file(&ws.root,", "").contains(past)).collect();
         assert!(found.is_empty(), "{past}: {found:?}");
     }
 }
@@ -272,6 +279,176 @@ fn a_page_somebody_changed_meanwhile_stays_as_they_left_it() {
     assert_eq!(fx.read("wiki/pages/beta.md"), "# Beta\n\nBoth.\n");
 }
 
+const ALPHA: &str = "wiki/pages/alpha.md";
+
+/// A long page, a change of its first line that waits, and a person's change.
+fn both_change(ws: &Workspace, s: &Saver, person: impl Fn(&str) -> String) -> (String, String) {
+    let c = common::hr();
+    let base = "---\ntitle: Alpha\nupdated: 2026-01-01\n---\n\n# Alpha\n\nfirst\n\nmiddle\n\nlast\n";
+    std::fs::write(ws.root.join(ALPHA), base).unwrap();
+    wiki::page_update(ws, "Alpha", &base.replace("first", "FIRST"), &o(&c)).unwrap();
+    let mine = person(base);
+    std::fs::write(ws.root.join(ALPHA), &mine).unwrap();
+    assert_eq!(s.flush(ws, PATIENCE)["ok"], true);
+    let now = std::fs::read_to_string(ws.root.join(ALPHA)).unwrap();
+    assert!(!now.contains("<<<<"), "{now}");
+    (mine, now)
+}
+
+fn last_audit(root: &Path) -> Value {
+    serde_json::from_str(std::fs::read_to_string(root.join(".seogo/local/audit.jsonl")).unwrap().lines().last().unwrap()).unwrap()
+}
+
+#[test]
+fn changes_of_different_lines_come_together() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let today = seogo::util::today(ws.config().unwrap().settings.utc_offset_hours);
+    let (mine, now) = both_change(&ws, &s, |t| t.replace("last", "LAST").replace("2026-01-01", "2026-01-02"));
+    assert_eq!(now, format!("---\ntitle: Alpha\nupdated: {today}\n---\n\n# Alpha\n\nFIRST\n\nmiddle\n\nLAST\n"));
+    assert_eq!(wiki::page_get(&ws, "Alpha").unwrap()["text"], now);
+    // the entry says what was in the file: a commit leaves the person's change to them
+    let e = last_audit(fx.root());
+    let file = &e["files"][0];
+    assert_eq!((&e["merged"], &file["path"]), (&json!(true), &json!(ALPHA)));
+    assert_eq!((&file["before"], &file["after"]), (&json!(seogo::txn::sha256(mine.as_bytes())), &json!(seogo::txn::sha256(now.as_bytes()))));
+    // an editor that changes every line end
+    let (_, now) = both_change(&ws, &s, |t| t.replace('\n', "\r\n"));
+    assert!(now.contains("FIRST\r\n") && now.contains("last\r\n") && now.matches('\n').count() == now.matches("\r\n").count(), "{now:?}");
+    assert!(saver::conflicts(fx.root()).is_empty());
+}
+
+#[test]
+fn a_move_goes_on_when_a_linking_page_changed_elsewhere() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let c = common::hr();
+    wiki::page_update(&ws, "Beta", "# Beta\n\nFirst line.\n\nSee [a](alpha.md).\n", &o(&c)).unwrap();
+    wiki::page_move(&ws, "Alpha", &PageMove { dir: Some("plans"), ..Default::default() }, &o(&c)).unwrap();
+    wiki::page_update_with(
+        &ws,
+        "Beta",
+        &PageEdit { text: "First line.\n\nSee [a](plans/alpha.md).\n\nMore.\n", expect_sha: None, body_only: true, refresh_updated: true },
+        &o(&c),
+    )
+    .unwrap();
+    let s = s.unwrap();
+    // beta.md is not what the first write started from, except in its heading
+    fx.write("wiki/pages/beta.md", &format!("{}\nBy hand.\n", fx.read("wiki/pages/beta.md").replace("# Beta\n", "# Beta\n\nBy hand.\n")));
+    let f = s.flush(&ws, PATIENCE);
+    // its only text line was replaced: that is a conflict, and nothing of the move is there
+    assert_eq!((&f["set_aside"], fx.root().join(ALPHA).exists(), fx.root().join("wiki/pages/plans").exists()), (&json!(3), true, false), "{f}");
+    // on a page with more lines it is not
+    fx.write("wiki/pages/beta.md", "# Beta\n\nFirst line.\n\nSee [a](alpha.md).\n\nLast line.\n");
+    wiki::page_move(&ws, "Alpha", &PageMove { dir: Some("plans"), ..Default::default() }, &o(&c)).unwrap();
+    fx.write("wiki/pages/beta.md", "# Beta\n\nBy hand.\n\nSee [a](alpha.md).\n\nLast line.\n");
+    let f = s.flush(&ws, PATIENCE);
+    assert_eq!((&f["ok"], &f["saved"], &f["set_aside"]), (&json!(true), &json!(1), &Value::Null), "{f}");
+    assert_eq!(fx.read("wiki/pages/beta.md"), "# Beta\n\nBy hand.\n\nSee [a](plans/alpha.md).\n\nLast line.\n");
+    assert!(!fx.root().join(ALPHA).exists() && fx.read("wiki/index.md").contains("pages/plans/alpha.md"));
+}
+
+fn settle(ws: &Workspace, op: Option<&str>, keep: Option<&str>, text: Option<&str>) -> Result<Value, String> {
+    let c = common::hr();
+    seogo::resolve::resolve(ws, op, keep, text, &o(&c))
+}
+
+#[test]
+fn a_write_that_was_kept_aside_is_settled_in_one_of_three_ways() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let conflict = || {
+        let (mine, now) = both_change(&ws, &s, |t| t.replace("first", "erste"));
+        assert_eq!(mine, now);
+        let page = wiki::page_get(&ws, "Alpha").unwrap();
+        assert_eq!((&page["text"], &page["conflict"]["actor"]), (&json!(mine), &json!("tester")));
+        page["conflict"]["op"].as_str().unwrap().to_string()
+    };
+    assert_eq!(settle(&ws, None, None, None).unwrap()["count"], 0);
+
+    let op = conflict();
+    let list = settle(&ws, None, None, None).unwrap();
+    assert_eq!((&list["count"], &list["conflicts"][0]["op"]), (&json!(1), &json!(op)), "{list}");
+    let shown = settle(&ws, Some(&op), None, None).unwrap();
+    let f = shown["files"].as_array().unwrap().iter().find(|f| f["path"] == ALPHA).unwrap();
+    assert!(
+        f["base"].as_str().unwrap().contains("first") && f["seogo"].as_str().unwrap().contains("FIRST") && f["person"].as_str().unwrap().contains("erste"),
+        "{f}"
+    );
+    assert!(settle(&ws, Some(&op), Some("text"), None).is_err() && settle(&ws, Some("nope"), None, None).is_err());
+    let v = settle(&ws, Some(&op), Some("person"), None).unwrap();
+    assert_eq!((&v["ok"], &v["resolved"]), (&json!(true), &json!(op)));
+    assert!(fx.read(ALPHA).contains("erste") && wiki::page_get(&ws, "Alpha").unwrap()["conflict"].is_null());
+    assert!(settle(&ws, Some(&op), Some("person"), None).unwrap_err().contains("settled"));
+    assert!(fx.root().join(".seogo/local/conflicts").join(&op).join("info.json").is_file(), "nothing is deleted");
+
+    let op = conflict();
+    let v = settle(&ws, Some(&op), Some("seogo"), None).unwrap();
+    assert_eq!((&v["status"], &v["resolved"]), (&json!("accepted"), &json!(op)), "{v}");
+    assert!(wiki::page_get(&ws, "Alpha").unwrap()["text"].as_str().unwrap().contains("FIRST"));
+    assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    assert!(fx.read(ALPHA).contains("FIRST") && fx.read("wiki/log.md").contains(&op) && fx.read("wiki/index.md").contains("[Alpha](pages/alpha.md)"));
+    assert_eq!(last_audit(fx.root())["tool"], "write_resolve");
+
+    let op = conflict();
+    fx.write(ALPHA, "# Alpha\n\nAgain by hand.\n");
+    assert!(settle(&ws, Some(&op), Some("seogo"), None).unwrap_err().starts_with("conflict: "));
+    settle(&ws, Some(&op), Some("person"), None).unwrap();
+
+    let op = conflict();
+    let both = "# Alpha\n\nerste FIRST\n";
+    settle(&ws, Some(&op), Some("text"), Some(both)).unwrap();
+    s.flush(&ws, PATIENCE);
+    assert_eq!(fx.read(ALPHA), both);
+    assert!(saver::conflicts(fx.root()).is_empty());
+}
+
+#[test]
+fn a_page_somebody_deleted_or_made_first_is_theirs() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let c = common::hr();
+    wiki::page_update(&ws, "Beta", "# Beta\n\nNew.\n", &o(&c)).unwrap();
+    wiki::page_create(&ws, "Delta Plan", "Ours.", None, &o(&c)).unwrap();
+    std::fs::remove_file(fx.root().join("wiki/pages/beta.md")).unwrap();
+    fx.write("wiki/pages/delta-plan.md", "# Theirs\n");
+    let s = s.unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["set_aside"], 2);
+    assert!(!fx.root().join("wiki/pages/beta.md").exists());
+    assert_eq!(fx.read("wiki/pages/delta-plan.md"), "# Theirs\n");
+    // a page can come back this way
+    let list = settle(&ws, None, None, None).unwrap();
+    let op = list["conflicts"].as_array().unwrap().iter().find(|c| c["tool"] == "wiki_page_update").unwrap()["op"].as_str().unwrap().to_string();
+    settle(&ws, Some(&op), Some("seogo"), None).unwrap();
+    s.flush(&ws, PATIENCE);
+    assert_eq!(fx.read("wiki/pages/beta.md"), "# Beta\n\nNew.\n");
+}
+
+/// Everybody who should know of a conflict is told.
+#[test]
+fn a_conflict_is_told() {
+    let fx = early();
+    let told = fx.dir.path().join("told.txt");
+    let (file, text) = local(&fx);
+    std::fs::write(&file, format!("{text}\n[hooks]\non_conflict = {}\n", touch(&told))).unwrap();
+    let (_s, _) = serve(&fx);
+    let bundle = || call(&fx, "context_bundle", &json!({"name": "room", "id": "Dev"}), &[]).1.to_string();
+    assert!(!bundle().contains("write_resolve"));
+    call(&fx, "wiki_page_update", &hr(&fx, json!({"id": "Gamma", "text": "# Gamma\n\nOurs.\n"})), &[]);
+    fx.write("wiki/pages/gamma.md", "# Gamma\n\nTheirs.\n");
+    call(&fx, "workspace_flush", &json!({}), &[]);
+    wait_for(&told);
+    let text = bundle();
+    assert!(text.contains("wiki/pages/gamma.md. `write_resolve`"), "{text}");
+    let (_, v, _) = call(&fx, "write_resolve", &hr(&fx, json!({})), &[]);
+    assert_eq!(v["count"], 1, "{v}");
+    let (code, v, _) = call(&fx, "write_resolve", &hr(&fx, json!({"op": v["conflicts"][0]["op"], "keep": "person"})), &[]);
+    assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+    assert!(!bundle().contains("write_resolve"));
+}
+
 #[test]
 fn a_page_another_process_wrote_is_in_the_index() {
     let fx = common::fixture();
@@ -335,22 +512,26 @@ fn a_write_that_cannot_wait_comes_after_those_that_do() {
 fn a_hook_runs_when_the_page_is_in_its_file() {
     let fx = early();
     let told = fx.dir.path().join("told.txt");
-    let place = told.to_string_lossy().replace('\\', "/");
-    let argv = if cfg!(windows) {
-        json!(["cmd", "/c", format!("echo hook>>{}", place.replace('/', "\\"))])
-    } else {
-        json!(["sh", "-c", format!("echo hook >> '{place}'")])
-    };
     let (file, text) = local(&fx);
-    std::fs::write(&file, format!("{text}\n[hooks]\non_change = {argv}\n")).unwrap();
+    std::fs::write(&file, format!("{text}\n[hooks]\non_change = {}\n", touch(&told))).unwrap();
     let (_s, _) = serve(&fx);
     let (code, v, err) = call(&fx, "wiki_page_create", &page(&fx, "Delta Plan"), &[]);
     assert_eq!((code, &v["status"]), (0, &json!("accepted")), "{v} {err}");
     std::thread::sleep(Duration::from_millis(500));
     assert!(!told.exists(), "before it is saved");
     call(&fx, "workspace_flush", &json!({}), &[]);
+    wait_for(&told);
+}
+
+/// A hook that makes this file.
+fn touch(file: &Path) -> Value {
+    let f = file.to_string_lossy();
+    if cfg!(windows) { json!(["cmd", "/c", format!("echo hook>>{}", f.replace('/', "\\"))]) } else { json!(["sh", "-c", format!("echo hook >> '{f}'")]) }
+}
+
+fn wait_for(file: &Path) {
     let end = std::time::Instant::now() + Duration::from_secs(20);
-    while !told.exists() {
+    while !file.exists() {
         assert!(std::time::Instant::now() < end, "the hook did not run");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -482,4 +663,94 @@ fn after_the_kill() {
     s.stop(&ws, PATIENCE);
     // a line for each write; a move is one more
     println!("\nwiki {}", log.iter().filter(|l| l.starts_with("- ")).count());
+}
+
+/// The process that is killed while it keeps a write aside, or while it settles
+/// that.
+#[test]
+fn killed_in_a_conflict() {
+    let (Ok(root), Ok(point)) = (std::env::var(ROOT), std::env::var(POINT)) else { return };
+    let root = PathBuf::from(root);
+    seogo::local::isolate_state(root.parent().unwrap().join("state"));
+    let (ws, s) = open(&root, true);
+    let s = s.unwrap();
+    let (point, at) = point.split_once('@').unwrap();
+    let c = common::hr();
+    wiki::page_update(&ws, "Beta", "# Beta\n\nOurs.\n", &o(&c)).unwrap();
+    std::fs::write(root.join("wiki/pages/beta.md"), "# Beta\n\nTheirs.\n").unwrap();
+    println!("\nanswered 1");
+    if at == "aside" {
+        fault::die_at(point);
+    }
+    s.flush(&ws, PATIENCE);
+    // the round is over a moment after what it saved
+    std::thread::sleep(Duration::from_millis(if at == "aside" { 20_000 } else { 300 }));
+    let list = settle(&ws, None, None, None).unwrap();
+    if at == "answer" {
+        fault::die_at(point);
+    }
+    settle(&ws, list["conflicts"][0]["op"].as_str(), Some("seogo"), None).unwrap();
+    println!("answered 2");
+    fault::die_at(point);
+    s.flush(&ws, PATIENCE);
+    std::thread::sleep(Duration::from_secs(20));
+}
+
+#[test]
+fn a_kill_in_a_conflict_loses_no_text() {
+    let aside = ["save_begin", "save_files", "save_answers", "save_noted"].map(|p| (p, "aside"));
+    let answer = ["log_half", "log_synced", "accepted", "resolve_mark"].map(|p| (p, "answer"));
+    let save = ["save_begin", "txn_audited", "txn_renaming", "txn_committed", "save_files", "save_answers", "save_noted"].map(|p| (p, "save"));
+    let all: Vec<(&str, &str)> = aside.into_iter().chain(answer).chain(save).collect();
+    for some in all.chunks(5) {
+        std::thread::scope(|t| {
+            for (point, at) in some {
+                t.spawn(move || {
+                    let fx = common::fixture();
+                    let child = |test: &str| {
+                        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+                        c.args(["--exact", test, "--nocapture", "--test-threads=1"]).env(ROOT, fx.root()).env(POINT, format!("{point}@{at}"));
+                        let o = c.output().unwrap();
+                        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
+                    };
+                    let (whole, said) = child("killed_in_a_conflict");
+                    assert!(!whole && !said.contains("panicked") && said.contains("answered 1"), "{point}@{at}: {said}");
+                    assert_eq!(said.contains("answered 2"), *at == "save", "{point}@{at}: {said}");
+                    let (whole, said) = child("after_the_conflict");
+                    assert!(whole && said.contains("all is well"), "{point}@{at}: {said}");
+                });
+            }
+        });
+    }
+}
+
+#[test]
+fn after_the_conflict() {
+    let (Ok(root), Ok(point)) = (std::env::var(ROOT), std::env::var(POINT)) else { return };
+    let root = PathBuf::from(root);
+    seogo::local::isolate_state(root.parent().unwrap().join("state"));
+    let (ws, s) = open(&root, true);
+    let s = s.unwrap();
+    let page = || std::fs::read_to_string(root.join("wiki/pages/beta.md")).unwrap();
+    let (theirs, ours) = ("# Beta\n\nTheirs.\n", "# Beta\n\nOurs.\n");
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    let left = saver::conflicts(&root);
+    if point.ends_with("@aside") || point.starts_with("log_half") {
+        // the file is the person's, and the other text is in one folder
+        assert_eq!((page().as_str(), left.len()), (theirs, 1));
+    } else {
+        assert_eq!(page(), ours);
+        // marked as settled, unless it was killed before that
+        assert_eq!(left.len(), usize::from(point.ends_with("@answer")), "{point}");
+    }
+    // whoever got no answer asks again
+    if let Some(op) = settle(&ws, None, None, None).unwrap()["conflicts"][0]["op"].as_str() {
+        settle(&ws, Some(op), Some("seogo"), None).unwrap();
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    }
+    assert_eq!((page().as_str(), saver::conflicts(&root).len()), (ours, 0));
+    let log = std::fs::read_to_string(root.join("wiki/log.md")).unwrap();
+    assert_eq!((log.matches(" resolve [Beta]").count(), log.matches(" update [Beta]").count()), (1, 0), "{log}");
+    assert!(seogo::txn::leftovers(&root).is_empty());
+    println!("\nall is well");
 }

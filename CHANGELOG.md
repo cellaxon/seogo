@@ -13,6 +13,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo flush` and the tool `workspace_flush` (listed only with this setting) save what waits now. `seogo commit`, `seogo sync` and
   every command that writes do so by themselves. What cannot be saved makes `commit` and `sync` end with exit code 1;
   `sync` then stops before the pull.
+- When someone else changed a wiki page meanwhile, changes of different lines are put together. For the same lines their file stays,
+  and seogo's text is kept aside until the new tool `write_resolve` (listed only with this setting or when there is one) settles it.
+  The local config's `[hooks] on_conflict` can tell somebody.
 - Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.

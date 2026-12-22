@@ -287,7 +287,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     match crate::saver::conflicts(&root).len() {
         0 => {}
         n => {
-            warnings.push(format!("{n} conflict(s) of answered writes with someone else's changes wait in .seogo/local/conflicts/; they are not in the files"))
+            warnings.push(format!("{n} conflict(s) of answered writes with someone else's changes wait in .seogo/local/conflicts/; they are not in the files (write_resolve settles them)"))
         }
     }
     let note = commit["memory_export"]["auto_included"].as_str().map(String::from);
