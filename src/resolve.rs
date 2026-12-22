@@ -37,8 +37,8 @@ fn find(root: &Path, op: &str) -> Result<(PathBuf, Value), String> {
 
 /// What a read of this file says about a write that is kept aside.
 pub fn of_file(root: &Path, path: &str) -> Option<Value> {
-    let all = saver::conflicts(root).into_iter().map(|d| info(&d)).filter(|i| files(i).any(|f| f["path"] == path));
-    let last = all.last()?["writes"].as_array()?.last()?.clone();
+    let mut all = saver::conflicts(root).into_iter().map(|d| info(&d)).filter(|i| files(i).any(|f| f["path"] == path));
+    let last = all.next_back()?["writes"].as_array()?.last()?.clone();
     Some(json!({"op": last["op"], "actor": last["actor"], "at": last["at"]}))
 }
 
