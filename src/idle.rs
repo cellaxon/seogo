@@ -174,6 +174,12 @@ impl Scheduler {
         self.active.load(Ordering::SeqCst) == 0 && self.last_call.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= self.settings.quiet
     }
 
+    /// How long no call has run (None: one runs now).
+    pub fn quiet_for(&self) -> Option<Duration> {
+        let last = self.last_call.lock().unwrap_or_else(|e| e.into_inner()).elapsed();
+        (self.active.load(Ordering::SeqCst) == 0).then_some(last)
+    }
+
     /// Add a job; the scheduler thread starts with the first one.
     pub fn register(self: &Arc<Self>, job: Arc<dyn IdleJob>) {
         self.jobs.lock().unwrap_or_else(|e| e.into_inner()).push((job, Instant::now()));

@@ -59,6 +59,15 @@ impl Gate {
         self.step(REFUSED)
     }
 
+    /// Accept the request, unless its time is up or its wait was ended.
+    pub(crate) fn accept(&self) -> Result<(), String> {
+        if self.state.load(Ordering::SeqCst) != ACCEPTED && (Instant::now() >= self.until || !self.step(ACCEPTED)) {
+            self.refuse();
+            return Err(self.error());
+        }
+        Ok(())
+    }
+
     /// The answer to a request refused by the time limit.
     pub fn error(&self) -> String {
         not_accepted(&format!("the write could not start within {:.1}s (files, a lock or the first load are slow)", self.limit.as_secs_f64()))
@@ -126,7 +135,7 @@ pub(crate) fn aside<T>(f: impl FnOnce() -> T) -> T {
     crate::inputs::until(None, f)
 }
 
-fn gate() -> Option<Arc<Gate>> {
+pub(crate) fn gate() -> Option<Arc<Gate>> {
     GATE.with(|g| g.borrow().clone())
 }
 
@@ -156,13 +165,7 @@ pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {
 /// right before the first file changes.
 pub(crate) fn begin() -> Result<(), String> {
     txn::fault::run("accept");
-    match gate() {
-        Some(g) if g.state.load(Ordering::SeqCst) != ACCEPTED && (Instant::now() >= g.until || !g.step(ACCEPTED)) => {
-            g.refuse();
-            Err(g.error())
-        }
-        _ => Ok(()),
-    }
+    gate().map_or(Ok(()), |g| g.accept())
 }
 
 fn with_op<T>(f: impl FnOnce(&mut Op) -> T) -> Option<T> {

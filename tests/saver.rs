@@ -1,0 +1,381 @@
+//! Writes that are answered first and saved later: nothing answered is lost and
+//! nothing is saved twice, wherever the process is killed.
+
+mod common;
+
+use seogo::accept_log::{Accept, FileOp, Request, read};
+use seogo::accept_place;
+use seogo::requests::{self, Start};
+use seogo::saver::{self, No, PATIENCE, Saver, Settings};
+use seogo::store::Workspace;
+use seogo::txn::{self, fault};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const LONG: Duration = Duration::from_secs(3600);
+const LIST: &str = "list.jsonl";
+
+fn later() -> Settings {
+    Settings { quiet: LONG, max_delay: LONG, dir: None }
+}
+
+fn workspace(root: &Path) -> Arc<Workspace> {
+    std::fs::create_dir_all(root).unwrap();
+    std::fs::write(root.join("seogo.toml"), "schema_version = 1\n[write]\naudit_log = \"audit.jsonl\"\n").unwrap();
+    open(root)
+}
+
+fn open(root: &Path) -> Arc<Workspace> {
+    Arc::new(Workspace::open(root, None).unwrap())
+}
+
+fn request(op: &str) -> requests::Request {
+    requests::Request::new(&format!("request-{op}"), "test_write", &Map::new()).unwrap()
+}
+
+fn write(op: &str, files: Vec<FileOp>) -> Accept {
+    let r = request(op);
+    Accept {
+        op: op.into(),
+        // the number is remembered for days from here on
+        at: seogo::util::now_rfc3339(),
+        date: "2026-01-05".into(),
+        request: Some(Request { id: r.id, hash: r.hash }),
+        tool: "test_write".into(),
+        room: "Build".into(),
+        actor: "ada".into(),
+        targets: vec!["a".into()],
+        confirm: None,
+        files,
+        answer: json!({"ok": true, "op": op}),
+    }
+}
+
+fn put(path: &str, before: Option<&str>, after: &str) -> FileOp {
+    FileOp::Put { path: path.into(), before: before.map(String::from), after: after.into() }
+}
+
+fn line(line: &str) -> FileOp {
+    FileOp::Line { path: LIST.into(), line: line.into() }
+}
+
+fn text(root: &Path, rel: &str) -> Option<String> {
+    std::fs::read_to_string(root.join(rel)).ok()
+}
+
+/// The audit entries of writes that are in place.
+fn audit(root: &Path) -> Vec<Value> {
+    let all: Vec<Value> = text(root, "audit.jsonl").unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let back: Vec<Value> = all.iter().filter(|e| e["rolled_back"] == true).map(|e| e["txn"].clone()).collect();
+    all.into_iter().filter(|e| e["op"].is_string() && !back.contains(&e["txn"])).collect()
+}
+
+fn ops(root: &Path) -> Vec<String> {
+    audit(root).iter().map(|e| e["op"].as_str().unwrap().into()).collect()
+}
+
+fn sha(t: &str) -> Value {
+    json!(txn::sha256(t.as_bytes()))
+}
+
+fn repeated(ws: &Workspace, op: &str) -> Option<Value> {
+    match requests::start(ws, &request(op)).unwrap() {
+        Start::Done(a) => Some(serde_json::from_str(&a).unwrap()),
+        Start::Run(_) => None,
+    }
+}
+
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !f() {
+        assert!(Instant::now() < end, "no {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn an_answered_write_is_seen_at_once_and_saved_when_asked() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    std::fs::write(root.join("a.md"), "one\n").unwrap();
+    std::fs::write(root.join("gone.md"), "x").unwrap();
+    let s = Saver::start(&ws, later(), true).unwrap();
+    let from = s.number();
+    let n = s.accept(from, write("1", vec![put("a.md", Some("one\n"), "two\n"), line("{\"n\":1}")])).unwrap();
+    // it was planned without the first one
+    assert_eq!(s.accept(from, write("x", vec![put("a.md", Some("one\n"), "other\n")])), Err(No::Again));
+    assert_eq!(s.number(), n);
+    s.accept(n, write("2", vec![put("a.md", Some("two\n"), "three\n"), line("{\"n\":2}")])).unwrap();
+    s.accept(n, write("3", vec![FileOp::Remove { path: "gone.md".into(), before: "x".into() }, put("new/b.md", None, "b")])).unwrap();
+    assert_eq!(ws.read_file("a.md").unwrap().unwrap(), b"three\n");
+    assert_eq!(ws.read_file("gone.md").unwrap(), None);
+    assert_eq!(text(root, "a.md").unwrap(), "one\n");
+    let st = s.status(root);
+    assert_eq!((&st["state"], &st["waiting"], &st["accepting"]), (&json!("waiting"), &json!(3), &json!(true)));
+    // the same request again gets the same answer; another with its number does not
+    let again = repeated(&ws, "1").unwrap();
+    assert_eq!((&again["op"], &again["repeated"]), (&json!("1"), &json!(true)));
+    let other = requests::Request::with_hash("request-1", "test_write", "0".into()).unwrap();
+    assert!(requests::start(&ws, &other).err().unwrap().starts_with(requests::REUSED));
+
+    let r = s.flush(&ws, PATIENCE);
+    assert_eq!(r, json!({"ok": true, "saved": 3, "left": 0, "conflicts": 0}));
+    assert_eq!(text(root, "a.md").unwrap(), "three\n");
+    assert_eq!(text(root, LIST).unwrap(), "{\"n\":1}\n{\"n\":2}\n");
+    assert_eq!((text(root, "gone.md"), text(root, "new/b.md").as_deref()), (None, Some("b")));
+    // one entry per write, each from what the one before left
+    let a = audit(root);
+    assert_eq!(ops(root), ["1", "2", "3"]);
+    assert_eq!((&a[0]["files"][0]["before"], &a[0]["files"][0]["after"]), (&sha("one\n"), &sha("two\n")));
+    assert_eq!((&a[1]["files"][0]["before"], &a[1]["files"][0]["after"]), (&sha("two\n"), &sha("three\n")));
+    assert_eq!(a[0]["files"][1]["after"], a[1]["files"][1]["before"]);
+    assert_eq!((&a[0]["request_id"], &a[0]["room"], a[0]["accepted_at"].as_str() <= a[0]["time"].as_str()), (&json!("request-1"), &json!("Build"), true));
+    assert_eq!(repeated(&ws, "1").unwrap()["op"], "1");
+    assert_eq!(s.status(root)["state"], "ok");
+
+    // a stop without anything left takes the mark away, and nothing is accepted
+    s.stop(&ws, PATIENCE);
+    assert_eq!(accept_place::mark(root).unwrap(), None);
+    assert!(matches!(s.accept(s.number(), write("4", vec![])), Err(No::Closed(_) | No::Unknown(_))));
+}
+
+#[test]
+fn it_is_saved_after_a_quiet_time_or_at_the_latest_after_the_delay() {
+    common::isolate_state();
+    for busy in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let ws = workspace(d.path());
+        let short = Duration::from_millis(300);
+        let settings = if busy { Settings { max_delay: short, ..later() } } else { Settings { quiet: short, ..later() } };
+        let _call = busy.then(|| ws.scheduler().call_guard());
+        let s = Saver::start(&ws, settings, true).unwrap();
+        s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+        assert_eq!(text(d.path(), "a.md"), None);
+        wait_for("saved file", || s.status(d.path())["waiting"] == 0);
+        assert_eq!(text(d.path(), "a.md").unwrap(), "a");
+        s.stop(&ws, PATIENCE);
+    }
+}
+
+#[test]
+fn what_somebody_else_wrote_stays_and_the_accepted_text_is_kept_aside() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    std::fs::write(root.join("a.md"), "one").unwrap();
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![put("a.md", Some("one"), "two"), put("b.md", None, "b")])).unwrap();
+    // tied to the first by b.md; never half of it
+    s.accept(1, write("2", vec![put("b.md", Some("b"), "bb"), put("c.md", None, "c")])).unwrap();
+    s.accept(2, write("3", vec![put("d.md", None, "d")])).unwrap();
+    // somebody writes the same text as seogo: nothing to do, and no write of seogo
+    s.accept(3, write("4", vec![put("e.md", None, "e")])).unwrap();
+    std::fs::write(root.join("e.md"), "e").unwrap();
+    std::fs::write(root.join("a.md"), "mine").unwrap();
+    let r = s.flush(&ws, PATIENCE);
+    assert_eq!(r, json!({"ok": true, "saved": 2, "left": 0, "set_aside": 2, "conflicts": 1}));
+    assert!(!saver::holds_back_push(&r));
+    assert_eq!(text(root, "a.md").unwrap(), "mine");
+    assert_eq!((text(root, "b.md"), text(root, "c.md"), text(root, "d.md").as_deref()), (None, None, Some("d")));
+    assert_eq!(ops(root), ["3"]);
+    // everybody sees the file as it is again
+    assert_eq!(ws.read_file("a.md").unwrap().unwrap(), b"mine");
+    let kept = &saver::conflicts(root)[0];
+    let info: Value = serde_json::from_slice(&std::fs::read(kept.join("info.json")).unwrap()).unwrap();
+    assert_eq!((info["writes"].as_array().unwrap().len(), &info["files"][0]["path"]), (2, &json!("a.md")));
+    let file = |kind: &str| std::fs::read_to_string(kept.join(info["files"][0][kind].as_str().unwrap())).unwrap();
+    assert_eq!((file("base"), file("seogo"), file("person")), ("one".into(), "two".into(), "mine".into()));
+    assert_eq!(s.status(root)["state"], "conflict");
+    // it was answered: the same request does not write it again
+    assert_eq!(repeated(&ws, "1").unwrap()["op"], "1");
+    s.stop(&ws, PATIENCE);
+}
+
+#[test]
+fn one_blocked_file_does_not_hold_up_the_others() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    // a folder is where the file should go
+    std::fs::create_dir_all(root.join("a.md/x")).unwrap();
+    s.accept(0, write("1", vec![put("a.md", None, "a"), line("1")])).unwrap();
+    s.accept(1, write("2", vec![put("b.md", None, "b"), line("2")])).unwrap();
+    let r = s.flush(&ws, Duration::from_millis(1500));
+    assert_eq!((&r["ok"], &r["saved"], &r["left"], &r["failed"][0]["op"]), (&json!(false), &json!(1), &json!(1), &json!("1")), "{r}");
+    assert!(saver::holds_back_push(&r));
+    assert_eq!((text(root, "b.md").as_deref(), text(root, LIST).as_deref()), (Some("b"), Some("2\n")));
+    // the reason is gone: it is saved by itself
+    std::fs::remove_dir_all(root.join("a.md")).unwrap();
+    wait_for("retry", || s.status(root)["waiting"] == 0);
+    assert_eq!((text(root, "a.md").as_deref(), text(root, LIST).as_deref()), (Some("a"), Some("2\n1\n")));
+    assert_eq!(ops(root), ["2", "1"]);
+    s.stop(&ws, PATIENCE);
+}
+
+#[test]
+fn a_merge_of_a_person_puts_saving_off() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let ok = std::process::Command::new("git").args(["init", "-q"]).current_dir(root).status().unwrap().success();
+    assert!(ok);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+    std::fs::write(root.join(".git/MERGE_HEAD"), "0\n").unwrap();
+    let r = s.flush(&ws, PATIENCE);
+    assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("a merge is in progress"), "{r}");
+    assert_eq!((text(root, "a.md"), &s.status(root)["state"]), (None, &json!("waiting")));
+    std::fs::remove_file(root.join(".git/MERGE_HEAD")).unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    assert_eq!(text(root, "a.md").unwrap(), "a");
+    s.stop(&ws, PATIENCE);
+}
+
+#[test]
+fn a_write_nobody_looks_after_is_not_written_past() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+    // its owner is there and will save it
+    drop(txn::write_lock(root).unwrap());
+    // the time is over before it is saved
+    std::fs::create_dir_all(root.join("a.md/x")).unwrap();
+    s.stop(&ws, Duration::from_millis(300));
+    drop((s, ws));
+    let e = txn::write_lock(root).err().unwrap();
+    assert!(e.contains("seogo flush"), "{e}");
+    std::fs::remove_dir_all(root.join("a.md")).unwrap();
+    // the next process saves it without a server, then writes
+    let ws = open(root);
+    assert_eq!(Saver::absorb(&ws, PATIENCE).unwrap().unwrap()["ok"], true);
+    assert_eq!(text(root, "a.md").unwrap(), "a");
+    assert_eq!(Saver::absorb(&ws, PATIENCE).unwrap(), None);
+    drop(txn::write_lock(root).unwrap());
+}
+
+// ---------------------------------------------------------------- killed
+
+const ROOT: &str = "SEOGO_TEST_SAVER_ROOT";
+const POINT: &str = "SEOGO_TEST_SAVER_POINT";
+
+/// The process that is killed. Prints a line for each answer.
+#[test]
+fn killed_child() {
+    let (Ok(root), Ok(point)) = (std::env::var(ROOT), std::env::var(POINT)) else { return };
+    let root = PathBuf::from(root);
+    seogo::local::isolate_state(root.parent().unwrap().join("state"));
+    let ws = open(&root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    let first = write("1", vec![put("a.md", Some("one\n"), "two\n"), put("new/b.md", None, "b"), line("1")]);
+    if point.starts_with("log_") || point == "accepted" {
+        fault::die_at(&point);
+    }
+    s.accept(0, first).unwrap();
+    println!("answered 1");
+    s.accept(1, write("2", vec![put("a.md", Some("two\n"), "three\n"), line("2")])).unwrap();
+    println!("answered 2");
+    if point == "answered" {
+        std::process::abort();
+    }
+    fault::die_at(&point);
+    s.flush(&ws, PATIENCE);
+    // the last points are after the last answer
+    std::thread::sleep(Duration::from_secs(20));
+}
+
+#[test]
+fn a_kill_at_any_point_loses_nothing_and_saves_nothing_twice() {
+    // in the order they are reached; see design table in docs/write-guarantees.md
+    let points = [
+        "log_half",
+        "log_synced",
+        "accepted",
+        "answered",
+        "save_begin",
+        "txn_staging",
+        "txn_audited",
+        "txn_renaming",
+        "txn_committed",
+        "save_files",
+        "save_answers",
+        "save_noted",
+    ];
+    std::thread::scope(|t| {
+        for p in points {
+            t.spawn(move || killed_at(p));
+        }
+    });
+}
+
+fn killed_at(point: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("ws");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("seogo.toml"), "schema_version = 1\n[write]\naudit_log = \"audit.jsonl\"\n").unwrap();
+    std::fs::write(root.join("a.md"), "one\n").unwrap();
+    let child = |point: &str, test: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", test, "--nocapture", "--test-threads=1"]).env(ROOT, &root).env(POINT, point);
+        c.output().unwrap()
+    };
+    let out = child(point, "killed_child");
+    assert!(!out.status.success(), "{point}: it was not killed");
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!said.contains("panicked") && !String::from_utf8_lossy(&out.stderr).contains("panicked"), "{point}: {said}");
+    // what comes after runs in a process of its own: the state folder is this one's
+    let out = child(point, "after_the_kill");
+    assert!(out.status.success(), "{point}: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let after = String::from_utf8_lossy(&out.stdout).to_string();
+    for op in ["1", "2"] {
+        let answered = said.contains(&format!("answered {op}"));
+        assert!(!answered || after.contains(&format!("saved {op}")), "{point}: answered write {op} is lost");
+    }
+}
+
+/// The process after the killed one: it must find everything that was answered.
+#[test]
+fn after_the_kill() {
+    let (Ok(root), Ok(point)) = (std::env::var(ROOT), std::env::var(POINT)) else { return };
+    let root = PathBuf::from(root);
+    let state = seogo::local::isolate_state(root.parent().unwrap().join("state"));
+    let ws = open(&root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    // before anything is saved: whatever counts is visible
+    let seen = String::from_utf8(ws.read_file("a.md").unwrap().unwrap()).unwrap();
+    let count = ["one\n", "two\n", "three\n"].iter().position(|t| *t == seen).unwrap();
+    let want = match point.as_str() {
+        "log_half" => 0,
+        "log_synced" | "accepted" => 1,
+        _ => 2,
+    };
+    assert_eq!(count, want, "the writes that count");
+    // the callers ask again, before and after
+    for round in 0..2 {
+        for n in 1..=2 {
+            let r = repeated(&ws, &n.to_string());
+            assert_eq!(r.map(|r| r["op"].clone()), (n <= count).then(|| json!(n.to_string())), "round {round}");
+        }
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    }
+    assert_eq!(text(&root, "a.md").unwrap(), ["one\n", "two\n", "three\n"][count]);
+    assert_eq!(text(&root, LIST).unwrap_or_default(), ["", "1\n", "1\n2\n"][count]);
+    assert_eq!(text(&root, "new/b.md").is_some(), count > 0);
+    assert_eq!(ops(&root), &["1", "2"][..count]);
+    assert!(saver::conflicts(&root).is_empty() && txn::leftovers(&root).is_empty());
+    s.stop(&ws, PATIENCE);
+    let log = std::fs::read_dir(state.join("state/accepted")).unwrap().next().unwrap().unwrap().path();
+    assert!(read(&log).unwrap().writes.iter().all(|w| w.done.is_some()));
+    // the last thing to be done; a panic above must not look like it
+    (1..=count).for_each(|n| println!("saved {n}"));
+}

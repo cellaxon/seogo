@@ -221,6 +221,19 @@ pub fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// When this PC started, in seconds since 1970, where a rename that was on
+/// disk can be gone after a power failure (None: not here).
+pub(crate) fn booted() -> Option<i64> {
+    #[cfg(windows)]
+    {
+        // SAFETY: a call without arguments that reads a counter
+        let up = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+        Some(now_secs() - (up / 1000) as i64)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
 /// Today as YYYY-MM-DD at the given UTC offset.
 pub fn today(offset_hours: i32) -> String {
     let secs = now_secs() + offset_hours as i64 * 3600;
