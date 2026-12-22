@@ -700,6 +700,7 @@ empty config; an invalid one is a `check` error.
 |---|---|---|---|
 | `on_commit` | array of strings | `[]` | After a scheduled commit; the result JSON is in `SEOGO_COMMIT_RESULT`. |
 | `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. Also for writes that `seogo call` and `seogo memory add` hand to the server; without a server, or with `--direct`, they run no hooks. |
+| `on_conflict` | array of strings | `[]` | When an [answered write](write-guarantees.md#writes-that-are-answered-first) was kept aside because someone else changed the same lines; a summary JSON (`op`, `tool`, `room`, `actor`, `at`, `files`) is in `SEOGO_CONFLICT`. An older seogo refuses a local config that has it. |
 
 `[mirror]`:
 

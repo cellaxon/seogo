@@ -569,8 +569,9 @@ fn design_tool_table_matches_the_server() {
     let mut listed: Vec<String> = section.lines().filter_map(|l| l.strip_prefix("| `")).filter_map(|l| l.split('`').next()).map(String::from).collect();
     listed.sort();
     // in the table, but not offered while nothing is answered first
-    let flush = listed.iter().position(|t| t == seogo::saver::FLUSH).unwrap();
-    listed.remove(flush);
+    for later in [seogo::saver::FLUSH, seogo::resolve::TOOL] {
+        listed.remove(listed.iter().position(|t| t == later).unwrap());
+    }
     assert_eq!(listed, have);
 }
 

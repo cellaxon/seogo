@@ -34,7 +34,7 @@ use crate::txn::fault;
 use crate::waiting::{Waiting, add_line};
 use crate::{accept, git, requests, txn, util, writer};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -237,8 +237,13 @@ pub fn conflicts_dir(root: &Path) -> PathBuf {
 
 /// The kept writes nobody has dealt with yet.
 pub fn conflicts(root: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> =
-        std::fs::read_dir(conflicts_dir(root)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("info.json").is_file()).collect();
+    let mut v: Vec<PathBuf> = std::fs::read_dir(conflicts_dir(root))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.join("info.json").is_file() && !p.join(crate::resolve::DONE).exists())
+        .collect();
     v.sort();
     v
 }
@@ -358,7 +363,7 @@ pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
         0 => {}
         n => out.push((
             "error",
-            format!("{n} conflict(s) of answered writes with someone else's changes in .seogo/local/conflicts/: compare each `seogo` file with the file in the workspace, bring over what is missing, then delete its folder"),
+            format!("{n} conflict(s) of answered writes with someone else's changes in .seogo/local/conflicts/: `seogo call write_resolve` lists, shows and settles them"),
         )),
     }
     if let Some(s) = settings {
@@ -896,7 +901,7 @@ impl Saver {
         let (_held, cfg) = self.enter(ws)?;
         let protected = crate::write::protected_paths(ws, &cfg);
         let mut done: Vec<Arc<Accept>> = Vec::new();
-        let mut plan = Draft::new(root, cfg.wiki.as_ref().and_then(|w| w.index.clone()));
+        let mut plan = Draft::new(root, &cfg);
         let (mut fit, mut apart) = (HashSet::new(), Vec::new());
         for g in batch {
             let (old, new): (Vec<_>, Vec<_>) = g.iter().cloned().partition(|w| saved.contains(&w.op));
@@ -924,6 +929,7 @@ impl Saver {
         if plan.index_of.is_some() {
             self.make_index(ws, &cfg, &mut plan).map_err(Failed::These)?;
         }
+        let merged: Vec<String> = plan.merged.iter().cloned().collect();
         plan.entries.retain(|e| e["files"].as_array().is_some_and(|f| !f.is_empty()));
         if !plan.entries.is_empty() {
             let ctx = txn::Context { root, audit_log: &cfg.write.audit_log, actor: "", room: "", tool: "", targets: Vec::new(), protected: &protected };
@@ -942,6 +948,9 @@ impl Saver {
             plan.plan().apply_noted(&ctx, true, entries, || Ok(())).map_err(Failed::These)?;
         }
         self.finish(ws, &done, None)?;
+        if !merged.is_empty() {
+            ws.look_again(merged);
+        }
         for g in apart {
             let archive = Draft::keep(root, &g).map_err(Failed::These)?;
             self.finish(ws, &g, Some(archive))?;
@@ -995,6 +1004,7 @@ impl Saver {
         ws.saved(&ops);
         if aside {
             ws.look_again(done.iter().flat_map(|w| &w.files).map(|f| f.path().to_string()).collect());
+            tell(ws, done);
         }
         let mut s = self.state();
         s.aside += if aside { ops.len() } else { 0 };
@@ -1237,23 +1247,35 @@ fn groups(waiting: &Waiting) -> Vec<Group> {
 
 type Text = Option<Vec<u8>>;
 
+/// Run this PC's `on_conflict` hook.
+fn tell(ws: &Workspace, writes: &[Arc<Accept>]) {
+    let hook = crate::local::load(&ws.root).map(|l| l.hooks.on_conflict).unwrap_or_default();
+    if let Some(w) = writes.last() {
+        let files: BTreeSet<&str> = writes.iter().flat_map(|w| &w.files).map(|f| f.path()).collect();
+        let v = json!({"op": w.op, "tool": w.tool, "room": w.room, "actor": w.actor, "at": w.at, "writes": writes.len(), "files": files});
+        crate::schedule::spawn_hook(&ws.root, hook, "SEOGO_CONFLICT", v.to_string());
+    }
+}
+
 /// One transaction being put together.
 struct Draft<'a> {
     root: &'a Path,
+    cfg: &'a crate::config::Config,
     /// Each file as it was read, once, and as it will be.
     files: BTreeMap<String, (Text, Text)>,
     /// One audit entry per write.
     entries: Vec<Value>,
-    /// The wiki index, and the last write (its entry) that wants it made anew.
-    index: Option<String>,
+    /// The last write (its entry) that wants the wiki index made anew.
     index_of: Option<usize>,
     /// Files that say already what they should: they are left alone.
     same: HashSet<String>,
+    /// Files that someone else changed in other lines.
+    merged: BTreeSet<String>,
 }
 
 impl<'a> Draft<'a> {
-    fn new(root: &'a Path, index: Option<String>) -> Self {
-        Draft { root, files: Default::default(), entries: Vec::new(), index, index_of: None, same: Default::default() }
+    fn new(root: &'a Path, cfg: &'a crate::config::Config) -> Self {
+        Draft { root, cfg, files: Default::default(), entries: Vec::new(), index_of: None, same: Default::default(), merged: Default::default() }
     }
 
     /// Change a file for the write with this audit entry.
@@ -1286,7 +1308,7 @@ impl<'a> Draft<'a> {
     /// Whether writes that belong together can be added. Not when a file they
     /// start from was changed by someone else.
     fn fits(&mut self, group: &[Arc<Accept>]) -> Result<bool, String> {
-        let mut same = Vec::new();
+        let (mut same, mut merged) = (Vec::new(), Vec::new());
         let mut ends: BTreeMap<&str, (Option<&str>, Option<&str>)> = BTreeMap::new();
         for (path, before, after) in group.iter().flat_map(|w| &w.files).filter_map(whole) {
             ends.entry(path).or_insert((before, after)).1 = after;
@@ -1297,12 +1319,32 @@ impl<'a> Draft<'a> {
                 continue;
             }
             if now.as_deref() != after.map(str::as_bytes) {
-                return Ok(false);
+                let mut now = now.clone();
+                for (_, before, after) in group.iter().flat_map(|w| &w.files).filter_map(whole).filter(|(p, ..)| *p == path) {
+                    let Some(new) = self.put_together(path, before, after, now) else { return Ok(false) };
+                    now = new;
+                }
+                merged.push(path.to_string());
+                continue;
             }
             same.push(path.to_string());
         }
         self.same.extend(same);
+        self.merged.extend(merged);
         Ok(true)
+    }
+
+    /// One step from `before` to `after`, on a file that says `now`. None: only
+    /// a person can tell what it should be.
+    fn put_together(&self, path: &str, before: Option<&str>, after: Option<&str>, now: Text) -> Option<Text> {
+        if now.as_deref() == before.map(str::as_bytes) {
+            return Some(after.map(|t| t.as_bytes().to_vec()));
+        }
+        // a file that is gone, new or to be removed has no lines to compare
+        let (before, after, now) = (before?, after?, String::from_utf8(now?).ok()?);
+        let text = crate::merge::merge(before, after, &now).filter(|_| crate::wiki::is_text(self.cfg, path))?;
+        crate::tools::refuse_secrets(&text, &self.cfg.settings).ok()?;
+        Some(Some(text.into_bytes()))
     }
 
     fn add(&mut self, writes: &[Arc<Accept>]) -> Result<(), String> {
@@ -1320,6 +1362,11 @@ impl<'a> Draft<'a> {
                     continue;
                 }
                 let after: Text = match f {
+                    FileOp::Put { before, after, .. } if self.merged.contains(rel) => {
+                        let now = self.file(rel)?.clone();
+                        self.entries[entry]["merged"] = json!(true);
+                        self.put_together(rel, before.as_deref(), Some(after), now).ok_or_else(|| format!("{rel}: it changed while it was merged"))?
+                    }
                     FileOp::Put { after, .. } => Some(after.clone().into_bytes()),
                     FileOp::Remove { .. } => None,
                     FileOp::Line { line, replace, .. } => {
@@ -1329,7 +1376,7 @@ impl<'a> Draft<'a> {
                     }
                     FileOp::Derive { path } => {
                         // no index any more, if the config changed meanwhile
-                        if self.index.as_ref() == Some(path) {
+                        if self.cfg.wiki.as_ref().is_some_and(|w| w.index.as_ref() == Some(path)) {
                             self.index_of = Some(entry);
                         }
                         continue;

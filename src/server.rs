@@ -576,6 +576,20 @@ write_req! {
 }
 
 write_req! {
+    pub struct WriteResolveReq {
+        /// Which one: the `op` from the list or from wiki_page_get's `conflict`.
+        #[serde(default)]
+        pub op: Option<String>,
+        /// `person`, `seogo` or `text`.
+        #[serde(default)]
+        pub keep: Option<String>,
+        /// The full new text of the page, with keep=`text`.
+        #[serde(default)]
+        pub text: Option<String>,
+    }
+}
+
+write_req! {
     pub struct WikiPageMoveReq {
         /// Page path, title or file name.
         pub id: String,
@@ -792,7 +806,7 @@ fn write_group(tool: &str) -> &'static str {
     match tool.split('_').next().unwrap_or("") {
         "memory" => "memory",
         "resource" => "resource",
-        "wiki" => "wiki",
+        "wiki" | "write" => "wiki",
         _ => "persona",
     }
 }
@@ -989,13 +1003,14 @@ impl Seogo {
             "node" => !write_tool || cfg.write.enabled,
             // where every answered write is in the files there is nothing to save
             _ if name == crate::saver::FLUSH => self.ws.saver().is_some(),
+            _ if name == crate::resolve::TOOL => self.ws.saver().is_some() || !crate::saver::conflicts(&self.ws.root).is_empty(),
             _ => true,
         };
         if !configured {
             return false;
         }
         if write_tool
-            && name != crate::saver::FLUSH
+            && ![crate::saver::FLUSH, crate::resolve::TOOL].contains(&name)
             && let Some(role) = bound_role
         {
             let group = write_group(name);
@@ -1160,6 +1175,18 @@ impl Seogo {
         }
         crate::accept::begin().map_err(fail)?;
         ok(crate::saver::flush_here(&self.ws, false))
+    }
+
+    #[tool(
+        description = "Answered writes that are not in the files, because someone else changed the same lines meanwhile. Without op: the list. With op: its texts (base: what it started from, seogo: what it wanted, person: what the file said). keep settles it: person leaves the file, seogo writes the kept text, text writes `text` (both put together).",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn write_resolve(&self, Parameters(r): Parameters<WriteResolveReq>) -> Result<String, String> {
+        // whoever may only write memory can look, and leave a file as it is
+        let write = !matches!(r.keep.as_deref(), None | Some("person"));
+        let c = self.auth("wiki", None, &r.who(), true).or_else(|e| if write { Err(e) } else { self.auth("memory", None, &r.who(), true) }).map_err(fail)?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, "write_resolve", r.diff, crate::resolve::resolve(&self.ws, r.op.as_deref(), r.keep.as_deref(), r.text.as_deref(), &o))
     }
 
     #[tool(
@@ -1949,7 +1976,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;
-    if !cfg.hooks.on_change.is_empty() || !cfg.hooks.on_commit.is_empty() {
+    if !cfg.hooks.on_change.is_empty() || !cfg.hooks.on_commit.is_empty() || !cfg.hooks.on_conflict.is_empty() {
         eprintln!("seogo: [hooks] in the workspace config is ignored; put hooks in {}", crate::util::display_path(&crate::local::path(&ws.root)));
     }
     let port = port.unwrap_or(cfg.server.port);
