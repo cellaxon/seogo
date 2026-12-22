@@ -1304,7 +1304,7 @@ fn storage_items(ws: &Workspace, setup: &Setup, items: &mut Vec<Value>) {
     let classified = classify(ws, setup);
     if in_git {
         let tracked: std::collections::HashSet<String> =
-            crate::git::git(&ws.root, &["ls-files", "-z"]).map(|t| t.split('\0').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
+            crate::git::git_names(&ws.root, &["ls-files", "-z"]).map(|v| v.into_iter().collect()).unwrap_or_default();
         let wrong: Vec<&str> = classified.iter().filter(|(f, st, _)| st == "exclude" && tracked.contains(f)).map(|(f, _, _)| f.as_str()).collect();
         if !wrong.is_empty() {
             items.push(item(

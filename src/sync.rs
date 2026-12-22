@@ -12,7 +12,7 @@
 //! and the new errors are reported. Pushing is a separate step that the caller confirms (`push`).
 //! Tags are never pushed.
 
-use crate::git::git;
+use crate::git::{git, git_busy, git_env, git_names, rebasing, status_paths};
 use crate::store::Workspace;
 use serde_json::{Value, json};
 
@@ -33,7 +33,7 @@ fn count(root: &std::path::Path, range: &str) -> Result<u64, String> {
 
 /// Tracked files of the workspace with uncommitted changes (staged or not).
 fn dirty(root: &std::path::Path) -> Result<Vec<String>, String> {
-    let mut v: Vec<String> = crate::git::status_paths(root, &["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", "."])?.into_iter().collect();
+    let mut v: Vec<String> = status_paths(root, &["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", "."])?.into_iter().collect();
     v.sort();
     Ok(v)
 }
@@ -52,8 +52,7 @@ impl Left {
         if whole_folders {
             args.extend(["--directory", "--no-empty-directory"]);
         }
-        let out = git(root, &[&args[..], &["--", "."]].concat())?;
-        let untracked = out.split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
+        let untracked = git_names(root, &[&args[..], &["--", "."]].concat())?;
         Ok(Left { tracked: dirty(root)?, untracked })
     }
 
@@ -66,12 +65,6 @@ impl Left {
 /// --assume-unchanged`, `--skip-worktree`).
 fn hidden(root: &std::path::Path) -> Result<bool, String> {
     Ok(git(root, &["ls-files", "-v", "--", "."])?.lines().any(|l| l.starts_with(|c: char| c.is_ascii_lowercase() || c == 'S')))
-}
-
-fn rebasing(root: &std::path::Path) -> bool {
-    let gd = git(root, &["rev-parse", "--git-dir"]).unwrap_or_default();
-    let gd = root.join(gd);
-    gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists()
 }
 
 /// The writer lock for a step after the local commit, whose error says what
@@ -209,11 +202,11 @@ fn errors_in(ws: &Workspace, commit: &str) -> Result<Vec<String>, String> {
         let plain = std::path::PathBuf::from(crate::util::display_path(&folder));
         let index = plain.join("index");
         let env = [("GIT_INDEX_FILE", index.as_path())];
-        crate::git::git_env(&ws.root, &["read-tree", commit], &env)?;
+        git_env(&ws.root, &["read-tree", commit], &env)?;
         let to = plain.join("files");
         let prefix = format!("--prefix={}/", to.to_string_lossy().replace('\\', "/"));
         // the copy's paths are longer than those of the workspace (Windows: 260 characters)
-        crate::git::git_env(&ws.root, &["-c", "core.longpaths=true", "checkout-index", "-q", "-a", &prefix], &env)?;
+        git_env(&ws.root, &["-c", "core.longpaths=true", "checkout-index", "-q", "-a", &prefix], &env)?;
         crate::txn::fault::run("sync_copy");
         let root = to.join(git(&ws.root, &["rev-parse", "--show-prefix"])?);
         let config = match ws.config_path.strip_prefix(&ws.root) {
@@ -239,8 +232,7 @@ fn note_pull(ws: &Workspace, up: &str) -> Result<(), String> {
     let Ok(base) = git(&ws.root, &["merge-base", "HEAD", up]) else { return Ok(()) };
     let mut paths = std::collections::BTreeSet::new();
     for tip in ["HEAD", up] {
-        let names = git(&ws.root, &["diff", "--name-only", "--no-renames", "--relative", "-z", &base, tip])?;
-        paths.extend(names.split('\0').filter(|s| !s.is_empty()).map(String::from));
+        paths.extend(git_names(&ws.root, &["diff", "--name-only", "--no-renames", "--relative", "-z", &base, tip])?);
     }
     let entry = json!({"time": crate::util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "sync", "targets": [up], "pulled": paths});
     crate::txn::append_audit(&ws.root, &ws.config()?.write.audit_log, &entry)
@@ -256,7 +248,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let (remote, rbranch, up) = upstream(&root)?;
     clear_old_copy(&root);
     let busy = |what: &str| format!("a {what} is in progress; finish or abort it, then sync again. seogo leaves it alone, and nothing was pulled or pushed");
-    if let Some(what) = crate::git::git_busy(&root)? {
+    if let Some(what) = git_busy(&root)? {
         let mut report = json!({"ok": false, "dry_run": dry_run, "upstream": up, "in_progress": what, "warnings": []});
         name_left(&mut report, &Left::look(&root, true)?);
         return stop(report, busy(what));
@@ -300,7 +292,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         // from the update to the commit under the write lock; a file a person
         // changed meanwhile is held, and the commit takes exactly what was written
         let _lock = take_over(&root, &commit)?;
-        if let Some(what) = crate::git::git_busy(&root)? {
+        if let Some(what) = git_busy(&root)? {
             return stop(json!({"dry_run": dry_run, "upstream": up, "in_progress": what, "commit": commit, "warnings": warnings}), busy(what));
         }
         let now = dirty(&root)?;
@@ -348,7 +340,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     // from here on no other seogo writes; what one wrote since the commit above
     // is committed first
     let lock = take_over(&root, &report["commit"])?;
-    if let Some(what) = crate::git::git_busy(&root)? {
+    if let Some(what) = git_busy(&root)? {
         report["in_progress"] = json!(what);
         name_left(&mut report, &Left::look(&root, true)?);
         return stop(report, busy(what));
@@ -392,12 +384,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if incoming > 0
         && let Err(e) = git(&root, &["rebase", "--no-autostash", &up])
     {
-        let conflicts: Vec<String> = git(&root, &["-c", "diff.relative=false", "diff", "--name-only", "--diff-filter=U", "-z"])
-            .unwrap_or_default()
-            .split('\0')
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
+        let conflicts = git_names(&root, &["-c", "diff.relative=false", "diff", "--name-only", "--diff-filter=U", "-z"]).unwrap_or_default();
         let aborted = git(&root, &["rebase", "--abort"]).is_ok() || !rebasing(&root);
         report["ok"] = json!(false);
         report["conflicts"] = json!(conflicts);

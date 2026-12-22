@@ -14,7 +14,8 @@
 //! not be in it, so a rebase does not free it. It is free when the files are
 //! taken out of it, or when a person pushes it.
 
-use crate::{git::git, txn, util};
+use crate::git::{git, git_names};
+use crate::{txn, util};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -112,11 +113,10 @@ fn commits(root: &Path, range: &[&str]) -> Result<Vec<Commit>, String> {
 
 /// Repository paths a commit changes.
 fn paths_of(root: &Path, c: &Commit) -> Result<Vec<String>, String> {
-    let names = match c.parents.first() {
-        Some(p) => git(root, &["diff-tree", "-r", "--no-renames", "--name-only", "-z", p, &c.id])?,
-        None => git(root, &["ls-tree", "-r", "--full-tree", "--name-only", "-z", &c.id])?,
-    };
-    Ok(names.split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
+    match c.parents.first() {
+        Some(p) => git_names(root, &["diff-tree", "-r", "--no-renames", "--name-only", "-z", p, &c.id]),
+        None => git_names(root, &["ls-tree", "-r", "--full-tree", "--name-only", "-z", &c.id]),
+    }
 }
 
 /// What `c` holds beyond what `e` meant to commit.

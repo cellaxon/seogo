@@ -14,8 +14,16 @@ pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Resu
     git_input(root, args, env, None)
 }
 
-/// [`git_run`] with `input` on git's standard input.
-pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+/// One git command: its exit code and output, whatever the code is. In a stdio
+/// server stdin and stdout are the MCP channel, and a child that inherits them
+/// can hang on the pipe (Windows) or write into the protocol: git gets neither.
+pub(crate) fn git_output(
+    root: &Path,
+    args: &[&str],
+    env: &[(&str, &Path)],
+    input: Option<&[u8]>,
+    timeout: std::time::Duration,
+) -> std::io::Result<util::CmdOutput> {
     let mut cmd = std::process::Command::new("git");
     // the person's git settings must not change what seogo reads or writes
     let set: &[&str] = match args.first() {
@@ -28,7 +36,12 @@ pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let out = util::run_command_input(cmd, GIT_TIMEOUT, input.map(<[u8]>::to_vec)).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    util::run_command_input(cmd, timeout, input.map(<[u8]>::to_vec))
+}
+
+/// [`git_run`] with `input` on git's standard input.
+pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let out = git_output(root, args, env, input, GIT_TIMEOUT).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if out.code != Some(0) {
         let code = out.code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
         return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
@@ -42,6 +55,11 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
 
 pub(crate) fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
     git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())
+}
+
+/// The names a git command with `-z` prints.
+pub(crate) fn git_names(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
+    Ok(git(root, args)?.split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
 }
 
 /// Whether content with this hash (None = no file) is what HEAD has for
@@ -222,4 +240,11 @@ pub(crate) fn git_busy(root: &Path) -> Result<Option<&'static str>, String> {
 
 pub(crate) fn not_busy(root: &Path) -> Result<(), String> {
     git_busy(root)?.map_or(Ok(()), |what| Err(format!("a {what} is in progress; not committing")))
+}
+
+/// Whether a rebase is not finished.
+pub(crate) fn rebasing(root: &Path) -> bool {
+    let gd = git(root, &["rev-parse", "--git-dir"]).unwrap_or_default();
+    let gd = root.join(gd);
+    gd.join("rebase-merge").exists() || gd.join("rebase-apply").exists()
 }
