@@ -345,10 +345,13 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     if let Err(e) = crate::local::load(&ws.root) {
         errors.push(format!("local config: {e}"));
     }
+    let mut conflicts = Vec::new();
     if let Ok(Some(svc)) = ws.memory() {
         for p in crate::calllog::phase("check.memory", || svc.backend.problems()) {
             errors.push(format!("memory: {p}"));
         }
+        conflicts = svc.backend.export_status().map(|s| s.conflicts).unwrap_or_default();
+        warnings.extend(conflicts.iter().map(crate::memory::export::Conflict::describe));
     }
     for (d, status) in crate::calllog::phase("check.journals", || crate::txn::leftover_status(&ws.root, &crate::write::protected_paths(ws, &s.cfg))) {
         use crate::txn::Leftover;
@@ -365,6 +368,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     if let Some(sync) = ws.memory_sync_status() {
         out["memory_sync"] = sync;
     }
+    if !conflicts.is_empty() {
+        out["memory_conflicts"] = json!(conflicts);
+    }
     Ok(out)
 }
 
@@ -373,6 +379,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
 fn with_sync(svc: &crate::memory::MemoryService, mut v: Value) -> Value {
     if let Some(s) = svc.backend.sync_status() {
         v["memory_sync"] = s;
+    }
+    if let Some(s) = svc.backend.export_status().filter(|s| !s.conflicts.is_empty()) {
+        v["memory_conflicts"] = json!(s.conflicts.len());
     }
     v
 }

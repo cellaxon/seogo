@@ -99,7 +99,9 @@ agents fetch exactly the context they need in one call. The files stay the sourc
   own lint rules; page edits can check a content hash so a concurrent edit is never overwritten.
 - **Memory store** — dated one-line facts owned by personas, auto-recorded and periodically
   consolidated. Two interchangeable backends: Markdown (git-reviewable) or SQLite (FTS5), with
-  lossless migration in both directions.
+  lossless migration in both directions. A SQLite store travels through git too: `seogo commit`
+  and `seogo sync` export it as entry files, and a clone rebuilds the database from them. The first commit
+  puts every entry into git; ignore the export folder in `.gitignore` to keep memory out.
 - **Search and relations** — full-text search, aliases, `node_related` traversal, structured filters.
 - **Safe writes** — read-only by default; dry runs with diffs, allow-lists, atomic multi-file
   transactions, conflict detection, audit log, archive instead of delete.

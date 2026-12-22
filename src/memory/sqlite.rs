@@ -218,4 +218,7 @@ impl Backend for SqliteStore {
     fn candidates(&self, terms: &[String], owner: Option<&str>) -> Result<Vec<MemoryItem>, String> {
         candidates_on(&self.conn(), terms, owner)
     }
+    fn accepted(&self) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
+        super::sqlite_mem::with_unwritten(&self.path, || self.all())
+    }
 }

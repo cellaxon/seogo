@@ -231,11 +231,32 @@ pub fn today(offset_hours: i32) -> String {
 
 /// Current UTC time as RFC 3339 with millisecond precision.
 pub fn now_rfc3339() -> String {
-    let dur = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = dur.as_secs() as i64;
+    rfc3339(now_millis())
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64
+}
+
+fn rfc3339(millis: i64) -> String {
+    let secs = millis.div_euclid(1000);
     let (y, m, d) = civil(secs.div_euclid(86400));
     let s = secs.rem_euclid(86400);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", s / 3600, s / 60 % 60, s % 60, dur.subsec_millis())
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", s / 3600, s / 60 % 60, s % 60, millis.rem_euclid(1000))
+}
+
+/// The time `days` ago, as [`now_rfc3339`] writes it.
+pub fn rfc3339_days_ago(days: i64) -> String {
+    rfc3339(now_millis() - days * 86_400_000)
+}
+
+/// One millisecond after a time written by [`now_rfc3339`]; None for any
+/// other form.
+pub fn just_after(t: &str) -> Option<String> {
+    let n = |r: std::ops::Range<usize>| t.get(r).and_then(|x| x.parse::<i64>().ok());
+    let days = days_from_civil(n(0..4)?, n(5..7)?, n(8..10)?);
+    let millis = ((days * 24 + n(11..13)?) * 60 + n(14..16)?) * 60_000 + n(17..19)? * 1000 + n(20..23)?;
+    (rfc3339(millis) == t).then(|| rfc3339(millis + 1))
 }
 
 pub fn is_date(s: &str) -> bool {

@@ -4,6 +4,7 @@
 //! Policy (validation, append-only updates, archiving) lives in
 //! [`MemoryService`] so both backends behave the same.
 
+pub mod export;
 pub mod markdown;
 pub mod sqlite;
 pub mod sqlite_mem;
@@ -109,6 +110,23 @@ pub trait Backend: Send + Sync {
     /// Write pending changes to the store now (server shutdown).
     fn flush(&self) -> Result<(), String> {
         Ok(())
+    }
+    /// Every entry any process has accepted: what this process still holds
+    /// is written first, then changes other processes (or ended servers)
+    /// hold for this store are added without writing them. Also returns a
+    /// note for each process whose changes could not be read.
+    fn accepted(&self) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
+        self.flush()?;
+        Ok((self.all()?, Vec::new()))
+    }
+    /// Bring the committed copy of a store that git cannot merge up to date
+    /// ([`export::Exported`]); None for stores whose own files are committed.
+    fn export(&self, _dry_run: bool) -> Result<Option<export::Report>, String> {
+        Ok(None)
+    }
+    /// Conflicts and unreadable files of that copy, for answers and checks.
+    fn export_status(&self) -> Option<export::Status> {
+        None
     }
 }
 
@@ -397,6 +415,14 @@ impl MemoryService {
         Ok(m)
     }
 
+    /// The time of a change to `old`. A sqlite store is merged with its
+    /// exported files by `updated`, so a change is always later than the entry
+    /// it replaces, also when that came from a PC whose clock is ahead.
+    fn now_after(&self, old: &MemoryItem) -> String {
+        let now = util::now_rfc3339();
+        if self.backend.kind() == "markdown" || now > old.updated { now } else { util::just_after(&old.updated).unwrap_or(now) }
+    }
+
     /// Returns (current entry, archived previous entry if append mode).
     pub fn update(&self, id: &str, text: &str) -> Result<(MemoryItem, Option<MemoryItem>), String> {
         self.update_opt(id, text, false)
@@ -407,7 +433,7 @@ impl MemoryService {
         self.writable()?;
         let text = self.check_text(text)?;
         let old = self.existing(id)?;
-        let now = util::now_rfc3339();
+        let now = self.now_after(&old);
         if self.update_mode == "replace" {
             let mut item = old.clone();
             item.text = text;
@@ -454,7 +480,7 @@ impl MemoryService {
         let mut item = old.clone();
         item.status = ARCHIVED.into();
         item.reason = reason.to_string();
-        item.updated = util::now_rfc3339();
+        item.updated = self.now_after(&old);
         if !dry_run {
             self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated }])?;
         }

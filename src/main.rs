@@ -504,6 +504,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             let ws = workspace()?;
             let cfg = ws.config()?;
             let m = cfg.memory.as_ref().ok_or("no [memory] configured")?;
+            // after a clone or pull the entries may be in the exported files only
+            if m.export_dir().is_some_and(|d| ws.root.join(d).is_dir()) {
+                ws.memory()?;
+            }
             let from = format!("{}:{}", m.backend, ws.root.join(&m.path).display());
             let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].as_str());
             let r = migrate::migrate_typed(&from, &to, merge, force, dry_run, &cfg.settings.protected_paths, owner_type)?;

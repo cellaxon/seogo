@@ -171,7 +171,7 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 | backend | storage | good for | trade-offs |
 |---|---|---|---|
 | `markdown` | one file per entry, `<dir>/<owner>/<id>.md`: a frontmatter (`format: seogo-memory/1`, id, owner as `<type>:<id>`, date, tags, status, created, updated, source, reason, expires) and the text as body | review in git, human reading, merges cleanly when several PCs sync, small to medium volume | slower search on very large stores |
-| `sqlite` | one table + FTS5 trigram index, WAL mode, transactions | large volume, fast search, many writers | binary file (export for review), not diff-friendly; **run `seogo export` and commit the Markdown before `seogo sync`** — git cannot merge two copies of a database file |
+| `sqlite` | one table + FTS5 trigram index, WAL mode, transactions | large volume, fast search, many writers | the database is a binary per-PC file that git cannot merge, so git carries a copy as entry files, which `seogo commit` and `seogo sync` write by themselves ([below](#sqlite-and-git-the-export-folder)) |
 
 - Markdown entry files are read tolerantly (BOM, CRLF, trailing spaces, `#` comment lines and
   unknown keys are accepted). A file that cannot be read is skipped and reported by `seogo check`
@@ -192,7 +192,68 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
 - `seogo import`: reads legacy Markdown memory files (bullets under `##` sections, optional
   `YYYY-MM-DD` prefix, placeholder lines skipped by regex) and records `source = <path>:<line>`
   for every entry. `--dry-run` reports per-owner counts and unparsed lines.
-- `seogo export`: writes the configured store as Markdown to a folder.
+- `seogo export`: writes the configured store as Markdown to a folder of your choice. Nobody has to
+  run it for git: a sqlite store is exported by `seogo commit` and `seogo sync` (next section).
+
+#### sqlite and git: the export folder
+
+The database file stays on its PC. What git carries is a folder next to it with one entry file per
+entry, in the Markdown backend's format: `memory.db` -> `memory-export/<owner>/<id>.md` (all
+entries, archived ones too). The name is derived from `memory.path`; there is no setting.
+
+**Out: just before a commit.** `seogo commit` (by hand, on the daily schedule, or inside
+`seogo sync`) first saves every write that was accepted but still waits
+(`Workspace::save_waiting_writes`: the `seogo memory add` queue, and what this process holds in
+memory), adds what other processes hold (the pending files of running or killed servers, read
+without disturbing them), then writes the entry files that are missing or differ and commits them
+with the rest. An unchanged entry leaves its file alone. Nothing is written while idle: that would
+leave uncommitted files in the work folder between commits, which stops `git pull --rebase`, and
+would add nothing, since a change is only shared by a commit. All files are staged before the
+first is switched, so a full disk changes nothing; the commit then fails with an error instead of
+leaving memory out. A crash in between is finished by the next commit, which commits every export
+file that says what the store says, whoever wrote it.
+
+**In: when the store is opened and when the folder changes.** After a `git clone` there is no
+database; the first use creates it from the files, every field included. After a `git pull` (also
+the one inside `seogo sync`) changed files are taken in; a running server's file watcher sees them.
+
+**Both changed.** `.locks/<db>.export.json` remembers, per PC, the version of each entry that
+database and file last agreed on:
+
+| changed since then | result |
+|---|---|
+| only the file | the store takes it (also an edit by hand) |
+| only the store | the next commit writes the file |
+| both | the later `updated` wins (the file on a tie). The other version is kept as an archived entry with `source: conflict-of:<id>`. If it differs only by still being active (the kept version was made from it), there is nothing to keep |
+| neither, but one is an older version (an old branch is checked out, an old database copy was put back) | the later version wins |
+| missing on one side | it is added there; seogo never deletes an entry because the other side has none |
+
+Conflicts are named by `seogo doctor`, `seogo check` (`memory_conflicts`), the commit answer
+(`memory_export`) and memory write answers for 30 days. When two PCs changed the same entry and
+both committed, git itself reports the conflict and `seogo sync` stops, as with Markdown. A file
+that cannot be read (conflict markers) is reported and never overwritten; the store keeps its version.
+
+**What git sees.** The managed `.gitignore` block lists the database files, also without
+`.seogo/setup.toml` (`seogo sync` writes it; `seogo commit` never takes a database). `seogo doctor`
+warns when the database is tracked or an ignore rule keeps the export folder out, and says how many entries wait for the next commit. Before `git rm --cached` of a
+tracked database, run `seogo commit`: pulling that removal deletes the file on the other PCs, which
+then fill a new one from the export folder. So run `seogo sync` on them first.
+
+`[commit] paths` does not have to list the export folder: it is committed anyway, and the commit
+answer (`memory_export.auto_included`), the sync answer (`notes`) and `seogo doctor` say so. The
+list still holds for every other file. To keep memory out of git, ignore the folder in `.gitignore`
+(`/memory-export/`): seogo never adds ignored files. A clone then has no memory. Files that are
+already committed stay in git (and keep being updated) until `git rm -r --cached memory-export`, and
+stay in its history after that.
+
+**Stores from before.** The first `seogo commit` writes the folder and puts every entry, archived
+ones too, into git as readable text; decide about the ignore rule before it if others can read the
+repository. A folder exported by hand under
+another name is left alone and no longer needed. After `seogo migrate --force` into the database,
+entries that are only in the export folder come back; delete their files too. After switching to the
+Markdown backend, delete the export folder.
+
+The code (`memory/export.rs`) wraps a store through the `Backend` trait and knows nothing of SQLite.
 
 #### sqlite in a server: memory first, file when idle
 
@@ -207,7 +268,7 @@ stdio server next to the HTTP one), so the copy is never written back whole. A
 sync, in one write transaction on the file:
 
 1. finds the rows others changed since the last sync: `PRAGMA data_version`
-   says whether anyone else committed, and a list of `id -> updated` as last
+   says whether anyone else committed, and a list of `id -> digest` as last
    agreed with the file says which rows;
 2. writes the rows this server changed (by id, `INSERT ... ON CONFLICT DO
    UPDATE`). A row changed on both sides keeps the later `updated` (the
@@ -248,7 +309,8 @@ is gone (later `updated` wins, so a newer command-line write is kept) and
 deletes them; `seogo doctor` reports them meanwhile. What remains:
 
 - Until a server starts again, other readers of the file (the command line,
-  `seogo export`, git) do not see a killed server's last changes.
+  `seogo export`) do not see a killed server's last changes. `seogo commit`
+  and `seogo sync` do: they read the pending files.
 - A disk that loses data it reported as written (no power-loss protection),
   or a pending file deleted by hand, loses those changes.
 - Another server does not see this server's changes until its next sync (at
@@ -257,9 +319,8 @@ deletes them; `seogo doctor` reports them meanwhile. What remains:
 - Two servers changing the same row between syncs: the later `updated` wins,
   the other change is overwritten (counted in `conflicts`). Memory updates are
   rare and usually append-only, so this is rare too.
-- Commit or copy the database only while no server holds unwritten changes
-  (`seogo doctor`: 0 waiting), or stop the server first; as before, export to
-  Markdown before `seogo sync`.
+- Copy the database file only while no server holds unwritten changes
+  (`seogo doctor`: 0 waiting), or stop the server first.
 
 `immediate` has none of these delays; choose it when other programs read the
 database file while the server runs.
@@ -317,7 +378,7 @@ upstream:
 1. update the seogo block in `.gitattributes` (append-only logs — event logs and the resource
    registry — get `merge=union`, so lines appended on two PCs both survive a merge) and commit
    it if it changed;
-2. `seogo commit`;
+2. `seogo commit` (which exports a sqlite memory store first);
 3. stop if tracked files still have uncommitted changes (a person's edits are never swept in);
 4. fetch the upstream branch (no tags) and rebase onto it; on a conflict the rebase is aborted,
    HEAD is left as it was and the conflicting files are listed;
@@ -337,8 +398,9 @@ Pushing is a separate, confirmed step: `--push` asks on the terminal (no termina
 takes `--yes`; it pushes the current branch to its upstream without force and without tags.
 Per-PC state stays out of git: `.seogo/local/` (audit log, commit position, locks, journals,
 approvals) is ignored, so each PC keeps its own audit history. Memory entries are one file each,
-so two PCs adding memories never touch the same file. A sqlite memory store must be exported
-(`seogo export`) and the Markdown committed before syncing.
+so two PCs adding memories never touch the same file. A sqlite memory store travels as such files
+too: step 2 exports it, and after step 4 the pulled files are taken into the database
+([2.9](#sqlite-and-git-the-export-folder)). If it cannot be exported, the sync stops before step 3.
 
 Daily run, pick one: `[commit.schedule] enabled = true, at = "HH:MM"` (the HTTP server runs it,
 logs `scheduled_commit` in the audit log, then runs the local `on_commit` hook), an OS scheduler (Task

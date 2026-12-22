@@ -364,7 +364,12 @@ fn any_case(s: &str) -> String {
 pub fn blocks(ws: &Workspace, cfg: &Config, setup: Option<&Setup>) -> (Vec<String>, Vec<String>) {
     let mut ignore = vec!["/.seogo/local/".to_string()];
     let mut attrs = crate::gitfiles::attribute_lines(cfg);
-    let Some(setup) = setup else { return (ignore, attrs) };
+    // the database files last: no rule may bring them back
+    let database = cfg.memory.as_ref().map(|m| m.database_patterns()).unwrap_or_default();
+    let Some(setup) = setup else {
+        ignore.extend(database);
+        return (ignore, attrs);
+    };
     let rules = Rules::new(&setup.resources.tracking, registered_kinds(ws));
     // gitignore: last match wins, so rules go in reverse order; git and lfs
     // rules re-include with '!' only when an exclude rule comes after them
@@ -429,6 +434,7 @@ pub fn blocks(ws: &Workspace, cfg: &Config, setup: Option<&Setup>) -> (Vec<Strin
             }
         }
     }
+    ignore.extend(database);
     (ignore, attrs)
 }
 
@@ -487,8 +493,9 @@ fn ensure_some(ws: &Workspace, dry_run: bool, only: Option<&[String]>) -> Result
     let (ignore, attrs) = blocks(ws, &cfg, setup.as_ref());
     let want = |f: &str| only.is_none_or(|o| o.iter().any(|x| x == f));
     let mut changed = Vec::new();
-    // without setup.toml only .gitattributes is managed (.gitignore keeps the init line)
-    if setup.is_some()
+    // without setup.toml .gitignore is managed only for a sqlite memory store
+    // (its database must not be committed); else it keeps the init line
+    if (setup.is_some() || cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite"))
         && want(".gitignore")
         && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", &ignore, dry_run)?
     {
@@ -966,6 +973,7 @@ pub fn doctor(ws: &Workspace) -> Value {
         for (status, msg) in crate::memory::sqlite_mem::doctor_items(&path) {
             items.push(item("memory sync", status, msg));
         }
+        export_items(ws, &cfg, m, &mut items);
     }
     let Some(setup) = setup else {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));
@@ -1093,6 +1101,67 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
                 crate::util::display_path(&dir)
             ),
         ));
+    }
+}
+
+/// The committed copy of a sqlite memory store: what the next commit adds,
+/// conflicts, and anything that keeps it out of git.
+fn export_items(ws: &Workspace, cfg: &Config, m: &crate::config::MemoryConfig, items: &mut Vec<Value>) {
+    const NAME: &str = "memory export";
+    let Some(dir) = m.export_dir() else { return };
+    let git = |args: &[&str]| crate::write::git(&ws.root, args);
+    let in_git = git(&["rev-parse", "--git-dir"]).is_ok();
+    let before = items.len();
+    let mut entries = 0;
+    match ws.memory().and_then(|s| s.map_or(Ok(None), |s| s.backend.export(true).map(|r| r.zip(s.backend.export_status())))) {
+        Ok(Some((r, st))) => {
+            entries = r.current.len();
+            for c in &st.conflicts {
+                items.push(item(
+                    NAME,
+                    "warn",
+                    format!("{} ({}); if that is wrong, update {} with the right text", c.describe(), &c.at[..10.min(c.at.len())], c.id),
+                ));
+            }
+            for p in &r.problems {
+                items.push(item(NAME, "warn", format!("{dir}: {p}")));
+            }
+            for n in &r.notes {
+                items.push(item(NAME, "warn", n.clone()));
+            }
+            if in_git && !r.written.is_empty() {
+                items.push(item(
+                    NAME,
+                    "info",
+                    format!("{} entr(ies) are not in {dir}/ yet; `seogo commit` or `seogo sync` writes and commits them", r.written.len()),
+                ));
+            }
+        }
+        Ok(None) => {}
+        Err(e) => items.push(item(NAME, "error", e)),
+    }
+    if !in_git {
+        return;
+    }
+    if crate::write::export_ignored(&ws.root, &dir) {
+        items.push(item(
+            NAME,
+            "warn",
+            format!("git ignores {dir}/, so memory is not committed; change the ignore rule (`git check-ignore -v {dir}/x/x.md` shows it)"),
+        ));
+    }
+    if git(&["ls-files", "--", &m.path]).is_ok_and(|o| !o.is_empty()) {
+        items.push(item(
+            NAME,
+            "warn",
+            format!("the database {} is tracked by git, which cannot merge it; run `seogo commit`, then `git rm --cached {}` and commit that", m.path, m.path),
+        ));
+    }
+    if items.len() == before {
+        items.push(item(NAME, "ok", format!("all {entries} entries are in {dir}/")));
+    }
+    if let Some(note) = crate::write::export_auto_included(&ws.root, cfg, &dir) {
+        items.push(item(NAME, "info", note));
     }
 }
 
