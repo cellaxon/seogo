@@ -943,8 +943,12 @@ pub fn page_move(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Res
     if w.index.as_ref() == Some(&new) || w.log.as_ref() == Some(&new) {
         return Err("the index and log pages are maintained by seogo".into());
     }
-    // the same file under another spelling (case on Windows and macOS) is a rename, not a clash
-    if Plan::read(&ws.root, &new)?.is_some() && !new.eq_ignore_ascii_case(&old) {
+    // a case-only rename is the same file on Windows and macOS: refuse it
+    // rather than write and delete one file in the same transaction
+    if new.to_lowercase() == old.to_lowercase() {
+        return Err(format!("{new} differs from {old} only in letter case; move it elsewhere first"));
+    }
+    if Plan::read(&ws.root, &new)?.is_some() {
         return Err(format!("{new} already exists"));
     }
     let r = resolver(&s.graph, &w);

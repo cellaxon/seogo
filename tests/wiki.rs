@@ -483,6 +483,8 @@ fn move_renames_stem_links_and_refuses_bad_moves() {
     assert!(wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap_err().contains("already exists"));
     let m = wiki::PageMove { slug: Some("gamma"), ..Default::default() };
     assert!(wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap_err().contains("already there"));
+    let m = wiki::PageMove { slug: Some("GAMMA"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap_err().contains("letter case"));
     let m = wiki::PageMove { dir: Some("y"), ..Default::default() };
     assert!(wiki::page_move(&fx.ws, "wiki/index", &m, &o).is_err());
     assert_eq!(fx.read("wiki/pages/gamma.md"), before);
