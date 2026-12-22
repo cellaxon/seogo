@@ -57,6 +57,21 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- Reloads after an outside change could take minutes on Windows when the
+  server was started by the Task Scheduler (`seogo setup`, `seogo service
+  install`). Tasks run at low CPU, disk and memory priority by default, so
+  the server hardly ran while other programs kept the PC busy. `seogo serve` now
+  sets itself back to normal priority at start; the registered task needs no
+  change. `SEOGO_PRIORITY=inherit` keeps the old behaviour. `/health` shows
+  `priority` on Windows.
+- A reload read every source file again even when one had changed. Unchanged
+  files (same mtime and size) now come from memory. After seogo's own write
+  everything is still read again.
+- A lookup of a file added moments ago answered a plain `not_found` while the
+  change waited to be loaded. The server now applies the waiting changes
+  first (at most 5 s) and looks again; if they still wait, the error says so
+  (`snapshot_stale`, `pending_changes`, `snapshot_loaded_at` and a hint to
+  retry).
 - `wiki_page_create` added `# <title>` above a body that already started
   with an H1, so the page had two. Now a body that starts with an H1
   (after blank lines) keeps it and no second one is added; when it differs
@@ -73,8 +88,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   clear it.
 - `seogo doctor` counted the file watcher's background reloads
   (`"event": "apply"` lines in the call log) as slow calls, shown as
-  `newest: ? took 91.0 s`. They are no longer calls: a slow reload is
-  mentioned in the call log item and does not make it a warning.
+  `newest: ? took 91.0 s`. They are no longer calls. A slow reload is
+  mentioned in the call log item; one of 30 s or more is a warning, because
+  reads miss outside changes meanwhile. The `watch` item also warns when the
+  last apply took that long, when a change has waited 60 s, and when the
+  server runs at low priority.
 
 ## 0.2.0 (2026-12-22)
 

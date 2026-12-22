@@ -376,12 +376,19 @@ pub struct Recent {
     /// [`SLOW_MS`] or longer. They are not calls, so they do not count as
     /// slow calls (a reload after the PC wakes from sleep can take minutes).
     pub slow_applies: usize,
+    /// Those that loaded changes and took [`LONG_RELOAD_MS`] or longer: reads
+    /// answered from the old files all that time.
+    pub long_reloads: usize,
     /// The newest slow reload: `reload took N s at time`.
     pub last_apply: Option<String>,
 }
 
 /// A call this long is reported as slow (clients often give up after 30 to 60 s).
 pub const SLOW_MS: u64 = 10_000;
+
+/// A reload this long is a problem, not a note: outside changes stay unseen
+/// longer than the default `[idle] max_delay_ms`.
+pub const LONG_RELOAD_MS: u64 = 30_000;
 
 /// Summarise the calls logged in the last `hours`.
 pub fn recent(dir: &Path, hours: u64) -> Recent {
@@ -409,6 +416,9 @@ pub fn recent(dir: &Path, hours: u64) -> Recent {
             if v["event"] == "apply" {
                 if v["ms"].as_f64().is_some_and(|ms| ms >= SLOW_MS as f64) {
                     r.slow_applies += 1;
+                    if v["reloaded"] == true && v["ms"].as_f64().is_some_and(|ms| ms >= LONG_RELOAD_MS as f64) {
+                        r.long_reloads += 1;
+                    }
                     r.last_apply = Some(format!("reload took {:.1} s at {ts}", v["ms"].as_f64().unwrap_or(0.0) / 1000.0));
                 }
                 continue;

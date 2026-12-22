@@ -28,6 +28,7 @@ use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -81,6 +82,8 @@ pub struct Watch {
     stats: Mutex<Stats>,
     last_retry: Mutex<Instant>,
     log: Option<Arc<crate::calllog::CallLog>>,
+    /// Calls in [`Watch::catch_up`].
+    waiters: AtomicUsize,
     #[cfg(feature = "fault-injection")]
     delay_ms: std::sync::atomic::AtomicU64,
 }
@@ -113,8 +116,9 @@ pub fn start(ws: &Arc<Workspace>, log: Option<Arc<crate::calllog::CallLog>>) -> 
         stats: Mutex::new(Stats::default()),
         last_retry: Mutex::new(Instant::now()),
         log,
+        waiters: AtomicUsize::new(0),
         #[cfg(feature = "fault-injection")]
-        delay_ms: std::sync::atomic::AtomicU64::new(0),
+        delay_ms: std::sync::atomic::AtomicU64::new(std::env::var("SEOGO_TEST_RELOAD_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0)),
     });
     if !ws.set_watcher(w.clone()) {
         return ws.watcher().cloned().unwrap_or(w);
@@ -140,7 +144,7 @@ impl IdleJob for Watch {
             return Waiting::default();
         }
         let first = self.pending.lock().unwrap_or_else(|e| e.into_inner()).first;
-        Waiting { count: self.pending(), since: first }
+        Waiting { count: self.pending(), since: first, urgent: self.waiters.load(Ordering::SeqCst) > 0 }
     }
 
     fn run(&self, reason: Reason) {
@@ -197,6 +201,34 @@ impl Watch {
         p.paths.len() + p.dropped + usize::from(p.rescan && p.paths.is_empty() && p.dropped == 0)
     }
 
+    /// How long the oldest waiting change has waited, reload included.
+    fn oldest_waiting(&self) -> Option<Duration> {
+        self.pending.lock().unwrap_or_else(|e| e.into_inner()).first.map(|t| t.elapsed())
+    }
+
+    /// Have the waiting changes applied now, busy or not, and wait for it at
+    /// most `limit`. Returns whether nothing waits any more. The scheduler
+    /// thread does the work, so it goes on after the limit.
+    pub fn catch_up(&self, limit: Duration) -> bool {
+        struct Waiter<'a>(&'a AtomicUsize);
+        impl Drop for Waiter<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.waiters.fetch_add(1, Ordering::SeqCst);
+        let _w = Waiter(&self.waiters);
+        self.sched.notify();
+        let start = Instant::now();
+        while self.active() && self.pending() > 0 {
+            if start.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
+
     /// The state for /health, doctor and answers.
     pub fn status(&self) -> Value {
         let st = self.stats.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -208,6 +240,7 @@ impl Watch {
             "fallback_reason": fallback,
             "folders": roots,
             "pending_changes": self.pending(),
+            "oldest_waiting_ms": self.oldest_waiting().map(|d| d.as_millis() as u64),
             "last_apply": st.last_apply,
             "last_apply_ms": st.last_apply_ms,
             "applies": st.applies,
@@ -397,7 +430,7 @@ impl Watch {
             st.last_apply_ms = ms;
         }
         if let Some(log) = &self.log {
-            let mut e = json!({"ts": ts, "event": "apply", "job": self.name(), "reason": reason.as_str(), "pending_changes": n, "reloaded": reloaded, "ms": ms, "pid": std::process::id(), "workspace": crate::util::display_path(&ws.root), "steps": steps});
+            let mut e = json!({"ts": ts, "event": "apply", "job": self.name(), "reason": reason.as_str(), "pending_changes": n, "reloaded": reloaded, "files_read": if reloaded { ws.files_read() } else { 0 }, "ms": ms, "pid": std::process::id(), "workspace": crate::util::display_path(&ws.root), "steps": steps});
             if let Some(err) = error {
                 e["error"] = crate::calllog::error_entry("load", &err, &[]);
             }

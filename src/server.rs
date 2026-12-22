@@ -1339,6 +1339,42 @@ impl Seogo {
     }
 }
 
+/// How long a lookup that found nothing waits for outside changes to be
+/// applied before it answers `not_found` anyway (well under the time-outs of
+/// MCP clients; most reloads take under a second).
+const LOOKUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// When the loaded snapshot was read.
+fn loaded_at(ws: &Workspace) -> String {
+    ws.loaded().and_then(|r| r.ok()).map(|s| s.loaded_at.clone()).unwrap_or_default()
+}
+
+/// After a lookup that found nothing in the snapshot loaded at `before`:
+/// apply changes that wait (at most [`LOOKUP_WAIT`]). Returns whether to look
+/// again: changes waited, or a reload finished during the lookup.
+fn changed_since(ws: &Workspace, before: &str) -> bool {
+    let Some(w) = ws.watcher().filter(|w| w.active()) else { return false };
+    if w.pending() > 0 {
+        crate::calllog::phase("lookup.catch_up", || w.catch_up(LOOKUP_WAIT));
+        return true;
+    }
+    loaded_at(ws) != before
+}
+
+fn is_not_found(r: &rmcp::model::CallToolResponse) -> bool {
+    matches!(r, rmcp::model::CallToolResponse::Complete(res) if is_not_found_result(res))
+}
+
+fn is_not_found_result(res: &rmcp::model::CallToolResult) -> bool {
+    res.is_error == Some(true) && res.content.first().and_then(|c| c.as_text()).is_some_and(|t| crate::calllog::error_of(&t.text).0 == "not_found")
+}
+
+fn stale_hint(waiting: usize) -> String {
+    format!(
+        "{waiting} file change(s) are not loaded yet, so it may exist: retry in a moment, or run `seogo get` or `seogo bundle ... --direct`, which read the files"
+    )
+}
+
 /// The steps of one call (filled on the tool's thread, read after it ends).
 type PhaseSlot = Arc<std::sync::Mutex<Value>>;
 
@@ -1346,17 +1382,23 @@ impl Seogo {
     /// A read answered from a snapshot while outside changes wait to be
     /// applied says so: `snapshot_stale`, `pending_changes` (paths seen, some
     /// may change nothing) and `snapshot_loaded_at` in a JSON object, or a
-    /// last `<!-- seogo: snapshot_stale ... -->` line in text.
+    /// last `<!-- seogo: snapshot_stale ... -->` line in text. So does a
+    /// `not_found` error, with a hint to retry; other errors do not depend on
+    /// the files and stay as they are.
     fn mark_stale(&self, mut res: rmcp::model::CallToolResult) -> rmcp::model::CallToolResult {
         let Some(w) = self.ws.watcher().filter(|w| w.active()) else { return res };
         let n = w.pending();
-        if n == 0 || res.is_error == Some(true) || res.content.len() != 1 {
+        let failed = res.is_error == Some(true);
+        if n == 0 || (failed && !is_not_found_result(&res)) || res.content.len() != 1 {
             return res;
         }
         let Some(t) = res.content[0].as_text() else { return res };
-        let loaded_at = self.ws.loaded().and_then(|r| r.ok()).map(|s| s.loaded_at.clone()).unwrap_or_default();
+        let loaded_at = loaded_at(&self.ws);
         let text = match serde_json::from_str::<Value>(&t.text) {
             Ok(Value::Object(mut o)) => {
+                if failed && let Some(e) = o.get_mut("error") {
+                    e["hint"] = json!(stale_hint(n));
+                }
                 o.insert("snapshot_stale".into(), json!(true));
                 o.insert("pending_changes".into(), json!(n));
                 o.insert("snapshot_loaded_at".into(), json!(loaded_at));
@@ -1429,9 +1471,19 @@ impl Seogo {
             let _ = &tool;
             let who = read_bound.map(|(room, token)| Who { room: Some(room), room_token: Some(token), actor: None });
             READ_WHO.with(|w| *w.borrow_mut() = who);
+            // a lookup may run again, see below
+            let again = read_only.then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
             let tcc = rmcp::handler::server::tool::ToolCallContext::new(&this, request, context);
             // writes and approval gates plan on the files as they are now
             let r = if read_only { handle.block_on(this.tool_router.call(tcc)) } else { crate::store::fresh(|| handle.block_on(this.tool_router.call(tcc))) };
+            // "not found" while changes wait may only mean the file is new:
+            // apply them first (bounded), then look again
+            let r = match again {
+                Some((request, context, before)) if r.as_ref().is_ok_and(is_not_found) && changed_since(&this.ws, &before) => {
+                    handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context)))
+                }
+                _ => r,
+            };
             READ_WHO.with(|w| *w.borrow_mut() = None);
             if let Some(slot) = phases {
                 let mut steps = crate::calllog::finish();
@@ -1599,6 +1651,7 @@ pub fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
 }
 
 pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
+    crate::priority::restore_normal();
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;
@@ -1694,6 +1747,9 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
                 };
                 let watch = ws_watch.as_ref().map(|w| w.status());
                 let mut v = json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": root, "pid": std::process::id(), "started": started, "graph": detail, "watch": watch});
+                if let Some(p) = crate::priority::status() {
+                    v["priority"] = p;
+                }
                 if let Some(s) = sync {
                     v["memory_sync"] = s;
                 }
@@ -1794,9 +1850,19 @@ fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>
     let (Some(name), Some(target)) = (q.get("name"), q.get("target")) else {
         return (StatusCode::BAD_REQUEST, "name and target are required".into());
     };
-    match tools::bundle(ws, name, target, &csv(q.get("people")), &csv(q.get("include"))) {
+    let render = || tools::bundle(ws, name, target, &csv(q.get("people")), &csv(q.get("include")));
+    let before = loaded_at(ws);
+    let mut r = render();
+    // as in `run_tool`: a new room's file may be among the waiting changes
+    if r.is_err() && changed_since(ws, &before) {
+        r = render();
+    }
+    match r {
         Ok(t) => (StatusCode::OK, t),
-        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e),
+        Err(e) => match ws.watcher().filter(|w| w.active()).map_or(0, |w| w.pending()) {
+            0 => (StatusCode::UNPROCESSABLE_ENTITY, e),
+            n => (StatusCode::UNPROCESSABLE_ENTITY, format!("{e} ({})", stale_hint(n))),
+        },
     }
 }
 

@@ -122,7 +122,7 @@ impl IdleJob for SyncJob {
         if st.dirty.is_empty() || st.retry_at.is_some_and(|r| Instant::now() < r) {
             return Waiting::default();
         }
-        Waiting { count: st.dirty.len(), since: st.first_dirty }
+        Waiting { count: st.dirty.len(), since: st.first_dirty, urgent: false }
     }
 
     fn run(&self, reason: Reason) {

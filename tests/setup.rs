@@ -654,3 +654,27 @@ fn seogow_runs_seogo_and_passes_the_exit_code() {
     let bad = std::process::Command::new(env!("CARGO_BIN_EXE_seogow")).arg("no-such-command").status().unwrap();
     assert!(!bad.success());
 }
+
+/// The `watch` item warns when the server falls behind outside changes or
+/// runs at low priority, also for an older server without the new fields.
+#[test]
+fn doctor_warns_when_the_watcher_falls_behind() {
+    let report = |watch: serde_json::Value, priority: serde_json::Value| {
+        let mut w = serde_json::json!({"mode": "watching", "pending_changes": 1, "last_apply": "t", "last_apply_ms": 900.0, "overflows": 0, "errors": 0});
+        w.as_object_mut().unwrap().extend(watch.as_object().unwrap().clone());
+        setup::watch_report(&serde_json::json!({"watch": w, "priority": priority}))
+    };
+    let normal = serde_json::json!({"cpu": "normal", "io": "normal", "memory": "normal"});
+    let none = serde_json::json!({});
+    assert_eq!(report(none.clone(), normal.clone())["status"], "ok");
+    assert_eq!(report(none.clone(), serde_json::Value::Null)["status"], "ok");
+    assert_eq!(report(serde_json::json!({"oldest_waiting_ms": 20_000}), normal.clone())["status"], "ok");
+    for (item, text) in [
+        (report(serde_json::json!({"oldest_waiting_ms": 170_000}), normal.clone()), "a change has waited 170 s"),
+        (report(serde_json::json!({"last_apply_ms": 168_090.7}), serde_json::Value::Null), "the last apply took 30 s or more"),
+        (report(none, serde_json::json!({"cpu": "normal", "io": "low", "memory": "normal"})), "low priority"),
+    ] {
+        assert_eq!(item["status"], "warn", "{item}");
+        assert!(item["detail"].as_str().unwrap().contains(text), "{item}");
+    }
+}

@@ -157,3 +157,70 @@ fn reads_stay_fast_while_many_files_are_written() {
     assert!(worst < Duration::from_millis(500), "slowest read {worst:?}");
     let _ = w;
 }
+
+/// Changes are applied while a call runs when a lookup waits for them.
+#[test]
+fn a_waiting_lookup_applies_changes_at_once() {
+    let (fx, ws, w) = watched(settings(600_000, 600_000));
+    let _busy = ws.scheduler().call_guard();
+    assert!(w.catch_up(Duration::ZERO), "nothing waits");
+    edit(&fx, "Likes water.");
+    wait_for("the change is seen", Duration::from_secs(10), || w.pending() > 0);
+    assert!(w.status()["oldest_waiting_ms"].is_u64(), "{}", w.status());
+    // the limit holds while a reload is slow; the reload goes on after it
+    w.set_test_delay(1_500);
+    let t = Instant::now();
+    assert!(!w.catch_up(Duration::from_millis(200)));
+    assert!(t.elapsed() < Duration::from_millis(1_200), "waited {:?}", t.elapsed());
+    wait_for("applied after the limit", Duration::from_secs(10), || notes(&ws).contains("Likes water."));
+    w.set_test_delay(0);
+    edit(&fx, "Likes lemonade.");
+    wait_for("the next change is seen", Duration::from_secs(10), || w.pending() > 0);
+    assert!(w.catch_up(Duration::from_secs(10)));
+    assert!(notes(&ws).contains("Likes lemonade."));
+}
+
+fn age_files(dir: &std::path::Path) -> usize {
+    let mut n = 0;
+    for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+        if e.file_type().unwrap().is_dir() {
+            n += age_files(&e.path());
+        } else {
+            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+            std::fs::File::options().write(true).open(e.path()).unwrap().set_modified(old).unwrap();
+            n += 1;
+        }
+    }
+    n
+}
+
+/// One changed file is one file read, not the whole workspace again.
+#[test]
+fn a_reload_reads_only_changed_files() {
+    let fx = common::fixture();
+    for i in 0..50 {
+        fx.write(&format!("wiki/extra-{i}.md"), &format!("# Extra {i}\n\nText {i}.\n"));
+    }
+    age_files(fx.root());
+    let ws = &fx.ws;
+    let page = |id: &str| ws.snapshot().unwrap().graph.nodes.iter().find(|n| n.id.ends_with(id)).map(|n| n.docs[0].text.clone());
+    assert!(page("extra-7").unwrap().contains("Text 7."));
+    let all = ws.files_read();
+    assert!(all > 50, "{all}");
+    fx.write("wiki/extra-7.md", "# Extra 7\n\nNew text.\n");
+    fx.write("wiki/brand-new.md", "# Brand new\n");
+    std::fs::remove_file(fx.root().join("wiki/extra-8.md")).unwrap();
+    assert!(page("extra-7").unwrap().contains("New text."));
+    assert!(page("extra-9").unwrap().contains("Text 9."), "an unchanged page is still there");
+    assert!(page("brand-new").is_some() && page("extra-8").is_none());
+    assert_eq!(ws.files_read(), 2, "of {all} files");
+    // a file changed moments ago may change again within the clock's
+    // resolution: it is read again, the others are not
+    fx.write("wiki/extra-9.md", "# Extra 9\n\nNewer.\n");
+    assert!(page("extra-9").unwrap().contains("Newer."));
+    assert_eq!(ws.files_read(), 3);
+    // after seogo's own write everything is read again
+    ws.invalidate();
+    ws.snapshot().unwrap();
+    assert_eq!(ws.files_read(), all, "one page added, one removed");
+}

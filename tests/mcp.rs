@@ -904,6 +904,58 @@ fn reads_say_when_outside_changes_wait() {
     assert!(v.to_string().contains("Likes coffee."), "{v}");
 }
 
+const NEVER_IDLE: [(&str, &str); 2] = [("SEOGO_IDLE_QUIET_MS", "600000"), ("SEOGO_IDLE_MAX_DELAY_MS", "600000")];
+
+fn add_room(fx: &common::Fx) {
+    let room = fx.read("rooms/01-dev.md").replace("Dev", "Lab");
+    fx.write("rooms/07-lab.md", &room);
+}
+
+/// Wait until the server has seen an outside change (it is not applied).
+fn wait_pending(s: &mut Stdio1) {
+    for _ in 0..100 {
+        if s.call("node_query", json!({"type": "person"})).unwrap().get("snapshot_stale").is_some() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("the change was not seen");
+}
+
+/// A room whose file was added moments ago: the lookup applies the waiting
+/// changes and finds it instead of answering not_found.
+#[test]
+fn a_lookup_finds_a_new_file_among_waiting_changes() {
+    let fx = common::fixture();
+    let mut s = Stdio1::start_env(&fx, &NEVER_IDLE);
+    let e = s.call("node_get", json!({"type": "room", "id": "Lab"})).unwrap_err();
+    assert!(e.contains("not_found") && !e.contains("snapshot_stale"), "nothing waits: {e}");
+    add_room(&fx);
+    wait_pending(&mut s);
+    let b = s.call("node_get", json!({"type": "room", "id": "Lab"})).unwrap();
+    assert!(b.to_string().contains("Lab") && !b.to_string().contains("snapshot_stale"), "{b}");
+}
+
+/// When the reload takes too long the answer is not_found, and says that
+/// changes wait and what to do.
+#[test]
+fn not_found_says_when_changes_still_wait() {
+    let fx = common::fixture();
+    let mut env = NEVER_IDLE.to_vec();
+    env.push(("SEOGO_TEST_RELOAD_DELAY_MS", "9000"));
+    let mut s = Stdio1::start_env(&fx, &env);
+    add_room(&fx);
+    wait_pending(&mut s);
+    let t = std::time::Instant::now();
+    let e = s.call("context_bundle", json!({"name": "room", "id": "Lab"})).unwrap_err();
+    assert!(t.elapsed() < Duration::from_millis(8_500), "bounded: {:?}", t.elapsed());
+    let v: Value = serde_json::from_str(&e).unwrap();
+    assert_eq!(v["error"]["code"], "not_found", "{v}");
+    assert_eq!(v["snapshot_stale"], true, "{v}");
+    assert!(v["pending_changes"].as_u64().unwrap() >= 1 && v["snapshot_loaded_at"].is_string(), "{v}");
+    assert!(v["error"]["hint"].as_str().unwrap().contains("retry"), "{v}");
+}
+
 /// `seogo doctor` reports the running server's watcher.
 #[test]
 fn doctor_shows_the_server_watcher() {

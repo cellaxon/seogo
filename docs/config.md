@@ -679,6 +679,19 @@ Now:
   `"snapshot_stale": true`, `"pending_changes"` (paths seen; some may turn out to change nothing)
   and `"snapshot_loaded_at"`; a text answer (a bundle) ends with
   `<!-- seogo: snapshot_stale pending_changes=N snapshot_loaded_at=... -->`.
+- **A lookup that finds nothing looks again.** `not_found` while changes wait may only mean that
+  the file is new. The server then applies the waiting changes at once (reason `lookup` in the
+  call log), waits for them at most 5 s and repeats the lookup. If they still wait after that, the
+  `not_found` error carries `snapshot_stale`, `pending_changes` and `snapshot_loaded_at`, and its
+  hint says to retry. Other reads never wait.
+- **A reload reads only changed files.** The texts of the source files stay in memory; a file is
+  read again when its mtime or size changed (or it changed in the last 2 s). After seogo's own
+  write every file is read again. `max_delay_ms` bounds when a reload starts, not how long it
+  takes.
+- **Normal priority on Windows.** The Task Scheduler starts tasks at low CPU, disk and memory
+  priority, and a low-priority program hardly runs while others keep the PC busy: a reload of a
+  second can take minutes. `seogo serve` sets itself back to normal at start
+  (`SEOGO_PRIORITY=inherit` keeps what it was started with).
 - **Writes and checks see the files as they are.** Write tools, approval gates and
   `workspace_check` check every source first, as before, and wait for a reload when one is
   needed. After seogo's own write the graph is reloaded in the writing call, so the next read
@@ -691,11 +704,12 @@ Now:
 - Limits: a change the operating system does not report at all (some network file systems) is
   seen by the periodic full check at the latest. The CLI (`seogo get`, `seogo call`, ...) has no
   watcher: it checks the files on every run, as before.
-- The call log records every apply (`"event": "apply"`, reason `idle`, `max_delay` or
-  `periodic`, the number of changes, whether it reloaded, and its steps), and the
+- The call log records every apply (`"event": "apply"`, reason `idle`, `max_delay`, `lookup` or
+  `periodic`, the number of changes, whether it reloaded, `files_read`, and its steps), and the
   `pending_changes` of every call answered while changes waited. `GET /health/<token>` and
   `seogo doctor` show the watcher: watching or checking every call (and why), changes waiting,
-  the last apply, overflows and errors.
+  the last apply, overflows and errors. `seogo doctor` warns when a reload took 30 s or more,
+  when a change has waited 60 s, and when the server runs at low priority.
 
 Other background jobs implement the same `IdleJob` trait (`waiting`, `run`, `tick`) and register
 with the workspace's scheduler (`Workspace::scheduler`), so they share these settings and run only
@@ -770,6 +784,7 @@ clone.
 | `SEOGO_STATE_DIR` | server | Folder for instance locks (default `%LOCALAPPDATA%/seogo`). |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
+| `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |
 | `SEOGO_WATCH` | server | `off`: no file watcher; check every source on every call (`[idle] watch = false`). |
 | `SEOGO_IDLE_QUIET_MS`, `SEOGO_IDLE_MAX_DELAY_MS` | server | Override `[idle] quiet_ms` and `max_delay_ms`. |
 | `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_CONFIG_HOME` | path expansion | `%VAR%` and `$VAR` in token files, the room token file, `import_roots`, the mirror path and client paths are replaced by these; `~/` is the home folder. Without `APPDATA`/`LOCALAPPDATA` they fall back to `$XDG_CONFIG_HOME`, else `$HOME/.config`; without `USERPROFILE`, to `$HOME`. |
