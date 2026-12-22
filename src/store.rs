@@ -7,6 +7,7 @@ use crate::graph::Graph;
 use crate::inputs::Inputs;
 use crate::memory::{self, MemoryItem, MemoryService};
 use crate::util;
+use crate::waiting::Waiting;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -46,6 +47,9 @@ pub struct Workspace {
     /// What the last reload read.
     inputs: Mutex<Arc<Inputs>>,
     own: Mutex<Own>,
+    /// Writes that are answered but not in the files yet. Whatever looks at a
+    /// file they change goes through [`Workspace::read_file`] or a load.
+    waiting: Mutex<Arc<Waiting>>,
     /// Held while a new snapshot is put in place, by a reload or a write.
     /// Nobody waits for the files of the whole workspace while holding it.
     publish: Mutex<()>,
@@ -81,6 +85,7 @@ impl Workspace {
             reload: Mutex::new(()),
             inputs: Default::default(),
             own: Default::default(),
+            waiting: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
             audit_seen: Default::default(),

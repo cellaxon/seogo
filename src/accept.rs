@@ -229,7 +229,7 @@ pub(crate) fn or_catch_up(error: String) -> String {
 pub(crate) fn current<'a>(ws: &Workspace, files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let mut read = Vec::new();
     for rel in files {
-        read.push((rel.to_string(), txn::Plan::read(&ws.root, rel)?));
+        read.push((rel.to_string(), ws.read_file(rel)?));
     }
     current_as(ws, read)
 }

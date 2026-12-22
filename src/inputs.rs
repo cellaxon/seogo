@@ -51,8 +51,9 @@ pub struct Inputs {
 
 /// Where a load reads from.
 pub(crate) enum From {
-    /// The files as they are now; unchanged ones from this earlier load.
-    Disk(Arc<Inputs>),
+    /// The files as they are now, with these changes on top; unchanged ones
+    /// from this earlier load.
+    Disk(Arc<Inputs>, Changes),
     /// What this load read, with these changes on top. Only something it
     /// never looked at is read from disk.
     Memory(Arc<Inputs>, Changes),
@@ -129,16 +130,18 @@ fn now_nanos() -> u128 {
 
 impl Load {
     fn read(&mut self, path: &Path) -> Result<String, String> {
-        if let From::Memory(base, changes) = &self.from {
-            let known = match changes.get(path) {
-                Some(Some(b)) => {
-                    let text = decode(path, b.clone()).map(Arc::from);
-                    Some(Text { stamp: (now_nanos(), b.len() as u64), settled: false, text })
-                }
-                Some(None) => return Err(self.missing(path)),
-                None => base.files.get(path).cloned(),
-            };
-            if let Some(t) = known {
+        let (From::Disk(_, changes) | From::Memory(_, changes)) = &self.from;
+        match changes.get(path) {
+            Some(Some(b)) => {
+                let text = decode(path, b.clone()).map(Arc::from);
+                self.new.files.insert(path.to_path_buf(), Text { stamp: (now_nanos(), b.len() as u64), settled: false, text: text.clone() });
+                return text.map(|t| t.to_string());
+            }
+            Some(None) => return Err(self.missing(path)),
+            None => {}
+        }
+        if let From::Memory(base, _) = &self.from {
+            if let Some(t) = base.files.get(path).cloned() {
                 self.new.files.insert(path.to_path_buf(), t.clone());
                 return t.text.map(|t| t.to_string());
             }
@@ -148,7 +151,7 @@ impl Load {
         }
         // the stamp before the read: a change in between is seen next time
         let stamp = crate::util::stamp(path);
-        if let From::Disk(last) = &self.from
+        if let From::Disk(last, _) = &self.from
             && let Some(t) = last.files.get(path).filter(|t| t.settled && t.stamp == stamp)
         {
             self.new.files.insert(path.to_path_buf(), t.clone());
@@ -171,12 +174,11 @@ impl Load {
     }
 
     fn is_file(&mut self, path: &Path) -> bool {
-        let known = match &self.from {
-            From::Disk(_) => None,
-            From::Memory(base, changes) => match changes.get(path) {
-                Some(c) => Some(c.is_some()),
-                None => base.files.contains_key(path).then_some(true).or_else(|| base.present.get(path).copied()),
-            },
+        let (From::Disk(_, changes) | From::Memory(_, changes)) = &self.from;
+        let known = match (changes.get(path), &self.from) {
+            (Some(c), _) => Some(c.is_some()),
+            (None, From::Disk(..)) => None,
+            (None, From::Memory(base, _)) => base.files.contains_key(path).then_some(true).or_else(|| base.present.get(path).copied()),
         };
         let r = known.unwrap_or_else(|| path.is_file());
         self.new.present.insert(path.to_path_buf(), r);
@@ -186,17 +188,15 @@ impl Load {
     fn walk(&mut self, root: &Path, glob: &str, exclude: &[String], dirs: bool) -> Result<Vec<PathBuf>, String> {
         let key: ListKey = (root.to_path_buf(), glob.to_string(), exclude.join("\0"), dirs);
         let now = || if expired() { Err(EXPIRED.to_string()) } else { crate::util::walk_glob_now(root, glob, exclude, dirs) };
-        let list = match &self.from {
-            From::Disk(_) => now()?,
-            From::Memory(base, changes) => {
-                let mut list = match base.lists.get(&key) {
-                    Some(l) => l.clone(),
-                    None => now()?,
-                };
-                overlay(&mut list, changes, root, glob, exclude, dirs)?;
-                list
-            }
+        let (known, changes) = match &self.from {
+            From::Disk(_, changes) => (None, changes),
+            From::Memory(base, changes) => (base.lists.get(&key).cloned(), changes),
         };
+        let mut list = match known {
+            Some(l) => l,
+            None => now()?,
+        };
+        overlay(&mut list, changes, root, glob, exclude, dirs)?;
         self.new.lists.insert(key, list.clone());
         Ok(list)
     }

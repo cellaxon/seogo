@@ -2,6 +2,8 @@
 //! session its context and keep what it learns, served over MCP.
 
 pub mod accept;
+pub mod accept_log;
+pub mod accept_place;
 pub mod agents;
 pub mod approval;
 mod audit;
@@ -34,6 +36,7 @@ pub mod sync;
 pub mod tools;
 pub mod txn;
 pub mod util;
+pub mod waiting;
 pub mod watch;
 pub mod wiki;
 pub mod write;
