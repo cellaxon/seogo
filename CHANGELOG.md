@@ -17,6 +17,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
 
+### `seogo call` without a server always leaves its line in the call log
+
+- The line is written after the answer, and a process that ended right then could lose it. The process now waits for
+  its last lines (2 seconds at most). A running server answers as fast as before.
+
 ### The nightly commit and push no longer gets stuck
 
 - `seogo sync` goes on when files have uncommitted changes that seogo did not
