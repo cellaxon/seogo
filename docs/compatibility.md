@@ -53,7 +53,7 @@ Settings added in 0.2 (0.1.x refuses them):
 | `[agents]` | `.seogo/setup.toml` | yes |
 | `[idle]` | local config (per PC, outside the workspace) | no |
 
-Added after 0.2.0 (Unreleased; 0.2.0 refuses them):
+Added in 0.2.1 (0.2.0 refuses them):
 
 | setting or argument | where | shared |
 |---|---|---|
@@ -66,6 +66,10 @@ Added after 0.2.0 (Unreleased; 0.2.0 refuses them):
 A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server
 answers `invalid_argument` (unknown field).
+
+Going back from 0.2.1 to 0.2.0 needs no data change: remove
+`[[wiki.areas]]` and `wiki_page_move` from `seogo.toml` first (and put
+`min_seogo` back), then install 0.2.0 and restart the servers.
 
 Going back from 0.2 to 0.1.1 needs no data change: 0.2 writes no new format
 into the workspace. Remove the 0.2 settings above first, write or apply what
