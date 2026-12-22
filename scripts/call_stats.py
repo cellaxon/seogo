@@ -91,7 +91,7 @@ def reload_parts(line):
     graph, sources = step(line, "load.graph"), step(line, "graph.sources")
     relations = step(line, "graph.relations")
     known = {
-        "file check": step(line, "snapshot.signature"),
+        "file check": step(line, "snapshot.signature") + step(line, "snapshot.paths"),
         "memory": step(line, "load.memory"),
         "nodes from sources": sources,
         "relations": relations,

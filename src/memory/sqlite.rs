@@ -178,8 +178,9 @@ pub(super) fn candidates_on(c: &Connection, terms: &[String], owner: Option<&str
 pub(super) fn file_signature(path: &Path) -> String {
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
-    let (a, b) = util::stamp(path);
-    let (c, d) = util::stamp(Path::new(&wal));
+    // always as they are now: the store may have written since a check began
+    let ((a, b), _) = util::stamp_now(path);
+    let ((c, d), _) = util::stamp_now(Path::new(&wal));
     format!("{a}:{b}:{c}:{d}")
 }
 
