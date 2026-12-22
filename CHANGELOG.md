@@ -2,7 +2,25 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.2.1 (2026-12-22)
+
+### Upgrading from 0.2.0
+
+- Install over 0.2.0 while the servers run, then restart each server
+  ([upgrade-0.2.md](docs/upgrade-0.2.md#from-020-to-021)). No data, URL,
+  token or scheduled task changes. Restart when no write is running: a
+  write that is still being checked when its server stops is rolled back.
+- `[[wiki.areas]]` is optional. 0.2.0 refuses it, so add it to a shared
+  workspace only once every PC that serves or checks it runs 0.2.1, and set
+  `min_seogo = "0.2.1"` in `.seogo/setup.toml` in the same commit.
+
+### Known limits
+
+- After a timeout, adding a memory again with slightly different text can
+  create a duplicate. The same text is recognised.
+- `wiki_page_update` without `expect_sha` can overwrite a change someone
+  else made since the page was read. Pass the `sha256` from `wiki_page_get`.
+- The macOS files are built without running the tests on macOS.
 
 ### Added
 

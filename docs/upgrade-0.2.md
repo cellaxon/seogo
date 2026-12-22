@@ -1,14 +1,33 @@
 # Upgrading to 0.2
 
-How to replace running 0.1.x HTTP servers with 0.2.0 on a PC, what the rooms
+How to replace running 0.1.x HTTP servers with 0.2 on a PC, what the rooms
 notice, how to check the result and how to go back. What changed is in
-[CHANGELOG.md](../CHANGELOG.md#020-2026-12-22); the version rules are in
+[CHANGELOG.md](../CHANGELOG.md#020-2026-12-22) (0.2.1:
+[here](../CHANGELOG.md#021-2026-12-22)); the version rules are in
 [compatibility.md](compatibility.md#mixed-versions).
 
 The commands are for Windows, where `seogo setup --apply` (or `seogo service
 install`) registered one Task Scheduler task per workspace that starts
 `seogow.exe ... serve --http` at logon. On macOS and Linux install with
 `install.sh` and restart the server the way you started it.
+
+## From 0.2.0 to 0.2.1
+
+The same steps: install while the servers run, then restart them one at a
+time (sections 1 to 4 below). Nothing in the workspace, the URL, the token or
+the scheduled task changes.
+
+- Wait until no write is running before you stop a server. 0.2.0 could spend
+  minutes checking a write at low priority, long after the client timed out;
+  a server stopped in that time rolls the write back when it starts again.
+  Files in `.seogo/local/txn/` or a held lock mean a write is running.
+  Do not delete lock files.
+- After the restart `/health` shows `priority` (`normal`) on Windows. Reloads
+  after an outside change read only the changed files.
+- Add `[[wiki.areas]]` only when every PC that uses the workspace runs 0.2.1,
+  with `min_seogo = "0.2.1"` in the same commit.
+- To go back, remove those settings, install `v0.2.0` the same way and
+  restart the servers.
 
 ## What changes for a running workspace
 
@@ -57,10 +76,10 @@ running servers keep using the old copy until they restart, and the next
 install removes the `.old` files.
 
 ```powershell
-$env:SEOGO_VERSION = 'v0.2.0'
-irm https://github.com/cellaxon/seogo/releases/download/v0.2.0/install.ps1 | iex
+$env:SEOGO_VERSION = 'v0.2.1'
+irm https://github.com/cellaxon/seogo/releases/download/v0.2.1/install.ps1 | iex
 Remove-Item Env:SEOGO_VERSION
-seogo --version                                    # seogo 0.2.0
+seogo --version                                    # seogo 0.2.1
 ```
 
 The installer checks the zip against `SHA256SUMS` from the same release. To
@@ -118,7 +137,8 @@ $t = (seogo --workspace $ws token) -replace '.*/mcp/', ''
 (Invoke-RestMethod "http://127.0.0.1:$port/health/$t") | Select-Object version, ok, watch
 ```
 
-- `/health/<token>`: `version` is `0.2.0`, `ok` is true, `watch.mode` is
+- `/health/<token>`: `version` is `0.2.1`, `ok` is true, `priority` is
+  `normal` (Windows), `watch.mode` is
   `watching` (or `checking every call` with a `fallback_reason` on a drive
   that cannot be watched; that works, only slower).
 - `seogo doctor`: `watch` shows the watcher of the running server (with an
