@@ -433,6 +433,13 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     errors.sort();
     let mut warnings = g.warnings.clone();
+    let kept = crate::saver::conflicts(&ws.root);
+    if !kept.is_empty() {
+        warnings.push(format!(
+            "{} conflict(s) of answered writes with someone else's changes wait in .seogo/local/conflicts/; they are not in the files",
+            kept.len()
+        ));
+    }
     warnings.extend(large.iter().cloned());
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
     let local = crate::local::path(&ws.root);

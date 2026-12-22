@@ -28,6 +28,27 @@ pub struct LocalConfig {
     /// How long request numbers are remembered ([`crate::requests`]).
     #[serde(default)]
     pub requests: Option<RequestsLocal>,
+    /// Whether the server answers writes before they are in the files ([`crate::saver`]).
+    #[serde(default)]
+    pub accept: Option<AcceptLocal>,
+}
+
+#[derive(Debug, Deserialize, Default, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptLocal {
+    /// "sync" (default): the answer comes when the files are written. "async": it
+    /// comes when the write is in the accept log; the files follow.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Folder of the accept log (default: in the state folder of this PC).
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// Save after this many minutes without a call (default 10).
+    #[serde(default)]
+    pub quiet_minutes: Option<u64>,
+    /// Save at the latest this many minutes after the oldest waiting write (default 30).
+    #[serde(default)]
+    pub max_delay_minutes: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, Default, Clone)]

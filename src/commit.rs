@@ -577,9 +577,18 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
 pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
     // first everything accepted is saved, then it is exported and committed
-    let waiting = if dry_run { Vec::new() } else { ws.save_waiting_writes()? };
-    let _lock = txn::write_lock(&ws.root)?;
-    commit_held(ws, &cfg, dry_run, waiting)
+    let waiting = if dry_run { Default::default() } else { ws.save_waiting_writes()? };
+    // not `txn::write_lock`: the files that are saved are committed also when others wait
+    let _lock = crate::writer::hold(&ws.root, txn::command_wait()).map_err(|e| format!("{e}; nothing was written"))?;
+    let mut report = commit_held(ws, &cfg, dry_run, waiting.notes)?;
+    if let Some(left) = waiting.left {
+        if report["ok"] != false {
+            report["error"] = left["error"].clone();
+        }
+        report["ok"] = json!(false);
+        report["waiting_left"] = left;
+    }
+    Ok(report)
 }
 
 /// [`commit`] for a caller that has the writer lock. `waiting` are notes about

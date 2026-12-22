@@ -65,9 +65,10 @@ command; threads of one process take turns the same way.
   operating system does that. The next process takes over by itself and first
   finishes what an interrupted write left. There is no file to delete.
   `.seogo/local/writer.json` only names who took the lock last.
-- **A process can stay the writer** between its writes (`writer::Held::keep`).
-  A server that has accepted changes it has not saved yet needs this: until they
-  are saved nobody else writes. No server does so yet.
+- **Nobody writes past answered writes** that are not in the files yet
+  ([below](#writes-that-are-answered-first)). Every way to change the workspace has them saved
+  first: by the server that has them or, when it is gone, by itself. If that
+  does not work, the write is refused and the error says why.
 - **The next writer knows what the last one wrote.** With the lock taken, a write
   looks in the audit log for files other processes wrote since its own snapshot
   and is planned again with them. Without this the page index, which is made from
@@ -106,6 +107,39 @@ start. It allows one HTTP server per workspace and says nothing about who writes
 write to is inside a workspace, so an entry added meanwhile waits and is not
 lost. The store they only read from is not locked: an entry added to it after it
 was read is not in the copy. Both also take the presence lock of the stores.
+
+## Writes that are answered first
+
+Off unless this PC's local config says `[accept] mode = "async"`
+([config.md](config.md#local-config)). Then the HTTP server may answer a write when it is in the
+*accept log*, on disk, and put it into the files later: after 10 minutes without a call, at the
+latest 30 minutes after it was answered, when it is asked to (`seogo flush`), and before a
+commit, a sync, a migration or its own end. No tool uses this yet.
+
+- **An answered write is not lost and not saved twice,** wherever the process is killed. The order is:
+  the audit entries (they name the write, `op`), the files, the answer for the request
+  number, the note in the accept log that it is done; each is on disk before the next one
+  starts. Whoever finds the log after a crash looks in the audit log which writes are in the files already.
+- **Every tool sees it at once.** Programs that read the files themselves see it when it is saved.
+- **Someone else's change wins.** When a file is not what the write started from any more, the file
+  stays, and the write is kept in `.seogo/local/conflicts/<op>/`: `base` (what it started
+  from), `seogo` (what it wanted), `person` (what the file said), and `info.json`. Writes that
+  build on each other are kept together. `seogo check`, `seogo doctor` and `seogo sync`
+  mention it; a folder that is dealt with can be deleted. A conflict does not stop a push.
+- **What cannot be saved** (a locked file, a full disk) is tried again after 1, 2, 4 seconds and so on, at most a minute
+  apart; other writes are saved meanwhile. `/health` (`writes`) and `seogo doctor` show it. `seogo commit` then
+  commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo sync`
+  stops before it fetches, and pushes nothing. The server's daily commit tries again every 10 minutes
+  within its window.
+- During a merge, rebase, cherry-pick or revert in progress nothing is saved; it goes on when that is over.
+- **Where it is:** `accepted/<workspace number>/` in the state folder (`%LOCALAPPDATA%/seogo`), or `[accept] dir`. The
+  number is in `.seogo/local/workspace-id.json`. The log holds the content of the writes.
+- **The mark:** as long as a server accepts writes this way or any wait, there is a folder
+  `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
+  change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.
+- **When the outcome is unknown** (the log cannot be written and cannot be read back), the caller gets no
+  success: the error says that it is not known whether the write counts. The same request number
+  tells later.
 
 ## At most 5 seconds until a write starts
 

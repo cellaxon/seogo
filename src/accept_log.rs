@@ -301,6 +301,28 @@ pub fn read(dir: &Path) -> Result<Contents, String> {
     }
 }
 
+/// How long it takes in this folder until a line is on disk, in milliseconds:
+/// (median, longest) of 20.
+pub fn time_appends(dir: &Path) -> Result<(f64, f64), String> {
+    let path = dir.join(format!("probe-{}", std::process::id()));
+    let run = || {
+        let mut f = File::create(&path)?;
+        let mut t = Vec::new();
+        for _ in 0..20 {
+            let from = std::time::Instant::now();
+            f.write_all(&[b'x'; 500])?;
+            f.sync_data()?;
+            t.push(from.elapsed().as_secs_f64() * 1000.0);
+        }
+        t.sort_by(f64::total_cmp);
+        Ok((t[10], t[19]))
+    };
+    private_folder(dir)?;
+    let r: std::io::Result<_> = run();
+    let _ = std::fs::remove_file(&path);
+    r.map_err(|e| err(dir, e))
+}
+
 /// Make a folder (and those above it) that only this user can look into.
 /// On Windows it has the rights of the folder it is in, for the default place
 /// those of the user's profile.
