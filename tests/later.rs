@@ -1,0 +1,202 @@
+//! Memory writes that a server answers first and saves later.
+
+mod common;
+#[path = "common/running.rs"]
+mod running;
+
+use running::*;
+use seogo::memory::markdown::MarkdownStore;
+use seogo::memory::{Backend as _, MemoryItem};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+/// The fixture on a PC whose server answers early.
+fn early() -> common::Fx {
+    let fx = common::fixture();
+    let name = seogo::local::path(fx.root()).file_name().unwrap().to_owned();
+    let local = fx.dir.path().join("config").join("workspaces").join(name);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, "[accept]\nmode = \"async\"\n").unwrap();
+    fx
+}
+
+fn ok(fx: &common::Fx, tool: &str, args: Value) -> Value {
+    let (code, v, err) = call(fx, tool, &args, &[]);
+    assert_eq!(code, 0, "{tool}: {v} {err}");
+    v
+}
+
+fn add(fx: &common::Fx, text: &str) -> Value {
+    ok(fx, "memory_add", hr(fx, json!({"id": "0001", "text": text, "date": "2026-01-05"})))
+}
+
+fn file(fx: &common::Fx, id: &Value) -> PathBuf {
+    fx.root().join("memories/0001").join(format!("{}.md", id.as_str().unwrap()))
+}
+
+/// The entries whose text starts with "T", as a store says them.
+fn texts(v: &Value) -> Vec<(String, String)> {
+    let item = |m: &Value| (m["text"].as_str().unwrap().to_string(), m["status"].as_str().unwrap().to_string());
+    let mut t: Vec<_> = v["items"].as_array().unwrap().iter().map(item).filter(|(t, _)| t.starts_with('T')).collect();
+    t.sort();
+    t
+}
+
+fn listed(fx: &common::Fx) -> Vec<(String, String)> {
+    texts(&ok(fx, "memory_list", json!({"id": "0001", "status": "all"})))
+}
+
+/// What the files say, read without seogo's help.
+fn on_disk(fx: &common::Fx) -> Vec<MemoryItem> {
+    let mut v = MarkdownStore::open(&fx.root().join("memories"), "Active", "Archived").unwrap().all().unwrap();
+    v.retain(|m| m.text.starts_with('T'));
+    v
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+}
+
+#[test]
+fn everybody_sees_an_answered_entry_before_it_is_in_a_file() {
+    let fx = early();
+    let (_s, _) = serve(&fx);
+    let a = add(&fx, "Tea at four.");
+    assert_eq!((&a["status"], &a["saved"], a["op"].is_string(), a["request_id"].is_string()), (&json!("accepted"), &json!(false), true, true), "{a}");
+    let b = add(&fx, "Tidy desk.");
+    let c = add(&fx, "Tall ladder.");
+    assert_eq!(on_disk(&fx).len(), 0);
+    // the same fact is found, though no file has it
+    assert_eq!(add(&fx, "Tea  at four.")["duplicate"], true);
+    let u = ok(&fx, "memory_update", hr(&fx, json!({"id": a["item"]["id"], "text": "Tea at five."})));
+    assert_eq!((&u["status"], &u["archived"]["id"]), (&json!("accepted"), &a["item"]["id"]));
+    ok(&fx, "memory_forget", hr(&fx, json!({"id": c["item"]["id"], "reason": "sold"})));
+    let want = pairs(&[("Tall ladder.", "archived"), ("Tea at five.", "active"), ("Tea at four.", "archived"), ("Tidy desk.", "active")]);
+    assert_eq!(listed(&fx), want);
+    let found = ok(&fx, "memory_search", json!({"text": "five"}));
+    assert_eq!(found["items"][0]["id"], u["item"]["id"]);
+    // a command that reads the files itself
+    let (_, v, _) = run(&fx, &["memory", "list", "--owner", "0001", "--all"], "");
+    assert_eq!(texts(&v), want);
+    // an entry archived meanwhile cannot be changed any more
+    let (code, e, _) = call(&fx, "memory_update", &hr(&fx, json!({"id": a["item"]["id"], "text": "No."})), &[]);
+    assert!(code == 1 && e["error"]["message"].as_str().unwrap().contains("archived"), "{e}");
+    assert_eq!(on_disk(&fx).len(), 0);
+
+    let f = ok(&fx, "workspace_flush", json!({}));
+    assert_eq!((&f["ok"], &f["saved"], &f["left"]), (&json!(true), &json!(5), &json!(0)), "{f}");
+    let mut now: Vec<_> = on_disk(&fx).into_iter().map(|m| (m.text, m.status)).collect();
+    now.sort();
+    assert_eq!(now, want);
+    assert_eq!(listed(&fx), want);
+    assert!(file(&fx, &b["item"]["id"]).is_file());
+    assert_eq!((audited(&fx, "memory_add"), audited(&fx, "memory_update"), audited(&fx, "memory_forget")), (3, 1, 1));
+}
+
+#[test]
+fn both_ways_of_answering_leave_the_same_files() {
+    let run = |fx: common::Fx| {
+        let (_s, _) = serve(&fx);
+        let a = add(&fx, "Tea at four.");
+        ok(&fx, "memory_update", hr(&fx, json!({"id": a["item"]["id"], "text": "Tea at five."})));
+        let b = add(&fx, "Tidy desk.");
+        ok(&fx, "memory_forget", hr(&fx, json!({"id": b["item"]["id"], "reason": "done"})));
+        let mut answer: Vec<String> = a.as_object().unwrap().keys().cloned().collect();
+        answer.sort();
+        let _ = call(&fx, "workspace_flush", &json!({}), &[]);
+        // ids and times differ between two runs
+        let mut m: Vec<_> = on_disk(&fx).into_iter().map(|m| (m.text, m.status, m.tags, m.owner, m.source.split(':').next().unwrap().to_string())).collect();
+        m.sort();
+        let t = fx.read(".seogo/local/audit.jsonl");
+        let entries: Vec<Value> =
+            t.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|v: &Value| v["tool"].as_str().unwrap().starts_with("memory_")).collect();
+        let seen: Vec<_> =
+            entries.iter().map(|e| (e["tool"].clone(), e["targets"].clone(), e["actor"].clone(), e["files"].as_array().unwrap().len())).collect();
+        (m, seen, answer)
+    };
+    let (now, later) = (run(common::fixture()), run(early()));
+    assert_eq!((now.0, now.1), (later.0, later.1));
+    // without the setting an answer is what it was
+    assert_eq!(now.2, ["item", "request_id", "target"]);
+}
+
+#[test]
+fn a_killed_server_loses_nothing_and_a_repeated_request_is_not_written_again() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    let args = hr(&fx, json!({"id": "0001", "text": "Tea at four.", "date": "2026-01-05"}));
+    let first = call(&fx, "memory_add", &args, &["--request-id", "tea-request-1"]);
+    assert_eq!(first.0, 0, "{}", first.1);
+    drop(s);
+    assert_eq!(on_disk(&fx).len(), 0);
+    let want = pairs(&[("Tea at four.", "active")]);
+    // reading saves nothing
+    let (_, v, _) = run(&fx, &["memory", "list", "--owner", "0001", "--all"], "");
+    assert_eq!((texts(&v), listed(&fx), on_disk(&fx).len()), (want.clone(), want.clone(), 0));
+    let again = call(&fx, "memory_add", &args, &["--request-id", "tea-request-1"]);
+    assert_eq!((again.0, &again.1["repeated"], &again.1["item"]["id"]), (0, &json!(true), &first.1["item"]["id"]), "{}", again.1);
+    assert_eq!(on_disk(&fx).len(), 1);
+
+    // the next write without a server comes after what waits
+    let (s, _) = serve(&fx);
+    let tea = add(&fx, "Tidy desk.");
+    drop(s);
+    let (code, u, err) = call(&fx, "memory_update", &hr(&fx, json!({"id": tea["item"]["id"], "text": "Tidy room."})), &[]);
+    assert_eq!(code, 0, "{u} {err}");
+    assert_eq!(on_disk(&fx).len(), 3);
+
+    // the next server has it too
+    let (s, _) = serve(&fx);
+    add(&fx, "Tall ladder.");
+    drop(s);
+    let (_s, _) = serve(&fx);
+    assert_eq!(listed(&fx).len(), 4);
+    assert_eq!(run(&fx, &["flush"], "").0, 0);
+    assert_eq!((on_disk(&fx).len(), listed(&fx).len()), (4, 4));
+}
+
+#[test]
+fn an_entry_somebody_changed_meanwhile_stays_as_they_left_it() {
+    let fx = early();
+    let (_s, _) = serve(&fx);
+    let a = add(&fx, "Tea at four.");
+    assert_eq!(run(&fx, &["flush"], "").0, 0);
+    let path = file(&fx, &a["item"]["id"]);
+    ok(&fx, "memory_update", hr(&fx, json!({"id": a["item"]["id"], "text": "Tea at five."})));
+    let mine = std::fs::read_to_string(&path).unwrap().replace("Tea at four.", "Tea at noon.");
+    std::fs::write(&path, &mine).unwrap();
+    let (code, f, _) = run(&fx, &["flush"], "");
+    assert_eq!((code, &f["set_aside"], &f["conflicts"]), (0, &json!(1), &json!(1)), "{f}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), mine);
+    assert_eq!(listed(&fx), pairs(&[("Tea at noon.", "active")]));
+    // the correction is kept, and check names it
+    let kept = std::fs::read_dir(fx.root().join(".seogo/local/conflicts")).unwrap().next().unwrap().unwrap().path();
+    let all: String = std::fs::read_dir(kept).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    assert!(all.contains("Tea at five."));
+    let (_, c, _) = run(&fx, &["check"], "");
+    assert!(c["warnings"].to_string().contains(".seogo/local/conflicts"), "{c}");
+}
+
+#[test]
+fn a_sqlite_store_answers_the_same_way() {
+    let fx = early();
+    let cfg = fx.read("seogo.toml").replace("backend = \"markdown\"\npath = \"memories\"", "backend = \"sqlite\"\npath = \"memory.db\"");
+    fx.write("seogo.toml", &cfg);
+    let (_s, _) = serve(&fx);
+    let a = add(&fx, "Tea at four.");
+    assert_eq!((&a["status"], &a["saved"]), (&json!("accepted"), &json!(false)), "{a}");
+    assert_eq!(listed(&fx), pairs(&[("Tea at four.", "active")]));
+    let (code, f, _) = run(&fx, &["flush"], "");
+    assert_eq!((code, &f["ok"]), (0, &json!(true)), "{f}");
+    let db = seogo::memory::sqlite::SqliteStore::open(&fx.root().join("memory.db")).unwrap();
+    assert!(db.all().unwrap().iter().any(|m| m.text == "Tea at four."));
+}
+
+#[test]
+fn the_flush_tool_is_there_only_when_something_can_wait() {
+    let fx = common::fixture();
+    let (_s, _) = serve(&fx);
+    // over the tool protocol; the command line asks another way
+    let (code, v, err) = call(&fx, "workspace_flush", &json!({}), &["--direct"]);
+    assert!(code != 0 && format!("{v}{err}").contains("not available here"), "{code} {v} {err}");
+}

@@ -10,6 +10,9 @@ use crate::accept_log::{Accept, FileOp};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+/// The layer as the workspace and its memory store share it.
+pub type Shared = Arc<std::sync::Mutex<Arc<Waiting>>>;
+
 #[derive(Debug, Default, Clone)]
 pub struct Waiting {
     /// Oldest first.
@@ -38,6 +41,11 @@ impl Waiting {
 
     pub fn writes(&self) -> &[Arc<Accept>] {
         &self.writes
+    }
+
+    /// Whether anything waits for this file.
+    pub fn has(&self, path: &str) -> bool {
+        self.files.contains_key(path)
     }
 
     fn steps(&self, path: &str) -> impl DoubleEndedIterator<Item = &FileOp> {

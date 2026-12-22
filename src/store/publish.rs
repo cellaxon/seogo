@@ -2,10 +2,11 @@
 //! own writes replace it.
 
 use super::{Snapshot, Workspace, lock};
-use crate::accept_log::Accept;
+use crate::accept_log::{Accept, FileOp};
 use crate::config::Config;
 use crate::inputs::{self, Changes};
 use crate::memory::MemoryItem;
+use crate::waiting::Waiting;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, TryLockError};
 use std::time::Instant;
@@ -127,6 +128,7 @@ impl Workspace {
             own.seq
         };
         let _end = End(self);
+        self.look_at_log();
         let cfg = crate::calllog::phase("snapshot.config", || self.config())?;
         let sig = crate::calllog::phase("snapshot.signature", || self.signature(&cfg));
         if !forced
@@ -364,14 +366,63 @@ impl Workspace {
     /// between the log and the answer. Returns its number.
     pub fn accepted(&self, write: Arc<Accept>) -> u64 {
         let paths = write.files.iter().map(|f| f.path().to_string()).collect();
+        let memories = self.entries_in(&write);
         // held for both, so the layer has every write that has a number
         let mut waiting = lock(&self.waiting);
         Arc::make_mut(&mut waiting).add(write);
         let mut own = lock(&self.own);
         own.seq += 1;
         let seq = own.seq;
-        own.writes.push((seq, Written { accepted: paths, ..Default::default() }));
+        own.writes.push((seq, Written { accepted: paths, memories, ..Default::default() }));
         seq
+    }
+
+    /// The memory entries a write makes or changes.
+    fn entries_in(&self, write: &Accept) -> Vec<MemoryItem> {
+        let Some(dir) = self.config().ok().and_then(|c| c.memory.as_ref().map(|m| m.path.trim_end_matches('/').to_string())) else { return Vec::new() };
+        let entry = |f: &FileOp| match f {
+            FileOp::Put { path, after, .. } if crate::config::in_folder(path, &dir) => crate::memory::markdown::parse_item(after).ok(),
+            _ => None,
+        };
+        write.files.iter().filter_map(entry).collect()
+    }
+
+    /// Answered writes that another process has in its log, or left there, as
+    /// this process must see the files. One that has the log itself knows.
+    pub(super) fn look_at_log(&self) {
+        if self.saver().is_some() {
+            return;
+        }
+        let read = match crate::accept_place::mark(&self.root) {
+            Ok(None) if !self.borrowed.swap(false, Ordering::SeqCst) => return,
+            Ok(None) => Ok(Vec::new()),
+            Ok(Some(m)) => {
+                self.borrowed.store(true, Ordering::SeqCst);
+                crate::accept_log::read(&m.log).map(|c| c.writes)
+            }
+            Err(e) => Err(e),
+        };
+        let writes = match read {
+            Ok(w) => w,
+            Err(e) => {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| eprintln!("seogo: answered writes may wait that cannot be read: {e}"));
+                return;
+            }
+        };
+        let mut new = Waiting::default();
+        writes.into_iter().filter(|w| w.done.is_none()).for_each(|w| new.add(Arc::new(w.write)));
+        let ops = |w: &Waiting| w.writes().iter().map(|w| w.op.clone()).collect::<Vec<_>>();
+        let mut now = lock(&self.waiting);
+        if ops(&now) != ops(&new) {
+            *now = Arc::new(new);
+            self.self_dirty.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The log is this process's from now on: it adds the writes itself.
+    pub(crate) fn forget_waiting(&self) {
+        *lock(&self.waiting) = Default::default();
     }
 
     /// Bring the graph up to accepted write `seq` at least. It takes as long as

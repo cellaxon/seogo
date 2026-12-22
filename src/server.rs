@@ -288,6 +288,10 @@ write_req! {
 }
 
 write_req! {
+    pub struct FlushReq {}
+}
+
+write_req! {
     pub struct MemoryForgetReq {
         /// Memory id.
         pub id: String,
@@ -918,17 +922,24 @@ impl Seogo {
     }
 
     /// on_change hook after a successful write.
-    fn changed(&self, caller: &Caller, tool: &str, detail: &Value) {
-        if !self.hooks.on_change.is_empty() {
-            let v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
-            crate::schedule::spawn_hook(&self.ws.root, self.hooks.on_change.clone(), "SEOGO_CHANGE", v.to_string());
+    fn changed(&self, caller: &Caller, tool: &str, detail: &Value, answer: &Value) {
+        if self.hooks.on_change.is_empty() {
+            return;
+        }
+        let v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
+        let (root, argv) = (self.ws.root.clone(), self.hooks.on_change.clone());
+        let run = move || crate::schedule::spawn_hook(&root, argv, "SEOGO_CHANGE", v.to_string());
+        // a hook looks at the files: it has to wait for them
+        match (self.ws.saver(), answer["op"].as_str()) {
+            (Some(s), Some(op)) => s.when_saved(op, run),
+            _ => run(),
         }
     }
 
     fn wrote(&self, caller: &Caller, tool: &str, diff: bool, v: Result<Value, String>) -> Result<String, String> {
         let v = v.map_err(fail)?;
         if v["ok"] == true {
-            self.changed(caller, tool, &v["changed"]);
+            self.changed(caller, tool, &v["changed"], &v);
         }
         ok(dry_view(v, diff))
     }
@@ -976,12 +987,17 @@ impl Seogo {
             "resource" => cfg.resources.is_some() && (!write_tool || cfg.write.enabled),
             "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (w.any_writable() && cfg.write.enabled)),
             "node" => !write_tool || cfg.write.enabled,
+            // where every answered write is in the files there is nothing to save
+            _ if name == crate::saver::FLUSH => self.ws.saver().is_some(),
             _ => true,
         };
         if !configured {
             return false;
         }
-        if write_tool && let Some(role) = bound_role {
+        if write_tool
+            && name != crate::saver::FLUSH
+            && let Some(role) = bound_role
+        {
             let group = write_group(name);
             return cfg.permissions.roles.iter().find(|r| r.name == role).is_some_and(|r| r.groups.iter().any(|g| g == group));
         }
@@ -1132,6 +1148,21 @@ impl Seogo {
     }
 
     #[tool(
+        description = "Put answered writes that still wait into the files now. Only needed before something else reads the files; tools see every answered write.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn workspace_flush(&self, Parameters(r): Parameters<FlushReq>) -> Result<String, String> {
+        // whoever may write anything
+        let may = |g: &str| self.auth(g, None, &r.who(), !r.dry_run);
+        ["resource", "wiki", "persona"].into_iter().find_map(|g| may(g).ok()).map_or_else(|| may("memory"), Ok).map_err(fail)?;
+        if r.dry_run {
+            return ok(self.ws.saver().map_or(Value::Null, |s| s.status(&self.ws.root)));
+        }
+        crate::accept::begin().map_err(fail)?;
+        ok(crate::saver::flush_here(&self.ws, false))
+    }
+
+    #[tool(
         description = "Add one dated fact to a node's memory (idempotent).",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
@@ -1153,7 +1184,7 @@ impl Seogo {
         )
         .map_err(fail)?;
         if !r.dry_run && v.get("duplicate").is_none() {
-            self.changed(&c, "memory_add", &json!([v["item"]["owner"]]));
+            self.changed(&c, "memory_add", &json!([v["item"]["owner"]]), &v);
         }
         ok(v)
     }
@@ -1166,7 +1197,7 @@ impl Seogo {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
         let v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run, Some(&c)).map_err(fail)?;
         if !r.dry_run {
-            self.changed(&c, "memory_update", &json!([v["item"]["owner"]]));
+            self.changed(&c, "memory_update", &json!([v["item"]["owner"]]), &v);
         }
         ok(v)
     }
@@ -1179,7 +1210,7 @@ impl Seogo {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
         let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run, Some(&c)).map_err(fail)?;
         if !r.dry_run {
-            self.changed(&c, "memory_forget", &json!([v["archived"]["owner"]]));
+            self.changed(&c, "memory_forget", &json!([v["archived"]["owner"]]), &v);
         }
         ok(v)
     }
@@ -1555,7 +1586,8 @@ impl Seogo {
         let run = |request| handle.block_on(self.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context)));
         let args = request.arguments.get_or_insert_with(Default::default);
         let id = match args.get("request_id").and_then(Value::as_str) {
-            Some(id) if args.get("dry_run") != Some(&Value::Bool(true)) => id,
+            // saving again is right: an old answer would say nothing about now
+            Some(id) if args.get("dry_run") != Some(&Value::Bool(true)) && request.name != crate::saver::FLUSH => id,
             _ => return run(request),
         };
         match Request::new(id, &request.name, args).and_then(|r| start(&self.ws, &r)) {
@@ -2184,7 +2216,7 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
     }
     // asked by the commands that need the files to be complete, not by an agent:
     // whoever has the server's token may
-    if c.tool == crate::saver::FLUSH {
+    if c.tool == crate::saver::FLUSH && c.client != "stdio" {
         let stop = c.args.get("stop") == Some(&json!(true));
         return match tokio::task::spawn_blocking(move || crate::saver::flush_here(&seogo.ws, stop)).await {
             Ok(v) => axum::Json(json!({"seogo": env!("CARGO_PKG_VERSION"), "is_error": false, "text": v.to_string()})).into_response(),

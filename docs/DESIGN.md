@@ -598,6 +598,7 @@ or writes the connection's room may not do, are not listed.
 | `workspace_ping` | - | `ok`, version, time; loads nothing (liveness check, [server-outage.md](server-outage.md)) | |
 | `workspace_types` | - | types, counts, fields, relations, bundles | |
 | `workspace_check` | - | errors and warnings | |
+| `workspace_flush` | - | puts answered writes that wait into the files: `ok`, `saved`, `left`, `conflicts`. Listed only where the server [answers writes first](write-guarantees.md#writes-that-are-answered-first) | yes |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
 | `node_query` | `type, filter?, fields?, limit?, offset?, max_bytes?` | nodes | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |

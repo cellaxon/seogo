@@ -114,13 +114,24 @@ Off unless this PC's local config says `[accept] mode = "async"`
 ([config.md](config.md#local-config)). Then the HTTP server may answer a write when it is in the
 *accept log*, on disk, and put it into the files later: after 10 minutes without a call, at the
 latest 30 minutes after it was answered, when it is asked to (`seogo flush`), and before a
-commit, a sync, a migration or its own end. No tool uses this yet.
+commit, a sync, a migration or its own end. So far `memory_add`, `memory_update` and
+`memory_forget` work this way; every other tool answers when its files are written.
+
+- **The answer says it:** `status` is `accepted` (seogo has it for sure, the files follow), with `saved: false` and `op`,
+  the name of the write in the audit log and in conflicts; or `saved`. `storage_warning` says that saving fails at the moment. Without the
+  setting these fields are not there. `repeated` answers are the first answer, also after the write was saved.
+- **A command without the server** (`seogo memory list`, `check`, `get`) reads the accept log too and
+  saves nothing. One that writes saves what waits first.
+- **A sqlite memory store** keeps its own log next to the database, as before, and copies it to the database after a few
+  seconds. Its answers have the same `status` and `saved`, but no `op`: sqlite entries are not in the audit log.
 
 - **An answered write is not lost and not saved twice,** wherever the process is killed. The order is:
   the audit entries (they name the write, `op`), the files, the answer for the request
   number, the note in the accept log that it is done; each is on disk before the next one
   starts. Whoever finds the log after a crash looks in the audit log which writes are in the files already.
-- **Every tool sees it at once.** Programs that read the files themselves see it when it is saved.
+- **Every tool sees it at once** (the graph, for `context_bundle` and `node_search`, a moment later). Programs that read
+  the files themselves see it when it is saved: call `workspace_flush` or run `seogo flush` first. The
+  `on_change` hook runs when the write is saved; it does not run for a write that was kept aside or was saved after a restart.
 - **Someone else's change wins.** When a file is not what the write started from any more, the file
   stays, and the write is kept in `.seogo/local/conflicts/<op>/`: `base` (what it started
   from), `seogo` (what it wanted), `person` (what the file said), and `info.json`. Writes that
@@ -311,7 +322,8 @@ and names ending in a dot or a space are refused.
 
 ## Memory entries (Markdown backend)
 
-Memory writes do not use the transaction journal above; they have their own,
+Memory writes that are [answered first](#writes-that-are-answered-first) are saved with the transaction
+journal above. The others do not use it; they have their own,
 smaller guarantee. A memory write takes the writer lock and that owner's
 lock (`<memory folder>/.locks/`, which git ignores by itself), and
 waits for them within the same 5 seconds as other writes. Its audit entry is
