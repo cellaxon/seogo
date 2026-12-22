@@ -595,3 +595,38 @@ fn entries_of_an_owner_follow_their_files() {
     std::fs::remove_file(&files[1]).unwrap();
     assert_eq!(texts(), ["ten"]);
 }
+
+/// A load reads every entry; the first write to an owner after it, and the next
+/// load, read only what changed since.
+#[test]
+fn a_load_remembers_the_entries_it_read() {
+    let d = tempfile::tempdir().unwrap();
+    let store = || memory::open("markdown", d.path()).unwrap();
+    let svc = MemoryService::new(store(), &cfg(false), 0, false).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let files: Vec<_> = ["one", "two"]
+        .map(|t| {
+            let m = svc.add("0001", t, &[], Some("2026-01-05"), "t").unwrap();
+            let p = d.path().join("0001").join(format!("{}.md", m.id));
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+            p
+        })
+        .into();
+    let texts = |mut v: Vec<memory::MemoryItem>| {
+        v.sort_by(|a, b| a.text.cmp(&b.text));
+        v.into_iter().map(|m| m.text).collect::<Vec<_>>()
+    };
+    let s = store();
+    assert_eq!(texts(s.all().unwrap()), ["one", "two"]);
+    // the same time and size: nobody can tell, and it is not read
+    let swap = |p: &std::path::Path, a: &str, b: &str| std::fs::write(p, std::fs::read_to_string(p).unwrap().replace(a, b)).unwrap();
+    swap(&files[0], "\none\n", "\nsix\n");
+    std::fs::File::options().write(true).open(&files[0]).unwrap().set_modified(old).unwrap();
+    assert_eq!(texts(s.of_owner("0001").unwrap()), ["one", "two"]);
+    assert_eq!(texts(s.all().unwrap()), ["one", "two"]);
+    swap(&files[1], "\ntwo\n", "\nten\n");
+    assert_eq!(texts(s.all().unwrap()), ["one", "ten"]);
+    std::fs::remove_file(&files[0]).unwrap();
+    assert_eq!(texts(s.all().unwrap()), ["ten"]);
+    assert_eq!(texts(store().all().unwrap()), ["ten"]);
+}
