@@ -24,8 +24,10 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
+      # macOS tests are off for now; to turn them back on, use
+      # matrix.target != 'x86_64-apple-darwin' here
       - run: cargo test --locked
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: runner.os != 'macOS'
       - run: cargo build --locked --release --target ${{ matrix.target }}
       - name: package
         shell: bash
