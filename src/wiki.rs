@@ -673,7 +673,6 @@ pub fn page_update_with(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) 
     }
     // the file as it is now (the same text wiki_page_get hashes)
     let current = util::read_text(&ws.root.join(&path))?;
-    expect_sha(&path, &current, e.expect_sha)?;
     let given = util::normalize_newlines(e.text);
     let mut kept_h1: Option<String> = None;
     let mut new = if e.body_only {
@@ -702,6 +701,12 @@ pub fn page_update_with(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) 
     if e.refresh_updated && crate::graph::frontmatter(&new).is_some() {
         new = set_frontmatter(&new, &[("updated", util::today(s.cfg.settings.utc_offset_hours))]);
     }
+    // the page already has this text: a retry of a call that timed out at the
+    // client but was written. Nothing to write or log, and no conflict
+    if new == current && !o.dry_run {
+        return Ok(json!({"ok": true, "changed": [], "unchanged": true}));
+    }
+    expect_sha(&path, &current, e.expect_sha)?;
     crate::tools::refuse_secrets(&new, &s.cfg.settings)?;
     let mut plan = Plan::default();
     let title = title_of(&new, &n.get_str("_stem"));

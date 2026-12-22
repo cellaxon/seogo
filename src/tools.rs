@@ -479,7 +479,9 @@ pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
     let (owner, target) = memory_owner_exact(ws, owner)?;
-    // idempotent: same owner, date and normalised text
+    // idempotent: same owner, date and normalised text; nothing can be added
+    // between the look and the write
+    let _adding = if dry_run { None } else { Some(svc.add_lock(&owner)?) };
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let day = date.map(String::from).unwrap_or_else(|| crate::util::today(svc.utc_offset_hours));
     if let Some(m) = svc.list(Some(&owner), &ListFilter::default())?.into_iter().find(|m| m.date == day && norm(&m.text) == norm(text)) {

@@ -75,6 +75,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   first (at most 5 s) and looks again; if they still wait, the error says so
   (`snapshot_stale`, `pending_changes`, `snapshot_loaded_at` and a hint to
   retry).
+- Repeating a call that timed out at the client is safer. `memory_add` looks
+  for a duplicate and writes under one lock per owner, also across processes
+  (the server and `seogo memory add`). `wiki_page_update` with the text the
+  page already has answers `ok` with `unchanged: true`, writes no second log
+  line and is no `expect_sha` conflict.
 - `wiki_page_create` added `# <title>` above a body that already started
   with an H1, so the page had two. Now a body that starts with an H1
   (after blank lines) keeps it and no second one is added; when it differs
