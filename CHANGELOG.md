@@ -29,6 +29,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - A commit of thousands of files no longer exceeds the Windows command line
   limit.
 - `scripts/test-linux.ps1 -Volume <name>` uses another build volume.
+- `scripts/bench_writes.py` times a fixed mix of writes on a copy of a workspace, and
+  `scripts/call_stats.py` makes the same tables from the call log (see CONTRIBUTING.md).
 
 ### Writes no longer wait for a reload
 

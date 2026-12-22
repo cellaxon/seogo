@@ -17,6 +17,7 @@ jobs:
       - run: python scripts/leakcheck.py
       - run: python scripts/leakcheck.py --history
       - run: python scripts/test_leakcheck.py
+      - run: python scripts/test_bench.py
   lint:
     runs-on: ubuntu-latest
     steps:

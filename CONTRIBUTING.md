@@ -26,6 +26,35 @@ Thanks for helping. A few rules keep this public repository safe and the code si
   files directly.
 - Workspace-specific behaviour belongs in configuration, templates and presets, not in code.
 
+## Measuring writes
+
+Two scripts (Python 3, standard library only) give the same table for the same
+command, so releases can be compared. `python <script> --help` lists every option.
+
+- `scripts/bench_writes.py` sends a fixed mix of writes (memory entries, new wiki pages, edits)
+  and prints count, median, p95, maximum, requests over 1 s, and failures. It writes for real, so
+  run it on a copy: clone the workspace, remove the git remote, and give the copy its own
+  `[server] port`, `token_file`, `room_tokens_file`, `SEOGO_CONFIG_DIR`, `SEOGO_STATE_DIR` and
+  `SEOGO_LOG_DIR`. Do not run `seogo setup --apply`, `service install`, `sync` or `mirror` there.
+
+  ```sh
+  seogo --workspace <copy> serve --http    # the build to test, in another terminal
+  python scripts/bench_writes.py --workspace <copy> --seogo <build> --owner <node id> --room <room>
+  python scripts/bench_writes.py ... --mode call --count 20    # one `seogo call` per write
+  ```
+
+  Measure with and without other builds running, and note which it was with `--label`. Put the
+  copy back to its starting point between runs.
+- `scripts/call_stats.py` only reads the [call log](docs/config.md#call-log-per-pc) and counts
+  one workspace: writes through the server and from the command line, reloads and their parts,
+  slow writes, and timeouts that clients reported.
+
+  ```sh
+  python scripts/call_stats.py --workspace <workspace> --since 2026-01-05T09:00 --version <version>
+  ```
+
+`python scripts/test_bench.py` tests both.
+
 ## Releases (maintainers)
 
 1. `scripts/leakcheck.py` and `scripts/leakcheck.py --history` report nothing.
