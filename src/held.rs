@@ -14,7 +14,7 @@
 //! not be in it, so a rebase does not free it. It is free when the files are
 //! taken out of it, or when a person pushes it.
 
-use crate::{txn, util, write::git};
+use crate::{git::git, txn, util};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -247,7 +247,7 @@ pub(crate) fn settle(root: &Path, up: Option<&str>) -> Result<(), String> {
             match made(root, &e, up, "HEAD")? {
                 Some(m) => {
                     // stopped before git's index followed the commit
-                    if m.original && !crate::write::index_follows(root, &e.from, &m.commit, &e.paths)? {
+                    if m.original && !crate::commit::index_follows(root, &e.from, &m.commit, &e.paths)? {
                         keep.push(e); // git's index is in use: next time
                         continue;
                     }

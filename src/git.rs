@@ -1,0 +1,225 @@
+//! Running git, and what it says about files: status, blobs, the index and
+//! trees. Every git command of seogo runs here, with a time limit, and the
+//! person's settings do not change what is read. Making a commit is
+//! [`crate::commit`].
+
+use crate::{txn, util};
+use std::path::Path;
+
+/// Longest a single git command may run.
+pub const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Run git in the workspace with a time limit. Errors carry the exit code and stderr.
+pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, String> {
+    git_input(root, args, env, None)
+}
+
+/// [`git_run`] with `input` on git's standard input.
+pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
+    let mut cmd = std::process::Command::new("git");
+    // the person's git settings must not change what seogo reads or writes
+    let set: &[&str] = match args.first() {
+        // no signature check between the lines; text is UTF-8
+        Some(&"log") => &["-c", "log.showSignature=false", "-c", "i18n.logOutputEncoding=UTF-8"],
+        Some(&"commit") => &["-c", "i18n.commitEncoding=UTF-8"],
+        _ => &[],
+    };
+    cmd.args(set).args(args).current_dir(root);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = util::run_command_input(cmd, GIT_TIMEOUT, input.map(<[u8]>::to_vec)).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    if out.code != Some(0) {
+        let code = out.code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
+        return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out.stdout)
+}
+
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+    git_env(root, args, &[])
+}
+
+pub(crate) fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
+    git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())
+}
+
+/// Whether content with this hash (None = no file) is what HEAD has for
+/// `path`. Both forms count: the blob as stored and the file as `git
+/// checkout` writes it. They differ under `core.autocrlf=true` (the Git for
+/// Windows default) or other filters: a file seogo wrote with LF and
+/// committed stays LF on disk while checkout would give CRLF, and both mean
+/// "unchanged since HEAD" to git.
+pub(crate) fn matches_head(root: &Path, path: &str, before: &Option<String>) -> bool {
+    // `./`: relative to the workspace, also in a subfolder of the repository
+    let spec = format!("HEAD:./{path}");
+    let Ok(raw) = git_run(root, &["cat-file", "blob", &spec], &[]) else {
+        return before.is_none();
+    };
+    let Some(b) = before else { return false };
+    if &txn::sha256(&raw) == b {
+        return true;
+    }
+    git_run(root, &["cat-file", "--filters", &spec], &[]).is_ok_and(|f| &txn::sha256(&f) == b)
+}
+
+/// Paths (workspace-relative) that `git status` reports as changed or untracked.
+pub(crate) fn git_changed(root: &Path, paths: &[String]) -> Result<std::collections::HashSet<String>, String> {
+    if paths.is_empty() {
+        return Ok(Default::default());
+    }
+    let mut out = std::collections::HashSet::new();
+    for batch in batches(&paths.iter().map(String::as_str).collect::<Vec<_>>()) {
+        let mut args = vec!["status", "--porcelain=v1", "-z", "--untracked-files=all", "--"];
+        args.extend(batch);
+        out.extend(status_paths(root, &args)?);
+    }
+    Ok(out)
+}
+
+/// Workspace-relative paths from `git status --porcelain=v1 -z` (the old
+/// name of a rename or copy is skipped; a workspace in a subfolder of the
+/// repository gets its own relative paths; paths outside it are dropped).
+pub(crate) fn status_paths(root: &Path, args: &[&str]) -> Result<std::collections::HashSet<String>, String> {
+    let mut out = std::collections::HashSet::new();
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    let raw = git_run(root, args, &[])?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut it = text.split('\0').filter(|s| !s.is_empty());
+    while let Some(rec) = it.next() {
+        if rec.len() < 4 {
+            continue;
+        }
+        let (xy, p) = rec.split_at(3);
+        if xy.starts_with('R') || xy.starts_with('C') {
+            it.next(); // the old name
+        }
+        if let Some(rel) = p.strip_prefix(prefix.as_str()) {
+            out.insert(rel.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// The blob id git would store for `data` at `path` (with the clean
+/// filters and line-ending rules of that path); None for a deletion. The
+/// bytes go to git on standard input: no file is written.
+pub(crate) fn expected_blob(root: &Path, path: &str, data: Option<&[u8]>) -> Result<Option<String>, String> {
+    let Some(data) = data else { return Ok(None) };
+    let out = git_input(root, &["hash-object", "--stdin", &format!("--path={path}")], &[], Some(data))?;
+    Ok(Some(String::from_utf8_lossy(&out).trim().to_string()))
+}
+
+/// An index or tree entry: (mode, blob id). The mode counts too: a change of
+/// only the mode (`git add --chmod=+x`) or a link in place of a file is a
+/// different entry.
+pub(crate) type Entry = (String, String);
+
+/// Path lists that each fit on one command line (Windows allows 32767
+/// characters); a first memory export can have thousands of files.
+pub(crate) fn batches<'a>(paths: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let mut out: Vec<Vec<&str>> = Vec::new();
+    let mut len = 0;
+    for p in paths {
+        // quoting can add a few characters
+        let n = p.len() + 4;
+        match out.last_mut() {
+            Some(b) if len + n <= 20_000 => {
+                b.push(p);
+                len += n;
+            }
+            _ => {
+                out.push(vec![p]);
+                len = n;
+            }
+        }
+    }
+    out
+}
+
+/// [`expected_blob`] of many files. A long list goes to one git process,
+/// which reads the files itself; each file is read again afterwards and must
+/// still be the content that was checked.
+pub(crate) fn expected_blobs(
+    root: &Path,
+    prefix: &str,
+    files: &[(String, Option<Vec<u8>>)],
+) -> Result<std::collections::HashMap<String, Option<String>>, String> {
+    let plain = |p: &str| !p.contains(['"', '\n', '\\']);
+    if files.len() <= 16 || files.iter().any(|(p, d)| d.is_none() || !plain(p)) || !plain(prefix) {
+        return files.iter().map(|(p, d)| Ok((p.clone(), expected_blob(root, p, d.as_deref())?))).collect();
+    }
+    // paths on standard input are read from the top of the repository
+    let list: String = files.iter().map(|(p, _)| format!("{prefix}{p}\n")).collect();
+    let out = git_input(root, &["hash-object", "--stdin-paths"], &[], Some(list.as_bytes()))?;
+    let ids: Vec<String> = String::from_utf8_lossy(&out).lines().map(|l| l.trim().to_string()).collect();
+    if ids.len() != files.len() {
+        return Err(format!("git hash-object answered {} of {} files; nothing committed", ids.len(), files.len()));
+    }
+    let mut map = std::collections::HashMap::new();
+    for ((p, data), id) in files.iter().zip(ids) {
+        if std::fs::read(root.join(p)).ok() != *data {
+            return Err(format!("{p} changed while it was being committed; nothing committed"));
+        }
+        map.insert(p.clone(), Some(id));
+    }
+    Ok(map)
+}
+
+/// path -> (mode, blob id) of the stage-0 entries of an index (the real one,
+/// or the one in `env`), for workspace-relative paths.
+pub(crate) fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std::collections::HashMap<String, Entry>, String> {
+    let mut raw = Vec::new();
+    for b in batches(paths) {
+        raw.extend(git_run(root, &[&["ls-files", "-s", "-z", "--"], b.as_slice()].concat(), env)?);
+    }
+    let mut out = std::collections::HashMap::new();
+    for rec in String::from_utf8_lossy(&raw).split('\0').filter(|s| !s.is_empty()) {
+        // "<mode> <sha> <stage>\t<path>"
+        if let Some((meta, p)) = rec.split_once('\t') {
+            let f: Vec<&str> = meta.split(' ').collect();
+            if f.len() == 3 && f[2] == "0" {
+                out.insert(p.to_string(), (f[0].to_string(), f[1].to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// path -> (mode, blob id) in a commit, for workspace-relative paths.
+pub(crate) fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<std::collections::HashMap<String, Entry>, String> {
+    let mut raw = Vec::new();
+    for b in batches(paths) {
+        raw.extend(git_run(root, &[&["ls-tree", "-z", commit, "--"], b.as_slice()].concat(), &[])?);
+    }
+    let mut out = std::collections::HashMap::new();
+    for rec in String::from_utf8_lossy(&raw).split('\0').filter(|s| !s.is_empty()) {
+        // "<mode> <type> <sha>\t<path>"
+        if let Some((meta, p)) = rec.split_once('\t') {
+            let f: Vec<&str> = meta.split(' ').collect();
+            if f.len() == 3 && f[1] == "blob" {
+                out.insert(p.to_string(), (f[0].to_string(), f[2].to_string()));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What a person has in progress in git, if anything.
+pub(crate) fn git_busy(root: &Path) -> Result<Option<&'static str>, String> {
+    let gd = root.join(git(root, &["rev-parse", "--git-dir"])?);
+    let signs = [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        // between two commits of a cherry-pick or revert of several
+        ("sequencer", "cherry-pick or revert"),
+    ];
+    Ok(signs.iter().find(|(f, _)| gd.join(f).exists()).map(|(_, what)| *what))
+}
+
+pub(crate) fn not_busy(root: &Path) -> Result<(), String> {
+    git_busy(root)?.map_or(Ok(()), |what| Err(format!("a {what} is in progress; not committing")))
+}
