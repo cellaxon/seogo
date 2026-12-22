@@ -383,7 +383,7 @@ fn writable(w: &WikiConfig, path: &str) -> Result<(), String> {
 /// `path` is matched by `[wiki] pages`, so a file written there is a page.
 fn is_page_path(w: &WikiConfig, path: &str) -> Result<bool, String> {
     for p in w.pages.list() {
-        if util::glob_regex(&p)?.is_match(path) {
+        if util::glob(&p)?.is_match(path) {
             return Ok(true);
         }
     }

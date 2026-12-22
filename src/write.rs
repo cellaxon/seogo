@@ -321,7 +321,7 @@ pub fn check_event_fields(ev: &EventsDef, w: &EventWrite, fields: &Map<String, V
             return Err(format!("field {k} must be one of: {}", spec.values.join(", ")));
         }
         if let Some(p) = &spec.pattern {
-            let re = regex::Regex::new(p).map_err(|e| format!("fields.{k}.pattern: {e}"))?;
+            let re = util::regex(p).map_err(|e| format!("fields.{k}.pattern: {e}"))?;
             if !re.is_match(&text) {
                 return Err(format!("field {k} does not match {p}"));
             }
@@ -434,7 +434,7 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
         // template values: the new fields plus the type's derived fields
         let mut vals = fields.clone();
         for d in &t.derive {
-            let re = regex::Regex::new(&d.pattern).map_err(|e| format!("derive {}: {e}", d.field))?;
+            let re = util::regex(&d.pattern).map_err(|e| format!("derive {}: {e}", d.field))?;
             if let Some(v) = vals.get(&d.from).map(value_str)
                 && let Some(c) = re.captures(&v)
             {
