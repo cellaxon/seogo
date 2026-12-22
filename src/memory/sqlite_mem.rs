@@ -9,7 +9,7 @@
 //!
 //! 1. reads, in one write transaction on the file, the rows other writers
 //!    changed since the last sync (`PRAGMA data_version` tells whether there
-//!    are any; a list of `id -> updated` as last agreed with the file tells
+//!    are any; a list of `id -> digest` as last agreed with the file tells
 //!    which);
 //! 2. writes the rows this server changed (by id), except where the file
 //!    holds a later `updated` for the same row: then the file's row is kept.
@@ -73,7 +73,7 @@ struct State {
     dirty: HashMap<String, u64>,
     seq: u64,
     first_dirty: Option<Instant>,
-    /// id -> `updated` as last agreed with the file.
+    /// id -> digest of the row as last agreed with the file.
     base: HashMap<String, String>,
     /// `PRAGMA data_version` of the file at the last scan.
     file_version: i64,
@@ -196,6 +196,101 @@ fn read_pending(f: &File) -> (Vec<MemoryItem>, usize) {
     (items, bad)
 }
 
+/// Lock a pending file for the life of its server. Others find out that the
+/// server lives by trying to lock the whole file, and can still read it: on
+/// Windows a lock keeps other processes from reading what it covers, so only
+/// one byte far behind the content is locked.
+#[cfg(windows)]
+fn hold_alive(f: &File) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx};
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+    // SAFETY: an all-zero OVERLAPPED is valid (no event, offset 0); only the
+    // high half of the offset is set. The handle stays open for the whole
+    // call because `f` is borrowed, and the call returns before `o` goes.
+    let ok = unsafe {
+        let mut o: OVERLAPPED = std::mem::zeroed();
+        o.Anonymous.Anonymous.OffsetHigh = 0x4000_0000;
+        LockFileEx(f.as_raw_handle(), LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &mut o)
+    };
+    if ok != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+#[cfg(not(windows))]
+fn hold_alive(f: &File) -> std::io::Result<()> {
+    f.try_lock().map_err(std::io::Error::from)
+}
+
+/// The rows in the pending files of every server of this database, running
+/// or ended, and a note for each file that could not be read.
+fn unwritten(path: &Path) -> (Vec<MemoryItem>, Vec<String>) {
+    let (mut items, mut notes) = (Vec::new(), Vec::new());
+    for (p, tag) in pending_files(path) {
+        let mut tries = 0;
+        let text = loop {
+            match std::fs::read(&p) {
+                Ok(b) => break Some(String::from_utf8_lossy(&b).into_owned()),
+                // its server wrote everything and ended
+                Err(x) if x.kind() == std::io::ErrorKind::NotFound => break Some(String::new()),
+                // someone probes the lock for a moment
+                Err(_) if tries < 10 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => break None,
+            }
+        };
+        match text {
+            // a line cut short belongs to a write that has not been answered
+            Some(t) => items.extend(t.lines().filter_map(|l| serde_json::from_str::<MemoryItem>(l).ok())),
+            // a server of an earlier version locks the whole file on Windows
+            None => {
+                let status: Value = std::fs::read_to_string(state_dir(path).join(format!("{}.sync-{tag}.json", db_name(path))))
+                    .ok()
+                    .and_then(|t| serde_json::from_str(&t).ok())
+                    .unwrap_or(Value::Null);
+                if status["pending"].as_u64() != Some(0) {
+                    notes.push(format!(
+                        "changes a server (pid {}) has not written to {} yet could not be read, so they are not included; try again in a minute, or restart that server with this seogo version",
+                        status["pid"].as_u64().map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
+                        crate::util::display_path(path)
+                    ));
+                }
+            }
+        }
+    }
+    (items, notes)
+}
+
+/// `read` (every row of the database) plus the rows servers accepted but have
+/// not written yet (later `updated` wins). A server empties its pending file
+/// only after its rows are in the database, so the pending files are read
+/// first; if they changed meanwhile, both are read again.
+pub(super) fn with_unwritten(path: &Path, read: impl Fn() -> Result<Vec<MemoryItem>, String>) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
+    let mut before = unwritten(path);
+    for _ in 0..50 {
+        let mut rows = read()?;
+        let after = unwritten(path);
+        if after == before {
+            let mut at: HashMap<String, usize> = rows.iter().enumerate().map(|(i, m)| (m.id.clone(), i)).collect();
+            for m in before.0 {
+                match at.get(&m.id) {
+                    Some(&i) if rows[i].updated < m.updated => rows[i] = m,
+                    Some(_) => {}
+                    None => {
+                        at.insert(m.id.clone(), rows.len());
+                        rows.push(m);
+                    }
+                }
+            }
+            return Ok((rows, before.1));
+        }
+        before = after;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    Err(format!("{}: servers keep writing; try again", path.display()))
+}
+
 /// Write rows into the file unless the file holds the same or a later
 /// `updated` for that id. Returns how many were written.
 fn upsert_newer(c: &mut Connection, items: &[MemoryItem]) -> Result<u64, String> {
@@ -277,15 +372,12 @@ impl MemSqliteStore {
             }
         }
         mem.execute_batch(sq::SCHEMA).map_err(e)?;
-        let base: HashMap<String, String> = {
-            let mut st = mem.prepare("SELECT id, updated FROM memories").map_err(e)?;
-            st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?
-        };
+        let base: HashMap<String, String> = sq::all(&mem)?.into_iter().map(|m| (m.id.clone(), m.digest())).collect();
         let tag = format!("{}-{}", std::process::id(), INSTANCE.fetch_add(1, Ordering::Relaxed));
         let jpath = dir.join(format!("{}.pending-{tag}.jsonl", db_name(path)));
         let jf =
             std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&jpath).map_err(|x| format!("{}: {x}", jpath.display()))?;
-        jf.try_lock().map_err(|x| format!("{}: {x}", jpath.display()))?;
+        hold_alive(&jf).map_err(|x| format!("{}: {x}", jpath.display()))?;
         let inner = Arc::new(Inner {
             path: path.to_path_buf(),
             file: Mutex::new(file),
@@ -399,24 +491,16 @@ impl Inner {
         // other writers' changes: id -> new row, or None when deleted
         let mut external: HashMap<String, Option<MemoryItem>> = HashMap::new();
         if version != last_version || force {
-            let now_in_file: Vec<(String, String)> = {
-                let mut q = tx.prepare("SELECT id, updated FROM memories").map_err(e)?;
-                q.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?.collect::<Result<_, _>>().map_err(e)?
-            };
-            let changed: Vec<String>;
-            let deleted: Vec<String>;
-            {
-                let st = lock(&self.st);
-                changed = now_in_file.iter().filter(|(id, u)| st.base.get(id) != Some(u)).map(|(id, _)| id.clone()).collect();
-                let present: HashSet<&str> = now_in_file.iter().map(|(id, _)| id.as_str()).collect();
-                deleted = st.base.keys().filter(|id| !present.contains(id.as_str())).cloned().collect();
+            // whole rows: an entry read from an edited export file can
+            // change without a new `updated`
+            let now_in_file = sq::all(&tx)?;
+            let st = lock(&self.st);
+            let present: HashSet<&str> = now_in_file.iter().map(|m| m.id.as_str()).collect();
+            for id in st.base.keys().filter(|id| !present.contains(id.as_str())) {
+                external.insert(id.clone(), None);
             }
-            for id in changed {
-                let r = sq::get(&tx, &id)?;
-                external.insert(id, r);
-            }
-            for id in deleted {
-                external.insert(id, None);
+            for m in now_in_file.iter().filter(|m| st.base.get(&m.id) != Some(&m.digest())) {
+                external.insert(m.id.clone(), Some(m.clone()));
             }
         }
         let mut conflicts = 0u64;
@@ -463,7 +547,7 @@ impl Inner {
             match ext {
                 Some(f) => {
                     sq::upsert(&mem, &f)?;
-                    st.base.insert(id.clone(), f.updated.clone());
+                    st.base.insert(id.clone(), f.digest());
                 }
                 None => {
                     mem.execute("DELETE FROM memories WHERE id=?1", [&id]).map_err(e)?;
@@ -477,7 +561,7 @@ impl Inner {
         }
         let n_written = written.len() as u64;
         for r in written {
-            st.base.insert(r.id.clone(), r.updated.clone());
+            st.base.insert(r.id.clone(), r.digest());
             if st.dirty.get(&r.id) == snap.get(&r.id) {
                 st.dirty.remove(&r.id);
             }
@@ -622,7 +706,7 @@ impl Backend for MemSqliteStore {
         let mut mem = lock(&i.mem);
         sq::replace_all_on(&mut mem, items)?;
         let mut st = lock(&i.st);
-        st.base = items.iter().map(|m| (m.id.clone(), m.updated.clone())).collect();
+        st.base = items.iter().map(|m| (m.id.clone(), m.digest())).collect();
         st.dirty.clear();
         st.first_dirty = None;
         st.file_version = version;
@@ -645,6 +729,12 @@ impl Backend for MemSqliteStore {
     }
     fn flush(&self) -> Result<(), String> {
         self.inner.sync(true)
+    }
+    fn accepted(&self) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
+        with_unwritten(&self.inner.path, || {
+            self.flush()?;
+            self.all()
+        })
     }
 }
 

@@ -51,9 +51,13 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let (remote, rbranch, up) = upstream(&root)?;
     let cfg = ws.config()?;
     let mut warnings: Vec<String> = Vec::new();
-    if cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite") {
-        warnings
-            .push("the sqlite memory store is one binary file that git cannot merge; run `seogo export` and commit the Markdown copy before syncing".into());
+    if let Some(m) = cfg.memory.as_ref().filter(|m| m.backend == "sqlite")
+        && git(&root, &["ls-files", "--", &m.path]).is_ok_and(|o| !o.is_empty())
+    {
+        warnings.push(format!(
+            "the memory database {} is tracked by git, which cannot merge it; after this commit run `git rm --cached {}` and commit that",
+            m.path, m.path
+        ));
     }
     // the managed blocks: only in files without someone's uncommitted edits,
     // so a sync commit never carries a person's change
@@ -69,6 +73,13 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         warnings.push(format!("{f} has uncommitted changes; commit them first, then sync updates its seogo block"));
     }
     let commit = crate::write::commit(ws, dry_run)?;
+    // memory that could not be exported must not be left behind silently
+    if commit["memory_export"]["error"].is_string() {
+        return Ok(
+            json!({"ok": false, "dry_run": dry_run, "commit": commit, "warnings": warnings, "message": "the memory store could not be exported; nothing was committed or fetched"}),
+        );
+    }
+    warnings.extend(["ignored", "left_out"].iter().filter_map(|k| commit["memory_export"][k].as_str().map(String::from)));
     let mut blocks = blocks;
     if !dry_run && !blocks.is_empty() {
         // from the update to the commit under the write lock; a file a person

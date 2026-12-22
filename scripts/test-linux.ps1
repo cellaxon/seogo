@@ -2,7 +2,9 @@
 # Uses wslc when present, otherwise docker; pick one with -Engine.
 # The work folder is mounted at /src; the build output and the cargo registry
 # live in named volumes inside the container engine, never in the work folder.
-# -Engine, -Image and -Fresh are taken by name only; every other argument goes
+# -Volume names another build volume, for a second work folder tested at the
+# same time (cargo could otherwise reuse the other folder's build).
+# -Engine, -Image, -Volume and -Fresh are taken by name only; every other argument goes
 # to cargo test, e.g. ./scripts/test-linux.ps1 --no-fail-fast --test server
 # PowerShell itself takes a bare -- and short flags such as -v: put -- before
 # them, e.g. ./scripts/test-linux.ps1 -- -v --test server -- --nocapture
@@ -10,6 +12,7 @@
 param(
     [ValidateSet("auto", "wslc", "docker")][string]$Engine = "auto",
     [string]$Image = "rust:1",
+    [string]$Volume = "seogo-linux-target",
     [switch]$Fresh,
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$CargoArgs
 )
@@ -18,7 +21,7 @@ if ($Engine -eq "auto") {
     $Engine = if (Get-Command wslc -ErrorAction SilentlyContinue) { "wslc" } elseif (Get-Command docker -ErrorAction SilentlyContinue) { "docker" } else { throw "neither wslc nor docker found" }
 }
 $src = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$target = "seogo-linux-target"
+$target = $Volume
 $registry = "seogo-linux-cargo-registry"
 if ($Fresh) {
     & $Engine volume rm $target $registry 2>$null | Out-Null

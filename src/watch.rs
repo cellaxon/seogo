@@ -509,6 +509,9 @@ pub fn watch_roots(ws: &Workspace, cfg: &Config) -> Vec<(PathBuf, bool)> {
     }
     if let Some(m) = &cfg.memory {
         want.push((root.join(m.path.trim_end_matches('/')), true));
+        if let Some(d) = m.export_dir() {
+            want.push((root.join(d), true));
+        }
     }
     dir_of(ws.config_path.clone(), &mut want);
     // folders that do not exist yet: watch the nearest existing parent

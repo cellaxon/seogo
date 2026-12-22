@@ -133,6 +133,12 @@ change. A crash in the middle of the switches is not recovered automatically
 (the staged `.*.tmp<pid>` files show it); `seogo check` reports entries that do
 not parse.
 
+The export folder of a sqlite store is written the same way by `seogo commit`:
+every new content is staged first, nothing is switched if a file changed since
+it was read, and a failure stops the commit. Here a crash in the middle needs
+nobody: the next `seogo commit` removes staged files, writes the rest and
+commits all of it.
+
 `seogo migrate` reads both stores strictly before it changes anything: the
 source must exist (a missing folder or database is not an empty store), and
 an entry file that does not parse, a folder that cannot be listed or an id

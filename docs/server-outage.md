@@ -111,7 +111,8 @@ How the queue applies entries:
 ## 4. `seogo doctor`
 
 `seogo doctor` has three items about outages. It always shows them, also
-without `.seogo/setup.toml`.
+without `.seogo/setup.toml`. (With a sqlite memory store, `memory export` says
+what the next `seogo commit` adds to git, and names conflicts.)
 
 | Item | Shows |
 |---|---|

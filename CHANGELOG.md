@@ -2,6 +2,30 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+### sqlite memory travels through git by itself
+
+- `seogo commit` and `seogo sync` export a sqlite memory store as entry files
+  next to the database (`memory.db` -> `memory-export/<owner>/<id>.md`) and
+  commit them; nobody runs `seogo export` for that any more. Writes that a
+  running or killed server or the `memory add` queue still holds are included.
+- The first use after `git clone` builds the database from those files, and
+  files changed by `git pull` are taken in, also by a running server.
+- An entry changed on this PC and in git keeps the later version; the other
+  one is kept as an archived entry. `seogo doctor` (new item `memory
+  export`), `seogo check`, commit answers and memory write answers name it.
+- The managed `.gitignore` block lists the database files, also without
+  `.seogo/setup.toml`; `seogo sync` writes it.
+- Existing sqlite workspaces: the first `seogo commit` adds one file per entry.
+  If `[commit] paths` is set, add the export folder to it. Update every PC
+  that syncs the workspace: earlier versions neither read the folder nor keep
+  the new `.gitignore` lines. Markdown workspaces do not change. Details:
+  [DESIGN.md 2.9](docs/DESIGN.md#sqlite-and-git-the-export-folder).
+- A commit of thousands of files no longer exceeds the Windows command line
+  limit.
+- `scripts/test-linux.ps1 -Volume <name>` uses another build volume.
+
 ## 0.2.1 (2026-12-22)
 
 ### Upgrading from 0.2.0

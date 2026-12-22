@@ -47,6 +47,8 @@ pub fn protected_paths(ws: &Workspace, cfg: &Config) -> Vec<String> {
     if let Ok(r) = ws.config_path.strip_prefix(&ws.root) {
         extra.push(r.to_string_lossy().replace('\\', "/"));
     }
+    // the exported memory files change only through the memory store
+    extra.extend(cfg.memory.as_ref().and_then(|m| m.export_dir()));
     extra
 }
 
@@ -822,12 +824,60 @@ pub(crate) fn expected_blob(root: &Path, path: &str, data: Option<&[u8]>) -> Res
 /// different entry.
 type Entry = (String, String);
 
+/// Path lists that each fit on one command line (Windows allows 32767
+/// characters); a first memory export can have thousands of files.
+fn batches<'a>(paths: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let mut out: Vec<Vec<&str>> = Vec::new();
+    let mut len = 0;
+    for p in paths {
+        // quoting can add a few characters
+        let n = p.len() + 4;
+        match out.last_mut() {
+            Some(b) if len + n <= 20_000 => {
+                b.push(p);
+                len += n;
+            }
+            _ => {
+                out.push(vec![p]);
+                len = n;
+            }
+        }
+    }
+    out
+}
+
+/// [`expected_blob`] of many files. A long list goes to one git process,
+/// which reads the files itself; each file is read again afterwards and must
+/// still be the content that was checked.
+fn expected_blobs(root: &Path, prefix: &str, files: &[(String, Option<Vec<u8>>)]) -> Result<std::collections::HashMap<String, Option<String>>, String> {
+    let plain = |p: &str| !p.contains(['"', '\n', '\\']);
+    if files.len() <= 16 || files.iter().any(|(p, d)| d.is_none() || !plain(p)) || !plain(prefix) {
+        return files.iter().map(|(p, d)| Ok((p.clone(), expected_blob(root, p, d.as_deref())?))).collect();
+    }
+    // paths on standard input are read from the top of the repository
+    let list: String = files.iter().map(|(p, _)| format!("{prefix}{p}\n")).collect();
+    let out = git_input(root, &["hash-object", "--stdin-paths"], &[], Some(list.as_bytes()))?;
+    let ids: Vec<String> = String::from_utf8_lossy(&out).lines().map(|l| l.trim().to_string()).collect();
+    if ids.len() != files.len() {
+        return Err(format!("git hash-object answered {} of {} files; nothing committed", ids.len(), files.len()));
+    }
+    let mut map = std::collections::HashMap::new();
+    for ((p, data), id) in files.iter().zip(ids) {
+        if std::fs::read(root.join(p)).ok() != *data {
+            return Err(format!("{p} changed while it was being committed; nothing committed"));
+        }
+        map.insert(p.clone(), Some(id));
+    }
+    Ok(map)
+}
+
 /// path -> (mode, blob id) of the stage-0 entries of an index (the real one,
 /// or the one in `env`), for workspace-relative paths.
 fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std::collections::HashMap<String, Entry>, String> {
-    let mut args = vec!["ls-files", "-s", "-z", "--"];
-    args.extend(paths);
-    let raw = git_run(root, &args, env)?;
+    let mut raw = Vec::new();
+    for b in batches(paths) {
+        raw.extend(git_run(root, &[&["ls-files", "-s", "-z", "--"], b.as_slice()].concat(), env)?);
+    }
     let mut out = std::collections::HashMap::new();
     for rec in String::from_utf8_lossy(&raw).split('\0').filter(|s| !s.is_empty()) {
         // "<mode> <sha> <stage>\t<path>"
@@ -843,9 +893,10 @@ fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std
 
 /// path -> (mode, blob id) in a commit, for workspace-relative paths.
 fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<std::collections::HashMap<String, Entry>, String> {
-    let mut args = vec!["ls-tree", "-z", commit, "--"];
-    args.extend(paths);
-    let raw = git_run(root, &args, &[])?;
+    let mut raw = Vec::new();
+    for b in batches(paths) {
+        raw.extend(git_run(root, &[&["ls-tree", "-z", commit, "--"], b.as_slice()].concat(), &[])?);
+    }
     let mut out = std::collections::HashMap::new();
     for rec in String::from_utf8_lossy(&raw).split('\0').filter(|s| !s.is_empty()) {
         // "<mode> <type> <sha>\t<path>"
@@ -888,10 +939,7 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     // repository-relative names of these paths (the workspace may be a
     // subfolder of the repository)
     let prefix = git(root, &["rev-parse", "--show-prefix"])?;
-    let mut expected = std::collections::HashMap::new();
-    for (p, data) in files {
-        expected.insert(p.to_string(), expected_blob(root, p, data.as_deref())?);
-    }
+    let expected = expected_blobs(root, &prefix, files)?;
     let before_index = index_blobs(root, &paths, &[])?;
     let index = local.join("commit-index");
     let _ = std::fs::remove_file(&index);
@@ -902,9 +950,9 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     let result = (|| {
         git_env(root, &["read-tree", &old_head], &env)?;
         txn::fault::run("commit_before_add");
-        let mut add = vec!["add", "-A", "--"];
-        add.extend(paths.iter().copied());
-        git_env(root, &add, &env)?;
+        for b in batches(&paths) {
+            git_env(root, &[&["add", "-A", "--"], b.as_slice()].concat(), &env)?;
+        }
         let added = index_blobs(root, &paths, &env)?;
         for p in &paths {
             // a plain file (not a link or a submodule) with the checked content
@@ -1029,9 +1077,9 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
         if reset.is_empty() {
             return Ok((kept, false));
         }
-        let mut args = vec!["reset", "-q", "--"];
-        args.extend(reset);
-        git_env(root, &args, &env)?;
+        for b in batches(&reset) {
+            git_env(root, &[&["reset", "-q", "--"], b.as_slice()].concat(), &env)?;
+        }
         use std::io::Write as _;
         let data = std::fs::read(&copy).map_err(|e| format!("{}: {e}", util::display_path(&copy)))?;
         lock.write_all(&data).and_then(|_| lock.sync_all()).map_err(|e| format!("{}: {e}", util::display_path(&lock_path)))?;
@@ -1082,6 +1130,75 @@ fn commit_state_path(root: &Path) -> std::path::PathBuf {
     txn::local_dir(root).join("commit-state.json")
 }
 
+/// Whether `[commit] paths` lets `seogo commit` take this path.
+pub(crate) fn in_commit_paths(cfg: &Config, path: &str) -> bool {
+    let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
+    globs.is_empty() || globs.iter().any(|g| g.is_match(path))
+}
+
+/// Whether git ignores new entry files in the export folder `dir`.
+pub(crate) fn export_ignored(root: &Path, dir: &str) -> bool {
+    git(root, &["check-ignore", "-q", "--no-index", &format!("{dir}/x/x.md")]).is_ok()
+}
+
+/// The entry files of a store whose own file is not committed.
+#[derive(Default)]
+struct MemoryFiles {
+    /// Files to commit, with the content that was checked.
+    files: Vec<(String, Option<Vec<u8>>)>,
+    skipped: Vec<Value>,
+    report: Option<Value>,
+}
+
+/// Export the memory store ([`crate::memory::export`]) and list the files
+/// git does not have yet. A file is committed when it says exactly what the
+/// store says, whoever wrote it: also one a crash left uncommitted.
+fn export_memory(ws: &Workspace, cfg: &Config, dry_run: bool) -> Result<MemoryFiles, String> {
+    let mut out = MemoryFiles::default();
+    let Some(dir) = cfg.memory.as_ref().and_then(|m| m.export_dir()) else { return Ok(out) };
+    // during a rebase the files belong to git
+    if git_busy(&ws.root)? || git(&ws.root, &["symbolic-ref", "-q", "HEAD"]).is_err() {
+        out.report = Some(json!({"note": "not exported: a merge or rebase is in progress, or no branch is checked out"}));
+        return Ok(out);
+    }
+    let Some(svc) = ws.memory()? else { return Ok(out) };
+    let Some(r) = svc.backend.export(dry_run)? else { return Ok(out) };
+    let mut report = r.to_json();
+    report["dir"] = json!(dir);
+    if export_ignored(&ws.root, &dir) {
+        report["ignored"] = json!(format!("git ignores {dir}/, so memory is not committed; change the ignore rule"));
+    }
+    if !in_commit_paths(cfg, &format!("{dir}/x/x.md")) {
+        report["left_out"] = json!(format!("[commit] paths does not include {dir}/, so memory is not committed; add \"{dir}/**\""));
+    }
+    let mut changed: std::collections::BTreeSet<String> = git_changed(&ws.root, std::slice::from_ref(&dir))?.into_iter().collect();
+    if dry_run {
+        changed.extend(r.written.iter().map(|f| format!("{dir}/{f}")));
+    }
+    for path in changed {
+        let Some(want) = path.strip_prefix(&format!("{dir}/")).and_then(|f| r.current.get(f)) else { continue };
+        if !in_commit_paths(cfg, &path) {
+            out.skipped.push(json!({"path": path, "why": "not in commit.paths"}));
+            continue;
+        }
+        let data = std::fs::read(ws.root.join(&path)).ok();
+        let says = data.as_deref().and_then(crate::memory::export::Exported::digest_of);
+        if dry_run || says.as_ref() == Some(want) {
+            out.files.push((path, data));
+        } else {
+            out.skipped.push(json!({"path": path, "why": "changed by someone else after seogo wrote it"}));
+        }
+    }
+    out.report = Some(report);
+    Ok(out)
+}
+
+/// A merge, rebase or cherry-pick is in progress.
+fn git_busy(root: &Path) -> Result<bool, String> {
+    let gd = root.join(git(root, &["rev-parse", "--git-dir"])?);
+    Ok(["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].iter().any(|x| gd.join(x).exists()))
+}
+
 /// Files the last `seogo commit` left out because someone changed them:
 /// path -> {why, first, last} (RFC 3339 times it was first and last left out).
 pub fn commit_skipped(root: &Path) -> Map<String, Value> {
@@ -1104,6 +1221,8 @@ pub fn commit_skipped(root: &Path) -> Map<String, Value> {
 /// command has a time limit; errors carry git's exit code and stderr.
 pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
+    // first everything accepted is saved, then it is exported and committed
+    let waiting = if dry_run { Vec::new() } else { ws.save_waiting_writes()? };
     let _lock = txn::write_lock(&ws.root)?;
     // a write a crash left half done is rolled back before anything is
     // committed; one that could not be rolled back needs a person
@@ -1130,6 +1249,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let text = std::fs::read_to_string(&audit).unwrap_or_default();
     let entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let mut notes: Vec<String> = recovered.iter().map(|r| format!("recovered an interrupted write: {r}")).collect();
+    notes.extend(waiting);
     let start = if let Some(id) = state["last_id"].as_str() {
         match entries.iter().position(|e| e["id"].as_str() == Some(id)) {
             Some(i) => i + 1,
@@ -1191,6 +1311,15 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         }
     }
     let in_git = git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
+    let memory = if in_git { export_memory(ws, &cfg, dry_run) } else { Ok(MemoryFiles::default()) };
+    let memory = match memory {
+        Ok(m) => m,
+        // never a commit that silently leaves memory behind
+        Err(e) => {
+            let error = format!("the memory store could not be exported ({e}); nothing committed");
+            return Ok(json!({"ok": false, "dry_run": dry_run, "error": error, "memory_export": {"error": e}}));
+        }
+    };
     let candidates: Vec<String> = latest.keys().filter(|p| globs.is_empty() || globs.iter().any(|g| g.is_match(p))).cloned().collect();
     let changed = if in_git { git_changed(&ws.root, &candidates)? } else { Default::default() };
     let mut include = Vec::new();
@@ -1240,6 +1369,12 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             None => include.push((path.clone(), data)),
         }
     }
+    // the exported entry files: compared with the store, not the audit log
+    skipped.extend(memory.skipped);
+    if !memory.files.is_empty() {
+        summary.push(format!("- memory: {} exported entry file(s)", memory.files.len()));
+        include.extend(memory.files);
+    }
     let day = util::today(cfg.settings.utc_offset_hours);
     let mut msg = format!("seogo: {day} changes ({} audit entries, {} files)\n\n{}\n", new.len(), include.len(), summary.join("\n"));
     if !cfg.commit.trailer.is_empty() {
@@ -1251,6 +1386,9 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let mut report = json!({"ok": true, "dry_run": dry_run, "files": include_paths, "skipped": skipped, "message": msg, "pushed": false});
     if !notes.is_empty() {
         report["notes"] = json!(notes);
+    }
+    if let Some(m) = memory.report {
+        report["memory_export"] = m;
     }
     if dry_run {
         return Ok(report);
@@ -1288,9 +1426,7 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         save_state(None)?;
         return Ok(report);
     }
-    let git_dir = git(&ws.root, &["rev-parse", "--git-dir"])?;
-    let gd = ws.root.join(&git_dir);
-    if ["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].iter().any(|x| gd.join(x).exists()) {
+    if git_busy(&ws.root)? {
         return Ok(json!({"ok": false, "error": "a merge or rebase is in progress; not committing"}));
     }
     if git(&ws.root, &["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD" {

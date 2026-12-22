@@ -1041,6 +1041,25 @@ pub struct MemoryConfig {
     pub sqlite_sync: String,
 }
 
+impl MemoryConfig {
+    /// Workspace-relative folder of the entry files `seogo commit` writes for
+    /// a sqlite store; None for a Markdown store, whose own files are committed.
+    pub fn export_dir(&self) -> Option<String> {
+        (self.backend == "sqlite").then(|| crate::memory::export::dir_of(&self.path.replace('\\', "/")))
+    }
+
+    /// Git patterns of the database files of a sqlite store (per PC, never
+    /// committed).
+    pub fn database_patterns(&self) -> Vec<String> {
+        if self.backend != "sqlite" {
+            return Vec::new();
+        }
+        let p = self.path.replace('\\', "/");
+        let p = p.trim_end_matches('/');
+        ["", "-wal", "-shm", "-journal"].iter().map(|s| crate::gitfiles::pattern(&format!("{p}{s}"))).collect()
+    }
+}
+
 /// How legacy Markdown memory files (bullet entries under `##` sections)
 /// are read by `memory import`.
 #[derive(Debug, Deserialize, Clone)]

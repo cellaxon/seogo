@@ -1,0 +1,556 @@
+//! sqlite memory travels through git as entry files that `seogo commit` and
+//! `seogo sync` write by themselves: a real `git clone` gives the same
+//! entries, no accepted change is left out, and a change on two sides is
+//! never lost without a word.
+mod common;
+
+use seogo::memory::sqlite_mem::MemSqliteStore;
+use seogo::memory::{Backend, Change, MemoryItem};
+use seogo::store::Workspace;
+use seogo::{setup, sync, tools, write};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+const EXE: &str = env!("CARGO_BIN_EXE_seogo");
+const DB: &str = "memdb/memory.db";
+const DIR: &str = "memdb/memory-export";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+fn identity(dir: &Path, autocrlf: &str) {
+    git(dir, &["config", "user.name", "Test"]);
+    git(dir, &["config", "user.email", "test@example.com"]);
+    git(dir, &["config", "core.autocrlf", autocrlf]);
+}
+
+/// A workspace with a sqlite memory store in a repository with a remote.
+struct Pc {
+    fx: common::Fx,
+    remote: PathBuf,
+    crlf: String,
+}
+
+impl Pc {
+    fn new() -> Pc {
+        Pc::with("", "false")
+    }
+    fn with(extra: &str, crlf: &str) -> Pc {
+        let mut fx = common::fixture();
+        let from = "backend = \"markdown\"\npath = \"memories\"\n";
+        let cfg = fx.read("seogo.toml");
+        assert!(cfg.contains(from));
+        let cfg = cfg.replacen(from, &format!("backend = \"sqlite\"\npath = \"{DB}\"\n{extra}"), 1);
+        let listed = cfg.split_once("[commit]\n").unwrap().1.replacen("paths = [", &format!("paths = [\"{DIR}/**\", "), 1);
+        fx.write("seogo.toml", &format!("{}[commit]\n{listed}", cfg.split_once("[commit]\n").unwrap().0));
+        fx.write(".gitignore", "/.seogo/local/\n");
+        fx.ws = Workspace::open(fx.root(), None).unwrap();
+        let remote = fx.dir.path().join("remote.git");
+        git(fx.dir.path(), &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        let root = fx.root().to_path_buf();
+        git(&root, &["init", "-q", "-b", "main"]);
+        identity(&root, crlf);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "init"]);
+        git(&root, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&root, &["push", "-q", "-u", "origin", "main"]);
+        Pc { fx, remote, crlf: crlf.into() }
+    }
+    fn ws(&self) -> &Workspace {
+        &self.fx.ws
+    }
+    fn root(&self) -> &Path {
+        self.fx.root()
+    }
+    /// A new clone of the remote, as on another PC.
+    fn clone_to(&self, name: &str) -> Workspace {
+        let to = self.fx.dir.path().join(name);
+        git(self.fx.dir.path(), &["clone", "-q", "-c", &format!("core.autocrlf={}", self.crlf), self.remote.to_str().unwrap(), name]);
+        identity(&to, &self.crlf);
+        assert!(!to.join(DB).exists(), "the database is not in git");
+        Workspace::open(&to, None).unwrap()
+    }
+}
+
+fn add(ws: &Workspace, owner: &str, text: &str) -> String {
+    let tags = ["history".to_string()];
+    let m = tools::NewMemory { owner, text, tags: &tags, source: "t", expires: Some("2031-02-03"), ..Default::default() };
+    tools::memory_add(ws, m).unwrap()["item"]["id"].as_str().unwrap().to_string()
+}
+
+/// Every entry with every field, sorted by id.
+fn all(ws: &Workspace) -> Vec<MemoryItem> {
+    ws.invalidate();
+    ws.snapshot().unwrap();
+    let mut v = ws.memory().unwrap().unwrap().backend.all().unwrap();
+    v.sort_by(|a, b| a.id.cmp(&b.id));
+    v
+}
+
+fn get(ws: &Workspace, id: &str) -> MemoryItem {
+    all(ws).into_iter().find(|m| m.id == id).unwrap_or_else(|| panic!("{id} is missing"))
+}
+
+/// Change an entry the way a store does, with a chosen `updated`.
+fn set(ws: &Workspace, id: &str, text: &str, updated: &str) {
+    let b = &ws.memory().unwrap().unwrap().backend;
+    let old = b.get(id).unwrap().unwrap();
+    let item = MemoryItem { text: text.into(), updated: updated.into(), ..old.clone() };
+    b.apply(&old.owner, &[Change::Replace { item, expected_updated: old.updated }]).unwrap();
+}
+
+fn commit(ws: &Workspace) -> Value {
+    let r = write::commit(ws, false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    r
+}
+
+fn commit_push(ws: &Workspace) -> Value {
+    let r = commit(ws);
+    git(&ws.root, &["push", "-q"]);
+    r
+}
+
+fn file_of(ws: &Workspace, owner: &str, id: &str) -> PathBuf {
+    ws.root.join(DIR).join(owner).join(format!("{id}.md"))
+}
+
+fn doctor(ws: &Workspace, status: &str) -> Vec<String> {
+    let v = setup::doctor(ws);
+    let of = |i: &Value| i["check"] == "memory export" && i["status"] == status;
+    v["items"].as_array().unwrap().iter().filter(|i| of(i)).map(|i| i["detail"].as_str().unwrap().to_string()).collect()
+}
+
+fn round_trip(crlf: &str) {
+    let a = Pc::with("", crlf);
+    let ws = a.ws();
+    let kept = add(ws, "0001", "Likes tea.\n\n---\nSecond part: \"quoted\", # not a comment.");
+    let changed = add(ws, "0001", "Works on the search page.");
+    let gone = add(ws, "0002", "Sits near the window.");
+    tools::memory_update(ws, &changed, "Works on the index page.", false).unwrap();
+    tools::memory_forget(ws, &gone, "moved: \"new\" desk", false).unwrap();
+    let r = commit_push(ws);
+    assert_eq!(r["memory_export"]["written"], 4, "{r}");
+    assert_eq!(r["files"].as_array().unwrap().len(), 4, "{r}");
+    let here = all(ws);
+    assert_eq!(here.len(), 4);
+    let there = all(&a.clone_to("b"));
+    assert_eq!(there, here, "every field of every entry");
+    let g = there.iter().find(|m| m.id == gone).unwrap();
+    assert_eq!((g.status.as_str(), g.reason.as_str(), g.expires.as_str()), ("archived", "moved: \"new\" desk", "2031-02-03"));
+    assert!(there.iter().any(|m| m.id == kept && m.tags == ["history"]));
+    // nothing changed: no file is touched and there is nothing to commit
+    let f = file_of(ws, "0001", &kept);
+    let before = std::fs::metadata(&f).unwrap().modified().unwrap();
+    let r = commit(ws);
+    assert_eq!(r["files"], json!([]), "{r}");
+    assert_eq!(std::fs::metadata(&f).unwrap().modified().unwrap(), before);
+    assert_eq!(git(ws.root.as_path(), &["ls-files", "memdb"]).lines().count(), 4, "entry files only");
+}
+
+#[test]
+fn a_clone_has_the_same_entries_after_commit() {
+    round_trip("false");
+}
+
+#[test]
+fn a_clone_has_the_same_entries_with_crlf_checkouts() {
+    round_trip("true");
+}
+
+#[test]
+fn sync_carries_changes_both_ways_and_ignores_the_database() {
+    let a = Pc::new();
+    let first = add(a.ws(), "0001", "From A.");
+    let r = sync::sync(a.ws(), false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["commit"]["memory_export"]["written"], 1, "{r}");
+    assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
+    sync::push(a.ws()).unwrap();
+    assert!(a.fx.read(".gitignore").contains("/memdb/memory.db-wal"));
+    git(a.root(), &["add", "-A"]);
+    assert_eq!(git(a.root(), &["status", "--porcelain"]), "", "git add -A does not pick the database up");
+    let b = a.clone_to("b");
+    // B archives A's entry and adds one; A adds one meanwhile
+    tools::memory_forget(&b, &first, "over", false).unwrap();
+    add(&b, "0002", "From B.");
+    add(a.ws(), "0003", "Later from A.");
+    assert_eq!(sync::sync(&b, false).unwrap()["ok"], true);
+    sync::push(&b).unwrap();
+    let r = sync::sync(a.ws(), false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    sync::push(a.ws()).unwrap();
+    assert_eq!(get(a.ws(), &first).reason, "over");
+    assert_eq!(sync::sync(&b, false).unwrap()["ok"], true);
+    let v = all(a.ws());
+    assert_eq!(v.len(), 3);
+    assert_eq!(all(&b), v);
+    assert_eq!(all(&a.clone_to("c")), v);
+    assert_eq!(doctor(a.ws(), "warn"), Vec::<String>::new());
+    assert_eq!(doctor(a.ws(), "ok").len(), 1);
+}
+
+// ------------------------------------------------- writes not in the file yet
+
+fn seogo(root: &Path, dir: &Path) -> Command {
+    let mut c = Command::new(EXE);
+    c.args(["--workspace", root.to_str().unwrap()])
+        .env("SEOGO_STATE_DIR", dir.join("state"))
+        .env("SEOGO_CONFIG_DIR", dir.join("config"))
+        .env("SEOGO_LOG", "off")
+        .env("SEOGO_IDLE_QUIET_MS", "600000")
+        .env("SEOGO_IDLE_MAX_DELAY_MS", "600000");
+    c
+}
+
+#[test]
+fn a_commit_has_what_a_running_server_holds_in_memory() {
+    let a = Pc::new();
+    let mut server = seogo(a.root(), a.fx.dir.path()).arg("serve").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut stdin = server.stdin.take().unwrap();
+    let mut stdout = BufReader::new(server.stdout.take().unwrap());
+    let mut call = |id: u64, method: &str, params: Value| {
+        writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
+        stdin.flush().unwrap();
+        loop {
+            let mut line = String::new();
+            assert!(stdout.read_line(&mut line).unwrap() > 0, "server ended");
+            let v: Value = serde_json::from_str(&line).unwrap();
+            if v["id"] == id {
+                return v;
+            }
+        }
+    };
+    call(1, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}));
+    let args = json!({"id": "0001", "text": "Held by the server.", "room": "Dev", "actor": "a"});
+    let v = call(2, "tools/call", json!({"name": "memory_add", "arguments": args}));
+    assert_ne!(v["result"]["isError"], true, "{v}");
+    let file = seogo::memory::sqlite::SqliteStore::open(&a.root().join(DB)).unwrap();
+    assert!(file.all().unwrap().is_empty(), "not in the database file yet");
+    // another process commits while the server runs, and again after a kill
+    let run = |what: &str| {
+        let o = seogo(a.root(), a.fx.dir.path()).arg("commit").output().unwrap();
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{what}: {}", String::from_utf8_lossy(&o.stderr)));
+        assert_eq!(v["ok"], true, "{what}: {v}");
+        v
+    };
+    let r = run("server running");
+    assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
+    assert!(r["memory_export"].get("notes").is_none(), "{r}");
+    let args = json!({"id": "0002", "text": "Held by a killed server.", "room": "Dev", "actor": "a"});
+    call(3, "tools/call", json!({"name": "memory_add", "arguments": args}));
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let r = run("server killed");
+    assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
+    git(a.root(), &["push", "-q"]);
+    let texts: Vec<String> = all(&a.clone_to("b")).into_iter().map(|m| m.text).collect();
+    assert_eq!(texts, ["Held by the server.", "Held by a killed server."]);
+}
+
+#[test]
+fn a_commit_saves_this_process_and_the_queue_first() {
+    let mut a = Pc::new();
+    let root = a.root().to_path_buf();
+    a.fx.ws = Workspace::open(&root, None).unwrap();
+    a.fx.ws.hold_memory = true; // as a server: entries stay in memory
+    a.fx.ws.set_scheduler(seogo::idle::Scheduler::new(seogo::idle::Settings { quiet: std::time::Duration::from_secs(3600), ..Default::default() }));
+    add(a.ws(), "0001", "In this process.");
+    let e = seogo::pending::MemoryEntry {
+        owner: "0002".into(),
+        text: "In the queue.".into(),
+        date: "2026-12-01".into(),
+        source: "cli:Dev:a".into(),
+        room: "Dev".into(),
+        actor: "a".into(),
+        ..Default::default()
+    };
+    seogo::pending::enqueue(&root, &e, "locked").unwrap();
+    // a dry run says what would happen and writes nothing
+    let r = write::commit(a.ws(), true).unwrap();
+    assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
+    assert!(!root.join(DIR).exists());
+    let r = commit_push(a.ws());
+    assert_eq!(r["files"].as_array().unwrap().len(), 2, "{r}");
+    assert!(seogo::pending::files(&root).is_empty());
+    assert_eq!(all(&a.clone_to("b")).len(), 2);
+}
+
+#[test]
+fn a_row_changed_without_a_new_time_reaches_a_running_store() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("m.db");
+    let cli = seogo::memory::sqlite::SqliteStore::open(&db).unwrap();
+    let m: MemoryItem = serde_json::from_value(json!({"id": "a", "owner": "p", "text": "one", "created": "t", "updated": "t", "status": "active"})).unwrap();
+    cli.apply("p", &[Change::Insert(m.clone())]).unwrap();
+    let s = MemSqliteStore::open(&db).unwrap();
+    cli.apply("p", &[Change::Replace { item: MemoryItem { text: "two".into(), ..m }, expected_updated: "t".into() }]).unwrap();
+    s.signature();
+    assert_eq!(s.get("a").unwrap().unwrap().text, "two");
+}
+
+// ---------------------------------------------------- both sides changed
+
+#[test]
+fn a_change_on_both_sides_keeps_both_and_says_so() {
+    let a = Pc::new();
+    let x = add(a.ws(), "0001", "Start.");
+    let y = add(a.ws(), "0001", "Start too.");
+    commit_push(a.ws());
+    let b = a.clone_to("b");
+    all(&b);
+    // x: later in git; y: later in this PC's database
+    set(&b, &x, "x from B", "2030-01-02T00:00:00.000Z");
+    set(&b, &y, "y from B", "2030-01-01T00:00:00.000Z");
+    commit_push(&b);
+    set(a.ws(), &x, "x from A", "2030-01-01T00:00:00.000Z");
+    set(a.ws(), &y, "y from A", "2030-01-02T00:00:00.000Z");
+    git(a.root(), &["pull", "-q", "--rebase"]);
+    assert_eq!(get(a.ws(), &x).text, "x from B");
+    assert_eq!(get(a.ws(), &y).text, "y from A");
+    let v = all(a.ws());
+    for (id, lost) in [(&x, "x from A"), (&y, "y from B")] {
+        let c = v.iter().find(|m| m.source == format!("conflict-of:{id}")).unwrap();
+        assert_eq!((c.text.as_str(), c.status.as_str()), (lost, "archived"));
+    }
+    // visible in a write answer, check, doctor
+    let w = tools::memory_forget(a.ws(), &x, "checked", false).unwrap();
+    assert_eq!(w["memory_conflicts"], 2, "{w}");
+    let c = tools::check(a.ws()).unwrap();
+    assert_eq!(c["memory_conflicts"].as_array().unwrap().len(), 2, "{c}");
+    assert_eq!(doctor(a.ws(), "warn").len(), 2, "{:?}", doctor(a.ws(), "warn"));
+    // after a commit both PCs agree, and nothing is a new conflict
+    let r = commit_push(a.ws());
+    assert!(r["memory_export"].get("conflicts").is_none(), "{r}");
+    git(&b.root, &["pull", "-q", "--rebase"]);
+    assert_eq!(all(&b), all(a.ws()));
+    assert!(tools::check(&b).unwrap().get("memory_conflicts").is_none());
+}
+
+#[test]
+fn a_change_after_an_entry_from_a_fast_clock_is_later_than_it() {
+    let a = Pc::new();
+    let x = add(a.ws(), "0001", "Start.");
+    set(a.ws(), &x, "From the future.", "2090-01-01T23:59:59.999Z");
+    commit(a.ws());
+    let m = tools::memory_forget(a.ws(), &x, "over", false).unwrap();
+    assert_eq!(m["archived"]["updated"], "2090-01-02T00:00:00.000Z");
+    commit_push(a.ws());
+    assert_eq!(get(&a.clone_to("b"), &x).status, "archived");
+}
+
+#[test]
+fn edited_and_broken_files() {
+    let a = Pc::new();
+    let x = add(a.ws(), "0001", "Edit me.");
+    let y = add(a.ws(), "0001", "Break me.");
+    commit(a.ws());
+    // an edit by hand is taken in like a change from another PC
+    let f = file_of(a.ws(), "0001", &x);
+    std::fs::write(&f, std::fs::read_to_string(&f).unwrap().replace("Edit me.", "Edited.")).unwrap();
+    assert_eq!(get(a.ws(), &x).text, "Edited.");
+    // a file with conflict markers is reported and left alone; the rest goes on
+    let g = file_of(a.ws(), "0001", &y);
+    let broken = "<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> other\n";
+    std::fs::write(&g, broken).unwrap();
+    assert_eq!(get(a.ws(), &y).text, "Break me.");
+    let c = tools::check(a.ws()).unwrap();
+    assert!(c["errors"].to_string().contains(&y), "{c}");
+    assert!(doctor(a.ws(), "warn").iter().any(|w| w.contains(&y)));
+    let r = commit(a.ws());
+    assert_eq!(r["files"], json!([format!("{DIR}/0001/{x}.md")]), "{r}");
+    assert!(r["memory_export"]["problems"].to_string().contains(&y), "{r}");
+    assert_eq!(std::fs::read_to_string(&g).unwrap(), broken);
+    // a deleted file comes back: nothing is lost because one side misses it
+    std::fs::remove_file(&g).unwrap();
+    let r = commit(a.ws());
+    assert_eq!(r["memory_export"]["restored"], 1, "{r}");
+    assert_eq!(git(a.root(), &["status", "--porcelain", "--", DIR]), "");
+}
+
+// ------------------------------------------------- interrupted, full disk
+
+#[test]
+fn a_failed_or_interrupted_export_is_finished_by_the_next_commit() {
+    let a = Pc::new();
+    for i in 0..3 {
+        add(a.ws(), "0001", &format!("Fact {i}."));
+    }
+    let head = git(a.root(), &["rev-parse", "HEAD"]);
+    // the disk is full: no file changes, nothing is committed, and sync stops
+    seogo::txn::fault::set("memory_stage");
+    let r = write::commit(a.ws(), false).unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["error"].as_str().unwrap().contains("nothing committed"), "{r}");
+    seogo::txn::fault::set("memory_stage");
+    let r = sync::sync(a.ws(), false).unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(git(a.root(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(all(a.ws()).len(), 3);
+    // files written, then a crash before the commit, with a staged file left
+    a.ws().memory().unwrap().unwrap().backend.export(false).unwrap();
+    let junk = a.root().join(DIR).join("0001/.x.md.tmp1-abc");
+    std::fs::write(&junk, "half").unwrap();
+    let r = commit_push(a.ws());
+    assert_eq!(r["files"].as_array().unwrap().len(), 3, "{r}");
+    assert!(!junk.exists());
+    assert_eq!(all(&a.clone_to("b")), all(a.ws()));
+}
+
+#[test]
+fn nothing_is_exported_in_the_middle_of_a_rebase() {
+    let a = Pc::new();
+    add(a.ws(), "0001", "Waiting.");
+    std::fs::create_dir(a.root().join(".git/rebase-merge")).unwrap();
+    let r = write::commit(a.ws(), false).unwrap();
+    assert!(r["memory_export"]["note"].as_str().unwrap().contains("rebase"), "{r}");
+    assert!(!a.root().join(DIR).exists());
+    std::fs::remove_dir(a.root().join(".git/rebase-merge")).unwrap();
+    assert_eq!(commit(a.ws())["files"].as_array().unwrap().len(), 1);
+}
+
+// ------------------------------------------------------- existing stores
+
+#[test]
+fn a_lost_or_older_database_is_filled_from_the_files() {
+    let a = Pc::new();
+    let x = add(a.ws(), "0001", "Old text.");
+    commit(a.ws());
+    let db = a.root().join(DB);
+    let drop_wal = || ["memory.db-wal", "memory.db-shm"].iter().for_each(|f| drop(std::fs::remove_file(db.with_file_name(f))));
+    let open = || Workspace::open(a.root(), None).unwrap();
+    a.ws().close_memory();
+    std::fs::copy(&db, a.fx.dir.path().join("backup.db")).unwrap();
+    let ws = open();
+    set(&ws, &x, "New text.", "2030-01-01T00:00:00.000Z");
+    add(&ws, "0002", "Second.");
+    commit(&ws);
+    let want = all(&ws);
+    ws.close_memory();
+    // an older copy of the database is put back
+    drop_wal();
+    std::fs::copy(a.fx.dir.path().join("backup.db"), &db).unwrap();
+    let ws = open();
+    assert_eq!(all(&ws), want);
+    ws.close_memory();
+    // the database is gone, this PC's records are not
+    drop_wal();
+    std::fs::remove_file(&db).unwrap();
+    let ws = open();
+    assert_eq!(all(&ws), want);
+    assert_eq!(commit(&ws)["files"], json!([]));
+    assert!(tools::check(&ws).unwrap().get("memory_conflicts").is_none());
+}
+
+#[test]
+fn a_folder_exported_by_hand_is_taken_over() {
+    let a = Pc::new();
+    let x = add(a.ws(), "0001", "Known.");
+    let spec = |b: &str, p: &str| format!("{b}:{}", a.root().join(p).display());
+    a.ws().close_memory();
+    // one export by hand to the folder seogo uses, one elsewhere
+    for to in [DIR, "by-hand"] {
+        seogo::migrate::migrate_typed(&spec("sqlite", DB), &spec("markdown", to), false, false, false, &[], Some("person")).unwrap();
+    }
+    git(a.root(), &["add", DIR, "by-hand"]);
+    git(a.root(), &["commit", "-q", "-m", "by hand"]);
+    // stale since: archived and one more entry
+    tools::memory_forget(a.ws(), &x, "over", false).unwrap();
+    add(a.ws(), "0001", "Newer.");
+    let r = commit_push(a.ws());
+    assert_eq!(r["files"].as_array().unwrap().len(), 2, "{r}");
+    assert!(r["memory_export"].get("conflicts").is_none(), "{r}");
+    assert_eq!(all(&a.clone_to("b")), all(a.ws()));
+    assert!(a.fx.read(&format!("by-hand/0001/{x}.md")).contains("status: active"), "other folders are left alone");
+}
+
+#[test]
+fn many_entries_fit_in_one_commit() {
+    let a = Pc::new();
+    let b = &a.ws().memory().unwrap().unwrap().backend;
+    let items: Vec<Change> = (0..700)
+        .map(|i| {
+            let v = json!({"id": format!("01M0000000000000000000{i:04}"), "owner": "0001", "text": format!("Fact {i}"), "date": "2026-01-01", "created": "2026-01-01T00:00:00.000Z", "updated": "2026-01-01T00:00:00.000Z", "status": "active"});
+            Change::Insert(serde_json::from_value(v).unwrap())
+        })
+        .collect();
+    b.apply("0001", &items).unwrap();
+    let r = commit_push(a.ws());
+    assert_eq!(r["files"].as_array().unwrap().len(), 700);
+    assert_eq!(git(a.root(), &["status", "--porcelain", "--", DIR]), "");
+    assert_eq!(all(&a.clone_to("b")), all(a.ws()));
+}
+
+#[test]
+fn a_workspace_in_a_subfolder_of_the_repository() {
+    let a = Pc::new();
+    let sub = a.fx.dir.path().join("mono/team");
+    std::fs::create_dir_all(sub.join("memdb")).unwrap();
+    std::fs::copy(a.root().join("seogo.toml"), sub.join("seogo.toml")).unwrap();
+    let top = sub.parent().unwrap();
+    git(top, &["init", "-q", "-b", "main"]);
+    identity(top, "true");
+    git(top, &["add", "-A"]);
+    git(top, &["commit", "-q", "-m", "init"]);
+    let ws = Workspace::open(&sub, None).unwrap();
+    let b = &ws.memory().unwrap().unwrap().backend;
+    for i in 0..20 {
+        let v = json!({"id": format!("m{i}"), "owner": "0001", "text": "Fact", "created": "t", "updated": "t", "status": "active"});
+        b.apply("0001", &[Change::Insert(serde_json::from_value(v).unwrap())]).unwrap();
+    }
+    assert_eq!(commit(&ws)["files"].as_array().unwrap().len(), 20);
+    assert_eq!(git(top, &["ls-files", &format!("team/{DIR}")]).lines().count(), 20);
+}
+
+// ------------------------------------------------------------ what git sees
+
+#[test]
+fn doctor_names_what_keeps_memory_out_of_git() {
+    let a = Pc::new();
+    add(a.ws(), "0001", "Fact.");
+    assert!(doctor(a.ws(), "info")[0].contains("1 entr"), "{:?}", doctor(a.ws(), "info"));
+    a.ws().close_memory();
+    git(a.root(), &["add", "-f", DB]);
+    a.fx.write(".gitignore", "/.seogo/local/\nmemdb/\n");
+    let w = doctor(a.ws(), "warn").join("\n");
+    assert!(w.contains("git ignores") && w.contains("tracked by git"), "{w}");
+    let r = write::commit(a.ws(), false).unwrap();
+    assert!(r["memory_export"]["ignored"].is_string(), "{r}");
+}
+
+#[test]
+fn an_allow_list_without_the_folder_is_kept_and_named() {
+    let mut a = Pc::new();
+    let cfg = a.fx.read("seogo.toml").replace(&format!("\"{DIR}/**\", "), "");
+    a.fx.write("seogo.toml", &cfg);
+    git(a.root(), &["commit", "-q", "-am", "allow list"]);
+    a.fx.ws = Workspace::open(a.root(), None).unwrap();
+    add(a.ws(), "0001", "Fact.");
+    let r = sync::sync(a.ws(), false).unwrap();
+    assert_eq!(r["commit"]["files"], json!([]), "{r}");
+    assert!(r["warnings"].to_string().contains("[commit] paths"), "{r}");
+    assert!(doctor(a.ws(), "warn").iter().any(|w| w.contains("[commit] paths")));
+}
+
+#[test]
+fn a_markdown_workspace_is_left_as_it_was() {
+    let fx = common::fixture();
+    git(fx.root(), &["init", "-q", "-b", "main"]);
+    identity(fx.root(), "false");
+    fx.write(".gitignore", "/.seogo/local/\n");
+    git(fx.root(), &["add", "-A"]);
+    git(fx.root(), &["commit", "-q", "-m", "init"]);
+    let v = tools::memory_add(&fx.ws, tools::NewMemory { owner: "0001", text: "Plain.", source: "t", ..Default::default() }).unwrap();
+    let id = v["item"]["id"].as_str().unwrap();
+    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0001", &[id], &Default::default()).unwrap();
+    let r = commit(&fx.ws);
+    assert_eq!(r["files"], json!([format!("memories/0001/{id}.md")]));
+    assert!(r.get("memory_export").is_none(), "{r}");
+    assert!(setup::ensure_blocks(&fx.ws, true).unwrap().iter().all(|f| f != ".gitignore"));
+    assert!(doctor(&fx.ws, "ok").is_empty());
+}

@@ -97,6 +97,14 @@ impl Workspace {
         if cfg.permissions.room_tokens_file.is_none() {
             cfg.permissions.room_tokens_file = Some(util::display_path(&crate::local::workspace_file(&self.root, "rooms.toml")));
         }
+        // the committed copy of a sqlite memory store is no source of nodes or
+        // wiki pages
+        if let Some(dir) = cfg.memory.as_ref().and_then(|m| m.export_dir()) {
+            let name = dir.rsplit('/').next().unwrap_or(&dir).to_string();
+            if !cfg.settings.exclude.contains(&name) {
+                cfg.settings.exclude.push(name);
+            }
+        }
         // secrets live outside the workspace, so they are never committed
         for (key, f) in [("server.token_file", Some(&cfg.server.token_file)), ("permissions.room_tokens_file", cfg.permissions.room_tokens_file.as_ref())] {
             if let Some(f) = f
@@ -133,21 +141,53 @@ impl Workspace {
         {
             eprintln!("seogo: memory sync: {e}");
         }
-        let svc = if m.backend == "sqlite" && m.sqlite_sync == "idle" && self.hold_memory {
-            // servers only: a copy in memory, written to the file when idle
-            // (the presence lock first: a migration must not run meanwhile)
-            let presence = memory::hold_presence(&m.backend, &path)?;
-            let backend = memory::sqlite_mem::MemSqliteStore::open(&path)?;
-            self.scheduler().register(backend.idle_job(crate::calllog::CallLog::open_default().map(Arc::new)));
-            MemoryService::with_presence(Box::new(backend), m, cfg.settings.utc_offset_hours, Some(presence))
+        let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].clone());
+        let svc = if m.backend == "sqlite" {
+            // servers: the presence lock first (a migration must not run
+            // meanwhile), and a copy in memory, written to the file when idle
+            let presence = self.hold_memory.then(|| memory::hold_presence(&m.backend, &path)).transpose()?;
+            let fresh = !path.exists();
+            let backend: Box<dyn memory::Backend> = if m.sqlite_sync == "idle" && self.hold_memory {
+                let b = memory::sqlite_mem::MemSqliteStore::open(&path)?;
+                self.scheduler().register(b.idle_job(crate::calllog::CallLog::open_default().map(Arc::new)));
+                Box::new(b)
+            } else {
+                memory::open(&m.backend, &path)?
+            };
+            // git carries a copy of the entries as files (`seogo commit`)
+            let backend = memory::export::Exported::open(backend, &path, owner_type, fresh)?;
+            MemoryService::with_presence(Box::new(backend), m, cfg.settings.utc_offset_hours, presence)
         } else {
-            let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].clone());
             let backend = memory::open_typed(&m.backend, &path, &m.active_heading, &m.archived_heading, owner_type)?;
             MemoryService::new(backend, m, cfg.settings.utc_offset_hours, self.hold_memory)?
         };
         let svc = Arc::new(svc);
         *slot = Some((key, svc.clone()));
         Ok(Some(svc))
+    }
+
+    /// Save every accepted write that is still waiting, before the workspace's
+    /// files are committed. This is the one place that knows where writes
+    /// can wait: the queue in `.seogo/local/pending/` and what a store of
+    /// this process holds in memory. (What *other* processes hold for a store
+    /// is read by [`memory::Backend::accepted`].) A Markdown store writes
+    /// straight away, so nothing happens for it. Returns notes about writes
+    /// that still wait.
+    pub fn save_waiting_writes(&self) -> Result<Vec<String>, String> {
+        let cfg = self.config()?;
+        let Some(m) = cfg.memory.as_ref().filter(|m| m.backend == "sqlite") else { return Ok(Vec::new()) };
+        let mut notes = Vec::new();
+        if !m.read_only && !crate::pending::files(&self.root).is_empty() {
+            let r = crate::pending::apply(self);
+            let left = r["left"].as_u64().unwrap_or(0);
+            if left > 0 {
+                notes.push(format!("{left} queued memory entr(ies) could not be written and are not in this commit; `seogo memory pending` shows why"));
+            }
+        }
+        if let Some(svc) = self.memory()? {
+            svc.backend.flush()?;
+        }
+        Ok(notes)
     }
 
     /// Server shutdown: write memory changes a server holds in memory to the

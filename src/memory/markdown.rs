@@ -350,6 +350,40 @@ impl MarkdownStore {
         Ok(())
     }
 
+    /// Write these entry files, all or none (every new content is on disk
+    /// before the first file is switched, so a full disk changes nothing).
+    /// Each entry comes with what its file said when it was read (None = no
+    /// file): one that says something else by now stops the write.
+    pub(super) fn put(&self, items: &[(MemoryItem, Option<MemoryItem>)]) -> Result<(), String> {
+        let mut ops = Vec::new();
+        for (m, was) in items {
+            let path = self.item_file(&m.owner, &m.id)?;
+            let before = std::fs::read(&path).ok();
+            let now = before.as_ref().map(|b| strict_text(b, &path).and_then(|t| parse_item(&t)));
+            if now.map(|r| r.ok()) != was.clone().map(Some) {
+                return Err(format!("conflict: {} was changed by someone else; nothing written", path.display()));
+            }
+            let text = self.render_item(m);
+            if before.as_deref() != Some(text.as_bytes()) {
+                ops.push(Op { path, before, after: Some(text) });
+            }
+        }
+        self.write_all(&ops)
+    }
+
+    /// Remove staged files a crash in the middle of a write left behind. Only
+    /// for a folder nobody else is writing to.
+    pub(super) fn sweep_staged(&self) {
+        for d in std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter(|d| d.file_type().is_ok_and(|t| t.is_dir())) {
+            for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+                let n = f.file_name().to_string_lossy().to_string();
+                if n.starts_with('.') && (n.contains(".md.tmp") || n.contains(".md.undo")) && f.file_type().is_ok_and(|t| t.is_file()) {
+                    let _ = std::fs::remove_file(f.path());
+                }
+            }
+        }
+    }
+
     /// The new content of a legacy owner file after `changes` (None = remove it).
     fn legacy_op(&self, owner: &str, changes: &[Change]) -> Result<Op, String> {
         let path = self.legacy_file(owner)?;
@@ -435,6 +469,9 @@ fn stage(path: &Path, data: &[u8], tag: &str) -> Result<PathBuf, String> {
     // a new file under a random name: an existing file (or a hard link to
     // one elsewhere) is never opened
     let tmp = dir.join(format!(".{name}.{tag}{}-{}", std::process::id(), crate::util::random_hex()));
+    if crate::txn::fault::hit("memory_stage") {
+        return Err(format!("{}: injected failure", tmp.display()));
+    }
     crate::util::write_new_file(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
     Ok(tmp)
 }
