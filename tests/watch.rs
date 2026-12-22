@@ -219,8 +219,14 @@ fn a_reload_reads_only_changed_files() {
     fx.write("wiki/extra-9.md", "# Extra 9\n\nNewer.\n");
     assert!(page("extra-9").unwrap().contains("Newer."));
     assert_eq!(ws.files_read(), 3);
-    // after seogo's own write everything is read again
-    ws.invalidate();
-    ws.snapshot().unwrap();
-    assert_eq!(ws.files_read(), all, "one page added, one removed");
+    // seogo's own write loads the graph again, with only the changed files
+    // read: a write holds the write lock and its caller waits meanwhile
+    let c = common::hr();
+    let o = seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None };
+    seogo::wiki::page_update(ws, "wiki/extra-3.md", "# Extra 3\n\nWritten.\n", &o).unwrap();
+    assert!(ws.files_read() <= 6, "{} of {all} files", ws.files_read());
+    assert!(page("extra-3").unwrap().contains("Written."));
+    // a second write at once, of the same size, is not missed
+    seogo::wiki::page_update(ws, "wiki/extra-3.md", "# Extra 3\n\nwritteN.\n", &o).unwrap();
+    assert!(page("extra-3").unwrap().contains("writteN."));
 }

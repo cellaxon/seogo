@@ -685,8 +685,8 @@ Now:
   `not_found` error carries `snapshot_stale`, `pending_changes` and `snapshot_loaded_at`, and its
   hint says to retry. Other reads never wait.
 - **A reload reads only changed files.** The texts of the source files stay in memory; a file is
-  read again when its mtime or size changed (or it changed in the last 2 s). After seogo's own
-  write every file is read again. `max_delay_ms` bounds when a reload starts, not how long it
+  read again when its mtime or size changed (or it changed in the last 2 s). The reload in a
+  write call does the same, so a write does not wait for the whole workspace. `max_delay_ms` bounds when a reload starts, not how long it
   takes.
 - **Normal priority on Windows.** The Task Scheduler starts tasks at low CPU, disk and memory
   priority, and a low-priority program hardly runs while others keep the PC busy: a reload of a

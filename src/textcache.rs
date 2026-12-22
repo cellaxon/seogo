@@ -46,10 +46,10 @@ thread_local! {
 }
 
 impl TextCache {
-    /// Run a load with this cache. `reuse` false reads every file again (and
-    /// keeps the new texts): after seogo's own write a file may have changed
-    /// with the same mtime and size.
-    pub fn during<T>(self: &Arc<Self>, reuse: bool, f: impl FnOnce() -> T) -> T {
+    /// Run a load with this cache. It is safe after seogo's own write too: a
+    /// file is kept only when it was last changed [`SETTLED`] before it was
+    /// read, so a later write always gives it another mtime.
+    pub fn during<T>(self: &Arc<Self>, f: impl FnOnce() -> T) -> T {
         /// Ends the load also when `f` panics.
         struct End(Option<Arc<TextCache>>);
         impl Drop for End {
@@ -61,9 +61,6 @@ impl TextCache {
             let mut t = self.lock();
             t.load += 1;
             t.read = 0;
-            if !reuse {
-                t.files.clear();
-            }
         }
         let end = End(CURRENT.with(|c| c.borrow_mut().replace(self.clone())));
         let r = f();

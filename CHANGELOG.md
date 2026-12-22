@@ -66,8 +66,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   change. `SEOGO_PRIORITY=inherit` keeps the old behaviour. `/health` shows
   `priority` on Windows.
 - A reload read every source file again even when one had changed. Unchanged
-  files (same mtime and size) now come from memory. After seogo's own write
-  everything is still read again.
+  files (same mtime and size) now come from memory. A write call checks its
+  result with the same reload while it holds the write lock, so with the
+  priority above a write could be on disk within a second and still time out
+  at the client, and other writes failed with `busy`.
 - A lookup of a file added moments ago answered a plain `not_found` while the
   change waited to be loaded. The server now applies the waiting changes
   first (at most 5 s) and looks again; if they still wait, the error says so

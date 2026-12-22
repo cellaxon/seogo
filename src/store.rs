@@ -302,7 +302,7 @@ impl Workspace {
         if let Some(w) = self.watch.get() {
             w.test_delay();
         }
-        let r = crate::calllog::phase("snapshot.reload", || self.texts.during(!forced, || self.load(cfg)));
+        let r = crate::calllog::phase("snapshot.reload", || self.texts.during(|| self.load(cfg)));
         *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((sig, r.clone()));
         Ok((r, true))
     }
