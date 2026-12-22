@@ -144,6 +144,46 @@ pub struct MirrorPolicy {
     pub enabled: bool,
 }
 
+const HOW_TO_UPGRADE: &str = "upgrade seogo: install the latest release (https://github.com/cellaxon/seogo#quick-start), then restart its servers";
+
+/// Why this seogo is too old for the workspace, from `min_seogo` alone: the
+/// rest of setup.toml may hold settings only a newer version knows.
+fn too_old(root: &Path) -> Option<String> {
+    let t: toml::Table = std::fs::read_to_string(root.join(SETUP_FILE)).ok()?.parse().ok()?;
+    older_than(t.get("min_seogo")?.as_str()?)
+}
+
+fn older_than(min: &str) -> Option<String> {
+    let have = env!("CARGO_PKG_VERSION");
+    (!version_at_least(have, min)).then(|| format!("this workspace needs seogo {min} or newer (this is {have}); {HOW_TO_UPGRADE}"))
+}
+
+/// The error for settings of the workspace `root` that this seogo refuses.
+/// When the workspace asks for a newer seogo, that is said first.
+pub(crate) fn refused(root: &Path, e: String) -> String {
+    match too_old(root) {
+        Some(why) => format!("{why}. {e}"),
+        None => e,
+    }
+}
+
+/// [`refused`] for a file that does not parse as the settings of this version.
+pub(crate) fn unreadable(root: &Path, file: &str, e: &toml::de::Error) -> String {
+    match too_old(root) {
+        Some(why) => format!("{why}. {file}: {e}"),
+        None => format!("{file}: {}", explain_unknown(e)),
+    }
+}
+
+/// A TOML error, with a hint when it is about a name this version does not know.
+pub(crate) fn explain_unknown(e: &toml::de::Error) -> String {
+    let text = e.to_string();
+    if e.message().starts_with("unknown field") || e.message().starts_with("unknown variant") {
+        return format!("{}\nThis is a typo or a setting of a newer seogo (this is {}).", text.trim_end(), env!("CARGO_PKG_VERSION"));
+    }
+    text
+}
+
 /// Load `.seogo/setup.toml` (None when absent).
 pub fn load(root: &Path) -> Result<Option<Setup>, String> {
     let p = root.join(SETUP_FILE);
@@ -152,7 +192,12 @@ pub fn load(root: &Path) -> Result<Option<Setup>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("{SETUP_FILE}: {e}")),
     };
-    let s: Setup = toml::from_str(&text).map_err(|e| format!("{SETUP_FILE}: {e}"))?;
+    let s: Setup = toml::from_str(&text).map_err(|e| unreadable(root, SETUP_FILE, &e))?;
+    validate(&s).map_err(|e| refused(root, e))?;
+    Ok(Some(s))
+}
+
+fn validate(s: &Setup) -> Result<(), String> {
     if s.schema_version == Some(0) {
         return Err(format!("{SETUP_FILE}: schema_version must be 1 or more"));
     }
@@ -197,7 +242,7 @@ pub fn load(root: &Path) -> Result<Option<Setup>, String> {
             return Err(format!("{SETUP_FILE}: client {} needs check and register", c.name));
         }
     }
-    Ok(Some(s))
+    Ok(())
 }
 
 fn is_hhmm(s: &str) -> bool {
@@ -981,8 +1026,10 @@ pub fn doctor(ws: &Workspace) -> Value {
     };
     let have = env!("CARGO_PKG_VERSION");
     if let Some(min) = &setup.min_seogo {
-        let ok = version_at_least(have, min);
-        items.push(item("version", if ok { "ok" } else { "error" }, format!("seogo {have}, workspace needs {min} or newer")));
+        items.push(match older_than(min) {
+            Some(why) => item("version", "error", why),
+            None => item("version", "ok", format!("seogo {have}, workspace needs {min} or newer")),
+        });
     }
     if let Some(p) = setup.server.port
         && p != cfg.server.port
@@ -1344,11 +1391,8 @@ pub fn setup(ws: &Workspace, apply: bool) -> Result<Value, String> {
 pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
     let setup = load(&ws.root)?.ok_or(format!("no {SETUP_FILE}; see docs/config.md"))?;
-    let have = env!("CARGO_PKG_VERSION");
-    if let Some(min) = &setup.min_seogo
-        && !version_at_least(have, min)
-    {
-        return Err(format!("this workspace needs seogo {min} or newer (this is {have})"));
+    if let Some(why) = setup.min_seogo.as_deref().and_then(older_than) {
+        return Err(why);
     }
     if let Some(p) = setup.server.port
         && p != cfg.server.port

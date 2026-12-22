@@ -71,6 +71,81 @@ fn setup_file_is_strict() {
     assert_eq!(setup::parse_size("20MB").unwrap(), 20 << 20);
 }
 
+const UNKNOWN: &str = "a typo or a setting of a newer seogo";
+
+/// An unknown key in a workspace that needs a newer seogo: the error names
+/// the version to install. Each case writes one file and loads it.
+#[test]
+fn unknown_keys_name_the_version_the_workspace_needs() {
+    let fx = common::fixture();
+    let have = env!("CARGO_PKG_VERSION");
+    let config = fx.read("seogo.toml");
+    let too_old = |e: &str| {
+        assert!(e.contains(&format!("needs seogo 99.1.0 or newer (this is {have})")), "{e}");
+        assert!(e.contains("upgrade seogo") && e.contains("https://github.com/cellaxon/seogo#quick-start"), "{e}");
+        assert!(!e.contains(UNKNOWN), "{e}");
+    };
+    let load_config = || seogo::config::Config::load(&fx.root().join("seogo.toml")).unwrap_err();
+
+    // setup.toml itself, also with a later schema_version or a value only a newer version knows
+    for (text, detail) in [
+        ("schema_version = 1\nmin_seogo = \"99.1.0\"\nfuture = 1\n", "unknown field `future`"),
+        ("schema_version = 9\nmin_seogo = \"99.1.0\"\n", "schema_version 9"),
+        ("min_seogo = \"99.1.0\"\n[schedule]\ncommit_at = \"03:00\"\nrunner = \"future\"\n", "schedule.runner"),
+    ] {
+        fx.write(".seogo/setup.toml", text);
+        let e = setup::load(fx.root()).unwrap_err();
+        too_old(&e);
+        assert!(e.contains(detail), "{e}");
+    }
+    // seogo.toml, next to a setup.toml this version cannot read either
+    fx.write(".seogo/setup.toml", "min_seogo = \"99.1.0\"\nfuture = 1\n");
+    fx.write("seogo.toml", &format!("{config}\n[future]\nx = 1\n"));
+    let e = load_config();
+    too_old(&e);
+    assert!(e.contains("unknown field `future`"), "{e}");
+    // and what a server and `seogo doctor` say
+    too_old(&fx.ws.config().unwrap_err());
+    too_old(setup::doctor(&fx.ws)["items"][0]["detail"].as_str().unwrap());
+    // a config file elsewhere (--config) belongs to the workspace it is used for
+    let other = fx.dir.path().join("other.toml");
+    std::fs::write(&other, fx.read("seogo.toml")).unwrap();
+    too_old(&seogo::store::Workspace::open(fx.root(), Some(&other)).err().unwrap());
+    // the per-PC config
+    let local = seogo::local::path(fx.root());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, "future = 1\n").unwrap();
+    too_old(&seogo::local::load(fx.root()).unwrap_err());
+
+    // min_seogo missing, reached or unreadable: still an error, with a hint
+    for text in ["schema_version = 1\n", "min_seogo = \"0.1.0\"\n", "min_seogo = 3\n", "not toml"] {
+        fx.write(".seogo/setup.toml", text);
+        for e in [load_config(), seogo::local::load(fx.root()).unwrap_err()] {
+            assert!(e.contains("unknown field `future`") && e.contains(UNKNOWN), "{text}: {e}");
+            assert!(!e.contains("needs seogo"), "{text}: {e}");
+        }
+    }
+    fx.write(".seogo/setup.toml", &format!("min_seogo = \"{have}\"\nfuture = 1\n"));
+    let e = setup::load(fx.root()).unwrap_err();
+    assert!(e.contains("unknown field `future`") && e.contains(UNKNOWN), "{e}");
+    // an ordinary mistake gets no such hint
+    fx.write(".seogo/setup.toml", "rooms = 3\n");
+    let e = setup::load(fx.root()).unwrap_err();
+    assert!(!e.contains(UNKNOWN) && !e.contains("needs seogo"), "{e}");
+
+    // a workspace this version reads without an error keeps working below
+    // min_seogo; doctor reports it
+    std::fs::remove_file(&local).unwrap();
+    fx.write("seogo.toml", &config);
+    fx.write(".seogo/setup.toml", "min_seogo = \"99.1.0\"\n");
+    assert!(fx.ws.config().is_ok() && setup::load(fx.root()).unwrap().is_some());
+    let d = setup::doctor(&fx.ws);
+    let v = d["items"].as_array().unwrap().iter().find(|i| i["check"] == "version").unwrap_or_else(|| panic!("{d}"));
+    assert_eq!(v["status"], "error");
+    too_old(&v["detail"].to_string());
+    too_old(&setup::setup(&fx.ws, false).unwrap_err());
+}
+
 /// The generated .gitignore must make git ignore exactly the files the rules
 /// exclude (first matching rule wins).
 #[test]

@@ -128,7 +128,7 @@ impl Workspace {
         {
             return Ok(cfg.clone());
         }
-        let mut cfg = Config::load(&self.config_path)?;
+        let mut cfg = Config::load_for(&self.root, &self.config_path)?;
         // token files default to files of this workspace only
         if cfg.server.token_file.trim().is_empty() {
             cfg.server.token_file = util::display_path(&crate::local::workspace_file(&self.root, "token"));

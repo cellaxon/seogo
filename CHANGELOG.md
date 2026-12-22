@@ -52,6 +52,29 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - File formats and the fields of successful answers do not change. Details:
   [write-guarantees.md](docs/write-guarantees.md).
 
+### Dry runs count the lines that really change
+
+- `added_lines` and `removed_lines` of a dry run were wrong for every write
+  tool in two cases. A file that changes in two places (the wiki index when a
+  page moves) counted all lines between them, and a diff longer than 20000
+  bytes was counted only up to where it is cut, so a move could show the index
+  as "added 0, removed 148". Both numbers are now those of the whole change.
+- The diff of a dry run, of `seogo approve` and of `seogo setup` (`[agents]`)
+  shows one `@@ line N @@` part per place that changes, without the unchanged
+  lines between them. Confirmation codes do not change.
+
+### Settings of a newer version
+
+- When seogo cannot read `seogo.toml`, `.seogo/setup.toml` or the local
+  config, it checks `min_seogo` first. If this seogo is older, the error
+  starts with the version the workspace needs and how to upgrade.
+- Otherwise an unknown key is an error as before, and the message adds that
+  it is a typo or a setting of a newer seogo (also for `.seogo/client.toml`).
+- `seogo doctor` and `seogo setup` say how to upgrade when the version is
+  below `min_seogo`.
+- Versions up to 0.2.1 still answer only `unknown field`. Details:
+  [compatibility.md](docs/compatibility.md#mixed-versions).
+
 ### Documentation
 
 - The README, the design document, `seogo --help` and the package description

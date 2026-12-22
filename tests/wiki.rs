@@ -495,6 +495,58 @@ fn move_renames_stem_links_and_refuses_bad_moves() {
     assert!(fx.root().join("wiki/pages/gamma.md").exists() && !fx.root().join("wiki/pages/z").exists());
 }
 
+/// The dry run of a write: (added, removed, diff) of one file.
+fn summary(v: &serde_json::Value, path: &str) -> (u64, u64, String) {
+    let f = v["files"].as_array().unwrap().iter().find(|f| f["path"] == path).unwrap_or_else(|| panic!("{path} is not in {v}"));
+    (f["added_lines"].as_u64().unwrap(), f["removed_lines"].as_u64().unwrap(), f["diff"].as_str().unwrap().to_string())
+}
+
+/// A page that moves from the start of a long index to its end changes two
+/// lines of it; the lines between them are neither added nor removed.
+#[test]
+fn dry_run_counts_only_the_index_lines_that_change() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let pad = "long title ".repeat(12);
+    for i in 0..150 {
+        fx.write(&format!("wiki/pages/m{i:03}.md"), &format!("---\ntitle: Page {i:03} {pad}\nstatus: active\n---\n\n# Page {i:03}\n"));
+    }
+    wiki::page_create(&fx.ws, "First", "x", Some("a-first"), &opts(&c)).unwrap();
+    let before = fx.read("wiki/index.md");
+    assert!(before.lines().count() > 150 && before.len() > 20000, "{}", before.len());
+    let m = wiki::PageMove { dir: Some("z"), ..Default::default() };
+    let dry = wiki::WriteOpts { caller: &c, dry_run: true, confirm: None };
+    let v = wiki::page_move(&fx.ws, "wiki/pages/a-first", &m, &dry).unwrap();
+    let (added, removed, diff) = summary(&v, "wiki/index.md");
+    assert_eq!((added, removed), (1, 1), "{diff}");
+    assert!(diff.contains("\n-- [First](pages/a-first.md)\n") && diff.contains("\n+- [First](pages/z/a-first.md)\n"), "{diff}");
+    assert!(!diff.contains("diff truncated"), "{diff}");
+    // the write does what the dry run said
+    wiki::page_move(&fx.ws, "wiki/pages/a-first", &m, &opts(&c)).unwrap();
+    let after = fx.read("wiki/index.md");
+    assert_eq!(before.lines().filter(|l| !after.contains(l)).count(), 1);
+    assert_eq!(after.lines().filter(|l| !before.contains(l)).count(), 1);
+}
+
+/// The counts are those of the whole change, also when the diff is cut short.
+#[test]
+fn dry_run_counts_do_not_stop_where_the_diff_is_cut() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let dry = wiki::WriteOpts { caller: &c, dry_run: true, confirm: None };
+    let old: String = (0..1500).map(|i| format!("- an old line with number {i}\n")).collect();
+    let new: String = (0..1200).map(|i| format!("- a new line with number {i}\n")).collect();
+    let v = wiki::page_create(&fx.ws, "Long", &old, Some("long"), &dry).unwrap();
+    let (added, removed, diff) = summary(&v, "wiki/pages/long.md");
+    assert!(added > 1500 && removed == 0 && diff.ends_with("(diff truncated)\n"), "+{added} -{removed}");
+    wiki::page_create(&fx.ws, "Long", &old, Some("long"), &opts(&c)).unwrap();
+    let e = wiki::PageEdit::new(&new);
+    let v = wiki::page_update_with(&fx.ws, "wiki/pages/long", &e, &dry).unwrap();
+    let (added, removed, diff) = summary(&v, "wiki/pages/long.md");
+    assert!((1190..1210).contains(&added) && (1500..1510).contains(&removed), "+{added} -{removed}");
+    assert!(diff.ends_with("(diff truncated)\n"));
+}
+
 #[test]
 fn move_honours_read_only_areas() {
     let fx = common::fixture();

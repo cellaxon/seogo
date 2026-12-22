@@ -100,16 +100,17 @@ pub fn load(root: &Path) -> Result<LocalConfig, String> {
     let p = path(root);
     match std::fs::read_to_string(&p) {
         Ok(t) => {
-            let c: LocalConfig = toml::from_str(&t).map_err(|e| format!("{}: {e}", crate::util::display_path(&p)))?;
+            let c: LocalConfig = toml::from_str(&t).map_err(|e| crate::setup::unreadable(root, &crate::util::display_path(&p), &e))?;
             if c.schema_version == Some(0) {
                 return Err(format!("{}: schema_version must be 1 or more", crate::util::display_path(&p)));
             }
             if c.schema_version.is_some_and(|v| v > 1) {
-                return Err(format!(
+                let e = format!(
                     "{}: schema_version {} is newer than this seogo understands (1); upgrade seogo",
                     crate::util::display_path(&p),
                     c.schema_version.unwrap_or(0)
-                ));
+                );
+                return Err(crate::setup::refused(root, e));
             }
             Ok(c)
         }

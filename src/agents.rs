@@ -337,7 +337,7 @@ pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
             changed = true;
             (Status::Outdated, None)
         } else {
-            (Status::Modified, Some(crate::txn::diff(Some(cur.body.as_bytes()), Some(t.body.as_bytes()))))
+            (Status::Modified, Some(crate::txn::line_diff(Some(cur.body.as_bytes()), Some(t.body.as_bytes())).text))
         };
         plans.push(SectionPlan { id: t.id.clone(), status, have: Some(cur.v), want: Some(t.v), diff });
     }
