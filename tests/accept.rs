@@ -569,3 +569,110 @@ fn a_commit_right_after_a_write_has_it() {
     }
     finish_reload(&w);
 }
+
+// ------------------------------------------- sqlite memory and its git copy
+
+/// A sqlite workspace whose memory was committed, and the export folder of it.
+fn exported() -> (Fx, std::path::PathBuf) {
+    let mut fx = fixture("sqlite");
+    fx.ws = Workspace::open(fx.root(), None).unwrap();
+    tools::memory_add(&fx.ws, memory("0001", "Known fact.")).unwrap();
+    fx.ws.memory().unwrap().unwrap().backend.export(false).unwrap().unwrap();
+    let dir = fx.root().join("memdb/memory-export");
+    assert!(on_disk(&dir, "Known fact."));
+    (fx, dir)
+}
+
+/// An entry file arrives, as with `git pull`: like the one with `old`.
+fn pulled_like(dir: &std::path::Path, old: &str, id: &str, text: &str) {
+    let has = |p: &std::path::PathBuf| std::fs::read_to_string(p).is_ok_and(|t| t.contains(old));
+    let file = std::fs::read_dir(dir.join("0001")).unwrap().flatten().map(|e| e.path()).find(has).unwrap();
+    let known = file.file_stem().unwrap().to_string_lossy().to_string();
+    let new = std::fs::read_to_string(&file).unwrap().replace(&known, id).replace(old, text);
+    std::fs::write(dir.join("0001").join(format!("{id}.md")), new).unwrap();
+}
+
+fn pulled(dir: &std::path::Path, id: &str, text: &str) {
+    pulled_like(dir, "Known fact.", id, text);
+}
+
+fn knows(ws: &Workspace, text: &str) -> bool {
+    tools::memory_list(ws, Some("0001"), &Default::default()).unwrap().to_string().contains(text)
+}
+
+/// Taking pulled entry files into the store is not the write of the request
+/// that happens to look at them: it neither accepts that request nor is cut
+/// short with it.
+#[test]
+fn pulled_entries_do_not_accept_the_write_that_finds_them() {
+    // when a loaded store looks at the folder again, and when it is opened
+    for reopen in [false, true] {
+        let (mut fx, dir) = exported();
+        if reopen {
+            fx.ws = Workspace::open(fx.root(), None).unwrap();
+        } else {
+            fx.ws.snapshot().unwrap();
+        }
+        pulled(&dir, "01MAE5FKCA5ND91MGZS7MMKDVF", "Pulled fact.");
+        let g = Gate::new(20 * SECOND);
+        within(g.clone(), || tools::memory_add(&fx.ws, NewMemory { dry_run: true, ..memory("0001", "New fact.") })).unwrap();
+        assert!(knows(&fx.ws, "Pulled fact."), "reopen {reopen}");
+        assert!(g.refuse(), "the import accepted the request (reopen {reopen})");
+    }
+}
+
+#[test]
+fn a_request_out_of_time_does_not_lose_pulled_entries() {
+    let (fx, dir) = exported();
+    fx.ws.snapshot().unwrap();
+    pulled(&dir, "01MAE5FKCA5ND91MGZS7MMKDVF", "Pulled fact.");
+    let g = Gate::new(Duration::from_millis(1));
+    std::thread::sleep(Duration::from_millis(20));
+    let e = within(g, || tools::memory_add(&fx.ws, memory("0001", "Late fact."))).unwrap_err();
+    assert!(e.starts_with("not_accepted: "), "{e}");
+    fx.ws.snapshot().unwrap();
+    assert!(knows(&fx.ws, "Pulled fact.") && !knows(&fx.ws, "Late fact."));
+    assert!(fx.ws.memory().unwrap().unwrap().backend.problems().is_empty());
+}
+
+/// A queued entry is not a request that ends with `not_accepted`: it waits
+/// for the lock as before and stays in the queue when it cannot be written.
+#[test]
+fn the_queue_waits_longer_than_a_request() {
+    let fx = fixture("markdown");
+    let locks = fx.root().join("memories/.locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    let held = seogo::txn::lock_file(&locks.join("0001.lock"), SECOND).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(5_600));
+        drop(held);
+    });
+    tools::memory_add(&fx.ws, memory("0001", "Queued fact.")).unwrap();
+    release.join().unwrap();
+    assert!(knows(&fx.ws, "Queued fact."));
+}
+
+/// A commit by another process while the server's reload is paused has the
+/// memory the server answered but holds only in memory, and the export folder
+/// it writes does not upset the server.
+#[test]
+fn a_commit_exports_what_a_server_accepted_during_a_reload() {
+    let fx = fixture("sqlite");
+    let (ws, w) = served(&fx);
+    pause_reload(&fx, &w, false);
+    let mut c = Client::new(&ws, Duration::from_secs(20));
+    c.call("memory_add", json!({"id": "0001", "text": "Served fact."})).unwrap();
+    let other = Workspace::open(fx.root(), None).unwrap();
+    other.save_waiting_writes().unwrap();
+    other.memory().unwrap().unwrap().backend.export(false).unwrap().unwrap();
+    let dir = fx.root().join("memdb/memory-export");
+    assert!(on_disk(&dir, "Served fact."));
+    pulled_like(&dir, "Served fact.", "01MAE5FKCA5ND91MGZS7MMKDVF", "Pulled fact.");
+    // a write while that waits, then everything is there
+    c.call("wiki_page_create", json!({"title": "Zeta", "text": "x"})).unwrap();
+    finish_reload(&w);
+    wait_for("the pulled entry is loaded", || tools::bundle(&ws, "room", "Dev", &[], &[]).unwrap().contains("Pulled fact."));
+    assert!(tools::bundle(&ws, "room", "Dev", &[], &[]).unwrap().contains("Served fact."));
+    assert!(wiki::page_get(&ws, "zeta").is_ok());
+    same_as_disk(&fx, &ws);
+}

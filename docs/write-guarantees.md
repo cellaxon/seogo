@@ -56,10 +56,15 @@ by then ends with the error code `not_accepted`:
 Once a write is accepted it can no longer end this way: it is written, or it
 fails with another error. The answer still comes after the files are saved, so
 a disk that hangs at that point can delay it beyond 5 seconds. Memory writes
-follow the same rule, with their own lock (see below). On the command line
-the limit covers the wait for the locks, not loading the workspace.
-`seogo commit`, `seogo sync` and the server start wait for the write lock for
-up to 30 seconds, and the error names the lock file.
+follow the same rule, with their own lock (see below). The limit is for
+requests to a server (and `seogo call`). Other commands (`seogo commit`,
+`seogo sync`), the server start and the queue of waiting memory entries wait
+for a lock for up to 30 seconds, and the error names the lock file. A queued
+entry that cannot be written stays in the queue and is tried again.
+
+Taking changed files of a memory export folder into the database (after
+`git pull`) is not part of the request that happens to notice them: it is
+finished even when that request ends with `not_accepted`.
 
 ## What you can rely on
 

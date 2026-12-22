@@ -106,6 +106,20 @@ pub fn within<T>(gate: Arc<Gate>, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// Run `f` as work of its own, not as part of the request on this thread: a
+/// store that takes in files someone else changed (`git pull`) neither accepts
+/// the request that happened to look, nor is cut short by its time limit.
+pub(crate) fn aside<T>(f: impl FnOnce() -> T) -> T {
+    struct Back(Option<Arc<Gate>>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            GATE.with(|g| *g.borrow_mut() = self.0.take());
+        }
+    }
+    let _back = Back(GATE.with(|g| g.borrow_mut().take()));
+    crate::inputs::until(None, f)
+}
+
 fn gate() -> Option<Arc<Gate>> {
     GATE.with(|g| g.borrow().clone())
 }
@@ -117,10 +131,12 @@ pub(crate) fn look_until(part: f64) -> Option<Instant> {
     gate().map(|g| g.until - g.limit.mul_f64(1.0 - part))
 }
 
-/// A lock a write needs before it is accepted.
+/// A lock a write needs before it is accepted. Outside a server's request
+/// (the command line, the queue of waiting memory entries, which is tried
+/// again) it waits as long as other commands do.
 pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
-    let left = gate().map_or(LIMIT, |g| g.until.saturating_duration_since(Instant::now()));
-    txn::lock_file(path, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
+    let Some(g) = gate() else { return txn::lock_file(path, txn::LOCK_TIMEOUT) };
+    txn::lock_file(path, g.until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
 }
 
 /// Accept the request: called with every lock held and every check passed,
