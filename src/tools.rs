@@ -4,7 +4,7 @@
 use crate::bundle::{self, LookupError};
 use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
-use crate::memory::{ListFilter, MemoryItem};
+use crate::memory::{Change, ListFilter, MemoryItem};
 use crate::search;
 use crate::store::{Snapshot, Workspace};
 use serde_json::{Map, Value, json};
@@ -645,13 +645,15 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
     let (owner, target) = memory_owner_exact(ws, owner)?;
-    let _writer = if dry_run { None } else { Some(crate::accept::writer(ws)?) };
+    let later = if dry_run { None } else { later(ws, &svc) };
+    let _writer = if dry_run || later.is_some() { None } else { Some(crate::accept::writer(ws)?) };
     // idempotent: same owner, date and normalised text; nothing can be added
     // between the look and the write
-    let _adding = if dry_run { None } else { Some(svc.add_lock(&owner)?) };
+    let adding = if dry_run { None } else { Some(svc.add_lock(&owner)?) };
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let day = date.map(String::from).unwrap_or_else(|| crate::util::today(svc.utc_offset_hours));
-    let mut same = svc.backend.of_owner(&owner)?;
+    let from = later.map(|s| s.number());
+    let mut same = crate::calllog::phase("memory.owner", || svc.backend.of_owner(&owner))?;
     same.retain(|m| m.status == crate::memory::ACTIVE && m.date == day && norm(&m.text) == norm(text));
     if let Some(m) = same.into_iter().min_by_key(|m| m.sort_key()) {
         return Ok(json!({"duplicate": true, "item": m, "target": target}));
@@ -661,10 +663,91 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
     if dry_run {
         return Ok(json!({"dry_run": true, "would_add": item, "target": target}));
     }
+    let v = json!({"item": item, "target": target});
+    if let Some((s, from)) = later.zip(from) {
+        let changes = [Change::Insert(item)];
+        let accepted = accept_memory(&svc, s, from, caller, "memory_add", &owner, &changes, v)?;
+        drop(adding);
+        // nothing is accepted any more: write it now
+        return accepted.map_or_else(|| add_memory(ws, m), Ok);
+    }
     svc.insert(&item)?;
     wrote(ws, [&item]);
-    let v = with_sync(&svc, json!({"item": item, "target": target}));
+    let v = said_saved(ws, with_sync(&svc, v));
     Ok(audited(ws, v, caller, "memory_add", &owner, &[&item.id], &Default::default()))
+}
+
+/// Most times a memory write is planned again because another one came first.
+const ROUNDS: usize = 5;
+
+/// Who accepts a memory write now and saves it later, when that is how this
+/// server answers. A store in a protected folder is written as before: the
+/// saver would refuse its files.
+fn later<'a>(ws: &'a Workspace, svc: &crate::memory::MemoryService) -> Option<&'a Arc<crate::saver::Saver>> {
+    let cfg = ws.config().ok()?;
+    let file = format!("{}/x/x.md", cfg.memory.as_ref()?.path.trim_end_matches('/'));
+    let free = || crate::txn::protected(&file, &crate::write::protected_paths(ws, &cfg)).is_none();
+    ws.saver().filter(|s| svc.backend.kind() == "markdown" && !svc.read_only && s.accepting() && free())
+}
+
+/// Have a planned memory write accepted. None: plan it again, or write it now
+/// when nothing is accepted any more.
+#[allow(clippy::too_many_arguments)]
+fn accept_memory(
+    svc: &crate::memory::MemoryService,
+    saver: &crate::saver::Saver,
+    from: u64,
+    caller: Option<&crate::perms::Caller>,
+    tool: &str,
+    owner: &str,
+    changes: &[Change],
+    mut answer: Value,
+) -> Result<Option<Value>, String> {
+    use crate::accept_log::{Accept, Request};
+    use crate::saver::No;
+    let Some(files) = svc.backend.plan(owner, changes)? else { return Ok(None) };
+    let op = crate::util::ulid();
+    let request = crate::requests::current().map(|(id, hash)| Request { id, hash });
+    (answer["status"], answer["op"], answer["saved"]) = (json!("accepted"), json!(op), json!(false));
+    if let Some(r) = &request {
+        answer["request_id"] = json!(r.id);
+    }
+    let write = Accept {
+        op,
+        at: crate::util::now_rfc3339(),
+        date: crate::util::today(svc.utc_offset_hours),
+        request,
+        tool: tool.into(),
+        room: caller.map(|c| c.room.clone()).unwrap_or_default(),
+        actor: caller.map(|c| c.actor.clone()).unwrap_or_default(),
+        targets: vec![owner.into()],
+        confirm: None,
+        files,
+        answer: answer.clone(),
+    };
+    match crate::calllog::phase("accept", || saver.accept(from, write)) {
+        Ok(_) => {
+            if let Some(w) = saver.warning() {
+                answer["storage_warning"] = json!(w);
+            }
+            Ok(Some(answer))
+        }
+        Err(No::Again | No::Closed(_)) => Ok(None),
+        Err(No::Refused(e)) => Err(e),
+        Err(No::Unknown(e)) => {
+            Err(format!("outcome unknown: it is not known whether this write counts ({e}); send the same request with the same request_id later to find out"))
+        }
+    }
+}
+
+/// Where some writes are answered early, every answer says which kind it is.
+fn said_saved(ws: &Workspace, mut v: Value) -> Value {
+    if ws.saver().is_some_and(|s| s.accepting()) {
+        // a sqlite store has it in its own log on disk until then
+        let waits = v["memory_sync"]["pending"].as_u64().is_some_and(|n| n > 0);
+        (v["status"], v["saved"]) = (json!(if waits { "accepted" } else { "saved" }), json!(!waits));
+    }
+    v
 }
 
 /// Record a memory write that is in place for `seogo commit`. A failure is
@@ -700,6 +783,18 @@ pub fn memory_lock_free(ws: &Workspace, owner: &str, wait: std::time::Duration) 
 pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
+    if !dry_run && let Some(s) = later(ws, &svc) {
+        for _ in 0..ROUNDS {
+            let from = s.number();
+            let (new, old, changes) = svc.plan_update(id, text)?;
+            let owner = new.owner.clone();
+            match accept_memory(&svc, s, from, caller, "memory_update", &owner, &changes, json!({"item": new, "archived": old}))? {
+                Some(v) => return Ok(v),
+                None if s.accepting() => {}
+                None => break,
+            }
+        }
+    }
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let (new, old) = svc.update_opt(id, text, dry_run)?;
@@ -707,12 +802,24 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
         return Ok(json!({"dry_run": true, "mode": svc.update_mode, "item": new, "archived": old}));
     }
     wrote(ws, [Some(&new), old.as_ref()].into_iter().flatten());
-    let v = with_sync(&svc, json!({"item": new, "archived": old}));
+    let v = said_saved(ws, with_sync(&svc, json!({"item": new, "archived": old})));
     Ok(audited(ws, v, caller, "memory_update", &new.owner, &[&new.id, id], &before))
 }
 
 pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     let svc = memsvc(ws)?;
+    if !dry_run && let Some(s) = later(ws, &svc) {
+        for _ in 0..ROUNDS {
+            let from = s.number();
+            let (item, change) = svc.plan_forget(id, reason)?;
+            let owner = item.owner.clone();
+            match accept_memory(&svc, s, from, caller, "memory_forget", &owner, &[change], json!({"archived": item}))? {
+                Some(v) => return Ok(v),
+                None if s.accepting() => {}
+                None => break,
+            }
+        }
+    }
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let item = svc.forget_opt(id, reason, dry_run)?;
@@ -720,7 +827,7 @@ pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, call
         return Ok(json!({"dry_run": true, "would_archive": item}));
     }
     wrote(ws, [&item]);
-    let v = with_sync(&svc, json!({"archived": item}));
+    let v = said_saved(ws, with_sync(&svc, json!({"archived": item})));
     Ok(audited(ws, v, caller, "memory_forget", &item.owner, &[id], &before))
 }
 

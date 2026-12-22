@@ -109,6 +109,8 @@ fn an_answered_write_is_seen_at_once_and_saved_when_asked() {
     // it was planned without the first one
     assert_eq!(s.accept(from, write("x", vec![put("a.md", Some("one\n"), "other\n")])), Err(No::Again));
     assert_eq!(s.number(), n);
+    let (tell, told) = std::sync::mpsc::channel();
+    s.when_saved("1", move || tell.send(()).unwrap());
     s.accept(n, write("2", vec![put("a.md", Some("two\n"), "three\n"), line("{\"n\":2}")])).unwrap();
     s.accept(n, write("3", vec![FileOp::Remove { path: "gone.md".into(), before: "x".into() }, put("new/b.md", None, "b")])).unwrap();
     assert_eq!(ws.read_file("a.md").unwrap().unwrap(), b"three\n");
@@ -122,8 +124,10 @@ fn an_answered_write_is_seen_at_once_and_saved_when_asked() {
     let other = requests::Request::with_hash("request-1", "test_write", "0".into()).unwrap();
     assert!(requests::start(&ws, &other).err().unwrap().starts_with(requests::REUSED));
 
+    assert!(told.try_recv().is_err(), "its files are not there");
     let r = s.flush(&ws, PATIENCE);
     assert_eq!(r, json!({"ok": true, "saved": 3, "left": 0, "conflicts": 0}));
+    told.recv_timeout(LONG).unwrap();
     assert_eq!(text(root, "a.md").unwrap(), "three\n");
     assert_eq!(text(root, LIST).unwrap(), "{\"n\":1}\n{\"n\":2}\n");
     assert_eq!((text(root, "gone.md"), text(root, "new/b.md").as_deref()), (None, Some("b")));

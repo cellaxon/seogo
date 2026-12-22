@@ -618,6 +618,9 @@ fn design_tool_table_matches_the_server() {
     let section = doc.split("## 6. Tool summary").nth(1).unwrap().split("\n## ").next().unwrap();
     let mut listed: Vec<String> = section.lines().filter_map(|l| l.strip_prefix("| `")).filter_map(|l| l.split('`').next()).map(String::from).collect();
     listed.sort();
+    // in the table, but not offered while nothing is answered first
+    let flush = listed.iter().position(|t| t == seogo::saver::FLUSH).unwrap();
+    listed.remove(flush);
     assert_eq!(listed, have);
 }
 

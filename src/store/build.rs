@@ -20,11 +20,13 @@ pub(super) struct Last {
     memories: Arc<Vec<MemoryItem>>,
     /// The memory store's signature from before it was read.
     memory: String,
+    /// The answered writes that were not in the files then: the entries have them.
+    waited: Vec<String>,
 }
 
 impl Last {
-    pub(super) fn of(s: &Snapshot, memory: String) -> Last {
-        Last { cfg: s.cfg.clone(), inputs: s.inputs.clone(), memories: s.memories.clone(), memory }
+    pub(super) fn of(s: &Snapshot, memory: String, waited: Vec<String>) -> Last {
+        Last { cfg: s.cfg.clone(), inputs: s.inputs.clone(), memories: s.memories.clone(), memory, waited }
     }
 }
 
@@ -37,6 +39,11 @@ pub(super) struct Reuse {
 }
 
 impl Workspace {
+    /// The writes that are answered and not in the files yet.
+    pub(super) fn waiting_ops(&self) -> Vec<String> {
+        self.waiting().writes().iter().map(|w| w.op.clone()).collect()
+    }
+
     /// The memory store's part of the signature.
     pub(super) fn memory_signature(&self) -> String {
         self.memory().ok().flatten().map(|m| m.backend.signature()).unwrap_or_default()
@@ -44,10 +51,10 @@ impl Workspace {
 
     /// Look at the paths that changed since `last`: (whether any of it is not
     /// as it was read, the memory signature now, what a reload may use again).
-    pub(super) fn look_at(&self, last: &Last, touched: Touched) -> (bool, String, Reuse) {
+    pub(super) fn look_at(&self, last: &Last, touched: Touched, waited: &[String]) -> (bool, String, Reuse) {
         let files = self.memory().ok().flatten().filter(|m| m.backend.kind() == "markdown");
         let dir = files.and(last.cfg.memory.as_ref()).map(|m| self.root.join(m.path.trim_end_matches('/')));
-        let same = dir.filter(|d| touched.trusts_folder(d));
+        let same = dir.filter(|d| touched.trusts_folder(d) && last.waited == waited);
         let memory = if same.is_some() { last.memory.clone() } else { self.memory_signature() };
         let changed = memory != last.memory || last.inputs.differs(&touched);
         (changed, memory, Reuse { touched, memories: same.map(|d| (last.memories.clone(), d)) })

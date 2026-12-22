@@ -492,3 +492,44 @@ fn one_check_looks_at_each_file_once() {
     assert!(check > 50 && reload < check + 10, "{check} paths for a check, {reload} with a reload");
     assert!(graph(&ws).iter().any(|n| n.contains("New.")));
 }
+
+/// A memory write that is answered and not saved is not in the memory folder:
+/// a reload for a change elsewhere must not take the entries from before it.
+#[test]
+fn a_waiting_memory_stays_when_something_else_is_reported() {
+    use seogo::accept_log::{Accept, FileOp};
+    let (fx, ws, w) = watched(on_request());
+    seogo::tools::memory_add(&ws, seogo::tools::NewMemory { owner: "0001", text: "Plays chess.", source: "test", ..Default::default() }).unwrap();
+    age_files(&fx.root().join("memories"));
+    // settled files, so the next reload has no reason of its own to read them
+    std::thread::sleep(Duration::from_millis(1_500));
+    same_as_the_files("a saved memory", &ws, &w);
+    assert!(!ws.refresh().unwrap().1);
+    let entry =
+        std::fs::read_dir(fx.root().join("memories/0001")).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "md")).unwrap();
+    let (id, new) = (entry.file_stem().unwrap().to_string_lossy().to_string(), "01ARZ3NDEKTSV4RRFFQ69G5FAV");
+    let after = std::fs::read_to_string(&entry).unwrap().replace(&id, new).replace("chess", "go");
+    let write = Accept {
+        op: "1".into(),
+        at: "2026-01-05T01:02:03.456Z".into(),
+        date: "2026-01-05".into(),
+        request: None,
+        tool: "memory_add".into(),
+        room: "Build".into(),
+        actor: "ada".into(),
+        targets: vec!["0001".into()],
+        confirm: None,
+        files: vec![FileOp::Put { path: format!("memories/0001/{new}.md"), before: None, after }],
+        answer: serde_json::json!({"ok": true}),
+    };
+    ws.index(ws.accepted(Arc::new(write)));
+    let has = |text: &str| graph(&ws).iter().any(|n| n.contains(text));
+    assert!(has("Plays go."));
+    let checks = full_checks(&w);
+    for i in 0..2 {
+        fx.write(&format!("wiki/pages/other{i}.md"), &format!("# Other page {i}\n"));
+        wait_for("the page is loaded", Duration::from_secs(10), || w.catch_up(Duration::from_secs(5)) && has(&format!("Other page {i}")));
+        assert!(has("Plays go.") && has("Plays chess."), "after change {i}: {}", w.status());
+    }
+    assert_eq!(full_checks(&w), checks, "{}", w.status());
+}

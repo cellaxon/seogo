@@ -61,6 +61,7 @@ Settings added in 0.2 (0.1.x refuses them):
 | `memory.sqlite_sync` | `seogo.toml` | yes |
 | `[agents]` | `.seogo/setup.toml` | yes |
 | `[idle]` | local config (per PC, outside the workspace) | no |
+| `[accept]` | local config (per PC, outside the workspace) | no |
 
 Added in 0.2.1 (0.2.0 refuses them):
 

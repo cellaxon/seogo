@@ -80,6 +80,12 @@ pub trait Backend: Send + Sync {
     fn of_owner(&self, owner: &str) -> Result<Vec<MemoryItem>, String> {
         Ok(self.all()?.into_iter().filter(|m| m.owner == owner).collect())
     }
+    /// What [`Backend::apply`] would do to the files of the workspace, to have it
+    /// accepted now and done later ([`crate::saver`]). None: this store does not
+    /// keep its entries in such files.
+    fn plan(&self, _owner: &str, _changes: &[Change]) -> Result<Option<Vec<crate::accept_log::FileOp>>, String> {
+        Ok(None)
+    }
     /// Apply changes for one owner atomically.
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String>;
     /// Replace the whole store content (used by migrate --force/--merge).
@@ -434,6 +440,15 @@ impl MemoryService {
 
     /// `dry_run`: validate and return the result without writing.
     pub fn update_opt(&self, id: &str, text: &str, dry_run: bool) -> Result<(MemoryItem, Option<MemoryItem>), String> {
+        let (new, old, changes) = self.plan_update(id, text)?;
+        if !dry_run {
+            self.backend.apply(&new.owner, &changes)?;
+        }
+        Ok((new, old))
+    }
+
+    /// (the entry, the archived one before it, the changes that make them)
+    pub fn plan_update(&self, id: &str, text: &str) -> Result<(MemoryItem, Option<MemoryItem>, Vec<Change>), String> {
         self.writable()?;
         let text = self.check_text(text)?;
         let old = self.existing(id)?;
@@ -442,10 +457,8 @@ impl MemoryService {
             let mut item = old.clone();
             item.text = text;
             item.updated = now;
-            if !dry_run {
-                self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated.clone() }])?;
-            }
-            return Ok((item, None));
+            let change = Change::Replace { item: item.clone(), expected_updated: old.updated };
+            return Ok((item, None, vec![change]));
         }
         let new = MemoryItem {
             id: self.new_id(),
@@ -461,11 +474,8 @@ impl MemoryService {
         archived.status = ARCHIVED.into();
         archived.reason = format!("superseded by {}", new.id);
         archived.updated = now;
-        if !dry_run {
-            self.backend
-                .apply(&old.owner, &[Change::Replace { item: archived.clone(), expected_updated: old.updated.clone() }, Change::Insert(new.clone())])?;
-        }
-        Ok((new, Some(archived)))
+        let changes = vec![Change::Replace { item: archived.clone(), expected_updated: old.updated }, Change::Insert(new.clone())];
+        Ok((new, Some(archived), changes))
     }
 
     /// Archive (never delete) an entry.
@@ -475,6 +485,15 @@ impl MemoryService {
 
     /// `dry_run`: validate and return the archived entry without writing.
     pub fn forget_opt(&self, id: &str, reason: &str, dry_run: bool) -> Result<MemoryItem, String> {
+        let (item, change) = self.plan_forget(id, reason)?;
+        if !dry_run {
+            self.backend.apply(&item.owner, &[change])?;
+        }
+        Ok(item)
+    }
+
+    /// (the entry as it is when archived, the change that makes it)
+    pub fn plan_forget(&self, id: &str, reason: &str) -> Result<(MemoryItem, Change), String> {
         self.writable()?;
         let reason = reason.trim();
         if reason.is_empty() || reason.contains('\n') {
@@ -485,10 +504,8 @@ impl MemoryService {
         item.status = ARCHIVED.into();
         item.reason = reason.to_string();
         item.updated = self.now_after(&old);
-        if !dry_run {
-            self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated }])?;
-        }
-        Ok(item)
+        let change = Change::Replace { item: item.clone(), expected_updated: old.updated };
+        Ok((item, change))
     }
 
     pub fn list(&self, owner: Option<&str>, f: &ListFilter) -> Result<Vec<MemoryItem>, String> {
