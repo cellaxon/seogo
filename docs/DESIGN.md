@@ -441,6 +441,7 @@ An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> in
 | areas | `[[wiki.areas]]` give a folder its own `read_only`, `page_dir`, `lint_unsourced` and `stale_days`; a page follows the area with the longest path that contains it, else `[wiki]` |
 | safe edits | `wiki_page_update` takes `expect_sha` (the `sha256` from `wiki_page_get`) and refuses a page that changed since; `body_only` keeps the front matter; `updated` is set to today unless `refresh_updated = false` |
 | links | `[[Page title]]` or `[[slug]]`, resolved by title/alias; backlinks are computed |
+| moves | `wiki_page_move` moves a page to another folder (or file name) and rewrites the links that reach it; the audit entry names both paths and `wiki_history` follows it back |
 | index | `wiki/index.md` regenerated on every page write (title, one-line summary, tags) |
 | log | `wiki/log.md` appended on every write (date, actor, page, action) |
 | history | audit log + git; `wiki_history(page)` lists entries with before/after hashes |
@@ -502,6 +503,7 @@ or writes the connection's room may not do, are not listed.
 | `wiki_page_create` | `title, text, slug?, area?, dir?, frontmatter?` | page, index and log written | yes |
 | `wiki_page_update` | `id, text, expect_sha?, body_only?, refresh_updated?` | page written | yes |
 | `wiki_page_archive` | `id, reason` | page archived, index and log updated | yes |
+| `wiki_page_move` | `id, dir?, area?, slug?, expect_sha?` | page moved, links to it rewritten, index and log updated | yes |
 
 Write targets resolve only by exact id or registered alias; reads also accept partial names (2.4);
 an ambiguous target is an error with candidates. A connection can be bound to a room (headers `X-Seogo-Room` and

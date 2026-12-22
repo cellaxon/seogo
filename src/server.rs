@@ -565,6 +565,27 @@ write_req! {
 }
 
 write_req! {
+    pub struct WikiPageMoveReq {
+        /// Page path, title or file name.
+        pub id: String,
+        /// Subfolder under the page_dir to move to, e.g. `business/2026`
+        /// (none: the page_dir itself). No `..`, no absolute path.
+        #[serde(default)]
+        pub dir: Option<String>,
+        /// A `[[wiki.areas]]` path: move under that area's page_dir.
+        #[serde(default)]
+        pub area: Option<String>,
+        /// New file name without `.md` (default: keep the current one).
+        #[serde(default)]
+        pub slug: Option<String>,
+        /// The page's sha256 from wiki_page_get: refused if the page changed
+        /// since (the error names the current sha256).
+        #[serde(default)]
+        pub expect_sha: Option<String>,
+    }
+}
+
+write_req! {
     pub struct WikiIngestReq {
         pub title: String,
         pub text: String,
@@ -607,7 +628,7 @@ pub fn error_json(message: &str) -> String {
     } else {
         ("invalid_argument", "see the tool's input schema and description")
     };
-    // a wiki_page_update expect_sha conflict names the page's current hash
+    // a wiki_page_update / wiki_page_move expect_sha conflict names the page's current hash
     let hint = match message.split_once("current sha256 ").map(|(_, r)| r.trim_end_matches(')')) {
         Some(sha) if code == "conflict" => format!(
             "the page changed since it was read; its current sha256 is {sha}: read it again with wiki_page_get, merge your change, and retry with expect_sha={sha}"
@@ -1294,6 +1315,17 @@ impl Seogo {
         let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
         let e = wiki::PageEdit { text: &r.text, expect_sha: r.expect_sha.as_deref(), body_only: r.body_only, refresh_updated: r.refresh_updated };
         self.wrote(&c, "wiki_page_update", r.diff, wiki::page_update_with(&self.ws, &r.id, &e, &o))
+    }
+
+    #[tool(
+        description = "Move a wiki page to another folder (`dir` under the page_dir, or `area`), keeping its file name unless `slug` is given. Links to it are rewritten, the index and log are updated, and wiki_history follows the move.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn wiki_page_move(&self, Parameters(r): Parameters<WikiPageMoveReq>) -> Result<String, String> {
+        let c = self.auth("wiki", None, &r.who(), true).map_err(fail)?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        let m = wiki::PageMove { area: r.area.as_deref(), dir: r.dir.as_deref(), slug: r.slug.as_deref(), expect_sha: r.expect_sha.as_deref() };
+        self.wrote(&c, "wiki_page_move", r.diff, wiki::page_move(&self.ws, &r.id, &m, &o))
     }
 
     #[tool(
