@@ -7,11 +7,11 @@
 //! in its queue, under the same number.
 
 use seogo::accept::NOT_ACCEPTED;
-use seogo::client::{self, Reach};
+use seogo::client::{self, Caller, Reach};
 use seogo::requests::{self, Request, Start};
 use seogo::server::{self, Seogo};
 use seogo::store::Workspace;
-use seogo::{pending, perms, tools, util};
+use seogo::{pending, perms, tools, util, writer};
 use serde_json::{Map, Value, json};
 use std::time::{Duration, Instant};
 
@@ -31,40 +31,24 @@ pub fn call(ws: Workspace, tool: &str, mut args: Map<String, Value>, id: Option<
         args.insert("request_id".into(), json!(requests::new_id()));
     }
     if !direct {
-        match client::call(&ws, tool, &args, "", wait)? {
+        match client::call(&ws, tool, &args, Caller::Command, wait)? {
             Reach::NoServer => {}
             Reach::Answer { version, is_error, text } => {
                 if is_error && let Some(note) = client::other_build(&version, tool, &args, &text) {
-                    eprintln!("seogo: {note}");
+                    eprintln!("seogo: {note}. {}", client::RESTART);
                 }
                 return Ok((is_error, text));
             }
-            Reach::Refused { why, hint, .. } if writes => return Ok((true, refused(&why, hint))),
-            Reach::Silent { sent, why } if writes => return Ok((true, silent(tool, args["request_id"].as_str(), sent, &why))),
+            Reach::Refused { why, hint, .. } if writes => return Ok((true, client::refused(&why, hint))),
+            Reach::Silent { sent, why } if writes => {
+                let id = args["request_id"].as_str();
+                let again = id.map(|id| format!("seogo call {tool} --request-id {id} --json ..."));
+                return Ok((true, client::silent(id, again.as_deref(), sent, &why)));
+            }
             Reach::Refused { why, .. } | Reach::Silent { why, .. } => eprintln!("seogo: no answer from the server ({why}); reading the files directly"),
         }
     }
     server::call_tool(ws, tool, Value::Object(args))
-}
-
-fn refused(why: &str, hint: &str) -> String {
-    json!({"error": {"code": "server_refused", "message": format!("{why}; nothing was written"), "hint": hint}}).to_string()
-}
-
-/// The answer to a write the server did not answer.
-fn silent(tool: &str, id: Option<&str>, sent: bool, why: &str) -> String {
-    let message = if sent {
-        format!("no answer from the server ({why}): it is not known whether this was written")
-    } else {
-        format!("the server does not answer ({why}); the request was not sent and nothing was written")
-    };
-    let again = match id {
-        Some(id) => format!(
-            "send exactly the same request with the same number, now or later: seogo call {tool} --request-id {id} --json ...; it is never written twice"
-        ),
-        None => "read the target before you try again".into(),
-    };
-    json!({"error": {"code": "no_answer", "message": message, "hint": again}, "request_id": id}).to_string()
 }
 
 /// The arguments of `seogo memory add`.
@@ -103,14 +87,14 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
         let limit = Duration::from_secs(a.lock_wait);
         let until = Instant::now() + limit;
         loop {
-            match client::call(ws, "memory_add", &args, "cli", limit.max(Duration::from_secs(10)))? {
+            match client::call(ws, "memory_add", &args, Caller::MemoryAdd, limit.max(Duration::from_secs(10)))? {
                 Reach::NoServer => break,
                 Reach::Answer { is_error: false, text, .. } => return Ok((0, serde_json::from_str(&text).map_err(|e| format!("the server's answer: {e}"))?)),
                 Reach::Answer { version, text, .. } => {
                     let e: Value = serde_json::from_str(&text).unwrap_or_default();
                     let message = e["error"]["message"].as_str().unwrap_or(&text).to_string();
                     if let Some(note) = client::other_build(&version, "memory_add", &args, &text) {
-                        let error = format!("{message}\n{note}");
+                        let error = format!("{message}\n{note}. {}", client::RESTART);
                         return if a.dry_run { Err(error) } else { queue(ws, a, &request, &error) };
                     }
                     if !matches!(e["error"]["code"].as_str(), Some("not_accepted" | "busy")) || a.dry_run {
@@ -164,14 +148,13 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
     }
     let owner = planned["would_add"]["owner"].as_str().unwrap_or_default();
     let date = a.date.clone().unwrap_or_else(|| ticket.date.clone());
-    let written = tools::memory_lock_free(ws, owner, Duration::from_secs(a.lock_wait)).and_then(|_| add(ws, a, Some(&date), false));
+    let until = Instant::now() + Duration::from_secs(a.lock_wait);
+    let written = writer::hold(&ws.root, Duration::from_secs(a.lock_wait)).and_then(|_writer| {
+        tools::memory_lock_free(ws, owner, until.saturating_duration_since(Instant::now()))?;
+        add(ws, a, Some(&date), Some(&caller))
+    });
     match written {
-        Ok(v) => {
-            if v.get("duplicate").is_none() {
-                tools::audit_memory(ws, &caller, "memory_add", owner, &[v["item"]["id"].as_str().unwrap_or_default()], &Default::default())?;
-            }
-            Ok((0, done(ticket, &v)?))
-        }
+        Ok(v) => Ok((0, done(ticket, &v)?)),
         Err(e) => {
             ticket.finish(true, "");
             queue(ws, a, &request, &e)
@@ -190,13 +173,15 @@ fn source(a: &Add) -> String {
     format!("cli:{}:{}", a.room, a.actor)
 }
 
-fn add(ws: &Workspace, a: &Add, date: Option<&str>, dry_run: bool) -> Result<Value, String> {
-    tools::memory_add(ws, tools::NewMemory { owner: &a.owner, text: &a.text, tags: &a.tags, date, source: &source(a), dry_run, ..Default::default() })
+/// Without a caller nothing is written.
+fn add(ws: &Workspace, a: &Add, date: Option<&str>, caller: Option<&perms::Caller>) -> Result<Value, String> {
+    let dry_run = caller.is_none();
+    tools::memory_add(ws, tools::NewMemory { owner: &a.owner, text: &a.text, tags: &a.tags, date, source: &source(a), dry_run, caller, ..Default::default() })
 }
 
 /// Every check of the entry, without writing.
 fn plan(ws: &Workspace, a: &Add) -> Result<Value, String> {
-    add(ws, a, a.date.as_deref(), true)
+    add(ws, a, a.date.as_deref(), None)
 }
 
 /// Keep an entry that could not be written now, after the same checks as a

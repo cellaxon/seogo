@@ -602,6 +602,8 @@ pub struct NewMemory<'a> {
     pub expires: Option<&'a str>,
     pub source: &'a str,
     pub dry_run: bool,
+    /// Who adds it, for the audit log (None: no audit entry).
+    pub caller: Option<&'a crate::perms::Caller>,
 }
 
 pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
@@ -609,10 +611,11 @@ pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
 }
 
 fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
-    let NewMemory { owner, text, tags, date, expires, source, dry_run } = *m;
+    let NewMemory { owner, text, tags, date, expires, source, dry_run, caller } = *m;
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
     let (owner, target) = memory_owner_exact(ws, owner)?;
+    let _writer = if dry_run { None } else { Some(crate::accept::writer(ws)?) };
     // idempotent: same owner, date and normalised text; nothing can be added
     // between the look and the write
     let _adding = if dry_run { None } else { Some(svc.add_lock(&owner)?) };
@@ -630,7 +633,25 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
     }
     svc.insert(&item)?;
     wrote(ws, [&item]);
-    Ok(with_sync(&svc, json!({"item": item, "target": target})))
+    let v = with_sync(&svc, json!({"item": item, "target": target}));
+    Ok(audited(ws, v, caller, "memory_add", &owner, &[&item.id], &Default::default()))
+}
+
+/// Record a memory write that is in place for `seogo commit`. A failure is
+/// reported in the answer instead of failing the call.
+fn audited(
+    ws: &Workspace,
+    mut v: Value,
+    caller: Option<&crate::perms::Caller>,
+    tool: &str,
+    owner: &str,
+    ids: &[&str],
+    before: &std::collections::BTreeMap<String, Option<String>>,
+) -> Value {
+    if let Some(Err(e)) = caller.map(|c| audit_memory(ws, c, tool, owner, ids, before)) {
+        v["warning"] = json!(format!("written, but the audit log could not be updated ({e}); `seogo commit` will not pick this change up"));
+    }
+    v
 }
 
 /// Wait up to `wait` for the owner's memory lock and let it go again: lets a
@@ -646,25 +667,31 @@ pub fn memory_lock_free(ws: &Workspace, owner: &str, wait: std::time::Duration) 
     crate::txn::lock_file(&d.join(format!("{owner}.lock")), wait).map(drop)
 }
 
-pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool) -> Result<Value, String> {
+pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
+    let _writer = if dry_run { None } else { Some(crate::accept::writer(ws)?) };
+    let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let (new, old) = svc.update_opt(id, text, dry_run)?;
     if dry_run {
         return Ok(json!({"dry_run": true, "mode": svc.update_mode, "item": new, "archived": old}));
     }
     wrote(ws, [Some(&new), old.as_ref()].into_iter().flatten());
-    Ok(with_sync(&svc, json!({"item": new, "archived": old})))
+    let v = with_sync(&svc, json!({"item": new, "archived": old}));
+    Ok(audited(ws, v, caller, "memory_update", &new.owner, &[&new.id, id], &before))
 }
 
-pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool) -> Result<Value, String> {
+pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     let svc = memsvc(ws)?;
+    let _writer = if dry_run { None } else { Some(crate::accept::writer(ws)?) };
+    let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let item = svc.forget_opt(id, reason, dry_run)?;
     if dry_run {
         return Ok(json!({"dry_run": true, "would_archive": item}));
     }
     wrote(ws, [&item]);
-    Ok(with_sync(&svc, json!({"archived": item})))
+    let v = with_sync(&svc, json!({"archived": item}));
+    Ok(audited(ws, v, caller, "memory_forget", &item.owner, &[id], &before))
 }
 
 pub fn memory_list(ws: &Workspace, owner: Option<&str>, f: &ListFilter) -> Result<Value, String> {

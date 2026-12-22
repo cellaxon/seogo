@@ -188,6 +188,18 @@ pub fn bundle_from_server(port: u16, token: &str, workspace: &Path, q: &BundleQu
     }
 }
 
+/// Who hands a call to the server: the server logs it, and the `source` of a
+/// memory entry says "cli" for `seogo memory add`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Caller {
+    /// `seogo call`.
+    Command,
+    /// `seogo memory add`.
+    MemoryAdd,
+    /// A stdio server.
+    Stdio,
+}
+
 /// What became of a tool call handed to the server of a workspace.
 #[derive(Debug)]
 pub enum Reach {
@@ -213,10 +225,12 @@ pub const MAX_WAIT: u64 = 86_400;
 /// server is found through its instance lock and state file. Another program
 /// may have the port by now, so the server first proves that it knows the
 /// token ([`proof`]); the token and the request go only to that server, on the
-/// same connection. `source` is "cli" for `memory add`.
-pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, source: &str, wait: Duration) -> Result<Reach, String> {
+/// same connection.
+pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, from: Caller, wait: Duration) -> Result<Reach, String> {
     let until = Instant::now() + wait;
-    let refused = |why: String| Ok(Reach::Refused { why, hint: RESTART, queue: true });
+    let hint = |command: &'static str, stdio: &'static str| if from == Caller::Stdio { stdio } else { command };
+    let restart = hint(RESTART, "restart the HTTP server of this workspace, so that it has the current version and token, then send the request again");
+    let refused = |why: String| Ok(Reach::Refused { why, hint: restart, queue: true });
     let port = match crate::server::running(ws) {
         Running::No => return Ok(Reach::NoServer),
         Running::Port(p) => p,
@@ -245,11 +259,13 @@ pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, source: &str,
             ));
         }
     }
-    let body = json!({"workspace": ws.root.to_string_lossy(), "config": ws.config_path.to_string_lossy(), "tool": tool, "args": args, "source": source});
+    let source = if from == Caller::MemoryAdd { "cli" } else { "" };
+    let client = if from == Caller::Stdio { "stdio" } else { "cli" };
+    let body = json!({"workspace": ws.root.to_string_lossy(), "config": ws.config_path.to_string_lossy(), "tool": tool, "args": args, "source": source, "client": client});
     let body = body.to_string();
     if body.len() > crate::server::MAX_BODY {
         let why = format!("the request is {} bytes; the server takes at most {}", body.len(), crate::server::MAX_BODY);
-        return Ok(Reach::Refused { why, hint: TOO_LARGE, queue: true });
+        return Ok(Reach::Refused { why, hint: hint(TOO_LARGE, "make the request smaller"), queue: true });
     }
     let request = format!(
         "POST /call HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -268,7 +284,11 @@ pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, source: &str,
             },
             _ => Reach::Silent { sent: true, why: "the answer could not be read".into() },
         },
-        412 => Reach::Refused { why: "the running server uses another config file than this command".into(), hint: OTHER_CONFIG, queue: false },
+        412 => Reach::Refused {
+            why: "the running server uses another config file than this command".into(),
+            hint: hint(OTHER_CONFIG, "start the stdio server and the HTTP server with the same config file, or the stdio server with --direct"),
+            queue: false,
+        },
         500.. => Reach::Silent { sent: true, why: format!("the server answered HTTP {status}: {}", body.trim()) },
         _ => return refused(format!("the server answered HTTP {status}: {}", body.trim())),
     })
@@ -283,7 +303,27 @@ pub fn other_build(version: &str, tool: &str, args: &Map<String, Value>, text: &
         return None;
     }
     let versions = if version == mine { format!("another build of seogo {mine}") } else { format!("seogo {version}, this command is seogo {mine}") };
-    Some(format!("the running server is {versions}, so it may not know this tool or argument. Nothing was written. {RESTART}"))
+    Some(format!("the running server is {versions}, so it may not know this tool or argument. Nothing was written"))
+}
+
+/// The answer to a write the server did not take. `hint`: what to do.
+pub fn refused(why: &str, hint: &str) -> String {
+    json!({"error": {"code": "server_refused", "message": format!("{why}; nothing was written"), "hint": hint}}).to_string()
+}
+
+/// The answer to a write the server did not answer. `again`: how to send the
+/// request with this number once more.
+pub fn silent(id: Option<&str>, again: Option<&str>, sent: bool, why: &str) -> String {
+    let message = if sent {
+        format!("no answer from the server ({why}): it is not known whether this was written")
+    } else {
+        format!("the server does not answer ({why}); the request was not sent and nothing was written")
+    };
+    let hint = match again {
+        Some(how) => format!("send exactly the same request with the same number, now or later: {how}; it is never written twice"),
+        None => "read the target before you try again".into(),
+    };
+    json!({"error": {"code": "no_answer", "message": message, "hint": hint}, "request_id": id}).to_string()
 }
 
 /// What to do about a server that does not take the call.

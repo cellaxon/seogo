@@ -14,7 +14,8 @@ does not wait for a reload of the workspace. Then it applies the plan:
    because someone edited it or another write came first, bring that state up
    to date with those files and plan again. Old content never replaces an
    outside change this way.
-2. Take the workspace write lock `.seogo/local/write.lock`, finish any
+2. Become the [writer](#one-writer-at-a-time) of the workspace
+   (`.seogo/local/write.lock`), finish any
    transaction that an earlier crash left behind (see below), and compare the
    files once more. A file that changed again stops the write with a
    `conflict`; for the wiki log and index, and for event logs, the write is
@@ -43,6 +44,51 @@ does not wait for a reload of the workspace. Then it applies the plan:
    answer. The next read sees the write. A server reads the files again later,
    in the background and without holding the lock.
 
+## One writer at a time
+
+One lock per workspace, `.seogo/local/write.lock`, decides which process may
+write. Every way to change the workspace takes it first: the tools of an HTTP or
+stdio server, `seogo call` and `seogo memory add` when they write themselves, the
+queue (`seogo memory pending --apply` and a server start), `seogo memory
+upgrade`, `seogo import`, `seogo commit`, `seogo sync`, `seogo mirror` and the git
+files step of `seogo setup --apply`. It is held for one write, or for one
+command; threads of one process take turns the same way.
+
+- **Waiting is limited.** A write tool waits within its 5 seconds
+  (`not_accepted`), `seogo memory add` for `--lock-wait` seconds (then it
+  queues the entry), other commands for 30 seconds. The error says that nothing was
+  written and which process has the lock (`held by the HTTP server (pid ...)`).
+  `seogo sync` takes the lock again after its local commit; its error says
+  what was done before.
+- **A process that ends gives the lock up,** also when it is killed: the
+  operating system does that. The next process takes over by itself and first
+  finishes what an interrupted write left. There is no file to delete.
+  `.seogo/local/writer.json` only names who took the lock last.
+- **A process can stay the writer** between its writes (`writer::Held::keep`).
+  A server that has accepted changes it has not saved yet needs this: until they
+  are saved nobody else writes. No server does so yet.
+- **The next writer knows what the last one wrote.** With the lock taken, a write
+  looks in the audit log for files other processes wrote since its own snapshot
+  and is planned again with them. Without this the page index, which is made from
+  all pages, left out a page another process had just created. Files that
+  come from `git pull` or an editor are not in the audit log: their pages are in
+  the index from the first page write after they were loaded.
+- **Reads never take it.**
+
+Other locks stay, each inside this one, and are always taken in this order:
+
+| Lock | What it is for |
+|---|---|
+| the request number (state folder) | one run per number; taken before the writer lock |
+| **writer lock** | who may change the workspace |
+| `<memory folder>/.locks/<owner>...lock` | memory writes of earlier versions, which do not know the writer lock |
+| SQLite's own lock | the database file. A server also writes entries it has accepted earlier to it while idle, without the writer lock; rows are merged one by one |
+| `.seogo/local/pending.lock` | one process applies the queue |
+| the instance lock (state folder) | one HTTP server per workspace; it says nothing about who writes |
+
+`seogo migrate` and `seogo export` copy between stores and use the presence lock
+of the store, not this one.
+
 ## At most 5 seconds until a write starts
 
 In a server, everything up to step 3 may take 5 seconds in total: waiting for a
@@ -55,11 +101,10 @@ by then ends with the error code `not_accepted`:
 
 Once a write is accepted it can no longer end this way: it is written, or it
 fails with another error. The answer still comes after the files are saved, so
-a disk that hangs at that point can delay it beyond 5 seconds. Memory writes
-follow the same rule, with their own lock (see below). The limit is for
+a disk that hangs at that point can delay it beyond 5 seconds. The limit is for
 requests to a server (and `seogo call`). Other commands (`seogo commit`,
 `seogo sync`), the server start and the queue of waiting memory entries wait
-for a lock for up to 30 seconds, and the error names the lock file. A queued
+for a lock for up to 30 seconds (the queue for 5), and the error names the lock file. A queued
 entry that cannot be written stays in the queue and is tried again.
 
 Taking changed files of a memory export folder into the database (after
@@ -184,7 +229,7 @@ same owner, date and text.
   on every transaction write (node, resource and wiki writes, event-log
   changes), `seogo commit` and each server start stop with an error naming
   the folder, until a person resolves it; reads keep working. Memory entries
-  are not blocked: they use their own lock and no journal (see below). If several
+  are not blocked: they use no journal (see below). If several
   journals were waiting, the error also lists the ones that were finished
   before it stopped. To resolve it: `seogo check` and `seogo doctor` list the
   folders in `.seogo/local/txn/` and say which need a person (a finished
@@ -214,9 +259,10 @@ and names ending in a dot or a space are refused.
 ## Memory entries (Markdown backend)
 
 Memory writes do not use the transaction journal above; they have their own,
-smaller guarantee. A memory write changes one owner's files under that
-owner's lock (`<memory folder>/.locks/`, which git ignores by itself), and
-waits for it within the same 5 seconds as other writes. Every
+smaller guarantee. A memory write takes the writer lock and that owner's
+lock (`<memory folder>/.locks/`, which git ignores by itself), and
+waits for them within the same 5 seconds as other writes. Its audit entry is
+written under the same lock, so a commit never sees one without the other. Every
 new content is staged first; nothing is switched if any of the files changed
 since it was read; if a switch fails, the files already switched get their old
 content back. `seogo memory upgrade` converts one owner at a time this way, and

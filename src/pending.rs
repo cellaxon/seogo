@@ -1,7 +1,6 @@
 //! Memory writes that wait for a later try.
 //!
-//! When `seogo memory add` cannot write right away (the owner's lock is held
-//! too long, or the write fails with an I/O error) after every check passed,
+//! When `seogo memory add` cannot write right away (a lock is held too long, or the write fails with an I/O error) after every check passed,
 //! the entry is kept as one JSON file in `.seogo/local/pending/` (per PC,
 //! never committed). `seogo memory pending --apply` and every server start
 //! write the waiting entries through the normal memory path:
@@ -10,7 +9,8 @@
 //!   duplicate and is not written twice (`memory_add` is idempotent on
 //!   owner, date and text);
 //! - only one process applies at a time (`.seogo/local/pending.lock`); a
-//!   second one waits at most a second, then skips;
+//!   second one waits at most a second, then skips. It also skips while
+//!   another process stays the writer of the workspace ([`crate::writer`]);
 //! - a written (or duplicate) entry's file is removed; an entry that fails
 //!   again stays, with the number of attempts and the last error.
 //!
@@ -129,7 +129,7 @@ fn entry_of(v: &Value) -> Result<MemoryEntry, String> {
 }
 
 /// Write the waiting entries. Never fails as a whole: problems are listed
-/// per entry. `busy` is true when another process is applying them.
+/// per entry. `busy` is true when another process is applying them or writes.
 pub fn apply(ws: &Workspace) -> Value {
     let files = files(&ws.root);
     if files.is_empty() {
@@ -139,6 +139,10 @@ pub fn apply(ws: &Workspace) -> Value {
     let Ok(_lock) = lock else {
         return json!({"busy": true, "applied": [], "duplicates": [], "failed": [], "left": files.len(), "note": "another seogo is applying the pending entries"});
     };
+    // an entry that only finds the workspace taken keeps its count of attempts
+    if let Err(e) = crate::writer::hold(&ws.root, crate::accept::LIMIT) {
+        return json!({"busy": true, "applied": [], "duplicates": [], "failed": [], "left": files.len(), "note": e});
+    }
     let (mut applied, mut duplicates, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     for p in &files {
         let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -202,16 +206,18 @@ fn write_one(ws: &Workspace, e: &MemoryEntry) -> Result<Value, String> {
 }
 
 fn write_entry(ws: &Workspace, e: &MemoryEntry, date: &str) -> Result<Value, String> {
-    let mut v = tools::memory_add(
+    let caller = crate::perms::Caller { role: String::new(), room: e.room.clone(), actor: e.actor.clone() };
+    tools::memory_add(
         ws,
-        tools::NewMemory { owner: &e.owner, text: &e.text, tags: &e.tags, date: Some(date), expires: e.expires.as_deref(), source: &e.source, dry_run: false },
-    )?;
-    if let Some(o) = v["item"]["owner"].as_str().filter(|_| v.get("duplicate").is_none()).map(String::from) {
-        let caller = crate::perms::Caller { role: String::new(), room: e.room.clone(), actor: e.actor.clone() };
-        let id = v["item"]["id"].as_str().unwrap_or_default().to_string();
-        if let Err(err) = tools::audit_memory(ws, &caller, "memory_add", &o, &[&id], &Default::default()) {
-            v["warning"] = json!(format!("written, but the audit log could not be updated ({err}); `seogo commit` will not pick this change up"));
-        }
-    }
-    Ok(v)
+        tools::NewMemory {
+            owner: &e.owner,
+            text: &e.text,
+            tags: &e.tags,
+            date: Some(date),
+            expires: e.expires.as_deref(),
+            source: &e.source,
+            dry_run: false,
+            caller: Some(&caller),
+        },
+    )
 }

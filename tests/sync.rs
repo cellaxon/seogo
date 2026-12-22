@@ -322,7 +322,7 @@ fn commit_and_sync_work_with_autocrlf() {
     let c = write::commit(&fx.ws, false).unwrap();
     assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");
     let before = tools::memory_files_before(&fx.ws, &[&id]);
-    tools::memory_forget(&fx.ws, &id, "test", false).unwrap();
+    tools::memory_forget(&fx.ws, &id, "test", false, None).unwrap();
     tools::audit_memory(&fx.ws, &common::hr(), "memory_forget", "0001", &[&id], &before).unwrap();
     let c = write::commit(&fx.ws, false).unwrap();
     assert_eq!(c["files"].as_array().unwrap().len(), 1, "{c}");

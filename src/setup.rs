@@ -1412,7 +1412,10 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
         "git files",
         !ch.is_empty(),
         if ch.is_empty() { "current".into() } else { format!("update the seogo block in {}", ch.join(", ")) },
-        &mut || ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", "))),
+        &mut || {
+            let _lock = crate::txn::write_lock(&ws.root)?;
+            ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", ")))
+        },
     );
     if let Some(a) = &setup.agents {
         agents_action(ws, &a.file, apply, &mut actions);

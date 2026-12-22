@@ -74,9 +74,10 @@ fn no_new_errors(known: &[String], after: &Snapshot) -> Result<(), String> {
 /// made on the files as they are now, and check it.
 fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -> Result<Prepared, String> {
     let (Some(loaded), Some(base)) = (accept::loaded(), accept::base()) else { return Err("a write runs inside accept::op".into()) };
+    crate::txn::fault::run("planned");
     let first = !accept::has_lock();
     if first {
-        accept::hold(crate::calllog::phase("write.lock", || accept::lock_file(&txn::write_lock_path(&ws.root)?))?);
+        accept::hold(crate::calllog::phase("write.lock", || accept::writer(ws))?);
         // a journal that cannot be finished blocks every write
         txn::recover_locked(&ws.root, audit_log, protected)?;
     }
@@ -94,6 +95,9 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     if first && ws.loaded().and_then(Result::ok).is_some_and(|s| !std::sync::Arc::ptr_eq(&s, &loaded)) {
         return Err(accept::newer());
     }
+    let others = accept::others(ws)?;
+    moved.retain(|(p, _)| !others.iter().any(|(o, _)| o == p));
+    moved.extend(others);
     if !moved.is_empty() {
         return Err(accept::changed(moved));
     }
@@ -167,7 +171,13 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
         Some(p) => {
             let r = crate::calllog::phase("write.files", || plan.apply_locked(&ctx, || Ok(())));
             match r {
-                Ok(_) => ws.wrote(Written { files: plan.files.into_iter().map(|f| (f.rel, f.after)).collect(), ..Default::default() }, Some(p)),
+                Ok(_) => {
+                    let mut files = accept::others_found();
+                    files.retain(|(p, _)| !plan.files.iter().any(|f| f.rel == *p));
+                    files.extend(plan.files.into_iter().map(|f| (f.rel, f.after)));
+                    ws.wrote(Written { files, ..Default::default() }, Some(p));
+                    ws.seen_all(cfg);
+                }
                 Err(_) => ws.recheck(),
             }
             r?

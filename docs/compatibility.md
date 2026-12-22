@@ -85,7 +85,12 @@ Added after 0.2.1 (0.2.1 refuses them):
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
 end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
 (exit code 2), until the server is restarted with the new version. `--direct` writes without the server, as earlier versions did. Reads
-fall back to the files.
+fall back to the files. The same goes for a stdio server of this version next to an older HTTP server
+(`seogo serve --direct` writes without it).
+
+**Older versions next to this one.** Every version takes `.seogo/local/write.lock` for node, wiki and
+resource writes, commit and sync. Memory writes of 0.2.1 and earlier take only the owner's lock, so they
+do not wait for a commit or sync of another process; two memory writes still never overwrite each other.
 
 A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server

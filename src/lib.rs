@@ -33,3 +33,4 @@ pub mod util;
 pub mod watch;
 pub mod wiki;
 pub mod write;
+pub mod writer;

@@ -824,7 +824,8 @@ clone.
   ones until the folder holds at most 50 MB (the current file is always kept).
 - One line per call: `ts` (start, UTC), `call` (random id), `tool`, `ms`, `ok`, `bytes` (answer
   text), `transport` (`stdio`, `http`, or `call` for a command that did the work itself), `client` (`cli` for
-  `seogo call`, and for `seogo memory add` through a server; not there for MCP clients), `seogo` (the version), `wrote` (write
+  `seogo call`, and for `seogo memory add` through a server; `stdio` for a call a stdio server handed on, which
+  only the HTTP server logs; not there for MCP clients), `seogo` (the version), `wrote` (write
   tools: whether the call changed anything; false for errors, dry runs, duplicates, unchanged
   targets, repeated requests and requests for approval), `pid`, `workspace`, `room` (when the
   connection is bound to a room), `args`, `error` (`code` and `message`) on failure, and `steps`:

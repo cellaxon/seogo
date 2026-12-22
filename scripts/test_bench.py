@@ -116,10 +116,10 @@ class CallStatsTest(unittest.TestCase):
         s = self.collect([
             call(ms=100.0), call(ms=200.0, client="cli", wrote=True, seogo="1.2.4"),
             call(ms=1.0, client="cli", wrote=False), call(ms=2.0, client="cli", wrote=False, args={"dry_run": True}),
-            call(ms=300.0, transport="call", client="cli", wrote=True),
+            call(ms=300.0, transport="call", client="cli", wrote=True), call(ms=400.0, client="stdio", wrote=True),
         ])
         w = s["writes"]
-        self.assertEqual([w[t]["count"] for t in ("http", "http cli", "call")], [1, 1, 1])
+        self.assertEqual([w[t]["count"] for t in ("http", "http cli", "http stdio", "call")], [1, 1, 1, 1])
         self.assertEqual((w["http cli"]["not_written"], w["http cli"]["dry_run"], w["http cli"]["max_ms"]), (1, 1, 200.0))
         self.assertIn("| writes, command line, through the server | 1 | 200.0 |", call_stats.render(s))
 

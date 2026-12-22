@@ -77,6 +77,25 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Details: [write-guarantees.md](docs/write-guarantees.md#one-write-per-request-number),
   [server-outage.md](docs/server-outage.md), [compatibility.md](docs/compatibility.md#mixed-versions).
 
+### One writer per workspace
+
+- A stdio server hands its tool calls to the HTTP server while one runs, with
+  the same rules as `seogo call`: a write that gets no answer is not done
+  a second time, and the error names the `request_id` to try again with. It looks
+  for the HTTP server at every call. `seogo serve --direct` never does.
+- Every write takes the workspace's writer lock `.seogo/local/write.lock`, now
+  also memory writes, the queue, `seogo import` and the git files step of
+  `seogo setup --apply`. **New:** a memory write waits while a commit or sync runs;
+  after 5 seconds it ends with `not_accepted` (`seogo memory add`
+  waits `--lock-wait` seconds and queues the entry).
+- Fixed: when two processes created wiki pages at the same time, the page index
+  could lose the page of one of them until a later page write. A write
+  now takes in what other processes wrote before it had the lock.
+- The error of a wait in vain says that nothing was written and which process
+  has the lock. When that process is killed the next one goes on by itself.
+- Details: [write-guarantees.md](docs/write-guarantees.md#one-writer-at-a-time),
+  [server-outage.md](docs/server-outage.md#stdio-servers).
+
 ### Writes no longer wait for a reload
 
 - A write tool reads only the files it changes. Before, every write waited for

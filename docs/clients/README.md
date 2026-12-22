@@ -7,7 +7,9 @@ seogo serves any MCP client. Two ways to connect:
   `http://127.0.0.1:<port>/mcp/<token>` (`seogo token` prints it). One process,
   one cache, one write lock.
 * **stdio**: the client starts `seogo --workspace <dir> serve` itself. Simple,
-  but every client has its own process.
+  but every client has its own process. While the shared HTTP server runs too, the
+  stdio one hands its calls to it, so that one process writes
+  ([server-outage.md](../server-outage.md#stdio-servers)).
 
 Session context does not depend on MCP: `seogo bundle` prints the room or
 session context (asking a running server first, reading files otherwise), so a

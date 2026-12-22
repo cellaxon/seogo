@@ -235,7 +235,7 @@ fn append(f: &mut std::fs::File, v: &Value) -> std::io::Result<()> {
 fn audited(ws: &Workspace, id: &str) -> Result<Option<Value>, String> {
     let cfg = ws.config()?;
     if !txn::leftovers(&ws.root).is_empty() {
-        let _lock = accept::lock_file(&txn::write_lock_path(&ws.root)?)?;
+        let _lock = accept::writer(ws)?;
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg))?;
     }
     let path = txn::safe_path(&ws.root, &cfg.write.audit_log)?;
