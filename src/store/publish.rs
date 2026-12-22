@@ -36,6 +36,11 @@ impl Own {
         let keep = self.published.min(self.reload_from.unwrap_or(u64::MAX));
         self.writes.retain(|(n, _)| *n > keep);
     }
+
+    /// The writes after number `from`, up to number `upto`.
+    fn between(&self, from: u64, upto: u64) -> impl Iterator<Item = &Written> {
+        self.writes.iter().filter(move |(n, _)| *n > from && *n <= upto).map(|(_, w)| w)
+    }
 }
 
 /// A snapshot built for a write before it was made ([`crate::write::check_plan`]):
@@ -153,7 +158,7 @@ impl Workspace {
             let mut publishing = Some(lock(&self.publish));
             let (upto, files, memories) = {
                 let own = lock(&self.own);
-                let late = || own.writes.iter().filter(|(n, _)| *n > from && *n <= own.published).map(|(_, w)| w);
+                let late = || own.between(from, own.published);
                 let files: std::collections::BTreeSet<String> = late().flat_map(|w| w.files.iter().map(|(p, _)| p.clone())).collect();
                 (own.published, files, late().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
             };
@@ -264,9 +269,22 @@ impl Workspace {
     }
 
     /// Show a write of this process to the next read, whatever a reload is
-    /// doing. `prepared` saves building the snapshot when nothing else changed
-    /// since it was built. The files are read again in the background.
+    /// doing: note it ([`Workspace::note_write`]), build the snapshot with it
+    /// ([`Workspace::publish_writes`]), and have the files read again in the
+    /// background. `prepared` saves building the snapshot when nothing else
+    /// changed since it was built.
     pub(crate) fn wrote(&self, w: Written, prepared: Option<Prepared>) {
+        let seq = self.note_write(w);
+        // the command line and tests without a server read again anyway
+        if self.watch.get().is_some() || prepared.is_some() {
+            self.publish_writes(seq, prepared);
+        }
+        self.check_files_soon();
+    }
+
+    /// Keep a write of this process in memory, so that no reload that misses it
+    /// takes it away. Reads do not have it yet. Returns its number.
+    pub(crate) fn note_write(&self, w: Written) -> u64 {
         let seq = {
             let mut own = lock(&self.own);
             own.seq += 1;
@@ -275,16 +293,19 @@ impl Workspace {
             seq
         };
         self.self_dirty.store(true, Ordering::SeqCst);
-        // the command line and tests without a server read again anyway
-        if self.watch.get().is_some() || prepared.is_some() {
-            self.publish_writes(seq, prepared);
-        }
+        seq
+    }
+
+    /// Have the watcher, if there is one, look at the files after this write.
+    fn check_files_soon(&self) {
         if let Some(w) = self.watch.get() {
             w.own_write();
         }
     }
 
-    fn publish_writes(&self, seq: u64, prepared: Option<Prepared>) {
+    /// Build the snapshot with every write noted so far and put it in place,
+    /// unless one with write `seq` is in place already.
+    pub(crate) fn publish_writes(&self, seq: u64, prepared: Option<Prepared>) {
         let _publishing = crate::calllog::phase("publish.wait", || lock(&self.publish));
         let (upto, files, memories) = {
             let own = lock(&self.own);
@@ -292,7 +313,7 @@ impl Workspace {
                 // a write that came later took this one along
                 return;
             }
-            let new = || own.writes.iter().filter(|(n, _)| *n > own.published).map(|(_, w)| w);
+            let new = || own.between(own.published, own.seq);
             let files: Changes = new().flat_map(|w| w.files.iter().map(|(p, c)| (self.root.join(p), c.clone()))).collect();
             (own.seq, files, new().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
         };
@@ -315,9 +336,7 @@ impl Workspace {
     /// Have the files checked again soon (after a write that failed midway).
     pub(crate) fn recheck(&self) {
         self.self_dirty.store(true, Ordering::SeqCst);
-        if let Some(w) = self.watch.get() {
-            w.own_write();
-        }
+        self.check_files_soon();
     }
 
     /// After a command changed files (sync, migrate): the next snapshot checks

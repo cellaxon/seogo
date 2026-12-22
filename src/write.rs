@@ -109,18 +109,19 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     Ok((loaded, after))
 }
 
-/// Run a plan: preview on dry run, confirmation gate, check, write.
-pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
-    let extra = protected_paths(ws, cfg);
-    for f in plan.changed() {
-        if let Some(p) = txn::protected(&f.rel, &extra) {
-            return Err(format!("{} is inside protected path {p}", f.rel));
-        }
-    }
-    // the plan must not rest on an old copy of a file it changes
-    accept::current_as(ws, plan.files.iter().map(|f| (f.rel.clone(), f.before.clone())).collect())?;
+/// What comes of the preview and the confirmation of a plan.
+enum Go {
+    /// Nothing is written: this is the answer.
+    Answer(Value),
+    /// Write it; `approval` is the code of the owner's approval it uses up.
+    Write { approval: Option<String> },
+}
+
+/// Whether a plan may be written now: not on a dry run, and not before the
+/// confirmation its gate needs.
+fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gate: &str, targets: &[String], notice: Option<&str>) -> Result<Go, String> {
     let mut preview = plan.preview();
-    if let Some(n) = &notice {
+    if let Some(n) = notice {
         preview["notice"] = json!(n);
     }
     let code = preview["confirm"].as_str().unwrap_or("").to_string();
@@ -132,7 +133,7 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
             crate::approval::Pending {
                 confirm: code.clone(),
                 gate: gate.to_string(),
-                targets: targets.clone(),
+                targets: targets.to_vec(),
                 room: o.caller.room.clone(),
                 actor: o.caller.actor.clone(),
                 created: util::now_rfc3339(),
@@ -149,7 +150,7 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
             preview["approval"] =
                 json!(format!("show this dry run to the owner; call again with confirm=\"{code}\" only after the owner has approved this change"));
         }
-        return Ok(preview);
+        return Ok(Go::Answer(preview));
     }
     if gated && o.confirm != Some(code.as_str()) {
         preview["confirmation_required"] = json!(if terminal {
@@ -159,13 +160,41 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
         } else {
             format!("{gate} needs the owner's approval: show this dry run to the owner and, once approved, call again with confirm=\"{code}\"")
         });
-        return Ok(preview);
+        return Ok(Go::Answer(preview));
     }
+    Ok(Go::Write { approval: (gated && terminal).then_some(code) })
+}
+
+/// Show a plan that is in the files now in memory, with what other processes
+/// wrote before it.
+fn show(ws: &Workspace, cfg: &Config, plan: Plan, prepared: Prepared) {
+    let mut files = accept::others_found();
+    files.retain(|(p, _)| !plan.files.iter().any(|f| f.rel == *p));
+    files.extend(plan.files.into_iter().map(|f| (f.rel, f.after)));
+    ws.wrote(Written { files, ..Default::default() }, Some(prepared));
+    ws.seen_all(cfg);
+}
+
+/// Run a plan: preview on dry run, confirmation gate, check, write to the
+/// files ([`Plan::apply_locked`]), show it in memory ([`show`]).
+pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
+    let extra = protected_paths(ws, cfg);
+    for f in plan.changed() {
+        if let Some(p) = txn::protected(&f.rel, &extra) {
+            return Err(format!("{} is inside protected path {p}", f.rel));
+        }
+    }
+    // the plan must not rest on an old copy of a file it changes
+    accept::current_as(ws, plan.files.iter().map(|f| (f.rel.clone(), f.before.clone())).collect())?;
+    let code = match confirmed(ws, cfg, &plan, o, gate, &targets, notice.as_deref())? {
+        Go::Answer(preview) => return Ok(preview),
+        Go::Write { approval } => approval,
+    };
     // tests compare the check before the write with the one it replaced
     let old_check = txn::fault::hit("check_after_write");
     let prepared = if plan.changed().is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };
     accept::begin()?;
-    if gated && terminal {
+    if let Some(code) = code {
         crate::approval::take(&ws.root, &code, gate)?;
     }
     let ctx =
@@ -174,13 +203,7 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
         Some(p) => {
             let r = crate::calllog::phase("write.files", || plan.apply_locked(&ctx, || Ok(())));
             match r {
-                Ok(_) => {
-                    let mut files = accept::others_found();
-                    files.retain(|(p, _)| !plan.files.iter().any(|f| f.rel == *p));
-                    files.extend(plan.files.into_iter().map(|f| (f.rel, f.after)));
-                    ws.wrote(Written { files, ..Default::default() }, Some(p));
-                    ws.seen_all(cfg);
-                }
+                Ok(_) => show(ws, cfg, plan, p),
                 Err(_) => ws.recheck(),
             }
             r?
