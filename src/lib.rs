@@ -1,5 +1,5 @@
-//! seogo: a general-purpose context server, multi-persona manager and LLM wiki
-//! over plain files, served over MCP.
+//! seogo, a shared library for a team of AI agents: plain files that give every
+//! session its context and keep what it learns, served over MCP.
 
 pub mod agents;
 pub mod approval;

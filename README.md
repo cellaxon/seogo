@@ -2,7 +2,7 @@
 
 **English** | [한국어](README.ko.md)
 
-**A general-purpose context server, multi-persona manager and LLM wiki over plain files — served to agents over MCP.**
+**seogo is a shared library for a team of AI agents: it keeps rules, personas, memory and research as plain files and serves them, so every session starts from the same context and leaves behind what it learned.**
 
 > Status: pre-release (0.2). Interfaces may still change.
 

@@ -30,6 +30,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   limit.
 - `scripts/test-linux.ps1 -Volume <name>` uses another build volume.
 
+### Documentation
+
+- The README, the design document, `seogo --help` and the package description
+  define seogo in one new sentence: a shared library for a team of AI agents.
+  Nothing changes in how seogo works.
+
 ## 0.2.1 (2026-12-22)
 
 ### Upgrading from 0.2.0

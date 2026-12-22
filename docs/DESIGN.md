@@ -4,11 +4,16 @@ Status: describes seogo 0.2.1. Behaviour that later versions may change is marke
 
 ## 1. Product definition
 
-**seogo is a general-purpose context server, multi-persona manager and LLM wiki over plain files.**
+**seogo is a shared library for a team of AI agents: it keeps rules, personas, memory and research as
+plain files and serves them, so every session starts from the same context and leaves behind what it
+learned.**
 
-It loads a workspace of Markdown (with frontmatter), JSONL, TOML and YAML files into an
-in-memory graph and serves it to agents over MCP. The files stay the source of truth: seogo
-reads them, keeps an index, and (when allowed) writes them back safely.
+It does this in three layers over one core. The context layer gives a session everything it needs in
+one call, the persona layer keeps who the agents are and what they remember, and the wiki layer
+keeps the pages they write from their sources. seogo loads a workspace of Markdown (with
+frontmatter), JSONL, TOML and YAML files into an in-memory graph and serves it over MCP. The files
+stay the source of truth: seogo reads them, keeps an index, and (when allowed) writes them back
+safely.
 
 ```
 +--------------------------------------------------------------------------+
