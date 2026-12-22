@@ -694,7 +694,10 @@ fn a_commit_that_passes_only_with_uncommitted_changes_is_not_pushed() {
         let remote = on_remote(a);
         let (code, r) = seogo_cmd(a, &PUSH);
         assert_eq!((code, &r["ok"], &r["check"]["ok"], &r["commit_check"]["ok"]), (1, &json!(false), &json!(true), &json!(false)), "{repair}: {r}");
-        assert!(r["message"].as_str().unwrap().contains("only together with the uncommitted changes") && r.get("push").is_none(), "{r}");
+        assert!(
+            r["message"].as_str().unwrap().contains("only together with the uncommitted changes or with files git ignores") && r.get("push").is_none(),
+            "{r}"
+        );
         assert_eq!(on_remote(a), remote);
     }
 }
@@ -854,4 +857,145 @@ fn an_old_copy_is_removed_and_doctor_says_when_there_is_no_audit_log() {
     remember(&fx.ws, "0001", "Two.");
     let i = u();
     assert!(i["count"] == 1 && i["detail"].as_str().unwrap().contains("was replaced"), "{i}");
+}
+
+/// Run `f` as a seogo that is killed at `point`.
+fn killed_at(point: &'static str, f: impl FnOnce()) {
+    seogo::txn::fault::on(point, || panic!("killed"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err());
+}
+
+/// A note is only forgotten when the commit is nowhere: not when a person has
+/// another branch checked out for a while.
+#[test]
+fn a_commit_on_another_branch_is_not_forgotten() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let remote = on_remote(a);
+    remember(&fx.ws, "0001", "Seogo's own.");
+    fx.write("private.md", "mine\n");
+    let h = hook(a, "git add -A");
+    killed_at("commit_after_commit", || drop(write::commit(&fx.ws, false)));
+    std::fs::remove_file(h).unwrap();
+    git(a, &["reset", "-q"]);
+    git(a, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+    remember(&fx.ws, "0002", "On the other branch.");
+    assert_eq!(seogo_cmd(a, &["commit"]).0, 0);
+    git(a, &["checkout", "-q", "main"]);
+    let (code, r) = nightly(a);
+    assert_eq!((code, r.get("push")), (1, None), "{r}");
+    assert!(r["held_commits"].to_string().contains("private.md"), "{r}");
+    assert_eq!(on_remote(a), remote);
+}
+
+#[test]
+fn a_broken_note_says_what_to_look_at_before_it_is_deleted() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let remote = on_remote(a);
+    remember(&fx.ws, "0001", "Seogo's own.");
+    fx.write(".seogo/local/held-commits.json", "{\"commits\": [");
+    for args in [&["commit"][..], &["sync", "--push", "--yes"]] {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(["--workspace", a.to_str().unwrap()]).args(args).output().unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert_eq!(o.status.code(), Some(1), "{said}");
+        assert!(said.contains("held-commits.json") && said.contains("Before you delete") && said.contains("git show"), "{said}");
+    }
+    assert_eq!(on_remote(a), remote);
+}
+
+/// Settings of the person that change what git prints, and signed commits
+/// (a small script stands in for gpg).
+#[test]
+fn a_persons_git_settings_do_not_change_what_seogo_reads() {
+    let (fx, b, t) = two_pcs();
+    let a = fx.root();
+    let gpg = t.path().join("fake-gpg");
+    let script = "#!/bin/sh\ncase \"$*\" in\n*--verify*) echo 'gpg: Good signature from Test' >&2; echo '[GNUPG:] GOODSIG 0 Test';;\n\
+        *) cat >/dev/null; echo '[GNUPG:] SIG_CREATED ' >&2; printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nAAAA\\n-----END PGP SIGNATURE-----\\n';;\nesac\n";
+    std::fs::write(&gpg, script).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(&gpg, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let gpg = gpg.to_str().unwrap().replace('\\', "/");
+    for (k, v) in [
+        ("gpg.program", gpg.as_str()),
+        ("commit.gpgSign", "true"),
+        ("log.showSignature", "true"),
+        ("log.date", "relative"),
+        ("log.decorate", "full"),
+        ("log.abbrevCommit", "true"),
+        ("format.pretty", "fuller"),
+        ("i18n.logOutputEncoding", "ISO-8859-1"),
+        ("i18n.commitEncoding", "ISO-8859-1"),
+        ("color.ui", "always"),
+        ("color.status", "always"),
+        ("color.diff", "always"),
+        ("core.quotePath", "true"),
+        ("status.short", "true"),
+        ("status.branch", "true"),
+        ("status.relativePaths", "true"),
+        ("status.showUntrackedFiles", "no"),
+        ("status.showStash", "true"),
+        ("diff.relative", "true"),
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.renames", "copies"),
+    ] {
+        git(a, &["config", k, v]);
+    }
+    let name = "caf\u{e9}.md";
+    fx.write(name, "one\n");
+    git(a, &["add", "-A"]);
+    git(a, &["commit", "-q", "-m", "by hand"]);
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+    assert!(git(a, &["log", "-1", "--format=%B"]).contains("Good signature"), "the settings are on");
+    // also the commit of a seogo that was stopped
+    remember(&fx.ws, "0002", "Another.");
+    let h = hook(a, "echo x > extra.md; git add extra.md");
+    killed_at("commit_after_commit", || drop(write::commit(&fx.ws, false)));
+    std::fs::remove_file(h).unwrap();
+    git(a, &["reset", "-q"]);
+    let remote = on_remote(a);
+    let (code, r) = nightly(a);
+    assert_eq!((code, r["held_commits"].to_string().contains("extra.md")), (1, true), "{r}");
+    assert_eq!(on_remote(a), remote);
+    git(a, &["push", "-q", "origin", "main"]);
+    // a conflict names the file as it is
+    git(&b, &["pull", "-q"]);
+    for (root, text) in [(&b, "two\n"), (&a.to_path_buf(), "three\n")] {
+        std::fs::write(root.join(name), text).unwrap();
+        git(root, &["commit", "-q", "-am", "edit"]);
+    }
+    git(&b, &["push", "-q"]);
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["conflicts"]), (1, &json!([name])), "{r}");
+}
+
+/// The copy that is checked has longer paths than the workspace. On Windows
+/// git writes more than 260 characters only when it is told to.
+#[test]
+fn a_long_path_does_not_stop_the_check_of_the_commits() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    git(a, &["config", "core.longpaths", "false"]);
+    assert_eq!(nightly(a).0, 0);
+    let room = 245usize.saturating_sub(a.to_str().unwrap().len() + 1);
+    let mut rel = String::from("notes");
+    while rel.len() + 44 < room {
+        rel.push_str(&format!("/{}", "d".repeat(40)));
+    }
+    rel.push_str(&format!("/{}.md", "f".repeat(room.saturating_sub(rel.len() + 4).max(1))));
+    fx.write(&rel, "long\n");
+    git(a, &["add", &rel]);
+    git(a, &["commit", "-q", "-m", "a long path"]);
+    fx.write("memo.md", "not committed\n");
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"], &r["commit_check"]["ok"]), (0, &json!(true), &json!(true)), "{r}");
+    let copy = common::isolate_state().join("state/sync-check").join(seogo::server::instance_key(a));
+    assert!(copy.join("files").join(&rel).to_str().unwrap().len() > 260, "the test needs a long path");
+    assert!(!copy.exists(), "the copy is removed");
 }

@@ -212,7 +212,8 @@ fn errors_in(ws: &Workspace, commit: &str) -> Result<Vec<String>, String> {
         crate::write::git_env(&ws.root, &["read-tree", commit], &env)?;
         let to = plain.join("files");
         let prefix = format!("--prefix={}/", to.to_string_lossy().replace('\\', "/"));
-        crate::write::git_env(&ws.root, &["checkout-index", "-q", "-a", &prefix], &env)?;
+        // the copy's paths are longer than those of the workspace (Windows: 260 characters)
+        crate::write::git_env(&ws.root, &["-c", "core.longpaths=true", "checkout-index", "-q", "-a", &prefix], &env)?;
         crate::txn::fault::run("sync_copy");
         let root = to.join(git(&ws.root, &["rev-parse", "--show-prefix"])?);
         let config = match ws.config_path.strip_prefix(&ws.root) {
@@ -368,7 +369,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if let Some(why) = in_the_way(&left, incoming) {
         return stop(report, why);
     }
-    crate::held::settle(&root, &up)?;
+    crate::held::settle(&root, Some(&up), false)?;
     let held = crate::held::between(&root, &up, "HEAD")?;
     if let Some((c, what)) = held.first() {
         report["held_commits"] = json!(held.iter().map(|(c, w)| json!({"commit": c, "files": w})).collect::<Vec<_>>());
@@ -391,7 +392,12 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if incoming > 0
         && let Err(e) = git(&root, &["rebase", "--no-autostash", &up])
     {
-        let conflicts: Vec<String> = git(&root, &["diff", "--name-only", "--diff-filter=U"]).unwrap_or_default().lines().map(String::from).collect();
+        let conflicts: Vec<String> = git(&root, &["-c", "diff.relative=false", "diff", "--name-only", "--diff-filter=U", "-z"])
+            .unwrap_or_default()
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
         let aborted = git(&root, &["rebase", "--abort"]).is_ok() || !rebasing(&root);
         report["ok"] = json!(false);
         report["conflicts"] = json!(conflicts);
@@ -474,7 +480,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
                     return failed(report, &e);
                 }
                 let m = format!(
-                    "the files as committed do not pass check, only together with the uncommitted changes; commit those too, then sync again. Nothing was pushed: {}",
+                    "the files as committed do not pass check, only together with the uncommitted changes or with files git ignores (those are not in `dirty` or `untracked`); commit those too, then sync again. Nothing was pushed: {}",
                     e.join("; ")
                 );
                 return stop(report, m);

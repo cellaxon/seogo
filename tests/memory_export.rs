@@ -620,3 +620,97 @@ fn entries_are_backed_up_beside_a_broken_edit() {
     assert!(git(&a.remote, &["log", "-p", "main"]).contains("Only in the database."));
     assert_eq!(uncommitted()["count"], 0);
 }
+
+/// Killed after `git commit`, before git's index followed: the next night puts
+/// that right by itself, also when the remote has new commits.
+#[test]
+fn a_kill_right_after_the_commit_does_not_stop_the_nights_after_it() {
+    let pc = Pc::new();
+    let ws = pc.ws();
+    let night = |ws: &Workspace| {
+        let r = sync::sync(ws, false).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        push(ws).unwrap();
+        r
+    };
+    let old = add(ws, "0001", "First.");
+    night(ws);
+    let other = pc.clone_to("b");
+    let new = add(ws, "0001", "Second.");
+    set(ws, &old, "First, changed.", "2031-01-01T00:00:00+00:00");
+    pc.fx.write("staged.md", "a person's\n");
+    git(pc.root(), &["add", "staged.md"]);
+    seogo::txn::fault::on("commit_after_commit", || panic!("killed"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write::commit(ws, false))).is_err());
+    let made = git(pc.root(), &["rev-parse", "HEAD"]);
+    let r = write::commit(ws, false).unwrap();
+    assert_eq!((&r["ok"], &r["files"]), (&json!(true), &json!([])), "{r}");
+    assert_eq!(git(pc.root(), &["rev-parse", "HEAD"]), made, "no other commit");
+    assert_eq!(git(pc.root(), &["status", "--porcelain"]), "A  staged.md", "what a person staged is still staged");
+    push(ws).unwrap();
+    // with nothing of a person around, a rebase goes on too
+    git(pc.root(), &["commit", "-q", "-m", "by hand"]);
+    add(ws, "0002", "Third.");
+    seogo::txn::fault::on("commit_after_commit", || panic!("killed"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write::commit(ws, false))).is_err());
+    add(&other, "0002", "From the other PC.");
+    night(&other);
+    let r = night(ws);
+    assert!(r["incoming"].as_u64().unwrap() > 0, "{r}");
+    assert_eq!(git(pc.root(), &["status", "--porcelain"]), "");
+    assert_eq!(get(ws, &new).text, "Second.");
+}
+
+/// What a person staged for an entry file is not touched, and does not make
+/// seogo try a commit with nothing in it.
+#[test]
+fn a_staged_entry_that_git_has_already_is_not_committed_again() {
+    let pc = Pc::new();
+    let ws = pc.ws();
+    let id = add(ws, "0001", "First.");
+    assert_eq!(commit(ws)["ok"], true);
+    let head = git(pc.root(), &["rev-parse", "HEAD"]);
+    let file = file_of(ws, "0001", &id);
+    let rel = file.strip_prefix(&ws.root).unwrap().to_str().unwrap().replace('\\', "/");
+    let text = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "another text\n").unwrap();
+    git(pc.root(), &["add", &rel]);
+    std::fs::write(&file, &text).unwrap();
+    let staged = git(pc.root(), &["ls-files", "-s", "--", &rel]);
+    let r = write::commit(ws, false).unwrap();
+    assert_eq!((&r["ok"], &r["files"]), (&json!(true), &json!([])), "{r}");
+    assert_eq!(git(pc.root(), &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(pc.root(), &["ls-files", "-s", "--", &rel]), staged);
+}
+
+/// A seogo stopped right before `git commit` leaves a note without a commit.
+/// A later commit with the same message (the managed blocks always have the
+/// same) is not taken for it.
+#[test]
+fn a_note_of_a_commit_that_was_never_made_holds_nothing() {
+    let pc = Pc::new();
+    let (ws, root) = (pc.ws(), pc.root());
+    let night = || {
+        let r = sync::sync(ws, false).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(push(ws).unwrap()["pushed"], true);
+        r
+    };
+    let person = |f: &str, text: &str| {
+        pc.fx.write(f, text);
+        git(root, &["add", f]);
+        git(root, &["commit", "-q", "-m", "by hand"]);
+    };
+    night();
+    let block = pc.fx.read(".gitattributes");
+    person(".gitattributes", "*.png binary\n");
+    seogo::txn::fault::on("commit_noted", || panic!("killed"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync::sync(ws, false))).is_err());
+    assert_ne!(pc.fx.read(".gitattributes"), "*.png binary\n", "the block was written");
+    person(".gitattributes", &block);
+    // the block of the other file, some day
+    person(".gitignore", "/.seogo/local/\n/build/\n");
+    let r = night();
+    assert_eq!(r["git_files_updated"], json!([".gitignore"]), "{r}");
+    assert!(!pc.fx.read(".seogo/local/held-commits.json").contains("from"));
+}

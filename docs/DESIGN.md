@@ -420,7 +420,9 @@ upstream:
    while there are errors. As soon as anything uncommitted is in the workspace, new files too,
    the committed files are also checked alone (`commit_check`, in the per-PC state folder and
    without holding up writers), and only that result decides: an unfinished edit does not stop the
-   push, and a commit that passes only together with uncommitted changes is not pushed.
+   push, and a commit that passes only together with uncommitted changes is not pushed. Limit:
+   files git ignores do not count as uncommitted, so a commit that passes only thanks to such a
+   file is pushed while nothing else is uncommitted, and stopped as soon as something is.
 
 `seogo commit` and `seogo sync` do nothing while a person has a merge, rebase, cherry-pick or
 revert in progress (`in_progress`): a commit would end it.
@@ -430,7 +432,12 @@ A git hook can put files in seogo's commit that seogo did not mean to commit (`g
 command ends with exit code 1 and names the files; the commit is left as it is, and no later
 `seogo sync` pushes it (`held_commits`), also after a rebase or when seogo was stopped before it
 could look. `.seogo/local/held-commits.json` has the notes for this. The commit is free once these files
-are taken out of it, or once a person has pushed it with `git push`.
+are taken out of it, or once a person has pushed it with `git push`. Without that file seogo
+no longer knows about it: look at the seogo commits that are not pushed before you delete it.
+
+When seogo was stopped around a `git commit`, the next `seogo commit` or `seogo sync` settles its
+note with the writer lock held. If the commit exists (on any branch or in the reflog), it is compared as
+above and git's index follows it, except for entries a person staged; if not, the note goes.
 
 A line of an event log or the resource registry that cannot be applied (bad JSON, an id
 created twice, an op not allowed in the current state) is skipped and reported by `check`;
