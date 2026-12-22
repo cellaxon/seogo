@@ -107,7 +107,7 @@ pub fn tick_with(ws: &Workspace, now_secs: i64, hooks: &HooksConfig) -> Option<V
     let last: Option<String> =
         std::fs::read_to_string(&sp).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["last_day"].as_str().map(String::from));
     let day = due(now_secs, offset, at, sc.window_minutes, last.as_deref())?;
-    let result = match crate::write::commit(ws, false) {
+    let result = match crate::commit::commit(ws, false) {
         Ok(v) => v,
         Err(e) => json!({"ok": false, "error": e}),
     };

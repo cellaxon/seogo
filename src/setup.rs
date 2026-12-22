@@ -1099,11 +1099,11 @@ const BACKUP_DAYS: i64 = 2;
 /// commits that are not pushed, each with the age of the oldest. The remote is
 /// not asked. Without git or an upstream branch there is nothing to say.
 fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
-    let git = |args: &[&str]| crate::write::git(&ws.root, args);
+    let git = |args: &[&str]| crate::git::git(&ws.root, args);
     if git(&["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
         return;
     }
-    match crate::write::uncommitted(ws) {
+    match crate::commit::uncommitted(ws) {
         Ok(u) if u.files.is_empty() => {
             let mut i = waits("uncommitted", 0, None, u.note.as_deref().unwrap_or("every change of seogo is committed"));
             if u.note.is_some() {
@@ -1111,7 +1111,7 @@ fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
             }
             items.push(i);
         }
-        Ok(crate::write::Uncommitted { files, note }) => {
+        Ok(crate::commit::Uncommitted { files, note }) => {
             let oldest = files.values().flatten().filter_map(|t| crate::util::rfc3339_secs(t)).min();
             let names = files.keys().take(5).cloned().collect::<Vec<_>>().join(", ");
             let more = if files.len() > 5 { ", ..." } else { "" };
@@ -1189,7 +1189,7 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
             ),
         });
     }
-    let skipped = crate::write::commit_skipped(&ws.root);
+    let skipped = crate::commit::commit_skipped(&ws.root);
     if skipped.is_empty() {
         items.push(item("commit skipped", "ok", "the last commit left no file out"));
     } else {
@@ -1236,7 +1236,7 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
 fn export_items(ws: &Workspace, cfg: &Config, m: &crate::config::MemoryConfig, items: &mut Vec<Value>) {
     const NAME: &str = "memory export";
     let Some(dir) = m.export_dir() else { return };
-    let git = |args: &[&str]| crate::write::git(&ws.root, args);
+    let git = |args: &[&str]| crate::git::git(&ws.root, args);
     let in_git = git(&["rev-parse", "--git-dir"]).is_ok();
     let before = items.len();
     let mut entries = 0;
@@ -1270,7 +1270,7 @@ fn export_items(ws: &Workspace, cfg: &Config, m: &crate::config::MemoryConfig, i
     if !in_git {
         return;
     }
-    if crate::write::export_ignored(&ws.root, &dir) {
+    if crate::commit::export_ignored(&ws.root, &dir) {
         items.push(item(
             NAME,
             "warn",
@@ -1287,7 +1287,7 @@ fn export_items(ws: &Workspace, cfg: &Config, m: &crate::config::MemoryConfig, i
     if items.len() == before {
         items.push(item(NAME, "ok", format!("all {entries} entries are in {dir}/")));
     }
-    if let Some(note) = crate::write::export_auto_included(&ws.root, cfg, &dir) {
+    if let Some(note) = crate::commit::export_auto_included(&ws.root, cfg, &dir) {
         items.push(item(NAME, "info", note));
     }
 }
@@ -1300,11 +1300,11 @@ fn server_schedule(cfg: &Config, sc: &ScheduleSetup) -> Value {
 }
 
 fn storage_items(ws: &Workspace, setup: &Setup, items: &mut Vec<Value>) {
-    let in_git = crate::write::git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
+    let in_git = crate::git::git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
     let classified = classify(ws, setup);
     if in_git {
         let tracked: std::collections::HashSet<String> =
-            crate::write::git(&ws.root, &["ls-files", "-z"]).map(|t| t.split('\0').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
+            crate::git::git_names(&ws.root, &["ls-files", "-z"]).map(|v| v.into_iter().collect()).unwrap_or_default();
         let wrong: Vec<&str> = classified.iter().filter(|(f, st, _)| st == "exclude" && tracked.contains(f)).map(|(f, _, _)| f.as_str()).collect();
         if !wrong.is_empty() {
             items.push(item(
@@ -1357,7 +1357,7 @@ fn storage_items(ws: &Workspace, setup: &Setup, items: &mut Vec<Value>) {
 
 /// git lfs hooks in this clone (works in worktrees and subfolder workspaces).
 fn lfs_hooked(root: &Path) -> bool {
-    crate::write::git(root, &["rev-parse", "--git-path", "hooks/pre-push"])
+    crate::git::git(root, &["rev-parse", "--git-path", "hooks/pre-push"])
         .map(|p| {
             let p = PathBuf::from(p);
             let p = if p.is_absolute() { p } else { root.join(p) };
@@ -1571,7 +1571,7 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     if setup.resources.tracking.iter().any(|r| r.store == "lfs") {
         let hooked = lfs_hooked(&ws.root);
         act(&mut actions, apply, "git lfs", !hooked, if hooked { "hooks installed".into() } else { "git lfs install --local".into() }, &mut || {
-            crate::write::git(&ws.root, &["lfs", "install", "--local"]).map(|_| String::new()).map_err(|e| format!("{e} (is git-lfs installed?)"))
+            crate::git::git(&ws.root, &["lfs", "install", "--local"]).map(|_| String::new()).map_err(|e| format!("{e} (is git-lfs installed?)"))
         });
     }
     let failed = actions.iter().any(|a| a["status"] == "failed");

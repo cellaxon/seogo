@@ -445,14 +445,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         }
     }
     // per-PC state must never be committed
-    // git runs with no standard input and captured output: in a stdio server
-    // stdin and stdout are the MCP channel, and a child that inherits them can
-    // hang on the pipe (Windows) or write into the protocol
-    let git = |args: &[&str]| {
-        let mut cmd = std::process::Command::new("git");
-        cmd.args(args).current_dir(&ws.root);
-        crate::util::run_command(cmd, CHECK_GIT_TIMEOUT)
-    };
+    let git = |args: &[&str]| crate::git::git_output(&ws.root, args, &[], None, CHECK_GIT_TIMEOUT);
     let in_git = crate::calllog::phase("check.git_rev_parse", || git(&["rev-parse", "--git-dir"])).is_ok_and(|o| o.code == Some(0));
     if in_git {
         match crate::calllog::phase("check.git_check_ignore", || git(&["check-ignore", "-q", "--no-index", ".seogo/local/probe"])) {
