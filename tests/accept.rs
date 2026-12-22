@@ -69,6 +69,8 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 
 /// Edit a file by hand and stop the reload that follows, before it reads the
 /// files or (`end`) after it read them.
+/// Called before the server's own writes: the reload after one of them may be
+/// past that point already and take the edit in.
 fn pause_reload(fx: &Fx, w: &seogo::watch::Watch, end: bool) {
     if end {
         w.set_test_delay_end(PAUSED)
@@ -731,8 +733,8 @@ fn an_entry_after_a_cut_line_is_not_lost() {
     // cut inside a letter of two bytes, and NUL bytes as some file systems leave them
     for cut in [&b"{\"id\":\"x\",\"actor\":\"\xc3"[..], &[0; 64]] {
         let fx = common::fixture();
+        new_page(&fx.ws, "first").unwrap();
         let (ws, w) = served(&fx);
-        new_page(&ws, "first").unwrap();
         pause_reload(&fx, &w, false);
         both_in_the_index(&fx, &ws, || {
             use std::io::Write as _;
@@ -752,9 +754,9 @@ fn an_entry_after_a_cut_line_is_not_lost() {
 fn a_replaced_log_is_noticed_at_any_length() {
     for longer in [false, true] {
         let fx = common::fixture();
+        new_page(&fx.ws, "first").unwrap();
+        new_page(&fx.ws, "second").unwrap();
         let (ws, w) = served(&fx);
-        new_page(&ws, "first").unwrap();
-        new_page(&ws, "second").unwrap();
         pause_reload(&fx, &w, false);
         let log = fx.root().join(AUDIT);
         let known = std::fs::metadata(&log).unwrap().len() as usize;
@@ -778,8 +780,8 @@ fn a_replaced_log_is_noticed_at_any_length() {
 #[test]
 fn a_log_that_grew_by_very_much_is_read_in_steps() {
     let fx = common::fixture();
+    new_page(&fx.ws, "first").unwrap();
     let (ws, w) = served(&fx);
-    new_page(&ws, "first").unwrap();
     pause_reload(&fx, &w, false);
     let other = Workspace::open(fx.root(), None).unwrap();
     let theirs: Vec<String> = (0..8).map(|i| format!("theirs{i}")).collect();
