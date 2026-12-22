@@ -114,8 +114,9 @@ Off unless this PC's local config says `[accept] mode = "async"`
 ([config.md](config.md#local-config)). Then the HTTP server may answer a write when it is in the
 *accept log*, on disk, and put it into the files later: after 10 minutes without a call, at the
 latest 30 minutes after it was answered, when it is asked to (`seogo flush`), and before a
-commit, a sync, a migration or its own end. So far `memory_add`, `memory_update` and
-`memory_forget` work this way; every other tool answers when its files are written.
+commit, a sync, a migration or its own end. So far the memory writes (`memory_add`, `memory_update`,
+`memory_forget`) and the wiki writes (`wiki_page_create`, `wiki_page_update`, `wiki_page_move`, `wiki_page_archive`,
+`wiki_ingest`) work this way; every other tool answers when its files are written.
 
 - **The answer says it:** `status` is `accepted` (seogo has it for sure, the files follow), with `saved: false` and `op`,
   the name of the write in the audit log and in conflicts; or `saved`. `storage_warning` says that saving fails at the moment. Without the
@@ -129,14 +130,21 @@ commit, a sync, a migration or its own end. So far `memory_add`, `memory_update`
   the audit entries (they name the write, `op`), the files, the answer for the request
   number, the note in the accept log that it is done; each is on disk before the next one
   starts. Whoever finds the log after a crash looks in the audit log which writes are in the files already.
-- **Every tool sees it at once** (the graph, for `context_bundle` and `node_search`, a moment later). Programs that read
+- **Every tool sees it at once.** Programs that read
   the files themselves see it when it is saved: call `workspace_flush` or run `seogo flush` first. The
   `on_change` hook runs when the write is saved; it does not run for a write that was kept aside or was saved after a restart.
 - **Someone else's change wins.** When a file is not what the write started from any more, the file
   stays, and the write is kept in `.seogo/local/conflicts/<op>/`: `base` (what it started
   from), `seogo` (what it wanted), `person` (what the file said), and `info.json`. Writes that
-  build on each other are kept together. `seogo check`, `seogo doctor` and `seogo sync`
+  build on each other, and all files of one write, are kept together: a page move whose links someone else changed moves nothing. `seogo check`, `seogo doctor` and `seogo sync`
   mention it; a folder that is dealt with can be deleted. A conflict does not stop a push.
+- **The wiki index and log** are written when the pages are saved, once for all of them: the index from the pages there are then,
+  the log with one line per write in the order of the answers (more than 50 files at a time are saved in several steps, each in that
+  order). A write that is kept aside is in neither. After a kill between the files and the note that they are saved, `wiki/log` may show the lines of
+  those writes twice until the next server or command has looked, which it does first; the file has them once.
+- **What is checked before the answer** is the same as without the setting, except that the workspace is not loaded once more
+  with the new text when only wiki pages change: whatever a page says, the workspace loads. A page that is also a source of a node type is
+  still checked that way. A confirmation code stays valid when waiting writes are saved meanwhile, and works once, also after a kill.
 - **What cannot be saved** (a locked file, a full disk) is tried again after 1, 2, 4 seconds and so on, at most a minute
   apart; other writes are saved meanwhile. `/health` (`writes`) and `seogo doctor` show it. `seogo commit` then
   commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo sync`

@@ -97,12 +97,16 @@ pub enum FileOp {
         path: String,
         before: String,
     },
-    /// One more line, without its line break, at the end of the file as it is then.
+    /// One more line, without its line break, at the end of the file as it is
+    /// then. Lines that are there and say the first of a `replace` pair get the
+    /// second first (a page that moved has a new link in the wiki log).
     Line {
         path: String,
         line: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        replace: Vec<(String, String)>,
     },
-    /// A file seogo makes from others when it saves.
+    /// A file seogo makes from others when it saves (the wiki index).
     Derive {
         path: String,
     },

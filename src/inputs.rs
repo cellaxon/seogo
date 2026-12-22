@@ -93,6 +93,8 @@ pub(crate) enum From {
 
 struct Load {
     from: From,
+    /// Files the load makes from the others instead of reading them.
+    derived: HashSet<PathBuf>,
     new: Inputs,
 }
 
@@ -181,8 +183,8 @@ fn list_key(root: &Path, glob: &str, exclude: &[String], dirs: bool) -> ListKey 
     (root.to_path_buf(), glob.to_string(), exclude.join("\0"), dirs)
 }
 
-/// Run a load and return what it read.
-pub(crate) fn record<T>(from: From, f: impl FnOnce() -> T) -> (T, Inputs) {
+/// Run a load and return what it read. `derived`: see [`put`].
+pub(crate) fn record<T>(from: From, derived: HashSet<PathBuf>, f: impl FnOnce() -> T) -> (T, Inputs) {
     /// Ends the load also when `f` panics.
     struct End;
     impl Drop for End {
@@ -192,7 +194,7 @@ pub(crate) fn record<T>(from: From, f: impl FnOnce() -> T) -> (T, Inputs) {
     }
     let (From::Disk(_, changes, _) | From::Memory(_, changes)) = &from;
     let new = Inputs { laid: changes.keys().cloned().collect(), ..Default::default() };
-    LOAD.with(|l| *l.borrow_mut() = Some(Load { from, new }));
+    LOAD.with(|l| *l.borrow_mut() = Some(Load { from, derived, new }));
     let end = End;
     let r = f();
     let new = LOAD.with(|l| l.borrow_mut().take()).map(|l| l.new).unwrap_or_default();
@@ -252,6 +254,12 @@ impl Load {
     }
 
     fn read(&mut self, path: &Path) -> Result<String, String> {
+        // made by this load: whatever was known of it before is older
+        if self.derived.contains(path)
+            && let Some(t) = self.new.files.get(path)
+        {
+            return t.text.clone().map(|t| t.to_string());
+        }
         let (From::Disk(_, changes, _) | From::Memory(_, changes)) = &self.from;
         match changes.get(path) {
             Some(Some(b)) => {
@@ -375,6 +383,11 @@ fn overlay(list: &mut Vec<PathBuf>, changes: &Changes, root: &Path, glob: &str, 
 }
 
 impl Inputs {
+    /// The text this load had of a file.
+    pub(crate) fn text(&self, path: &Path) -> Option<Arc<str>> {
+        self.files.get(path).and_then(|t| t.text.clone().ok())
+    }
+
     fn trusts(&self, t: &Touched, path: &Path) -> bool {
         t.trusts(path) && !self.laid.contains(path)
     }
@@ -455,6 +468,18 @@ pub(crate) fn walk_glob(root: &Path, glob: &str, exclude: &[String], dirs: bool)
         Some(r) => r,
         None => list(&list_key(root, glob, exclude, dirs), exclude),
     }
+}
+
+/// Whether the running load has to make this file from the others: writes that
+/// change what it says are answered, and it is only written when they are saved.
+pub(crate) fn is_derived(path: &Path) -> bool {
+    with(|l| l.derived.contains(path)).unwrap_or(false)
+}
+
+/// What such a file will say.
+pub(crate) fn put(path: &Path, text: &str) {
+    let text = Text { stamp: (now_nanos(), text.len() as u64), settled: false, link: false, text: Ok(text.into()) };
+    with(|l| l.new.files.insert(path.to_path_buf(), text));
 }
 
 /// Take over what the last load read under `dir`, in place of reading it.

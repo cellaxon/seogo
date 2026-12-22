@@ -58,7 +58,7 @@ fn put(path: &str, before: Option<&str>, after: &str) -> FileOp {
 }
 
 fn line(line: &str) -> FileOp {
-    FileOp::Line { path: LIST.into(), line: line.into() }
+    FileOp::Line { path: LIST.into(), line: line.into(), replace: Vec::new() }
 }
 
 fn text(root: &Path, rel: &str) -> Option<String> {
