@@ -35,6 +35,44 @@ pub struct Plan {
     /// appended to a log, the wiki index). When such a file changes before the
     /// write, the write is planned again; for any other it is a conflict.
     pub derived: std::collections::BTreeSet<String>,
+    /// How the derived files change when the write is answered first and saved
+    /// later ([`crate::saver`]). None: it is only made at once.
+    pub(crate) later: Option<Later>,
+    /// What the tool adds to the answer.
+    pub(crate) says: serde_json::Map<String, Value>,
+}
+
+/// See [`Plan::later`].
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Later {
+    /// The changes of the derived files.
+    pub files: Vec<crate::accept_log::FileOp>,
+    /// The plan depends on what every wiki page and the log say.
+    pub all: bool,
+}
+
+/// Where a plan reads what a file says: the folder itself, or a workspace, whose
+/// answered writes may not be in the files yet.
+pub trait Files {
+    fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String>;
+}
+
+impl Files for Path {
+    fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        Plan::read(self, rel)
+    }
+}
+
+impl Files for PathBuf {
+    fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        Plan::read(self, rel)
+    }
+}
+
+impl Files for crate::store::Workspace {
+    fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        self.read_file(rel)
+    }
 }
 
 pub struct Context<'a> {
@@ -171,7 +209,7 @@ impl Plan {
     }
 
     /// Set the new content of a file (reads its current content once).
-    pub fn put(&mut self, root: &Path, rel: &str, after: Option<Vec<u8>>) -> Result<(), String> {
+    pub fn put<F: Files + ?Sized>(&mut self, files: &F, rel: &str, after: Option<Vec<u8>>) -> Result<(), String> {
         if let Some(p) = protected(rel, &[]) {
             return Err(format!("{rel} is inside protected path {p}"));
         }
@@ -179,28 +217,28 @@ impl Plan {
             f.after = after;
             return Ok(());
         }
-        let before = Self::read(root, rel)?;
+        let before = files.now(rel)?;
         self.files.push(FileChange { rel: rel.to_string(), before, after });
         Ok(())
     }
 
     /// Current planned content of a file.
-    pub fn content(&self, root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    pub fn content<F: Files + ?Sized>(&self, files: &F, rel: &str) -> Result<Option<Vec<u8>>, String> {
         match self.files.iter().find(|f| f.rel == rel) {
             Some(f) => Ok(f.after.clone()),
-            None => Self::read(root, rel),
+            None => files.now(rel),
         }
     }
 
-    pub fn append_line(&mut self, root: &Path, rel: &str, line: &str) -> Result<(), String> {
-        let mut cur = self.content(root, rel)?.unwrap_or_default();
+    pub fn append_line<F: Files + ?Sized>(&mut self, files: &F, rel: &str, line: &str) -> Result<(), String> {
+        let mut cur = self.content(files, rel)?.unwrap_or_default();
         if !cur.is_empty() && !cur.ends_with(b"\n") {
             cur.push(b'\n');
         }
         cur.extend_from_slice(line.as_bytes());
         cur.push(b'\n');
         self.derived.insert(rel.to_string());
-        self.put(root, rel, Some(cur))
+        self.put(files, rel, Some(cur))
     }
 
     pub fn changed(&self) -> Vec<&FileChange> {

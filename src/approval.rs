@@ -113,8 +113,8 @@ pub fn printable(s: &str) -> String {
     s.chars().map(|c| if c.is_control() && c != '\n' && c != '\t' { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect()
 }
 
-/// Use an approval (once). Errors when it is missing, expired or not approved.
-pub fn take(root: &Path, confirm: &str, gate: &str) -> Result<(), String> {
+/// Whether [`take`] would work.
+pub fn given(root: &Path, confirm: &str, gate: &str) -> Result<(), String> {
     let p = load(root, confirm)?;
     if p.gate != gate {
         return Err(format!("approval {confirm} is for {}, not {gate}", p.gate));
@@ -122,5 +122,24 @@ pub fn take(root: &Path, confirm: &str, gate: &str) -> Result<(), String> {
     if p.approved_at.is_none() {
         return Err(format!("{gate} is not approved yet: the owner must run `seogo approve {confirm}` in a terminal first"));
     }
+    Ok(())
+}
+
+/// Use an approval (once). Errors when it is missing, expired or not approved.
+pub fn take(root: &Path, confirm: &str, gate: &str) -> Result<(), String> {
+    given(root, confirm, gate)?;
     std::fs::remove_file(file(root, confirm, false)?).map_err(|e| format!("approval {confirm}: {e}"))
+}
+
+/// What the log of answered writes keeps of a code.
+pub fn used(confirm: &str) -> String {
+    crate::txn::sha256(confirm.as_bytes())
+}
+
+/// Forget the approval an answered write used up: a process may be killed
+/// between the two.
+pub fn forget_used(root: &Path, hash: &str) {
+    for p in list(root).iter().filter(|p| used(&p.confirm) == hash) {
+        let _ = file(root, &p.confirm, false).map(std::fs::remove_file);
+    }
 }

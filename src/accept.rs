@@ -96,6 +96,9 @@ struct Op {
     loaded: Arc<Snapshot>,
     /// `loaded`, up to date with the files this write looked at.
     base: Arc<Snapshot>,
+    /// Every write answered up to this one was there when the plan began
+    /// ([`saver::Saver::number`]).
+    from: u64,
     again: Option<Again>,
     /// What other processes wrote before this write had the lock, once it was
     /// looked up; `base` has it.
@@ -195,6 +198,11 @@ pub(crate) fn base() -> Option<Arc<Snapshot>> {
     with_op(|o| o.base.clone())
 }
 
+/// What to hand to [`saver::Saver::accept`] for the write on this thread.
+pub(crate) fn planned_after() -> u64 {
+    with_op(|o| o.from).unwrap_or_default()
+}
+
 /// The loaded snapshot that write started from.
 pub(crate) fn loaded() -> Option<Arc<Snapshot>> {
     with_op(|o| o.loaded.clone())
@@ -202,6 +210,11 @@ pub(crate) fn loaded() -> Option<Arc<Snapshot>> {
 
 pub(crate) fn has_lock() -> bool {
     with_op(|o| o.lock.is_some()).unwrap_or(false)
+}
+
+/// Let go of that lock: the write is planned again.
+pub(crate) fn release() {
+    with_op(|o| o.lock = None);
 }
 
 /// What other processes wrote since the snapshot this write plans on, looked
@@ -266,6 +279,17 @@ pub(crate) fn current_as(ws: &Workspace, mut files: Vec<(String, Option<Vec<u8>>
 /// again when the state it planned on was out of date; nothing is written
 /// before it stops doing so. An `op` inside another is part of it.
 pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    run(ws, false, f)
+}
+
+/// [`op`] for a write that looks for its target in the graph and may be answered
+/// before it is saved: the graph has every write answered before it. (It takes
+/// longer right after another write; memory entries do without.)
+pub fn op_on_all<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    run(ws, true, f)
+}
+
+fn run<T>(ws: &Workspace, all: bool, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
     struct End;
     impl Drop for End {
         fn drop(&mut self) {
@@ -275,15 +299,27 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
     if base().is_some() {
         return f();
     }
+    let all = all && ws.saver().is_some();
+    let mut from = 0;
+    let mut write_base = || {
+        if all {
+            // in this order: what comes in between is planned again
+            from = ws.saver().map_or(0, |s| s.number());
+            ws.show_accepted();
+        }
+        ws.write_base().map(|(loaded, base)| (loaded, base, from))
+    };
     let mut caught_up = false;
-    let mut start = || match ws.write_base() {
-        Err(_) if !std::mem::replace(&mut caught_up, true) && ws.catch_up() => ws.write_base(),
+    let mut start = || match write_base() {
+        Err(_) if !std::mem::replace(&mut caught_up, true) && ws.catch_up() => write_base(),
         r => r,
     };
-    let (mut loaded, mut base) = start()?;
+    let (mut loaded, mut base, mut from) = start()?;
     let (mut lock, mut others) = (None, None);
-    for _ in 0..ROUNDS {
-        OP.with(|o| *o.borrow_mut() = Some(Op { loaded: loaded.clone(), base: base.clone(), again: None, others: others.take(), lock: lock.take() }));
+    // a write that is answered first keeps nobody out while it is planned again;
+    // each round is short, and the time limit ends them too
+    for _ in 0..if all { 4 * ROUNDS } else { ROUNDS } {
+        OP.with(|o| *o.borrow_mut() = Some(Op { loaded: loaded.clone(), base: base.clone(), from, again: None, others: others.take(), lock: lock.take() }));
         let end = End;
         let r = f();
         let op = OP.with(|o| o.borrow_mut().take());
@@ -292,19 +328,26 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
         lock = op.lock;
         let not_found = || matches!(&r, Err(e) if matches!(crate::server::error_code(e), "not_found" | "ambiguous"));
         match op.again {
-            Some(Again::Files(files)) => match ws.with_files(&base, files) {
-                Ok(b) => (base, others) = (b, op.others),
-                // the changed files do not load without other outside changes
-                Err(e) => {
-                    lock = None;
-                    if caught_up || !ws.catch_up() {
-                        return Err(e);
-                    }
-                    caught_up = true;
-                    (loaded, base) = ws.write_base()?;
+            Some(Again::Files(mut files)) => {
+                if all {
+                    // the change may be an answered write: then the graph has it by now
+                    (loaded, base, from) = write_base()?;
+                    files = files.into_iter().map(|(p, _)| ws.read_file(&p).map(|now| (p, now))).collect::<Result<_, _>>()?;
                 }
-            },
-            Some(Again::Newer) => (loaded, base) = ws.write_base()?,
+                match ws.with_files(&base, files) {
+                    Ok(b) => (base, others) = (b, op.others),
+                    // the changed files do not load without other outside changes
+                    Err(e) => {
+                        lock = None;
+                        if caught_up || !ws.catch_up() {
+                            return Err(e);
+                        }
+                        caught_up = true;
+                        (loaded, base, from) = write_base()?;
+                    }
+                }
+            }
+            Some(Again::Newer) => (loaded, base, from) = write_base()?,
             None if !not_found() => return r,
             // nothing was written yet: load what waits, then look again
             _ => {
@@ -313,7 +356,7 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
                     return r;
                 }
                 caught_up = true;
-                (loaded, base) = ws.write_base()?;
+                (loaded, base, from) = write_base()?;
             }
         }
     }

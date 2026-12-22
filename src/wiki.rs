@@ -2,6 +2,7 @@
 //! lint and history are derived. A page moves only through `wiki_page_move`,
 //! which rewrites the links to it.
 
+use crate::accept_log::FileOp;
 use crate::config::{Config, WikiConfig};
 use crate::graph::{Doc, Graph, push_node};
 use crate::perms::Caller;
@@ -113,16 +114,29 @@ fn join_rel(base_dir: &str, target: &str) -> String {
     parts.join("/")
 }
 
+/// A file as everybody must see it: the text of a page comes from here, never
+/// from the file itself, which may not have an answered write yet.
+fn text_of(ws: &Workspace, path: &str) -> Result<String, String> {
+    let bytes = ws.read_file(path)?.ok_or_else(|| format!("{path}: no such file"))?;
+    crate::inputs::decode(Path::new(path), bytes)
+}
+
 pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> Result<(), String> {
     let now = util::now_secs();
     let mut seen = HashSet::new();
+    // an index that is made when the writes that wait are saved
+    let index = w.index.as_ref().filter(|i| crate::inputs::is_derived(&root.join(i)));
+    let mut index_at = None;
     for p in w.pages.list() {
         for path in util::walk_glob(root, &p, &cfg.settings.exclude, false)? {
             let r = rel(root, &path);
             if !seen.insert(r.clone()) || !r.ends_with(".md") {
                 continue;
             }
-            let text = read_text(&path)?;
+            if index == Some(&r) {
+                index_at = Some(g.nodes.len());
+            }
+            let text = if index == Some(&r) { String::new() } else { read_text(&path)? };
             let id = page_id(&r);
             let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let title = title_of(&text, &stem);
@@ -140,6 +154,15 @@ pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> R
             f.insert("age_days".into(), json!(age_days));
             f.insert("status".into(), json!(front_field(&text, "status").unwrap_or_else(|| "active".into())));
             push_node(g, &w.node_type, id, f, vec![Doc::new("page", r, text)], title);
+        }
+    }
+    if let Some(index) = index {
+        let text = index_text(index, &listed(g, w));
+        crate::inputs::put(&root.join(index), &text);
+        if let Some(n) = index_at.map(|i| &mut g.nodes[i]) {
+            n.label = title_of(&text, &n.get_str("_stem"));
+            n.fields.insert("title".into(), json!(n.label));
+            n.docs = vec![Doc::new("page", index.clone(), text)];
         }
     }
     Ok(())
@@ -168,7 +191,7 @@ fn resolver(g: &Graph, w: &WikiConfig) -> Resolver {
 }
 
 /// Resolve a link from a page. Ok(Some) = page, Ok(None) = existing non-page file, Err = broken.
-fn resolve_link(root: Option<&Path>, r: &Resolver, from_path: &str, target: &str, wiki: bool) -> Result<Option<usize>, ()> {
+fn resolve_link(ws: Option<&Workspace>, r: &Resolver, from_path: &str, target: &str, wiki: bool) -> Result<Option<usize>, ()> {
     if wiki {
         let k = util::norm(target);
         if let Some(i) = r.by_path.get(&format!("{target}.md")).or_else(|| r.by_path.get(target)) {
@@ -188,8 +211,8 @@ fn resolve_link(root: Option<&Path>, r: &Resolver, from_path: &str, target: &str
     if let Some(i) = r.by_path.get(&p) {
         return Ok(Some(*i));
     }
-    match root {
-        Some(root) if !p.starts_with("..") && root.join(&p).exists() => Ok(None),
+    match ws {
+        Some(ws) if !p.starts_with("..") && ws.exists(&p) => Ok(None),
         Some(_) => Err(()),
         None => Ok(None),
     }
@@ -221,7 +244,7 @@ fn claim_re() -> &'static Regex {
 
 /// Lint the wiki: broken links, orphans, stale pages, contradiction
 /// candidates and unsourced numeric claims.
-pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
+pub fn lint(s: &Snapshot, w: &WikiConfig, ws: &Workspace, limit: usize) -> Value {
     let g = &s.graph;
     let r = resolver(g, w);
     let mut broken = Vec::new();
@@ -235,7 +258,7 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
         pages += 1;
         let Some(d) = n.doc("page") else { continue };
         for (line, t, wiki) in raw_links(&d.text) {
-            match resolve_link(Some(root), &r, &d.path, &t, wiki) {
+            match resolve_link(Some(ws), &r, &d.path, &t, wiki) {
                 Ok(Some(j)) => {
                     if j != i {
                         *inbound.entry(j).or_default() += 1;
@@ -312,7 +335,7 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
 pub fn lint_ws(ws: &Workspace, limit: usize) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
-    Ok(lint(&s, &w, &ws.root, limit))
+    Ok(lint(&s, &w, ws, limit))
 }
 
 fn page_index(s: &Snapshot, w: &WikiConfig, key: &str) -> Result<usize, String> {
@@ -445,29 +468,65 @@ fn slugify(title: &str) -> String {
     s.trim_end_matches('-').chars().take(80).collect()
 }
 
-fn regenerate_index(s: &Snapshot, w: &WikiConfig, plan: &mut Plan, root: &Path, extra: &[(String, String)], removed: &[String]) -> Result<(), String> {
-    let Some(index) = &w.index else { return Ok(()) };
-    let mut pages: BTreeMap<String, String> = BTreeMap::new();
-    for (_, n) in s.graph.of_type(&w.node_type) {
+/// The pages the index lists: path to title.
+fn listed(g: &Graph, w: &WikiConfig) -> BTreeMap<String, String> {
+    let mut pages = BTreeMap::new();
+    for (_, n) in g.of_type(&w.node_type) {
         let p = n.get_str("_path");
-        if &p != index && w.log.as_ref() != Some(&p) && n.get_str("status") == "active" {
+        if w.index.as_ref() != Some(&p) && w.log.as_ref() != Some(&p) && n.get_str("status") == "active" {
             pages.insert(p, n.label.clone());
         }
     }
+    pages
+}
+
+fn index_text(index: &str, pages: &BTreeMap<String, String>) -> String {
+    let dir = index.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+    let mut text = String::from("# Index\n\n<!-- generated by seogo; edits are overwritten -->\n\n");
+    for (p, t) in pages {
+        let link = relative(dir, p);
+        text.push_str(&format!("- [{t}]({link})\n"));
+    }
+    text
+}
+
+/// Whether a load takes a file at this path as a page.
+pub(crate) fn is_page(cfg: &Config, path: &str) -> bool {
+    let Some(w) = cfg.wiki.as_ref().filter(|_| path.ends_with(".md")) else { return false };
+    w.pages.list().iter().any(|p| {
+        let base = util::glob_base(p);
+        let below = path.strip_prefix(base.as_str()).unwrap_or(path).trim_start_matches('/');
+        let hidden = dir_of(below).split('/').any(|d| cfg.settings.exclude.iter().any(|x| x == d));
+        !hidden && util::glob(p).is_ok_and(|re| re.is_match(path))
+    })
+}
+
+/// The index (path, text) of the graph with these files in place of what it has.
+pub(crate) fn index_with(s: &Snapshot, w: &WikiConfig, files: &BTreeMap<String, Option<Vec<u8>>>) -> Result<Option<(String, String)>, String> {
+    let Some(index) = &w.index else { return Ok(None) };
+    let mut pages = listed(&s.graph, w);
+    for (p, text) in files.iter().filter(|(p, _)| *p != index && w.log.as_ref() != Some(*p) && is_page(&s.cfg, p)) {
+        pages.remove(p);
+        let Some(text) = text.clone().map(|t| crate::inputs::decode(Path::new(p), t)).transpose()? else { continue };
+        if front_field(&text, "status").is_none_or(|s| s == "active") {
+            pages.insert(p.clone(), title_of(&text, &stem_of(p)));
+        }
+    }
+    Ok(Some((index.clone(), index_text(index, &pages))))
+}
+
+fn regenerate_index(s: &Snapshot, w: &WikiConfig, plan: &mut Plan, ws: &Workspace, extra: &[(String, String)], removed: &[String]) -> Result<(), String> {
+    let Some(index) = &w.index else { return Ok(()) };
+    let mut pages = listed(&s.graph, w);
     for (p, t) in extra {
         pages.insert(p.clone(), t.clone());
     }
     for p in removed {
         pages.remove(p);
     }
-    let dir = index.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-    let mut text = String::from("# Index\n\n<!-- generated by seogo; edits are overwritten -->\n\n");
-    for (p, t) in pages {
-        let link = relative(dir, &p);
-        text.push_str(&format!("- [{t}]({link})\n"));
-    }
     plan.derived.insert(index.clone());
-    plan.put(root, index, Some(text.into_bytes()))
+    plan.later.get_or_insert_default().files.push(FileOp::Derive { path: index.clone() });
+    plan.put(ws, index, Some(index_text(index, &pages).into_bytes()))
 }
 
 fn relative(from_dir: &str, to: &str) -> String {
@@ -484,15 +543,27 @@ fn relative(from_dir: &str, to: &str) -> String {
 
 /// Append "- <date> <verb> [label](link)<rest>" to the log; the link is
 /// relative to the log's own folder.
-fn log_line(plan: &mut Plan, w: &WikiConfig, root: &Path, cfg: &Config, verb: &str, (label, path): (&str, &str), rest: &str) -> Result<(), String> {
+fn log_line(plan: &mut Plan, w: &WikiConfig, ws: &Workspace, cfg: &Config, verb: &str, (label, path): (&str, &str), rest: &str) -> Result<(), String> {
     if let Some(log) = &w.log {
-        if Plan::read(root, log)?.is_none() && plan.content(root, log)?.is_none() {
-            plan.put(root, log, Some(b"# Log\n\n".to_vec()))?;
+        let new = plan.content(ws, log)?.is_none();
+        // links in it that were rewritten, line by line: both texts from one read
+        let lines = |t: &Option<Vec<u8>>| -> Vec<String> {
+            let t = String::from_utf8_lossy(t.as_deref().unwrap_or_default()).into_owned();
+            t.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect()
+        };
+        let rewritten = plan.files.iter().find(|f| &f.rel == log).map(|f| lines(&f.before).into_iter().zip(lines(&f.after)));
+        let replace = rewritten.into_iter().flatten().filter(|(a, b)| a != b).collect();
+        if new {
+            plan.put(ws, log, Some(b"# Log\n\n".to_vec()))?;
         }
         let dir = log.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
         let label = label.replace(['[', ']', '\n'], " ");
         let line = format!("- {} {verb} [{label}]({}){rest}", util::today(cfg.settings.utc_offset_hours), relative(dir, path));
-        plan.append_line(root, log, &line)?;
+        plan.append_line(ws, log, &line)?;
+        let later = plan.later.get_or_insert_default();
+        // of two that begin the log one has to come after the other
+        later.all |= new;
+        later.files.push(FileOp::Line { path: log.clone(), line: if new { format!("# Log\n\n{line}") } else { line }, replace });
     }
     Ok(())
 }
@@ -559,11 +630,12 @@ pub struct WriteOpts<'a> {
     pub confirm: Option<&'a str>,
 }
 
-fn run(ws: &Workspace, cfg: &Config, plan: Plan, o: &WriteOpts, tool: &str, targets: Vec<String>) -> Result<Value, String> {
+fn run(ws: &Workspace, cfg: &Config, mut plan: Plan, o: &WriteOpts, tool: &str, targets: Vec<String>) -> Result<Value, String> {
     // the global switch applies to the wiki too ([wiki] read_only and the areas are checked by each tool)
     if !cfg.write.enabled {
         return Err("writes are disabled ([write] enabled = false)".into());
     }
+    plan.later.get_or_insert_default();
     let wo = crate::write::Opts { caller: o.caller, tool, dry_run: o.dry_run, confirm: o.confirm, date: None };
     crate::write::finish(ws, cfg, plan, &wo, tool, targets, None)
 }
@@ -588,7 +660,7 @@ pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, 
 }
 
 pub fn page_create_with(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
-    crate::accept::op(ws, || create(ws, p, o))
+    crate::accept::op_on_all(ws, || create(ws, p, o))
 }
 
 fn create(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
@@ -609,7 +681,7 @@ fn create(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
         None => Vec::new(),
     };
     crate::tools::refuse_secrets(&format!("{title}\n{}\n{}", extra.join("\n"), p.body), &s.cfg.settings)?;
-    if Plan::read(&ws.root, &path)?.is_some() {
+    if ws.read_file(&path)?.is_some() {
         return Err(format!("{path} already exists"));
     }
     let today = util::today(s.cfg.settings.utc_offset_hours);
@@ -624,19 +696,19 @@ fn create(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
         None => format!("---\n{}\n---\n\n# {title}\n\n{body}\n", head.join("\n")),
     };
     let mut plan = Plan::default();
-    plan.put(&ws.root, &path, Some(text.into_bytes()))?;
-    regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title.to_string())], &[])?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "create", (title, &path), "")?;
-    let mut r = run(ws, &s.cfg, plan, o, "wiki_page_create", vec![path.clone()])?;
-    r["path"] = json!(path);
+    plan.put(ws, &path, Some(text.into_bytes()))?;
+    regenerate_index(&s, &w, &mut plan, ws, &[(path.clone(), title.to_string())], &[])?;
+    log_line(&mut plan, &w, ws, &s.cfg, "create", (title, &path), "")?;
+    let r = &mut plan.says;
+    r.insert("path".into(), json!(path));
     if let Some(h) = own_h1 {
         if util::norm(&h) != util::norm(title) {
-            r["notice"] =
-                json!(format!("the body starts with its own H1 {h:?}: kept as the page heading, no `# {title}` added (front matter title is {title:?})"));
+            let said = format!("the body starts with its own H1 {h:?}: kept as the page heading, no `# {title}` added (front matter title is {title:?})");
+            r.insert("notice".into(), json!(said));
         }
-        r["h1"] = json!(h);
+        r.insert("h1".into(), json!(h));
     }
-    Ok(r)
+    run(ws, &s.cfg, plan, o, "wiki_page_create", vec![path])
 }
 
 /// A page change (`wiki_page_update`).
@@ -662,7 +734,7 @@ pub fn page_update(ws: &Workspace, key: &str, text: &str, o: &WriteOpts) -> Resu
 }
 
 pub fn page_update_with(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Value, String> {
-    crate::accept::op(ws, || update(ws, key, e, o))
+    crate::accept::op_on_all(ws, || update(ws, key, e, o))
 }
 
 fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Value, String> {
@@ -677,7 +749,7 @@ fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Valu
         return Err("the index and log pages are maintained by seogo".into());
     }
     // the file as it is now (the same text wiki_page_get hashes)
-    let current = util::read_text(&ws.root.join(&path))?;
+    let current = text_of(ws, &path)?;
     let given = util::normalize_newlines(e.text);
     let mut kept_h1: Option<String> = None;
     let mut new = if e.body_only {
@@ -709,7 +781,8 @@ fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Valu
     // the page already has this text: a retry of a call that timed out at the
     // client but was written. Nothing to write or log, and no conflict
     if new == current && !o.dry_run {
-        return Ok(json!({"ok": true, "changed": [], "unchanged": true}));
+        let waits = ws.waiting().paths().any(|p| p == path);
+        return Ok(crate::tools::said(ws, json!({"ok": true, "changed": [], "unchanged": true}), waits));
     }
     expect_sha(&path, &current, e.expect_sha)?;
     crate::tools::refuse_secrets(&new, &s.cfg.settings)?;
@@ -720,23 +793,22 @@ fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Valu
         (true, Some(h), Some(t)) if kept_h1.is_none() && util::norm(&h) != util::norm(&t) => Some((h, t)),
         _ => None,
     };
-    plan.put(&ws.root, &path, Some(new.into_bytes()))?;
-    regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title)], &[])?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "update", (&n.label, &path), "")?;
-    let mut r = run(ws, &s.cfg, plan, o, "wiki_page_update", vec![path])?;
-    if let Some(h) = kept_h1 {
-        r["h1"] = json!(h);
-        r["notice"] = json!("the body has no H1, so the page keeps its heading; start the body with `# ...` to change it");
-    } else if let Some((h, t)) = differs {
-        r["h1"] = json!(h);
-        r["notice"] = json!(format!("the body's H1 {h:?} differs from the front matter title {t:?}"));
+    plan.put(ws, &path, Some(new.into_bytes()))?;
+    regenerate_index(&s, &w, &mut plan, ws, &[(path.clone(), title)], &[])?;
+    log_line(&mut plan, &w, ws, &s.cfg, "update", (&n.label, &path), "")?;
+    if let Some((h, said)) = match (kept_h1, differs) {
+        (Some(h), _) => Some((h, "the body has no H1, so the page keeps its heading; start the body with `# ...` to change it".to_string())),
+        (None, Some((h, t))) => Some((h.clone(), format!("the body's H1 {h:?} differs from the front matter title {t:?}"))),
+        _ => None,
+    } {
+        plan.says.extend([("h1".to_string(), json!(h)), ("notice".to_string(), json!(said))]);
     }
-    Ok(r)
+    run(ws, &s.cfg, plan, o, "wiki_page_update", vec![path])
 }
 
 /// Archive a page: it gets `status: archived` frontmatter and leaves the index.
 pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Value, String> {
-    crate::accept::op(ws, || archive(ws, key, reason, o))
+    crate::accept::op_on_all(ws, || archive(ws, key, reason, o))
 }
 
 fn archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Value, String> {
@@ -757,9 +829,9 @@ fn archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Val
     let text = n.doc("page").map(|d| d.text.clone()).unwrap_or_default();
     let new = set_frontmatter(&util::normalize_newlines(&text), &[("status", "archived".into()), ("archived_reason", yaml_str(&reason))]);
     let mut plan = Plan::default();
-    plan.put(&ws.root, &path, Some(new.into_bytes()))?;
-    regenerate_index(&s, &w, &mut plan, &ws.root, &[], std::slice::from_ref(&path))?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "archive", (&n.label, &path), &format!(": {reason}"))?;
+    plan.put(ws, &path, Some(new.into_bytes()))?;
+    regenerate_index(&s, &w, &mut plan, ws, &[], std::slice::from_ref(&path))?;
+    log_line(&mut plan, &w, ws, &s.cfg, "archive", (&n.label, &path), &format!(": {reason}"))?;
     run(ws, &s.cfg, plan, o, "wiki_page_archive", vec![path])
 }
 
@@ -930,7 +1002,7 @@ fn stem_of(path: &str) -> String {
 /// are rewritten, the index is regenerated and the log says where it came
 /// from; the audit entry names both paths, so `wiki_history` follows it.
 pub fn page_move(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<Value, String> {
-    crate::accept::op(ws, || move_page(ws, key, mv, o))
+    crate::accept::op_on_all(ws, || move_page(ws, key, mv, o))
 }
 
 fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<Value, String> {
@@ -947,7 +1019,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
         return Err("the index and log pages are maintained by seogo".into());
     }
     writable(&w, &old)?;
-    let current = util::read_text(&ws.root.join(&old))?;
+    let current = text_of(ws, &old)?;
     expect_sha(&old, &current, mv.expect_sha)?;
     let folder = target_folder(&w, mv.area, mv.dir)?;
     let slug = mv.slug.map(|x| x.trim().to_string()).unwrap_or_else(|| stem_of(&old));
@@ -968,7 +1040,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
     if new.to_lowercase() == old.to_lowercase() {
         return Err(format!("{new} differs from {old} only in letter case; move it elsewhere first"));
     }
-    if Plan::read(&ws.root, &new)?.is_some() {
+    if ws.read_file(&new)?.is_some() {
         return Err(format!("{new} already exists"));
     }
     let r = resolver(&s.graph, &w);
@@ -984,8 +1056,8 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
     if moved_text != current {
         updated.push(new.clone());
     }
-    plan.put(&ws.root, &old, None)?;
-    plan.put(&ws.root, &new, Some(moved_text.into_bytes()))?;
+    plan.put(ws, &old, None)?;
+    plan.put(ws, &new, Some(moved_text.into_bytes()))?;
     // every other page that links to it, and the log (the index is regenerated).
     // Which pages those are is known from the loaded texts; only they are read
     let mut files: Vec<String> = Vec::new();
@@ -1002,7 +1074,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
         files.push(log.clone());
     }
     for p in files {
-        let Some(bytes) = Plan::read(&ws.root, &p)? else { continue };
+        let Some(bytes) = ws.read_file(&p)? else { continue };
         let text = String::from_utf8_lossy(&bytes).to_string();
         let fixed = rewrite_links(&text, &p, &p, &r, &m);
         if fixed == text {
@@ -1012,33 +1084,32 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
             skipped.push(p);
             continue;
         }
-        plan.put(&ws.root, &p, Some(fixed.into_bytes()))?;
+        plan.put(ws, &p, Some(fixed.into_bytes()))?;
         updated.push(p);
     }
     let active = n.get_str("status") == "active";
     let extra = if active { vec![(new.clone(), n.label.clone())] } else { Vec::new() };
-    regenerate_index(&s, &w, &mut plan, &ws.root, &extra, std::slice::from_ref(&old))?;
+    regenerate_index(&s, &w, &mut plan, ws, &extra, std::slice::from_ref(&old))?;
     let who = [("by", o.caller.actor.as_str()), ("room", o.caller.room.as_str())]
         .iter()
         .filter(|(_, v)| !v.trim().is_empty())
         .map(|(k, v)| format!("{k} {}", v.replace(['\n', '\r', '`'], " ")))
         .collect::<Vec<_>>();
     let who = if who.is_empty() { String::new() } else { format!(" ({})", who.join(", ")) };
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "move", (&n.label, &new), &format!(" from `{old}`{who}"))?;
-    let mut out = run(ws, &s.cfg, plan, o, "wiki_page_move", vec![new.clone(), old.clone()])?;
-    out["path"] = json!(new);
-    out["from"] = json!(old);
-    out["links_updated"] = json!(updated);
+    log_line(&mut plan, &w, ws, &s.cfg, "move", (&n.label, &new), &format!(" from `{old}`{who}"))?;
+    // a page or a log line that came meanwhile may link to the old path too
+    plan.later.get_or_insert_default().all = true;
+    plan.says.extend([("path".to_string(), json!(new)), ("from".to_string(), json!(old)), ("links_updated".to_string(), json!(updated))]);
     if !skipped.is_empty() {
-        out["notice"] = json!(format!("these read-only pages still link to the old path: {}", skipped.join(", ")));
-        out["links_not_updated"] = json!(skipped);
+        plan.says.insert("notice".into(), json!(format!("these read-only pages still link to the old path: {}", skipped.join(", "))));
+        plan.says.insert("links_not_updated".into(), json!(skipped));
     }
-    Ok(out)
+    run(ws, &s.cfg, plan, o, "wiki_page_move", vec![new, old])
 }
 
 /// Ingest a raw source (text) into raw_dir and create a summary page stub.
 pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&str>, o: &WriteOpts) -> Result<Value, String> {
-    crate::accept::op(ws, || ingest_source(ws, title, content, source_url, o))
+    crate::accept::op_on_all(ws, || ingest_source(ws, title, content, source_url, o))
 }
 
 fn ingest_source(ws: &Workspace, title: &str, content: &str, source_url: Option<&str>, o: &WriteOpts) -> Result<Value, String> {
@@ -1054,17 +1125,16 @@ fn ingest_source(ws: &Workspace, title: &str, content: &str, source_url: Option<
     let today = util::today(s.cfg.settings.utc_offset_hours);
     let raw_path = format!("{}/{today}-{slug}.md", raw.trim_end_matches('/'));
     writable(&w, &raw_path)?;
-    if Plan::read(&ws.root, &raw_path)?.is_some() {
+    if ws.read_file(&raw_path)?.is_some() {
         return Err(format!("{raw_path} already exists"));
     }
     let mut plan = Plan::default();
     let header = source_url.map(|u| format!("source: {}\n", yaml_str(u))).unwrap_or_default();
-    plan.put(&ws.root, &raw_path, Some(format!("---\ntitle: {}\ningested: {today}\n{header}---\n\n{}\n", yaml_str(title), content.trim_end()).into_bytes()))?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "ingest", (title, &raw_path), "")?;
-    let mut r = run(ws, &s.cfg, plan, o, "wiki_ingest", vec![raw_path.clone()])?;
-    r["raw_path"] = json!(raw_path);
-    r["next"] = json!("summarise the source into new or existing pages with page_create/page_update and link back to the raw file");
-    Ok(r)
+    plan.put(ws, &raw_path, Some(format!("---\ntitle: {}\ningested: {today}\n{header}---\n\n{}\n", yaml_str(title), content.trim_end()).into_bytes()))?;
+    log_line(&mut plan, &w, ws, &s.cfg, "ingest", (title, &raw_path), "")?;
+    let next = "summarise the source into new or existing pages with page_create/page_update and link back to the raw file";
+    plan.says.extend([("raw_path".to_string(), json!(raw_path)), ("next".to_string(), json!(next))]);
+    run(ws, &s.cfg, plan, o, "wiki_ingest", vec![raw_path])
 }
 
 /// History of a page from the audit log (seogo never runs git from the server).
@@ -1075,16 +1145,22 @@ pub fn history(ws: &Workspace, key: &str) -> Result<Value, String> {
     let path = s.graph.nodes[i].get_str("_path");
     let audit = ws.root.join(&s.cfg.write.audit_log);
     let text = crate::audit::text(&audit)?;
+    // the writes that are not in it yet are the newest
+    let mut entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let saved: HashSet<String> = entries.iter().filter_map(|e| e["op"].as_str().map(String::from)).collect();
+    for w in ws.waiting().writes().iter().filter(|w| !saved.contains(&w.op)) {
+        let files: Vec<Value> = w.files.iter().filter(|f| !matches!(f, FileOp::Derive { .. })).map(|f| json!({"path": f.path()})).collect();
+        entries.push(json!({"time": w.at, "actor": w.actor, "room": w.room, "tool": w.tool, "targets": w.targets, "files": files}));
+    }
     // newest first, so a move switches to the path the page had before it
     let mut out = Vec::new();
     let mut at = path.clone();
     let mut paths = vec![path.clone()];
-    for l in text.lines().rev() {
-        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+    for v in entries.iter().rev() {
         if !v["files"].as_array().is_some_and(|f| f.iter().any(|x| value_str(&x["path"]) == at)) {
             continue;
         }
-        let mut e = json!({"time": v["time"], "actor": v["actor"], "room": v["room"], "tool": v["tool"]});
+        let mut e = json!({"time": v.get("accepted_at").unwrap_or(&v["time"]), "actor": v["actor"], "room": v["room"], "tool": v["tool"]});
         if v["tool"] == "wiki_page_move"
             && value_str(&v["targets"][0]) == at
             && let Some(from) = v["targets"][1].as_str()

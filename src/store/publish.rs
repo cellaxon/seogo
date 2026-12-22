@@ -87,6 +87,7 @@ impl Workspace {
         if let Some(s) = crate::accept::base() {
             return Ok(s);
         }
+        self.show_accepted();
         if !FRESH.with(|f| f.get())
             && self.watch.get().is_some_and(|w| w.active())
             && let Some((_, r)) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
@@ -291,11 +292,28 @@ impl Workspace {
         r
     }
 
+    /// Have every write answered until now in the graph. It takes a moment only
+    /// right after an answer, until the index thread has built the graph; what
+    /// that thread cannot build in memory a reload brings.
+    pub(crate) fn show_accepted(&self) {
+        if self.saver().is_none() {
+            return;
+        }
+        let (seq, published) = {
+            let own = lock(&self.own);
+            (own.seq, own.published)
+        };
+        if published < seq {
+            crate::calllog::phase("snapshot.accepted", || self.publish_writes(seq, None));
+        }
+    }
+
     /// The snapshot a write plans on: (the loaded one, the same with the
     /// configuration as it is now). It does not wait for a reload another
     /// thread runs.
     pub(crate) fn write_base(&self) -> Result<Prepared, String> {
         let until = crate::accept::look_until(0.5);
+        self.look_at_log();
         let loaded = match (self.loaded(), until) {
             // a watcher brings outside changes in
             (Some(r), _) if self.watch.get().is_some_and(|w| w.active()) => r?,
@@ -449,7 +467,44 @@ impl Workspace {
     pub fn read_file(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
         // the layer first: a write leaves it only when it is in the file
         let waiting = lock(&self.waiting).clone();
-        waiting.content(rel, || crate::txn::Plan::read(&self.root, rel))
+        if waiting.derived().any(|p| p == rel) {
+            // made from all the others: it is what the loaded graph says
+            let s = crate::accept::base().or_else(|| self.loaded().and_then(Result::ok));
+            if let Some(t) = s.and_then(|s| s.inputs.text(&self.root.join(rel))) {
+                return Ok(Some(t.as_bytes().to_vec()));
+            }
+        }
+        self.with_waiting(waiting, rel)
+    }
+
+    /// A file with what waits for it on top.
+    fn with_waiting(&self, mut waiting: Arc<crate::waiting::Waiting>, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            let text = waiting.content(rel, || crate::txn::Plan::read(&self.root, rel));
+            if !waiting.is_list(rel) {
+                return text;
+            }
+            // saved while the file was read: the lines could be there twice
+            let now = lock(&self.waiting).clone();
+            if Arc::ptr_eq(&now, &waiting) {
+                return text;
+            }
+            waiting = now;
+        }
+    }
+
+    /// The transaction about to run adds the lines of these writes to a list.
+    pub(crate) fn saving_list(&self, path: &str, text: Vec<u8>, ops: std::collections::HashSet<String>) {
+        Arc::make_mut(&mut lock(&self.waiting)).saving(path, text, ops);
+    }
+
+    /// Whether there is such a file or folder, as everybody must see it.
+    pub(crate) fn exists(&self, rel: &str) -> bool {
+        let waiting = lock(&self.waiting).clone();
+        if waiting.paths().any(|p| p == rel) {
+            return self.read_file(rel).is_ok_and(|t| t.is_some());
+        }
+        self.root.join(rel).exists() || waiting.paths().any(|p| p != rel && crate::config::in_folder(p, rel) && self.read_file(p).is_ok_and(|t| t.is_some()))
     }
 
     /// The writes that are answered and not in the files yet.
@@ -460,7 +515,7 @@ impl Workspace {
     /// What the waiting writes change, for a load.
     pub(super) fn waiting_changes(&self) -> Changes {
         let waiting = lock(&self.waiting).clone();
-        let now = |p| waiting.content(p, || crate::txn::Plan::read(&self.root, p));
+        let now = |p| self.with_waiting(waiting.clone(), p);
         // a file that cannot be read: the load comes upon it itself
         waiting.paths().filter_map(|p| Some((self.root.join(p), now(p).ok()?))).collect()
     }
@@ -544,6 +599,12 @@ impl Workspace {
     pub fn saved(&self, ops: &[String]) {
         Arc::make_mut(&mut lock(&self.waiting)).done(ops);
         self.recheck();
+    }
+
+    /// These files are not what the snapshot says (an answered write that was
+    /// kept aside, one merged with someone else's): the next read has them.
+    pub(crate) fn look_again(&self, paths: Vec<String>) {
+        self.note_write(Written { accepted: paths, ..Default::default() });
     }
 
     /// Have the files checked again soon (after a write that failed midway).

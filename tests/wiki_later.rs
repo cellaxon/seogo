@@ -1,0 +1,512 @@
+//! Wiki writes that a server answers first and saves later.
+
+mod common;
+#[path = "common/running.rs"]
+mod running;
+
+use running::*;
+use seogo::saver::{self, PATIENCE, Saver, Settings};
+use seogo::store::Workspace;
+use seogo::txn::fault;
+use seogo::wiki::{self, PageEdit, PageMove, WriteOpts};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+const LONG: Duration = Duration::from_secs(3600);
+
+/// A workspace whose writes are answered first, or one as it always was.
+fn open(root: &Path, later: bool) -> (Arc<Workspace>, Option<Arc<Saver>>) {
+    let ws = Arc::new(Workspace::open(root, None).unwrap());
+    let s = later.then(|| Saver::start(&ws, Settings { quiet: LONG, max_delay: LONG, dir: None }, true).unwrap());
+    (ws, s)
+}
+
+/// The files of the wiki.
+fn files(root: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut dirs = vec![root.join("wiki")];
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            if p.is_dir() {
+                dirs.push(p);
+            } else {
+                out.insert(seogo::util::rel(root, &p), std::fs::read_to_string(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+fn o(caller: &seogo::perms::Caller) -> WriteOpts<'_> {
+    WriteOpts { caller, dry_run: false, confirm: None }
+}
+
+const STEPS: usize = 9;
+
+/// One write after another, each kind at least once.
+fn step(ws: &Workspace, n: usize) -> Result<Value, String> {
+    let c = common::hr();
+    let o = o(&c);
+    match n {
+        1 => wiki::page_create(ws, "Delta Plan", "# Delta\n\nLinks to [[Alpha]] and [beta](beta.md).", None, &o),
+        2 => {
+            wiki::page_update(ws, "Alpha", "---\ntitle: Alpha\nupdated: 2026-01-01\n---\n\n# Alpha\n\nSee [the plan](delta-plan.md) and [[Delta Plan]].\n", &o)
+        }
+        3 => wiki::page_move(ws, "Delta Plan", &PageMove { dir: Some("plans"), slug: Some("delta"), ..Default::default() }, &o),
+        4 => wiki::ingest(ws, "Market Note", "raw text 42%", Some("https://example.com"), &o),
+        5 => wiki::page_update(ws, "Beta", "# Beta two\n\nFrom [the note](../raw/none.md), about [[Delta Plan]].\n", &o),
+        6 => wiki::page_archive(ws, "Gamma", "superseded", &o),
+        7 => wiki::page_update_with(ws, "Delta Plan", &PageEdit { text: "No heading.", expect_sha: None, body_only: true, refresh_updated: true }, &o),
+        8 => wiki::page_move(ws, "Delta Plan", &PageMove { slug: Some("delta-plan"), ..Default::default() }, &o),
+        9 => wiki::page_create(ws, "Delta", "A second one.", None, &o),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn both_ways_of_answering_leave_the_same_wiki() {
+    let (a, b, c) = (common::fixture(), common::fixture(), common::fixture());
+    let (now, _) = open(a.root(), false);
+    let (once, s) = open(b.root(), true);
+    let (each, t) = open(c.root(), true);
+    let before = files(b.root());
+    for n in 1..=STEPS {
+        let want = step(&now, n).unwrap();
+        for ws in [&once, &each] {
+            let mut got = step(ws, n).unwrap();
+            assert_eq!((&got["status"], &got["saved"], got["op"].is_string()), (&json!("accepted"), &json!(false), true), "{n}: {got}");
+            for k in ["status", "saved", "op"] {
+                got.as_object_mut().unwrap().remove(k);
+            }
+            let paths = |v: &Value| v["changed"].as_array().unwrap().iter().map(|f| f["path"].clone()).collect::<Vec<_>>();
+            assert_eq!(paths(&got), paths(&want), "{n}");
+            got["changed"] = want["changed"].clone();
+            assert_eq!(got, want, "{n}");
+            if n == 4 {
+                // a raw source is a page here, and an index made later has it already
+                continue;
+            }
+            assert_eq!(wiki::page_list(ws, None).unwrap(), wiki::page_list(&now, None).unwrap(), "{n}");
+            // what everybody sees is what the other way has in its files
+            for (p, text) in files(a.root()) {
+                let seen = ws.read_file(&p).unwrap().map(|t| String::from_utf8(t).unwrap());
+                assert_eq!(seen.as_deref(), Some(text.as_str()), "{n}: {p}");
+            }
+            // the check that was left out would have found nothing
+            assert_eq!(ws.snapshot().unwrap().graph.load_errors, now.snapshot().unwrap().graph.load_errors);
+        }
+        let f = t.as_ref().unwrap().flush(&each, PATIENCE);
+        assert_eq!(f["ok"], true, "{n}: {f}");
+        assert_eq!(files(c.root()), files(a.root()), "saved after step {n}");
+    }
+    assert_eq!(files(b.root()), before);
+    assert_eq!(s.unwrap().flush(&once, PATIENCE)["saved"], STEPS);
+    assert_eq!(files(b.root()), files(a.root()));
+    // one entry per write, in order, that names the same files
+    let audit = |fx: &common::Fx| -> Vec<(Value, Value, Value)> {
+        let e = |l: &str| serde_json::from_str::<Value>(l).unwrap();
+        fx.read(".seogo/local/audit.jsonl").lines().map(e).map(|e| (e["tool"].clone(), e["targets"].clone(), e["actor"].clone())).collect()
+    };
+    assert_eq!(audit(&a), audit(&b));
+    assert_eq!(audit(&a), audit(&c));
+}
+
+/// Every tool that reads, with what it says about the whole workspace.
+fn all_reads(fx: &common::Fx) -> Vec<(String, Value)> {
+    let mut asks = vec![
+        ("wiki_page_list".to_string(), json!({})),
+        ("wiki_lint".into(), json!({})),
+        ("workspace_check".into(), json!({})),
+        ("node_query".into(), json!({"type": "page"})),
+        ("node_search".into(), json!({"text": "plan"})),
+        ("node_search".into(), json!({"text": "superseded"})),
+        ("node_get".into(), json!({"id": "wiki/pages/alpha"})),
+        ("node_related".into(), json!({"id": "wiki/pages/alpha"})),
+        ("context_bundle".into(), json!({"name": "wiki", "id": "Dev"})),
+        ("wiki_page_get".into(), json!({"id": "wiki/pages/delta-plan"})),
+    ];
+    for p in ["Alpha", "Beta", "Gamma", "Delta Plan", "Delta", "wiki/index", "wiki/log"] {
+        asks.push(("wiki_page_get".into(), json!({"id": p})));
+        if p != "wiki/index" {
+            asks.push(("wiki_history".into(), json!({"id": p})));
+        }
+    }
+    let ask = |(tool, args): (String, Value)| {
+        let (code, mut v, err) = call(fx, &tool, &args, &[]);
+        // this one was moved away
+        assert_eq!(code, i32::from(args["id"] == "wiki/pages/delta-plan"), "{tool} {args}: {v} {err}");
+        for k in ["elapsed_ms", "snapshot_stale", "pending_changes", "snapshot_loaded_at", "load_ms"] {
+            v.as_object_mut().map(|o| o.remove(k));
+        }
+        if let Some(t) = v.as_str() {
+            v = json!(t.lines().filter(|l| !l.starts_with("<!-- seogo: snapshot_stale")).collect::<Vec<_>>());
+        }
+        (format!("{tool} {args}"), v)
+    };
+    asks.into_iter().map(ask).collect()
+}
+
+/// Whatever reads a wiki file past the answered writes says something else
+/// before they are saved than after.
+#[test]
+fn every_tool_sees_an_answered_page_as_if_it_were_in_its_file() {
+    let fx = early();
+    let bundle = "\n[[bundles]]\nname = \"wiki\"\ntarget = \"room\"\n[[bundles.cases]]\npick = true\npick_docs = [\"wiki/pages/alpha.md\", \"wiki/pages/plans/delta-plan.md\", \"wiki/index.md\", \"wiki/log.md\"]\n";
+    fx.write("seogo.toml", &(fx.read("seogo.toml") + bundle));
+    let (_s, _) = serve(&fx);
+    let before = files(fx.root());
+    let ok = |tool: &str, args: Value| {
+        let (code, v, err) = call(&fx, tool, &hr(&fx, args), &[]);
+        assert_eq!((code, &v["status"]), (0, &json!("accepted")), "{tool}: {v} {err}");
+        v
+    };
+    ok("wiki_page_create", json!({"title": "Delta Plan", "text": "Links to [[Alpha]] and [beta](beta.md). Cost: 40%."}));
+    ok("wiki_page_update", json!({"id": "Alpha", "text": "# Alpha\n\nThe [plan](delta-plan.md) and [[Gamma]]."}));
+    ok("wiki_page_move", json!({"id": "Delta Plan", "dir": "plans"}));
+    let raw = ok("wiki_ingest", json!({"title": "Market Note", "text": "raw 42%"}));
+    let link = format!("# Beta\n\nFrom [the note]({}) in [its folder](../raw).", raw["raw_path"].as_str().unwrap().replace("wiki/", "../"));
+    ok("wiki_page_update", json!({"id": "Beta", "text": link}));
+    ok("wiki_page_archive", json!({"id": "Gamma", "reason": "superseded"}));
+    ok("wiki_page_create", json!({"title": "Delta", "text": "A second one."}));
+    let waiting = all_reads(&fx);
+    assert_eq!(files(fx.root()), before, "nothing is in a file yet");
+    let text = serde_json::to_string(&waiting).unwrap();
+    assert!(text.contains("A second one.") && text.contains("wiki/pages/plans/delta-plan.md"), "{text}");
+    let (_, f, _) = call(&fx, "workspace_flush", &json!({}), &[]);
+    assert_eq!((&f["ok"], &f["saved"]), (&json!(true), &json!(7)), "{f}");
+    assert_ne!(files(fx.root()), before);
+    for (was, is) in waiting.into_iter().zip(all_reads(&fx)) {
+        assert_eq!(was, is);
+    }
+}
+
+/// The same question to the source: wiki.rs reads files in one place only, the
+/// load, whose reads are covered by the answered writes.
+#[test]
+fn the_wiki_reads_no_file_by_itself() {
+    let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wiki.rs")).unwrap();
+    let (_, load) = src.split_once("pub fn load_pages(").unwrap();
+    let (load, _) = load.split_once("\n}\n").unwrap();
+    let rest = src.replace(load, "");
+    for past in ["std::fs", "read_text(", "Plan::read", ".exists()", ".is_file()", ".is_dir()", "File::open", "&ws.root,", "&ws.root)"] {
+        let found: Vec<&str> = rest.lines().filter(|l| l.replace("ws.exists(", "").contains(past)).collect();
+        assert!(found.is_empty(), "{past}: {found:?}");
+    }
+}
+
+#[test]
+fn a_page_that_is_more_than_a_page_is_checked_before_the_answer() {
+    let more = "\n[[types]]\nname = \"plan\"\nrequire_all_sources = true\n[[types.sources]]\nkind = \"files\"\npattern = \"wiki/pages/plan-*.md\"\n[[types.sources]]\nkind = \"records\"\npath = \"plans.jsonl\"\nkey = \"id\"\n";
+    let mut said = Vec::new();
+    for later in [false, true] {
+        let fx = common::fixture();
+        fx.write("plans.jsonl", "");
+        fx.write("seogo.toml", &(fx.read("seogo.toml") + more));
+        let (ws, _s) = open(fx.root(), later);
+        let c = common::hr();
+        said.push(wiki::page_create(&ws, "Plan A", "x", None, &o(&c)).unwrap_err());
+        assert_eq!(wiki::page_create(&ws, "Other", "x", None, &o(&c)).unwrap()["ok"], true);
+        assert!(!wiki::page_list(&ws, None).unwrap().to_string().contains("plan-a"));
+    }
+    assert_eq!(said[0], said[1]);
+    assert!(said[0].contains("verification failed"), "{}", said[0]);
+}
+
+#[test]
+fn an_approval_is_used_once_and_saving_does_not_spoil_it() {
+    let fx = common::fixture();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace("confirm = [", "confirm = [\"wiki_page_update\", "));
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let c = common::hr();
+    let update = |confirm: Option<&str>| wiki::page_update(&ws, "Delta Plan", "# Delta Plan\n\nNew.\n", &WriteOpts { caller: &c, dry_run: false, confirm });
+    wiki::page_create(&ws, "Delta Plan", "Old.", None, &o(&c)).unwrap();
+    let asked = update(None).unwrap();
+    let code = asked["confirm"].as_str().unwrap().to_string();
+    assert!(asked["confirmation_required"].is_string(), "{asked}");
+    // what waits is saved meanwhile: the plan is the same
+    assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    assert!(update(Some(&code)).unwrap_err().contains("approve"));
+    seogo::approval::approve(fx.root(), &code).unwrap();
+    let file = std::fs::read_dir(fx.root().join(".seogo/local/approvals")).unwrap().next().unwrap().unwrap().path();
+    let kept = std::fs::read(&file).unwrap();
+    assert_eq!(update(Some(&code)).unwrap()["status"], "accepted");
+    assert!(!file.exists());
+    // killed between the answer and that: the log knows
+    std::fs::write(&file, kept).unwrap();
+    s.stop(&ws, Duration::ZERO);
+    let (ws, s) = open(fx.root(), true);
+    assert!(!file.exists());
+    assert_eq!(s.unwrap().flush(&ws, PATIENCE)["saved"], 1);
+    assert_eq!(fx.read("wiki/pages/delta-plan.md"), "# Delta Plan\n\nNew.\n");
+}
+
+#[test]
+fn a_page_somebody_changed_meanwhile_stays_as_they_left_it() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let c = common::hr();
+    wiki::page_create(&ws, "Delta Plan", "On its own.", None, &o(&c)).unwrap();
+    wiki::page_update(&ws, "Beta", "# Beta\n\nSee [a](alpha.md).\n", &o(&c)).unwrap();
+    // it changes three files: beta.md is one of them
+    wiki::page_move(&ws, "Alpha", &PageMove { slug: Some("first"), ..Default::default() }, &o(&c)).unwrap();
+    let mine = fx.read("wiki/pages/beta.md").replace("Back to", "By hand: back to");
+    fx.write("wiki/pages/beta.md", &mine);
+    let alpha = fx.read("wiki/pages/alpha.md");
+    let f = s.flush(&ws, PATIENCE);
+    assert_eq!((&f["ok"], &f["saved"], &f["set_aside"]), (&json!(true), &json!(1), &json!(2)), "{f}");
+    assert_eq!((fx.read("wiki/pages/beta.md"), fx.read("wiki/pages/alpha.md")), (mine.clone(), alpha));
+    assert!(!fx.root().join("wiki/pages/first.md").exists());
+    // the index is of the pages there are, and the log of what was done
+    let index = fx.read("wiki/index.md");
+    assert!(index.contains("(pages/alpha.md)") && index.contains("(pages/delta-plan.md)") && !index.contains("first"), "{index}");
+    assert!(fx.read("wiki/log.md").contains("create [Delta Plan]") && !fx.read("wiki/log.md").contains("move"));
+    assert_eq!(wiki::page_get(&ws, "wiki/pages/beta").unwrap()["text"], mine);
+    assert!(wiki::page_get(&ws, "wiki/pages/first").is_err());
+    let index = wiki::page_get(&ws, "wiki/index").unwrap();
+    assert_eq!(index["text"], fx.read("wiki/index.md"));
+    // both texts are kept, and the ground they stood on
+    let kept = saver::conflicts(fx.root());
+    let all: String = std::fs::read_dir(&kept[0]).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+    assert_eq!((kept.len(), all.contains("See [a](first.md)."), all.contains("By hand"), all.contains("Back to [[Alpha]]")), (1, true, true, true), "{all}");
+    // and the page can be written again
+    wiki::page_update(&ws, "Beta", "# Beta\n\nBoth.\n", &o(&c)).unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    assert_eq!(fx.read("wiki/pages/beta.md"), "# Beta\n\nBoth.\n");
+}
+
+#[test]
+fn a_page_another_process_wrote_is_in_the_index() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let c = common::hr();
+    wiki::page_create(&ws, "Delta Plan", "x", None, &o(&c)).unwrap();
+    // a command on this PC does not know of the server's snapshot
+    let entry = json!({"time": "2026-01-05T00:00:00Z", "txn": "t", "tool": "x", "files": [{"path": "wiki/pages/omega.md"}]});
+    fx.write("wiki/pages/omega.md", "# Omega\n");
+    fx.write(".seogo/local/audit.jsonl", &format!("{entry}\n"));
+    assert_eq!(s.unwrap().flush(&ws, PATIENCE)["saved"], 1);
+    let index = fx.read("wiki/index.md");
+    assert!(index.contains("[Omega](pages/omega.md)") && index.contains("[Delta Plan](pages/delta-plan.md)"), "{index}");
+}
+
+#[test]
+fn writes_at_the_same_time_are_all_in_the_index_and_the_log() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    std::thread::scope(|t| {
+        for a in 0..4 {
+            let ws = &ws;
+            t.spawn(move || {
+                let c = common::hr();
+                for b in 0..4 {
+                    wiki::page_create(ws, &format!("Page {a} {b}"), &format!("To [the one before](page-{a}-{}.md).", b + 9), None, &o(&c)).unwrap();
+                }
+            });
+        }
+        let (ws, s) = (&ws, s.as_ref().unwrap());
+        // a move depends on every other page
+        t.spawn(move || {
+            let c = common::hr();
+            for dir in ["one", "two", "one", "two"] {
+                wiki::page_move(ws, "Gamma", &PageMove { dir: Some(dir), ..Default::default() }, &o(&c)).unwrap();
+            }
+        });
+        let saving = t.spawn(move || {
+            for _ in 0..5 {
+                assert_eq!(s.flush(ws, PATIENCE)["ok"], true);
+            }
+        });
+        // while the lines go from the layer into the file they are there once
+        let mut had = 0;
+        while !saving.is_finished() {
+            let log = String::from_utf8(ws.read_file("wiki/log.md").unwrap().unwrap_or_default()).unwrap();
+            let mut made: Vec<&str> = log.lines().filter(|l| l.contains(" create [")).collect();
+            assert!(made.len() >= had, "a line is gone: {log}");
+            had = made.len();
+            made.sort();
+            made.dedup();
+            assert_eq!(made.len(), had, "a line is there twice: {log}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    let shown = wiki::page_get(&ws, "wiki/index").unwrap()["text"].clone();
+    assert_eq!(s.unwrap().flush(&ws, PATIENCE)["ok"], true);
+    let (index, log) = (fx.read("wiki/index.md"), fx.read("wiki/log.md"));
+    assert_eq!(shown, index);
+    assert_eq!((index.matches("[Page ").count(), log.matches("create [Page ").count(), log.matches("# Log").count()), (16, 16, 1), "{index}{log}");
+    assert!(index.contains("(pages/two/gamma.md)") && log.matches("move [Gamma](pages/two/gamma.md)").count() == 4, "{index}{log}");
+    assert!(saver::conflicts(fx.root()).is_empty());
+}
+
+#[test]
+fn a_write_that_cannot_wait_comes_after_those_that_do() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let c = common::hr();
+    wiki::page_update(&ws, "Beta", "# Beta\n\nOne.\n", &o(&c)).unwrap();
+    s.unwrap().close();
+    let v = wiki::page_update(&ws, "Beta", "# Beta\n\nTwo.\n", &o(&c)).unwrap();
+    assert!(v["op"].is_null(), "{v}");
+    assert_eq!(fx.read("wiki/pages/beta.md"), "# Beta\n\nTwo.\n");
+    assert_eq!(fx.read("wiki/log.md").matches("update [Beta]").count(), 2);
+    assert!(saver::conflicts(fx.root()).is_empty());
+}
+
+/// A hook looks at the files: it comes when they are there.
+#[test]
+fn a_hook_runs_when_the_page_is_in_its_file() {
+    let fx = early();
+    let told = fx.dir.path().join("told.txt");
+    let place = told.to_string_lossy().replace('\\', "/");
+    let argv = if cfg!(windows) {
+        json!(["cmd", "/c", format!("echo hook>>{}", place.replace('/', "\\"))])
+    } else {
+        json!(["sh", "-c", format!("echo hook >> '{place}'")])
+    };
+    let (file, text) = local(&fx);
+    std::fs::write(&file, format!("{text}\n[hooks]\non_change = {argv}\n")).unwrap();
+    let (_s, _) = serve(&fx);
+    let (code, v, err) = call(&fx, "wiki_page_create", &page(&fx, "Delta Plan"), &[]);
+    assert_eq!((code, &v["status"]), (0, &json!("accepted")), "{v} {err}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!told.exists(), "before it is saved");
+    call(&fx, "workspace_flush", &json!({}), &[]);
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while !told.exists() {
+        assert!(std::time::Instant::now() < end, "the hook did not run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The per-PC settings of the fixture's workspace.
+fn local(fx: &common::Fx) -> (PathBuf, String) {
+    let name = seogo::local::path(fx.root()).file_name().unwrap().to_owned();
+    let file = fx.dir.path().join("config").join("workspaces").join(name);
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    (file, text)
+}
+
+/// The fixture on a PC whose server answers early.
+fn early() -> common::Fx {
+    let fx = common::fixture();
+    let (file, _) = local(&fx);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[accept]\nmode = \"async\"\n").unwrap();
+    fx
+}
+
+// ---------------------------------------------------------------- killed
+
+const ROOT: &str = "SEOGO_TEST_WIKI_ROOT";
+const POINT: &str = "SEOGO_TEST_WIKI_POINT";
+
+/// The process that is killed. Prints a line for each answer.
+#[test]
+fn killed_child() {
+    let (Ok(root), Ok(point)) = (std::env::var(ROOT), std::env::var(POINT)) else { return };
+    let root = PathBuf::from(root);
+    seogo::local::isolate_state(root.parent().unwrap().join("state"));
+    let (ws, s) = open(&root, true);
+    // the point is reached first by a move, and then by the rounds of saving
+    let (point, at) = point.split_once('@').unwrap();
+    for n in 1..=STEPS {
+        if at == n.to_string() {
+            fault::die_at(point);
+        }
+        step(&ws, n).unwrap();
+        println!("answered {n}");
+    }
+    if point == "answered" {
+        std::process::abort();
+    }
+    fault::die_at(point);
+    s.unwrap().flush(&ws, PATIENCE);
+    // the last points are after the last answer
+    std::thread::sleep(Duration::from_secs(20));
+}
+
+#[test]
+fn a_kill_at_any_point_leaves_the_wiki_of_the_answered_writes() {
+    let points = [
+        "log_half@3",
+        "log_synced@3",
+        "accepted@8",
+        "answered@0",
+        "save_begin@0",
+        "txn_staging@0",
+        "txn_audited@0",
+        "txn_renaming@0",
+        "txn_committed@0",
+        "save_files@0",
+        "save_answers@0",
+        "save_noted@0",
+    ];
+    // what the wiki is after so many writes
+    let fx = common::fixture();
+    let (ws, _) = open(fx.root(), false);
+    let mut want = vec![files(fx.root())];
+    for n in 1..=STEPS {
+        step(&ws, n).unwrap();
+        want.push(files(fx.root()));
+    }
+    for some in points.chunks(4) {
+        std::thread::scope(|t| {
+            for p in some {
+                let want = &want;
+                t.spawn(move || killed_at(p, want));
+            }
+        });
+    }
+}
+
+fn killed_at(point: &str, want: &[BTreeMap<String, String>]) {
+    let fx = common::fixture();
+    let child = |test: &str| {
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", test, "--nocapture", "--test-threads=1"]).env(ROOT, fx.root()).env(POINT, point);
+        c.output().unwrap()
+    };
+    let out = child("killed_child");
+    let said = String::from_utf8_lossy(&out.stdout).to_string();
+    let bad = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success() && !said.contains("panicked") && !bad.contains("panicked"), "{point}: {said}{bad}");
+    let answered = (1..=STEPS).filter(|n| said.contains(&format!("answered {n}\n")) || said.contains(&format!("answered {n}\r"))).count();
+    let out = child("after_the_kill");
+    let after = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{point}: {after}{}", String::from_utf8_lossy(&out.stderr));
+    let count: usize = after.lines().find_map(|l| l.strip_prefix("wiki ")).unwrap().trim().parse().unwrap();
+    assert!(count == answered || (count == answered + 1 && !point.starts_with("log_half")), "{point}: {count} of {answered}");
+    assert_eq!(files(fx.root()), want[count], "{point}");
+}
+
+/// The process after the killed one: it saves what it finds, twice.
+#[test]
+fn after_the_kill() {
+    let (Ok(root), Ok(_)) = (std::env::var(ROOT), std::env::var(POINT)) else { return };
+    let root = PathBuf::from(root);
+    seogo::local::isolate_state(root.parent().unwrap().join("state"));
+    let (ws, s) = open(&root, true);
+    let s = s.unwrap();
+    let seen = wiki::page_list(&ws, None).unwrap();
+    let lines = || -> Vec<String> { wiki::page_get(&ws, "wiki/log").unwrap()["text"].as_str().unwrap().lines().map(String::from).collect() };
+    let mut log = lines();
+    // killed between the files and the note that they are there: until the first
+    // round has asked the audit log, the lines show twice
+    let half = log.len() / 2;
+    if log[..half] == log[half..] {
+        log.truncate(half);
+    }
+    for _ in 0..2 {
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        assert_eq!((&wiki::page_list(&ws, None).unwrap(), &lines()), (&seen, &log));
+    }
+    assert!(saver::conflicts(&root).is_empty() && seogo::txn::leftovers(&root).is_empty());
+    s.stop(&ws, PATIENCE);
+    // a line for each write; a move is one more
+    println!("\nwiki {}", log.iter().filter(|l| l.starts_with("- ")).count());
+}

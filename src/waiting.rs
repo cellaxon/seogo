@@ -19,6 +19,9 @@ pub struct Waiting {
     writes: Vec<Arc<Accept>>,
     /// What waits for each file, oldest first: a write and which of its files.
     files: BTreeMap<String, Vec<(Arc<Accept>, usize)>>,
+    /// Lists being saved: what the file says as soon as it has the lines of these
+    /// writes. They wait a moment longer, and must not be added twice.
+    lists: BTreeMap<String, (Vec<u8>, HashSet<String>)>,
 }
 
 impl Waiting {
@@ -37,6 +40,18 @@ impl Waiting {
             steps.retain(|(w, _)| !ops.contains(&w.op));
             !steps.is_empty()
         });
+        self.lists.retain(|_, (_, of)| !of.iter().all(|o| ops.contains(o)));
+    }
+
+    /// The file will say this when it has the lines of these writes.
+    pub fn saving(&mut self, path: &str, text: Vec<u8>, ops: HashSet<String>) {
+        self.lists.insert(path.into(), (text, ops));
+    }
+
+    /// Whether lines wait for this file: then its text depends on which of them
+    /// are in it.
+    pub fn is_list(&self, path: &str) -> bool {
+        self.steps(path).any(|(_, f)| matches!(f, FileOp::Line { .. }))
     }
 
     pub fn writes(&self) -> &[Arc<Accept>] {
@@ -48,8 +63,8 @@ impl Waiting {
         self.files.contains_key(path)
     }
 
-    fn steps(&self, path: &str) -> impl DoubleEndedIterator<Item = &FileOp> {
-        self.files.get(path).into_iter().flatten().map(|(w, i)| &w.files[*i])
+    fn steps(&self, path: &str) -> impl DoubleEndedIterator<Item = (&str, &FileOp)> {
+        self.files.get(path).into_iter().flatten().map(|(w, i)| (w.op.as_str(), &w.files[*i]))
     }
 
     /// Files that waiting writes change (seogo's own derived ones too).
@@ -62,13 +77,14 @@ impl Waiting {
     pub fn content<E>(&self, path: &str, disk: impl FnOnce() -> Result<Option<Vec<u8>>, E>) -> Result<Option<Vec<u8>>, E> {
         // what is before the last whole text does not matter
         let mut lines = Vec::new();
+        let mut made = false;
         let mut whole = None;
-        for f in self.steps(path).rev() {
+        for (op, f) in self.steps(path).rev() {
             match f {
                 FileOp::Put { after, .. } => whole = Some(Some(after.clone().into_bytes())),
                 FileOp::Remove { .. } => whole = Some(None),
-                FileOp::Line { line, .. } => lines.push(line),
-                FileOp::Derive { .. } => {}
+                FileOp::Line { line, replace, .. } => lines.push((op, line, replace)),
+                FileOp::Derive { .. } => made = true,
             }
             if whole.is_some() {
                 break;
@@ -76,18 +92,33 @@ impl Waiting {
         }
         let mut text = match whole {
             Some(t) => t,
-            None => disk()?,
+            None => {
+                let now = disk()?;
+                if let Some((_, there)) = self.lists.get(path).filter(|(t, _)| now.as_ref() == Some(t)) {
+                    lines.retain(|(op, ..)| !there.contains(*op));
+                }
+                now
+            }
         };
-        for l in lines.into_iter().rev() {
-            add_line(text.get_or_insert_default(), l);
+        if made {
+            // it will be there; a load says what is in it
+            text.get_or_insert_default();
+        }
+        for (_, l, replace) in lines.into_iter().rev() {
+            add_line(text.get_or_insert_default(), l, replace);
         }
         Ok(text)
+    }
+
+    /// Files that seogo makes from the others when it saves.
+    pub fn derived(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().filter(|(_, steps)| steps.iter().any(|(w, i)| matches!(w.files[*i], FileOp::Derive { .. }))).map(|(p, _)| p.as_str())
     }
 
     /// What the oldest waiting write of the whole file started from (its inner
     /// None: no file). As long as the file says this, nobody else changed it.
     pub fn base(&self, path: &str) -> Option<Option<&str>> {
-        self.steps(path).find_map(|f| match f {
+        self.steps(path).find_map(|(_, f)| match f {
             FileOp::Put { before, .. } => Some(before.as_deref()),
             FileOp::Remove { before, .. } => Some(Some(before.as_str())),
             FileOp::Line { .. } | FileOp::Derive { .. } => None,
@@ -95,8 +126,19 @@ impl Waiting {
     }
 }
 
-/// Add a line to a text file, which may lack its last line break.
-pub fn add_line(text: &mut Vec<u8>, line: &str) {
+/// Add a line to a text file, which may lack its last line break, after
+/// changing the lines in `replace`: (as they are, as they are to be).
+pub fn add_line(text: &mut Vec<u8>, line: &str, replace: &[(String, String)]) {
+    if !replace.is_empty() {
+        let mut new = Vec::with_capacity(text.len());
+        for l in text.split_inclusive(|b| *b == b'\n') {
+            let end = l.len() - l.iter().rev().take_while(|b| matches!(b, b'\n' | b'\r')).count();
+            let to = replace.iter().find(|(from, _)| from.as_bytes() == &l[..end]);
+            new.extend(to.map_or(&l[..end], |(_, to)| to.as_bytes()));
+            new.extend(&l[end..]);
+        }
+        *text = new;
+    }
     if text.last().is_some_and(|b| *b != b'\n') {
         text.push(b'\n');
     }
