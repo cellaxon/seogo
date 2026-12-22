@@ -18,6 +18,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   replaced. The write then ends with `conflict` and is taken back completely; before, their text was lost. What
   gap is left is in [write-guarantees.md](docs/write-guarantees.md#what-is-not-guaranteed).
 
+### `seogo call` without a server always leaves its line in the call log
+
+- The line is written after the answer, and a process that ended right then could lose it. The process now waits for
+  its last lines (2 seconds at most). A running server answers as fast as before.
+
 ### The nightly commit and push no longer gets stuck
 
 - `seogo sync` goes on when files have uncommitted changes that seogo did not
