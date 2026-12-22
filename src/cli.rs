@@ -41,9 +41,8 @@ pub fn call(ws: Workspace, tool: &str, mut args: Map<String, Value>, id: Option<
             }
             Reach::Refused { why, hint, .. } if writes => return Ok((true, client::refused(&why, hint))),
             Reach::Silent { sent, why } if writes => {
-                let id = args["request_id"].as_str();
-                let again = id.map(|id| format!("seogo call {tool} --request-id {id} --json ..."));
-                return Ok((true, client::silent(id, again.as_deref(), sent, &why)));
+                let again = |id: &str| format!("seogo call {tool} --request-id {id} --json ...");
+                return Ok((true, client::silent(&args, again, sent, &why)));
             }
             Reach::Refused { why, .. } | Reach::Silent { why, .. } => eprintln!("seogo: no answer from the server ({why}); reading the files directly"),
         }

@@ -73,18 +73,27 @@ command; threads of one process take turns the same way.
   all pages, left out a page another process had just created. Files that
   come from `git pull` or an editor are not in the audit log: their pages are in
   the index from the first page write after they were loaded.
+  One exception: with a sqlite memory store and `sqlite_sync = "idle"`, a server keeps
+  its new memory entries in its own log first and copies them to the database a few seconds
+  later. Two servers that write memory by themselves (two stdio servers without an HTTP server,
+  or one with `--direct`) do not see each other's newest entries until then: the same text can be added twice, an
+  entry the other one just added is `not_found`, and when both change one entry, both new
+  versions stay. Nothing is lost. One HTTP server for all avoids it.
 - **Reads never take it.**
 
-Other locks stay, each inside this one, and are always taken in this order:
+Other locks stay. A process that needs several takes them in this order, so two
+processes never wait for each other:
 
 | Lock | What it is for |
 |---|---|
-| the request number (state folder) | one run per number; taken before the writer lock |
+| `.seogo/local/pending.lock` | one process applies the queue; it holds this while it writes the entries one by one |
+| the request number (state folder) | one run per number |
 | **writer lock** | who may change the workspace |
 | `<memory folder>/.locks/<owner>...lock` | memory writes of earlier versions, which do not know the writer lock |
 | SQLite's own lock | the database file. A server also writes entries it has accepted earlier to it while idle, without the writer lock; rows are merged one by one |
-| `.seogo/local/pending.lock` | one process applies the queue |
-| the instance lock (state folder) | one HTTP server per workspace; it says nothing about who writes |
+
+The instance lock (state folder) is not part of this order: a server takes it once, at its
+start. It allows one HTTP server per workspace and says nothing about who writes.
 
 `seogo migrate` and `seogo export` copy between stores and use the presence lock
 of the store, not this one.

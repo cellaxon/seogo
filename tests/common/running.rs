@@ -161,20 +161,23 @@ pub fn audited(fx: &super::common::Fx, tool: &str) -> usize {
     t.lines().filter(|l| serde_json::from_str::<Value>(l).unwrap()["tool"] == tool).count()
 }
 
-pub fn log(fx: &super::common::Fx, tool: &str) -> Vec<Value> {
+/// The call log lines of one tool, by the time the calls started. A server writes
+/// a line after it has answered, so this waits until there are `n`.
+pub fn log(fx: &super::common::Fx, tool: &str, n: usize) -> Vec<Value> {
     let mut v: Vec<Value> = Vec::new();
-    // lines are written after the answer
-    for _ in 0..100 {
+    for _ in 0..500 {
         v = seogo::calllog::files(&fx.dir.path().join("logs"))
             .iter()
-            .flat_map(|f| std::fs::read_to_string(&f.2).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<Value>>())
+            .flat_map(|f| std::fs::read_to_string(&f.2).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect::<Vec<Value>>())
             .filter(|l: &Value| l["tool"] == tool)
             .collect();
-        if !v.is_empty() {
+        if v.len() >= n {
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    assert!(v.len() >= n, "{n} log lines of {tool}: {v:?}");
+    v.sort_by_key(|l| l["ts"].as_str().unwrap_or_default().to_string());
     v
 }
 

@@ -1530,9 +1530,8 @@ impl Seogo {
             Ok(Reach::Refused { why, hint, .. }) if writes => failed(client::refused(&why, hint)),
             Ok(Reach::Silent { sent, why }) if writes => {
                 silent(Some(std::time::Instant::now()));
-                let id = args["request_id"].as_str();
-                let again = id.map(|id| format!("call {tool} with request_id \"{id}\""));
-                failed(client::silent(id, again.as_deref(), sent, &why))
+                let again = |id: &str| format!("call {tool} with request_id \"{id}\"");
+                failed(client::silent(&args, again, sent, &why))
             }
             Ok(Reach::Silent { why, .. }) => {
                 silent(Some(std::time::Instant::now()));

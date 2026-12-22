@@ -327,14 +327,19 @@ pub fn refused(why: &str, hint: &str) -> String {
 }
 
 /// The answer to a write the server did not answer. `again`: how to send the
-/// request with this number once more.
-pub fn silent(id: Option<&str>, again: Option<&str>, sent: bool, why: &str) -> String {
+/// request with this number once more. A dry run has no number and wrote nothing.
+pub fn silent(args: &Map<String, Value>, again: impl Fn(&str) -> String, sent: bool, why: &str) -> String {
+    if args.get("dry_run") == Some(&json!(true)) {
+        let message = format!("no answer from the server ({why}); this was a dry run, so nothing was written");
+        return json!({"error": {"code": "no_answer", "message": message, "hint": "send the dry run again when the server answers"}}).to_string();
+    }
+    let id = args.get("request_id").and_then(Value::as_str);
     let message = if sent {
         format!("no answer from the server ({why}): it is not known whether this was written")
     } else {
         format!("the server does not answer ({why}); the request was not sent and nothing was written")
     };
-    let hint = match again {
+    let hint = match id.map(again) {
         Some(how) => format!("send exactly the same request with the same number, now or later: {how}; it is never written twice"),
         None => "read the target before you try again".into(),
     };

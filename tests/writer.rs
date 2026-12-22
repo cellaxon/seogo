@@ -53,14 +53,7 @@ impl Mcp {
 
 /// How the last logged call of `tool` with this title arrived: (transport, client).
 fn way(fx: &common::Fx, tool: &str, n: usize) -> (String, String) {
-    let mut l = Vec::new();
-    for _ in 0..100 {
-        l = log(fx, tool);
-        if l.len() >= n {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let l = log(fx, tool, n);
     assert_eq!(l.len(), n, "{l:?}");
     let s = |k: &str| l[n - 1][k].as_str().unwrap_or("").to_string();
     (s("transport"), s("client"))
@@ -136,6 +129,15 @@ fn a_stdio_server_never_writes_around_a_server_that_does_not_answer() {
     let hint = v["error"]["hint"].as_str().unwrap();
     assert!(hint.contains(&id) && !hint.contains("--"), "{v}");
     is(way(&fx, "wiki_page_create", 1), "stdio", "");
+    // a dry run has no number, and wrote nothing
+    let mut dry = page(&fx, "dry");
+    dry["dry_run"] = json!(true);
+    let nothing_written = |(code, v): (i32, Value)| {
+        assert_eq!((code, v["error"]["code"].as_str()), (1, Some("no_answer")), "{v}");
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(message.contains("nothing was written") && !message.contains("not known"), "{v}");
+    };
+    nothing_written(m.call("wiki_page_create", &dry));
     // reads come from the files, and do not wait again
     let t = Instant::now();
     for _ in 0..3 {
@@ -145,6 +147,7 @@ fn a_stdio_server_never_writes_around_a_server_that_does_not_answer() {
     drop(lock);
     // the connection breaks
     let lock = fake(&fx, |_, s| drop(s));
+    nothing_written(m.call("wiki_page_create", &dry));
     let (code, v) = m.call("memory_add", &hr(&fx, json!({"id": "0001", "text": "Cut."})));
     assert_eq!((code, v["error"]["code"].as_str()), (1, Some("no_answer")), "{v}");
     drop(lock);
@@ -314,7 +317,7 @@ fn writes_while_the_server_starts_and_stops_arrive_once() {
             t.spawn(move || write("mcp", &mut |a| stdio.call("wiki_page_create", a))),
         ];
         for i in 0..4 {
-            let through = || log(fx, "wiki_page_create").iter().filter(|l| l["transport"] == "http").count();
+            let through = || log(fx, "wiki_page_create", 0).iter().filter(|l| l["transport"] == "http").count();
             let (before, t) = (through(), Instant::now());
             let (s, _) = serve(fx);
             // until it wrote something, however slow this PC is
@@ -330,7 +333,7 @@ fn writes_while_the_server_starts_and_stops_arrive_once() {
     });
     all_there(&fx, &titles);
     // some were written by the server and some without it
-    let ways: std::collections::BTreeSet<String> = log(&fx, "wiki_page_create").iter().map(|l| l["transport"].as_str().unwrap().to_string()).collect();
+    let ways: std::collections::BTreeSet<String> = log(&fx, "wiki_page_create", 1).iter().map(|l| l["transport"].as_str().unwrap().to_string()).collect();
     assert!(ways.contains("http") && ways.len() > 1, "{ways:?}");
     // a server that starts now knows them all
     let _s = serve(&fx);

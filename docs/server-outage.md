@@ -102,6 +102,9 @@ same call again with.
 - A write waits 50 seconds for its answer (many clients give up after 60), a
   read 20. A read without an answer comes from the files, and so do all reads
   of the next minute.
+- A dry run without an answer is the error `no_answer` too, and says that nothing was written.
+- A write larger than 4 MiB is refused while an HTTP server runs. Make it smaller, or send it with
+  a stdio server started with `--direct`.
 - `seogo serve --direct` never asks the HTTP server.
 
 ## 3. Memory entries that could not be written: the pending queue

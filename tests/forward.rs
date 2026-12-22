@@ -18,7 +18,7 @@ fn calls_go_through_the_server_with_the_same_answers() {
     let approval = call(&fx, "node_end", &gated, &[]);
     assert_eq!((direct.0, refused.0, bad_token.0, approval.0), (0, 1, 1, 0));
     assert!(approval.1["confirmation_required"].is_string(), "{}", approval.1);
-    let direct_log = log(&fx, "node_get");
+    let direct_log = log(&fx, "node_get", 1);
     assert_eq!((direct_log[0]["transport"].as_str(), direct_log[0]["client"].as_str()), (Some("call"), Some("cli")));
 
     let (_s, _) = serve(&fx);
@@ -39,20 +39,20 @@ fn calls_go_through_the_server_with_the_same_answers() {
     let (code, v, err) = call(&fx, "wiki_page_create", &page(&fx, "Through"), &[]);
     assert_eq!(code, 0, "{v} {err}");
     assert!(v["request_id"].as_str().is_some_and(|i| i.len() >= 8), "{v}");
-    let l = log(&fx, "wiki_page_create");
+    let l = log(&fx, "wiki_page_create", 3);
     let l = l.last().unwrap();
     assert_eq!((l["transport"].as_str(), l["client"].as_str(), l["wrote"].as_bool()), (Some("http"), Some("cli"), Some(true)), "{l}");
     assert_eq!(l["seogo"], env!("CARGO_PKG_VERSION"));
     // --direct leaves the server alone
     let (code, _, _) = call(&fx, "wiki_page_create", &page(&fx, "Around"), &["--direct"]);
     assert_eq!(code, 0);
-    assert_eq!(log(&fx, "wiki_page_create").last().unwrap()["transport"], "call");
+    assert_eq!(log(&fx, "wiki_page_create", 4).last().unwrap()["transport"], "call");
 
     // memory add: the same answer shape and source as without a server
     let (code, v, err) = run(&fx, &[ADD, &["Likes tea."]].concat(), "");
     assert_eq!(code, 0, "{v} {err}");
     assert_eq!(v["item"]["source"], "cli:R1:t", "{v}");
-    assert_eq!(log(&fx, "memory_add").last().unwrap()["client"], "cli");
+    assert_eq!(log(&fx, "memory_add", 3).last().unwrap()["client"], "cli");
     let (code, v, _) = run(&fx, &[ADD, &["Likes tea.", "--dry-run"]].concat(), "");
     assert_eq!((code, v["duplicate"].as_bool()), (0, Some(true)), "{v}");
     let (code, _, err) = run(&fx, &[ADD, &["passcode: 1234"]].concat(), "");
@@ -202,11 +202,13 @@ fn a_number_is_remembered_across_restarts_and_for_one_content_only() {
     let (s, _) = serve(&fx);
     let (code, first, _) = call(&fx, "wiki_page_create", &args, &id);
     assert_eq!(code, 0, "{first}");
+    // a server that is killed right after its answer may not have logged it yet
+    log(&fx, "wiki_page_create", 1);
     drop(s);
     let (_s, _) = serve(&fx);
     let (code, v, _) = call(&fx, "wiki_page_create", &args, &id);
     assert_eq!((code, v["repeated"].as_bool(), &v["changed"]), (0, Some(true), &first["changed"]));
-    assert_eq!(log(&fx, "wiki_page_create").last().unwrap()["wrote"], false);
+    assert_eq!(log(&fx, "wiki_page_create", 2).last().unwrap()["wrote"], false);
     let mut other = args.clone();
     other["text"] = json!("Other words.\n");
     let (code, v, _) = call(&fx, "wiki_page_create", &other, &id);
@@ -254,7 +256,7 @@ fn a_large_korean_page_arrives_whole() {
     let title = "\u{d55c}\u{ae00} \u{cabd}";
     let (code, v, err) = call(&fx, "wiki_page_create", &hr(&fx, json!({"title": title, "slug": "large", "text": text})), &[]);
     assert_eq!(code, 0, "{v} {err}");
-    assert_eq!(log(&fx, "wiki_page_create").last().unwrap()["transport"], "http");
+    assert_eq!(log(&fx, "wiki_page_create", 1).last().unwrap()["transport"], "http");
     assert!(fx.read("wiki/pages/large.md").contains(&text));
     let (code, v, _) = call(&fx, "wiki_page_get", &json!({"id": title, "max_bytes": 0}), &[]);
     assert_eq!(code, 0);
@@ -376,7 +378,7 @@ fn a_command_with_another_config_does_not_write_by_the_servers() {
     // the same file by another way is the same config
     let same = fx.root().join("wiki/../seogo.toml");
     assert_eq!(run(&fx, &["--config", same.to_str().unwrap(), "call", "wiki_page_create", "--json", "-"], &args).0, 0);
-    assert_eq!(log(&fx, "wiki_page_create").last().unwrap()["transport"], "http");
+    assert_eq!(log(&fx, "wiki_page_create", 2).last().unwrap()["transport"], "http");
 }
 
 #[test]
@@ -490,4 +492,25 @@ fn very_long_waits_and_very_large_requests_end_with_an_answer() {
     assert_eq!((code, v["error"]["code"].as_str()), (1, Some("server_refused")), "{v}");
     let hint = v["error"]["hint"].as_str().unwrap();
     assert!(hint.contains("--direct") && !hint.contains("Restart"), "{hint}");
+}
+
+/// A dry run has no request number. Without an answer it says that nothing was
+/// written, whether the server hangs or ends in the middle.
+#[test]
+fn a_dry_run_without_an_answer_says_that_nothing_was_written() {
+    let fx = common::fixture();
+    let mut args = page(&fx, "Only a try");
+    args["dry_run"] = json!(true);
+    let held = std::sync::Mutex::new(Vec::new());
+    let check = |(code, v, err): (i32, Value, String)| {
+        assert_eq!(code, 1, "{v} {err}");
+        let message = v["error"]["message"].as_str().unwrap_or_default();
+        assert!(v["error"]["code"] == "no_answer" && message.contains("nothing was written") && !message.contains("not known"), "{v}");
+    };
+    let lock = fake(&fx, move |_, s| held.lock().unwrap().push(s));
+    check(call(&fx, "wiki_page_create", &args, &["--wait", "1"]));
+    drop(lock);
+    let _lock = fake(&fx, |_, s| drop(s));
+    check(call(&fx, "wiki_page_create", &args, &["--wait", "1"]));
+    assert_eq!(audited(&fx, "wiki_page_create"), 0);
 }
