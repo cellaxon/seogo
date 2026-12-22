@@ -14,7 +14,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   every command that writes do so by themselves. What cannot be saved makes `commit` and `sync` end with exit code 1;
   `sync` then stops before the pull.
 - Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.
-- Without the setting nothing changes.
+- Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
+  not change are no longer read again to find a duplicate.
 
 ### The nightly commit and push no longer gets stuck
 
