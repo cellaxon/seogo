@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 mod build;
 mod publish;
 
+use build::Last;
 use publish::Own;
 pub use publish::fresh;
 pub(crate) use publish::{Prepared, Written};
@@ -46,7 +47,15 @@ pub struct Workspace {
     reload: Mutex<()>,
     /// What the last reload read.
     inputs: Mutex<Arc<Inputs>>,
+    /// What the last good reload gave, for one that looks only at the paths
+    /// that changed since. None: the next one checks everything.
+    last: Mutex<Option<Last>>,
     own: Mutex<Own>,
+    /// Files this process wrote since the last check, by relative path; the
+    /// memory folder for memory entries, "" for nobody knows which.
+    wrote: Mutex<std::collections::BTreeSet<String>>,
+    /// Paths the last check looked at on disk.
+    looked: std::sync::atomic::AtomicUsize,
     /// Writes that are answered but not in the files yet. Whatever looks at a
     /// file they change goes through [`Workspace::read_file`] or a load.
     waiting: Mutex<Arc<Waiting>>,
@@ -84,7 +93,10 @@ impl Workspace {
             hold_memory: false,
             reload: Mutex::new(()),
             inputs: Default::default(),
+            last: Default::default(),
             own: Default::default(),
+            wrote: Default::default(),
+            looked: Default::default(),
             waiting: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
@@ -273,6 +285,11 @@ impl Workspace {
 
     pub(crate) fn set_watcher(&self, w: Arc<crate::watch::Watch>) -> bool {
         self.watch.set(w).is_ok()
+    }
+
+    /// Paths whose time and size the last check asked the disk for.
+    pub fn paths_looked_at(&self) -> usize {
+        self.looked.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Files the last reload read from disk (the others had not changed).

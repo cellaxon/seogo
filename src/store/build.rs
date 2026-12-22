@@ -7,14 +7,59 @@ use crate::config::{Config, SourceDef};
 use crate::graph::Graph;
 use crate::inputs::{self, Changes, Inputs};
 use crate::memory::{self, MemoryItem};
+use crate::touched::Touched;
 use crate::util;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// A good reload: what the next one may use again.
+pub(super) struct Last {
+    pub(super) cfg: Arc<Config>,
+    pub(super) inputs: Arc<Inputs>,
+    memories: Arc<Vec<MemoryItem>>,
+    /// The memory store's signature from before it was read.
+    memory: String,
+}
+
+impl Last {
+    pub(super) fn of(s: &Snapshot, memory: String) -> Last {
+        Last { cfg: s.cfg.clone(), inputs: s.inputs.clone(), memories: s.memories.clone(), memory }
+    }
+}
+
+/// What a reload may use from the last one.
+pub(super) struct Reuse {
+    pub(super) touched: Touched,
+    /// The memory entries, when nothing changed there: their folder, if they
+    /// are files.
+    memories: Option<(Arc<Vec<MemoryItem>>, std::path::PathBuf)>,
+}
+
 impl Workspace {
+    /// The memory store's part of the signature.
+    pub(super) fn memory_signature(&self) -> String {
+        self.memory().ok().flatten().map(|m| m.backend.signature()).unwrap_or_default()
+    }
+
+    /// Look at the paths that changed since `last`: (whether any of it is not
+    /// as it was read, the memory signature now, what a reload may use again).
+    pub(super) fn look_at(&self, last: &Last, touched: Touched) -> (bool, String, Reuse) {
+        let files = self.memory().ok().flatten().filter(|m| m.backend.kind() == "markdown");
+        let dir = files.and(last.cfg.memory.as_ref()).map(|m| self.root.join(m.path.trim_end_matches('/')));
+        let same = dir.filter(|d| touched.trusts_folder(d));
+        let memory = if same.is_some() { last.memory.clone() } else { self.memory_signature() };
+        let changed = memory != last.memory || last.inputs.differs(&touched);
+        (changed, memory, Reuse { touched, memories: same.map(|d| (last.memories.clone(), d)) })
+    }
+
     /// Cheap signature of every source the graph depends on.
     pub fn signature(&self, cfg: &Config) -> u64 {
+        self.signature_with(cfg, &self.memory_signature())
+    }
+
+    /// [`Workspace::signature`] with a known part for the memory store.
+    pub(super) fn signature_with(&self, cfg: &Config, memory: &str) -> u64 {
         let mut s = String::new();
         let st = |p: &Path, s: &mut String| {
             let (t, l) = util::stamp(p);
@@ -76,9 +121,7 @@ impl Workspace {
                 }
             }
         }
-        if let Ok(Some(m)) = self.memory() {
-            s.push_str(&m.backend.signature());
-        }
+        s.push_str(memory);
         util::fnv64(s.as_bytes())
     }
 
@@ -103,11 +146,17 @@ impl Workspace {
     }
 
     /// Load everything from disk (unchanged files from the last load), with the
-    /// waiting writes on top.
-    pub(super) fn load(&self, cfg: &Arc<Config>) -> Result<Arc<Snapshot>, String> {
+    /// waiting writes on top. With [`Reuse`] only what changed is looked at.
+    pub(super) fn load(&self, cfg: &Arc<Config>, reuse: Option<Reuse>) -> Result<Arc<Snapshot>, String> {
         let last = lock(&self.inputs).clone();
-        let (r, read) = self.build(cfg, inputs::From::Disk(last, self.waiting_changes()), || {
+        let (touched, memories) = reuse.map_or((None, None), |r| (Some(r.touched), r.memories));
+        let (r, read) = self.build(cfg, inputs::From::Disk(last, self.waiting_changes(), touched), || {
             crate::calllog::phase("load.memory", || {
+                if let Some((all, dir)) = memories
+                    && inputs::keep(&dir)
+                {
+                    return Ok(all);
+                }
                 Ok(Arc::new(match self.memory()? {
                     Some(m) => m.backend.all()?,
                     None => Vec::new(),
