@@ -14,7 +14,13 @@
 //!   from what the last load read plus the new contents ([`Changes`]), by the
 //!   same code and without looking at the other files on disk
 //!   ([`From::Memory`]).
+//!
+//! One check of the workspace, with the reload it may lead to, runs inside
+//! [`look_once`]: each file and folder is looked at once, however many
+//! sources, wiki globs and bundles name it. When a watcher said which paths
+//! changed ([`Touched`]), a reload looks only at those.
 
+use crate::touched::Touched;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -33,11 +39,32 @@ struct Text {
     stamp: (u128, u64),
     /// The same stamp later means the same text (see [`SETTLED`]).
     settled: bool,
+    /// A symbolic link: a change of the file it leads to may be reported
+    /// under another name, or not at all.
+    link: bool,
     text: Result<Arc<str>, String>,
 }
 
 /// (folder, glob, excluded names, folders instead of files)
 type ListKey = (PathBuf, String, String, bool);
+
+/// How a path looked on disk.
+#[derive(Clone, Copy)]
+struct Look {
+    stamp: (u128, u64),
+    /// See [`Text::settled`].
+    settled: bool,
+    file: bool,
+}
+
+/// What was looked at so far inside [`look_once`].
+#[derive(Default)]
+struct Looks {
+    paths: HashMap<PathBuf, Look>,
+    lists: HashMap<ListKey, Vec<PathBuf>>,
+    /// How many paths were looked at on disk.
+    count: usize,
+}
 
 /// Everything one load read.
 #[derive(Default)]
@@ -45,6 +72,10 @@ pub struct Inputs {
     files: HashMap<PathBuf, Text>,
     lists: HashMap<ListKey, Vec<PathBuf>>,
     present: HashMap<PathBuf, bool>,
+    /// Paths whose content came from the changes on top of the disk, and the
+    /// listings as they are on disk where such a path was put in or left out.
+    laid: HashSet<PathBuf>,
+    raw: HashMap<ListKey, Vec<PathBuf>>,
     /// Files read from disk (the others came from the load before).
     pub(crate) read: usize,
 }
@@ -52,8 +83,9 @@ pub struct Inputs {
 /// Where a load reads from.
 pub(crate) enum From {
     /// The files as they are now, with these changes on top; unchanged ones
-    /// from this earlier load.
-    Disk(Arc<Inputs>, Changes),
+    /// from this earlier load. With [`Touched`], what it trusts is taken from
+    /// that load without looking.
+    Disk(Arc<Inputs>, Changes, Option<Touched>),
     /// What this load read, with these changes on top. Only something it
     /// never looked at is read from disk.
     Memory(Arc<Inputs>, Changes),
@@ -69,6 +101,86 @@ struct Load {
 thread_local! {
     static LOAD: RefCell<Option<Load>> = const { RefCell::new(None) };
     static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+    static LOOKS: RefCell<Option<Looks>> = const { RefCell::new(None) };
+}
+
+/// Run `f`, looking at each file and folder on disk only once. What it finds
+/// belongs to one moment: a change after a look is found by the next check,
+/// because the noted time and size are the ones from before it.
+///
+/// Returns also how many paths it looked at.
+pub(crate) fn look_once<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    struct Back(Option<Looks>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            LOOKS.with(|l| *l.borrow_mut() = self.0.take());
+        }
+    }
+    let _back = Back(LOOKS.with(|l| l.borrow_mut().replace(Looks::default())));
+    let r = f();
+    (r, LOOKS.with(|l| l.borrow().as_ref().map_or(0, |l| l.count)))
+}
+
+/// Inside [`look_once`]: look at everything again from here on.
+pub(crate) fn look_again() {
+    LOOKS.with(|l| {
+        if let Some(l) = l.borrow_mut().as_mut() {
+            *l = Looks { count: l.count, ..Default::default() };
+        }
+    });
+}
+
+fn look(path: &Path) -> Look {
+    if let Some(l) = LOOKS.with(|l| l.borrow().as_ref().and_then(|l| l.paths.get(path).copied())) {
+        return l;
+    }
+    let (stamp, file) = crate::util::stamp_now(path);
+    let l = Look { stamp, settled: settled(stamp.0), file };
+    LOOKS.with(|l| {
+        if let Some(l) = l.borrow_mut().as_mut() {
+            l.count += 1;
+        }
+    });
+    note(path, l);
+    l
+}
+
+fn note(path: &Path, look: Look) {
+    LOOKS.with(|l| {
+        if let Some(l) = l.borrow_mut().as_mut() {
+            l.paths.insert(path.to_path_buf(), look);
+        }
+    });
+}
+
+/// [`crate::util::stamp`], from the running check when it looked already.
+pub(crate) fn stamp(path: &Path) -> (u128, u64) {
+    look(path).stamp
+}
+
+/// A listing as it is on disk.
+fn list(key: &ListKey, exclude: &[String]) -> Result<Vec<PathBuf>, String> {
+    if let Some(l) = LOOKS.with(|l| l.borrow().as_ref().and_then(|l| l.lists.get(key).cloned())) {
+        return Ok(l);
+    }
+    if expired() {
+        return Err(EXPIRED.into());
+    }
+    let l = crate::util::walk_glob_now(&key.0, &key.1, exclude, key.3)?;
+    note_list(key, &l);
+    Ok(l)
+}
+
+fn note_list(key: &ListKey, list: &[PathBuf]) {
+    LOOKS.with(|l| {
+        if let Some(l) = l.borrow_mut().as_mut() {
+            l.lists.insert(key.clone(), list.to_vec());
+        }
+    });
+}
+
+fn list_key(root: &Path, glob: &str, exclude: &[String], dirs: bool) -> ListKey {
+    (root.to_path_buf(), glob.to_string(), exclude.join("\0"), dirs)
 }
 
 /// Run a load and return what it read. `derived`: see [`put`].
@@ -80,7 +192,9 @@ pub(crate) fn record<T>(from: From, derived: HashSet<PathBuf>, f: impl FnOnce() 
             LOAD.with(|l| *l.borrow_mut() = None);
         }
     }
-    LOAD.with(|l| *l.borrow_mut() = Some(Load { from, derived, new: Inputs::default() }));
+    let (From::Disk(_, changes, _) | From::Memory(_, changes)) = &from;
+    let new = Inputs { laid: changes.keys().cloned().collect(), ..Default::default() };
+    LOAD.with(|l| *l.borrow_mut() = Some(Load { from, derived, new }));
     let end = End;
     let r = f();
     let new = LOAD.with(|l| l.borrow_mut().take()).map(|l| l.new).unwrap_or_default();
@@ -131,6 +245,14 @@ fn now_nanos() -> u128 {
 }
 
 impl Load {
+    /// The last load, when nothing changed at `path` since.
+    fn trusted(&self, path: &Path) -> Option<&Arc<Inputs>> {
+        match &self.from {
+            From::Disk(last, _, Some(t)) if last.trusts(t, path) => Some(last),
+            _ => None,
+        }
+    }
+
     fn read(&mut self, path: &Path) -> Result<String, String> {
         // made by this load: whatever was known of it before is older
         if self.derived.contains(path)
@@ -138,11 +260,11 @@ impl Load {
         {
             return t.text.clone().map(|t| t.to_string());
         }
-        let (From::Disk(_, changes) | From::Memory(_, changes)) = &self.from;
+        let (From::Disk(_, changes, _) | From::Memory(_, changes)) = &self.from;
         match changes.get(path) {
             Some(Some(b)) => {
                 let text = decode(path, b.clone()).map(Arc::from);
-                self.new.files.insert(path.to_path_buf(), Text { stamp: (now_nanos(), b.len() as u64), settled: false, text: text.clone() });
+                self.new.files.insert(path.to_path_buf(), Text { stamp: (now_nanos(), b.len() as u64), settled: false, link: false, text: text.clone() });
                 return text.map(|t| t.to_string());
             }
             Some(None) => return Err(self.missing(path)),
@@ -157,9 +279,15 @@ impl Load {
                 return Err(self.missing(path));
             }
         }
+        if let Some(t) = self.trusted(path).and_then(|last| last.files.get(path)).filter(|t| t.settled && !t.link).cloned() {
+            // for the signature: what the text belongs to, not what is there now
+            note(path, Look { stamp: t.stamp, settled: true, file: true });
+            self.new.files.insert(path.to_path_buf(), t.clone());
+            return t.text.map(|t| t.to_string());
+        }
         // the stamp before the read: a change in between is seen next time
-        let stamp = crate::util::stamp(path);
-        if let From::Disk(last, _) = &self.from
+        let Look { stamp, settled, .. } = look(path);
+        if let From::Disk(last, ..) = &self.from
             && let Some(t) = last.files.get(path).filter(|t| t.settled && t.stamp == stamp)
         {
             self.new.files.insert(path.to_path_buf(), t.clone());
@@ -170,7 +298,8 @@ impl Load {
         if stamp.1 == u64::MAX {
             self.new.present.insert(path.to_path_buf(), false);
         } else {
-            self.new.files.insert(path.to_path_buf(), Text { stamp, settled: settled(stamp.0), text: r.clone().map(Arc::from) });
+            let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+            self.new.files.insert(path.to_path_buf(), Text { stamp, settled, link, text: r.clone().map(Arc::from) });
         }
         r
     }
@@ -182,31 +311,42 @@ impl Load {
     }
 
     fn is_file(&mut self, path: &Path) -> bool {
-        let (From::Disk(_, changes) | From::Memory(_, changes)) = &self.from;
+        let (From::Disk(_, changes, _) | From::Memory(_, changes)) = &self.from;
         let known = match (changes.get(path), &self.from) {
             (Some(c), _) => Some(c.is_some()),
-            (None, From::Disk(..)) => None,
+            (None, From::Disk(..)) => {
+                let known = self.trusted(path).and_then(|last| last.known_file(path));
+                if known == Some(false) {
+                    note(path, Look { stamp: (0, u64::MAX), settled: false, file: false });
+                }
+                known
+            }
             (None, From::Memory(base, _)) => base.files.contains_key(path).then_some(true).or_else(|| base.present.get(path).copied()),
         };
-        let r = known.unwrap_or_else(|| path.is_file());
+        let r = known.unwrap_or_else(|| look(path).file);
         self.new.present.insert(path.to_path_buf(), r);
         r
     }
 
     fn walk(&mut self, root: &Path, glob: &str, exclude: &[String], dirs: bool) -> Result<Vec<PathBuf>, String> {
-        let key: ListKey = (root.to_path_buf(), glob.to_string(), exclude.join("\0"), dirs);
-        let now = || if expired() { Err(EXPIRED.to_string()) } else { crate::util::walk_glob_now(root, glob, exclude, dirs) };
-        let (known, changes) = match &self.from {
-            From::Disk(_, changes) => (None, changes),
-            From::Memory(base, changes) => (base.lists.get(&key).cloned(), changes),
+        let key = list_key(root, glob, exclude, dirs);
+        let known = match &self.from {
+            From::Disk(last, _, Some(t)) => last.trusted_list(t, &key).cloned().inspect(|l| note_list(&key, l)),
+            From::Disk(..) => None,
+            From::Memory(base, _) => base.lists.get(&key).cloned(),
         };
-        let mut list = match known {
+        let mut all = match known {
             Some(l) => l,
-            None => now()?,
+            None => list(&key, exclude)?,
         };
-        overlay(&mut list, changes, root, glob, exclude, dirs)?;
-        self.new.lists.insert(key, list.clone());
-        Ok(list)
+        let (From::Disk(_, changes, _) | From::Memory(_, changes)) = &self.from;
+        let raw = (!changes.is_empty()).then(|| all.clone());
+        overlay(&mut all, changes, root, glob, exclude, dirs)?;
+        if let Some(raw) = raw.filter(|r| *r != all) {
+            self.new.raw.insert(key.clone(), raw);
+        }
+        self.new.lists.insert(key, all.clone());
+        Ok(all)
     }
 }
 
@@ -248,6 +388,53 @@ impl Inputs {
         self.files.get(path).and_then(|t| t.text.clone().ok())
     }
 
+    fn trusts(&self, t: &Touched, path: &Path) -> bool {
+        t.trusts(path) && !self.laid.contains(path)
+    }
+
+    /// Whether a file was there, as far as it can be told without looking.
+    fn known_file(&self, path: &Path) -> Option<bool> {
+        match self.files.get(path) {
+            Some(t) => (!t.link).then_some(true),
+            // one that was there but not read may be a link
+            None => self.present.get(path).copied().filter(|there| !there),
+        }
+    }
+
+    fn on_disk(&self, key: &ListKey) -> Option<&Vec<PathBuf>> {
+        self.raw.get(key).or_else(|| self.lists.get(key))
+    }
+
+    /// A listing, as it was on disk, that nothing changed since.
+    fn trusted_list(&self, t: &Touched, key: &ListKey) -> Option<&Vec<PathBuf>> {
+        self.on_disk(key).filter(|l| t.trusts_list(&key.0, &key.1, key.3, l))
+    }
+
+    /// The files this load read from disk, as [`crate::touched::name`] writes them.
+    pub(crate) fn names(&self) -> HashSet<String> {
+        self.files.keys().filter(|p| !self.laid.contains(*p)).map(|p| crate::touched::name(p)).collect()
+    }
+
+    /// Something this load read is not on disk as it was: looks at what `t`
+    /// does not trust.
+    pub(crate) fn differs(&self, t: &Touched) -> bool {
+        self.files.iter().any(|(p, f)| (f.link || !self.trusts(t, p)) && !(self.laid.contains(p) && t.trusts(p)) && look(p).stamp != f.stamp)
+            || self.present.iter().any(|(p, there)| {
+                !self.files.contains_key(p) && !(self.laid.contains(p) && t.trusts(p)) && (*there || !self.trusts(t, p)) && look(p).file != *there
+            })
+            || self.lists.keys().any(|k| {
+                self.trusted_list(t, k).is_none() && {
+                    let exclude: Vec<String> = k.2.split('\0').map(String::from).collect();
+                    list(k, &exclude).ok().as_ref() != self.on_disk(k)
+                }
+            })
+    }
+
+    /// Every text under a folder can be used again without looking.
+    fn all_settled(&self, dir: &Path) -> bool {
+        self.files.iter().all(|(p, t)| t.settled || !p.starts_with(dir))
+    }
+
     /// `now` (the bytes on disk, None = no file) is what this load saw. A file
     /// the load never looked at counts as seen: the graph does not use it.
     pub(crate) fn same(&self, path: &Path, now: Option<&[u8]>) -> bool {
@@ -279,8 +466,7 @@ pub(crate) fn read_text(path: &Path) -> Result<String, String> {
 pub(crate) fn walk_glob(root: &Path, glob: &str, exclude: &[String], dirs: bool) -> Result<Vec<PathBuf>, String> {
     match with(|l| l.walk(root, glob, exclude, dirs)) {
         Some(r) => r,
-        None if expired() => Err(EXPIRED.into()),
-        None => crate::util::walk_glob_now(root, glob, exclude, dirs),
+        None => list(&list_key(root, glob, exclude, dirs), exclude),
     }
 }
 
@@ -292,8 +478,24 @@ pub(crate) fn is_derived(path: &Path) -> bool {
 
 /// What such a file will say.
 pub(crate) fn put(path: &Path, text: &str) {
-    let text = Text { stamp: (now_nanos(), text.len() as u64), settled: false, text: Ok(text.into()) };
+    let text = Text { stamp: (now_nanos(), text.len() as u64), settled: false, link: false, text: Ok(text.into()) };
     with(|l| l.new.files.insert(path.to_path_buf(), text));
+}
+
+/// Take over what the last load read under `dir`, in place of reading it.
+/// False when some of it has to be read again.
+pub(crate) fn keep(dir: &Path) -> bool {
+    with(|l| {
+        let From::Disk(last, ..) = &l.from else { return false };
+        if !last.all_settled(dir) {
+            return false;
+        }
+        for (p, t) in last.files.iter().filter(|(p, _)| p.starts_with(dir)) {
+            l.new.files.insert(p.clone(), t.clone());
+        }
+        true
+    })
+    .unwrap_or(false)
 }
 
 /// [`Path::is_file`], as the running load sees it.

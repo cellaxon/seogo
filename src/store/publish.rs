@@ -1,15 +1,22 @@
 //! The snapshot the workspace shows: reads get it, reloads and this process's
 //! own writes replace it.
 
-use super::{Snapshot, Workspace, lock};
+use super::{Last, Snapshot, Workspace, lock};
 use crate::accept_log::{Accept, FileOp};
 use crate::config::Config;
 use crate::inputs::{self, Changes};
 use crate::memory::MemoryItem;
+use crate::touched::{Touched, Watched};
 use crate::waiting::Waiting;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, TryLockError};
 use std::time::Instant;
+
+/// What a watcher saw since the last check: the paths, the folders it watches,
+/// and room to say that everything was checked all the same.
+type Seen<'a> = (&'a BTreeSet<PathBuf>, &'a [(PathBuf, bool)], &'a mut bool);
 
 /// One write of this process: what the files hold now.
 #[derive(Default)]
@@ -95,7 +102,21 @@ impl Workspace {
     /// reads do not wait for it.
     pub fn refresh(&self) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
         let _one = crate::calllog::phase("snapshot.wait", || lock(&self.reload));
-        self.refresh_locked()
+        self.refresh_locked(None)
+    }
+
+    /// [`Workspace::refresh`] when a watcher saw every change since the last
+    /// one: `paths` in the folders `roots`. Only those are looked at. In doubt
+    /// it checks everything, and says so in `all`.
+    pub(crate) fn refresh_paths(
+        &self,
+        paths: &BTreeSet<PathBuf>,
+        roots: &[(PathBuf, bool)],
+        all: &mut bool,
+    ) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+        let _one = crate::calllog::phase("snapshot.wait", || lock(&self.reload));
+        *all = true;
+        self.refresh_locked(Some((paths, roots, all)))
     }
 
     /// [`Workspace::refresh`] for a write: None when another reload runs or
@@ -107,12 +128,36 @@ impl Workspace {
             Err(TryLockError::WouldBlock) => return None,
         };
         inputs::until(Some(until), || {
-            let r = self.refresh_locked();
+            let r = self.refresh_locked(None);
             if inputs::expired() { None } else { Some(r.and_then(|(r, _)| r)) }
         })
     }
 
-    fn refresh_locked(&self) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+    fn refresh_locked(&self, seen: Option<Seen>) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+        // the check and the reload look at each file once
+        let (r, looked) = inputs::look_once(|| self.refresh_looking(seen));
+        self.looked.store(looked, Ordering::SeqCst);
+        r
+    }
+
+    /// What of the last reload still counts, when that can be told from what
+    /// a watcher saw and this process wrote.
+    fn touched(
+        &self,
+        last: Option<&Last>,
+        cfg: &Arc<Config>,
+        wrote: &BTreeSet<String>,
+        paths: &BTreeSet<PathBuf>,
+        roots: &[(PathBuf, bool)],
+    ) -> Option<Touched> {
+        let last = last.filter(|l| Arc::ptr_eq(&l.cfg, cfg))?;
+        if wrote.contains("") || !matches!(lock(&self.cache).as_ref(), Some((_, Ok(_)))) {
+            return None;
+        }
+        Touched::new(Watched::new(roots)?, &last.inputs, paths.iter(), wrote.iter().map(|p| self.root.join(p)))
+    }
+
+    fn refresh_looking(&self, seen: Option<Seen>) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
         /// The reload is over, also when it fails or panics.
         struct End<'a>(&'a Workspace);
         impl Drop for End<'_> {
@@ -123,6 +168,9 @@ impl Workspace {
         // after seogo's own write, reload even when mtime and size look the
         // same; a write after this point sets the flag again
         let forced = self.self_dirty.swap(false, Ordering::SeqCst);
+        let wrote = std::mem::take(&mut *lock(&self.wrote));
+        // back in place only when this check ends well
+        let last = lock(&self.last).take();
         let from = {
             let mut own = lock(&self.own);
             own.reload_from = Some(own.seq);
@@ -130,30 +178,75 @@ impl Workspace {
         };
         let _end = End(self);
         self.look_at_log();
+        // from before the memory entries are read: one more by then only makes
+        // the next reload read them again
+        let waited = self.waiting_ops();
         let cfg = crate::calllog::phase("snapshot.config", || self.config())?;
-        let sig = crate::calllog::phase("snapshot.signature", || self.signature(&cfg));
+        if let Some((paths, roots, all)) = seen
+            // written, and nobody said what: look at everything
+            && (!forced || !wrote.is_empty())
+            && let Some(touched) = self.touched(last.as_ref(), &cfg, &wrote, paths, roots)
+            && let Some(old) = &last
+        {
+            *all = false;
+            let (changed, memory, reuse) = crate::calllog::phase("snapshot.paths", || self.look_at(old, touched, &waited));
+            if !changed
+                && !forced
+                && let Some((_, r)) = lock(&self.cache).as_ref()
+            {
+                let r = r.clone();
+                *lock(&self.last) = last;
+                return Ok((r, false));
+            }
+            #[cfg(feature = "fault-injection")]
+            self.test_delay(false);
+            if let Ok(s) = crate::calllog::phase("snapshot.reload", || self.load(&cfg, Some(reuse))) {
+                // of what the snapshot was made from: a change nobody
+                // reported makes the next full check reload
+                let sig = crate::calllog::phase("snapshot.signature", || self.signature_with(&cfg, &memory));
+                #[cfg(feature = "fault-injection")]
+                self.test_delay(true);
+                *lock(&self.last) = Some(Last::of(&s, memory, waited));
+                return Ok((self.publish_reload(&cfg, sig, Ok(s), from), true));
+            }
+            // whatever is wrong is said by a reload that looks at everything
+            *all = true;
+            inputs::look_again();
+        }
+        let (sig, memory) = crate::calllog::phase("snapshot.signature", || {
+            let memory = self.memory_signature();
+            (self.signature_with(&cfg, &memory), memory)
+        });
         if !forced
             && !inputs::expired()
             && let Some((s, r)) = lock(&self.cache).as_ref()
             && *s == sig
         {
-            return Ok((r.clone(), false));
+            let r = r.clone();
+            *lock(&self.last) = last;
+            return Ok((r, false));
         }
         #[cfg(feature = "fault-injection")]
-        if let Some(w) = self.watch.get() {
-            w.test_delay(false);
-        }
-        let r = crate::calllog::phase("snapshot.reload", || self.load(&cfg));
+        self.test_delay(false);
+        let r = crate::calllog::phase("snapshot.reload", || self.load(&cfg, None));
         if inputs::expired() {
             // cut short: what was read is not the workspace
             self.self_dirty.store(true, Ordering::SeqCst);
             return Err("the reload was cut short".into());
         }
         #[cfg(feature = "fault-injection")]
-        if let Some(w) = self.watch.get() {
-            w.test_delay(true);
+        self.test_delay(true);
+        if let Ok(s) = &r {
+            *lock(&self.last) = Some(Last::of(s, memory, waited));
         }
         Ok((self.publish_reload(&cfg, sig, r, from), true))
+    }
+
+    #[cfg(feature = "fault-injection")]
+    fn test_delay(&self, end: bool) {
+        if let Some(w) = self.watch.get() {
+            w.test_delay(end);
+        }
     }
 
     /// Put a reload in place. Writes this process made while it ran (after
@@ -166,7 +259,7 @@ impl Workspace {
             let (upto, files, memories) = {
                 let own = lock(&self.own);
                 let late = || own.between(from, own.published);
-                let files: std::collections::BTreeSet<String> = late().flat_map(|w| w.files.iter().map(|(p, _)| p).chain(&w.accepted).cloned()).collect();
+                let files: BTreeSet<String> = late().flat_map(|w| w.files.iter().map(|(p, _)| p).chain(&w.accepted).cloned()).collect();
                 (own.published, files, late().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
             };
             if upto > from {
@@ -180,7 +273,10 @@ impl Workspace {
                         self.view(s, cfg, now, &memories)
                     }
                     // it may have seen half of a write
-                    Err(_) => self.load(cfg),
+                    Err(_) => {
+                        inputs::look_again();
+                        self.load(cfg, None)
+                    }
                 };
                 from = upto;
             }
@@ -302,6 +398,15 @@ impl Workspace {
     /// Keep a write of this process in memory, so that no reload that misses it
     /// takes it away. Reads do not have it yet. Returns its number.
     pub(crate) fn note_write(&self, w: Written) -> u64 {
+        {
+            let mut wrote = lock(&self.wrote);
+            wrote.extend(w.files.iter().map(|(p, _)| p.clone()));
+            if !w.memories.is_empty()
+                && let Ok(cfg) = self.config()
+            {
+                wrote.extend(cfg.memory.as_ref().map(|m| m.path.trim_end_matches('/').to_string()));
+            }
+        }
         let seq = {
             let mut own = lock(&self.own);
             own.seq += 1;
@@ -504,14 +609,21 @@ impl Workspace {
 
     /// Have the files checked again soon (after a write that failed midway).
     pub(crate) fn recheck(&self) {
+        self.wrote_somewhere();
         self.self_dirty.store(true, Ordering::SeqCst);
         self.check_files_soon();
+    }
+
+    /// Files changed and nobody says which: the next check looks at everything.
+    fn wrote_somewhere(&self) {
+        lock(&self.wrote).insert(String::new());
     }
 
     /// After a command changed files (sync, migrate): the next snapshot checks
     /// the sources. With a watcher the check runs now. Write tools use
     /// [`Workspace::wrote`] instead, which waits for no reload.
     pub fn invalidate(&self) {
+        self.wrote_somewhere();
         self.self_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
         if self.watch.get().is_some_and(|w| w.active()) {
             let _ = self.refresh();
