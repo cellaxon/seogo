@@ -980,6 +980,9 @@ pub fn doctor(ws: &Workspace) -> Value {
             if !dups.is_empty() {
                 items.push(item("duplicate ids", "warn", format!("{}; give each section its own anchor", dups.join("; "))));
             }
+            for w in c["large_bundles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                items.push(item("bundle size", "warn", w));
+            }
         }
         Err(e) => items.push(item("workspace", "error", e)),
     }

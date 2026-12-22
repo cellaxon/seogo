@@ -1,6 +1,6 @@
 //! Context bundles: one Markdown text with everything a session needs.
 
-use crate::config::{BundleDef, CaseDef, Config};
+use crate::config::{BundleDef, CaseDef, Config, OnDemand};
 use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
 use crate::util;
@@ -34,10 +34,109 @@ pub fn check_wrap(bundles: &[BundleDef]) -> Result<(), String> {
 }
 
 pub fn render(cfg: &Config, g: &Graph, req: &Request) -> Result<String, String> {
+    render_marked(cfg, g, req).map(|r| r.text)
+}
+
+/// What a stretch of a bundle's text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Part {
+    /// Rule sections.
+    Rules,
+    /// The target's own doc.
+    Target,
+    /// Files shown in pick mode.
+    PickDocs,
+    /// Member docs, with their headings.
+    Docs,
+    /// Active memories.
+    Memories,
+    /// The lines that name rules and docs to read when needed.
+    OnDemand,
+    /// Member headings, the member table, `intro` and `footer`.
+    Layout,
+}
+
+impl Part {
+    pub const ALL: [Part; 7] = [Part::Rules, Part::Target, Part::PickDocs, Part::Docs, Part::Memories, Part::OnDemand, Part::Layout];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Part::Rules => "rules",
+            Part::Target => "target",
+            Part::PickDocs => "pick_docs",
+            Part::Docs => "docs",
+            Part::Memories => "memories",
+            Part::OnDemand => "on_demand",
+            Part::Layout => "layout",
+        }
+    }
+}
+
+/// From byte `at` up to the next mark, the text is `part` (so the marks
+/// always add up to the whole text).
+#[derive(Debug, Clone)]
+pub struct Mark {
+    pub at: usize,
+    pub part: Part,
+    /// The rule or doc ("" when the part has only one).
+    pub name: String,
+    /// The member (graph index) it belongs to.
+    pub member: Option<usize>,
+}
+
+/// A bundle's text and what its stretches are.
+#[derive(Default)]
+pub struct Rendered {
+    pub text: String,
+    pub marks: Vec<Mark>,
+}
+
+impl Rendered {
+    fn mark(&mut self, part: Part, name: &str, member: Option<usize>) {
+        self.marks.push(Mark { at: self.text.len(), part, name: name.to_string(), member });
+    }
+
+    /// Blocks separated by a blank line; the separator counts for the block before it.
+    fn block(&mut self, part: Part, name: &str, member: Option<usize>, text: &str) {
+        if !self.marks.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.mark(part, name, member);
+        self.text.push_str(text);
+    }
+
+    /// End with exactly one line feed.
+    fn end_line(&mut self) {
+        self.text.truncate(self.text.trim_end_matches('\n').len());
+        for m in &mut self.marks {
+            m.at = m.at.min(self.text.len());
+        }
+        self.text.push('\n');
+    }
+
+    fn append(&mut self, other: Rendered) {
+        let base = self.text.len();
+        self.text.push_str(&other.text);
+        self.marks.extend(other.marks.into_iter().map(|m| Mark { at: m.at + base, ..m }));
+    }
+
+    /// Each mark with its stretch of the text.
+    pub fn stretches(&self) -> impl Iterator<Item = (&Mark, &str)> {
+        self.marks.iter().enumerate().map(|(k, m)| (m, &self.text[m.at..self.marks.get(k + 1).map_or(self.text.len(), |n| n.at)]))
+    }
+}
+
+/// The `warn_bytes` that counts for a target.
+pub fn warn_bytes(cfg: &Config, g: &Graph, name: &str, t: usize) -> Result<Option<usize>, String> {
+    let b = find(cfg, name)?;
+    Ok(pick_case(b, &g.nodes[t])?.warn_bytes.or(b.warn_bytes))
+}
+
+pub fn render_marked(cfg: &Config, g: &Graph, req: &Request) -> Result<Rendered, String> {
     render_depth(cfg, g, req, 0)
 }
 
-fn render_depth(cfg: &Config, g: &Graph, req: &Request, depth: usize) -> Result<String, String> {
+fn render_depth(cfg: &Config, g: &Graph, req: &Request, depth: usize) -> Result<Rendered, String> {
     if depth > cfg.bundles.len() {
         return Err(format!("bundle {}: wrap loop", req.name));
     }
@@ -45,14 +144,17 @@ fn render_depth(cfg: &Config, g: &Graph, req: &Request, depth: usize) -> Result<
     let t = resolve(g, req.target, std::slice::from_ref(&b.target))?;
     let case = pick_case(b, &g.nodes[t])?;
     if let Some(inner) = &b.wrap {
-        let rules = rules_text(g, case)?;
-        let inner_out = render_depth(cfg, g, &Request { name: inner, ..*req }, depth + 1)?;
-        return Ok(if rules.is_empty() { inner_out } else { format!("{rules}\n{inner_out}") });
+        let mut out = rules_text(g, case)?;
+        if !out.text.is_empty() {
+            out.text.push('\n');
+        }
+        out.append(render_depth(cfg, g, &Request { name: inner, ..*req }, depth + 1)?);
+        return Ok(out);
     }
     render_case(cfg, g, t, case, req)
 }
 
-fn find<'a>(cfg: &'a Config, name: &str) -> Result<&'a BundleDef, String> {
+pub fn find<'a>(cfg: &'a Config, name: &str) -> Result<&'a BundleDef, String> {
     cfg.bundles.iter().find(|b| b.name == name).ok_or_else(|| {
         let names: Vec<&str> = cfg.bundles.iter().map(|b| b.name.as_str()).collect();
         format!("unknown bundle {name} (known: {})", names.join(", "))
@@ -173,18 +275,75 @@ fn pick_case<'a>(b: &'a BundleDef, target: &Node) -> Result<&'a CaseDef, String>
     Err(format!("bundle {}: no case for {} {}", b.name, target.ty, target.id))
 }
 
-fn rules_text(g: &Graph, case: &CaseDef) -> Result<String, String> {
-    let mut parts = Vec::new();
+fn rules_text(g: &Graph, case: &CaseDef) -> Result<Rendered, String> {
+    let find = |r: &str| match g.node(&case.rule_type, r) {
+        Some(i) => Ok(i),
+        None => resolve(g, r, std::slice::from_ref(&case.rule_type)),
+    };
+    let mut out = Rendered::default();
     for r in &case.rules {
-        let i = match g.node(&case.rule_type, r) {
-            Some(i) => i,
-            None => resolve(g, r, std::slice::from_ref(&case.rule_type))?,
-        };
-        if let Some(d) = g.nodes[i].docs.first() {
-            parts.push(d.text.trim_end_matches('\n').to_string());
+        let n = &g.nodes[find(r)?];
+        if let Some(d) = n.docs.first() {
+            out.block(Part::Rules, &n.id, None, d.text.trim_end_matches('\n'));
         }
     }
-    Ok(if parts.is_empty() { String::new() } else { parts.join("\n\n") + "\n" })
+    let mut lines = String::new();
+    for r in &case.rules_on_demand {
+        let n = &g.nodes[find(&r.name)?];
+        if let Some(d) = n.docs.first() {
+            let title = Some(n.get_str("heading")).filter(|h| !h.is_empty()).unwrap_or_else(|| n.label.clone());
+            lines.push_str(&on_demand_line(&title, r, n, &d.name, &d.text));
+        }
+    }
+    if !lines.is_empty() {
+        out.block(Part::OnDemand, "", None, &format!("{ON_DEMAND_INTRO}{lines}"));
+    }
+    if !out.marks.is_empty() {
+        out.text.push('\n');
+    }
+    Ok(out)
+}
+
+const ON_DEMAND_INTRO: &str = "## Read when needed\n\nThese rules count too, but only their titles are here. Read a rule before you do what it is about (command line: `seogo get <id> --type <type> --docs <doc>`).\n";
+
+/// Longest first line shown for a text without an `about` (characters).
+const ABOUT_CHARS: usize = 120;
+
+/// `- title: about. Read: node_get(...)`.
+fn on_demand_line(title: &str, d: &OnDemand, n: &Node, doc: &str, text: &str) -> String {
+    let about = match &d.about {
+        Some(a) => a.split_whitespace().collect::<Vec<_>>().join(" "),
+        None => first_line(text),
+    };
+    let about = if about.is_empty() { String::new() } else { format!(": {about}") };
+    let q = |s: &str| serde_json::Value::from(s).to_string();
+    format!("\n- {title}{about} Read: `node_get(id={}, type={}, docs=[{}])`", q(&n.id), q(&n.ty), q(doc))
+}
+
+/// The first line of a text that says something: no heading, table, code
+/// fence, comment or rule; without list and quote marks.
+fn first_line(text: &str) -> String {
+    let mut fence = false;
+    for line in text.lines() {
+        let l = line.trim();
+        if l.starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        if fence || l.starts_with(['#', '|']) || l.starts_with("<!--") || l.starts_with("---") {
+            continue;
+        }
+        let l = l.trim_start_matches(['>', ' ']);
+        let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).unwrap_or(l).trim();
+        if l.is_empty() {
+            continue;
+        }
+        return match l.char_indices().nth(ABOUT_CHARS) {
+            Some((i, _)) => format!("{}...", l[..i].trim_end()),
+            None => l.to_string(),
+        };
+    }
+    String::new()
 }
 
 /// Members of a target for a case (before `people` selection).
@@ -222,7 +381,7 @@ pub fn members(g: &Graph, t: usize, case: &CaseDef) -> Result<Vec<usize>, String
     Ok(out.into_iter().filter(|i| g.nodes[*i].matches(&f)).collect())
 }
 
-fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request) -> Result<String, String> {
+fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request) -> Result<Rendered, String> {
     let target = &g.nodes[t];
     let all = members(g, t, case)?;
     if !case.consistent_with.is_empty() {
@@ -253,12 +412,15 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
     let types: Vec<String> = all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect();
     let chosen: Vec<usize> = if req.people.is_empty() {
         if case.pick {
-            let mut out = vec![target_text.trim_end_matches('\n').to_string()];
+            let mut out = Rendered::default();
+            out.block(Part::Target, "", None, target_text.trim_end_matches('\n'));
             for p in &case.pick_docs {
-                out.push(format!("# {p}\n\n{}", g.files.get(p).map(|s| s.trim_end_matches('\n')).unwrap_or("(missing)")));
+                out.block(Part::PickDocs, p, None, &format!("# {p}\n\n{}", g.files.get(p).map(|s| s.trim_end_matches('\n')).unwrap_or("(missing)")));
             }
-            out.push(format!("<!-- {} members available. Call bundle again with people=[...] to load the chosen ones. -->", all.len()));
-            return Ok(out.join("\n\n") + "\n");
+            let more = format!("<!-- {} members available. Call bundle again with people=[...] to load the chosen ones. -->", all.len());
+            out.block(Part::Layout, "", None, &more);
+            out.text.push('\n');
+            return Ok(out);
         }
         all.clone()
     } else {
@@ -276,16 +438,18 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
     };
     let mut docs = case.docs.clone();
     for inc in req.include {
-        if !case.optional_docs.contains(inc) {
-            return Err(format!("include {inc} not allowed here (allowed: {})", case.optional_docs.join(", ")));
+        let named = || case.docs_on_demand.iter().map(|d| &d.name);
+        if !case.optional_docs.contains(inc) && !named().any(|d| d == inc) {
+            let allowed: Vec<&str> = case.optional_docs.iter().chain(named()).map(String::as_str).collect();
+            return Err(format!("include {inc} not allowed here (allowed: {})", allowed.join(", ")));
         }
         if !docs.contains(inc) {
             docs.push(inc.clone());
         }
     }
-    let mut parts: Vec<String> = Vec::new();
+    let mut body = Rendered::default();
     if !case.intro.is_empty() {
-        parts.push(case.intro.clone());
+        body.block(Part::Layout, "", None, &case.intro);
     }
     if case.summary {
         let mut s = String::from("| member | id | lead/status |\n|---|---|---|");
@@ -293,20 +457,33 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
             let n = &g.nodes[i];
             s.push_str(&format!("\n| {} | {} | {} |", n.label, n.id, n.get_str("status")));
         }
-        parts.push(s);
+        body.block(Part::Layout, "", None, &s);
     }
     let mem_type = cfg.memory.as_ref().map(|m| (m.node_type.clone(), m.owner_relation.clone()));
     for &i in &chosen {
         let n = &g.nodes[i];
-        parts.push(n.render_maps(&case.item_heading, &cfg.maps));
-        for d in &docs {
+        body.block(Part::Layout, "", Some(i), &n.render_maps(&case.item_heading, &cfg.maps));
+        let find_doc = |d: &str| {
             let doc = n.doc(d);
             if case.require_docs && doc.is_none_or(|x| util::is_blank(&x.text)) {
                 return Err(format!("{}: {d} missing or empty", n.label));
             }
-            let Some(doc) = doc else { continue };
-            parts.push(util::render_template(&case.doc_heading, |k| if k == "doc" { Some(d.clone()) } else { n.get(k).map(|v| util::value_str(&v)) }));
-            parts.push(doc.text.clone());
+            Ok(doc)
+        };
+        for d in &docs {
+            let Some(doc) = find_doc(d)? else { continue };
+            let heading = util::render_template(&case.doc_heading, |k| if k == "doc" { Some(d.clone()) } else { n.get(k).map(|v| util::value_str(&v)) });
+            body.block(Part::Docs, d, Some(i), &heading);
+            body.block(Part::Docs, d, Some(i), &doc.text);
+        }
+        let mut lines = String::new();
+        for d in case.docs_on_demand.iter().filter(|d| !docs.contains(&d.name)) {
+            if let Some(doc) = find_doc(&d.name)? {
+                lines.push_str(&on_demand_line(&d.name, d, n, &d.name, &doc.text));
+            }
+        }
+        if !lines.is_empty() {
+            body.block(Part::OnDemand, "", Some(i), &format!("## Read when needed\n{lines}"));
         }
         if case.memories
             && let Some((mt, rel)) = &mem_type
@@ -331,16 +508,21 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
                     let tags: Vec<String> = tags.iter().map(util::value_str).collect();
                     s.push_str(&format!("\n- {} {} [{}] ({})", m.get_str("date"), m.doc("text").map(|d| d.text.as_str()).unwrap_or(""), tags.join(","), m.id));
                 }
-                parts.push(s);
+                body.block(Part::Memories, "", Some(i), &s);
             }
         }
     }
-    let body = parts.join("\n\n").trim_end_matches('\n').to_string() + "\n";
-    let mut out = format!("{target_text}\n{body}");
+    body.end_line();
+    let mut out = Rendered::default();
+    out.mark(Part::Target, "", None);
+    out.text = target_text;
+    out.text.push('\n');
+    out.append(body);
     if !case.footer.is_empty() {
-        out.push('\n');
-        out.push_str(&case.footer);
-        out.push('\n');
+        out.mark(Part::Layout, "", None);
+        out.text.push('\n');
+        out.text.push_str(&case.footer);
+        out.text.push('\n');
     }
     Ok(out)
 }

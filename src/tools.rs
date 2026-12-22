@@ -266,6 +266,103 @@ pub fn bundle_with(ws: &Workspace, req: &bundle::Request) -> Result<String, Stri
     crate::calllog::phase("bundle.render", || bundle::render(&s.cfg, &s.graph, req))
 }
 
+/// Bytes and characters (Korean text has 3 bytes per character).
+#[derive(Default, Clone, Copy)]
+struct Size {
+    bytes: usize,
+    chars: usize,
+}
+
+impl Size {
+    fn add(&mut self, text: &str) {
+        self.bytes += text.len();
+        self.chars += text.chars().count();
+    }
+}
+
+/// Sizes by key, in the order the keys first came.
+fn sum_by<'a, K: PartialEq>(items: impl Iterator<Item = (K, &'a str)>) -> Vec<(K, Size)> {
+    let mut out: Vec<(K, Size)> = Vec::new();
+    for (k, text) in items {
+        let at = out.iter().position(|(x, _)| *x == k).unwrap_or_else(|| {
+            out.push((k, Size::default()));
+            out.len() - 1
+        });
+        out[at].1.add(text);
+    }
+    out
+}
+
+/// How large one bundle text is and what takes the room. The `parts` add up
+/// to the whole. With `detail`, also each rule and doc, and each member.
+fn size_json(g: &Graph, t: usize, r: &bundle::Rendered, warn: Option<usize>, detail: bool) -> Value {
+    let by_part = sum_by(r.stretches().map(|(m, s)| (m.part, s)));
+    let parts: Vec<Value> = bundle::Part::ALL
+        .iter()
+        .filter_map(|p| by_part.iter().find(|(x, _)| x == p))
+        .map(|(p, s)| {
+            let mut v = json!({"part": p.name(), "bytes": s.bytes, "chars": s.chars});
+            let items = sum_by(r.stretches().filter(|(m, _)| m.part == *p && !m.name.is_empty()).map(|(m, s)| (m.name.as_str(), s)));
+            if detail && !items.is_empty() {
+                v["items"] = items.iter().map(|(n, s)| json!({"name": n, "bytes": s.bytes, "chars": s.chars})).collect();
+            }
+            v
+        })
+        .collect();
+    let n = &g.nodes[t];
+    let mut v = json!({"id": n.id, "label": n.label, "bytes": r.text.len(), "chars": r.text.chars().count(), "parts": parts});
+    if let Some(w) = warn {
+        v["warn_bytes"] = json!(w);
+        v["over"] = json!(r.text.len() > w);
+    }
+    let members = sum_by(r.stretches().filter_map(|(m, s)| m.member.map(|i| (i, s))));
+    if detail && !members.is_empty() {
+        v["members"] = members.iter().map(|(i, s)| json!({"id": g.nodes[*i].id, "label": g.nodes[*i].label, "bytes": s.bytes, "chars": s.chars})).collect();
+    }
+    v
+}
+
+/// Sizes of a bundle: of one target in detail, or (no `target`) of every
+/// target the bundle has a case for.
+pub fn bundle_sizes(ws: &Workspace, name: &str, target: Option<&str>, req: &bundle::Request) -> Result<Value, String> {
+    let s = snap(ws)?;
+    let g = &s.graph;
+    let ty = bundle::find(&s.cfg, name)?.target.clone();
+    let size = |t: usize, detail: bool| -> Result<Value, String> {
+        let r = bundle::render_marked(&s.cfg, g, &bundle::Request { name, target: &g.nodes[t].id, ..*req })?;
+        Ok(size_json(g, t, &r, bundle::warn_bytes(&s.cfg, g, name, t)?, detail))
+    };
+    let targets = match target {
+        Some(t) => vec![size(bundle::resolve(g, t, std::slice::from_ref(&ty))?, true)?],
+        None => g
+            .of_type(&ty)
+            .filter_map(|(i, n)| match size(i, false) {
+                Ok(v) => Some(v),
+                Err(e) if e.contains("no case for") => None,
+                Err(e) => Some(json!({"id": n.id, "label": n.label, "error": e})),
+            })
+            .collect(),
+    };
+    Ok(json!({"bundle": name, "targets": targets}))
+}
+
+/// The warning for a bundle text over its `warn_bytes`: how large, and the
+/// parts that take the most.
+fn large_bundle(name: &str, n: &crate::graph::Node, r: &bundle::Rendered, warn: usize) -> String {
+    let mut parts = sum_by(r.stretches().map(|(m, s)| (m.part, s)));
+    parts.sort_by_key(|(_, s)| std::cmp::Reverse(s.bytes));
+    let top: Vec<String> = parts.iter().take(3).map(|(p, s)| format!("{} {}", p.name(), s.bytes)).collect();
+    format!(
+        "bundle {name} {} ({}): {} bytes ({} characters), more than warn_bytes = {warn}; most of it: {}. `seogo bundle {name} {} --size` shows every part",
+        n.id,
+        n.label,
+        r.text.len(),
+        r.text.chars().count(),
+        top.join(", "),
+        n.id
+    )
+}
+
 /// Longest a git question in `check` may take (git normally answers in milliseconds).
 const CHECK_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -280,14 +377,22 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             errors.push(format!("{rel} {}: {e}", g.nodes[*i].id));
         }
     }
-    // every bundle on every target must render
+    // every bundle on every target must render; a text over its `warn_bytes` is a warning
+    let mut large: Vec<String> = Vec::new();
     crate::calllog::phase("check.bundles", || {
         for b in &s.cfg.bundles {
-            for (_, n) in g.of_type(&b.target) {
-                if let Err(e) = bundle::render(&s.cfg, g, &bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[], recent_memories: None })
-                    && !e.contains("no case for")
-                {
-                    errors.push(format!("bundle {} {}: {e}", b.name, n.id));
+            for (i, n) in g.of_type(&b.target) {
+                let req = bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[], recent_memories: None };
+                match bundle::render_marked(&s.cfg, g, &req) {
+                    Ok(r) => {
+                        if let Ok(Some(warn)) = bundle::warn_bytes(&s.cfg, g, &b.name, i)
+                            && r.text.len() > warn
+                        {
+                            large.push(large_bundle(&b.name, n, &r, warn));
+                        }
+                    }
+                    Err(e) if e.contains("no case for") => {}
+                    Err(e) => errors.push(format!("bundle {} {}: {e}", b.name, n.id)),
                 }
             }
         }
@@ -299,6 +404,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     errors.sort();
     let mut warnings = g.warnings.clone();
+    warnings.extend(large.iter().cloned());
     let local = crate::local::path(&ws.root);
     if s.cfg.schema_version.is_none() {
         warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));
@@ -370,6 +476,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     if !conflicts.is_empty() {
         out["memory_conflicts"] = json!(conflicts);
+    }
+    if !large.is_empty() {
+        out["large_bundles"] = json!(large);
     }
     Ok(out)
 }

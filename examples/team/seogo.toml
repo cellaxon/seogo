@@ -168,8 +168,11 @@ name = "session"
 description = "Room rules followed by the room bundle"
 target = "room"
 wrap = "room"
+warn_bytes = 40000              # `seogo check` warns when a room's text grows past this
 [[bundles.cases]]
 rules = ["Room etiquette", "Memory"]
+# Only named in the text, with the call that reads them (`seogo bundle session --size` shows what it saves).
+rules_on_demand = [{ name = "Photos", about = "Before you use or change a photo of a person." }]
 
 # ---------------------------------------------------------------- memory
 

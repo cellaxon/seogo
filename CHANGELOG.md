@@ -4,6 +4,20 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### See how large a bundle is, and keep it small
+
+- `seogo bundle <name> [target] --size` prints the size of one target's text, or
+  of every target's, in bytes and characters, split into rules, the target's
+  doc, member docs, memories and the rest. `context_bundle` has `mode="size"`.
+- New setting `warn_bytes` in `[[bundles]]` and `[[bundles.cases]]`: `seogo
+  check`, `workspace_check` and `seogo doctor` warn about texts that are larger.
+- New settings `rules_on_demand` and `docs_on_demand` in `[[bundles.cases]]`: the
+  text only names these rules and member docs, with one line each and the call
+  that reads them. `include` loads such a doc in full.
+- Without these settings bundle texts and warnings do not change. Earlier
+  versions refuse the settings, so upgrade every PC first. Details:
+  [config.md](docs/config.md#bundle-sizes).
+
 ### sqlite memory travels through git by itself
 
 - `seogo commit` and `seogo sync` export a sqlite memory store as entry files

@@ -119,7 +119,7 @@ seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의
 ```
 seogo [--workspace DIR] [--config FILE] <command>
   serve [--http|--stdio] [--port N]   status   token [--room NAME]   check
-  bundle [name] [target] [--room R] [--format markdown|json] [--direct]
+  bundle [name] [target] [--room R] [--format markdown|json] [--direct] [--size]
   get <id>   search <text>   aliases
   import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
   memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes]]
