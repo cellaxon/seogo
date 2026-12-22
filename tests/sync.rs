@@ -999,3 +999,89 @@ fn a_long_path_does_not_stop_the_check_of_the_commits() {
     assert!(copy.join("files").join(&rel).to_str().unwrap().len() > 260, "the test needs a long path");
     assert!(!copy.exists(), "the copy is removed");
 }
+
+/// A hook puts a file of a person in the commit, another one changes its
+/// subject, and seogo is killed before it looked: found by the reflog.
+/// Without a reflog it is found by the message.
+#[test]
+fn a_hook_that_changes_the_subject_does_not_hide_the_commit() {
+    for reflog in [true, false] {
+        let (fx, _b, _t) = two_pcs();
+        let a = fx.root();
+        assert_eq!(nightly(a).0, 0);
+        let remote = on_remote(a);
+        let h = hook(a, "git add -A");
+        let m = a.join(".git/hooks/commit-msg");
+        if reflog {
+            std::fs::copy(&h, &m).unwrap(); // (executable)
+            std::fs::write(&m, "#!/bin/sh\n{ printf '[T-1] '; cat \"$1\"; } > \"$1.new\"; mv \"$1.new\" \"$1\"\n").unwrap();
+        } else {
+            git(a, &["config", "core.logAllRefUpdates", "false"]);
+            std::fs::remove_dir_all(a.join(".git/logs")).unwrap();
+        }
+        remember(&fx.ws, "0001", "Seogo's own.");
+        fx.write("private.md", "mine\n");
+        killed_at("commit_after_commit", || drop(write::commit(&fx.ws, false)));
+        assert_eq!(git(a, &["log", "-1", "--format=%s"]).starts_with("[T-1] "), reflog);
+        std::fs::remove_file(h).unwrap();
+        let _ = std::fs::remove_file(m);
+        git(a, &["reset", "-q"]);
+        commit_line(a, "a person's own");
+        git(a, &["rebase", "-q", "--force-rebase", "HEAD~2"]);
+        for _ in 0..2 {
+            let (code, r) = nightly(a);
+            assert_eq!((code, r.get("push")), (1, None), "{r}");
+            assert!(r["held_commits"].to_string().contains("private.md"), "{r}");
+            assert_eq!(on_remote(a), remote);
+        }
+    }
+}
+
+/// Only seogo is killed; its `git commit` waits in a slow hook and makes the
+/// commit while the next seogo makes its own.
+#[test]
+fn a_commit_that_outlives_its_seogo_is_not_forgotten() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let remote = on_remote(a);
+    let head = git(a, &["rev-parse", "HEAD"]);
+    // the first run waits for the second and adds a file; the second waits for that commit
+    let h = hook(
+        a,
+        &format!(
+            "wait_for() {{ i=0; while ! eval \"$1\" && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done; }}\n\
+             if mkdir .git/first 2>/dev/null; then wait_for '[ -d .git/second ]'; git add -A\n\
+             else mkdir .git/second; wait_for '[ \"$(git rev-parse HEAD)\" != {head} ]'; fi"
+        ),
+    );
+    remember(&fx.ws, "0001", "The first.");
+    fx.write("private.md", "mine\n");
+    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+        .args(["--workspace", a.to_str().unwrap(), "commit"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let start = std::time::Instant::now();
+    while !a.join(".git/first").exists() {
+        assert!(start.elapsed().as_secs() < 60, "the hook did not start");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    first.kill().unwrap();
+    first.wait().unwrap();
+    // one more write: the next commit has another subject
+    remember(&fx.ws, "0002", "The second.");
+    let (code, r) = seogo_cmd(a, &["commit"]);
+    assert_eq!(code, 1, "{r}");
+    assert!(git(a, &["show", "--name-only", "--format=", "HEAD"]).contains("private.md"), "the first commit was made");
+    std::fs::remove_file(h).unwrap();
+    git(a, &["reset", "-q"]);
+    for _ in 0..2 {
+        let (code, r) = nightly(a);
+        assert_eq!((code, r.get("push")), (1, None), "{r}");
+        assert!(r["held_commits"].to_string().contains("private.md"), "{r}");
+        assert_eq!(on_remote(a), remote);
+    }
+}

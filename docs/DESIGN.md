@@ -437,7 +437,10 @@ no longer knows about it: look at the seogo commits that are not pushed before y
 
 When seogo was stopped around a `git commit`, the next `seogo commit` or `seogo sync` settles its
 note with the writer lock held. If the commit exists (on any branch or in the reflog), it is compared as
-above and git's index follows it, except for entries a person staged; if not, the note goes.
+above and git's index follows it, except for entries a person staged. If not, the note goes as soon
+as HEAD has moved: until then a `git commit` with a slow hook that outlived its seogo can still make
+the commit. seogo's commits have `seogo-<id>` in the reflog instead of `commit`, so that they are found
+also when a hook changed the message; without a reflog they are found by the message.
 
 A line of an event log or the resource registry that cannot be applied (bad JSON, an id
 created twice, an op not allowed in the current state) is skipped and reported by `check`;

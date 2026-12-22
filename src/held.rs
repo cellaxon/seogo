@@ -6,7 +6,9 @@
 //! like any commit a person made. So before every commit seogo writes down
 //! what it means to commit (`.seogo/local/held-commits.json`); afterwards it
 //! crosses that out, or, when the commit has more, writes down what. A note a
-//! stopped seogo left is settled under the writer lock, before the next commit.
+//! stopped seogo left is settled under the writer lock: once the commit is
+//! found, or HEAD has moved without it. Until then a `git commit` that outlived
+//! its seogo (a slow hook) can still make it.
 //!
 //! A held commit is recognised by its author's time and the files that should
 //! not be in it, so a rebase does not free it. It is free when the files are
@@ -23,6 +25,9 @@ struct Book {
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Entry {
+    /// Names the commit in the reflog ([`action`]).
+    #[serde(default)]
+    id: String,
     /// HEAD before the commit.
     from: String,
     subject: String,
@@ -121,6 +126,23 @@ fn beyond(root: &Path, e: &Entry, c: &Commit) -> Result<Option<Found>, String> {
     Ok((merge || !extra.is_empty()).then(|| Found { commit: c.id.clone(), at: c.at, extra, merge }))
 }
 
+/// What the reflog says of the commit of an entry (`GIT_REFLOG_ACTION`). A hook
+/// can change the message of the commit, but not this.
+fn action(id: &str) -> String {
+    format!("seogo-{id}")
+}
+
+/// (commit, action) of seogo's commits in the reflog; empty without a reflog.
+fn named(root: &Path) -> Result<Vec<(String, String)>, String> {
+    let log = git(root, &["log", "-g", "-z", "--format=%H%x1f%gs", "HEAD"])?;
+    let parse = |r: &str| {
+        let (id, what) = r.split_once('\u{1f}')?;
+        let action = what.split(':').next().filter(|a| a.starts_with("seogo-"))?;
+        Some((id.trim().to_string(), action.to_string()))
+    };
+    Ok(log.split('\0').filter_map(parse).collect())
+}
+
 /// The commit of an entry nobody crossed out (seogo was stopped around it).
 struct Made {
     commit: String,
@@ -131,13 +153,17 @@ struct Made {
 
 /// Look for that commit. `None` = there is none.
 fn made(root: &Path, e: &Entry, up: Option<&str>, tip: &str) -> Result<Option<Made>, String> {
+    let names = named(root)?;
+    let mine = |c: &Commit| !e.id.is_empty() && names.iter().any(|(id, a)| *id == c.id && *a == action(&e.id));
+    // of another note, also when the message is the same
+    let other = |c: &Commit| !mine(c) && names.iter().any(|(id, _)| *id == c.id);
     let mut found;
     let mut original = false;
     if git(root, &["cat-file", "-e", &format!("{}^{{commit}}", e.from)]).is_ok() {
         // on any branch and in the reflog: a person may have rebased it or
         // checked out another branch since
         found = commits(root, &["--all", "--reflog", &format!("^{}", e.from)])?;
-        found.retain(|c| c.parents.first() == Some(&e.from) && (c.message == e.message || c.subject == e.subject));
+        found.retain(|c| c.parents.first() == Some(&e.from) && (mine(c) || c.message == e.message || c.subject == e.subject) && !other(c));
         original = !found.is_empty();
         if !original {
             found = commits(root, &[&format!("{}..{tip}", e.from)])?;
@@ -146,7 +172,7 @@ fn made(root: &Path, e: &Entry, up: Option<&str>, tip: &str) -> Result<Option<Ma
         // that HEAD is gone: by the message
         found = commits(root, &[&up.map_or(tip.to_string(), |up| format!("{up}..{tip}"))])?;
     }
-    found.retain(|c| original || c.message == e.message);
+    found.retain(|c| original || (c.message == e.message && !other(c)));
     let Some(first) = found.first() else { return Ok(None) };
     let mut m = Made { commit: first.id.clone(), original, beyond: None };
     for c in &found {
@@ -158,12 +184,16 @@ fn made(root: &Path, e: &Entry, up: Option<&str>, tip: &str) -> Result<Option<Ma
     Ok(Some(m))
 }
 
-/// Before `git commit`: these repository paths, and nothing else.
-pub(crate) fn begin(root: &Path, from: &str, message: &str, paths: Vec<String>) -> Result<(), String> {
+/// Before `git commit`: these repository paths, and nothing else. Returns the
+/// `GIT_REFLOG_ACTION` for that commit.
+pub(crate) fn begin(root: &Path, from: &str, message: &str, paths: Vec<String>) -> Result<String, String> {
     let mut book = load(root)?;
     let subject = message.trim().lines().next().unwrap_or_default().to_string();
-    book.commits.push(Entry { from: from.into(), subject, message: hash(message), paths, held: None });
-    save(root, &book)
+    let id = util::random_hex();
+    let action = action(&id);
+    book.commits.push(Entry { id, from: from.into(), subject, message: hash(message), paths, held: None });
+    save(root, &book)?;
+    Ok(action)
 }
 
 /// After it: what the commit holds beyond that. Empty = as meant.
@@ -174,6 +204,9 @@ pub(crate) fn finish(root: &Path, commit: &str) -> Result<Vec<String>, String> {
         Some(c) => beyond(root, &e, c)?,
         None => return Err(format!("commit {commit} cannot be read")),
     };
+    // this commit took the place of one that was not made before on the same
+    // HEAD: git does not let a `git commit` that is still running make it now
+    book.commits.retain(|o| o.held.is_some() || o.from != e.from);
     let what = found.as_ref().map(describe).unwrap_or_default();
     if found.is_some() {
         e.held = found;
@@ -199,15 +232,15 @@ fn describe(f: &Found) -> Vec<String> {
 }
 
 /// Bring the notes up to date, with the writer lock held: look at the commits
-/// of a seogo that was stopped, forget the ones that were never made, and
-/// forget held commits a person pushed (to `up`). `committing`: a commit of
-/// seogo follows. It can have the message of an old note, so no note without a
-/// commit may be left then.
-pub(crate) fn settle(root: &Path, up: Option<&str>, committing: bool) -> Result<(), String> {
+/// of a seogo that was stopped, forget the ones that cannot be made
+/// any more, and forget held commits a person pushed (to `up`).
+pub(crate) fn settle(root: &Path, up: Option<&str>) -> Result<(), String> {
     let mut book = load(root)?;
     if book.commits.is_empty() {
         return Ok(());
     }
+    // read before looking for the commits: one can still be made meanwhile
+    let head = git(root, &["rev-parse", "HEAD"])?;
     let mut keep = Vec::new();
     for mut e in std::mem::take(&mut book.commits) {
         if e.held.is_none() {
@@ -223,8 +256,8 @@ pub(crate) fn settle(root: &Path, up: Option<&str>, committing: bool) -> Result<
                     }
                     e.held = m.beyond;
                 }
-                // while HEAD is where it was, a `git commit` that outlived its seogo can still make it
-                None if committing || git(root, &["rev-parse", "HEAD"])? != e.from => continue,
+                None if head != e.from => continue,
+                // a `git commit` that outlived its seogo can still make it ([`finish`] forgets it)
                 None => {}
             }
         }

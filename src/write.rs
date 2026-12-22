@@ -1073,7 +1073,7 @@ pub(crate) struct Committed {
 /// committed: `git commit` would make it the end of that.
 pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg: &str) -> Result<Committed, String> {
     not_busy(root)?;
-    crate::held::settle(root, None, true)?;
+    crate::held::settle(root, None)?;
     let local = txn::local_folder(root, &[], true)?;
     let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
     let old_head = git(root, &["rev-parse", "HEAD"])?;
@@ -1120,7 +1120,8 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         let tree = git_env(root, &["write-tree"], &env)?;
         txn::fault::run("commit_before_commit");
         // the message goes on standard input: no file is written
-        crate::held::begin(root, &old_head, msg, full.into_iter().collect())?;
+        let action = crate::held::begin(root, &old_head, msg, full.into_iter().collect())?;
+        let env = [env[0], ("GIT_REFLOG_ACTION", Path::new(&action))];
         txn::fault::run("commit_noted");
         not_busy(root).and_then(|()| git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))).inspect_err(|_| {
             if git(root, &["rev-parse", "HEAD"]).is_ok_and(|h| h == old_head) {
@@ -1588,7 +1589,7 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
     let in_git = git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
     // a commit whose seogo was stopped: first, because git's index may still lack it
     if in_git && !dry_run && git_busy(&ws.root)?.is_none() {
-        crate::held::settle(&ws.root, None, false)?;
+        crate::held::settle(&ws.root, None)?;
     }
     let state_path = commit_state_path(&ws.root);
     let since = since_commit(ws, cfg)?;

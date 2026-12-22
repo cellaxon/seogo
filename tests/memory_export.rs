@@ -714,3 +714,34 @@ fn a_note_of_a_commit_that_was_never_made_holds_nothing() {
     assert_eq!(r["git_files_updated"], json!([".gitignore"]), "{r}");
     assert!(!pc.fx.read(".seogo/local/held-commits.json").contains("from"));
 }
+
+/// The same while HEAD has not moved: the commit that takes the place of the
+/// one that was not made has the same message and more files. Also when that
+/// seogo is killed too.
+#[test]
+fn a_commit_that_replaces_one_never_made_is_not_held() {
+    for killed in [false, true] {
+        let pc = Pc::new();
+        let (ws, root) = (pc.ws(), pc.root());
+        let stop = |point: &'static str| {
+            seogo::txn::fault::on(point, || panic!("killed"));
+            assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync::sync(ws, false))).is_err());
+        };
+        let plain = pc.fx.read(".gitignore");
+        // a person edits one file, so only the block of the other is committed
+        pc.fx.write(".gitignore", &format!("{plain}/build/\n"));
+        stop("commit_noted");
+        pc.fx.write(".gitignore", &plain);
+        std::fs::remove_file(root.join(".gitattributes")).unwrap();
+        if killed {
+            stop("commit_after_commit");
+        }
+        let r = sync::sync(ws, false).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(push(ws).unwrap()["pushed"], true);
+        let files = git(root, &["show", "--name-only", "--format=", "HEAD"]);
+        assert!(files.contains(".gitignore") && files.contains(".gitattributes"), "{files}");
+        assert_eq!(git(root, &["status", "--porcelain"]), "");
+        assert!(!pc.fx.read(".seogo/local/held-commits.json").contains("from"));
+    }
+}

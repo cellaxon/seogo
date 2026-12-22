@@ -369,7 +369,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if let Some(why) = in_the_way(&left, incoming) {
         return stop(report, why);
     }
-    crate::held::settle(&root, Some(&up), false)?;
+    crate::held::settle(&root, Some(&up))?;
     let held = crate::held::between(&root, &up, "HEAD")?;
     if let Some((c, what)) = held.first() {
         report["held_commits"] = json!(held.iter().map(|(c, w)| json!({"commit": c, "files": w})).collect::<Vec<_>>());
