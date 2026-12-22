@@ -690,7 +690,8 @@ Now:
   takes.
 - **Normal priority on Windows.** The Task Scheduler starts tasks at low CPU, disk and memory
   priority, and a low-priority program hardly runs while others keep the PC busy: a reload of a
-  second can take minutes. `seogo serve` sets itself back to normal at start
+  second can take minutes. `seogow` (which the tasks start) and
+  `seogo serve` set themselves back to normal at start
   (`SEOGO_PRIORITY=inherit` keeps what it was started with).
 - **Writes and checks see the files as they are.** Write tools, approval gates and
   `workspace_check` check every source first, as before, and wait for a reload when one is

@@ -3,11 +3,11 @@
 //! The Windows Task Scheduler starts tasks at its priority 7 unless told
 //! otherwise: a below-normal CPU class, low I/O priority and low memory
 //! priority, all inherited by the programs a task starts. For a server that
-//! people and agents wait on that is wrong: while other programs keep the
-//! CPU busy (a build), a reload that takes a second takes minutes, its disk
-//! reads may be held back too, and its memory is the first to be paged out. A
-//! server therefore puts itself back to normal, the priority it has when it
-//! is started by hand. It never goes above normal and leaves a value that is
+//! people and agents wait on that is wrong: other programs (a build) go
+//! first, so a reload that takes a second can take minutes. `seogow` (which
+//! the tasks start) and a server therefore put themselves back to normal, the
+//! priority they have when started by hand. They never go above normal and
+//! leave a value that is
 //! normal or higher alone. `SEOGO_PRIORITY=inherit` keeps what it was
 //! started with. Other systems do not lower services this way; nothing is
 //! done there.

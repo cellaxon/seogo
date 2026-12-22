@@ -1651,7 +1651,6 @@ pub fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
 }
 
 pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
-    crate::priority::restore_normal();
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;

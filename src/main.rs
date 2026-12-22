@@ -348,6 +348,8 @@ fn run(cli: Cli) -> Result<i32, String> {
     let workspace = || open(ws_arg.clone());
     match cli.command.unwrap_or(Cmd::Serve { http: false, stdio: true, port: None }) {
         Cmd::Serve { http, port, .. } => {
+            // before the first file is read: starting up is slow at low priority too
+            seogo::priority::restore_normal();
             let mut ws = workspace()?;
             ws.hold_memory = true;
             server::run_with(ws, http, port)?;

@@ -60,8 +60,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Reloads after an outside change could take minutes on Windows when the
   server was started by the Task Scheduler (`seogo setup`, `seogo service
   install`). Tasks run at low CPU, disk and memory priority by default, so
-  the server hardly ran while other programs kept the PC busy. `seogo serve` now
-  sets itself back to normal priority at start; the registered task needs no
+  the server hardly ran while other programs kept the PC busy. `seogo serve` and
+  `seogow` (which the tasks start) now set themselves back to normal
+  priority at start; the registered task needs no
   change. `SEOGO_PRIORITY=inherit` keeps the old behaviour. `/health` shows
   `priority` on Windows.
 - A reload read every source file again even when one had changed. Unchanged
