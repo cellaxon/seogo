@@ -447,6 +447,11 @@ impl Workspace {
         waiting.content(rel, || crate::txn::Plan::read(&self.root, rel))
     }
 
+    /// The writes that are answered and not in the files yet.
+    pub(crate) fn waiting(&self) -> Arc<crate::waiting::Waiting> {
+        lock(&self.waiting).clone()
+    }
+
     /// What the waiting writes change, for a load.
     pub(super) fn waiting_changes(&self) -> Changes {
         let waiting = lock(&self.waiting).clone();

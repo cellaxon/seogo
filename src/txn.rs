@@ -284,6 +284,26 @@ impl Plan {
     /// [`Plan::apply`] while the caller holds the write lock and has finished
     /// earlier transactions ([`recover_locked`]).
     pub(crate) fn apply_locked(&self, ctx: &Context, verify: impl FnOnce() -> Result<(), String>) -> Result<Value, String> {
+        let entry = |stamp: &str, files: &[Value]| {
+            vec![
+                json!({"time": util::now_rfc3339(), "txn": stamp, "actor": ctx.actor, "room": ctx.room, "tool": ctx.tool, "targets": ctx.targets, "files": files}),
+            ]
+        };
+        self.apply_noted(ctx, false, entry, verify)
+    }
+
+    /// [`Plan::apply_locked`] with audit entries of the caller's own (each with
+    /// the transaction's id, which it gets with the changed files): one
+    /// transaction may be several answered writes ([`crate::saver`]). With
+    /// `lasting` every step is on disk before the next one: the journal and the
+    /// audit entries before the first file changes, the files before this returns.
+    pub(crate) fn apply_noted(
+        &self,
+        ctx: &Context,
+        lasting: bool,
+        entries: impl FnOnce(&str, &[Value]) -> Vec<Value>,
+        verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Value, String> {
         let changed = self.changed();
         for f in &changed {
             if let Some(p) = protected(&f.rel, ctx.protected) {
@@ -344,6 +364,7 @@ impl Plan {
                 if let Err(e) = util::write_new_file(&ctx.root.join(tmp), data) {
                     return abort(&journal, format!("{tmp}: {e}"));
                 }
+                fault::run("txn_staging");
             }
             if let (Some(before), Some(b)) = (&f.before, &jf.backup)
                 && let Err(e) = util::write_new_file(&dir.join(b), before)
@@ -356,13 +377,17 @@ impl Plan {
             .iter()
             .map(|f| json!({"path": f.rel, "before": f.before.as_ref().map(|b| sha256(b)), "after": f.after.as_ref().map(|b| sha256(b))}))
             .collect();
-        let entry =
-            json!({"time": util::now_rfc3339(), "txn": stamp, "actor": ctx.actor, "room": ctx.room, "tool": ctx.tool, "targets": ctx.targets, "files": files});
-        if let Err(e) = append_audit(ctx.root, ctx.audit_log, &entry) {
-            return abort(&journal, e);
+        if let Err(e) = append_audits(ctx.root, ctx.audit_log, &entries(&stamp, &files), lasting) {
+            // some of several entries may be there, also after a failed flush
+            return match lasting.then(|| unaudit(ctx.root, ctx.audit_log, &stamp)) {
+                None | Some(Ok(())) => abort(&journal, e),
+                Some(Err(u)) => Err(format!("{e}; {u}")),
+            };
         }
+        fault::run("txn_audited");
         journal.state = "committing".into();
-        if let Err(e) = journal.save(&dir) {
+        let names = |dir: &Path| [dir, &txn_root(ctx.root)].into_iter().try_for_each(sync_folder).map_err(|e| format!("{}: {e}", util::display_path(dir)));
+        if let Err(e) = journal.save(&dir).and_then(|()| if lasting { names(&dir) } else { Ok(()) }) {
             // the audit entry is already written: mark it as never applied
             let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": true, "recovered": false});
             return match append_audit(ctx.root, ctx.audit_log, &note) {
@@ -386,6 +411,13 @@ impl Plan {
                 failure = Some(format!("{}: {e}", jf.path));
                 break;
             }
+            fault::run("txn_renaming");
+        }
+        if lasting
+            && failure.is_none()
+            && let Err(e) = keep_names(ctx.root, &changed, &new_dirs)
+        {
+            failure = Some(format!("the new files could not be brought to disk, rolled back: {e}"));
         }
         if failure.is_none()
             && let Err(e) = verify()
@@ -410,6 +442,7 @@ impl Plan {
                 Err(kept) => format!("{err}; {kept}"),
             });
         }
+        fault::run("txn_committed");
         // cleanup is safe to retry: a `committed` journal is never rolled back
         let cleaned = if fault::hit("cleanup") { Err(std::io::Error::other("injected failure")) } else { remove_txn_dir(&dir) };
         let mut out = json!({"changed": files});
@@ -419,6 +452,51 @@ impl Plan {
         }
         Ok(out)
     }
+}
+
+/// Bring new, renamed and removed names in a folder to disk. Windows has no
+/// such call for a folder; there it is done by flushing the renamed file.
+pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    std::fs::File::open(_dir)?.sync_all()?;
+    Ok(())
+}
+
+/// Flush a file that has its content already, with its name.
+pub(crate) fn sync_file(path: &Path) -> Result<(), String> {
+    let flush = || {
+        // Windows flushes only what is open for writing
+        OpenOptions::new().read(true).write(cfg!(windows)).open(path)?.sync_all()?;
+        path.parent().map_or(Ok(()), sync_folder)
+    };
+    let mut tries = 0;
+    loop {
+        match flush() {
+            Ok(()) => return Ok(()),
+            // a scanner that looks at the new file lets it go in a moment
+            Err(_) if tries < 10 && cfg!(windows) => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("{}: {e}", util::display_path(path))),
+        }
+    }
+}
+
+/// Bring what a transaction renamed, made and removed to disk.
+fn keep_names(root: &Path, changed: &[&FileChange], new_dirs: &[PathBuf]) -> Result<(), String> {
+    if fault::hit("keep_names") {
+        return Err("injected failure".into());
+    }
+    for f in changed {
+        let path = safe_path(root, &f.rel)?;
+        match (&f.after, path.parent()) {
+            (Some(_), _) => sync_file(&path)?,
+            (None, Some(d)) if d.exists() => sync_folder(d).map_err(|e| format!("{}: {e}", f.rel))?,
+            _ => {}
+        }
+    }
+    new_dirs.iter().filter_map(|d| d.parent()).try_for_each(sync_folder).map_err(|e| format!("new folders: {e}"))
 }
 
 /// Per-PC state folder (never committed): locks, journals, commit state.
@@ -469,7 +547,9 @@ pub(crate) fn command_wait() -> std::time::Duration {
 /// Become the writer of the workspace ([`crate::writer`]) for a command, which
 /// waits longer than a write tool ([`crate::accept::LIMIT`]).
 pub fn write_lock(root: &Path) -> Result<writer::Held, String> {
-    writer::hold(root, command_wait()).map_err(|e| format!("{e}; nothing was written"))
+    let held = writer::hold(root, command_wait()).map_err(|e| format!("{e}; nothing was written"))?;
+    crate::accept_place::nobody_left(root)?;
+    Ok(held)
 }
 
 /// `.seogo`, `.seogo/local` and `.seogo/local/txn` must be real folders
@@ -527,11 +607,22 @@ pub mod fault {
         static POINTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
         static HOOKS: RefCell<Vec<(&'static str, Hook)>> = RefCell::new(Vec::new());
     }
+    static DIES: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    /// End the process, as a kill does, when any thread reaches the named step.
+    pub fn die_at(point: &str) {
+        *DIES.lock().unwrap() = Some(point.into());
+    }
+    pub(crate) fn dies_at(point: &str) -> bool {
+        DIES.lock().unwrap().as_deref() == Some(point)
+    }
     /// Run `f` once when the named step is reached on this thread.
     pub fn on(point: &'static str, f: impl FnOnce() + 'static) {
         HOOKS.with(|h| h.borrow_mut().push((point, Box::new(f))));
     }
     pub(crate) fn run(point: &str) {
+        if dies_at(point) {
+            std::process::abort();
+        }
         let hook = HOOKS.with(|h| {
             let mut v = h.borrow_mut();
             v.iter().position(|(p, _)| *p == point).map(|i| v.remove(i).1)
@@ -565,6 +656,10 @@ pub(crate) mod fault {
     pub(crate) fn run(_point: &str) {}
     #[inline(always)]
     pub(crate) fn hit(_point: &str) -> bool {
+        false
+    }
+    #[inline(always)]
+    pub(crate) fn dies_at(_point: &str) -> bool {
         false
     }
 }
@@ -786,11 +881,16 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
 pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     // a server starts also while another process stays the writer
     check_local_chain(root)?;
-    if !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|mut d| d.next().is_none()) {
+    if !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e))) {
         return Ok(Vec::new());
     }
     let _lock = write_lock(root)?;
     recover_locked(root, audit_log, protected)
+}
+
+/// The mark that answered writes wait ([`crate::accept_place`]) is no journal.
+fn is_mark(e: &std::fs::DirEntry) -> bool {
+    e.file_name() == crate::accept_place::MARK
 }
 
 pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
@@ -805,6 +905,9 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
     let mut dirs = Vec::new();
     for e in rd {
         let e = e.map_err(|e| format!("{}: {e}", util::display_path(&txns)))?;
+        if is_mark(&e) {
+            continue;
+        }
         let ft = e.file_type().map_err(|err| format!("{}: {err}", util::display_path(&e.path())))?;
         if !ft.is_dir() || ft.is_symlink() {
             return Err(format!("{} is not a journal folder; move it away, then retry", util::display_path(&e.path())));
@@ -994,7 +1097,7 @@ pub enum Leftover {
 pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftover)> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return out };
-    for e in rd.filter_map(|e| e.ok()) {
+    for e in rd.filter_map(|e| e.ok()).filter(|e| !is_mark(e)) {
         let dir = e.path();
         let status = (|| {
             let text = match read_regular(&dir.join("journal.json")) {
@@ -1023,8 +1126,9 @@ pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftov
 /// Transactions left by a crash or a failed rollback (`.seogo/local/txn/*`).
 /// `seogo check` reports them; the backups inside hold the old contents.
 pub fn leftovers(root: &Path) -> Vec<String> {
-    let mut out: Vec<String> =
-        std::fs::read_dir(txn_root(root)).map(|rd| rd.filter_map(|e| e.ok()).map(|e| util::display_path(&e.path())).collect()).unwrap_or_default();
+    let mut out: Vec<String> = std::fs::read_dir(txn_root(root))
+        .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| !is_mark(e)).map(|e| util::display_path(&e.path())).collect())
+        .unwrap_or_default();
     out.sort();
     out
 }
@@ -1032,25 +1136,36 @@ pub fn leftovers(root: &Path) -> Vec<String> {
 /// Append one entry. The entry of a numbered request names the number
 /// ([`crate::requests`]).
 pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), String> {
+    // without this note a write that was taken back counts as saved
+    append_audits(root, audit_log, std::slice::from_ref(entry), entry["rolled_back"] == true)
+}
+
+/// [`append_audit`] for several entries at once; with `lasting` they are on
+/// disk when this returns.
+fn append_audits(root: &Path, audit_log: &str, entries: &[Value], lasting: bool) -> Result<(), String> {
     let path = safe_path(root, audit_log)?;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("audit: {e}"))?;
     }
-    // every entry gets an id; `seogo commit` remembers its position by id
-    let mut entry = entry.clone();
-    if let Some(o) = entry.as_object_mut()
-        && !o.contains_key("id")
-    {
-        let mut m = serde_json::Map::new();
-        m.insert("id".into(), json!(util::ulid()));
-        m.extend(std::mem::take(o));
-        *o = m;
-    }
-    if let Some((id, hash)) = crate::requests::current()
-        && entry["rolled_back"] != true
-    {
-        entry["request_id"] = json!(id);
-        entry["request_hash"] = json!(hash);
+    let mut text = String::new();
+    for entry in entries {
+        // every entry gets an id; `seogo commit` remembers its position by id
+        let mut entry = entry.clone();
+        if let Some(o) = entry.as_object_mut()
+            && !o.contains_key("id")
+        {
+            let mut m = serde_json::Map::new();
+            m.insert("id".into(), json!(util::ulid()));
+            m.extend(std::mem::take(o));
+            *o = m;
+        }
+        if let Some((id, hash)) = crate::requests::current()
+            && entry["rolled_back"] != true
+        {
+            entry["request_id"] = json!(id);
+            entry["request_hash"] = json!(hash);
+        }
+        text.push_str(&format!("{entry}\n"));
     }
     let mut f = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
     // never append through a second name of a file elsewhere
@@ -1069,7 +1184,11 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
     };
     let start = if whole().map_err(|e| format!("audit: {e}"))? { "" } else { "\n" };
     // in one piece: other processes append too
-    f.write_all(format!("{start}{entry}\n").as_bytes()).map_err(|e| format!("audit: {e}"))
+    f.write_all(format!("{start}{text}").as_bytes()).map_err(|e| format!("audit: {e}"))?;
+    if lasting {
+        f.sync_all().and_then(|()| path.parent().map_or(Ok(()), sync_folder)).map_err(|e| format!("audit: {e}"))?;
+    }
+    Ok(())
 }
 
 /// How two texts differ, line by line.

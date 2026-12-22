@@ -2,8 +2,8 @@
 //!
 //! One folder per workspace on this PC, outside the workspace and best on an
 //! SSD. A write is one line, on disk before its caller gets an answer
-//! ([`Log::append`]), so a killed process loses nothing it answered. Nothing
-//! uses this yet; docs and settings come with the part that does.
+//! ([`Log::append`]), so a killed process loses nothing it answered.
+//! [`crate::saver`] puts them into the files.
 //!
 //! The lines are in numbered files (*segments*) that are only appended to:
 //!
@@ -23,7 +23,7 @@
 //! it is finished ([`Log::sweep`]). A finish is noted in the same or a later
 //! segment than its write, so a finished write never looks unfinished again.
 
-use crate::txn::fault;
+use crate::txn::{fault, sync_folder};
 use crate::{txn, util};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -317,14 +317,6 @@ pub(crate) fn workspace_of(dir: &Path) -> Result<Option<String>, String> {
     Ok(check_meta(dir)?["workspace"].as_str().map(String::from))
 }
 
-/// Bring new, renamed and removed names in a folder to disk. Windows has no
-/// such call for a folder.
-pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
-    #[cfg(unix)]
-    File::open(_dir)?.sync_all()?;
-    Ok(())
-}
-
 impl Log {
     /// Take the log and read what an earlier process left. `workspace` (its
     /// resolved root) is noted: people who find the folder see whose it is,
@@ -383,6 +375,13 @@ impl Log {
         Ok(())
     }
 
+    /// These writes of the log are not finished after all: keep their lines.
+    pub(crate) fn unfinished(&mut self, ops: &HashSet<String>) {
+        if let Some(s) = self.segments.values_mut().next() {
+            s.extend(ops.iter().cloned());
+        }
+    }
+
     /// The segment to append to; a new one when there is none or it is full.
     fn segment(&mut self) -> Result<u64, String> {
         if self.current.as_ref().is_none_or(|(_, _, len)| *len >= SEGMENT) {
@@ -429,8 +428,9 @@ impl Log {
 
 fn write(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
     let injected = || std::io::Error::other("injected failure");
-    if fault::hit("log_write") {
+    if fault::hit("log_write") || fault::dies_at("log_half") {
         file.write_all(&bytes[..bytes.len() / 2])?;
+        fault::run("log_half");
         return Err(injected());
     }
     file.write_all(bytes)?;

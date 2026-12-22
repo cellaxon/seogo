@@ -59,6 +59,9 @@ pub struct Workspace {
     /// Writes that are answered but not in the files yet. Whatever looks at a
     /// file they change goes through [`Workspace::read_file`] or a load.
     waiting: Mutex<Arc<Waiting>>,
+    /// Who takes in writes and saves them later, when this process does
+    /// ([`crate::saver`]).
+    saver: std::sync::OnceLock<Arc<crate::saver::Saver>>,
     /// Held while a new snapshot is put in place, by a reload or a write.
     /// Nobody waits for the files of the whole workspace while holding it.
     publish: Mutex<()>,
@@ -98,6 +101,7 @@ impl Workspace {
             wrote: Default::default(),
             looked: Default::default(),
             waiting: Default::default(),
+            saver: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
             audit_seen: Default::default(),
@@ -276,6 +280,15 @@ impl Workspace {
     /// first use). False when the workspace already has one.
     pub fn set_scheduler(&self, s: Arc<crate::idle::Scheduler>) -> bool {
         self.scheduler.set(s).is_ok()
+    }
+
+    /// Who saves accepted writes in this process, if it accepts any.
+    pub fn saver(&self) -> Option<&Arc<crate::saver::Saver>> {
+        self.saver.get()
+    }
+
+    pub(crate) fn set_saver(&self, s: Arc<crate::saver::Saver>) -> bool {
+        self.saver.set(s).is_ok()
     }
 
     /// The watcher, when this workspace has one.

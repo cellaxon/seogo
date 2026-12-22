@@ -14,7 +14,8 @@
 //! a process with another state folder. It has to be there before the first
 //! write is accepted, and may go only when nothing waits.
 
-use crate::accept_log::sync_folder;
+use crate::accept_log;
+use crate::txn::sync_folder;
 use crate::{server, txn, util, writer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -191,5 +192,21 @@ fn unmark(root: &Path) -> Result<(), String> {
     match remove() {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("{}: {e}", util::display_path(&dir))),
         _ => Ok(()),
+    }
+}
+
+/// Refuse to write past answered writes that no process looks after: the
+/// server that has them is gone, and whoever writes now has not saved them.
+/// Asked with the writer lock held. While a process has the log, that one
+/// saves them and sees what was written here.
+pub(crate) fn nobody_left(root: &Path) -> Result<(), String> {
+    let Some(m) = mark(root)? else { return Ok(()) };
+    let owner = m.log.join("owner.lock");
+    if owner.exists() && txn::lock_file(&owner, std::time::Duration::ZERO).is_err() {
+        return Ok(());
+    }
+    match accept_log::read(&m.log)?.writes.iter().filter(|w| w.done.is_none()).count() {
+        0 => Ok(()),
+        n => Err(format!("{n} answered write(s) in {} are not in the files yet; run `seogo flush` first. Nothing was written", util::display_path(&m.log))),
     }
 }
