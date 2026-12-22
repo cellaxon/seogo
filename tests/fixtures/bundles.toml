@@ -1,0 +1,29 @@
+
+# Appended to the team fixture's config by tests/bundle.rs: rule sections, a
+# bundle that wraps "room", and one whose members are picked by the caller.
+[[types]]
+name = "rule"
+[[types.sources]]
+kind = "sections"
+path = "RULES.md"
+
+[[bundles]]
+name = "session"
+target = "room"
+wrap = "room"
+[[bundles.cases]]
+rules = ["talk", "Photos"]
+
+[[bundles]]
+name = "lounge"
+target = "room"
+[[bundles.cases]]
+members_all = "person"
+member_where = { field = "status", eq = "active" }
+pick = true
+pick_docs = ["RULES.md", "none.md"]
+docs = ["NOTES.md"]
+optional_docs = ["PROFILE.md"]
+intro = "Welcome."
+summary = true
+memories = true

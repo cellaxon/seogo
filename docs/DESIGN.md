@@ -482,6 +482,11 @@ session needs, defined in config:
   filtered (`member_where`), optionally picked by the caller (`pick = true` + `people`);
 - per-member docs in order, optional docs on request, active memories;
 - rule sections (`sections` nodes) to prepend;
+- rules and member docs that are only named, with one line and the call that reads them
+  (`rules_on_demand`, `docs_on_demand`), to keep the text small. Leaving them out of the bundle
+  would do that too, but then nothing tells the agent that they exist; a list kept by hand in a
+  rule goes stale when a section is renamed;
+- its size by part (`seogo bundle --size`, `mode="size"`) and a warning over `warn_bytes`;
 - validation: `require_docs`, `min_members`, `count_pattern`, `consistent_with` (the members
   listed in a file must equal the members computed from the source of truth; otherwise the
   bundle fails with "regenerate needed" instead of serving stale context);
@@ -562,7 +567,7 @@ or writes the connection's room may not do, are not listed.
 | `node_query` | `type, filter?, fields?, limit?, offset?, max_bytes?` | nodes | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
-| `context_bundle` | `name, id, ids?, include?, mode? (full or toc), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
+| `context_bundle` | `name, id, ids?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
 | `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |
 | `memory_update` | `id, text` | new entry + archived old (append mode) | yes |
 | `memory_forget` | `id, reason` | archived entry | yes |

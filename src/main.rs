@@ -57,6 +57,10 @@ enum Cmd {
         /// Read the files even when a server runs.
         #[arg(long)]
         direct: bool,
+        /// Print how large the text is and what takes the room, as JSON, instead
+        /// of the text. Without a target: every target. Always reads the files.
+        #[arg(long)]
+        size: bool,
         /// Print the time taken to stderr.
         #[arg(long)]
         time: bool,
@@ -402,7 +406,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&v);
             Ok(if v["ok"].as_bool() == Some(true) { 0 } else { 1 })
         }
-        Cmd::Bundle { name, target, room, people, include, format, direct, time, with_room_token } => {
+        Cmd::Bundle { name, target, room, people, include, format, direct, size, time, with_room_token } => {
             // project client settings (.seogo/client.toml), found from the current folder upwards
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             let client = seogo::client::find(&cwd)?;
@@ -417,6 +421,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             let mut ws = open(root)?;
             ws.hold_memory = false;
+            if size {
+                let name = name.or(cc.bundle.clone()).unwrap_or_else(|| "room".into());
+                let req = seogo::bundle::Request { name: &name, target: "", people: &people, include: &include, recent_memories: None };
+                print(&tools::bundle_sizes(&ws, &name, target.as_deref().or(room.as_deref()), &req)?);
+                return Ok(0);
+            }
             let missing = "bundle <name> <target>, or --room, or room in .seogo/client.toml";
             let (name, target) = match (name, target) {
                 (Some(n), Some(t)) => (n, t),

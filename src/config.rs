@@ -915,7 +915,48 @@ pub struct BundleDef {
     /// Another bundle rendered after this bundle's rule sections.
     #[serde(default)]
     pub wrap: Option<String>,
+    /// `check` and `doctor` warn about a target whose text is larger than
+    /// this many bytes (none = never).
+    #[serde(default)]
+    pub warn_bytes: Option<usize>,
     pub cases: Vec<CaseDef>,
+}
+
+/// A rule section or member doc a bundle only names: written as `"name"` or
+/// as `{ name = "...", about = "..." }`.
+#[derive(Debug, Clone)]
+pub struct OnDemand {
+    pub name: String,
+    /// One line that says when to read it (default: the text's first line).
+    pub about: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for OnDemand {
+    // not an untagged enum: its errors would not name the unknown key
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<OnDemand, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Table {
+            name: String,
+            #[serde(default)]
+            about: Option<String>,
+        }
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = OnDemand;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a name or a table { name, about }")
+            }
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<OnDemand, E> {
+                Ok(OnDemand { name: s.to_string(), about: None })
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, m: A) -> Result<OnDemand, A::Error> {
+                let t = Table::deserialize(serde::de::value::MapAccessDeserializer::new(m))?;
+                Ok(OnDemand { name: t.name, about: t.about })
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -943,6 +984,9 @@ pub struct CaseDef {
     /// bundle that wraps another one (`wrap`).
     #[serde(default)]
     pub rules: Vec<String>,
+    /// Section nodes only named after `rules`, with the call that reads them.
+    #[serde(default)]
+    pub rules_on_demand: Vec<OnDemand>,
     #[serde(default = "default_rule_type")]
     pub rule_type: String,
     /// Filter applied to members.
@@ -960,6 +1004,10 @@ pub struct CaseDef {
     /// Member docs, in order.
     #[serde(default)]
     pub docs: Vec<String>,
+    /// Member docs only named in the member's part, with the call that reads
+    /// them. `include` loads them in full.
+    #[serde(default)]
+    pub docs_on_demand: Vec<OnDemand>,
     /// Docs the caller may add with `include`.
     #[serde(default)]
     pub optional_docs: Vec<String>,
@@ -988,6 +1036,9 @@ pub struct CaseDef {
     /// Append active memories of each member.
     #[serde(default)]
     pub memories: bool,
+    /// Replaces the bundle's `warn_bytes` for the targets of this case.
+    #[serde(default)]
+    pub warn_bytes: Option<usize>,
 }
 
 fn default_rule_type() -> String {
@@ -1186,6 +1237,16 @@ impl Config {
         for b in &self.bundles {
             if !known(&b.target) {
                 return Err(format!("bundle {}: unknown target type", b.name));
+            }
+            if b.warn_bytes.iter().chain(b.cases.iter().filter_map(|c| c.warn_bytes.as_ref())).any(|n| *n == 0) {
+                return Err(format!("bundle {}: warn_bytes must be more than 0 (leave it out for no warning)", b.name));
+            }
+            for c in &b.cases {
+                for (key, full, named) in [("rules", &c.rules, &c.rules_on_demand), ("docs", &c.docs, &c.docs_on_demand)] {
+                    if let Some(x) = named.iter().find(|x| full.contains(&x.name)) {
+                        return Err(format!("bundle {}: {:?} is in both {key} and {key}_on_demand", b.name, x.name));
+                    }
+                }
             }
         }
         let all: Vec<&str> = self

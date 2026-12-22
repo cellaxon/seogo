@@ -247,7 +247,8 @@ pub struct ContextBundleReq {
     #[serde(default)]
     pub include: Vec<String>,
     /// "full" (default): the text, in parts of at most max_bytes. "toc": only the
-    /// sections with their offsets and sizes, to load the needed ones.
+    /// sections with their offsets and sizes, to load the needed ones. "size": only
+    /// how large the text is and what takes the room (rules, docs, memories, ...).
     #[serde(default)]
     pub mode: Option<String>,
     /// Keep only the latest N memories per member.
@@ -1082,6 +1083,9 @@ impl Seogo {
     fn context_bundle(&self, Parameters(r): Parameters<ContextBundleReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         let req = crate::bundle::Request { name: &r.name, target: &r.id, people: &r.ids, include: &r.include, recent_memories: r.recent_memories };
+        if r.mode.as_deref() == Some("size") {
+            return ok(tools::bundle_sizes(&self.ws, &r.name, Some(&r.id), &req).map_err(fail)?);
+        }
         let text = tools::bundle_with(&self.ws, &req).map_err(fail)?;
         match r.mode.as_deref().unwrap_or("full") {
             "toc" => ok(json!({"bytes": text.len(), "sections": sections(&text), "hint": "call context_bundle with offset and max_bytes to load a section"})),
@@ -1096,7 +1100,7 @@ impl Seogo {
                     ),
                 })
             }
-            m => Err(fail(format!("mode must be \"full\" or \"toc\", not {m:?}"))),
+            m => Err(fail(format!("mode must be \"full\", \"toc\" or \"size\", not {m:?}"))),
         }
     }
 

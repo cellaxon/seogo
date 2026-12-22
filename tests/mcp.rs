@@ -398,6 +398,16 @@ fn large_answers_come_in_parts() {
     let toc = s.call("context_bundle", json!({"name": "room", "id": "Dev", "mode": "toc"})).unwrap();
     assert!(toc["sections"].as_array().unwrap().len() >= 2, "{toc}");
     assert_eq!(toc["bytes"].as_u64().unwrap() as usize, full.len());
+    // only the size, by part: the same over MCP and on the command line
+    let size = s.call("context_bundle", json!({"name": "room", "id": "Dev", "mode": "size"})).unwrap();
+    assert_eq!(size["targets"][0]["bytes"].as_u64().unwrap() as usize, full.len(), "{size}");
+    let (code, out, err) = cli(&fx, &["bundle", "room", "Dev", "--size"]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(serde_json::from_str::<Value>(&out).unwrap(), size);
+    // without a target: every target
+    let (_, out, _) = cli(&fx, &["bundle", "room", "--size"]);
+    assert!(serde_json::from_str::<Value>(&out).unwrap()["targets"].as_array().unwrap().len() >= 3, "{out}");
+    assert!(s.call("context_bundle", json!({"name": "room", "id": "Dev", "mode": "sizes"})).unwrap_err().to_string().contains("size"));
 }
 
 #[test]

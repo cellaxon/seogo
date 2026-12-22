@@ -272,6 +272,7 @@ docs and memories.
 | `description` | string | `""` | Shown to clients. |
 | `target` | string | required | Type of the target node. |
 | `wrap` | string | none | Another bundle rendered after this bundle's `rules`. Only a bundle with `wrap` renders `rules`. |
+| `warn_bytes` | integer | none | `seogo check`, `workspace_check` and `seogo doctor` warn about each target whose text is larger than this many bytes ([sizes](#bundle-sizes)). It is never an error and never shortens the text. Without it there is no warning. |
 | `cases` | array of tables | required | The first case whose `when` matches the target is used. |
 
 `[[bundles.cases]]`:
@@ -288,10 +289,12 @@ docs and memories.
 | `pick` | bool | `false` | Members must be named by the caller (`people`); otherwise only the target doc and `pick_docs` are returned. |
 | `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode (e.g. a generated index). |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
-| `rule_type` | string | `"rule"` | Node type of `rules`. |
+| `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
+| `rule_type` | string | `"rule"` | Node type of `rules` and `rules_on_demand`. |
 | `target_doc` | string | `"body"` | Doc of the target shown first. |
 | `docs` | array of strings | `[]` | Member docs, in order. |
-| `optional_docs` | array of strings | `[]` | Docs the caller may add with `include`. |
+| `docs_on_demand` | array of strings or tables | `[]` | Member docs that are only named in each member's part, the same way. `include` loads them in full. |
+| `optional_docs` | array of strings | `[]` | Docs the caller may add with `include`. The text does not mention them. |
 | `intro` | string | `""` | Text before the members. |
 | `item_heading` | string | `"# {id}"` | Heading template per member. |
 | `doc_heading` | string | `"## {doc}"` | Heading template per doc. |
@@ -302,6 +305,65 @@ docs and memories.
 | `count_pattern` | string | none | Text that must appear in the target doc; `{n}` is the member count (e.g. `"Members: {n}"`). |
 | `consistent_with` | array of strings | `[]` | The member set must equal the set reached through these relations; otherwise the bundle fails ("regenerate needed"). |
 | `memories` | bool | `false` | Append each member's active memories. |
+| `warn_bytes` | integer | the bundle's | Replaces the bundle's `warn_bytes` for the targets of this case. |
+
+#### Bundle sizes
+
+An agent reads the whole bundle in every new conversation, so its size is a cost that comes back.
+
+```sh
+seogo bundle session --size        # every target: size and parts
+seogo bundle session 01 --size     # one target: also each rule and doc, and each member
+```
+
+Both print JSON and read the files directly, also when a server runs; an agent gets the second one
+with `context_bundle(..., mode="size")`. Sizes are in `bytes` (UTF-8, as in `max_bytes` and
+`warn_bytes`) and `chars`. The two differ by language: a Korean character has 3 bytes, an English
+one 1. The `parts` always add up to the whole text:
+
+| part | what |
+|---|---|
+| `rules` | Rule sections. |
+| `target` | The target's own doc. |
+| `pick_docs` | Files shown in pick mode. |
+| `docs` | Member docs. |
+| `memories` | Active memories. |
+| `on_demand` | The lines that name rules and docs to read when needed. |
+| `layout` | Member headings, the member table, `intro` and `footer`. |
+
+`members` is another cut of the same text: how much of it belongs to each member. For a `pick`
+bundle the size is that of the text without chosen members; give `--people` to measure with them.
+
+#### Read when needed
+
+`rules` and `docs` are printed in full. A rule or doc that few answers need can move to
+`rules_on_demand` or `docs_on_demand`: the text then has its title, one line about it, and the
+`node_get` call that reads it.
+
+```toml
+[[bundles.cases]]
+rules = ["Room etiquette"]
+rules_on_demand = [
+  "Memory",                                                        # the line is the section's first line
+  { name = "Photos", about = "Before you use a photo of a person." },  # or your own
+]
+```
+
+```text
+## Read when needed
+...
+- Photos: Before you use a photo of a person. Read: `node_get(id="Photos", type="rule", docs=["body"])`
+```
+
+- Write `about` as the moment to read it ("Before you ..."). An agent decides by this line alone;
+  the first line of a section often does not say it. It is cut at 120 characters, `about` never is.
+- Keep in full what every answer needs and what must not be missed: who speaks, tone, language,
+  things never to do. An agent that does not read a rule in time breaks it without noticing.
+- `rules_on_demand` needs `wrap`, like `rules`. A name in both lists is an error.
+- `require_docs` holds for `docs_on_demand` too.
+- To make only one section of a member doc on demand, move it into a file of its own and list that
+  file in the type's `docs`.
+- An older seogo refuses these settings; see [compatibility.md](compatibility.md#mixed-versions).
 
 ### `[memory]`
 
