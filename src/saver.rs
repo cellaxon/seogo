@@ -120,12 +120,17 @@ type Reply<T> = Sender<T>;
 /// A write with its place, on its way into the log.
 type Ordered = (u64, Box<Accept>, Reply<Result<u64, No>>);
 
+/// Files on which a write also depends: one that changes any of them must not
+/// come in between.
+pub type Rest = Box<dyn Fn(&str) -> bool + Send>;
+
 type Work = Box<dyn FnOnce(&Workspace, &Saver) + Send>;
 
 enum Msg {
     Accept {
         from: u64,
         write: Box<Accept>,
+        rest: Option<Rest>,
         gate: Option<Arc<Gate>>,
         reply: Reply<Result<u64, No>>,
     },
@@ -378,6 +383,63 @@ pub fn flush_command(ws: &Workspace, stop: bool) -> Result<Value, String> {
     Ok(settle_with(ws, PATIENCE, stop)?.unwrap_or_else(|| flush_here(ws, false)))
 }
 
+/// A tool's write on its way to [`answer_first`].
+pub(crate) struct Later<'a> {
+    pub tool: &'a str,
+    pub caller: Option<&'a crate::perms::Caller>,
+    pub targets: Vec<String>,
+    pub files: Vec<FileOp>,
+    pub date: String,
+    /// The approval code it uses up.
+    pub confirm: Option<&'a str>,
+    /// What the tool says about it.
+    pub answer: Value,
+}
+
+/// Have a planned write accepted; the answer when it is. What is not accepted
+/// says why ([`No`]).
+pub(crate) fn answer_first(saver: &Saver, from: u64, rest: Option<Rest>, w: Later) -> Result<Value, No> {
+    let op = util::ulid();
+    let mut answer = w.answer;
+    let request = requests::current().map(|(id, hash)| accept_log::Request { id, hash });
+    (answer["status"], answer["op"], answer["saved"]) = (json!("accepted"), json!(op), json!(false));
+    if let Some(r) = &request {
+        answer["request_id"] = json!(r.id);
+    }
+    let write = Accept {
+        op,
+        at: util::now_rfc3339(),
+        date: w.date,
+        request,
+        tool: w.tool.into(),
+        room: w.caller.map(|c| c.room.clone()).unwrap_or_default(),
+        actor: w.caller.map(|c| c.actor.clone()).unwrap_or_default(),
+        targets: w.targets,
+        confirm: w.confirm.map(crate::approval::used),
+        files: w.files,
+        answer: answer.clone(),
+    };
+    crate::calllog::phase("accept", || saver.accept_with(from, write, rest))?;
+    if let Some(w) = saver.warning() {
+        answer["storage_warning"] = json!(w);
+    }
+    Ok(answer)
+}
+
+impl No {
+    /// The error for the caller, when the write is neither planned again nor
+    /// made at once.
+    pub(crate) fn text(self) -> String {
+        match self {
+            No::Again => "conflict: another write came first; nothing written".into(),
+            No::Closed(e) | No::Refused(e) => e,
+            No::Unknown(e) => {
+                format!("outcome unknown: it is not known whether this write counts ({e}); send the same request with the same request_id later to find out")
+            }
+        }
+    }
+}
+
 impl Saver {
     /// Take the log of this workspace and everything it still holds.
     fn open(ws: &Workspace, settings: Settings, accepting: bool) -> Result<(Saver, Hands), String> {
@@ -487,6 +549,7 @@ impl Saver {
         for w in c.writes.into_iter().filter(|w| w.done.is_none()) {
             s.given += 1;
             let n = s.given;
+            w.write.confirm.iter().for_each(|c| crate::approval::forget_used(&ws.root, c));
             add(&mut s, n, Arc::new(w.write), ws);
         }
         // there is no reason to wait with these
@@ -525,9 +588,13 @@ impl Saver {
     /// Accept a write that was planned after [`Saver::number`] said `from`. When
     /// this returns Ok it is on disk in the log and everybody sees it.
     pub fn accept(&self, from: u64, write: Accept) -> Result<u64, No> {
+        self.accept_with(from, write, None)
+    }
+
+    pub fn accept_with(&self, from: u64, write: Accept, rest: Option<Rest>) -> Result<u64, No> {
         let (reply, answer) = mpsc::channel();
         let gone = || No::Closed("this seogo is stopping".into());
-        self.to.send(Msg::Accept { from, write: Box::new(write), gate: accept::gate(), reply }).map_err(|_| gone())?;
+        self.to.send(Msg::Accept { from, write: Box::new(write), rest, gate: accept::gate(), reply }).map_err(|_| gone())?;
         // no answer: the thread ended with this write in hand
         answer.recv().unwrap_or_else(|_| if self.state().over { Err(gone()) } else { Err(No::Unknown("the accepting thread ended".into())) })
     }
@@ -551,7 +618,7 @@ impl Saver {
             let (mut writes, mut stop) = (Vec::new(), false);
             for m in first.into_iter().chain(inbox.try_iter()) {
                 match m {
-                    Msg::Accept { from, write, gate, reply } => match self.order(from, &write, gate, log.is_some()) {
+                    Msg::Accept { from, write, rest, gate, reply } => match self.order(from, &write, rest, gate, log.is_some()) {
                         Ok(n) => writes.push((n, write, reply)),
                         Err(no) => _ = reply.send(Err(no)),
                     },
@@ -576,7 +643,7 @@ impl Saver {
     }
 
     /// Give a write its place, if it can be accepted.
-    fn order(&self, from: u64, w: &Accept, gate: Option<Arc<Gate>>, open: bool) -> Result<u64, No> {
+    fn order(&self, from: u64, w: &Accept, rest: Option<Rest>, gate: Option<Arc<Gate>>, open: bool) -> Result<u64, No> {
         let mut s = self.state();
         if s.unsure {
             // nobody writes past an answer that is not known
@@ -586,6 +653,9 @@ impl Saver {
             return Err(No::Closed(s.log_error.clone().unwrap_or_else(|| "writes are not accepted for later now".into())));
         }
         if w.files.iter().any(|f| !matches!(f, FileOp::Line { .. } | FileOp::Derive { .. }) && s.last.get(f.path()).is_some_and(|n| *n > from)) {
+            return Err(No::Again);
+        }
+        if rest.is_some_and(|rest| s.last.iter().any(|(p, n)| *n > from && rest(p))) {
             return Err(No::Again);
         }
         if s.full() && s.failing() {
@@ -826,8 +896,8 @@ impl Saver {
         let (_held, cfg) = self.enter(ws)?;
         let protected = crate::write::protected_paths(ws, &cfg);
         let mut done: Vec<Arc<Accept>> = Vec::new();
-        let mut plan = Draft::new(root);
-        let mut apart = Vec::new();
+        let mut plan = Draft::new(root, cfg.wiki.as_ref().and_then(|w| w.index.clone()));
+        let (mut fit, mut apart) = (HashSet::new(), Vec::new());
         for g in batch {
             let (old, new): (Vec<_>, Vec<_>) = g.iter().cloned().partition(|w| saved.contains(&w.op));
             if !old.is_empty() {
@@ -842,11 +912,19 @@ impl Saver {
                 }
                 done.extend(old);
             }
-            match plan.add(&new).map_err(Failed::These)? {
-                true => done.extend(new),
+            match plan.fits(&new).map_err(Failed::These)? {
+                true => fit.extend(new.iter().map(|w| w.op.clone())),
                 false => apart.push(new),
             }
         }
+        // in the order they were answered: so are the lines they add to a list
+        let fit: Vec<_> = ws.waiting().writes().iter().filter(|w| fit.contains(&w.op)).cloned().collect();
+        plan.add(&fit).map_err(Failed::These)?;
+        done.extend(fit);
+        if plan.index_of.is_some() {
+            self.make_index(ws, &cfg, &mut plan).map_err(Failed::These)?;
+        }
+        plan.entries.retain(|e| e["files"].as_array().is_some_and(|f| !f.is_empty()));
         if !plan.entries.is_empty() {
             let ctx = txn::Context { root, audit_log: &cfg.write.audit_log, actor: "", room: "", tool: "", targets: Vec::new(), protected: &protected };
             let mut all = std::mem::take(&mut plan.entries);
@@ -860,6 +938,30 @@ impl Saver {
         for g in apart {
             let archive = Draft::keep(root, &g).map_err(Failed::These)?;
             self.finish(ws, &g, Some(archive))?;
+        }
+        Ok(())
+    }
+
+    /// The wiki index as the pages are when this transaction is over: those of
+    /// the graph, except that writes which stay waiting or are kept aside are
+    /// not in it, and that pages another process wrote are.
+    fn make_index(&self, ws: &Workspace, cfg: &crate::config::Config, plan: &mut Draft) -> Result<(), String> {
+        let (Some(w), Some(of)) = (&cfg.wiki, plan.index_of) else { return Ok(()) };
+        ws.show_accepted();
+        let s = ws.snapshot()?;
+        let others = ws.others_wrote(&s)?;
+        let mut pages: BTreeMap<String, Text> = others.iter().cloned().collect();
+        for p in ws.waiting().paths().filter(|p| crate::wiki::is_page(cfg, p)).map(String::from).collect::<Vec<_>>() {
+            pages.insert(p.clone(), txn::Plan::read(&ws.root, &p)?);
+        }
+        pages.extend(plan.files.iter().map(|(p, (_, after))| (p.clone(), after.clone())));
+        let Some((index, text)) = crate::wiki::index_with(&s, w, &pages)? else { return Ok(()) };
+        plan.change(of, &index, Some(text.into_bytes()))?;
+        if !others.is_empty() {
+            // the graph has them from now on, and need not be told again
+            ws.note_write(crate::store::Written { files: others, ..Default::default() });
+            ws.show_accepted();
+            ws.seen_all(cfg);
         }
         Ok(())
     }
@@ -884,6 +986,9 @@ impl Saver {
         self.to.send(Msg::Note { entry, reply }).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?.map_err(Failed::All)?;
         ws.saved(&ops);
+        if aside {
+            ws.look_again(done.iter().flat_map(|w| &w.files).map(|f| f.path().to_string()).collect());
+        }
         let mut s = self.state();
         s.aside += if aside { ops.len() } else { 0 };
         let ops: HashSet<&String> = ops.iter().collect();
@@ -909,7 +1014,7 @@ impl Saver {
         self.flush_until(ws, patience, None)
     }
 
-    fn flush_until(&self, ws: &Workspace, patience: Duration, until: Option<Instant>) -> Value {
+    pub(crate) fn flush_until(&self, ws: &Workspace, patience: Duration, until: Option<Instant>) -> Value {
         let begun = Instant::now();
         let mut s = self.state();
         let upto = s.given;
@@ -1132,11 +1237,30 @@ struct Draft<'a> {
     files: BTreeMap<String, (Text, Text)>,
     /// One audit entry per write.
     entries: Vec<Value>,
+    /// The wiki index, and the last write (its entry) that wants it made anew.
+    index: Option<String>,
+    index_of: Option<usize>,
+    /// Files that say already what they should: they are left alone.
+    same: HashSet<String>,
 }
 
 impl<'a> Draft<'a> {
-    fn new(root: &'a Path) -> Self {
-        Draft { root, files: Default::default(), entries: Vec::new() }
+    fn new(root: &'a Path, index: Option<String>) -> Self {
+        Draft { root, files: Default::default(), entries: Vec::new(), index, index_of: None, same: Default::default() }
+    }
+
+    /// Change a file for the write with this audit entry.
+    fn change(&mut self, entry: usize, rel: &str, after: Text) -> Result<(), String> {
+        let now = self.file(rel)?;
+        if *now != after {
+            let hash = |t: &Text| t.as_ref().map(|t| txn::sha256(t));
+            let file = json!({"path": rel, "before": hash(now), "after": hash(&after)});
+            *now = after;
+            if let Some(f) = self.entries[entry]["files"].as_array_mut() {
+                f.push(file);
+            }
+        }
+        Ok(())
     }
 
     fn file(&mut self, rel: &str) -> Result<&mut Text, String> {
@@ -1152,11 +1276,10 @@ impl<'a> Draft<'a> {
         txn::Plan { files, ..Default::default() }
     }
 
-    /// Add writes that belong together. False: a file they start from was
-    /// changed by someone else, and none of them was added.
-    fn add(&mut self, group: &[Arc<Accept>]) -> Result<bool, String> {
-        // files that say already what they should: they are left alone
-        let mut same: HashSet<&str> = HashSet::new();
+    /// Whether writes that belong together can be added. Not when a file they
+    /// start from was changed by someone else.
+    fn fits(&mut self, group: &[Arc<Accept>]) -> Result<bool, String> {
+        let mut same = Vec::new();
         let mut ends: BTreeMap<&str, (Option<&str>, Option<&str>)> = BTreeMap::new();
         for (path, before, after) in group.iter().flat_map(|w| &w.files).filter_map(whole) {
             ends.entry(path).or_insert((before, after)).1 = after;
@@ -1169,41 +1292,46 @@ impl<'a> Draft<'a> {
             if now.as_deref() != after.map(str::as_bytes) {
                 return Ok(false);
             }
-            same.insert(path);
+            same.push(path.to_string());
         }
-        for w in group {
-            let mut files = Vec::new();
-            for f in &w.files {
-                let rel = f.path();
-                if same.contains(rel) {
-                    continue;
-                }
-                let before = self.file(rel)?.clone();
-                let after: Text = match f {
-                    FileOp::Put { after, .. } => Some(after.clone().into_bytes()),
-                    FileOp::Remove { .. } => None,
-                    FileOp::Line { line, .. } => {
-                        let mut t = before.clone().unwrap_or_default();
-                        add_line(&mut t, line);
-                        Some(t)
-                    }
-                    FileOp::Derive { path } => return Err(format!("{path}: this seogo does not know how to make it")),
-                };
-                let hash = |t: &Text| t.as_ref().map(|t| txn::sha256(t));
-                files.push(json!({"path": rel, "before": hash(&before), "after": hash(&after)}));
-                *self.file(rel)? = after;
-            }
-            if files.is_empty() {
-                continue;
-            }
-            let mut e = json!({"time": util::now_rfc3339(), "txn": null, "op": w.op, "accepted_at": w.at, "actor": w.actor, "room": w.room, "tool": w.tool, "targets": w.targets, "files": files});
+        self.same.extend(same);
+        Ok(true)
+    }
+
+    fn add(&mut self, writes: &[Arc<Accept>]) -> Result<(), String> {
+        for w in writes {
+            let mut e = json!({"time": util::now_rfc3339(), "txn": null, "op": w.op, "accepted_at": w.at, "actor": w.actor, "room": w.room, "tool": w.tool, "targets": w.targets, "files": []});
             if let Some(r) = &w.request {
                 e["request_id"] = json!(r.id);
                 e["request_hash"] = json!(r.hash);
             }
+            let entry = self.entries.len();
             self.entries.push(e);
+            for f in &w.files {
+                let rel = f.path();
+                if self.same.contains(rel) {
+                    continue;
+                }
+                let after: Text = match f {
+                    FileOp::Put { after, .. } => Some(after.clone().into_bytes()),
+                    FileOp::Remove { .. } => None,
+                    FileOp::Line { line, replace, .. } => {
+                        let mut t = self.file(rel)?.clone().unwrap_or_default();
+                        add_line(&mut t, line, replace);
+                        Some(t)
+                    }
+                    FileOp::Derive { path } => {
+                        // no index any more, if the config changed meanwhile
+                        if self.index.as_ref() == Some(path) {
+                            self.index_of = Some(entry);
+                        }
+                        continue;
+                    }
+                };
+                self.change(entry, rel, after)?;
+            }
         }
-        Ok(true)
+        Ok(())
     }
 
     /// Keep writes that cannot be saved: what they started from, what they
@@ -1214,7 +1342,8 @@ impl<'a> Draft<'a> {
         let mut files = Vec::new();
         let mut layer = Waiting::default();
         group.iter().for_each(|w| layer.add(w.clone()));
-        for (i, path) in layer.paths().enumerate() {
+        let made: HashSet<&str> = layer.derived().collect();
+        for (i, path) in layer.paths().filter(|p| !made.contains(p)).enumerate() {
             let person = txn::Plan::read(root, path)?;
             let seogo = layer.content(path, || Ok::<_, String>(person.clone()))?;
             let base = layer.base(path).map(|b| b.map(|t| t.as_bytes().to_vec()));
@@ -1275,7 +1404,7 @@ fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>) -> 
     let ops = lost.iter().map(|i| c.writes[*i].write.op.clone()).collect();
     for i in lost {
         c.writes[i].done = None;
-        c.writes[i].write.files.retain(|f| whole(f).is_some());
+        c.writes[i].write.files.retain(|f| !matches!(f, FileOp::Line { .. }));
     }
     ops
 }

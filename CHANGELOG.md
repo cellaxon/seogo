@@ -4,10 +4,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
-### Memory writes can be answered before they are in the files (off by default)
+### Memory and wiki writes can be answered before they are in the files (off by default)
 
-- `[accept] mode = "async"` in the local config: the HTTP server answers `memory_add`, `memory_update` and
-  `memory_forget` when they are in a log on disk, and puts them into the files after 10 minutes without a call, at the
+- `[accept] mode = "async"` in the local config: the HTTP server answers `memory_add`, `memory_update`,
+  `memory_forget` and the five wiki writes when they are in a log on disk, and puts them into the files after 10 minutes without a call, at the
   latest after 30 minutes. Reads see them at once. A killed server loses none and saves none twice. See
   [write-guarantees.md](docs/write-guarantees.md#writes-that-are-answered-first).
 - `seogo flush` and the tool `workspace_flush` (listed only with this setting) save what waits now. `seogo commit`, `seogo sync` and

@@ -368,7 +368,7 @@ const CHECK_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 
 /// Folders the wiki settings name that are not there: a typo, or a folder that
 /// was moved. One warning per folder, with every setting that names it.
-fn missing_folders(root: &std::path::Path, w: &crate::config::WikiConfig) -> Vec<String> {
+fn missing_folders(ws: &Workspace, w: &crate::config::WikiConfig) -> Vec<String> {
     let mut named: Vec<(String, String)> = Vec::new();
     named.extend(w.pages.list().iter().map(|g| (crate::util::glob_base(g), format!("wiki.pages {g:?}"))));
     named.extend(w.page_dir.iter().map(|d| (d.clone(), "wiki.page_dir".into())));
@@ -380,7 +380,7 @@ fn missing_folders(root: &std::path::Path, w: &crate::config::WikiConfig) -> Vec
     let mut missing: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     for (dir, key) in named {
         let dir = dir.trim_end_matches('/').to_string();
-        if !dir.is_empty() && !root.join(&dir).is_dir() {
+        if !dir.is_empty() && !(ws.root.join(&dir).is_dir() || ws.exists(&dir)) {
             missing.entry(dir).or_default().push(key);
         }
     }
@@ -428,7 +428,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     });
     let mut wiki_total = 0;
     if let Some(w) = &s.cfg.wiki {
-        let lint = crate::calllog::phase("check.wiki_lint", || crate::wiki::lint(&s, w, &ws.root, 0));
+        let lint = crate::calllog::phase("check.wiki_lint", || crate::wiki::lint(&s, w, ws, 0));
         wiki_total = lint.get("total").and_then(Value::as_u64).unwrap_or(0);
     }
     errors.sort();
@@ -441,7 +441,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         ));
     }
     warnings.extend(large.iter().cloned());
-    warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
+    warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(ws, w)));
     let local = crate::local::path(&ws.root);
     if s.cfg.schema_version.is_none() {
         warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));
@@ -701,50 +701,27 @@ fn accept_memory(
     tool: &str,
     owner: &str,
     changes: &[Change],
-    mut answer: Value,
+    answer: Value,
 ) -> Result<Option<Value>, String> {
-    use crate::accept_log::{Accept, Request};
     use crate::saver::No;
     let Some(files) = svc.backend.plan(owner, changes)? else { return Ok(None) };
-    let op = crate::util::ulid();
-    let request = crate::requests::current().map(|(id, hash)| Request { id, hash });
-    (answer["status"], answer["op"], answer["saved"]) = (json!("accepted"), json!(op), json!(false));
-    if let Some(r) = &request {
-        answer["request_id"] = json!(r.id);
-    }
-    let write = Accept {
-        op,
-        at: crate::util::now_rfc3339(),
-        date: crate::util::today(svc.utc_offset_hours),
-        request,
-        tool: tool.into(),
-        room: caller.map(|c| c.room.clone()).unwrap_or_default(),
-        actor: caller.map(|c| c.actor.clone()).unwrap_or_default(),
-        targets: vec![owner.into()],
-        confirm: None,
-        files,
-        answer: answer.clone(),
-    };
-    match crate::calllog::phase("accept", || saver.accept(from, write)) {
-        Ok(_) => {
-            if let Some(w) = saver.warning() {
-                answer["storage_warning"] = json!(w);
-            }
-            Ok(Some(answer))
-        }
+    let date = crate::util::today(svc.utc_offset_hours);
+    match crate::saver::answer_first(saver, from, None, crate::saver::Later { tool, caller, targets: vec![owner.into()], files, date, confirm: None, answer }) {
+        Ok(answer) => Ok(Some(answer)),
         Err(No::Again | No::Closed(_)) => Ok(None),
-        Err(No::Refused(e)) => Err(e),
-        Err(No::Unknown(e)) => {
-            Err(format!("outcome unknown: it is not known whether this write counts ({e}); send the same request with the same request_id later to find out"))
-        }
+        Err(no) => Err(no.text()),
     }
 }
 
 /// Where some writes are answered early, every answer says which kind it is.
-fn said_saved(ws: &Workspace, mut v: Value) -> Value {
+fn said_saved(ws: &Workspace, v: Value) -> Value {
+    // a sqlite store has it in its own log on disk until then
+    let waits = v["memory_sync"]["pending"].as_u64().is_some_and(|n| n > 0);
+    said(ws, v, waits)
+}
+
+pub(crate) fn said(ws: &Workspace, mut v: Value, waits: bool) -> Value {
     if ws.saver().is_some_and(|s| s.accepting()) {
-        // a sqlite store has it in its own log on disk until then
-        let waits = v["memory_sync"]["pending"].as_u64().is_some_and(|n| n > 0);
         (v["status"], v["saved"]) = (json!(if waits { "accepted" } else { "saved" }), json!(!waits));
     }
     v

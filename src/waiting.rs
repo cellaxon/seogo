@@ -62,13 +62,14 @@ impl Waiting {
     pub fn content<E>(&self, path: &str, disk: impl FnOnce() -> Result<Option<Vec<u8>>, E>) -> Result<Option<Vec<u8>>, E> {
         // what is before the last whole text does not matter
         let mut lines = Vec::new();
+        let mut made = false;
         let mut whole = None;
         for f in self.steps(path).rev() {
             match f {
                 FileOp::Put { after, .. } => whole = Some(Some(after.clone().into_bytes())),
                 FileOp::Remove { .. } => whole = Some(None),
-                FileOp::Line { line, .. } => lines.push(line),
-                FileOp::Derive { .. } => {}
+                FileOp::Line { line, replace, .. } => lines.push((line, replace)),
+                FileOp::Derive { .. } => made = true,
             }
             if whole.is_some() {
                 break;
@@ -78,10 +79,19 @@ impl Waiting {
             Some(t) => t,
             None => disk()?,
         };
-        for l in lines.into_iter().rev() {
-            add_line(text.get_or_insert_default(), l);
+        if made {
+            // it will be there; a load says what is in it
+            text.get_or_insert_default();
+        }
+        for (l, replace) in lines.into_iter().rev() {
+            add_line(text.get_or_insert_default(), l, replace);
         }
         Ok(text)
+    }
+
+    /// Files that seogo makes from the others when it saves.
+    pub fn derived(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().filter(|(_, steps)| steps.iter().any(|(w, i)| matches!(w.files[*i], FileOp::Derive { .. }))).map(|(p, _)| p.as_str())
     }
 
     /// What the oldest waiting write of the whole file started from (its inner
@@ -95,8 +105,19 @@ impl Waiting {
     }
 }
 
-/// Add a line to a text file, which may lack its last line break.
-pub fn add_line(text: &mut Vec<u8>, line: &str) {
+/// Add a line to a text file, which may lack its last line break, after
+/// changing the lines in `replace`: (as they are, as they are to be).
+pub fn add_line(text: &mut Vec<u8>, line: &str, replace: &[(String, String)]) {
+    if !replace.is_empty() {
+        let mut new = Vec::with_capacity(text.len());
+        for l in text.split_inclusive(|b| *b == b'\n') {
+            let end = l.len() - l.iter().rev().take_while(|b| matches!(b, b'\n' | b'\r')).count();
+            let to = replace.iter().find(|(from, _)| from.as_bytes() == &l[..end]);
+            new.extend(to.map_or(&l[..end], |(_, to)| to.as_bytes()));
+            new.extend(&l[end..]);
+        }
+        *text = new;
+    }
     if text.last().is_some_and(|b| *b != b'\n') {
         text.push(b'\n');
     }

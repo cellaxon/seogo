@@ -78,6 +78,19 @@ fn no_new_errors(known: &[String], after: &Snapshot) -> Result<(), String> {
 fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -> Result<Prepared, String> {
     let (Some(loaded), Some(base)) = (accept::loaded(), accept::base()) else { return Err("a write runs inside accept::op".into()) };
     crate::txn::fault::run("planned");
+    if let Some(s) = ws.saver() {
+        // answered writes of the same files come first: they have to be in them
+        let ahead = || ws.waiting().paths().any(|p| plan.files.iter().any(|f| f.rel == p));
+        if ahead() {
+            // saving takes the lock
+            accept::release();
+            let left = s.flush_until(ws, crate::saver::PATIENCE, accept::look_until(0.8));
+            if ahead() {
+                return Err(accept::not_accepted(&format!("answered writes of the same files have to be saved first ({})", value_str(&left["error"]))));
+            }
+            return Err(accept::newer());
+        }
+    }
     let first = !accept::has_lock();
     if first {
         accept::hold(crate::calllog::phase("write.lock", || accept::writer(ws))?);
@@ -175,9 +188,130 @@ fn show(ws: &Workspace, cfg: &Config, plan: Plan, prepared: Prepared) {
     ws.seen_all(cfg);
 }
 
+/// Whether nothing but the wiki is made from the files of a plan. Whatever
+/// their text is, the workspace loads: only event logs, registries and the
+/// sources of the types can have an error ([`Graph::load_errors`]).
+///
+/// [`Graph::load_errors`]: crate::graph::Graph::load_errors
+fn only_wiki(cfg: &Config, plan: &Plan) -> Result<bool, String> {
+    let raw = cfg.wiki.as_ref().and_then(|w| w.raw_dir.as_deref()).map(|d| d.trim_end_matches('/'));
+    let one = |pattern: &crate::config::Patterns, path: &str| -> Result<bool, String> {
+        for p in pattern.list() {
+            if util::glob(&p)?.is_match(path) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    for f in plan.changed() {
+        let known = plan.derived.contains(&f.rel) || crate::wiki::is_page(cfg, &f.rel) || raw.is_some_and(|d| crate::config::in_folder(&f.rel, d));
+        if !known || cfg.resources.as_ref().is_some_and(|r| r.registry == f.rel) {
+            return Ok(false);
+        }
+        for s in cfg.types.iter().flat_map(|t| &t.sources) {
+            let used = match s {
+                SourceDef::Files { pattern, .. } => one(pattern, &f.rel)?,
+                // a new file can make a new folder
+                SourceDef::Dirs { pattern, .. } => {
+                    let mut any = false;
+                    for (i, _) in f.rel.match_indices('/') {
+                        any |= one(pattern, &f.rel[..i])?;
+                    }
+                    any
+                }
+                SourceDef::Records { path, .. } | SourceDef::Sections { path, .. } => *path == f.rel,
+                SourceDef::Events(e) => e.path == f.rel,
+                SourceDef::Inline { .. } => false,
+            };
+            if used {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Have a plan accepted now and saved later, where the server does that and the
+/// plan can be. None: it is to be made at once.
+fn accept_plan(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gate: &str, targets: &[String], code: Option<&str>) -> Result<Option<Value>, String> {
+    use crate::accept_log::FileOp;
+    use crate::saver::No;
+    let (Some(later), Some(saver)) = (&plan.later, ws.saver().filter(|s| s.accepting())) else { return Ok(None) };
+    let changed = plan.changed();
+    let mut files = Vec::new();
+    for f in changed.iter().filter(|f| !plan.derived.contains(&f.rel)) {
+        let text = |t: &Option<Vec<u8>>| t.clone().map(String::from_utf8).transpose();
+        // the log of answered writes takes only text
+        let (Ok(before), Ok(after)) = (text(&f.before), text(&f.after)) else { return Ok(None) };
+        let path = f.rel.clone();
+        files.push(match (before, after) {
+            (before, Some(after)) => FileOp::Put { path, before, after },
+            (Some(before), None) => FileOp::Remove { path, before },
+            (None, None) => continue,
+        });
+    }
+    if files.is_empty() {
+        return Ok(None);
+    }
+    files.extend(later.files.iter().cloned());
+    txn::fault::run("planned");
+    if !only_wiki(cfg, plan)? {
+        let base = accept::base().ok_or("a write runs inside accept::op")?;
+        crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
+            .map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
+    }
+    if let Some(c) = code {
+        crate::approval::given(&ws.root, c, gate)?;
+    }
+    let hash = |t: &Option<Vec<u8>>| t.as_ref().map(|t| txn::sha256(t));
+    // what the index and the log will say is known when they are saved
+    let said = |f: &&txn::FileChange| match plan.derived.contains(&f.rel) {
+        true => json!({"path": f.rel}),
+        false => json!({"path": f.rel, "before": hash(&f.before), "after": hash(&f.after)}),
+    };
+    let mut answer = json!({"ok": true, "changed": changed.iter().map(said).collect::<Vec<_>>()});
+    add_all(&mut answer, &plan.says);
+    let rest = later.all.then(|| -> crate::saver::Rest {
+        let cfg = cfg.clone();
+        Box::new(move |p| cfg.wiki.as_ref().is_some_and(|w| w.log.as_deref() == Some(p)) || crate::wiki::is_page(&cfg, p))
+    });
+    let w = crate::saver::Later { tool: o.tool, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code, answer };
+    match crate::saver::answer_first(saver, accept::planned_after(), rest, w) {
+        Ok(v) => {
+            if let Some(c) = code {
+                // the log says that it is used: a kill before this changes nothing
+                let _ = crate::approval::take(&ws.root, c, gate);
+            }
+            Ok(Some(v))
+        }
+        Err(No::Again) => Err(accept::newer()),
+        Err(No::Closed(_)) => Ok(None),
+        Err(no) => Err(no.text()),
+    }
+}
+
+fn add_all(v: &mut Value, more: &Map<String, Value>) {
+    if let Some(o) = v.as_object_mut() {
+        o.extend(more.clone());
+    }
+}
+
 /// Run a plan: preview on dry run, confirmation gate, check, write to the
 /// files ([`Plan::apply_locked`]), show it in memory ([`show`]).
 pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
+    let later = plan.later.is_some();
+    let says = plan.says.clone();
+    let mut r = make(ws, cfg, plan, o, gate, targets, notice)?;
+    if r["status"] != "accepted" {
+        add_all(&mut r, &says);
+        if later && r["ok"] == true {
+            r = crate::tools::said(ws, r, false);
+        }
+    }
+    Ok(r)
+}
+
+fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
     let extra = protected_paths(ws, cfg);
     for f in plan.changed() {
         if let Some(p) = txn::protected(&f.rel, &extra) {
@@ -190,6 +324,9 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
         Go::Answer(preview) => return Ok(preview),
         Go::Write { approval } => approval,
     };
+    if let Some(answer) = accept_plan(ws, cfg, &plan, o, gate, &targets, code.as_deref())? {
+        return Ok(answer);
+    }
     // tests compare the check before the write with the one it replaced
     let old_check = txn::fault::hit("check_after_write");
     let prepared = if plan.changed().is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };

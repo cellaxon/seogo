@@ -80,6 +80,7 @@ impl Workspace {
         if let Some(s) = crate::accept::base() {
             return Ok(s);
         }
+        self.show_accepted();
         if !FRESH.with(|f| f.get())
             && self.watch.get().is_some_and(|w| w.active())
             && let Some((_, r)) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
@@ -195,11 +196,28 @@ impl Workspace {
         r
     }
 
+    /// Have every write answered until now in the graph. It takes a moment only
+    /// right after an answer, until the index thread has built the graph; what
+    /// that thread cannot build in memory a reload brings.
+    pub(crate) fn show_accepted(&self) {
+        if self.saver().is_none() {
+            return;
+        }
+        let (seq, published) = {
+            let own = lock(&self.own);
+            (own.seq, own.published)
+        };
+        if published < seq {
+            crate::calllog::phase("snapshot.accepted", || self.publish_writes(seq, None));
+        }
+    }
+
     /// The snapshot a write plans on: (the loaded one, the same with the
     /// configuration as it is now). It does not wait for a reload another
     /// thread runs.
     pub(crate) fn write_base(&self) -> Result<Prepared, String> {
         let until = crate::accept::look_until(0.5);
+        self.look_at_log();
         let loaded = match (self.loaded(), until) {
             // a watcher brings outside changes in
             (Some(r), _) if self.watch.get().is_some_and(|w| w.active()) => r?,
@@ -344,7 +362,23 @@ impl Workspace {
     pub fn read_file(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
         // the layer first: a write leaves it only when it is in the file
         let waiting = lock(&self.waiting).clone();
+        if waiting.derived().any(|p| p == rel) {
+            // made from all the others: it is what the loaded graph says
+            let s = crate::accept::base().or_else(|| self.loaded().and_then(Result::ok));
+            if let Some(t) = s.and_then(|s| s.inputs.text(&self.root.join(rel))) {
+                return Ok(Some(t.as_bytes().to_vec()));
+            }
+        }
         waiting.content(rel, || crate::txn::Plan::read(&self.root, rel))
+    }
+
+    /// Whether there is such a file or folder, as everybody must see it.
+    pub(crate) fn exists(&self, rel: &str) -> bool {
+        let waiting = lock(&self.waiting).clone();
+        if waiting.paths().any(|p| p == rel) {
+            return self.read_file(rel).is_ok_and(|t| t.is_some());
+        }
+        self.root.join(rel).exists() || waiting.paths().any(|p| p != rel && crate::config::in_folder(p, rel) && self.read_file(p).is_ok_and(|t| t.is_some()))
     }
 
     /// The writes that are answered and not in the files yet.
@@ -439,6 +473,12 @@ impl Workspace {
     pub fn saved(&self, ops: &[String]) {
         Arc::make_mut(&mut lock(&self.waiting)).done(ops);
         self.recheck();
+    }
+
+    /// These files are not what the snapshot says (an answered write that was
+    /// kept aside, one merged with someone else's): the next read has them.
+    pub(crate) fn look_again(&self, paths: Vec<String>) {
+        self.note_write(Written { accepted: paths, ..Default::default() });
     }
 
     /// Have the files checked again soon (after a write that failed midway).

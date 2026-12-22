@@ -127,7 +127,8 @@ impl Workspace {
         memories: impl FnOnce() -> Result<Arc<Vec<MemoryItem>>, String>,
     ) -> (Result<Arc<Snapshot>, String>, Arc<Inputs>) {
         let start = Instant::now();
-        let (r, read) = inputs::record(from, || {
+        let derived = lock(&self.waiting).derived().map(|p| self.root.join(p)).collect();
+        let (r, read) = inputs::record(from, derived, || {
             let memories = memories()?;
             let graph = crate::calllog::phase("load.graph", || Graph::build(cfg, &self.root, &memories))?;
             Ok((graph, memories))

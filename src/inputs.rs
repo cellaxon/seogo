@@ -16,7 +16,7 @@
 //!   ([`From::Memory`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -61,6 +61,8 @@ pub(crate) enum From {
 
 struct Load {
     from: From,
+    /// Files the load makes from the others instead of reading them.
+    derived: HashSet<PathBuf>,
     new: Inputs,
 }
 
@@ -69,8 +71,8 @@ thread_local! {
     static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Run a load and return what it read.
-pub(crate) fn record<T>(from: From, f: impl FnOnce() -> T) -> (T, Inputs) {
+/// Run a load and return what it read. `derived`: see [`put`].
+pub(crate) fn record<T>(from: From, derived: HashSet<PathBuf>, f: impl FnOnce() -> T) -> (T, Inputs) {
     /// Ends the load also when `f` panics.
     struct End;
     impl Drop for End {
@@ -78,7 +80,7 @@ pub(crate) fn record<T>(from: From, f: impl FnOnce() -> T) -> (T, Inputs) {
             LOAD.with(|l| *l.borrow_mut() = None);
         }
     }
-    LOAD.with(|l| *l.borrow_mut() = Some(Load { from, new: Inputs::default() }));
+    LOAD.with(|l| *l.borrow_mut() = Some(Load { from, derived, new: Inputs::default() }));
     let end = End;
     let r = f();
     let new = LOAD.with(|l| l.borrow_mut().take()).map(|l| l.new).unwrap_or_default();
@@ -235,6 +237,11 @@ fn overlay(list: &mut Vec<PathBuf>, changes: &Changes, root: &Path, glob: &str, 
 }
 
 impl Inputs {
+    /// The text this load had of a file.
+    pub(crate) fn text(&self, path: &Path) -> Option<Arc<str>> {
+        self.files.get(path).and_then(|t| t.text.clone().ok())
+    }
+
     /// `now` (the bytes on disk, None = no file) is what this load saw. A file
     /// the load never looked at counts as seen: the graph does not use it.
     pub(crate) fn same(&self, path: &Path, now: Option<&[u8]>) -> bool {
@@ -269,6 +276,18 @@ pub(crate) fn walk_glob(root: &Path, glob: &str, exclude: &[String], dirs: bool)
         None if expired() => Err(EXPIRED.into()),
         None => crate::util::walk_glob_now(root, glob, exclude, dirs),
     }
+}
+
+/// Whether the running load has to make this file from the others: writes that
+/// change what it says are answered, and it is only written when they are saved.
+pub(crate) fn is_derived(path: &Path) -> bool {
+    with(|l| l.derived.contains(path)).unwrap_or(false)
+}
+
+/// What such a file will say.
+pub(crate) fn put(path: &Path, text: &str) {
+    let text = Text { stamp: (now_nanos(), text.len() as u64), settled: false, text: Ok(text.into()) };
+    with(|l| l.new.files.insert(path.to_path_buf(), text));
 }
 
 /// [`Path::is_file`], as the running load sees it.

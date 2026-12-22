@@ -37,7 +37,7 @@ fn put(path: &str, before: Option<&str>, after: &str) -> FileOp {
 }
 
 fn line(path: &str, line: &str) -> FileOp {
-    FileOp::Line { path: path.into(), line: line.into() }
+    FileOp::Line { path: path.into(), line: line.into(), replace: Vec::new() }
 }
 
 fn accept(op: &str) -> Entry {
