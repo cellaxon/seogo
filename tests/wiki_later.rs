@@ -125,7 +125,7 @@ fn all_reads(fx: &common::Fx) -> Vec<(String, Value)> {
         ("node_search".into(), json!({"text": "superseded"})),
         ("node_get".into(), json!({"id": "wiki/pages/alpha"})),
         ("node_related".into(), json!({"id": "wiki/pages/alpha"})),
-        ("context_bundle".into(), json!({"case": "chat", "id": "0001", "text": "What does the delta plan say?"})),
+        ("context_bundle".into(), json!({"name": "wiki", "id": "Dev"})),
         ("wiki_page_get".into(), json!({"id": "wiki/pages/delta-plan"})),
     ];
     for p in ["Alpha", "Beta", "Gamma", "Delta Plan", "Delta", "wiki/index", "wiki/log"] {
@@ -135,9 +135,14 @@ fn all_reads(fx: &common::Fx) -> Vec<(String, Value)> {
         }
     }
     let ask = |(tool, args): (String, Value)| {
-        let (_, mut v, _) = call(fx, &tool, &args, &[]);
+        let (code, mut v, err) = call(fx, &tool, &args, &[]);
+        // this one was moved away
+        assert_eq!(code, i32::from(args["id"] == "wiki/pages/delta-plan"), "{tool} {args}: {v} {err}");
         for k in ["elapsed_ms", "snapshot_stale", "pending_changes", "snapshot_loaded_at", "load_ms"] {
             v.as_object_mut().map(|o| o.remove(k));
+        }
+        if let Some(t) = v.as_str() {
+            v = json!(t.lines().filter(|l| !l.starts_with("<!-- seogo: snapshot_stale")).collect::<Vec<_>>());
         }
         (format!("{tool} {args}"), v)
     };
@@ -149,6 +154,8 @@ fn all_reads(fx: &common::Fx) -> Vec<(String, Value)> {
 #[test]
 fn every_tool_sees_an_answered_page_as_if_it_were_in_its_file() {
     let fx = early();
+    let bundle = "\n[[bundles]]\nname = \"wiki\"\ntarget = \"room\"\n[[bundles.cases]]\npick = true\npick_docs = [\"wiki/pages/alpha.md\", \"wiki/pages/plans/delta-plan.md\", \"wiki/index.md\", \"wiki/log.md\"]\n";
+    fx.write("seogo.toml", &(fx.read("seogo.toml") + bundle));
     let (_s, _) = serve(&fx);
     let before = files(fx.root());
     let ok = |tool: &str, args: Value| {
