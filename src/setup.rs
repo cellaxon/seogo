@@ -1104,13 +1104,25 @@ fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
         return;
     }
     match crate::write::uncommitted(ws) {
-        Ok(files) if files.is_empty() => items.push(waits("uncommitted", 0, None, "every change of seogo is committed")),
-        Ok(files) => {
+        Ok(u) if u.files.is_empty() => {
+            let mut i = waits("uncommitted", 0, None, u.note.as_deref().unwrap_or("every change of seogo is committed"));
+            if u.note.is_some() {
+                i["status"] = json!("info");
+            }
+            items.push(i);
+        }
+        Ok(crate::write::Uncommitted { files, note }) => {
             let oldest = files.values().flatten().filter_map(|t| crate::util::rfc3339_secs(t)).min();
             let names = files.keys().take(5).cloned().collect::<Vec<_>>().join(", ");
             let more = if files.len() > 5 { ", ..." } else { "" };
             let n = files.len();
-            items.push(waits("uncommitted", n, oldest, &format!("{n} file(s) changed by seogo are not committed: {names}{more}; `seogo commit` commits them")));
+            let note = note.map_or(String::new(), |n| format!("; {n}"));
+            items.push(waits(
+                "uncommitted",
+                n,
+                oldest,
+                &format!("{n} file(s) changed by seogo are not committed: {names}{more}; `seogo commit` commits them{note}"),
+            ));
         }
         Err(e) => items.push(item("uncommitted", "warn", format!("could not be found out: {e}"))),
     }
@@ -1127,6 +1139,10 @@ fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
             items.push(waits("unpushed", at.len(), at.iter().min().copied(), &what));
         }
         Err(e) => items.push(item("unpushed", "warn", format!("could not be found out: {e}"))),
+    }
+    match crate::held::between(&ws.root, "@{u}", "HEAD") {
+        Ok(v) => items.extend(v.iter().map(|(c, what)| item("held commit", "warn", crate::held::advice(c, what)))),
+        Err(e) => items.push(item("held commit", "warn", format!("could not be found out: {e}"))),
     }
 }
 

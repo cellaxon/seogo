@@ -1044,6 +1044,8 @@ pub(crate) struct Committed {
     /// Paths whose real index entry was left alone because someone staged
     /// something for them while the commit was built.
     pub index_kept: Vec<String>,
+    /// Why the commit must not be pushed: a hook put more in it ([`crate::held`]).
+    pub held: Option<String>,
 }
 
 /// Commit exactly these workspace-relative files with `msg`. Each file comes
@@ -1059,7 +1061,11 @@ pub(crate) struct Committed {
 /// branch). Afterwards the real index follows the new HEAD only
 /// for paths whose entry nobody changed in the meantime, checked and reset
 /// while seogo holds git's index lock.
+///
+/// During a merge, rebase, cherry-pick or revert of a person nothing is
+/// committed: `git commit` would make it the end of that.
 pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg: &str) -> Result<Committed, String> {
+    not_busy(root)?;
     let local = txn::local_folder(root, &[], true)?;
     let paths: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
     let old_head = git(root, &["rev-parse", "HEAD"])?;
@@ -1106,19 +1112,27 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         let tree = git_env(root, &["write-tree"], &env)?;
         txn::fault::run("commit_before_commit");
         // the message goes on standard input: no file is written
-        git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))?;
+        crate::held::begin(root, &old_head, msg, full.into_iter().collect())?;
+        not_busy(root).and_then(|()| git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))).inspect_err(|_| {
+            if git(root, &["rev-parse", "HEAD"]).is_ok_and(|h| h == old_head) {
+                let _ = crate::held::cancel(root);
+            }
+        })?;
         txn::fault::run("commit_after_commit");
         settle_own_commit(root, &old_head, &tree)
     })();
     let _ = std::fs::remove_file(&index);
     let ours = result?;
+    // while it is not known what the commit holds, its note stays and is looked at before a push
+    let what = crate::held::finish(root, &ours).map_err(|e| format!("commit {ours} was made, but not checked: {e}"))?;
+    let held = (!what.is_empty()).then(|| crate::held::advice(&ours, &what));
     let old_tree = tree_blobs(root, &old_head, &paths)?;
     let new_tree = tree_blobs(root, &ours, &paths)?;
     let index_kept = reset_index_locked(root, &local, &paths, |p, now| {
         // mode and blob: an index entry whose mode alone changed is kept
         now == before_index.get(p) && (now == old_tree.get(p) || now == new_tree.get(p))
     })?;
-    Ok(Committed { head: git(root, &["rev-parse", "--short", &ours])?, index_kept })
+    Ok(Committed { head: git(root, &["rev-parse", "--short", &ours])?, index_kept, held })
 }
 
 /// After `git commit`: find seogo's own commit among the commits made since
@@ -1290,7 +1304,7 @@ fn export_memory(ws: &Workspace, cfg: &Config, dry_run: bool) -> Result<MemoryFi
     let mut out = MemoryFiles::default();
     let Some(dir) = cfg.memory.as_ref().and_then(|m| m.export_dir()) else { return Ok(out) };
     // during a rebase the files belong to git
-    if git_busy(&ws.root)? || git(&ws.root, &["symbolic-ref", "-q", "HEAD"]).is_err() {
+    if git_busy(&ws.root)?.is_some() || git(&ws.root, &["symbolic-ref", "-q", "HEAD"]).is_err() {
         out.report = Some(json!({"note": "not exported: a merge or rebase is in progress, or no branch is checked out"}));
         return Ok(out);
     }
@@ -1329,10 +1343,23 @@ fn export_memory(ws: &Workspace, cfg: &Config, dry_run: bool) -> Result<MemoryFi
     Ok(out)
 }
 
-/// A merge, rebase or cherry-pick is in progress.
-fn git_busy(root: &Path) -> Result<bool, String> {
+/// What a person has in progress in git, if anything.
+pub(crate) fn git_busy(root: &Path) -> Result<Option<&'static str>, String> {
     let gd = root.join(git(root, &["rev-parse", "--git-dir"])?);
-    Ok(["MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"].iter().any(|x| gd.join(x).exists()))
+    let signs = [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        // between two commits of a cherry-pick or revert of several
+        ("sequencer", "cherry-pick or revert"),
+    ];
+    Ok(signs.iter().find(|(f, _)| gd.join(f).exists()).map(|(_, what)| *what))
+}
+
+fn not_busy(root: &Path) -> Result<(), String> {
+    git_busy(root)?.map_or(Ok(()), |what| Err(format!("a {what} is in progress; not committing")))
 }
 
 /// Files the last `seogo commit` left out because someone changed them:
@@ -1405,7 +1432,8 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
     let mut new = entries.split_off(start.min(count));
     let rolled_back: std::collections::HashSet<String> =
         new.iter().filter(|e| e["rolled_back"] == true).filter_map(|e| e["txn"].as_str().map(String::from)).collect();
-    new.retain(|e| e["rolled_back"] != true && !e["txn"].as_str().is_some_and(|t| rolled_back.contains(t)));
+    // files a sync pulled are no writes of seogo
+    new.retain(|e| e["rolled_back"] != true && e["pulled"].is_null() && !e["txn"].as_str().is_some_and(|t| rolled_back.contains(t)));
     let text_of = |v: &Value| v.as_str().map(String::from);
     let mut files = std::collections::BTreeMap::new();
     for (path, v) in state["pending"].as_object().into_iter().flatten() {
@@ -1431,12 +1459,31 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
     Ok(SinceCommit { state, first_sha, entries: count, last_id, new, files, notes })
 }
 
-/// Files changed by seogo that are not committed yet, with when seogo first
-/// wrote each since the last commit (RFC 3339; None = not known). Changes
-/// nothing and takes no lock.
-pub(crate) fn uncommitted(ws: &Workspace) -> Result<std::collections::BTreeMap<String, Option<String>>, String> {
+/// See [`uncommitted`].
+pub(crate) struct Uncommitted {
+    /// Path -> when seogo first wrote it since the last commit (RFC 3339;
+    /// None = not known).
+    pub files: std::collections::BTreeMap<String, Option<String>>,
+    /// Why there may be more files than that.
+    pub note: Option<String>,
+}
+
+/// Files changed by seogo that are not committed yet. Changes nothing and
+/// takes no lock.
+pub(crate) fn uncommitted(ws: &Workspace) -> Result<Uncommitted, String> {
     let cfg = ws.config()?;
-    let noted = since_commit(ws, &cfg)?.files;
+    let since = since_commit(ws, &cfg)?;
+    let log = &cfg.write.audit_log;
+    let note = if !ws.root.join(log).is_file() {
+        Some(format!("there is no audit log ({log}) on this PC, so changes seogo made before are not counted; `git status` shows every change"))
+    } else if !since.notes.is_empty() {
+        Some(format!(
+            "the audit log ({log}) was replaced since the last `seogo commit`, so changes seogo made before may not be counted; `git status` shows every change"
+        ))
+    } else {
+        None
+    };
+    let noted = since.files;
     let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
     let candidates: Vec<String> = noted.keys().filter(|p| globs.is_empty() || globs.iter().any(|g| g.is_match(p))).cloned().collect();
     let changed = git_changed(&ws.root, &candidates)?;
@@ -1453,7 +1500,7 @@ pub(crate) fn uncommitted(ws: &Workspace) -> Result<std::collections::BTreeMap<S
             (p, when)
         }));
     }
-    Ok(out)
+    Ok(Uncommitted { files: out, note })
 }
 
 /// Commit the files seogo changed since the last `seogo commit`.
@@ -1626,8 +1673,8 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
         save_state(None)?;
         return Ok(report);
     }
-    if git_busy(&ws.root)? {
-        return Ok(json!({"ok": false, "error": "a merge or rebase is in progress; not committing"}));
+    if let Err(e) = not_busy(&ws.root) {
+        return Ok(json!({"ok": false, "error": e}));
     }
     if git(&ws.root, &["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD" {
         return Ok(json!({"ok": false, "error": "detached HEAD; not committing"}));
@@ -1637,6 +1684,10 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
     report["commit"] = json!(done.head);
     if !done.index_kept.is_empty() {
         report["index_kept"] = json!(done.index_kept);
+    }
+    if let Some(why) = done.held {
+        report["ok"] = json!(false);
+        report["error"] = json!(why);
     }
     Ok(report)
 }

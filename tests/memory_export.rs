@@ -104,6 +104,10 @@ fn set(ws: &Workspace, id: &str, text: &str, updated: &str) {
     b.apply(&old.owner, &[Change::Replace { item, expected_updated: old.updated }]).unwrap();
 }
 
+fn push(ws: &Workspace) -> Result<Value, String> {
+    sync::push(ws, &git(&ws.root, &["rev-parse", "HEAD"]), "origin/main")
+}
+
 fn commit(ws: &Workspace) -> Value {
     let r = write::commit(ws, false).unwrap();
     assert_eq!(r["ok"], true, "{r}");
@@ -171,7 +175,7 @@ fn sync_carries_changes_both_ways_and_ignores_the_database() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["commit"]["memory_export"]["written"], 1, "{r}");
     assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
-    sync::push(a.ws()).unwrap();
+    push(a.ws()).unwrap();
     assert!(a.fx.read(".gitignore").contains("/memdb/memory.db-wal"));
     git(a.root(), &["add", "-A"]);
     assert_eq!(git(a.root(), &["status", "--porcelain"]), "", "git add -A does not pick the database up");
@@ -181,10 +185,10 @@ fn sync_carries_changes_both_ways_and_ignores_the_database() {
     add(&b, "0002", "From B.");
     add(a.ws(), "0003", "Later from A.");
     assert_eq!(sync::sync(&b, false).unwrap()["ok"], true);
-    sync::push(&b).unwrap();
+    push(&b).unwrap();
     let r = sync::sync(a.ws(), false).unwrap();
     assert_eq!(r["ok"], true, "{r}");
-    sync::push(a.ws()).unwrap();
+    push(a.ws()).unwrap();
     assert_eq!(get(a.ws(), &first).reason, "over");
     assert_eq!(sync::sync(&b, false).unwrap()["ok"], true);
     let v = all(a.ws());

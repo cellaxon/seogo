@@ -180,7 +180,11 @@ what the next `seogo commit` adds to git, and names conflicts.)
 | `uncommitted` | how many files seogo changed that are not committed, and how long the oldest waits (`info`; `warn` from 2 days on) |
 | `unpushed` | how many commits are not pushed, and how old the oldest is (`info`; `warn` from 2 days on). It compares with the remote branch as it was at the last fetch or push; the network is not used |
 
-The last two also have the numbers as `count` and `oldest_seconds`.
+The last two also have the numbers as `count` and `oldest_seconds`. `uncommitted` is
+counted from the audit log; when the log is missing or was replaced, it says that
+changes made before are not counted. A `held commit` item (`warn`) appears when a git hook
+put other files in a commit of seogo; seogo does not push it
+([DESIGN.md](DESIGN.md#211-git)).
 
 `seogo commit` records the files it leaves out in
 `.seogo/local/commit-state.json` under `skipped`, with the time each was

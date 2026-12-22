@@ -73,7 +73,9 @@ command; threads of one process take turns the same way.
   and is planned again with them. Without this the page index, which is made from
   all pages, left out a page another process had just created. Files that
   come from `git pull` or an editor are not in the audit log: their pages are in
-  the index from the first page write after they were loaded.
+  the index from the first page write after they were loaded. `seogo sync` notes the
+  files its rebase touches (`pulled`), so a server that read the workspace in the middle of
+  the rebase looks at them again.
   A last line of the log that was cut (a full disk, a power failure) spoils only
   itself, and a log that was replaced by another file is read from its start. When
   other processes wrote so much that reading it takes most of the 5 seconds, the

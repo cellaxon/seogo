@@ -804,3 +804,52 @@ fn a_log_that_grew_by_very_much_is_read_in_steps() {
     assert!(theirs.iter().chain([&"first".into(), &"mine".into()]).all(|t| index.contains(&format!("[{t}]"))), "{index}");
     finish_reload(&w);
 }
+
+/// A server read the workspace while a rebase of `seogo sync` had some files
+/// away. Its next page write looks at them again.
+#[test]
+fn pages_a_rebase_took_away_for_a_moment_stay_in_the_index() {
+    let fx = common::fixture();
+    let dir = fx.dir.path().to_path_buf();
+    let git = |at: &std::path::Path, args: &[&str]| {
+        let o = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).current_dir(at).output().unwrap();
+        assert!(o.status.success(), "{args:?} {}", String::from_utf8_lossy(&o.stderr));
+    };
+    let a = fx.root().to_path_buf();
+    git(&dir, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+    git(&a, &["init", "-q", "-b", "main"]);
+    for (k, v) in [("user.name", "t"), ("user.email", "t@example.com"), ("core.autocrlf", "false")] {
+        git(&a, &["config", k, v]);
+    }
+    fx.write(".gitignore", "/.seogo/local/\n");
+    git(&a, &["add", "-A"]);
+    git(&a, &["commit", "-q", "-m", "init"]);
+    git(&a, &["remote", "add", "origin", "../remote.git"]);
+    git(&a, &["push", "-q", "-u", "origin", "main"]);
+    // the other PC pushes, this one has a page that is not pushed yet
+    git(&dir, &["clone", "-q", "-c", "core.autocrlf=false", "remote.git", "b"]);
+    std::fs::write(dir.join("b/from-b.md"), "from B\n").unwrap();
+    git(&dir.join("b"), &["add", "from-b.md"]);
+    git(&dir.join("b"), &["commit", "-q", "-m", "B"]);
+    git(&dir.join("b"), &["push", "-q"]);
+    let cli = Workspace::open(&a, None).unwrap();
+    new_page(&cli, "first").unwrap();
+    seogo::write::commit(&cli, false).unwrap();
+    // what the server sees in the middle of the rebase
+    let page = a.join("wiki/pages/first.md");
+    let text = std::fs::read(&page).unwrap();
+    std::fs::remove_file(&page).unwrap();
+    let (ws, w) = served(&fx);
+    ws.snapshot().unwrap();
+    w.set_test_delay(PAUSED);
+    std::fs::write(&page, text).unwrap();
+    let r = seogo::sync::sync(&cli, false).unwrap();
+    assert_eq!((&r["ok"], &r["incoming"]), (&json!(true), &json!(1)), "{r}");
+    new_page(&ws, "mine").unwrap();
+    let index = fx.read("wiki/index.md");
+    assert!(index.contains("[first]") && index.contains("[mine]"), "{index}");
+    // the note about it is no write of seogo
+    let c = seogo::write::commit(&cli, false).unwrap();
+    assert!(!c["message"].as_str().unwrap().contains(" sync ") && !c["files"].to_string().contains("from-b"), "{c}");
+    finish_reload(&w);
+}

@@ -14,8 +14,18 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **Exit code:** in that case `seogo sync` now ends with 0 and `ok: true` instead
   of 1 and `ok: false`. A script that used the exit code to find
   uncommitted files should look at `dirty`.
-- An unfinished edit that does not pass `check` does not stop the push
-  either when the committed files pass alone.
+- When anything is uncommitted, new files too, the committed files are checked alone
+  (`commit_check`). An unfinished edit or new file does not stop the push, and a
+  commit that passes only together with uncommitted changes is not pushed.
+- **Not pushed any more:** a commit of seogo to which a git hook added other files.
+  `seogo commit` and `seogo sync` then end with exit code 1 (`seogo commit` ended with 0) and name the files; the
+  commit is left as it is and held back until a person takes the files out or pushes it.
+- `seogo commit` and `seogo sync` leave a merge, cherry-pick, revert or rebase in
+  progress alone (`in_progress`, exit code 1). Before, the commit of the seogo blocks could end a merge without
+  the changes of the other PC.
+- `seogo sync` ends with exit code 1 whenever seogo's own changes cannot be committed; before, it
+  could go on and end with 0.
+- `sync --push` pushes exactly the commit it checked, not what was committed meanwhile.
 - Fixed: a write of another process between the commit and the rebase of `seogo
   sync` made it fail with a wrong reason ("conflict with local commits"). It is
   now committed first (`committed_again`); other reasons why git does not rebase
@@ -25,6 +35,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo doctor` shows changes that are not committed (`uncommitted`) and commits
   that are not pushed (`unpushed`), with the age of the oldest, and warns from 2 days
   on. It compares with the last fetch and does not use the network.
+- Fixed: a server that read the workspace during the rebase of a `seogo sync` could
+  leave pages out of the index at its next page write.
 - `seogo check` warns about folders in the wiki settings that do not exist.
 - Fixed: a memory added while `seogo migrate` replaced the store of a workspace
   could be lost. `migrate` and `export` into a workspace now hold the writer lock.

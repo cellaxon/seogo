@@ -35,6 +35,9 @@ pub(crate) struct Seen {
 struct Entry {
     #[serde(default)]
     files: Vec<Named>,
+    /// Files `seogo sync` changed through git.
+    #[serde(default)]
+    pulled: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +91,7 @@ impl Seen {
             }
             crate::txn::fault::run("audit_line");
             if let Ok(e) = serde_json::from_slice::<Entry>(&line) {
-                self.paths.extend(e.files.into_iter().map(|f| f.path));
+                self.paths.extend(e.files.into_iter().map(|f| f.path).chain(e.pulled));
             }
             self.at += n as u64;
             if until.is_some_and(|u| Instant::now() >= u) {
