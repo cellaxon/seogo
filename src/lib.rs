@@ -1,6 +1,7 @@
 //! seogo, a shared library for a team of AI agents: plain files that give every
 //! session its context and keep what it learns, served over MCP.
 
+pub mod accept;
 pub mod agents;
 pub mod approval;
 pub mod bundle;
@@ -12,6 +13,7 @@ pub mod gitfiles;
 pub mod graph;
 pub mod idle;
 pub mod incident;
+pub mod inputs;
 pub mod local;
 pub mod memory;
 pub mod migrate;
@@ -24,7 +26,6 @@ pub mod server;
 pub mod setup;
 pub mod store;
 pub mod sync;
-pub mod textcache;
 pub mod tools;
 pub mod txn;
 pub mod util;

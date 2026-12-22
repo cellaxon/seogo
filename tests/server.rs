@@ -279,6 +279,7 @@ fn rolled_back_writes_are_not_reported() {
     let c = common::hr();
     let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
     // a second lead breaks a check -> rolled back
+    seogo::txn::fault::set("check_after_write");
     let f = serde_json::json!({"lead": true}).as_object().unwrap().clone();
     assert!(write::node_update(&fx.ws, "0002", None, f, serde_json::Map::new(), &o).is_err());
     let r = write::commit(&fx.ws, true).unwrap();

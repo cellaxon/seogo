@@ -14,15 +14,9 @@ pub fn normalize_newlines(s: &str) -> String {
 }
 
 /// A UTF-8 file with universal newlines and without a BOM. During a graph
-/// load an unchanged file comes from memory ([`crate::textcache`]).
+/// load an unchanged file comes from memory ([`crate::inputs`]).
 pub fn read_text(path: &Path) -> Result<String, String> {
-    crate::textcache::read_with(path, || read_text_now(path))
-}
-
-fn read_text_now(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
-    Ok(normalize_newlines(text.strip_prefix('\u{feff}').unwrap_or(&text)))
+    crate::inputs::read_text(path)
 }
 
 /// Workspace-relative path with forward slashes.
@@ -86,8 +80,13 @@ pub fn glob_base(glob: &str) -> String {
     parts.join("/")
 }
 
-/// Walk `root/base` and return (relative path, is_dir) of entries matching `glob`.
+/// Files (or folders, with `want_dirs`) under `root` that match `glob`, sorted.
 pub fn walk_glob(root: &Path, glob: &str, exclude: &[String], want_dirs: bool) -> Result<Vec<PathBuf>, String> {
+    crate::inputs::walk_glob(root, glob, exclude, want_dirs)
+}
+
+/// [`walk_glob`] on the disk.
+pub(crate) fn walk_glob_now(root: &Path, glob: &str, exclude: &[String], want_dirs: bool) -> Result<Vec<PathBuf>, String> {
     let re = glob_regex(glob)?;
     let base = glob_base(glob);
     let deep = glob.contains("**");

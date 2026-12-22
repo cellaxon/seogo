@@ -126,6 +126,7 @@ pub(super) fn apply_on(c: &mut Connection, owner: &str, changes: &[Change]) -> R
         return Err(format!("memory {} already exists", m.id));
     }
     apply_changes(&mut items, owner, changes)?;
+    crate::accept::begin()?;
     let mut written = Vec::new();
     for c in changes {
         match c {

@@ -898,8 +898,14 @@ fn reads_say_when_outside_changes_wait() {
     // text answers carry the same note as a last line
     let b = s.call("context_bundle", json!({"name": "room", "id": "Dev"})).unwrap();
     assert!(b.as_str().unwrap().trim_end().ends_with("-->") && b.as_str().unwrap().contains("<!-- seogo: snapshot_stale pending_changes="), "{b}");
-    // a write plans on the files as they are now and makes the change visible
+    // a write is visible at once; it does not load changes of other files,
+    // and reads go on saying that they wait
     s.call("memory_add", json!({"id": "0001", "text": "Plays chess.", "room": "Dev", "actor": "a"})).unwrap();
+    let b = s.call("context_bundle", json!({"name": "room", "id": "Dev"})).unwrap();
+    let b = b.as_str().unwrap();
+    assert!(b.contains("Plays chess.") && b.contains("Likes tea.") && b.contains("snapshot_stale"), "{b}");
+    // workspace_check reads the files as they are now
+    s.call("workspace_check", json!({})).unwrap();
     let v = s.call("node_get", json!({"id": "0001", "type": "person", "docs": ["NOTES.md"]})).unwrap();
     assert!(v.to_string().contains("Likes coffee."), "{v}");
 }

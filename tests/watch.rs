@@ -101,17 +101,19 @@ fn an_overflow_checks_everything() {
 }
 
 #[test]
-fn own_writes_are_visible_at_once_and_not_reloaded_twice() {
+fn own_writes_are_visible_at_once_and_reloaded_once() {
     let (_fx, ws, w) = watched(settings(200, 20_000));
     let count = |ws: &Workspace| ws.snapshot().unwrap().graph.nodes.iter().filter(|n| n.ty == "memory").count();
     let before = count(&ws);
     let reloads = w.status()["reloads"].as_u64().unwrap();
     seogo::tools::memory_add(&ws, seogo::tools::NewMemory { owner: "0001", text: "Plays chess.", source: "test", ..Default::default() }).unwrap();
     assert_eq!(count(&ws), before + 1, "the write is visible to the next read");
-    // the events the write caused are applied, but find nothing new
+    // the files are read again once, in the background; the events the write
+    // caused find nothing new after that
     std::thread::sleep(Duration::from_millis(1_500));
     wait_for("events applied", Duration::from_secs(10), || w.pending() == 0);
-    assert_eq!(w.status()["reloads"].as_u64().unwrap(), reloads, "{}", w.status());
+    assert!(w.status()["reloads"].as_u64().unwrap() <= reloads + 1, "{}", w.status());
+    assert_eq!(count(&ws), before + 1);
 }
 
 #[test]

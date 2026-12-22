@@ -133,15 +133,20 @@ fn suspend_and_resume() {
 }
 
 #[test]
-fn invalid_write_is_rolled_back() {
+fn invalid_write_is_refused_before_writing() {
     let fx = common::fixture();
     let c = common::hr();
     let before = fx.read("people.jsonl");
-    // a second lead in team 01 breaks the count_per_group check -> verify fails -> rollback
+    // a second lead in team 01 breaks the count_per_group check -> refused
+    let v = write::node_update(&fx.ws, "0002", None, obj(json!({"lead": true})), Map::new(), &opts(&c, "node_update", false, None));
+    assert!(v.unwrap_err().contains("verification failed, nothing written"));
+    assert_eq!(fx.read("people.jsonl"), before);
+    assert!(!fx.root().join(".seogo/local/audit.jsonl").exists(), "nothing was written, so nothing is audited");
+    // a write that fails after its files changed is audited and marked as rolled back
+    seogo::txn::fault::set("check_after_write");
     let v = write::node_update(&fx.ws, "0002", None, obj(json!({"lead": true})), Map::new(), &opts(&c, "node_update", false, None));
     assert!(v.unwrap_err().contains("rolled back"));
     assert_eq!(fx.read("people.jsonl"), before);
-    // the attempt is audited and marked as rolled back
     let log = fx.read(".seogo/local/audit.jsonl");
     assert!(log.contains("node_update") && log.lines().last().unwrap().contains("\"rolled_back\":true"), "{log}");
 }
@@ -150,13 +155,19 @@ fn invalid_write_is_rolled_back() {
 fn failed_create_leaves_no_folder() {
     let fx = common::fixture();
     let c = common::hr();
-    // the tag's department does not match the team -> check fails -> rollback
-    let mut f = new_person();
-    f.insert("tag".into(), json!("🦉 [Dev·Eng] Eve Moss"));
-    let e = write::node_create(&fx.ws, "person", f, Map::new(), &opts(&c, "node_create", false, None)).unwrap_err();
-    assert!(e.contains("rolled back"), "{e}");
-    assert!(!fx.root().join("people/0005-eve").exists(), "new folder removed on rollback");
-    assert!(!fx.read("people.jsonl").contains("0005"));
+    // the tag's department does not match the team -> check fails, before the
+    // write and (as a rollback) after it
+    for (after, says) in [(false, "nothing written"), (true, "rolled back")] {
+        if after {
+            seogo::txn::fault::set("check_after_write");
+        }
+        let mut f = new_person();
+        f.insert("tag".into(), json!("🦉 [Dev·Eng] Eve Moss"));
+        let e = write::node_create(&fx.ws, "person", f, Map::new(), &opts(&c, "node_create", false, None)).unwrap_err();
+        assert!(e.contains(says), "{e}");
+        assert!(!fx.root().join("people/0005-eve").exists(), "no folder is left");
+        assert!(!fx.read("people.jsonl").contains("0005"));
+    }
 }
 
 #[test]

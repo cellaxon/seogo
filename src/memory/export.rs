@@ -238,7 +238,12 @@ impl Exported {
         if signature.is_empty() || (!force && lock(&self.seen).0 == signature) {
             return;
         }
-        if let Err(e) = crate::calllog::phase("memory.import", || self.reconcile(Mode::In { force })) {
+        // a write that only looks leaves itself time when another process has
+        // the folder; the next look takes it in
+        let left = crate::accept::look_until(0.5).filter(|_| !force).map(|t| t.saturating_duration_since(std::time::Instant::now()));
+        let wait = left.map_or(IMPORT_WAIT, |t| t.min(IMPORT_WAIT));
+        let taken = crate::accept::aside(|| crate::calllog::phase("memory.import", || self.reconcile(Mode::In { force }, wait)));
+        if let Err(e) = taken {
             eprintln!("seogo: memory export folder: {e}");
             lock(&self.seen).1.problems = vec![format!("could not read {}: {e}", util::display_path(&self.dir))];
         }
@@ -254,8 +259,8 @@ impl Exported {
         if trimmed(&back) == trimmed(m) { Ok(back) } else { Err("a file cannot hold it unchanged".into()) }
     }
 
-    fn reconcile(&self, mode: Mode) -> Result<Report, String> {
-        let _lock = self.lock(if matches!(mode, Mode::In { .. }) { IMPORT_WAIT } else { crate::txn::LOCK_TIMEOUT })?;
+    fn reconcile(&self, mode: Mode, wait: Duration) -> Result<Report, String> {
+        let _lock = self.lock(wait)?;
         let dry_run = mode == Mode::Out { dry_run: true };
         // taken before the files are read, so a later change is seen again
         let signature = folder_signature(&self.dir);
@@ -471,7 +476,7 @@ impl Backend for Exported {
         self.inner.accepted()
     }
     fn export(&self, dry_run: bool) -> Result<Option<Report>, String> {
-        crate::calllog::phase("memory.export", || self.reconcile(Mode::Out { dry_run })).map(Some)
+        crate::calllog::phase("memory.export", || self.reconcile(Mode::Out { dry_run }, crate::txn::LOCK_TIMEOUT)).map(Some)
     }
     fn export_status(&self) -> Option<Status> {
         Some(lock(&self.seen).1.clone())

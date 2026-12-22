@@ -6,31 +6,65 @@ does not promise.
 ## One write = one transaction
 
 A write tool (create, update, end, wiki page, resource and so on) first plans
-every file it will change. Then it applies the plan:
+every file it will change, on the workspace state the server has in memory. It
+does not wait for a reload of the workspace. Then it applies the plan:
 
-1. Take the workspace write lock `.seogo/local/write.lock`. A writer waits up
-   to 30 seconds. After that it fails, and the error names the lock file.
-2. Finish any transaction that an earlier crash left behind (see below).
-3. Check for conflicts. If any planned file changed since it was read, stop
-   and write nothing.
-4. Write a journal to `.seogo/local/txn/<id>/journal.json`. Stage each new
+1. Read the files it is about to change (and the event logs and the resource
+   registry, when it uses them). If one differs from the state in memory,
+   because someone edited it or another write came first, bring that state up
+   to date with those files and plan again. Old content never replaces an
+   outside change this way.
+2. Take the workspace write lock `.seogo/local/write.lock`, finish any
+   transaction that an earlier crash left behind (see below), and compare the
+   files once more. A file that changed again stops the write with a
+   `conflict`; for the wiki log and index, and for event logs, the write is
+   planned again instead.
+3. Check the result in memory, before anything is written: the workspace with
+   the new contents must load, and every line of an event log or the resource
+   registry that could be applied before must still be applied. If not, the
+   write is refused with `check_failed` and nothing was written. Relation and
+   bundle checks are not part of this step: a write can succeed and leave a
+   `seogo check` error (for example a new person that no room lists yet); run
+   `workspace_check` or `seogo check` after a batch of writes. From here on the
+   write is accepted (see [the time limit](#at-most-5-seconds-until-a-write-starts)).
+4. Compare the files a last time, then write a journal to `.seogo/local/txn/<id>/journal.json`. Stage each new
    content as a temporary file next to its target, flushed to disk. Copy each
    old content into the journal folder as a backup.
 5. Add the audit entry. If the audit log cannot be written, stop and write
    nothing.
 6. Mark the journal `committing`. Replace each file with one atomic rename,
    or remove it.
-7. Reload the workspace. If it no longer loads, or a line of an event log or
-   the resource registry can no longer be applied that could before, roll back
-   every file from the backups. Relation and bundle checks are not part of
-   this step: a write can succeed and leave a `seogo check` error (for
-   example a new person that no room lists yet); run `workspace_check` or
-   `seogo check` after a batch of writes.
-8. Mark the journal `committed` (one atomic rename). This is the commit
+7. Mark the journal `committed` (one atomic rename). This is the commit
    point: if it cannot be recorded, every file is rolled back and the write
    fails. Then the journal folder is deleted; if that fails, the write still
    succeeded, the result says so in `note`, and the next write deletes the
    folder without touching the files.
+8. Put the checked result in place as the state reads answer from, then
+   answer. The next read sees the write. A server reads the files again later,
+   in the background and without holding the lock.
+
+## At most 5 seconds until a write starts
+
+In a server, everything up to step 3 may take 5 seconds in total: waiting for a
+lock, slow files, the first load of the workspace. A write that is not accepted
+by then ends with the error code `not_accepted`:
+
+- nothing was written, and
+- nothing will be: the request is given up for good, also when the lock is
+  freed or the disk answers a moment later. Send the same request again.
+
+Once a write is accepted it can no longer end this way: it is written, or it
+fails with another error. The answer still comes after the files are saved, so
+a disk that hangs at that point can delay it beyond 5 seconds. Memory writes
+follow the same rule, with their own lock (see below). The limit is for
+requests to a server (and `seogo call`). Other commands (`seogo commit`,
+`seogo sync`), the server start and the queue of waiting memory entries wait
+for a lock for up to 30 seconds, and the error names the lock file. A queued
+entry that cannot be written stays in the queue and is tried again.
+
+Taking changed files of a memory export folder into the database (after
+`git pull`) is not part of the request that happens to notice them: it is
+finished even when that request ends with `not_accepted`.
 
 ## What you can rely on
 
@@ -52,9 +86,14 @@ every file it will change. Then it applies the plan:
   holds what the transaction wrote (or already the old content). If someone
   edited it in the meantime, recovery leaves it in place, marks the journal
   `rollback_failed` and keeps the backup.
+- **An answered write stays visible.** A reload that started before a write and
+  ends after it does not take the write back: the files of the write are read
+  again first.
 - **Audit before change.** Every applied transaction has an audit entry with
   the hashes of every file before and after. A rolled-back transaction also
-  has a rollback note, so `seogo commit` skips it.
+  has a rollback note, so `seogo commit` skips it. A write refused before
+  step 4 (`not_accepted`, `conflict`, `check_failed`) has no audit entry,
+  because no file changed.
 
 ## What is not guaranteed
 
@@ -66,8 +105,15 @@ every file it will change. Then it applies the plan:
   After a power cut, a file system can lose the last rename. Recovery then
   finds the old content, which is still a consistent state.
 - **Only seogo writers take the lock.** An editor, a script or `git pull`
-  can change files at any time. A change that lands before step 3 is caught
-  as a conflict; one that lands after step 3 is not.
+  can change files at any time. A change of a file the write replaces is
+  caught when it lands before the last comparison in step 4; one that lands
+  after it is not.
+- **Outside changes of other files may not be in the check yet.** The check
+  compares the files the write depends on, not the whole workspace. If someone
+  just edited another file and the server has not loaded it, the write is
+  checked against the older content of that file, and the wiki index does not
+  list a page added by hand a moment ago until the next wiki write.
+  `workspace_check` reads everything.
 - **Journals are checked before recovery acts on them.** `.seogo`,
   `.seogo/local` and `.seogo/local/txn` must be real folders, not links or
   junctions (the same holds for every other per-PC state folder: pending
@@ -124,7 +170,8 @@ and names ending in a dot or a space are refused.
 
 Memory writes do not use the transaction journal above; they have their own,
 smaller guarantee. A memory write changes one owner's files under that
-owner's lock (`<memory folder>/.locks/`, which git ignores by itself). Every
+owner's lock (`<memory folder>/.locks/`, which git ignores by itself), and
+waits for it within the same 5 seconds as other writes. Every
 new content is staged first; nothing is switched if any of the files changed
 since it was read; if a switch fails, the files already switched get their old
 content back. `seogo memory upgrade` converts one owner at a time this way, and

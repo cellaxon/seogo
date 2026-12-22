@@ -30,6 +30,28 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   limit.
 - `scripts/test-linux.ps1 -Volume <name>` uses another build volume.
 
+### Writes no longer wait for a reload
+
+- A write tool reads only the files it changes. Before, every write waited for
+  a check of the whole workspace and for any reload that was running, which on
+  a busy disk could take minutes. A target edited by hand a moment ago is still
+  never overwritten with old content.
+- The workspace check of a write now runs in memory, before anything is
+  written, and refuses the same mistakes as before (`check_failed`). The message
+  says `verification failed, nothing written` instead of `rolled back`, and a
+  refused write leaves no audit entry.
+- New error code `not_accepted`: a write that cannot start within 5 seconds
+  (a held lock, slow files) ends with it. Nothing was written and the request
+  is never written later, so it is safe to send it again. Before, a write
+  waited up to 30 seconds for the lock and ended with `busy`.
+- After a write the server reads the files again in the background. The next
+  read sees the write at once, as before.
+- A write no longer loads outside changes of files it does not touch. They are
+  applied when the server is idle, as for reads, and answers say so
+  (`snapshot_stale`); `workspace_check` still loads them at once.
+- File formats and the fields of successful answers do not change. Details:
+  [write-guarantees.md](docs/write-guarantees.md).
+
 ### Documentation
 
 - The README, the design document, `seogo --help` and the package description

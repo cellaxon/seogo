@@ -31,6 +31,10 @@ pub struct Plan {
     /// resource ids). They are left out of the confirmation code so that the
     /// approved dry run and the real call agree.
     pub volatile: Vec<String>,
+    /// Files whose new content seogo derives from the current one (a line
+    /// appended to a log, the wiki index). When such a file changes before the
+    /// write, the write is planned again; for any other it is a conflict.
+    pub derived: std::collections::BTreeSet<String>,
 }
 
 pub struct Context<'a> {
@@ -195,6 +199,7 @@ impl Plan {
         }
         cur.extend_from_slice(line.as_bytes());
         cur.push(b'\n');
+        self.derived.insert(rel.to_string());
         self.put(root, rel, Some(cur))
     }
 
@@ -269,18 +274,24 @@ impl Plan {
     /// `.seogo/local/txn/<id>/`, and the next write (or server start)
     /// rolls it back from the backups before doing anything else.
     pub fn apply(&self, ctx: &Context, verify: impl FnOnce() -> Result<(), String>) -> Result<Value, String> {
-        let changed = self.changed();
-        if changed.is_empty() {
+        if self.changed().is_empty() {
             return Ok(json!({"changed": []}));
         }
+        let _lock = write_lock(ctx.root)?;
+        // a journal that cannot be finished blocks every write
+        recover_locked(ctx.root, ctx.audit_log, ctx.protected)?;
+        self.apply_locked(ctx, verify)
+    }
+
+    /// [`Plan::apply`] while the caller holds the write lock and has finished
+    /// earlier transactions ([`recover_locked`]).
+    pub(crate) fn apply_locked(&self, ctx: &Context, verify: impl FnOnce() -> Result<(), String>) -> Result<Value, String> {
+        let changed = self.changed();
         for f in &changed {
             if let Some(p) = protected(&f.rel, ctx.protected) {
                 return Err(format!("{} is inside protected path {p}", f.rel));
             }
         }
-        let _lock = write_lock(ctx.root)?;
-        // a journal that cannot be finished blocks every write
-        recover_locked(ctx.root, ctx.audit_log, ctx.protected)?;
         // conflict check
         for f in &changed {
             let now = Self::read(ctx.root, &f.rel)?;
@@ -418,7 +429,7 @@ fn txn_root(root: &Path) -> PathBuf {
     local_dir(root).join("txn")
 }
 
-/// How long writers wait for the write lock.
+/// How long commands (commit, sync, server start) wait for a lock.
 pub const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Take an exclusive lock on `path`, waiting up to `timeout`. The error
@@ -445,11 +456,15 @@ pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::F
     }
 }
 
-/// The workspace write lock (`.seogo/local/write.lock`), shared by writes and commits.
+/// The workspace write lock (`.seogo/local/write.lock`), shared by writes and
+/// commits. Write tools wait for it at most [`crate::accept::LIMIT`].
 pub fn write_lock(root: &Path) -> Result<std::fs::File, String> {
+    lock_file(&write_lock_path(root)?, LOCK_TIMEOUT)
+}
+
+pub(crate) fn write_lock_path(root: &Path) -> Result<PathBuf, String> {
     check_local_chain(root)?;
-    let dir = local_folder(root, &[], true)?;
-    lock_file(&dir.join("write.lock"), LOCK_TIMEOUT)
+    Ok(local_folder(root, &[], true)?.join("write.lock"))
 }
 
 /// `.seogo`, `.seogo/local` and `.seogo/local/txn` must be real folders
