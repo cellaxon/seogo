@@ -86,6 +86,8 @@ pub struct Waiting {
     pub count: usize,
     /// When the oldest of them arrived.
     pub since: Option<Instant>,
+    /// A call waits for it: run it now, busy or not.
+    pub urgent: bool,
 }
 
 /// Why a job runs.
@@ -95,6 +97,8 @@ pub enum Reason {
     Idle,
     /// Work waited [`Settings::max_delay`] while the server stayed busy.
     MaxDelay,
+    /// A call waits for the work ([`Waiting::urgent`]).
+    Lookup,
     /// The periodic run while idle ([`Settings::full_check`]).
     Periodic,
 }
@@ -104,6 +108,7 @@ impl Reason {
         match self {
             Reason::Idle => "idle",
             Reason::MaxDelay => "max_delay",
+            Reason::Lookup => "lookup",
             Reason::Periodic => "periodic",
         }
     }
@@ -197,6 +202,8 @@ impl Scheduler {
                 Some(Reason::Idle)
             } else if w.count > 0 && w.since.is_some_and(|t| t.elapsed() >= self.settings.max_delay) {
                 Some(Reason::MaxDelay)
+            } else if w.count > 0 && w.urgent {
+                Some(Reason::Lookup)
             } else if idle && last.elapsed() >= self.settings.full_check {
                 Some(Reason::Periodic)
             } else {

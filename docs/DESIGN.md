@@ -520,7 +520,8 @@ CLI: `seogo call <tool> --json '{...}'` runs any tool through the same MCP path.
   test that is disabled unless an environment variable points at that workspace.
 - A leak check (local paths, tokens, e-mail addresses, non-fixture non-English text, and an
   optional private deny-list file) runs in CI and before every commit.
-- CI builds and tests on Windows, macOS and Linux.
+- CI builds and tests on Windows and Linux. macOS is off for now; releases still
+  build for it, without running the tests there.
 
 ## 8. Clients and dependency map
 

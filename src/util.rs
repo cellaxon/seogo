@@ -13,7 +13,13 @@ pub fn normalize_newlines(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
+/// A UTF-8 file with universal newlines and without a BOM. During a graph
+/// load an unchanged file comes from memory ([`crate::textcache`]).
 pub fn read_text(path: &Path) -> Result<String, String> {
+    crate::textcache::read_with(path, || read_text_now(path))
+}
+
+fn read_text_now(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
     Ok(normalize_newlines(text.strip_prefix('\u{feff}').unwrap_or(&text)))

@@ -17,6 +17,9 @@
 use std::process::{Command, Stdio};
 
 fn main() {
+    // a task starts this program at low priority; seogo inherits what is set
+    // here, so it runs at normal priority from its first instruction
+    seogo::priority::restore_normal();
     let name = if cfg!(windows) { "seogo.exe" } else { "seogo" };
     let Some(exe) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name))) else {
         std::process::exit(2);

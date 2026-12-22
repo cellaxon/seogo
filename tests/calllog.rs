@@ -117,11 +117,28 @@ fn watcher_reloads_are_not_slow_calls() {
     let r = calllog::recent(d.path(), 24);
     assert_eq!((r.calls, r.failed, r.slow, r.slow_applies), (1, 0, 0, 1), "{r:?}");
     assert!(r.last.is_none(), "{r:?}");
+    // not a slow call, but reads answered from old files for 91 s: a warning
+    assert_eq!(r.long_reloads, 1, "{r:?}");
     let item = seogo::setup::call_log_item(Some(d.path()));
-    assert_eq!(item["status"], "ok", "{item}");
+    assert_eq!(item["status"], "warn", "{item}");
     let detail = item["detail"].as_str().unwrap();
+    assert!(detail.contains("1 reload(s) took 30 s or more"), "{item}");
     assert!(detail.contains("1 calls") && detail.contains("1 slow file reloads by the watcher (not calls), newest: reload took 91.0 s"), "{item}");
     assert!(!detail.contains("? took"), "{item}");
+}
+
+/// A slow check that found nothing to load, and a reload under 30 s, are
+/// mentioned without a warning.
+#[test]
+fn slow_checks_and_shorter_reloads_do_not_warn() {
+    let d = tempfile::tempdir().unwrap();
+    let log = CallLog::new(d.path().to_path_buf());
+    let now = seogo::util::now_rfc3339();
+    log.write(&json!({"ts": now, "event": "apply", "job": "files", "reason": "periodic", "reloaded": false, "ms": 37720.0}));
+    log.write(&json!({"ts": now, "event": "apply", "job": "files", "reason": "idle", "reloaded": true, "ms": 12000.0}));
+    let r = calllog::recent(d.path(), 24);
+    assert_eq!((r.slow, r.slow_applies, r.long_reloads), (0, 2, 0), "{r:?}");
+    assert_eq!(seogo::setup::call_log_item(Some(d.path()))["status"], "ok");
 }
 
 #[test]

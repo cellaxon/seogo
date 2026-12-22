@@ -28,6 +28,8 @@ pub struct Workspace {
     pub hold_memory: bool,
     /// One reload at a time.
     reload: Mutex<()>,
+    /// Texts kept between reloads.
+    texts: Arc<crate::textcache::TextCache>,
     /// seogo wrote since the last check.
     self_dirty: std::sync::atomic::AtomicBool,
     /// The file watcher of a server ([`crate::watch`]).
@@ -70,6 +72,7 @@ impl Workspace {
             memory: Mutex::new(None),
             hold_memory: false,
             reload: Mutex::new(()),
+            texts: Default::default(),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
             watch: std::sync::OnceLock::new(),
             scheduler: std::sync::OnceLock::new(),
@@ -299,7 +302,7 @@ impl Workspace {
         if let Some(w) = self.watch.get() {
             w.test_delay();
         }
-        let r = crate::calllog::phase("snapshot.reload", || self.load(cfg));
+        let r = crate::calllog::phase("snapshot.reload", || self.texts.during(|| self.load(cfg)));
         *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Some((sig, r.clone()));
         Ok((r, true))
     }
@@ -334,6 +337,11 @@ impl Workspace {
 
     pub(crate) fn set_watcher(&self, w: Arc<crate::watch::Watch>) -> bool {
         self.watch.set(w).is_ok()
+    }
+
+    /// Files the last reload read from disk (the others had not changed).
+    pub fn files_read(&self) -> usize {
+        self.texts.last_read()
     }
 
     /// The loaded snapshot, if any, without checking the sources.

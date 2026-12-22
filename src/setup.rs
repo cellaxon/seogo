@@ -1186,19 +1186,28 @@ pub fn call_log_item(dir: Option<&Path>) -> Value {
     if let Some(l) = &r.last {
         detail.push_str(&format!("; newest: {l}"));
     }
-    // slow watcher reloads are information, not a warning: no call waited on them
+    // no call waited on a slow watcher reload, so it is not a slow call; but
+    // during a long one reads answered from old files, which is a warning
     if r.slow_applies > 0 {
         detail.push_str(&format!("; {} slow file reloads by the watcher (not calls)", r.slow_applies));
         if let Some(l) = &r.last_apply {
             detail.push_str(&format!(", newest: {l}"));
         }
     }
-    item("call log", if r.server_failed > 0 || r.slow > 0 { "warn" } else { "ok" }, detail)
+    if r.long_reloads > 0 {
+        detail.push_str(&format!(
+            "; {} reload(s) took {} s or more: reads missed outside changes meanwhile (see the `watch` item and the steps in the log)",
+            r.long_reloads,
+            crate::calllog::LONG_RELOAD_MS / 1000
+        ));
+    }
+    item("call log", if r.server_failed > 0 || r.slow > 0 || r.long_reloads > 0 { "warn" } else { "ok" }, detail)
 }
 
 /// The running HTTP server's file watcher (from its /health): watching or
 /// checking every call, changes waiting, the last apply, overflows and
-/// errors. A stdio server is not asked (its watcher is in the call log).
+/// errors; a warning when it falls behind or runs at low priority. A stdio
+/// server is not asked (its watcher is in the call log).
 pub fn watch_item(cfg: &crate::config::Config) -> Value {
     let port = cfg.server.port;
     let Some(token) = crate::client::read_token(&cfg.server.token_file) else {
@@ -1208,7 +1217,11 @@ pub fn watch_item(cfg: &crate::config::Config) -> Value {
     let Ok((200, body)) = health else {
         return item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"));
     };
-    let v: Value = serde_json::from_str(&body).unwrap_or_default();
+    watch_report(&serde_json::from_str(&body).unwrap_or_default())
+}
+
+/// The `watch` item for a server's /health answer.
+pub fn watch_report(v: &Value) -> Value {
     let w = &v["watch"];
     if !w.is_object() {
         return item("watch", "info", "the running server has no file watcher (older seogo)");
@@ -1227,8 +1240,22 @@ pub fn watch_item(cfg: &crate::config::Config) -> Value {
     if let Some(e) = w["last_error"].as_str() {
         detail.push_str(&format!("; last error: {e}"));
     }
+    let long = crate::calllog::LONG_RELOAD_MS;
+    let mut behind = false;
+    if let Some(ms) = w["oldest_waiting_ms"].as_u64().filter(|ms| *ms >= 2 * long) {
+        detail.push_str(&format!("; a change has waited {} s", ms / 1000));
+        behind = true;
+    }
+    if w["last_apply_ms"].as_f64().is_some_and(|ms| ms >= long as f64) {
+        detail.push_str(&format!("; the last apply took {} s or more, and reads miss outside changes until it ends", long / 1000));
+        behind = true;
+    }
+    if v["priority"].as_object().is_some_and(|p| p.values().any(|x| x == "low")) {
+        detail.push_str("; the server runs at low priority (SEOGO_PRIORITY=inherit?), so it hardly runs while other programs are busy");
+        behind = true;
+    }
     let off = w["fallback_reason"].as_str().is_some_and(|r| r.starts_with("turned off"));
-    item("watch", if watching || off { "ok" } else { "warn" }, detail)
+    item("watch", if (watching || off) && !behind { "ok" } else { "warn" }, detail)
 }
 
 fn finish_doctor(items: Vec<Value>) -> Value {

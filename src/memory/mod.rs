@@ -372,6 +372,17 @@ impl MemoryService {
         Ok(item)
     }
 
+    /// Held while an add looks for a duplicate and writes, so two adds of
+    /// one owner (a call that timed out at the client but still runs, and
+    /// its retry in another process) cannot both miss each other.
+    pub fn add_lock(&self, owner: &str) -> Result<File, String> {
+        safe_owner(owner)?;
+        let at = self.backend.location();
+        let dir = if self.backend.kind() == "markdown" { at.join(".locks") } else { sqlite_mem::state_dir(at) };
+        lock_dir(&dir)?;
+        crate::txn::lock_file(&dir.join(format!("{owner}.add.lock")), crate::txn::LOCK_TIMEOUT)
+    }
+
     /// Store a planned entry in one write.
     pub fn insert(&self, item: &MemoryItem) -> Result<(), String> {
         self.writable()?;
