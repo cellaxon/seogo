@@ -2,7 +2,9 @@
 
 use regex::Regex;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Universal newlines, like Python's text mode: CRLF and lone CR become LF.
@@ -24,8 +26,34 @@ pub fn rel(root: &Path, path: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
+/// Most patterns [`regex`] keeps. A workspace has far fewer; filters of tool
+/// calls can bring any number.
+const KEPT_REGEXES: usize = 512;
+
+/// `Regex::new`, made once per pattern in this process: compiling takes much
+/// longer than most matches, and a snapshot is built for every write. The
+/// pattern itself is the key, so a changed setting gets its own regex.
+pub fn regex(pattern: &str) -> Result<Arc<Regex>, regex::Error> {
+    static KEPT: LazyLock<RwLock<HashMap<String, Arc<Regex>>>> = LazyLock::new(Default::default);
+    if let Some(re) = KEPT.read().unwrap_or_else(|e| e.into_inner()).get(pattern) {
+        return Ok(re.clone());
+    }
+    let re = Arc::new(Regex::new(pattern)?);
+    let mut kept = KEPT.write().unwrap_or_else(|e| e.into_inner());
+    if kept.len() >= KEPT_REGEXES {
+        kept.clear();
+    }
+    kept.insert(pattern.to_string(), re.clone());
+    Ok(re)
+}
+
+/// [`glob`] as a regex of its own.
+pub fn glob_regex(pattern: &str) -> Result<Regex, String> {
+    glob(pattern).map(|re| Regex::clone(&re))
+}
+
 /// Translate a glob (`*`, `**`, `?`, `[...]`) into an anchored regex.
-pub fn glob_regex(glob: &str) -> Result<Regex, String> {
+pub fn glob(glob: &str) -> Result<Arc<Regex>, String> {
     let mut re = String::from("^");
     let chars: Vec<char> = glob.chars().collect();
     let mut i = 0;
@@ -62,7 +90,7 @@ pub fn glob_regex(glob: &str) -> Result<Regex, String> {
         i += 1;
     }
     re.push('$');
-    Regex::new(&re).map_err(|e| format!("glob {glob}: {e}"))
+    regex(&re).map_err(|e| format!("glob {glob}: {e}"))
 }
 
 /// Static directory prefix of a glob ("teams/0*.md" -> "teams").
@@ -87,7 +115,7 @@ pub fn walk_glob(root: &Path, glob: &str, exclude: &[String], want_dirs: bool) -
 
 /// [`walk_glob`] on the disk.
 pub(crate) fn walk_glob_now(root: &Path, glob: &str, exclude: &[String], want_dirs: bool) -> Result<Vec<PathBuf>, String> {
-    let re = glob_regex(glob)?;
+    let re = self::glob(glob)?;
     let base = glob_base(glob);
     let deep = glob.contains("**");
     let depth = glob.split('/').count();
