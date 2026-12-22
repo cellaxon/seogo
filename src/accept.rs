@@ -15,7 +15,7 @@
 //! written later.
 
 use crate::store::{Snapshot, Workspace};
-use crate::{txn, writer};
+use crate::{saver, txn, writer};
 use std::cell::RefCell;
 use std::path::Path;
 use std::sync::Arc;
@@ -157,8 +157,26 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
 /// Become the writer of the workspace. A server's request stops waiting a
 /// moment before its time limit, so that its error says who has the lock.
 pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {
-    let Some(until) = look_until(0.95) else { return txn::write_lock(&ws.root) };
-    writer::hold(&ws.root, until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
+    let left = || look_until(0.95).map(|u| u.saturating_duration_since(Instant::now()));
+    settled(ws, left().unwrap_or(saver::PATIENCE)).map_err(|e| not_accepted(&e))?;
+    let Some(left) = left() else { return txn::write_lock(&ws.root) };
+    let held = writer::hold(&ws.root, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })?;
+    crate::accept_place::nobody_left(&ws.root).map_err(|e| not_accepted(&e))?;
+    Ok(held)
+}
+
+/// Have the answered writes that wait saved first, because this process is about
+/// to change files itself. Asked before the writer lock is taken; whoever has
+/// it on this thread has asked already.
+pub fn settled(ws: &Workspace, wait: Duration) -> Result<(), String> {
+    // what this process accepts itself is in the layer it plans on
+    if ws.saver().is_some_and(|s| s.accepting()) || writer::mine(&ws.root) {
+        return Ok(());
+    }
+    match saver::settle(ws, wait)? {
+        Some(r) if r["ok"] == false => Err(crate::util::value_str(&r["error"])),
+        _ => Ok(()),
+    }
 }
 
 /// Accept the request: called with every lock held and every check passed,

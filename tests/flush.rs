@@ -1,0 +1,204 @@
+//! Commands and servers around answered writes that are not in the files yet:
+//! nothing is committed, pulled or pushed past them.
+
+mod common;
+#[path = "common/running.rs"]
+mod running;
+
+use running::*;
+use seogo::accept_log::{Accept, FileOp};
+use seogo::saver::{Saver, Settings};
+use seogo::{accept_place, schedule};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+const LONG: Duration = Duration::from_secs(3600);
+/// Files `seogo commit` takes in the fixture.
+const PAGE: &str = "wiki/pages/later.md";
+const OTHER: &str = "wiki/pages/other.md";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().to_string()
+}
+
+/// The fixture as a repository with a remote.
+fn repository() -> (common::Fx, tempfile::TempDir) {
+    let fx = common::fixture();
+    let far = tempfile::tempdir().unwrap();
+    git(far.path(), &["init", "-q", "--bare", "-b", "main"]);
+    fx.write(".gitignore", "/.seogo/local/\n");
+    git(fx.root(), &["init", "-q", "-b", "main"]);
+    for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+        git(fx.root(), &["config", k, v]);
+    }
+    git(fx.root(), &["add", "-A"]);
+    git(fx.root(), &["commit", "-q", "-m", "init"]);
+    git(fx.root(), &["remote", "add", "origin", far.path().to_str().unwrap()]);
+    git(fx.root(), &["push", "-q", "-u", "origin", "main"]);
+    (fx, far)
+}
+
+/// Writes that a process answered before it was gone.
+fn answered(fx: &common::Fx, paths: &[&str]) -> Arc<Saver> {
+    let ws = Arc::new(seogo::store::Workspace::open(fx.root(), None).unwrap());
+    let s = Saver::start(&ws, Settings { quiet: LONG, max_delay: LONG, dir: None }, true).unwrap();
+    for p in paths {
+        let w = Accept {
+            op: seogo::util::ulid(),
+            at: seogo::util::now_rfc3339(),
+            date: "2026-01-05".into(),
+            request: None,
+            tool: "test_write".into(),
+            room: "Build".into(),
+            actor: "ada".into(),
+            targets: vec![],
+            confirm: None,
+            files: vec![FileOp::Put { path: p.to_string(), before: None, after: format!("# {p}\n") }],
+            answer: json!({"ok": true}),
+        };
+        s.accept(s.number(), w).unwrap();
+    }
+    s.stop(&ws, Duration::ZERO);
+    assert_eq!(accept_place::mark(fx.root()).unwrap().is_some(), !paths.is_empty());
+    s
+}
+
+fn marked(fx: &common::Fx) -> bool {
+    accept_place::mark(fx.root()).unwrap().is_some()
+}
+
+fn there(fx: &common::Fx, rel: &str) -> bool {
+    fx.root().join(rel).is_file()
+}
+
+fn health(fx: &common::Fx, port: u16) -> Value {
+    let t = token(fx);
+    let (_, body) = seogo::client::get(port, &format!("/health/{t}"), Duration::from_secs(1), Duration::from_secs(10)).unwrap();
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn commit_and_sync_save_first_what_a_stopped_server_answered() {
+    let (fx, far) = repository();
+    answered(&fx, &[PAGE]);
+    let (code, r, err) = run(&fx, &["commit"], "");
+    assert_eq!((code, &r["ok"], &r["files"]), (0, &json!(true), &json!([PAGE])), "{r} {err}");
+    assert!(!marked(&fx));
+    answered(&fx, &[OTHER]);
+    let (code, r, err) = run(&fx, &["sync", "--push", "--yes"], "");
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r} {err}");
+    assert!(git(far.path(), &["ls-tree", "-r", "--name-only", "main"]).contains(OTHER));
+}
+
+#[test]
+fn what_cannot_be_saved_stops_the_sync_before_the_pull() {
+    let (fx, far) = repository();
+    // the remote has something new
+    let other = tempfile::tempdir().unwrap();
+    git(other.path(), &["clone", "-q", far.path().to_str().unwrap(), "."]);
+    std::fs::write(other.path().join("new.txt"), "x").unwrap();
+    git(other.path(), &["add", "-A"]);
+    git(other.path(), &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "new"]);
+    git(other.path(), &["push", "-q"]);
+    // a folder is where the page should go; the other page can be saved
+    std::fs::create_dir_all(fx.root().join(PAGE).join("x")).unwrap();
+    answered(&fx, &[PAGE, OTHER]);
+    let seen = git(fx.root(), &["rev-parse", "origin/main"]);
+    let (code, r, err) = run(&fx, &["sync", "--push", "--yes"], "");
+    assert_eq!((code, &r["ok"]), (1, &json!(false)), "{r} {err}");
+    let why = r["message"].as_str().unwrap();
+    assert!(why.starts_with("nothing was pulled or pushed") && why.contains("not in the files yet"), "{why}");
+    assert!(r.get("push").is_none() && !there(&fx, "new.txt"));
+    assert_eq!(git(fx.root(), &["rev-parse", "origin/main"]), seen);
+    assert!(!git(far.path(), &["ls-tree", "-r", "--name-only", "main"]).contains(OTHER));
+    // the page that could be saved is committed, and the report names the other
+    let c = &r["commit"];
+    assert_eq!((&c["files"], &c["waiting_left"]["left"], &c["waiting_left"]["failed"][0]["path"]), (&json!([OTHER]), &json!(1), &json!(PAGE)), "{c}");
+    // no command writes past it, and the doctor says what to do
+    let args = hr(&fx, json!({"id": "0001", "text": "Not past it."}));
+    let (code, v, _) = call(&fx, "memory_add", &args, &["--direct"]);
+    assert!(code == 1 && v["error"]["message"].as_str().unwrap().contains("not in the files yet"), "{v}");
+    let (_, d, _) = run(&fx, &["doctor"], "");
+    let item = d["items"].as_array().unwrap().iter().find(|i| i["check"] == "answered writes").unwrap();
+    assert!(item["status"] == "warn" && item["detail"].as_str().unwrap().contains("seogo flush"), "{item}");
+    // the reason is gone
+    std::fs::remove_dir_all(fx.root().join(PAGE)).unwrap();
+    let (code, r, err) = run(&fx, &["sync", "--push", "--yes"], "");
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r} {err}");
+    assert!(there(&fx, "new.txt") && there(&fx, PAGE) && !marked(&fx));
+}
+
+#[test]
+fn a_server_saves_what_the_last_one_left_also_when_it_accepts_nothing() {
+    let fx = common::fixture();
+    answered(&fx, &[PAGE]);
+    let (_s, port) = serve(&fx);
+    for _ in 0..400 {
+        if !marked(&fx) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(there(&fx, PAGE) && !marked(&fx));
+    let h = health(&fx, port);
+    assert_eq!((&h["writes"]["state"], &h["writes"]["accepting"]), (&json!("ok"), &json!(false)), "{h}");
+}
+
+#[test]
+fn the_server_flushes_for_a_command_and_can_be_told_to_stop() {
+    let fx = common::fixture();
+    // as it is without the setting: no log, no mark, no word about it
+    let (s, port) = serve(&fx);
+    assert!(health(&fx, port).get("writes").is_none() && !marked(&fx));
+    let nothing = json!({"ok": true, "saved": 0, "left": 0, "conflicts": 0});
+    assert_eq!(run(&fx, &["flush"], "").1, nothing);
+    let (_, d, _) = run(&fx, &["doctor"], "");
+    assert!(d["items"].as_array().unwrap().iter().all(|i| i["check"] != "answered writes"));
+    drop(s);
+
+    let local = seogo_config(&fx);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, "[accept]\nmode = \"async\"\n").unwrap();
+    let (_s, port) = serve(&fx);
+    let w = health(&fx, port)["writes"].clone();
+    assert_eq!((&w["state"], &w["accepting"]), (&json!("ok"), &json!(true)), "{w}");
+    assert!(marked(&fx));
+    // a write without the server asks it first
+    let args = hr(&fx, json!({"id": "0001", "text": "Beside the server."}));
+    assert_eq!(call(&fx, "memory_add", &args, &["--direct"]).0, 0);
+    assert_eq!(run(&fx, &["flush"], ""), (0, nothing.clone(), String::new()));
+    assert!(marked(&fx));
+    let (_, d, _) = run(&fx, &["doctor"], "");
+    assert_eq!(d["items"].as_array().unwrap().iter().filter(|i| i["check"] == "answered writes").count(), 2, "{d}");
+    assert_eq!(run(&fx, &["flush", "--stop"], "").1, nothing);
+    assert!(!marked(&fx));
+    assert_eq!(health(&fx, port)["writes"]["accepting"], false);
+}
+
+/// The local config of the commands `running::command` starts.
+fn seogo_config(fx: &common::Fx) -> std::path::PathBuf {
+    let name = seogo::local::path(fx.root()).file_name().unwrap().to_owned();
+    fx.dir.path().join("config").join("workspaces").join(name)
+}
+
+#[test]
+fn the_daily_commit_comes_back_for_what_it_had_to_leave_out() {
+    let (fx, _far) = repository();
+    let cfg = fx.read("seogo.toml").replace("[commit]\n", "[commit]\nschedule = { enabled = true, at = \"00:00\", window_minutes = 1440 }\n");
+    fx.write("seogo.toml", &cfg);
+    std::fs::create_dir_all(fx.root().join(PAGE).join("x")).unwrap();
+    answered(&fx, &[PAGE, OTHER]);
+    // noon in the workspace's time zone: the window does not end meanwhile
+    let now = 1_767_571_200;
+    let r = schedule::tick(&fx.ws, now).unwrap();
+    assert_eq!((&r["ok"], &r["files"]), (&json!(false), &json!([OTHER])), "{r}");
+    assert_eq!(schedule::tick(&fx.ws, now + 30), None);
+    std::fs::remove_dir_all(fx.root().join(PAGE)).unwrap();
+    let r = schedule::tick(&fx.ws, now + 601).unwrap();
+    assert_eq!((&r["ok"], &r["files"]), (&json!(true), &json!([PAGE])), "{r}");
+    assert_eq!(schedule::tick(&fx.ws, now + 1300), None, "once a day");
+}

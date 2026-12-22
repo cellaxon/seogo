@@ -1941,9 +1941,15 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     // warm up (fails fast on a broken config)
     ws.snapshot()?;
     ws.memory()?;
+    // answered writes: accepted by this server from now on, or left by the last one
+    let accept = crate::saver::Settings::for_workspace(&ws.root)?;
+    let saves = http && (accept.is_some() || crate::accept_place::mark(&ws.root).map_or(true, |m| m.is_some()));
     // memory entries `seogo memory add` queued while it could not write
-    if !second && cfg.memory.as_ref().is_some_and(|m| !m.read_only) && !crate::pending::files(&ws.root).is_empty() {
-        let r = crate::pending::apply(&ws);
+    let queued = |ws: &Workspace| {
+        if second || cfg.memory.as_ref().is_none_or(|m| m.read_only) || crate::pending::files(&ws.root).is_empty() {
+            return;
+        }
+        let r = crate::pending::apply(ws);
         eprintln!(
             "seogo: pending memory entries: {} written, {} already there, {} failed, {} left",
             r["applied"].as_array().map_or(0, Vec::len),
@@ -1951,6 +1957,9 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
             r["failed"].as_array().map_or(0, Vec::len),
             r["left"]
         );
+    };
+    if !saves {
+        queued(&ws);
     }
     // outside changes are applied in the background (falls back to a check
     // on every call where folders cannot be watched)
@@ -1982,6 +1991,16 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     let started = crate::util::now_rfc3339();
     let info = json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started});
     crate::util::replace_file(&info_path, info.to_string().as_bytes())?;
+    if saves {
+        let accepting = accept.is_some();
+        match crate::saver::Saver::start(&ws, accept.unwrap_or_default(), accepting) {
+            Ok(s) if accepting => eprintln!("seogo: writes are answered from {}", crate::util::display_path(&s.mark.log)),
+            Ok(_) => {}
+            // nothing is written past answered writes: `accept::writer`
+            Err(e) => eprintln!("seogo: writes are not answered early: {e}"),
+        }
+        queued(&ws);
+    }
     let ws_flush = ws.clone();
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
@@ -2000,6 +2019,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                 // file reads run off the async threads
                 let root = crate::util::display_path(&ws.root);
                 let ws_watch = ws.watcher().cloned();
+                let saver = ws.saver().map(|s| s.status(&ws.root));
                 let snap = tokio::task::spawn_blocking(move || ws.snapshot().map(|s| (s.graph.nodes.len(), s.load_ms as u64, s.loaded_at.clone(), ws.memory_sync_status())))
                     .await
                     .unwrap_or_else(|e| Err(format!("health check failed: {e}")));
@@ -2014,6 +2034,9 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                 }
                 if let Some(s) = sync {
                     v["memory_sync"] = s;
+                }
+                if let Some(w) = saver {
+                    v["writes"] = w;
                 }
                 axum::Json(v)
             }
@@ -2101,7 +2124,13 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                 shutdown_signal().await;
                 // write memory changes at once: open connections may keep
                 // the graceful shutdown waiting
-                let _ = tokio::task::spawn_blocking(move || ws_end.close_memory()).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(s) = ws_end.saver() {
+                        s.stop(&ws_end, SAVE_AT_END);
+                    }
+                    ws_end.close_memory()
+                })
+                .await;
             })
             .await
             .map_err(|e| e.to_string())
@@ -2115,6 +2144,10 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
 fn csv(s: Option<&String>) -> Vec<String> {
     s.map(|x| x.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default()
 }
+
+/// How long a server that is asked to end goes on saving answered writes. The
+/// next one saves what is left.
+const SAVE_AT_END: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether a client's workspace folder is the one this server serves.
 fn serves(ws: &Workspace, folder: &str) -> bool {
@@ -2148,6 +2181,15 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
     }
     if Path::new(&c.config).canonicalize().ok() != seogo.ws.config_path.canonicalize().ok() {
         return (StatusCode::PRECONDITION_FAILED, "this server uses another config file").into_response();
+    }
+    // asked by the commands that need the files to be complete, not by an agent:
+    // whoever has the server's token may
+    if c.tool == crate::saver::FLUSH {
+        let stop = c.args.get("stop") == Some(&json!(true));
+        return match tokio::task::spawn_blocking(move || crate::saver::flush_here(&seogo.ws, stop)).await {
+            Ok(v) => axum::Json(json!({"seogo": env!("CARGO_PKG_VERSION"), "is_error": false, "text": v.to_string()})).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
     }
     (seogo.via, seogo.client) = ("http", Some(if c.client == "stdio" { "stdio" } else { "cli" }));
     if c.source == "cli" {

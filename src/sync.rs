@@ -284,6 +284,12 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         );
     }
     warnings.extend(commit["memory_export"]["ignored"].as_str().map(String::from));
+    match crate::saver::conflicts(&root).len() {
+        0 => {}
+        n => {
+            warnings.push(format!("{n} conflict(s) of answered writes with someone else's changes wait in .seogo/local/conflicts/; they are not in the files"))
+        }
+    }
     let note = commit["memory_export"]["auto_included"].as_str().map(String::from);
     let mut blocks = blocks;
     // why seogo's own changes are not committed as they should be

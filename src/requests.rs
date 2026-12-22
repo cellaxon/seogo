@@ -131,6 +131,10 @@ pub struct Ticket {
 /// Look a request up and, when it is new, remember that it runs from now on.
 /// Waits while the same number runs somewhere else.
 pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
+    // a server that is gone may have answered this number: its log says so, not
+    // the record here. Before the record is locked, because saving writes it
+    accept::settled(ws, accept::look_until(0.5).map_or(crate::saver::PATIENCE, |u| u.saturating_duration_since(Instant::now())))
+        .map_err(|e| accept::not_accepted(&e))?;
     let keep = keep(ws);
     let dir = folder(&ws.root)?;
     prune(&dir, keep);

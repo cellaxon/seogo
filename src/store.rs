@@ -33,6 +33,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What [`Workspace::save_waiting_writes`] did not save.
+#[derive(Default)]
+pub struct Flushed {
+    /// About writes that are not in the files.
+    pub notes: Vec<String>,
+    /// The report of a flush that did not save everything: the files are not
+    /// complete, so nothing is pulled or pushed.
+    pub left: Option<serde_json::Value>,
+}
+
 type Cached<K, V> = Mutex<Option<(K, V)>>;
 
 pub struct Workspace {
@@ -199,17 +209,37 @@ impl Workspace {
         Ok(Some(svc))
     }
 
+    /// Become the writer for a command, after every answered write is saved.
+    pub fn write_lock(&self) -> Result<crate::writer::Held, String> {
+        crate::accept::settled(self, crate::saver::PATIENCE).map_err(|e| format!("{e}; nothing was written"))?;
+        crate::txn::write_lock(&self.root)
+    }
+
     /// Save every accepted write that is still waiting, before the workspace's
     /// files are committed. This is the one place that knows where writes
-    /// can wait: the queue in `.seogo/local/pending/` and what a store of
+    /// can wait: the accept log ([`crate::saver`], also of another process), the
+    /// queue in `.seogo/local/pending/` and what a store of
     /// this process holds in memory. (What *other* processes hold for a store
-    /// is read by [`memory::Backend::accepted`].) A Markdown store writes
-    /// straight away, so nothing happens for it. Returns notes about writes
-    /// that still wait.
-    pub fn save_waiting_writes(&self) -> Result<Vec<String>, String> {
+    /// is read by [`memory::Backend::accepted`].)
+    pub fn save_waiting_writes(&self) -> Result<Flushed, String> {
+        let mut out = Flushed::default();
+        match crate::saver::settle(self, crate::saver::PATIENCE) {
+            Ok(None) => {}
+            Ok(Some(r)) => {
+                if let Some(n) = r["set_aside"].as_u64() {
+                    out.notes.push(format!("{n} answered write(s) met a change of someone else and are kept in .seogo/local/conflicts/, not in the files"));
+                }
+                out.left = crate::saver::holds_back_push(&r).then_some(r);
+            }
+            Err(e) => out.left = Some(serde_json::json!({"ok": false, "error": e})),
+        }
+        self.save_waiting_memory(&mut out.notes)?;
+        Ok(out)
+    }
+
+    fn save_waiting_memory(&self, notes: &mut Vec<String>) -> Result<(), String> {
         let cfg = self.config()?;
-        let Some(m) = cfg.memory.as_ref().filter(|m| m.backend == "sqlite") else { return Ok(Vec::new()) };
-        let mut notes = Vec::new();
+        let Some(m) = cfg.memory.as_ref().filter(|m| m.backend == "sqlite") else { return Ok(()) };
         if !m.read_only && !crate::pending::files(&self.root).is_empty() {
             let r = crate::pending::apply(self);
             let left = r["left"].as_u64().unwrap_or(0);
@@ -220,7 +250,7 @@ impl Workspace {
         if let Some(svc) = self.memory()? {
             svc.backend.flush()?;
         }
-        Ok(notes)
+        Ok(())
     }
 
     /// Server shutdown: write memory changes a server holds in memory to the

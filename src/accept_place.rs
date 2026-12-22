@@ -200,11 +200,21 @@ fn unmark(root: &Path) -> Result<(), String> {
 /// Asked with the writer lock held. While a process has the log, that one
 /// saves them and sees what was written here.
 pub(crate) fn nobody_left(root: &Path) -> Result<(), String> {
-    let Some(m) = mark(root)? else { return Ok(()) };
-    let owner = m.log.join("owner.lock");
-    if owner.exists() && txn::lock_file(&owner, std::time::Duration::ZERO).is_err() {
-        return Ok(());
+    match mark(root)? {
+        Some(m) if !owned(&m) => none_wait(root),
+        _ => Ok(()),
     }
+}
+
+/// Whether a process has the log.
+pub(crate) fn owned(m: &Mark) -> bool {
+    let owner = m.log.join("owner.lock");
+    owner.exists() && txn::lock_file(&owner, std::time::Duration::ZERO).is_err()
+}
+
+/// Refuse as long as any answered write is not in the files.
+pub(crate) fn none_wait(root: &Path) -> Result<(), String> {
+    let Some(m) = mark(root)? else { return Ok(()) };
     match accept_log::read(&m.log)?.writes.iter().filter(|w| w.done.is_none()).count() {
         0 => Ok(()),
         n => Err(format!("{n} answered write(s) in {} are not in the files yet; run `seogo flush` first. Nothing was written", util::display_path(&m.log))),

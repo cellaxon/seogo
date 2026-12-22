@@ -140,7 +140,7 @@ pub fn apply(ws: &Workspace) -> Value {
         return json!({"busy": true, "applied": [], "duplicates": [], "failed": [], "left": files.len(), "note": "another seogo is applying the pending entries"});
     };
     // an entry that only finds the workspace taken keeps its count of attempts
-    if let Err(e) = crate::writer::hold(&ws.root, crate::accept::LIMIT) {
+    if let Err(e) = crate::accept::settled(ws, crate::accept::LIMIT).and_then(|_| crate::writer::hold(&ws.root, crate::accept::LIMIT).map(drop)) {
         return json!({"busy": true, "applied": [], "duplicates": [], "failed": [], "left": files.len(), "note": e});
     }
     let (mut applied, mut duplicates, mut failed) = (Vec::new(), Vec::new(), Vec::new());

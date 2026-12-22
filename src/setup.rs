@@ -1171,6 +1171,7 @@ fn waits(name: &str, n: usize, oldest: Option<i64>, detail: &str) -> Value {
 /// pending queue, files `seogo commit` keeps leaving out, and calls clients
 /// reported as timed out or failed (last 7 days).
 fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
+    items.extend(crate::saver::doctor_items(&ws.root).into_iter().map(|(status, detail)| item("answered writes", status, detail)));
     if cfg.memory.is_some() {
         let p = crate::pending::list(&ws.root);
         let n = p["pending"].as_u64().unwrap_or(0);
@@ -1491,7 +1492,7 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
         !ch.is_empty(),
         if ch.is_empty() { "current".into() } else { format!("update the seogo block in {}", ch.join(", ")) },
         &mut || {
-            let _lock = crate::txn::write_lock(&ws.root)?;
+            let _lock = ws.write_lock()?;
             ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", ")))
         },
     );

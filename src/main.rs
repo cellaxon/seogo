@@ -171,6 +171,14 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Put every write that is answered but still waits into the files now
+    /// (`[accept] mode = "async"`). Exit code 1 when something is left.
+    Flush {
+        /// Also answer no more writes early until the server is restarted: before
+        /// an older seogo or `mode = "sync"` takes over.
+        #[arg(long)]
+        stop: bool,
+    },
     /// Share with other PCs: commit seogo's changes, pull with rebase, check;
     /// push only with --push after confirmation. Tags are never pushed.
     Sync {
@@ -590,7 +598,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                     if svc.read_only {
                         return Err("the memory store is read-only".into());
                     }
-                    let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
+                    let _lock = (!dry_run).then(|| ws.write_lock()).transpose()?;
                     svc.backend.upgrade(dry_run)?
                 }
                 MemCmd::Review { since, days } => migrate::review(&ws, since.as_deref(), days.unwrap_or(7))?,
@@ -616,6 +624,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             let r = write::commit(&workspace()?, dry_run)?;
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
+        }
+        Cmd::Flush { stop } => {
+            let r = seogo::saver::flush_command(&workspace()?, stop)?;
+            print(&r);
+            Ok(if r["ok"] == true { 0 } else { 1 })
         }
         Cmd::Sync { dry_run, push, yes } => {
             let ws = workspace()?;
@@ -656,7 +669,7 @@ fn run(cli: Cli) -> Result<i32, String> {
         }
         Cmd::Mirror { dry_run } => {
             let ws = workspace()?;
-            let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
+            let _lock = (!dry_run).then(|| ws.write_lock()).transpose()?;
             print(&seogo::setup::mirror(&ws, dry_run)?);
             Ok(0)
         }
