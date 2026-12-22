@@ -245,12 +245,7 @@ fn audited(ws: &Workspace, id: &str) -> Result<Option<Value>, String> {
         let _lock = accept::writer(ws)?;
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg))?;
     }
-    let path = txn::safe_path(&ws.root, &cfg.write.audit_log)?;
-    let text = match std::fs::read(&path) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("audit: {e}")),
-    };
+    let text = crate::audit::text(&txn::safe_path(&ws.root, &cfg.write.audit_log)?)?;
     let mut found: Option<Value> = None;
     for l in text.lines().filter(|l| l.contains(id) || l.contains("rolled_back")) {
         let Ok(v) = serde_json::from_str::<Value>(l) else { continue };

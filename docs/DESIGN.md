@@ -403,15 +403,34 @@ upstream:
    registry — get `merge=union`, so lines appended on two PCs both survive a merge) and commit
    it if it changed;
 2. `seogo commit` (which exports a sqlite memory store first);
-3. stop if tracked files still have uncommitted changes (a person's edits are never swept in);
-4. fetch the upstream branch (no tags) and rebase onto it; on a conflict the rebase is aborted,
+3. fetch the upstream branch (no tags), take the writer lock, and commit what seogo wrote since
+   step 2 (`committed_again`). Uncommitted changes that are left are a person's: they are never
+   committed, stashed or changed, and are listed under `dirty` (new files also under
+   `untracked`). If the remote has new commits and tracked files are changed, the sync stops
+   here (`ok: false`), because a rebase needs a clean tree; if not, it goes on and the commits
+   can be pushed;
+4. rebase onto the upstream branch if it has new commits; on a conflict the rebase is aborted,
    HEAD is left as it was and the conflicting files are listed;
 5. run `check` on the result (an id created on two PCs, the same event twice, broken memory
    files and so on are reported here). If the result has errors this PC did not have before
    the rebase, HEAD goes back to where it was (`git reset --keep`; the fetched remote branch
    stays), the new errors are listed under `new_errors` and nothing is pushed. Fix them on
    this PC (for an id created on two PCs, give the one made here a new id), commit and sync
-   again. Errors that were already there before the rebase do not stop the sync.
+   again. Errors that were already there before the rebase do not undo it, but nothing is pushed
+   while there are errors. As soon as anything uncommitted is in the workspace, new files too,
+   the committed files are also checked alone (`commit_check`, in the per-PC state folder and
+   without holding up writers), and only that result decides: an unfinished edit does not stop the
+   push, and a commit that passes only together with uncommitted changes is not pushed.
+
+`seogo commit` and `seogo sync` do nothing while a person has a merge, rebase, cherry-pick or
+revert in progress (`in_progress`): a commit would end it.
+
+A git hook can put files in seogo's commit that seogo did not mean to commit (`git add -A` in
+`pre-commit`). seogo compares the commit with what it meant to commit. If there is more, the
+command ends with exit code 1 and names the files; the commit is left as it is, and no later
+`seogo sync` pushes it (`held_commits`), also after a rebase or when seogo was stopped before it
+could look. `.seogo/local/held-commits.json` has the notes for this. The commit is free once these files
+are taken out of it, or once a person has pushed it with `git push`.
 
 A line of an event log or the resource registry that cannot be applied (bad JSON, an id
 created twice, an op not allowed in the current state) is skipped and reported by `check`;
@@ -420,11 +439,14 @@ collide when two PCs add a node before a sync: let one PC issue them, or use ULI
 
 Pushing is a separate, confirmed step: `--push` asks on the terminal (no terminal means no) or
 takes `--yes`; it pushes the current branch to its upstream without force and without tags.
+It pushes exactly the commit that was checked (`head`), and only while the same branch is checked
+out and has it; commits made since then wait for the next sync. A push that fails is reported (`push.error`, exit code 1) and the commits stay on this PC. For an
+unattended run see [scheduling](clients/scheduling.md#nightly-backup-commit-and-push).
 Per-PC state stays out of git: `.seogo/local/` (audit log, commit position, locks, journals,
 approvals) is ignored, so each PC keeps its own audit history. Memory entries are one file each,
 so two PCs adding memories never touch the same file. A sqlite memory store travels as such files
 too: step 2 exports it, and after step 4 the pulled files are taken into the database
-([2.9](#sqlite-and-git-the-export-folder)). If it cannot be exported, the sync stops before step 3.
+([2.9](#sqlite-and-git-the-export-folder)). If it cannot be exported, the sync stops before it fetches.
 
 Daily run, pick one: `[commit.schedule] enabled = true, at = "HH:MM"` (the HTTP server runs it,
 logs `scheduled_commit` in the audit log, then runs the local `on_commit` hook), an OS scheduler (Task

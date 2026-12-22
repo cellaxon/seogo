@@ -4,6 +4,7 @@
 pub mod accept;
 pub mod agents;
 pub mod approval;
+mod audit;
 pub mod bundle;
 pub mod calllog;
 pub mod client;
@@ -11,6 +12,7 @@ pub mod config;
 pub mod filter;
 pub mod gitfiles;
 pub mod graph;
+mod held;
 pub mod idle;
 pub mod incident;
 pub mod inputs;

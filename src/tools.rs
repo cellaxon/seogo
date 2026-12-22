@@ -366,6 +366,35 @@ fn large_bundle(name: &str, n: &crate::graph::Node, r: &bundle::Rendered, warn: 
 /// Longest a git question in `check` may take (git normally answers in milliseconds).
 const CHECK_GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Folders the wiki settings name that are not there: a typo, or a folder that
+/// was moved. One warning per folder, with every setting that names it.
+fn missing_folders(root: &std::path::Path, w: &crate::config::WikiConfig) -> Vec<String> {
+    let mut named: Vec<(String, String)> = Vec::new();
+    named.extend(w.pages.list().iter().map(|g| (crate::util::glob_base(g), format!("wiki.pages {g:?}"))));
+    named.extend(w.page_dir.iter().map(|d| (d.clone(), "wiki.page_dir".into())));
+    named.extend(w.raw_dir.iter().map(|d| (d.clone(), "wiki.raw_dir".into())));
+    for a in &w.areas {
+        named.push((a.path.clone(), "wiki.areas path".into()));
+        named.extend(a.page_dir.iter().map(|d| (d.clone(), "wiki.areas page_dir".into())));
+    }
+    let mut missing: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (dir, key) in named {
+        let dir = dir.trim_end_matches('/').to_string();
+        if !dir.is_empty() && !root.join(&dir).is_dir() {
+            missing.entry(dir).or_default().push(key);
+        }
+    }
+    missing
+        .into_iter()
+        .map(|(d, keys)| {
+            format!(
+                "{}: the folder {d:?} does not exist; correct the setting, or create the folder (the first page or source seogo puts there does)",
+                keys.join(", ")
+            )
+        })
+        .collect()
+}
+
 pub fn check(ws: &Workspace) -> Result<Value, String> {
     // a check looks at the files as they are now, not at a snapshot a watcher
     // has not updated yet
@@ -405,6 +434,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     errors.sort();
     let mut warnings = g.warnings.clone();
     warnings.extend(large.iter().cloned());
+    warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
     let local = crate::local::path(&ws.root);
     if s.cfg.schema_version.is_none() {
         warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));

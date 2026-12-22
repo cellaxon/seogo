@@ -1,10 +1,13 @@
 //! `seogo sync`: share a workspace between PCs through its git remote.
 //!
 //! Steps: update the managed `.gitattributes` block, commit seogo's own
-//! changes (`seogo commit`), refuse if other uncommitted changes are left,
-//! fetch and rebase onto the upstream branch (on a conflict the rebase is
-//! aborted and the conflicting files are reported), then run `check` on the
-//! result. If the merged result has check errors this PC did not have
+//! changes (`seogo commit`), fetch and rebase onto the upstream branch (on a
+//! conflict the rebase is aborted and the conflicting files are reported), then
+//! run `check` on the result. Uncommitted changes of others stay as they are:
+//! they stop the sync only when the remote has new commits, because then a
+//! rebase is needed; otherwise they are named and the commits can be pushed.
+//! Only a commit that passes the check by itself, without such changes around
+//! it, is pushed, and only that commit. If the merged result has check errors this PC did not have
 //! before, HEAD goes back to where it was (the fetched remote branch stays)
 //! and the new errors are reported. Pushing is a separate step that the caller confirms (`push`).
 //! Tags are never pushed.
@@ -35,6 +38,36 @@ fn dirty(root: &std::path::Path) -> Result<Vec<String>, String> {
     Ok(v)
 }
 
+/// What is in the workspace and in no commit.
+#[derive(Default)]
+struct Left {
+    tracked: Vec<String>,
+    /// Without ignored files. A folder without a tracked file counts as one (`x/`).
+    untracked: Vec<String>,
+}
+
+impl Left {
+    fn look(root: &std::path::Path, whole_folders: bool) -> Result<Left, String> {
+        let mut args = vec!["ls-files", "--others", "--exclude-standard", "-z"];
+        if whole_folders {
+            args.extend(["--directory", "--no-empty-directory"]);
+        }
+        let out = git(root, &[&args[..], &["--", "."]].concat())?;
+        let untracked = out.split('\0').filter(|s| !s.is_empty()).map(String::from).collect();
+        Ok(Left { tracked: dirty(root)?, untracked })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tracked.is_empty() && self.untracked.is_empty()
+    }
+}
+
+/// Tracked files whose changes git was told not to show (`git update-index
+/// --assume-unchanged`, `--skip-worktree`).
+fn hidden(root: &std::path::Path) -> Result<bool, String> {
+    Ok(git(root, &["ls-files", "-v", "--", "."])?.lines().any(|l| l.starts_with(|c: char| c.is_ascii_lowercase() || c == 'S')))
+}
+
 fn rebasing(root: &std::path::Path) -> bool {
     let gd = git(root, &["rev-parse", "--git-dir"]).unwrap_or_default();
     let gd = root.join(gd);
@@ -50,6 +83,168 @@ fn take_over(root: &std::path::Path, commit: &Value) -> Result<crate::writer::He
     })
 }
 
+/// Most times seogo's own changes are committed again under the lock.
+const ROUNDS: usize = 3;
+
+/// Commit what seogo wrote after the first commit, with the writer lock held,
+/// so that no other seogo can add to it. Returns what is still in no commit:
+/// the changes of others. The error says why seogo's own cannot be committed.
+fn commit_rest(ws: &Workspace, report: &mut Value) -> Result<Left, String> {
+    let cfg = ws.config()?;
+    let mut again = Vec::new();
+    let mut left = Left::look(&ws.root, true)?;
+    let mut refused = None;
+    for _ in 0..ROUNDS {
+        if left.is_empty() {
+            break;
+        }
+        let c = crate::write::commit_held(ws, &cfg, false, Vec::new())?;
+        if c["commit"].is_string() {
+            again.push(json!({"commit": c["commit"], "files": c["files"]}));
+        }
+        if c["ok"] == false {
+            refused = Some(c["error"].as_str().unwrap_or("seogo commit failed").to_string());
+            break;
+        }
+        if !c["commit"].is_string() {
+            break;
+        }
+        left = Left::look(&ws.root, true)?;
+    }
+    if !again.is_empty() {
+        report["committed_again"] = json!(again);
+    }
+    refused.map_or(Ok(left), Err)
+}
+
+/// End the sync here: nothing is pushed.
+fn stop(mut report: Value, message: impl Into<String>) -> Result<Value, String> {
+    report["ok"] = json!(false);
+    report["message"] = json!(message.into());
+    Ok(report)
+}
+
+/// Name the changes that are in no commit.
+fn name_left(report: &mut Value, left: &Left) {
+    if left.is_empty() {
+        return;
+    }
+    let mut all = [&left.tracked[..], &left.untracked[..]].concat();
+    all.sort();
+    report["dirty"] = json!(all);
+    if !left.untracked.is_empty() {
+        report["untracked"] = json!(left.untracked);
+    }
+    let names = all.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    let more = if all.len() > 10 { ", ..." } else { "" };
+    warn(
+        report,
+        format!(
+            "{} file(s) have uncommitted changes that seogo does not commit (new files too); they were left as they are and are in no commit: {names}{more}",
+            all.len()
+        ),
+    );
+}
+
+/// Why the sync cannot go on beside these changes, if so.
+fn in_the_way(left: &Left, incoming: u64) -> Option<String> {
+    (incoming > 0 && !left.tracked.is_empty()).then(|| {
+        format!(
+            "uncommitted changes that seogo did not write; commit or set them aside, then sync again (the remote has {incoming} new commit(s), so a rebase is needed; nothing was pulled or pushed)"
+        )
+    })
+}
+
+fn warn(report: &mut Value, w: String) {
+    if let Some(a) = report["warnings"].as_array_mut() {
+        a.push(json!(w));
+    }
+}
+
+fn errors_of(check: &Value) -> Vec<String> {
+    check["errors"].as_array().map(|a| a.iter().map(|e| e.as_str().map(String::from).unwrap_or_else(|| e.to_string())).collect()).unwrap_or_default()
+}
+
+/// Where the files of a commit are checked: (folder, its lock file), in the
+/// per-PC state folder.
+fn copy_folder(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let base = crate::server::state_dir().join("sync-check");
+    let key = crate::server::instance_key(root);
+    (base.join(&key), base.join(format!("{key}.lock")))
+}
+
+fn clear(folder: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_dir_all(folder) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", crate::util::display_path(folder))),
+        _ => Ok(()),
+    }
+}
+
+/// Remove the copy a sync left that was stopped while it checked.
+fn clear_old_copy(root: &std::path::Path) {
+    let (folder, lock) = copy_folder(root);
+    if folder.exists()
+        && let Ok(_mine) = crate::txn::lock_file(&lock, std::time::Duration::ZERO)
+    {
+        let _ = clear(&folder);
+    }
+}
+
+/// The check errors of the files as they are in `commit`, without anything
+/// around them. They are written to a folder of their own; neither the workspace nor
+/// git's index is touched, and no writer has to wait.
+fn errors_in(ws: &Workspace, commit: &str) -> Result<Vec<String>, String> {
+    let (folder, lock) = copy_folder(&ws.root);
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    let make = |d: &std::path::Path| b.create(d).map_err(|e| format!("{}: {e}", crate::util::display_path(d)));
+    make(folder.parent().unwrap_or(&folder))?;
+    let _mine = crate::txn::lock_file(&lock, crate::txn::command_wait())?;
+    clear(&folder)?;
+    make(&folder)?;
+    let look = || -> Result<Vec<String>, String> {
+        // git does not take the \\?\ form of a path
+        let plain = std::path::PathBuf::from(crate::util::display_path(&folder));
+        let index = plain.join("index");
+        let env = [("GIT_INDEX_FILE", index.as_path())];
+        crate::write::git_env(&ws.root, &["read-tree", commit], &env)?;
+        let to = plain.join("files");
+        let prefix = format!("--prefix={}/", to.to_string_lossy().replace('\\', "/"));
+        crate::write::git_env(&ws.root, &["checkout-index", "-q", "-a", &prefix], &env)?;
+        crate::txn::fault::run("sync_copy");
+        let root = to.join(git(&ws.root, &["rev-parse", "--show-prefix"])?);
+        let config = match ws.config_path.strip_prefix(&ws.root) {
+            Ok(rel) => root.join(rel),
+            Err(_) => ws.config_path.clone(),
+        };
+        let committed = Workspace::open(&root, Some(&config))?;
+        let v = crate::tools::check(&committed);
+        committed.close_memory();
+        let v = v?;
+        let errors = errors_of(&v);
+        Ok(if v["ok"] != true && errors.is_empty() { vec!["check failed".into()] } else { errors })
+    };
+    let r = look();
+    let _ = clear(&folder);
+    r
+}
+
+/// Name the files a rebase may take away for a moment or change, for a server
+/// that reads the workspace meanwhile: its next write looks at them again.
+fn note_pull(ws: &Workspace, up: &str) -> Result<(), String> {
+    // no common commit: git will say so
+    let Ok(base) = git(&ws.root, &["merge-base", "HEAD", up]) else { return Ok(()) };
+    let mut paths = std::collections::BTreeSet::new();
+    for tip in ["HEAD", up] {
+        let names = git(&ws.root, &["diff", "--name-only", "--no-renames", "--relative", "-z", &base, tip])?;
+        paths.extend(names.split('\0').filter(|s| !s.is_empty()).map(String::from));
+    }
+    let entry = json!({"time": crate::util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "sync", "targets": [up], "pulled": paths});
+    crate::txn::append_audit(&ws.root, &ws.config()?.write.audit_log, &entry)
+}
+
 /// Commit, pull with rebase and check. Never pushes.
 pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let root = ws.root.clone();
@@ -58,6 +253,13 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         return Err("a rebase is already in progress; finish or abort it first (git rebase --continue / --abort)".into());
     }
     let (remote, rbranch, up) = upstream(&root)?;
+    clear_old_copy(&root);
+    let busy = |what: &str| format!("a {what} is in progress; finish or abort it, then sync again. seogo leaves it alone, and nothing was pulled or pushed");
+    if let Some(what) = crate::write::git_busy(&root)? {
+        let mut report = json!({"ok": false, "dry_run": dry_run, "upstream": up, "in_progress": what, "warnings": []});
+        name_left(&mut report, &Left::look(&root, true)?);
+        return stop(report, busy(what));
+    }
     let cfg = ws.config()?;
     let mut warnings: Vec<String> = Vec::new();
     if let Some(m) = cfg.memory.as_ref().filter(|m| m.backend == "sqlite")
@@ -91,10 +293,15 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     warnings.extend(commit["memory_export"]["ignored"].as_str().map(String::from));
     let note = commit["memory_export"]["auto_included"].as_str().map(String::from);
     let mut blocks = blocks;
-    if !dry_run && !blocks.is_empty() {
+    // why seogo's own changes are not committed as they should be
+    let mut refused = (commit["ok"] == false).then(|| commit["error"].as_str().unwrap_or("seogo commit failed").to_string());
+    if !dry_run && !blocks.is_empty() && refused.is_none() {
         // from the update to the commit under the write lock; a file a person
         // changed meanwhile is held, and the commit takes exactly what was written
         let _lock = take_over(&root, &commit)?;
+        if let Some(what) = crate::write::git_busy(&root)? {
+            return stop(json!({"dry_run": dry_run, "upstream": up, "in_progress": what, "commit": commit, "warnings": warnings}), busy(what));
+        }
         let now = dirty(&root)?;
         let (late, ok): (Vec<String>, Vec<String>) = blocks.into_iter().partition(|f| now.contains(f) || untracked_with_content(f));
         for f in &late {
@@ -104,13 +311,12 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         blocks = written.iter().map(|(f, _)| f.clone()).collect();
         if !written.is_empty() {
             let files: Vec<(String, Option<Vec<u8>>)> = written.into_iter().map(|(f, t)| (f, Some(t.into_bytes()))).collect();
-            crate::write::commit_paths(&root, &files, "seogo: update the managed .gitignore/.gitattributes blocks\n")?;
+            refused = crate::write::commit_paths(&root, &files, "seogo: update the managed .gitignore/.gitattributes blocks\n")?.held;
         }
     }
     let attrs = !blocks.is_empty();
     // in a dry run seogo's own files are not committed yet
     let pending: Vec<String> = commit["files"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
-    let left: Vec<String> = dirty(&root)?.into_iter().filter(|f| !(dry_run && (pending.contains(f) || blocks.contains(f)))).collect();
     let mut report = json!({
         "ok": true, "dry_run": dry_run, "upstream": up, "gitattributes_updated": attrs, "git_files_updated": blocks,
         "commit": commit, "warnings": warnings,
@@ -118,30 +324,70 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if let Some(n) = note {
         report["notes"] = json!([n]);
     }
-    if !left.is_empty() {
-        report["ok"] = json!(false);
-        report["dirty"] = json!(left);
-        report["message"] = json!("uncommitted changes that seogo did not write; commit or set them aside, then sync again");
-        return Ok(report);
+    if let Some(why) = refused {
+        name_left(&mut report, &Left::look(&root, true)?);
+        return stop(report, format!("nothing was pulled or pushed: {why}"));
     }
+    crate::txn::fault::run("sync_committed");
     git(&root, &["fetch", "--no-tags", &remote, &format!("+refs/heads/{rbranch}:refs/remotes/{remote}/{rbranch}")])?;
+    if dry_run {
+        let incoming = count(&root, &format!("HEAD..{up}"))?;
+        report["incoming"] = json!(incoming);
+        report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
+        let mut left = Left::look(&root, false)?;
+        for v in [&mut left.tracked, &mut left.untracked] {
+            v.retain(|f| !pending.contains(f) && !blocks.contains(f));
+        }
+        name_left(&mut report, &left);
+        return match in_the_way(&left, incoming) {
+            Some(why) => stop(report, why),
+            None => Ok(report),
+        };
+    }
+    // from here on no other seogo writes; what one wrote since the commit above
+    // is committed first
+    let lock = take_over(&root, &report["commit"])?;
+    if let Some(what) = crate::write::git_busy(&root)? {
+        report["in_progress"] = json!(what);
+        name_left(&mut report, &Left::look(&root, true)?);
+        return stop(report, busy(what));
+    }
+    if upstream(&root)?.2 != up {
+        return stop(report, "another branch was checked out while syncing; nothing was pulled or pushed. Sync again");
+    }
+    let left = match commit_rest(ws, &mut report) {
+        Ok(l) => l,
+        Err(why) => {
+            name_left(&mut report, &Left::look(&root, true)?);
+            return stop(report, format!("nothing was pulled or pushed: seogo's own changes could not be committed: {why}"));
+        }
+    };
     let incoming = count(&root, &format!("HEAD..{up}"))?;
     report["incoming"] = json!(incoming);
-    if dry_run {
-        report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
-        return Ok(report);
+    name_left(&mut report, &left);
+    if let Some(why) = in_the_way(&left, incoming) {
+        return stop(report, why);
     }
-    let _lock = take_over(&root, &report["commit"])?;
+    crate::held::settle(&root, &up)?;
+    let held = crate::held::between(&root, &up, "HEAD")?;
+    if let Some((c, what)) = held.first() {
+        report["held_commits"] = json!(held.iter().map(|(c, w)| json!({"commit": c, "files": w})).collect::<Vec<_>>());
+        let why = crate::held::advice(c, what);
+        return stop(report, format!("nothing was pulled or pushed: {why}"));
+    }
     let before = git(&root, &["rev-parse", "HEAD"])?;
     // errors this PC already had are not the merge's fault
     let check_errors = |ws: &Workspace| -> (Value, Vec<String>) {
         ws.invalidate();
         let v = crate::tools::check(ws).unwrap_or_else(|e| json!({"ok": false, "errors": [e]}));
-        let errs =
-            v["errors"].as_array().map(|a| a.iter().map(|e| e.as_str().map(String::from).unwrap_or_else(|| e.to_string())).collect()).unwrap_or_default();
+        let errs = errors_of(&v);
         (v, errs)
     };
     let known = if incoming > 0 { check_errors(ws).1 } else { Vec::new() };
+    if incoming > 0 {
+        note_pull(ws, &up)?;
+    }
+    crate::txn::fault::run("sync_rebase");
     if incoming > 0
         && let Err(e) = git(&root, &["rebase", "--no-autostash", &up])
     {
@@ -151,12 +397,25 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         report["conflicts"] = json!(conflicts);
         report["rebase_aborted"] = json!(aborted);
         report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
-        report["message"] = json!(format!(
-            "the changes from {up} conflict with local commits; nothing was changed (HEAD is still {}). Resolve by hand: git pull --rebase, fix the files, git rebase --continue. ({e})",
-            &before[..before.len().min(12)]
-        ));
+        let head = &before[..before.len().min(12)];
+        // no conflict: git did not start. Say why, not that something conflicts
+        let late = if conflicts.is_empty() { dirty(&root)? } else { Vec::new() };
+        report["message"] = json!(if !conflicts.is_empty() {
+            format!(
+                "the changes from {up} conflict with local commits; nothing was changed (HEAD is still {head}). Resolve by hand: git pull --rebase, fix the files, git rebase --continue. ({e})"
+            )
+        } else if !late.is_empty() {
+            report["dirty"] = json!(late);
+            format!(
+                "files were changed while syncing, not by seogo; nothing was pulled or pushed (HEAD is still {head}). Commit or set them aside, then sync again. ({e})"
+            )
+        } else {
+            format!("git could not rebase onto {up}; nothing was changed (HEAD is still {head}). ({e})")
+        });
         return Ok(report);
     }
+    // this commit is checked, and only this one may be pushed
+    let head = git(&root, &["rev-parse", "HEAD"])?;
     let (check, errs) = check_errors(ws);
     let new_errors: Vec<&String> = errs.iter().filter(|e| !known.contains(e)).collect();
     if incoming > 0 && !new_errors.is_empty() {
@@ -179,33 +438,92 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         });
         return Ok(report);
     }
-    let outgoing = count(&root, &format!("{up}..HEAD"))?;
-    report["outgoing"] = json!(outgoing);
-    report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
-    if check["ok"] != true {
-        report["ok"] = json!(false);
-        report["message"] = json!(
-            "the merged workspace does not pass check; fix the errors (for an id created on two PCs, give one a new id), commit, and sync again. Nothing was pushed"
-        );
-    }
+    report["outgoing"] = json!(count(&root, &format!("{up}..{head}"))?);
+    report["head"] = json!(head);
+    crate::txn::fault::run("sync_checked");
+    // the check above read the files of the workspace. They are those of the
+    // commit only when nothing else is there, still now
+    let same = left.is_empty() && Left::look(&root, true)?.is_empty() && !hidden(&root)? && git(&root, &["rev-parse", "HEAD"])? == head;
+    drop(lock);
+    let failed = |report: Value, errors: &[String]| {
+        stop(
+            report,
+            format!(
+                "the merged workspace does not pass check; fix the errors (for an id created on two PCs, give one a new id), commit, and sync again. Nothing was pushed: {}",
+                errors.join("; ")
+            ),
+        )
+    };
+    let passes = check["ok"] == true;
     report["check"] = check;
+    if same {
+        if !passes {
+            return failed(report, &errs);
+        }
+    } else {
+        match errors_in(ws, &head) {
+            Ok(e) if e.is_empty() => {
+                report["commit_check"] = json!({"ok": true});
+                if !passes {
+                    warn(&mut report, format!("the uncommitted changes do not pass check (the commits do): {}", errs.join("; ")));
+                }
+            }
+            Ok(e) => {
+                report["commit_check"] = json!({"ok": false, "errors": e});
+                if !passes {
+                    return failed(report, &e);
+                }
+                let m = format!(
+                    "the files as committed do not pass check, only together with the uncommitted changes; commit those too, then sync again. Nothing was pushed: {}",
+                    e.join("; ")
+                );
+                return stop(report, m);
+            }
+            Err(e) => return stop(report, format!("the committed files could not be checked without the uncommitted changes, so nothing was pushed: {e}")),
+        }
+    }
     // excluded files travel through the per-PC mirror folder, if one is set
-    if report["ok"] == true
-        && let Ok(Some(setup)) = crate::setup::load(&root)
+    if let Ok(Some(setup)) = crate::setup::load(&root)
         && setup.resources.mirror.as_ref().is_some_and(|m| m.enabled)
     {
-        report["mirror"] = crate::setup::mirror(ws, false).unwrap_or_else(|e| json!({"error": e}));
+        let mirror = take_over(&root, &report["commit"]).and_then(|_lock| crate::setup::mirror(ws, false));
+        report["mirror"] = mirror.unwrap_or_else(|e| json!({"error": e}));
     }
     Ok(report)
 }
 
-/// Push the current branch to its upstream (no tags, no force).
-pub fn push(ws: &Workspace) -> Result<Value, String> {
-    let (remote, rbranch, up) = upstream(&ws.root)?;
-    let n = count(&ws.root, &format!("{up}..HEAD"))?;
+/// Push `commit`, which a sync has checked, to `up`, the upstream it was
+/// checked for (no tags, no force). Commits made since stay on this PC.
+pub fn push(ws: &Workspace, commit: &str, up: &str) -> Result<Value, String> {
+    let (remote, rbranch, now) = upstream(&ws.root)?;
+    if now != up {
+        return Err(format!("another branch was checked out since the check (its upstream is {now}, not {up})"));
+    }
+    git(&ws.root, &["merge-base", "--is-ancestor", commit, "HEAD"]).map_err(|_| format!("the checked commit {commit} is not on the branch any more"))?;
+    if let Some((c, what)) = crate::held::between(&ws.root, up, commit)?.first() {
+        return Err(crate::held::advice(c, what));
+    }
+    let n = count(&ws.root, &format!("{up}..{commit}"))?;
     if n == 0 {
         return Ok(json!({"pushed": false, "commits": 0, "note": "nothing to push"}));
     }
-    git(&ws.root, &["push", "--no-follow-tags", &remote, &format!("HEAD:refs/heads/{rbranch}")])?;
+    git(&ws.root, &["push", "--no-follow-tags", &remote, &format!("{commit}:refs/heads/{rbranch}")])?;
     Ok(json!({"pushed": true, "commits": n, "to": up}))
+}
+
+/// [`push`] after a sync, noted in its report. A push that fails (the remote
+/// refuses it, or has new commits since the fetch) loses nothing.
+pub fn push_into(ws: &Workspace, report: &mut Value) {
+    let pushed = match (report["ok"] == true, report["head"].as_str(), report["upstream"].as_str()) {
+        (true, Some(head), Some(up)) => push(ws, head, up),
+        _ => Err("the sync did not finish".into()),
+    };
+    match pushed {
+        Ok(v) => report["push"] = v,
+        Err(e) => {
+            report["ok"] = json!(false);
+            report["push"] = json!({"pushed": false, "error": e});
+            report["message"] = json!("the push failed (see push.error); the commits stay on this PC. When the remote has new commits, sync again");
+        }
+    }
 }

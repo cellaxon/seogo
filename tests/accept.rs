@@ -69,6 +69,8 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
 
 /// Edit a file by hand and stop the reload that follows, before it reads the
 /// files or (`end`) after it read them.
+/// Called before the server's own writes: the reload after one of them may be
+/// past that point already and take the edit in.
 fn pause_reload(fx: &Fx, w: &seogo::watch::Watch, end: bool) {
     if end {
         w.set_test_delay_end(PAUSED)
@@ -704,4 +706,152 @@ fn a_page_of_another_process_stays_in_the_index() {
     }
     finish_reload(&w);
     same_as_disk(&fx, &ws);
+}
+
+fn new_page(ws: &Workspace, title: &str) -> Result<Value, String> {
+    wiki::page_create(ws, title, "x\n", None, &WriteOpts { caller: &common::hr(), dry_run: false, confirm: None })
+}
+
+const AUDIT: &str = ".seogo/local/audit.jsonl";
+
+/// `ws` knows the audit log up to its end; then another process makes the page
+/// "theirs" and `ws` makes "mine". Both are in the index.
+fn both_in_the_index(fx: &Fx, ws: &Workspace, meanwhile: impl FnOnce()) {
+    meanwhile();
+    new_page(&Workspace::open(fx.root(), None).unwrap(), "theirs").unwrap();
+    new_page(ws, "mine").unwrap();
+    let index = fx.read("wiki/index.md");
+    for t in ["first", "theirs", "mine"] {
+        assert_eq!(index.matches(&format!("[{t}]")).count(), 1, "{t}:\n{index}");
+    }
+}
+
+/// The last line of the log was cut (a full disk, a power failure): the
+/// next entry is still read, by other processes and by `seogo commit`.
+#[test]
+fn an_entry_after_a_cut_line_is_not_lost() {
+    // cut inside a letter of two bytes, and NUL bytes as some file systems leave them
+    for cut in [&b"{\"id\":\"x\",\"actor\":\"\xc3"[..], &[0; 64]] {
+        let fx = common::fixture();
+        new_page(&fx.ws, "first").unwrap();
+        let (ws, w) = served(&fx);
+        pause_reload(&fx, &w, false);
+        both_in_the_index(&fx, &ws, || {
+            use std::io::Write as _;
+            std::fs::OpenOptions::new().append(true).open(fx.root().join(AUDIT)).unwrap().write_all(cut).unwrap();
+        });
+        finish_reload(&w);
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(fx.root()).output().unwrap().status.success());
+        git(&["init", "-q"]);
+        let files = seogo::write::commit(&ws, true).unwrap()["files"].to_string();
+        assert!(["first", "theirs", "mine"].iter().all(|t| files.contains(&format!("wiki/pages/{t}.md"))), "{files}");
+    }
+}
+
+/// Another log in place of the one this process knows is read from its start,
+/// however long it is.
+#[test]
+fn a_replaced_log_is_noticed_at_any_length() {
+    for longer in [false, true] {
+        let fx = common::fixture();
+        new_page(&fx.ws, "first").unwrap();
+        new_page(&fx.ws, "second").unwrap();
+        let (ws, w) = served(&fx);
+        pause_reload(&fx, &w, false);
+        let log = fx.root().join(AUDIT);
+        let known = std::fs::metadata(&log).unwrap().len() as usize;
+        std::fs::remove_file(&log).unwrap();
+        new_page(&Workspace::open(fx.root(), None).unwrap(), "theirs").unwrap();
+        let mut now = fx.read(AUDIT);
+        // the new log ends right where the old one did, or after it
+        now += &" ".repeat(known.saturating_sub(now.len() + 1) + if longer { 500 } else { 0 });
+        now += "\n";
+        assert!(now.len() == known || longer, "the entry is too long for this test: {} {known}", now.len());
+        fx.write(AUDIT, &now);
+        new_page(&ws, "mine").unwrap();
+        let index = fx.read("wiki/index.md");
+        assert!(["first", "theirs", "mine"].iter().all(|t| index.contains(&format!("[{t}]"))), "longer: {longer}\n{index}");
+        finish_reload(&w);
+    }
+}
+
+/// A log that grew by more than one request can read: the request is not
+/// accepted, and the next ones go on where it stopped.
+#[test]
+fn a_log_that_grew_by_very_much_is_read_in_steps() {
+    let fx = common::fixture();
+    new_page(&fx.ws, "first").unwrap();
+    let (ws, w) = served(&fx);
+    pause_reload(&fx, &w, false);
+    let other = Workspace::open(fx.root(), None).unwrap();
+    let theirs: Vec<String> = (0..8).map(|i| format!("theirs{i}")).collect();
+    theirs.iter().for_each(|t| drop(new_page(&other, t).unwrap()));
+    let (mut refused, mut why) = (0, String::new());
+    loop {
+        // every line takes a fifth of the limit
+        (0..8).for_each(|_| fault::on("audit_line", || std::thread::sleep(Duration::from_millis(600))));
+        match within(Gate::new(Duration::from_secs(3)), || new_page(&ws, "mine")) {
+            Ok(_) => break,
+            Err(e) => {
+                assert!(e.starts_with(seogo::accept::NOT_ACCEPTED), "{e}");
+                why = e;
+            }
+        }
+        assert!(!fx.root().join("wiki/pages/mine.md").exists());
+        refused += 1;
+        assert!(refused < 5, "never accepted");
+    }
+    assert!(refused > 0 && why.contains("goes on from here"), "{refused} {why}");
+    let index = fx.read("wiki/index.md");
+    assert!(theirs.iter().chain([&"first".into(), &"mine".into()]).all(|t| index.contains(&format!("[{t}]"))), "{index}");
+    finish_reload(&w);
+}
+
+/// A server read the workspace while a rebase of `seogo sync` had some files
+/// away. Its next page write looks at them again.
+#[test]
+fn pages_a_rebase_took_away_for_a_moment_stay_in_the_index() {
+    let fx = common::fixture();
+    let dir = fx.dir.path().to_path_buf();
+    let git = |at: &std::path::Path, args: &[&str]| {
+        let o = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(args).current_dir(at).output().unwrap();
+        assert!(o.status.success(), "{args:?} {}", String::from_utf8_lossy(&o.stderr));
+    };
+    let a = fx.root().to_path_buf();
+    git(&dir, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+    git(&a, &["init", "-q", "-b", "main"]);
+    for (k, v) in [("user.name", "t"), ("user.email", "t@example.com"), ("core.autocrlf", "false")] {
+        git(&a, &["config", k, v]);
+    }
+    fx.write(".gitignore", "/.seogo/local/\n");
+    git(&a, &["add", "-A"]);
+    git(&a, &["commit", "-q", "-m", "init"]);
+    git(&a, &["remote", "add", "origin", "../remote.git"]);
+    git(&a, &["push", "-q", "-u", "origin", "main"]);
+    // the other PC pushes, this one has a page that is not pushed yet
+    git(&dir, &["clone", "-q", "-c", "core.autocrlf=false", "remote.git", "b"]);
+    std::fs::write(dir.join("b/from-b.md"), "from B\n").unwrap();
+    git(&dir.join("b"), &["add", "from-b.md"]);
+    git(&dir.join("b"), &["commit", "-q", "-m", "B"]);
+    git(&dir.join("b"), &["push", "-q"]);
+    let cli = Workspace::open(&a, None).unwrap();
+    new_page(&cli, "first").unwrap();
+    seogo::write::commit(&cli, false).unwrap();
+    // what the server sees in the middle of the rebase
+    let page = a.join("wiki/pages/first.md");
+    let text = std::fs::read(&page).unwrap();
+    std::fs::remove_file(&page).unwrap();
+    let (ws, w) = served(&fx);
+    ws.snapshot().unwrap();
+    w.set_test_delay(PAUSED);
+    std::fs::write(&page, text).unwrap();
+    let r = seogo::sync::sync(&cli, false).unwrap();
+    assert_eq!((&r["ok"], &r["incoming"]), (&json!(true), &json!(1)), "{r}");
+    new_page(&ws, "mine").unwrap();
+    let index = fx.read("wiki/index.md");
+    assert!(index.contains("[first]") && index.contains("[mine]"), "{index}");
+    // the note about it is no write of seogo
+    let c = seogo::write::commit(&cli, false).unwrap();
+    assert!(!c["message"].as_str().unwrap().contains(" sync ") && !c["files"].to_string().contains("from-b"), "{c}");
+    finish_reload(&w);
 }

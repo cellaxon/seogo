@@ -252,10 +252,19 @@ pub fn rfc3339_days_ago(days: i64) -> String {
 /// One millisecond after a time written by [`now_rfc3339`]; None for any
 /// other form.
 pub fn just_after(t: &str) -> Option<String> {
+    rfc3339_millis(t).map(|m| rfc3339(m + 1))
+}
+
+/// A time written by [`now_rfc3339`] in seconds since 1970; None for any other form.
+pub fn rfc3339_secs(t: &str) -> Option<i64> {
+    rfc3339_millis(t).map(|m| m.div_euclid(1000))
+}
+
+fn rfc3339_millis(t: &str) -> Option<i64> {
     let n = |r: std::ops::Range<usize>| t.get(r).and_then(|x| x.parse::<i64>().ok());
     let days = days_from_civil(n(0..4)?, n(5..7)?, n(8..10)?);
     let millis = ((days * 24 + n(11..13)?) * 60 + n(14..16)?) * 60_000 + n(17..19)? * 1000 + n(20..23)?;
-    (rfc3339(millis) == t).then(|| rfc3339(millis + 1))
+    (rfc3339(millis) == t).then_some(millis)
 }
 
 pub fn is_date(s: &str) -> bool {

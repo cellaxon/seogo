@@ -59,7 +59,8 @@ command; threads of one process take turns the same way.
   queues the entry), other commands for 30 seconds. The error says that nothing was
   written and which process has the lock (`held by the HTTP server (pid ...)`).
   `seogo sync` takes the lock again after its local commit; its error says
-  what was done before.
+  what was done before. With the lock it first commits what another process
+  wrote in between, so such a write does not stop the rebase.
 - **A process that ends gives the lock up,** also when it is killed: the
   operating system does that. The next process takes over by itself and first
   finishes what an interrupted write left. There is no file to delete.
@@ -72,7 +73,13 @@ command; threads of one process take turns the same way.
   and is planned again with them. Without this the page index, which is made from
   all pages, left out a page another process had just created. Files that
   come from `git pull` or an editor are not in the audit log: their pages are in
-  the index from the first page write after they were loaded.
+  the index from the first page write after they were loaded. `seogo sync` notes the
+  files its rebase touches (`pulled`), so a server that read the workspace in the middle of
+  the rebase looks at them again.
+  A last line of the log that was cut (a full disk, a power failure) spoils only
+  itself, and a log that was replaced by another file is read from its start. When
+  other processes wrote so much that reading it takes most of the 5 seconds, the
+  write ends with `not_accepted`, and the next one goes on where it stopped.
   One exception: with a sqlite memory store and `sqlite_sync = "idle"`, a server keeps
   its new memory entries in its own log first and copies them to the database a few seconds
   later. Two servers that write memory by themselves (two stdio servers without an HTTP server,
@@ -95,8 +102,10 @@ processes never wait for each other:
 The instance lock (state folder) is not part of this order: a server takes it once, at its
 start. It allows one HTTP server per workspace and says nothing about who writes.
 
-`seogo migrate` and `seogo export` copy between stores and use the presence lock
-of the store, not this one.
+`seogo migrate` and `seogo export` hold the writer lock while the store they
+write to is inside a workspace, so an entry added meanwhile waits and is not
+lost. The store they only read from is not locked: an entry added to it after it
+was read is not in the copy. Both also take the presence lock of the stores.
 
 ## At most 5 seconds until a write starts
 

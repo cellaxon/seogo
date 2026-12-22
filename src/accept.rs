@@ -65,7 +65,7 @@ impl Gate {
     }
 }
 
-fn not_accepted(why: &str) -> String {
+pub(crate) fn not_accepted(why: &str) -> String {
     format!("{NOT_ACCEPTED}{why}; nothing was written, and this request will not be written later")
 }
 

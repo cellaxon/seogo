@@ -104,6 +104,10 @@ fn set(ws: &Workspace, id: &str, text: &str, updated: &str) {
     b.apply(&old.owner, &[Change::Replace { item, expected_updated: old.updated }]).unwrap();
 }
 
+fn push(ws: &Workspace) -> Result<Value, String> {
+    sync::push(ws, &git(&ws.root, &["rev-parse", "HEAD"]), "origin/main")
+}
+
 fn commit(ws: &Workspace) -> Value {
     let r = write::commit(ws, false).unwrap();
     assert_eq!(r["ok"], true, "{r}");
@@ -171,7 +175,7 @@ fn sync_carries_changes_both_ways_and_ignores_the_database() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["commit"]["memory_export"]["written"], 1, "{r}");
     assert!(r["warnings"].as_array().unwrap().is_empty(), "{r}");
-    sync::push(a.ws()).unwrap();
+    push(a.ws()).unwrap();
     assert!(a.fx.read(".gitignore").contains("/memdb/memory.db-wal"));
     git(a.root(), &["add", "-A"]);
     assert_eq!(git(a.root(), &["status", "--porcelain"]), "", "git add -A does not pick the database up");
@@ -181,10 +185,10 @@ fn sync_carries_changes_both_ways_and_ignores_the_database() {
     add(&b, "0002", "From B.");
     add(a.ws(), "0003", "Later from A.");
     assert_eq!(sync::sync(&b, false).unwrap()["ok"], true);
-    sync::push(&b).unwrap();
+    push(&b).unwrap();
     let r = sync::sync(a.ws(), false).unwrap();
     assert_eq!(r["ok"], true, "{r}");
-    sync::push(a.ws()).unwrap();
+    push(a.ws()).unwrap();
     assert_eq!(get(a.ws(), &first).reason, "over");
     assert_eq!(sync::sync(&b, false).unwrap()["ok"], true);
     let v = all(a.ws());
@@ -595,4 +599,24 @@ fn a_markdown_workspace_is_left_as_it_was() {
     assert!(r.get("memory_export").is_none(), "{r}");
     assert!(setup::ensure_blocks(&fx.ws, true).unwrap().iter().all(|f| f != ".gitignore"));
     assert!(doctor(&fx.ws, "ok").is_empty());
+}
+
+/// Entries that are only in the database count as not committed, and a
+/// person's broken edit does not keep them from the remote.
+#[test]
+fn entries_are_backed_up_beside_a_broken_edit() {
+    let a = Pc::new();
+    assert_eq!(sync::sync(a.ws(), false).unwrap()["ok"], true);
+    let id = add(a.ws(), "0001", "Only in the database.");
+    set(a.ws(), &id, "Only in the database.", &seogo::util::rfc3339_days_ago(4));
+    let uncommitted = || setup::doctor(a.ws())["items"].as_array().unwrap().iter().find(|i| i["check"] == "uncommitted").unwrap().clone();
+    let u = uncommitted();
+    assert!(u["status"] == "warn" && u["count"] == 1 && u["detail"].as_str().unwrap().contains("4 days old"), "{u}");
+    a.fx.write("people.jsonl", &(a.fx.read("people.jsonl") + "{\"half\": \n"));
+    let mut r = sync::sync(a.ws(), false).unwrap();
+    assert_eq!((&r["ok"], &r["check"]["ok"], &r["dirty"]), (&json!(true), &json!(false), &json!(["people.jsonl"])), "{r}");
+    sync::push_into(a.ws(), &mut r);
+    assert_eq!(r["push"]["pushed"], true, "{r}");
+    assert!(git(&a.remote, &["log", "-p", "main"]).contains("Only in the database."));
+    assert_eq!(uncommitted()["count"], 0);
 }

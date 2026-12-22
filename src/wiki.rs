@@ -1074,7 +1074,7 @@ pub fn history(ws: &Workspace, key: &str) -> Result<Value, String> {
     let i = page_index(&s, &w, key)?;
     let path = s.graph.nodes[i].get_str("_path");
     let audit = ws.root.join(&s.cfg.write.audit_log);
-    let text = std::fs::read_to_string(&audit).unwrap_or_default();
+    let text = crate::audit::text(&audit)?;
     // newest first, so a move switches to the path the page had before it
     let mut out = Vec::new();
     let mut at = path.clone();

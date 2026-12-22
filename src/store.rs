@@ -69,9 +69,9 @@ pub struct Workspace {
     publish: Mutex<()>,
     /// seogo wrote since the last check.
     self_dirty: std::sync::atomic::AtomicBool,
-    /// The audit log up to here (bytes) is in the snapshots of this process:
-    /// writes other processes noted after it may be missing.
-    audit_seen: std::sync::atomic::AtomicU64,
+    /// The audit log up to here is in the snapshots of this process: writes
+    /// other processes noted after it may be missing.
+    audit_seen: Mutex<crate::audit::Seen>,
     /// The file watcher of a server ([`crate::watch`]).
     watch: std::sync::OnceLock<Arc<crate::watch::Watch>>,
     /// Background work that waits for idle time ([`crate::idle`]).
@@ -122,7 +122,7 @@ impl Workspace {
         };
         // before the first load, so nothing falls in between
         let cfg = ws.config()?;
-        ws.audit_seen.store(ws.audit_len(&cfg), Ordering::SeqCst);
+        ws.seen_all(&cfg);
         Ok(ws)
     }
 
@@ -521,52 +521,29 @@ impl Workspace {
         })
     }
 
-    fn audit_len(&self, cfg: &Config) -> u64 {
-        std::fs::metadata(self.root.join(&cfg.write.audit_log)).map_or(0, |m| m.len())
-    }
-
     /// Files that other processes wrote and `base` does not have, as they are
     /// now. Asked with the writer lock held: a file made from the whole
     /// workspace (the page index) would otherwise leave out their new pages.
+    /// A request that runs out of time over a log that grew by very much is
+    /// not accepted; the next one goes on where it stopped.
     pub(crate) fn others_wrote(&self, base: &Snapshot) -> Result<crate::accept::Files, String> {
-        use std::io::{Read as _, Seek as _, SeekFrom};
         let rel = &base.cfg.write.audit_log;
-        let (len, seen) = (self.audit_len(&base.cfg), self.audit_seen.load(Ordering::SeqCst));
-        if len == seen {
-            return Ok(Vec::new());
+        let until = crate::accept::look_until(0.8);
+        let mut seen = lock(&self.audit_seen);
+        let slow = || {
+            crate::accept::not_accepted("other processes wrote so much that reading it takes longer than one request may wait; trying again goes on from here")
+        };
+        if !seen.read_on(&self.root.join(rel), until).map_err(|e| format!("{rel}: {e}"))? {
+            return Err(slow());
         }
-        // shorter: another log, or one that was replaced
-        let from = if len < seen { 0 } else { seen };
-        let mut text = Vec::new();
-        std::fs::File::open(self.root.join(rel))
-            .and_then(|mut f| {
-                f.seek(SeekFrom::Start(from))?;
-                f.read_to_end(&mut text)
-            })
-            // moved away: this process starts a new one
-            .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(0) } else { Err(e) })
-            .map_err(|e| format!("{rel}: {e}"))?;
-        let mut paths = std::collections::BTreeSet::new();
         // memory entries are not part of any file made from the whole workspace
         let memory = base.cfg.memory.as_ref().map(|m| m.path.trim_end_matches('/').to_string());
-        for line in String::from_utf8_lossy(&text).lines() {
-            let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            paths.extend(
-                entry["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|f| f["path"].as_str())
-                    .filter(|p| !memory.as_ref().is_some_and(|m| crate::config::in_folder(p, m)))
-                    .map(String::from),
-            );
-        }
         let mut files = Vec::new();
-        for p in paths {
+        for p in seen.paths().filter(|p| !memory.as_ref().is_some_and(|m| crate::config::in_folder(p, m))) {
             // a path that cannot be used is no reason to stop every write
-            let Ok(now) = crate::txn::Plan::read(&self.root, &p) else { continue };
-            if !base.inputs.has(&self.root.join(&p), now.as_deref()) {
-                files.push((p, now));
+            let Ok(now) = crate::txn::Plan::read(&self.root, p) else { continue };
+            if !base.inputs.has(&self.root.join(p), now.as_deref()) {
+                files.push((p.clone(), now));
             }
         }
         Ok(files)
@@ -575,7 +552,7 @@ impl Workspace {
     /// The published snapshot has every write noted so far. Called with the
     /// writer lock held.
     pub(crate) fn seen_all(&self, cfg: &Config) {
-        self.audit_seen.store(self.audit_len(cfg), Ordering::SeqCst);
+        *lock(&self.audit_seen) = crate::audit::Seen::all_of(&self.root.join(&cfg.write.audit_log));
     }
 
     /// `base` with these files as they are now.
