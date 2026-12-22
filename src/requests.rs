@@ -33,12 +33,13 @@ pub const KEEP_DAYS: u64 = 7;
 pub const REUSED: &str = "request_id was already used for a different request";
 
 thread_local! {
-    /// The number of the write running on this thread, for the audit log.
-    static CURRENT: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The number and content hash of the write running on this thread, for
+    /// the audit log.
+    static CURRENT: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
 }
 
-/// The number of the write running on this thread.
-pub(crate) fn current() -> Option<String> {
+/// The number and content hash of the write running on this thread.
+pub(crate) fn current() -> Option<(String, String)> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
@@ -120,13 +121,23 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
     let path = dir.join(format!("{}.jsonl", &txn::sha256(r.id.as_bytes())[..32]));
     let mut file = lock(&path)?;
     let cannot = |e| not_recorded(&path, e);
-    let mut text = String::new();
-    // a file cut short by a power failure may hold anything
-    if file.read_to_string(&mut text).is_err() {
-        text.clear();
-    }
+    let mut bytes = Vec::new();
+    let read = file.read_to_end(&mut bytes);
+    let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines().map_while(|l| serde_json::from_str::<Value>(l).ok());
-    let first = lines.next().filter(|f| f["at"].as_i64().is_some_and(|t| util::now_secs() - t < keep.as_secs() as i64));
+    let first = lines.next().filter(|f| f["at"].is_i64() && f["hash"].is_string());
+    // a file cut short by a power failure may hold anything: the audit log says
+    // whether this number was written
+    if first.is_none()
+        && (read.is_err() || !bytes.is_empty())
+        && let Some(entry) = audited(ws, &r.id)?
+    {
+        if entry["tool"] != r.tool.as_str() || entry["request_hash"].as_str().is_some_and(|h| h != r.hash) {
+            return Err(format!("{REUSED}; nothing was written"));
+        }
+        return Ok(Start::Done(repeated(&from_audit(&entry, &r.id), Some("the record of this number is damaged; this answer is from the audit log"))));
+    }
+    let first = first.filter(|f| f["at"].as_i64().is_some_and(|t| util::now_secs() - t < keep.as_secs() as i64));
     let mut date = r.date.clone();
     let unfinished = first.is_some();
     if let Some(f) = first {
@@ -137,7 +148,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
             return Ok(Start::Done(repeated(&answer, None)));
         }
         if let Some(entry) = audited(ws, &r.id)? {
-            let answer = json!({"ok": true, "targets": entry["targets"], "changed": entry["files"], "request_id": r.id}).to_string();
+            let answer = from_audit(&entry, &r.id);
             let _ = append(&mut file, &json!({"answer": answer}));
             return Ok(Start::Done(repeated(&answer, Some("the first answer was lost; this one is from the audit log"))));
         }
@@ -151,7 +162,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
         clear(&mut file).map_err(cannot)?;
         append(&mut file, &json!({"at": util::now_secs(), "tool": r.tool, "hash": r.hash, "date": date})).map_err(cannot)?;
     }
-    CURRENT.with(|c| *c.borrow_mut() = Some(r.id.clone()));
+    CURRENT.with(|c| *c.borrow_mut() = Some((r.id.clone(), r.hash.clone())));
     Ok(Start::Run(Ticket { file, id: r.id.clone(), date, unfinished }))
 }
 
@@ -193,6 +204,10 @@ impl Drop for Ticket {
 
 fn not_recorded(path: &Path, e: std::io::Error) -> String {
     format!("{}the request number could not be recorded ({}: {e}); nothing was written", accept::NOT_ACCEPTED, util::display_path(path))
+}
+
+fn from_audit(entry: &Value, id: &str) -> String {
+    json!({"ok": true, "targets": entry["targets"], "changed": entry["files"], "request_id": id}).to_string()
 }
 
 fn repeated(answer: &str, note: Option<&str>) -> String {

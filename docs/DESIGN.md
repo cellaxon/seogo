@@ -342,9 +342,14 @@ database file while the server runs.
 - `GET /bundle/<token>?name=&target=&people=&include=&workspace=` returns a bundle as text; the
   `seogo bundle` CLI asks it first and reads the files itself when no server answers (the
   output is identical either way).
-- `POST /call` (bearer token) runs one tool for the command line: `{"workspace", "tool", "args"}` ->
+- `GET /hello?nonce=...` (no token) answers `{"proof"}`: an HMAC-SHA256 of the nonce and the port
+  under the server token. A command asks this first and sends its token and request, on the same
+  connection, only when the proof fits: the port in the state file may be that of a server that
+  is gone, with another program on it by now.
+- `POST /call` (bearer token) runs one tool for the command line: `{"workspace", "config", "tool", "args"}` ->
   `{"seogo": version, "is_error", "text"}`. `seogo call` and `seogo memory add` use it when a server
   holds the instance lock of the workspace, so that writes go through one process. Permissions
+  are the server's, so a command with another config file (`--config`) is refused (412); they
   are those of an unbound connection: `room`, `room_token`, `actor` and `confirm` come from
   the arguments and follow the same rules as without a server.
 - Request numbers: a write with a `request_id` runs at most once. `src/requests.rs` alone keeps

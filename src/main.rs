@@ -472,7 +472,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             };
             let mut ws = workspace()?;
             ws.hold_memory = false;
-            let (is_err, text) = cli::call(ws, &tool, args, request_id, direct, std::time::Duration::from_secs(wait))?;
+            let (is_err, text) = cli::call(ws, &tool, args, request_id, direct, std::time::Duration::from_secs(wait.min(seogo::client::MAX_WAIT)))?;
             // the tool's text exactly (a bundle ends with its own newline)
             if text.ends_with('\n') {
                 print!("{text}");
@@ -549,6 +549,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             let v = match cmd {
                 MemCmd::Add { owner, text, tags, date, room, room_token, actor, dry_run, lock_wait, no_queue, request_id, direct } => {
                     let room_token = room_token.or_else(|| std::env::var("SEOGO_ROOM_TOKEN").ok()).filter(|t| !t.is_empty());
+                    let lock_wait = lock_wait.min(seogo::client::MAX_WAIT);
                     let a = cli::Add { owner, text, tags, date, room, room_token, actor, dry_run, lock_wait, no_queue, request_id, direct };
                     let (code, v) = cli::memory_add(&ws, &a)?;
                     print(&v);

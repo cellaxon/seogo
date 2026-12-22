@@ -90,13 +90,22 @@ with a number shows it.
   `$SEOGO_STATE_DIR` overrides). The files hold the answers, which name files
   and, for memory tools, contain the entry; tokens are not stored.
 - **When the process stopped between the write and its answer,** the audit log
-  decides: its entries carry the number. If the write is there and was not
+  decides: its entries carry the number and a hash of the request. If the write is there and was not
   rolled back, the caller gets an answer made from it (with a `note`); if not,
-  it is written now. Memory entries of a sqlite store are not in the audit log:
-  `memory_add` is repeated with the date of the first try and recognised as a
-  duplicate; `memory_update` and `memory_forget` may end with an error that the
-  entry is already archived, whose `note` says that the first try may have worked.
-- If the number cannot be recorded, nothing is written (`not_accepted`).
+  it is written now. The same holds when the record of a number is damaged.
+- **Memory entries are an exception.** A Markdown store writes its audit entry
+  right after the files, a sqlite store writes none. If the process stops in
+  between, `memory_add` is repeated with the date of the first try and
+  recognised as a duplicate (if the record is damaged: with today's date);
+  `memory_update` and `memory_forget` may end with an error that the entry is
+  already archived, whose `note` says that the first try may have worked.
+- **Not covered: a power cut right after a write.** The audit log is not
+  flushed to the disk, and neither are renames (see [below](#what-is-not-guaranteed)).
+  If a power cut takes the audit entry and the recorded answer but not the
+  files, the same number is done again: a new page then ends with "already
+  exists", an update is written a second time.
+- If the number cannot be recorded, nothing is written (`not_accepted`);
+  `seogo memory add` queues the entry.
 
 Without a number a write behaves as before: `memory_add` still recognises the
 same owner, date and text.
@@ -126,7 +135,8 @@ same owner, date and text.
   again first.
 - **Audit before change.** Every applied transaction has an audit entry with
   the hashes of every file before and after. A rolled-back transaction also
-  has a rollback note, so `seogo commit` skips it. A write refused before
+  has a rollback note, so `seogo commit` skips it. If the note cannot be
+  written, the journal stays and the next write rolls back and notes it again. A write refused before
   step 4 (`not_accepted`, `conflict`, `check_failed`) has no audit entry,
   because no file changed.
 

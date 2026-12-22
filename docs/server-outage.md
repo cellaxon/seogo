@@ -59,8 +59,8 @@ enough: `workspace_ping` does no work.
      workspace with a session bundle leaves out the room's rules.
    - `seogo get`, `seogo query` and `seogo search` always read the files.
      `seogo call` with a read tool asks the server first and reads the files
-     when it gets no answer (`--wait` seconds, default 60; `--direct` skips
-     the server).
+     when it gets no answer (`--wait` seconds, default 60, at most a day;
+     `--direct` skips the server) or the server uses another config file.
 
 3. Write memories with `seogo memory add`. It hands the entry to a running
    server, and writes it itself when none runs. If neither works now, it
@@ -75,7 +75,9 @@ enough: `workspace_ping` does no work.
 | gives no answer within `--wait` seconds, or the connection breaks | **does not write.** Error `no_answer`, exit code 1: it is not known whether the server wrote it |
 | does not accept the connection in time | does not write. Error `no_answer`: the request was not sent, nothing was written |
 | is another version that does not know the tool or an argument | prints the error, and on stderr that the versions differ. Nothing was written |
-| does not take calls from the command line (0.2.1 and earlier), or has another token | error `server_refused`, nothing was written |
+| does not prove that it is the server of this workspace (0.2.1 and earlier, another token, or another program has the port by now) | error `server_refused`, nothing was written. It got neither the server token nor the request |
+| uses another config file than the command (`--config`) | error `server_refused`, nothing was written: the server would apply its own settings and permissions. Leave out `--config`, or add `--direct` |
+| runs, and the request is larger than 4 MiB | error `server_refused`, nothing was written. `--direct` writes it; restarting the server does not help |
 
 After `no_answer`, send exactly the same request again with the number the
 command printed:
@@ -102,7 +104,13 @@ If every check passes but the write fails, the entry is saved as one file in
 - the write fails with an I/O error;
 - a running server gives no answer (it gets `--lock-wait` seconds, at least
   10). The entry keeps the number of the request, so it is not added twice if
-  the server wrote it after all.
+  the server wrote it after all;
+- a running server does not take it (an earlier version, another token). The
+  `error` in the answer says why. It is not queued when the server uses
+  another config file (`--config`): the queue is written by the server's;
+- the state folder cannot be written, so the request number cannot be recorded.
+
+An error about permissions (the room, its token, an approval) is never queued.
 
 When an entry is queued, the command prints `{"queued": true, ...}` and exits
 with code **2**.
@@ -134,6 +142,8 @@ How the queue applies entries:
   removed in the meantime.
 - **Audit log.** A written entry goes into the audit log under its original
   room and actor, so `seogo commit` picks it up.
+- **The same config file.** An entry queued with `--config` is written only by a
+  process with that config file.
 - **No room tokens.** Room tokens are not stored. The entry was authorized
   when it was queued.
 

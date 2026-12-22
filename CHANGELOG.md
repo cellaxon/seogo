@@ -41,11 +41,14 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - When the server gives no answer, the command does not write by itself: it
   ends with the error `no_answer`, says that it is not known whether the change
   was written, and names the request number to try again with. `memory add`
-  queues the entry instead, as it does when a lock is held. Reads fall back to
+  queues the entry instead, as it does when a lock is held; it also queues it when
+  the server refuses it or the state folder cannot be written. Reads fall back to
   the files. `seogo call --wait` sets how long to wait (default 60 seconds).
 - **Restart the servers with this version when you upgrade.** With a server of
-  0.2.1 or earlier, writes from the command line end with an error and nothing
-  is written (`--direct` still writes).
+  0.2.1 or earlier, `seogo call` writes end with an error, `memory add` queues
+  the entry, and nothing is written until the restart (`--direct` still writes).
+- A command sends its token and request only to a server that has proved to
+  know the token, and never to one that uses another config file (`--config`).
 - Through a server, writes from the command line run the per-PC hook
   `on_change`. Before, they never did.
 - New argument `request_id` on every write tool, made up by the command line

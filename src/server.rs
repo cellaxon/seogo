@@ -1749,16 +1749,35 @@ fn instance_paths(ws: &Workspace) -> (PathBuf, PathBuf) {
     (state_dir().join(format!("{h}.lock")), state_dir().join(format!("{h}.json")))
 }
 
-/// The port of the HTTP server that runs for this workspace on this PC (it
-/// holds the instance lock), or None.
-pub(crate) fn running_port(ws: &Workspace) -> Result<Option<u16>, String> {
+/// What the state folder says about the HTTP server of a workspace.
+pub(crate) enum Running {
+    No,
+    Port(u16),
+    /// The instance lock is held, but nothing says on which port.
+    Unknown,
+}
+
+/// Look for the HTTP server that runs for this workspace on this PC (it holds
+/// the instance lock). The port may be an old one while a server starts.
+pub(crate) fn running(ws: &Workspace) -> Running {
     let (lock_path, info_path) = instance_paths(ws);
-    let Ok(f) = std::fs::OpenOptions::new().write(true).open(&lock_path) else { return Ok(None) };
-    if f.try_lock().is_ok() {
-        return Ok(None);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path) else { return Running::No };
+        // shared, so that two commands that look do not take each other for a server
+        if f.try_lock_shared().is_ok() {
+            return Running::No;
+        }
+        let info: Value = std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        if let Some(p) = info["port"].as_u64().and_then(|p| u16::try_from(p).ok()) {
+            return Running::Port(p);
+        }
+        // it is starting or stopping
+        if std::time::Instant::now() >= until {
+            return Running::Unknown;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let info: Value = std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    Ok(Some(info["port"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(ws.config()?.server.port)))
 }
 
 pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
@@ -1860,11 +1879,8 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
     };
     let token = load_or_create_token(&cfg.server.token_file)?;
     let started = crate::util::now_rfc3339();
-    std::fs::write(
-        &info_path,
-        json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started}).to_string(),
-    )
-    .map_err(|e| e.to_string())?;
+    let info = json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started});
+    crate::util::replace_file(&info_path, info.to_string().as_bytes())?;
     let ws_flush = ws.clone();
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
@@ -1916,6 +1932,16 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
             let seogo = Seogo::with_hooks(ws5.clone(), hooks3.clone()).with_log(log3.clone());
             call_endpoint(seogo, c)
         };
+        // proves to a command that this is the server, before it sends its token
+        let hello_token = token.clone();
+        let hello = move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+            use axum::response::IntoResponse;
+            let r = match q.get("nonce").filter(|n| perms::valid_token(n)) {
+                Some(n) => axum::Json(json!({"proof": crate::client::proof(&hello_token, n, port)})).into_response(),
+                None => (axum::http::StatusCode::BAD_REQUEST, "nonce is required").into_response(),
+            };
+            std::future::ready(r)
+        };
         // the same endpoints with the token in an Authorization: Bearer header
         let bearer_token = token.clone();
         let bearer = axum::Router::new()
@@ -1934,6 +1960,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
             return Err("the server token is not a valid token".into());
         }
         let app = axum::Router::new()
+            .route("/hello", axum::routing::get(hello))
             .route(&format!("/health/{token}"), axum::routing::get(health))
             .route(&format!("/bundle/{token}"), axum::routing::get(bundle))
             .nest_service(&format!("/mcp/{token}"), service)
@@ -1997,6 +2024,8 @@ fn serves(ws: &Workspace, folder: &str) -> bool {
 #[derive(Deserialize)]
 pub(crate) struct CliCall {
     workspace: String,
+    /// The config file of the command: it may set other permissions.
+    config: String,
     tool: String,
     args: Map<String, Value>,
     /// What the `source` of a memory entry starts with ("cli" for `seogo memory add`).
@@ -2012,6 +2041,9 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
     use axum::response::IntoResponse;
     if !serves(&seogo.ws, &c.workspace) {
         return (StatusCode::CONFLICT, "this server serves another workspace").into_response();
+    }
+    if Path::new(&c.config).canonicalize().ok() != seogo.ws.config_path.canonicalize().ok() {
+        return (StatusCode::PRECONDITION_FAILED, "this server uses another config file").into_response();
     }
     (seogo.via, seogo.client) = ("http", Some("cli"));
     if c.source == "cli" {

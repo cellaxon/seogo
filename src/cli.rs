@@ -6,6 +6,7 @@
 //! which the same write can be sent again. Only `memory add` keeps the entry
 //! in its queue, under the same number.
 
+use seogo::accept::NOT_ACCEPTED;
 use seogo::client::{self, Reach};
 use seogo::requests::{self, Request, Start};
 use seogo::server::{self, Seogo};
@@ -38,16 +39,16 @@ pub fn call(ws: Workspace, tool: &str, mut args: Map<String, Value>, id: Option<
                 }
                 return Ok((is_error, text));
             }
-            Reach::Refused(why) if writes => return Ok((true, refused(&why))),
+            Reach::Refused { why, hint, .. } if writes => return Ok((true, refused(&why, hint))),
             Reach::Silent { sent, why } if writes => return Ok((true, silent(tool, args["request_id"].as_str(), sent, &why))),
-            Reach::Refused(why) | Reach::Silent { why, .. } => eprintln!("seogo: no answer from the server ({why}); reading the files directly"),
+            Reach::Refused { why, .. } | Reach::Silent { why, .. } => eprintln!("seogo: no answer from the server ({why}); reading the files directly"),
         }
     }
     server::call_tool(ws, tool, Value::Object(args))
 }
 
-fn refused(why: &str) -> String {
-    json!({"error": {"code": "server_refused", "message": format!("{why}; nothing was written"), "hint": client::RESTART}}).to_string()
+fn refused(why: &str, hint: &str) -> String {
+    json!({"error": {"code": "server_refused", "message": format!("{why}; nothing was written"), "hint": hint}}).to_string()
 }
 
 /// The answer to a write the server did not answer.
@@ -109,7 +110,8 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
                     let e: Value = serde_json::from_str(&text).unwrap_or_default();
                     let message = e["error"]["message"].as_str().unwrap_or(&text).to_string();
                     if let Some(note) = client::other_build(&version, "memory_add", &args, &text) {
-                        return Err(format!("{message}\n{note}"));
+                        let error = format!("{message}\n{note}");
+                        return if a.dry_run { Err(error) } else { queue(ws, a, &request, &error) };
                     }
                     if !matches!(e["error"]["code"].as_str(), Some("not_accepted" | "busy")) || a.dry_run {
                         return Err(message);
@@ -121,11 +123,15 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
                     }
                     return queue(ws, a, &request, &message);
                 }
-                Reach::Refused(why) => return Err(format!("{why}; nothing was written. {}", client::RESTART)),
-                Reach::Silent { why, .. } if a.dry_run => {
+                Reach::Refused { why, hint, queue: may_wait } if !a.dry_run => {
+                    let error = format!("{why}; nothing was written. {hint}");
+                    return if may_wait { queue(ws, a, &request, &error) } else { Err(error) };
+                }
+                Reach::Refused { why, .. } | Reach::Silent { why, .. } if a.dry_run => {
                     eprintln!("seogo: no answer from the server ({why}); checking against the files directly");
                     break;
                 }
+                Reach::Refused { why, .. } => return Err(why),
                 Reach::Silent { sent, why } => {
                     let what = if sent { "it is not known whether the entry was written" } else { "nothing was sent" };
                     return queue(ws, a, &request, &format!("no answer from the server ({why}); {what}")).map_err(|e| format!("{e} (request_id {id})"));
@@ -137,9 +143,12 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
     if a.dry_run {
         return Ok((0, plan(ws, a)?));
     }
-    let ticket = match requests::start(ws, &request)? {
-        Start::Done(answer) => return Ok((0, serde_json::from_str(&answer).map_err(|e| e.to_string())?)),
-        Start::Run(t) => t,
+    let ticket = match requests::start(ws, &request) {
+        Ok(Start::Done(answer)) => return Ok((0, serde_json::from_str(&answer).map_err(|e| e.to_string())?)),
+        Ok(Start::Run(t)) => t,
+        // the number cannot be recorded: the state folder cannot be written
+        Err(e) if e.starts_with(NOT_ACCEPTED) => return queue(ws, a, &request, &e),
+        Err(e) => return Err(e),
     };
     // every check first (a refused entry is never queued)
     let planned = match plan(ws, a) {
@@ -214,6 +223,7 @@ fn queue(ws: &Workspace, a: &Add, r: &Request, error: &str) -> Result<(i32, Valu
         room: a.room.clone(),
         actor: a.actor.clone(),
         request: Some((r.id.clone(), r.hash.clone())),
+        config: Some(pending::config_name(ws)),
     };
     let f = pending::enqueue(&ws.root, &e, error)?;
     Ok((

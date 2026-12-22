@@ -44,6 +44,14 @@ pub struct MemoryEntry {
     /// The number and content hash of the request, so an entry that a server
     /// wrote after all is not written again ([`crate::requests`]).
     pub request: Option<(String, String)>,
+    /// The config file of the command ([`config_name`]): only a process with
+    /// the same one writes the entry.
+    pub config: Option<String>,
+}
+
+/// The config file in use, relative to the workspace when it is inside.
+pub fn config_name(ws: &Workspace) -> String {
+    if ws.config_path.starts_with(&ws.root) { util::rel(&ws.root, &ws.config_path) } else { util::display_path(&ws.config_path) }
 }
 
 /// Queue one memory entry. Returns the file it was written to.
@@ -65,6 +73,7 @@ pub fn enqueue(root: &Path, e: &MemoryEntry, error: &str) -> Result<PathBuf, Str
         "last_error": error,
         "request_id": e.request.as_ref().map(|r| &r.0),
         "request_hash": e.request.as_ref().map(|r| &r.1),
+        "config": e.config,
     });
     util::replace_file(&path, serde_json::to_string_pretty(&v).unwrap().as_bytes())?;
     Ok(path)
@@ -115,6 +124,7 @@ fn entry_of(v: &Value) -> Result<MemoryEntry, String> {
         room: s("room")?,
         actor: s("actor")?,
         request: v["request_id"].as_str().zip(v["request_hash"].as_str()).map(|(i, h)| (i.to_string(), h.to_string())),
+        config: v["config"].as_str().map(String::from),
     })
 }
 
@@ -172,6 +182,9 @@ pub fn apply(ws: &Workspace) -> Value {
 }
 
 fn write_one(ws: &Workspace, e: &MemoryEntry) -> Result<Value, String> {
+    if let Some(c) = e.config.as_ref().filter(|c| **c != config_name(ws)) {
+        return Err(format!("queued by a command with another config file; `seogo --config {c} memory pending --apply` writes it"));
+    }
     let Some((id, hash)) = &e.request else { return write_entry(ws, e, &e.date) };
     let r = requests::Request { date: Some(e.date.clone()), ..requests::Request::with_hash(id, "memory_add", hash.clone())? };
     match requests::start(ws, &r)? {

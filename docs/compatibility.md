@@ -80,9 +80,9 @@ Added after 0.2.1 (0.2.1 refuses them):
 | `[requests]` | local config (per PC, outside the workspace) | no |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
-work to the running server. A server of 0.2.1 or earlier does not take it: writes then end with an
-error that names its version (`server_refused`) and nothing is written, until the server is
-restarted with the new version. `--direct` writes without the server, as earlier versions did. Reads
+work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
+end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
+(exit code 2), until the server is restarted with the new version. `--direct` writes without the server, as earlier versions did. Reads
 fall back to the files.
 
 A config without `[[wiki.areas]]` behaves as before. A room whose agents use

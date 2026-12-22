@@ -365,8 +365,11 @@ impl Plan {
         if let Err(e) = journal.save(&dir) {
             // the audit entry is already written: mark it as never applied
             let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": true, "recovered": false});
-            let _ = append_audit(ctx.root, ctx.audit_log, &note);
-            return abort(&journal, e);
+            return match append_audit(ctx.root, ctx.audit_log, &note) {
+                Ok(()) => abort(&journal, e),
+                // recovery adds the note when it drops the journal
+                Err(a) => Err(format!("{e}; {a}")),
+            };
         }
         // commit: one atomic rename (or remove) per file
         let mut failure: Option<String> = None;
@@ -747,8 +750,11 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
         }
     }
     let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": failed.is_empty(), "recovered": recovered});
-    let _ = append_audit(root, audit_log, &note);
+    let noted = if fault::hit("rollback_note") { Err("injected failure".to_string()) } else { append_audit(root, audit_log, &note) };
     if failed.is_empty() {
+        // without the note the audit log says that the write is in place: the
+        // journal stays, and the next recovery rolls back and notes it again
+        noted.map_err(|e| format!("the old files are back, but this could not be recorded ({e}); the next write tries again"))?;
         remove_new_dirs(root, j);
         let _ = remove_txn_dir(dir);
         Ok(())
@@ -1031,10 +1037,11 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
         m.extend(std::mem::take(o));
         *o = m;
     }
-    if let Some(id) = crate::requests::current()
+    if let Some((id, hash)) = crate::requests::current()
         && entry["rolled_back"] != true
     {
         entry["request_id"] = json!(id);
+        entry["request_hash"] = json!(hash);
     }
     let mut f = OpenOptions::new().create(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
     // never append through a second name of a file elsewhere
