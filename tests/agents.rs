@@ -74,7 +74,9 @@ fn template_names_every_tool_and_only_current_ones() {
     let uses = agents::scan_tool_names(agents::TEMPLATE, &tools);
     let bad: Vec<_> = uses.iter().filter(|u| u.kind != "current").collect();
     assert!(bad.is_empty(), "template: {bad:?}");
-    for t in &tools {
+    // workspace_flush is listed only where writes are answered first, which is
+    // not the default: the template names it when that changes
+    for t in tools.iter().filter(|t| *t != seogo::saver::FLUSH) {
         assert!(uses.iter().any(|u| &u.name == t), "the template's tools section does not name {t}");
     }
 }

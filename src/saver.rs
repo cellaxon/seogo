@@ -169,6 +169,8 @@ struct State {
     /// By number.
     queue: BTreeMap<u64, Item>,
     bytes: usize,
+    /// What to do when a write is saved.
+    then: HashMap<String, Box<dyn FnOnce() + Send>>,
     /// How many writes were kept aside until now.
     aside: usize,
     /// Number of the last write that was put in order, and of the last one that
@@ -243,8 +245,7 @@ pub fn holds_back_push(flushed: &Value) -> bool {
     flushed["ok"] == false
 }
 
-/// The call that asks a server to save what waits (`POST /call`, no tool of the
-/// MCP server).
+/// The tool that saves what waits, also for commands (`POST /call`).
 pub const FLUSH: &str = "workspace_flush";
 
 /// How long to wait for a server that saves: it gives up by itself when nothing
@@ -296,6 +297,10 @@ pub(crate) fn flush_here(ws: &Workspace, stop: bool) -> Value {
         s.close();
     }
     let mut r = s.flush(ws, PATIENCE);
+    // a sqlite store answers from its own log
+    if let Err(e) = ws.memory().and_then(|m| m.map_or(Ok(()), |m| m.backend.flush())) {
+        (r["ok"], r["error"]) = (json!(false), json!(e));
+    }
     if stop
         && r["ok"] == true
         && let Err(e) = s.unmark(ws)
@@ -412,6 +417,7 @@ impl Saver {
         let mut hands = Hands { log, inbox, to_index };
         saver.state().again = lost_by_power_failure(&ws.root, &mut contents, util::booted());
         hands.log.unfinished(&saver.state().again);
+        ws.forget_waiting();
         saver.take_in(ws, contents);
         if !saver.state().queue.is_empty() {
             ws.recheck();
@@ -497,6 +503,25 @@ impl Saver {
         self.state().accepting
     }
 
+    /// Run `f` when this accepted write is in the files; now, if it is there.
+    /// Not when it was kept aside, and not after a restart.
+    pub fn when_saved(&self, op: &str, f: impl FnOnce() + Send + 'static) {
+        let mut s = self.state();
+        if s.queue.values().any(|i| i.write.op == op) {
+            s.then.insert(op.into(), Box::new(f));
+        } else {
+            drop(s);
+            f();
+        }
+    }
+
+    /// Whether saving fails, for the answer of a write.
+    pub fn warning(&self) -> Option<String> {
+        let s = self.state();
+        let old = s.trouble.values().filter(|t| !t.git).any(|t| t.tries >= 3 || t.since.elapsed() > Duration::from_secs(60));
+        old.then(|| format!("{} answered write(s) cannot be put into the files yet: {}", s.queue.len(), s.error().unwrap_or_default()))
+    }
+
     /// Accept a write that was planned after [`Saver::number`] said `from`. When
     /// this returns Ok it is on disk in the log and everybody sees it.
     pub fn accept(&self, from: u64, write: Accept) -> Result<u64, No> {
@@ -553,6 +578,10 @@ impl Saver {
     /// Give a write its place, if it can be accepted.
     fn order(&self, from: u64, w: &Accept, gate: Option<Arc<Gate>>, open: bool) -> Result<u64, No> {
         let mut s = self.state();
+        if s.unsure {
+            // nobody writes past an answer that is not known
+            return Err(No::Refused(accept::not_accepted("the log of answered writes is being read again after an error")));
+        }
         if !s.accepting || !open {
             return Err(No::Closed(s.log_error.clone().unwrap_or_else(|| "writes are not accepted for later now".into())));
         }
@@ -867,7 +896,9 @@ impl Saver {
             keep
         });
         s.bytes -= gone;
+        let then: Vec<_> = ops.iter().filter_map(|o| s.then.remove(*o)).filter(|_| !aside).collect();
         drop(s);
+        then.into_iter().for_each(|f| f());
         self.changed.notify_all();
         Ok(())
     }

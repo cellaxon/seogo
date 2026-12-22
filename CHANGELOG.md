@@ -4,6 +4,19 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### Memory writes can be answered before they are in the files (off by default)
+
+- `[accept] mode = "async"` in the local config: the HTTP server answers `memory_add`, `memory_update` and
+  `memory_forget` when they are in a log on disk, and puts them into the files after 10 minutes without a call, at the
+  latest after 30 minutes. Reads see them at once. A killed server loses none and saves none twice. See
+  [write-guarantees.md](docs/write-guarantees.md#writes-that-are-answered-first).
+- `seogo flush` and the tool `workspace_flush` (listed only with this setting) save what waits now. `seogo commit`, `seogo sync` and
+  every command that writes do so by themselves. What cannot be saved makes `commit` and `sync` end with exit code 1;
+  `sync` then stops before the pull.
+- Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.
+- Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
+  not change are no longer read again to find a duplicate.
+
 ### The nightly commit and push no longer gets stuck
 
 - `seogo sync` goes on when files have uncommitted changes that seogo did not

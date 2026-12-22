@@ -561,3 +561,37 @@ fn a_listing_error_in_the_only_walk_is_reported() {
     let dst = memory::open("sqlite", &memory::parse_spec(&spec("sqlite", d2.path())).unwrap().1).unwrap();
     assert!(dst.all().unwrap().is_empty());
 }
+
+/// The entries of one owner are kept between writes, and an outside change to
+/// a file is still seen.
+#[test]
+fn entries_of_an_owner_follow_their_files() {
+    let d = tempfile::tempdir().unwrap();
+    let svc = MemoryService::new(memory::open("markdown", d.path()).unwrap(), &cfg(false), 0, false).unwrap();
+    let texts = || {
+        let mut v: Vec<String> = svc.backend.of_owner("0001").unwrap().into_iter().map(|m| m.text).collect();
+        v.sort();
+        v
+    };
+    let hour = std::time::Duration::from_secs(3600);
+    let age =
+        |p: &std::path::Path, n: u32| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - hour * n).unwrap();
+    let mut files = Vec::new();
+    for t in ["one", "two"] {
+        let m = svc.add("0001", t, &[], Some("2026-01-05"), "t").unwrap();
+        files.push(d.path().join("0001").join(format!("{}.md", m.id)));
+        age(&files[files.len() - 1], 3);
+    }
+    assert_eq!(texts(), ["one", "two"]);
+    assert_eq!(texts(), ["one", "two"]);
+    let edit = |p: &std::path::Path, a: &str, b: &str| std::fs::write(p, std::fs::read_to_string(p).unwrap().replace(a, b)).unwrap();
+    edit(&files[0], "\none\n", "\nsix\n");
+    assert_eq!(texts(), ["six", "two"], "a new time");
+    edit(&files[0], "\nsix\n", "\nten\n");
+    assert_eq!(texts(), ["ten", "two"], "changed again at once");
+    edit(&files[1], "\ntwo\n", "\nthree\n");
+    age(&files[1], 3);
+    assert_eq!(texts(), ["ten", "three"], "a new size with the same time");
+    std::fs::remove_file(&files[1]).unwrap();
+    assert_eq!(texts(), ["ten"]);
+}

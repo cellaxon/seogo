@@ -7,7 +7,6 @@ use crate::graph::Graph;
 use crate::inputs::Inputs;
 use crate::memory::{self, MemoryItem, MemoryService};
 use crate::util;
-use crate::waiting::Waiting;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -59,7 +58,9 @@ pub struct Workspace {
     own: Mutex<Own>,
     /// Writes that are answered but not in the files yet. Whatever looks at a
     /// file they change goes through [`Workspace::read_file`] or a load.
-    waiting: Mutex<Arc<Waiting>>,
+    waiting: crate::waiting::Shared,
+    /// The layer was read from the log of another process.
+    borrowed: std::sync::atomic::AtomicBool,
     /// Who takes in writes and saves them later, when this process does
     /// ([`crate::saver`]).
     saver: std::sync::OnceLock<Arc<crate::saver::Saver>>,
@@ -99,6 +100,7 @@ impl Workspace {
             inputs: Default::default(),
             own: Default::default(),
             waiting: Default::default(),
+            borrowed: Default::default(),
             saver: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
@@ -151,6 +153,7 @@ impl Workspace {
 
     /// Memory service for the configured store (None when not configured).
     pub fn memory(&self) -> Result<Option<Arc<MemoryService>>, String> {
+        self.look_at_log();
         let cfg = self.config()?;
         let Some(m) = &cfg.memory else { return Ok(None) };
         // workspace-relative, no `..`, no symlinks on the way
@@ -189,8 +192,9 @@ impl Workspace {
             let backend = memory::export::Exported::open(backend, &path, owner_type, fresh)?;
             MemoryService::with_presence(Box::new(backend), m, cfg.settings.utc_offset_hours, presence)
         } else {
-            let backend = memory::open_typed(&m.backend, &path, &m.active_heading, &m.archived_heading, owner_type)?;
-            MemoryService::new(backend, m, cfg.settings.utc_offset_hours, self.hold_memory)?
+            memory::parse_spec(&format!("{}:{}", m.backend, path.display()))?;
+            let store = memory::markdown::MarkdownStore::open_typed(&path, &m.active_heading, &m.archived_heading, owner_type)?;
+            MemoryService::new(Box::new(store.over(&self.root, self.waiting.clone())), m, cfg.settings.utc_offset_hours, self.hold_memory)?
         };
         let svc = Arc::new(svc);
         *slot = Some((key, svc.clone()));
