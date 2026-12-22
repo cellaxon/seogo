@@ -40,8 +40,17 @@ on one clone, or a PC that upgrades before the others.
 - **Settings a newer version adds are errors in an older one** (unknown keys
   are errors). Add them to a shared workspace only when every PC runs the
   version that knows them, and raise `min_seogo` in `.seogo/setup.toml` at
-  the same time, so an older seogo says "upgrade seogo" instead of failing
-  on the key.
+  the same time.
+- **What an older seogo says about them** (versions after 0.2.1): when it
+  cannot read `seogo.toml`, `.seogo/setup.toml` or the local config, it looks
+  at `min_seogo` first. Below that version the error starts with the version
+  the workspace needs, the version that runs and how to upgrade. Without
+  `min_seogo`, or when it is reached, an unknown key is still an error, which
+  adds that the key is a typo or a setting of a newer seogo. Up to 0.2.1 the
+  error is only `unknown field`, whatever `min_seogo` says: upgrade that PC.
+- `min_seogo` alone does not stop an older seogo that can read every setting:
+  servers keep working, `seogo doctor` reports an error and `seogo setup`
+  refuses to run.
 - **Per-PC settings and state** (`[idle]` in the local config, the call log,
   `.seogo/local/`) never reach the other PCs.
 

@@ -255,10 +255,8 @@ impl Plan {
                     (Some(_), None) => "delete",
                     _ => "modify",
                 };
-                let d = diff(f.before.as_deref(), f.after.as_deref());
-                let added = d.lines().filter(|l| l.starts_with('+')).count();
-                let removed = d.lines().filter(|l| l.starts_with('-')).count();
-                json!({"path": f.rel, "action": action, "bytes": f.after.as_ref().map(|a| a.len()), "added_lines": added, "removed_lines": removed, "diff": d})
+                let d = line_diff(f.before.as_deref(), f.after.as_deref());
+                json!({"path": f.rel, "action": action, "bytes": f.after.as_ref().map(|a| a.len()), "added_lines": d.added, "removed_lines": d.removed, "diff": d.text})
             })
             .collect();
         json!({"dry_run": true, "files": files, "confirm": self.confirm_token()})
@@ -1019,37 +1017,48 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
     writeln!(f, "{}", serde_json::to_string(&entry).unwrap()).map_err(|e| format!("audit: {e}"))
 }
 
-/// Minimal line diff: common prefix and suffix are skipped, the middle is
-/// shown as removed (-) and added (+) lines, with up to 2 lines of context.
-pub fn diff(before: Option<&[u8]>, after: Option<&[u8]>) -> String {
-    let a = before.map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default();
-    let b = after.map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default();
+/// How two texts differ, line by line.
+pub struct LineDiff {
+    /// Lines of the whole change, also when `text` is cut short.
+    pub added: usize,
+    pub removed: usize,
+    /// Removed (-) and added (+) lines with up to 2 lines of context, one
+    /// `@@ line N @@` header per place that changes. Cut after 20000 bytes.
+    pub text: String,
+}
+
+/// Longest time spent looking for the smallest diff; after it (large files
+/// with little in common) the diff is still correct but may be larger.
+const DIFF_TIME: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub fn line_diff(before: Option<&[u8]>, after: Option<&[u8]>) -> LineDiff {
+    let a = String::from_utf8_lossy(before.unwrap_or_default());
+    let b = String::from_utf8_lossy(after.unwrap_or_default());
     let al: Vec<&str> = a.lines().collect();
     let bl: Vec<&str> = b.lines().collect();
-    let mut p = 0;
-    while p < al.len() && p < bl.len() && al[p] == bl[p] {
-        p += 1;
+    let until = std::time::Instant::now() + DIFF_TIME;
+    let ops = similar::capture_diff_slices_deadline(similar::Algorithm::Myers, &al, &bl, Some(until));
+    let (mut added, mut removed, mut text) = (0, 0, String::new());
+    for hunk in similar::group_diff_ops(ops, 2) {
+        // the first line that changes, after the context lines
+        if let Some(op) = hunk.iter().find(|op| op.tag() != similar::DiffTag::Equal) {
+            text.push_str(&format!("@@ line {} @@\n", op.old_range().start + 1));
+        }
+        for op in hunk {
+            let (old, new) = (&al[op.old_range()], &bl[op.new_range()]);
+            if op.tag() == similar::DiffTag::Equal {
+                old.iter().for_each(|l| text.push_str(&format!(" {l}\n")));
+                continue;
+            }
+            removed += old.len();
+            added += new.len();
+            old.iter().for_each(|l| text.push_str(&format!("-{l}\n")));
+            new.iter().for_each(|l| text.push_str(&format!("+{l}\n")));
+        }
     }
-    let mut s = 0;
-    while s < al.len() - p && s < bl.len() - p && al[al.len() - 1 - s] == bl[bl.len() - 1 - s] {
-        s += 1;
+    if text.len() > 20000 {
+        text.truncate(crate::util::floor_boundary(&text, 20000));
+        text.push_str("\n…(diff truncated)\n");
     }
-    let mut out = format!("@@ line {} @@\n", p + 1);
-    for l in &al[p.saturating_sub(2)..p] {
-        out.push_str(&format!(" {l}\n"));
-    }
-    for l in &al[p..al.len() - s] {
-        out.push_str(&format!("-{l}\n"));
-    }
-    for l in &bl[p..bl.len() - s] {
-        out.push_str(&format!("+{l}\n"));
-    }
-    for l in al[al.len() - s..].iter().take(2) {
-        out.push_str(&format!(" {l}\n"));
-    }
-    if out.len() > 20000 {
-        out.truncate(crate::util::floor_boundary(&out, 20000));
-        out.push_str("\n…(diff truncated)\n");
-    }
-    out
+    LineDiff { added, removed, text }
 }

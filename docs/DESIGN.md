@@ -140,7 +140,9 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
 ### 2.8 Write safety (applies to every write tool)
 
 - Disabled unless `[write] enabled = true`; per-type, per-doc, per-caller allow-lists.
-- `dry_run`: returns the list of files and a unified diff; nothing is written.
+- `dry_run`: returns the list of files, each with its number of added and removed lines and a
+  line diff (one hunk per place that changes); nothing is written. A long diff is cut short, the
+  numbers are always those of the whole change.
 - Atomic transaction: stage every file as a temp file next to the target, re-check each
   target's mtime and hash right before commit, then rename all; if anything fails, restore from
   the staged backups, with a journal that the next write rolls back after a crash. What this
@@ -418,7 +420,7 @@ Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's a
 
 | key | meaning |
 |---|---|
-| `schema_version`, `min_seogo` | format version (newer is refused) and the oldest seogo that works |
+| `schema_version`, `min_seogo` | format version (newer is refused) and the oldest seogo that works (an older one says so when it cannot read the settings) |
 | `[server] port`, `autostart` | must match the workspace config; start the HTTP server at login |
 | `rooms` | rooms that need a token on every PC |
 | `[[clients]] name, check, register, optional` | argv lists; `check` exits 0 when done. Placeholders `{exe} {workspace} {name} {port} {time} {url}` (`{time}` = `schedule.commit_at`) (`{url}` carries the server token, is filled in only when the command runs and is never printed) |

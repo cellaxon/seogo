@@ -40,7 +40,7 @@ pub fn find(start: &Path) -> Result<Option<(ClientConfig, PathBuf)>, String> {
         let p = d.join(".seogo").join("client.toml");
         if p.is_file() {
             let t = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-            let c: ClientConfig = toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?;
+            let c: ClientConfig = toml::from_str(&t).map_err(|e| format!("{}: {}", p.display(), crate::setup::explain_unknown(&e)))?;
             return Ok(Some((c, d.to_path_buf())));
         }
         if d.join(".git").exists() {

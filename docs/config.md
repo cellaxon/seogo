@@ -9,7 +9,8 @@ seogo reads three configuration files:
 | local config | per user, outside the workspace | no | per-PC commands (hooks) and the mirror folder |
 
 All three are TOML. **Unknown keys are errors** in every table (`deny_unknown_fields`), so a
-typo fails the load instead of being ignored. Paths inside the workspace are
+typo fails the load instead of being ignored. When a file does not load, the error first says
+whether the workspace needs a newer seogo (`min_seogo` in `.seogo/setup.toml`). Paths inside the workspace are
 workspace-relative and use `/`.
 
 Examples: [`examples/`](../examples/). Design background: [DESIGN.md](DESIGN.md).
@@ -535,7 +536,7 @@ recorded steps again.
 | key | type | default | meaning |
 |---|---|---|---|
 | `schema_version` | integer | none | Format version; newer than this build (`1`) is refused. |
-| `min_seogo` | string | none | Oldest seogo version that works (`"0.1.0"`). |
+| `min_seogo` | string | none | Oldest seogo version that works (`"0.1.0"`). An older one names this version and how to upgrade when it cannot read the settings, in `seogo doctor` and in `seogo setup`. Raise it together with a setting that needs it ([mixed versions](compatibility.md#mixed-versions)). |
 | `server` | table | see below | Port and autostart. |
 | `rooms` | array of strings | `[]` | Rooms that need a token on every PC; each must be in `[[permissions.rooms]]`. |
 | `clients` | array of tables | `[]` | Client registrations (below). |

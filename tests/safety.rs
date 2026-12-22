@@ -12,7 +12,7 @@ fn long_multibyte_diff_does_not_panic() {
     // 3-byte characters; 20000 is not a multiple of 3 so a byte cut lands mid-char
     let before = "\u{AC00}".repeat(9000) + "\n";
     let after = "\u{B098}".repeat(9000) + "\n";
-    let d = txn::diff(Some(before.as_bytes()), Some(after.as_bytes()));
+    let d = txn::line_diff(Some(before.as_bytes()), Some(after.as_bytes())).text;
     assert!(d.ends_with("(diff truncated)\n"), "{}", &d[d.len() - 40..]);
     assert!(d.len() <= 20100);
 }

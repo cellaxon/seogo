@@ -1116,10 +1116,16 @@ fn default_archived_heading() -> String {
 }
 
 impl Config {
+    /// Load the config of the workspace folder it is in.
     pub fn load(path: &Path) -> Result<Config, String> {
+        Config::load_for(path.parent().unwrap_or(Path::new("")), path)
+    }
+
+    /// Load a config file for the workspace `root` (it may be elsewhere).
+    pub fn load_for(root: &Path, path: &Path) -> Result<Config, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("config {}: {e}", path.display()))?;
-        let cfg: Config = toml::from_str(&text).map_err(|e| format!("config {}: {e}", path.display()))?;
-        cfg.validate()?;
+        let cfg: Config = toml::from_str(&text).map_err(|e| crate::setup::unreadable(root, &format!("config {}", path.display()), &e))?;
+        cfg.validate().map_err(|e| crate::setup::refused(root, e))?;
         Ok(cfg)
     }
 
