@@ -18,11 +18,10 @@ use serde_json::Value;
 /// `SEOGO_PRIORITY=inherit`). Failures are ignored: the server works, only
 /// slower, and [`status`] shows it.
 pub fn restore_normal() {
-    if std::env::var("SEOGO_PRIORITY").is_ok_and(|v| v.eq_ignore_ascii_case("inherit")) {
-        return;
-    }
     #[cfg(windows)]
-    win::restore_normal();
+    if !std::env::var("SEOGO_PRIORITY").is_ok_and(|v| v.eq_ignore_ascii_case("inherit")) {
+        win::restore_normal();
+    }
 }
 
 /// `{"cpu", "io", "memory"}`, each `"normal"` (or higher) or `"low"`; None
