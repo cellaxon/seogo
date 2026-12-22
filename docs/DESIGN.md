@@ -235,12 +235,20 @@ that cannot be read (conflict markers) is reported and never overwritten; the st
 
 **What git sees.** The managed `.gitignore` block lists the database files, also without
 `.seogo/setup.toml` (`seogo sync` writes it; `seogo commit` never takes a database). `seogo doctor`
-warns when the database is tracked, when an ignore rule or `[commit] paths` keeps the export
-folder out, and says how many entries wait for the next commit. Before `git rm --cached` of a
+warns when the database is tracked or an ignore rule keeps the export folder out, and says how many entries wait for the next commit. Before `git rm --cached` of a
 tracked database, run `seogo commit`: pulling that removal deletes the file on the other PCs, which
 then fill a new one from the export folder. So run `seogo sync` on them first.
 
-**Stores from before.** The first `seogo commit` writes the folder. A folder exported by hand under
+`[commit] paths` does not have to list the export folder: it is committed anyway, and the commit
+answer (`memory_export.auto_included`), the sync answer (`notes`) and `seogo doctor` say so. The
+list still holds for every other file. To keep memory out of git, ignore the folder in `.gitignore`
+(`/memory-export/`): seogo never adds ignored files. A clone then has no memory. Files that are
+already committed stay in git (and keep being updated) until `git rm -r --cached memory-export`, and
+stay in its history after that.
+
+**Stores from before.** The first `seogo commit` writes the folder and puts every entry, archived
+ones too, into git as readable text; decide about the ignore rule before it if others can read the
+repository. A folder exported by hand under
 another name is left alone and no longer needed. After `seogo migrate --force` into the database,
 entries that are only in the export folder come back; delete their files too. After switching to the
 Markdown backend, delete the export folder.

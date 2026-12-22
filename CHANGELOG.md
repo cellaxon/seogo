@@ -17,8 +17,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   export`), `seogo check`, commit answers and memory write answers name it.
 - The managed `.gitignore` block lists the database files, also without
   `.seogo/setup.toml`; `seogo sync` writes it.
-- Existing sqlite workspaces: the first `seogo commit` adds one file per entry.
-  If `[commit] paths` is set, add the export folder to it. Update every PC
+- **Existing sqlite workspaces:** the first `seogo commit` (or `seogo sync`, or
+  the daily schedule) puts every memory entry, archived ones too, into git as
+  readable text, also when `[commit] paths` does not list the export folder
+  (commit and sync answers and `seogo doctor` say so). To keep memory out of git,
+  ignore the folder (`/memory-export/`) in `.gitignore` before that; `seogo
+  doctor` then warns that it is not committed. Update every PC
   that syncs the workspace: earlier versions neither read the folder nor keep
   the new `.gitignore` lines. Markdown workspaces do not change. Details:
   [DESIGN.md 2.9](docs/DESIGN.md#sqlite-and-git-the-export-folder).

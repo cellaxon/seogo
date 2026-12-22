@@ -79,7 +79,8 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             json!({"ok": false, "dry_run": dry_run, "commit": commit, "warnings": warnings, "message": "the memory store could not be exported; nothing was committed or fetched"}),
         );
     }
-    warnings.extend(["ignored", "left_out"].iter().filter_map(|k| commit["memory_export"][k].as_str().map(String::from)));
+    warnings.extend(commit["memory_export"]["ignored"].as_str().map(String::from));
+    let note = commit["memory_export"]["auto_included"].as_str().map(String::from);
     let mut blocks = blocks;
     if !dry_run && !blocks.is_empty() {
         // from the update to the commit under the write lock; a file a person
@@ -105,6 +106,9 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         "ok": true, "dry_run": dry_run, "upstream": up, "gitattributes_updated": attrs, "git_files_updated": blocks,
         "commit": commit, "warnings": warnings,
     });
+    if let Some(n) = note {
+        report["notes"] = json!([n]);
+    }
     if !left.is_empty() {
         report["ok"] = json!(false);
         report["dirty"] = json!(left);

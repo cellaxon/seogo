@@ -523,18 +523,60 @@ fn doctor_names_what_keeps_memory_out_of_git() {
     assert!(r["memory_export"]["ignored"].is_string(), "{r}");
 }
 
-#[test]
-fn an_allow_list_without_the_folder_is_kept_and_named() {
+/// `[commit] paths` lists other files only.
+fn allow_list_without_the_folder() -> Pc {
     let mut a = Pc::new();
-    let cfg = a.fx.read("seogo.toml").replace(&format!("\"{DIR}/**\", "), "");
+    let cfg = a.fx.read("seogo.toml").replace(&format!("\"{DIR}/**\", \"people.jsonl\", "), "");
+    assert!(!cfg.contains(DIR));
     a.fx.write("seogo.toml", &cfg);
     git(a.root(), &["commit", "-q", "-am", "allow list"]);
     a.fx.ws = Workspace::open(a.root(), None).unwrap();
-    add(a.ws(), "0001", "Fact.");
+    a
+}
+
+#[test]
+fn an_allow_list_does_not_hold_memory_back() {
+    let a = allow_list_without_the_folder();
+    let first = add(a.ws(), "0001", "Fact.");
     let r = sync::sync(a.ws(), false).unwrap();
-    assert_eq!(r["commit"]["files"], json!([]), "{r}");
-    assert!(r["warnings"].to_string().contains("[commit] paths"), "{r}");
-    assert!(doctor(a.ws(), "warn").iter().any(|w| w.contains("[commit] paths")));
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["commit"]["files"], json!([format!("{DIR}/0001/{first}.md")]), "{r}");
+    assert!(r["notes"][0].as_str().unwrap().contains("[commit] paths"), "{r}");
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    assert!(doctor(a.ws(), "info").iter().any(|w| w.contains("[commit] paths")));
+    assert_eq!(doctor(a.ws(), "warn"), Vec::<String>::new());
+    // any other file outside the list still stays out
+    let c = common::hr();
+    let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+    write::node_update(a.ws(), "0001", None, json!({"note": "new"}).as_object().unwrap().clone(), Default::default(), &o).unwrap();
+    let second = add(a.ws(), "0002", "Another.");
+    let want = json!([format!("{DIR}/0002/{second}.md")]);
+    assert_eq!(write::commit(a.ws(), true).unwrap()["files"], want);
+    let r = commit_push(a.ws());
+    assert_eq!(r["files"], want, "{r}");
+    assert!(r["skipped"].to_string().contains("people.jsonl"), "{r}");
+    assert!(r["memory_export"]["auto_included"].is_string(), "{r}");
+    assert_eq!(git(a.root(), &["status", "--porcelain"]), "M people.jsonl");
+    assert_eq!(all(&a.clone_to("b")), all(a.ws()));
+}
+
+#[test]
+fn an_ignored_folder_is_never_added() {
+    let a = allow_list_without_the_folder();
+    a.fx.write(".gitignore", &format!("/.seogo/local/\n/{DIR}/\n"));
+    git(a.root(), &["commit", "-q", "-am", "keep memory out"]);
+    add(a.ws(), "0001", "Private.");
+    for dry_run in [true, false] {
+        let r = write::commit(a.ws(), dry_run).unwrap();
+        assert_eq!(r["files"], json!([]), "{r}");
+        assert!(r["memory_export"]["ignored"].is_string() && r["memory_export"].get("auto_included").is_none(), "{r}");
+    }
+    let r = sync::sync(a.ws(), false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(r["warnings"].to_string().contains("git ignores") && r.get("notes").is_none(), "{r}");
+    assert_eq!(git(a.root(), &["ls-files", "memdb"]), "");
+    assert!(doctor(a.ws(), "warn").iter().any(|w| w.contains("git ignores")));
+    assert!(!doctor(a.ws(), "info").iter().any(|w| w.contains("[commit] paths")));
 }
 
 #[test]

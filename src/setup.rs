@@ -1150,9 +1150,6 @@ fn export_items(ws: &Workspace, cfg: &Config, m: &crate::config::MemoryConfig, i
             format!("git ignores {dir}/, so memory is not committed; change the ignore rule (`git check-ignore -v {dir}/x/x.md` shows it)"),
         ));
     }
-    if !crate::write::in_commit_paths(cfg, &format!("{dir}/x/x.md")) {
-        items.push(item(NAME, "warn", format!("[commit] paths does not include {dir}/, so memory is not committed; add \"{dir}/**\"")));
-    }
     if git(&["ls-files", "--", &m.path]).is_ok_and(|o| !o.is_empty()) {
         items.push(item(
             NAME,
@@ -1162,6 +1159,9 @@ fn export_items(ws: &Workspace, cfg: &Config, m: &crate::config::MemoryConfig, i
     }
     if items.len() == before {
         items.push(item(NAME, "ok", format!("all {entries} entries are in {dir}/")));
+    }
+    if let Some(note) = crate::write::export_auto_included(&ws.root, cfg, &dir) {
+        items.push(item(NAME, "info", note));
     }
 }
 

@@ -307,7 +307,7 @@ docs and memories.
 | key | type | default | meaning |
 |---|---|---|---|
 | `backend` | string | required | `markdown` (one file per entry, `<path>/<owner>/<id>.md`) or `sqlite`. |
-| `path` | string | required | Folder (markdown) or database file (sqlite), workspace-relative. The database stays on its PC; `seogo commit` writes its entries as files to `<name>-export/` next to it (`memory.db` -> `memory-export/`) and commits those ([DESIGN.md 2.9](DESIGN.md#sqlite-and-git-the-export-folder)). |
+| `path` | string | required | Folder (markdown) or database file (sqlite), workspace-relative. The database stays on its PC; `seogo commit` writes its entries as files to `<name>-export/` next to it (`memory.db` -> `memory-export/`) and commits those, all of them with the first commit ([DESIGN.md 2.9](DESIGN.md#sqlite-and-git-the-export-folder)). |
 | `read_only` | bool | `true` | Memory writes are disabled unless this is `false`. |
 | `owner_types` | array of strings | required | Node types that may own memories. |
 | `node_type` | string | `"memory"` | Type name of memory nodes in the graph (must not clash with a type). |
@@ -482,7 +482,7 @@ and logs `move ... from <old path> (by <actor>, room <room>)`.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the export folder of a sqlite memory store. If you set it with a sqlite store, include that folder. |
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. |
 | `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
 | `schedule` | table | none | Daily commit run by the HTTP server (below). |
 

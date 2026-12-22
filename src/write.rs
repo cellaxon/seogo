@@ -1130,10 +1130,16 @@ fn commit_state_path(root: &Path) -> std::path::PathBuf {
     txn::local_dir(root).join("commit-state.json")
 }
 
-/// Whether `[commit] paths` lets `seogo commit` take this path.
-pub(crate) fn in_commit_paths(cfg: &Config, path: &str) -> bool {
+/// A note when the export folder `dir` is committed although `[commit] paths`
+/// does not list it. None when it is listed, or git ignores it.
+pub(crate) fn export_auto_included(root: &Path, cfg: &Config, dir: &str) -> Option<String> {
     let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
-    globs.is_empty() || globs.iter().any(|g| g.is_match(path))
+    let listed = globs.is_empty() || globs.iter().any(|g| g.is_match(&format!("{dir}/x/x.md")));
+    (!listed && !export_ignored(root, dir)).then(|| {
+        format!(
+            "{dir}/ is committed although [commit] paths does not list it: it holds the memory entries; to keep them out of git, ignore /{dir}/ in .gitignore"
+        )
+    })
 }
 
 /// Whether git ignores new entry files in the export folder `dir`.
@@ -1168,19 +1174,22 @@ fn export_memory(ws: &Workspace, cfg: &Config, dry_run: bool) -> Result<MemoryFi
     if export_ignored(&ws.root, &dir) {
         report["ignored"] = json!(format!("git ignores {dir}/, so memory is not committed; change the ignore rule"));
     }
-    if !in_commit_paths(cfg, &format!("{dir}/x/x.md")) {
-        report["left_out"] = json!(format!("[commit] paths does not include {dir}/, so memory is not committed; add \"{dir}/**\""));
+    // `[commit] paths` does not hold memory back; an ignore rule does
+    if let Some(note) = export_auto_included(&ws.root, cfg, &dir) {
+        report["auto_included"] = json!(note);
     }
     let mut changed: std::collections::BTreeSet<String> = git_changed(&ws.root, std::slice::from_ref(&dir))?.into_iter().collect();
     if dry_run {
-        changed.extend(r.written.iter().map(|f| format!("{dir}/{f}")));
+        let written: Vec<String> = r.written.iter().map(|f| format!("{dir}/{f}")).collect();
+        // git status leaves ignored files out by itself; these are not written
+        // yet (git answers with an error when it ignores none)
+        let ignored = git_input(&ws.root, &["check-ignore", "-z", "--stdin"], &[], Some(written.join("\0").as_bytes())).unwrap_or_default();
+        let ignored = String::from_utf8_lossy(&ignored);
+        let ignored: std::collections::HashSet<&str> = ignored.split('\0').collect();
+        changed.extend(written.iter().filter(|f| !ignored.contains(f.as_str())).cloned());
     }
     for path in changed {
         let Some(want) = path.strip_prefix(&format!("{dir}/")).and_then(|f| r.current.get(f)) else { continue };
-        if !in_commit_paths(cfg, &path) {
-            out.skipped.push(json!({"path": path, "why": "not in commit.paths"}));
-            continue;
-        }
         let data = std::fs::read(ws.root.join(&path)).ok();
         let says = data.as_deref().and_then(crate::memory::export::Exported::digest_of);
         if dry_run || says.as_ref() == Some(want) {
