@@ -132,7 +132,7 @@ pub fn import(ws: &Workspace, owner: Option<&str>, file: Option<&str>, dry_run: 
         }
     }
     let svc = ws.memory()?.ok_or("no memory store")?;
-    let _writer = if dry_run { None } else { Some(crate::txn::write_lock(&ws.root)?) };
+    let _writer = if dry_run { None } else { Some(ws.write_lock()?) };
     let existing: HashMap<String, MemoryItem> = svc.backend.all()?.into_iter().map(|x| (x.id.clone(), x)).collect();
     let now = util::now_rfc3339();
     let mut per_owner = Vec::new();
@@ -240,7 +240,11 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     // a store of a workspace changes like its other files: one writer at a
     // time. Without this an entry added between reading and replacing was gone
     let _writer = match workspace_of(&memory::parse_spec(to)?.1) {
-        Some(root) if !dry_run => Some(crate::txn::write_lock(&root)?),
+        Some(root) if !dry_run => {
+            let held = crate::txn::write_lock(&root)?;
+            crate::accept_place::none_wait(&root)?;
+            Some(held)
+        }
         _ => None,
     };
     let (fk, fp, src) = open_spec(from, protected, owner_type)?;

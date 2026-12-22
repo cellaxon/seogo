@@ -207,7 +207,7 @@ fn one_blocked_file_does_not_hold_up_the_others() {
     std::fs::create_dir_all(root.join("a.md/x")).unwrap();
     s.accept(0, write("1", vec![put("a.md", None, "a"), line("1")])).unwrap();
     s.accept(1, write("2", vec![put("b.md", None, "b"), line("2")])).unwrap();
-    let r = s.flush(&ws, Duration::from_millis(1500));
+    let r = s.flush(&ws, PATIENCE);
     assert_eq!((&r["ok"], &r["saved"], &r["left"], &r["failed"][0]["op"]), (&json!(false), &json!(1), &json!(1), &json!("1")), "{r}");
     assert!(saver::holds_back_push(&r));
     assert_eq!((text(root, "b.md").as_deref(), text(root, LIST).as_deref()), (Some("b"), Some("2\n")));

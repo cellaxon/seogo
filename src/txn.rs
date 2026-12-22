@@ -884,7 +884,8 @@ pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec
     if !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e))) {
         return Ok(Vec::new());
     }
-    let _lock = write_lock(root)?;
+    // also while answered writes wait: they start from what was there before
+    let _lock = writer::hold(root, command_wait())?;
     recover_locked(root, audit_log, protected)
 }
 

@@ -692,6 +692,7 @@ empty config; an invalid one is a `check` error.
 | `mirror` | table | none | Mirror folder (below). |
 | `idle` | table | none | Background work and the file watcher of a server (below). |
 | `requests` | table | none | Request numbers (below). |
+| `accept` | table | none | Whether the HTTP server answers writes before they are in the files (below). |
 
 `[hooks]` (argv lists, run in the workspace folder, in the background):
 
@@ -720,6 +721,16 @@ empty config; an invalid one is a `check` error.
 | key | type | default | meaning |
 |---|---|---|---|
 | `keep_days` | integer | `7` | Days a `request_id` is remembered on this PC (see [write-guarantees.md](write-guarantees.md#one-write-per-request-number)). |
+
+`[accept]` (see [write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). A seogo older than this setting refuses a
+local config that has it: run `seogo flush --stop` and remove the table before going back.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `mode` | string | `"sync"` | `sync`: the answer comes when the files are written. `async`: the HTTP server may answer when the write is in the accept log, and put it into the files later. |
+| `dir` | string | the state folder | Folder of the accept log: an absolute path outside the workspace, on a fast disk (`seogo doctor` measures it). Variables are expanded. A new folder is used once nothing waits in the old one. |
+| `quiet_minutes` | integer | `10` | Save after this many minutes without a call. |
+| `max_delay_minutes` | integer | `30` | Save at the latest this many minutes after the oldest waiting write, even when calls keep coming. |
 
 ---
 
@@ -869,6 +880,7 @@ clone.
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |
 | `SEOGO_WATCH` | server | `off`: no file watcher; check every source on every call (`[idle] watch = false`). |
+| `SEOGO_ACCEPT_MODE`, `SEOGO_ACCEPT_QUIET_MS`, `SEOGO_ACCEPT_MAX_DELAY_MS` | server | Override `[accept] mode`, `quiet_minutes` and `max_delay_minutes` (in milliseconds). For tests. |
 | `SEOGO_IDLE_QUIET_MS`, `SEOGO_IDLE_MAX_DELAY_MS` | server | Override `[idle] quiet_ms` and `max_delay_ms`. |
 | `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_CONFIG_HOME` | path expansion | `%VAR%` and `$VAR` in token files, the room token file, `import_roots`, the mirror path and client paths are replaced by these; `~/` is the home folder. Without `APPDATA`/`LOCALAPPDATA` they fall back to `$XDG_CONFIG_HOME`, else `$HOME/.config`; without `USERPROFILE`, to `$HOME`. |
 | `SEOGO_TEST_PANIC_TOOL` | server | Test suite only. |
