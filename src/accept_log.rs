@@ -1,0 +1,447 @@
+//! The writes seogo has answered but not yet put into the workspace files.
+//!
+//! One folder per workspace on this PC, outside the workspace and best on an
+//! SSD. A write is one line, on disk before its caller gets an answer
+//! ([`Log::append`]), so a killed process loses nothing it answered. Nothing
+//! uses this yet; docs and settings come with the part that does.
+//!
+//! The lines are in numbered files (*segments*) that are only appended to:
+//!
+//! ```text
+//! <version> <checksum> <Entry as JSON>\n
+//! ```
+//!
+//! - **A line without its line break at the end of a segment** was never
+//!   answered: it is left out. No process appends to a segment of an earlier
+//!   one, so this holds for every segment, not only for the last.
+//! - **Any other line with a wrong checksum** may have been answered. The
+//!   other lines are used and a copy of the segment is kept in `damaged/`.
+//! - **A good line this version does not understand** comes from a newer
+//!   seogo: nothing is read, so nothing can be done without it.
+//!
+//! Segments go away oldest first, each only when every write in it and before
+//! it is finished ([`Log::sweep`]). A finish is noted in the same or a later
+//! segment than its write, so a finished write never looks unfinished again.
+
+use crate::txn::fault;
+use crate::{txn, util};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
+use std::io::{ErrorKind, Write as _};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// Version of the lines and of the folder.
+const VERSION: u64 = 1;
+
+/// A segment of this size is not appended to any more.
+const SEGMENT: u64 = 16 << 20;
+
+/// One line of the log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Entry {
+    /// A write, before it is answered.
+    Accept(Box<Accept>),
+    /// These writes are in the files, in the audit log and in the memory of
+    /// request numbers, and all of that is on disk.
+    Saved { at: String, ops: Vec<String> },
+    /// These writes could not be merged with what someone else wrote; their
+    /// content is on disk in `archive`.
+    Conflict { at: String, ops: Vec<String>, archive: String },
+}
+
+/// One accepted write: all that is needed to save it, to answer it again and
+/// to name it in the audit log. It never holds a room token or a confirm code.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accept {
+    /// Number seogo gives every write ([`util::ulid`]).
+    pub op: String,
+    pub at: String,
+    /// The day the write counts for.
+    pub date: String,
+    pub request: Option<Request>,
+    pub tool: String,
+    pub room: String,
+    pub actor: String,
+    pub targets: Vec<String>,
+    /// Hash of the confirm code this write used up.
+    pub confirm: Option<String>,
+    pub files: Vec<FileOp>,
+    pub answer: Value,
+}
+
+/// The caller's number ([`crate::requests`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub id: String,
+    pub hash: String,
+}
+
+/// What a write does to one file (`path` relative to the workspace, `/`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case", deny_unknown_fields)]
+pub enum FileOp {
+    /// The whole file. `before` is what the write started from (None = no
+    /// file), whole too: a merge with an outside change needs it.
+    Put {
+        path: String,
+        before: Option<String>,
+        after: String,
+    },
+    Remove {
+        path: String,
+        before: String,
+    },
+    /// One more line, without its line break, at the end of the file as it is then.
+    Line {
+        path: String,
+        line: String,
+    },
+    /// A file seogo makes from others when it saves.
+    Derive {
+        path: String,
+    },
+}
+
+impl FileOp {
+    pub fn path(&self) -> &str {
+        match self {
+            FileOp::Put { path, .. } | FileOp::Remove { path, .. } | FileOp::Line { path, .. } | FileOp::Derive { path } => path,
+        }
+    }
+}
+
+/// How a write ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Done {
+    pub at: String,
+    /// The archive folder when it was not saved but kept there.
+    pub archive: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Logged {
+    pub write: Accept,
+    /// None: it still waits to be saved.
+    pub done: Option<Done>,
+}
+
+/// What the log holds.
+#[derive(Debug, Default)]
+pub struct Contents {
+    /// Oldest first.
+    pub writes: Vec<Logged>,
+    /// Segments with damaged lines, and how many.
+    pub damaged: Vec<(PathBuf, usize)>,
+}
+
+/// Why nothing was appended.
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    /// No trace is left: the writes may be answered with `not_accepted`.
+    Clean(String),
+    /// The lines may be on disk and may come back after a restart: the
+    /// outcome is unknown. The log takes no more writes.
+    Unknown(String),
+}
+
+/// The log of a workspace, open for writing by this process alone.
+pub struct Log {
+    dir: PathBuf,
+    segments: Segments,
+    /// The segment being appended to, and its length.
+    current: Option<(File, PathBuf, u64)>,
+    next: u64,
+    /// Segments up to this one were finished at the last sweep.
+    finished: u64,
+    closed: Option<String>,
+    /// The lock goes last.
+    _owner: File,
+}
+
+fn segment_path(dir: &Path, n: u64) -> PathBuf {
+    dir.join(format!("{n:010}.log"))
+}
+
+fn err(path: &Path, e: impl std::fmt::Display) -> String {
+    format!("{}: {e}", util::display_path(path))
+}
+
+fn segments(dir: &Path) -> Result<Vec<u64>, String> {
+    let mut out = Vec::new();
+    let rd = match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(out),
+        r => r.map_err(|e| err(dir, e))?,
+    };
+    for e in rd {
+        let name = e.map_err(|e| err(dir, e))?.file_name();
+        if let Some(n) = name.to_str().and_then(|n| n.strip_suffix(".log")) {
+            out.push(n.parse().map_err(|_| err(&dir.join(&name), "not a file of this log"))?);
+        }
+    }
+    out.sort_unstable();
+    Ok(out)
+}
+
+fn checksum(json: &str) -> String {
+    txn::sha256(format!("{VERSION} {json}").as_bytes())[..16].to_string()
+}
+
+fn line(e: &Entry) -> String {
+    let json = serde_json::to_string(e).expect("an entry is plain JSON");
+    format!("{VERSION} {} {json}\n", checksum(&json))
+}
+
+/// Ok(None): the line is damaged.
+fn parse(line: &[u8]) -> Result<Option<Entry>, String> {
+    let mut parts = std::str::from_utf8(line).unwrap_or_default().splitn(3, ' ');
+    let (Some(v), Some(sum), Some(json)) = (parts.next(), parts.next(), parts.next()) else { return Ok(None) };
+    if txn::sha256(format!("{v} {json}").as_bytes())[..16] != *sum {
+        return Ok(None);
+    }
+    if v != VERSION.to_string() {
+        return Err(format!("version {v}"));
+    }
+    serde_json::from_str(json).map(Some).map_err(|e| e.to_string())
+}
+
+fn newer(path: &Path, what: &str) -> String {
+    err(path, format!("holds answered writes this seogo does not understand ({what}); use the newer version that wrote them. Nothing was changed"))
+}
+
+/// The entries of one segment and how many lines are damaged.
+fn read_segment(path: &Path, bytes: &[u8]) -> Result<(Vec<Entry>, usize), String> {
+    let (mut entries, mut bad) = (Vec::new(), 0);
+    // what follows the last line break is an append that never finished
+    let Some(end) = bytes.iter().rposition(|b| *b == b'\n') else { return Ok((entries, bad)) };
+    for l in bytes[..end].split(|b| *b == b'\n') {
+        match parse(l).map_err(|e| newer(path, &e))? {
+            Some(e) => entries.push(e),
+            None => bad += 1,
+        }
+    }
+    Ok((entries, bad))
+}
+
+fn check_meta(dir: &Path) -> Result<Value, String> {
+    let p = dir.join("meta.json");
+    let meta: Value = match std::fs::read(&p) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Value::Null),
+        r => serde_json::from_slice(&r.map_err(|e| err(&p, e))?).map_err(|e| err(&p, e))?,
+    };
+    if meta["v"] != VERSION { Err(newer(&p, &format!("version {}", meta["v"]))) } else { Ok(meta) }
+}
+
+/// The segments that are there, with their unfinished writes.
+type Segments = BTreeMap<u64, HashSet<String>>;
+
+fn finish(segments: &mut Segments, ops: &[String]) {
+    for s in segments.values_mut() {
+        ops.iter().for_each(|op| _ = s.remove(op));
+    }
+}
+
+/// The outer error: a file could not be read (it may have been removed).
+fn read_all(dir: &Path) -> std::io::Result<Result<(Contents, Segments), String>> {
+    let (mut out, mut open) = (Contents::default(), Segments::new());
+    let mut at = HashMap::new();
+    let found = match check_meta(dir).and_then(|_| segments(dir)) {
+        Ok(f) => f,
+        Err(e) => return Ok(Err(e)),
+    };
+    for n in found {
+        let path = segment_path(dir, n);
+        let (entries, bad) = match read_segment(&path, &std::fs::read(&path)?) {
+            Ok(r) => r,
+            Err(e) => return Ok(Err(e)),
+        };
+        if bad > 0 {
+            out.damaged.push((path, bad));
+        }
+        open.entry(n).or_default();
+        for e in entries {
+            let (when, ops, archive) = match e {
+                Entry::Accept(write) => {
+                    open.entry(n).or_default().insert(write.op.clone());
+                    at.insert(write.op.clone(), out.writes.len());
+                    out.writes.push(Logged { write: *write, done: None });
+                    continue;
+                }
+                Entry::Saved { at, ops } => (at, ops, None),
+                Entry::Conflict { at, ops, archive } => (at, ops, Some(archive)),
+            };
+            finish(&mut open, &ops);
+            for op in ops {
+                // the write itself may be in a segment that is gone
+                if let Some(i) = at.get(&op) {
+                    out.writes[*i].done = Some(Done { at: when.clone(), archive: archive.clone() });
+                }
+            }
+        }
+    }
+    Ok(Ok((out, open)))
+}
+
+/// Read the log without taking it, also while another process writes to it.
+/// Changes nothing.
+pub fn read(dir: &Path) -> Result<Contents, String> {
+    let mut tries = 0;
+    loop {
+        match read_all(dir) {
+            Ok(r) => return r.map(|(c, _)| c),
+            // its owner has just removed a finished segment: look again
+            Err(e) if e.kind() == ErrorKind::NotFound && tries < 10 => tries += 1,
+            Err(e) => return Err(err(dir, e)),
+        }
+    }
+}
+
+/// Make a folder (and those above it) that only this user can look into.
+/// On Windows it has the rights of the folder it is in, for the default place
+/// those of the user's profile.
+fn private_folder(dir: &Path) -> Result<(), String> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir).map_err(|e| err(dir, e))
+}
+
+/// The workspace the log was last opened for.
+pub(crate) fn workspace_of(dir: &Path) -> Result<Option<String>, String> {
+    Ok(check_meta(dir)?["workspace"].as_str().map(String::from))
+}
+
+/// Bring new, renamed and removed names in a folder to disk. Windows has no
+/// such call for a folder.
+pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    File::open(_dir)?.sync_all()?;
+    Ok(())
+}
+
+impl Log {
+    /// Take the log and read what an earlier process left. `workspace` (its
+    /// resolved root) is noted: people who find the folder see whose it is,
+    /// and a second copy of the workspace does not take it.
+    pub fn open(dir: &Path, workspace: &Path, wait: Duration) -> Result<(Log, Contents), String> {
+        private_folder(dir)?;
+        let owner = txn::lock_file(&dir.join("owner.lock"), wait)?;
+        let (contents, segments) = read_all(dir).map_err(|e| err(dir, e))??;
+        for (path, _) in &contents.damaged {
+            let bytes = std::fs::read(path).map_err(|e| err(path, e))?;
+            let copies = dir.join("damaged");
+            private_folder(&copies)?;
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let copy = copies.join(format!("{name}-{}.log", &txn::sha256(&bytes)[..16]));
+            // the name holds the content: replacing it changes nothing
+            util::replace_file(&copy, &bytes)?;
+        }
+        let meta = json!({"v": VERSION, "workspace": workspace.to_string_lossy()});
+        if check_meta(dir)? != meta {
+            util::replace_file(&dir.join("meta.json"), meta.to_string().as_bytes())?;
+        }
+        sync_folder(dir).map_err(|e| err(dir, e))?;
+        let next = segments.keys().last().map_or(1, |n| n + 1);
+        Ok((Log { dir: dir.into(), segments, current: None, next, finished: 0, closed: None, _owner: owner }, contents))
+    }
+
+    /// Put lines on disk, all or none; one flush for all of them.
+    pub fn append(&mut self, entries: &[Entry]) -> Result<(), Refused> {
+        if let Some(e) = &self.closed {
+            return Err(Refused::Clean(format!("the log of accepted writes is closed: {e}")));
+        }
+        let text: String = entries.iter().map(line).collect();
+        let n = self.segment().map_err(Refused::Clean)?;
+        let (file, path, len) = self.current.as_mut().expect("segment() opened one");
+        if let Err(e) = write(file, text.as_bytes()) {
+            let e = err(path, e);
+            let undone = undo(file, *len);
+            // never append behind a failure
+            self.current = None;
+            return Err(match undone {
+                Ok(()) => Refused::Clean(e),
+                Err(u) => {
+                    let e = format!("{e}; it could not be taken back either ({u})");
+                    self.closed = Some(e.clone());
+                    Refused::Unknown(e)
+                }
+            });
+        }
+        *len += text.len() as u64;
+        for e in entries {
+            match e {
+                Entry::Accept(a) => _ = self.segments.entry(n).or_default().insert(a.op.clone()),
+                Entry::Saved { ops, .. } | Entry::Conflict { ops, .. } => finish(&mut self.segments, ops),
+            }
+        }
+        Ok(())
+    }
+
+    /// The segment to append to; a new one when there is none or it is full.
+    fn segment(&mut self) -> Result<u64, String> {
+        if self.current.as_ref().is_none_or(|(_, _, len)| *len >= SEGMENT) {
+            self.current = None;
+            let (n, path) = (self.next, segment_path(&self.dir, self.next));
+            let mut o = std::fs::OpenOptions::new();
+            // not `append`: on Windows such a file cannot be cut (`undo`)
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            // a number is used once, also when this fails half way
+            self.next += 1;
+            let file = o.open(&path).map_err(|e| err(&path, e))?;
+            self.segments.insert(n, HashSet::new());
+            // the name must be on disk before a line in it counts
+            file.sync_all().and_then(|_| sync_folder(&self.dir)).map_err(|e| err(&path, e))?;
+            self.current = Some((file, path, 0));
+        }
+        Ok(self.next - 1)
+    }
+
+    /// Remove the segments that were finished at the last call already, and
+    /// remember which are finished now. Call it after each round of saving.
+    ///
+    /// The delay of one round keeps the writes at hand in case a power failure
+    /// undoes a rename the system said was on disk.
+    pub fn sweep(&mut self) -> Result<(), String> {
+        self.current = None;
+        while let Some(s) = self.segments.first_entry()
+            && *s.key() <= self.finished
+            && s.get().is_empty()
+        {
+            let path = segment_path(&self.dir, *s.key());
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(err(&path, e)),
+                _ => s.remove(),
+            };
+            sync_folder(&self.dir).map_err(|e| err(&self.dir, e))?;
+        }
+        self.finished = self.segments.iter().take_while(|(_, s)| s.is_empty()).last().map_or(0, |(n, _)| *n);
+        Ok(())
+    }
+}
+
+fn write(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+    let injected = || std::io::Error::other("injected failure");
+    if fault::hit("log_write") {
+        file.write_all(&bytes[..bytes.len() / 2])?;
+        return Err(injected());
+    }
+    file.write_all(bytes)?;
+    if fault::hit("log_sync") { Err(injected()) } else { file.sync_data() }
+}
+
+/// Take back an append that failed.
+fn undo(file: &File, len: u64) -> std::io::Result<()> {
+    if fault::hit("log_undo") {
+        return Err(std::io::Error::other("injected failure"));
+    }
+    file.set_len(len)?;
+    file.sync_all()
+}

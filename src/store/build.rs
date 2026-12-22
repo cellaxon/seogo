@@ -102,10 +102,11 @@ impl Workspace {
         crate::calllog::phase("snapshot.in_memory", || self.build(cfg, inputs::From::Memory(base.inputs.clone(), files), || Ok(memories)).0)
     }
 
-    /// Load everything from disk (unchanged files from the last load).
+    /// Load everything from disk (unchanged files from the last load), with the
+    /// waiting writes on top.
     pub(super) fn load(&self, cfg: &Arc<Config>) -> Result<Arc<Snapshot>, String> {
         let last = lock(&self.inputs).clone();
-        let (r, read) = self.build(cfg, inputs::From::Disk(last), || {
+        let (r, read) = self.build(cfg, inputs::From::Disk(last, self.waiting_changes()), || {
             crate::calllog::phase("load.memory", || {
                 Ok(Arc::new(match self.memory()? {
                     Some(m) => m.backend.all()?,

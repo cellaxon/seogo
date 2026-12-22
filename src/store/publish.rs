@@ -2,6 +2,7 @@
 //! own writes replace it.
 
 use super::{Snapshot, Workspace, lock};
+use crate::accept_log::Accept;
 use crate::config::Config;
 use crate::inputs::{self, Changes};
 use crate::memory::MemoryItem;
@@ -15,6 +16,9 @@ pub(crate) struct Written {
     /// (workspace-relative path, content; None = removed)
     pub files: Vec<(String, Option<Vec<u8>>)>,
     pub memories: Vec<MemoryItem>,
+    /// Paths an accepted write changes; their content is what
+    /// [`Workspace::read_file`] says when the snapshot is built.
+    pub accepted: Vec<String>,
 }
 
 /// This process's writes that a snapshot may not have yet.
@@ -159,7 +163,7 @@ impl Workspace {
             let (upto, files, memories) = {
                 let own = lock(&self.own);
                 let late = || own.between(from, own.published);
-                let files: std::collections::BTreeSet<String> = late().flat_map(|w| w.files.iter().map(|(p, _)| p.clone())).collect();
+                let files: std::collections::BTreeSet<String> = late().flat_map(|w| w.files.iter().map(|(p, _)| p).chain(&w.accepted).cloned()).collect();
                 (own.published, files, late().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
             };
             if upto > from {
@@ -169,14 +173,7 @@ impl Workspace {
                 }
                 r = match &r {
                     Ok(s) => {
-                        let now: Changes = files
-                            .iter()
-                            .map(|p| self.root.join(p))
-                            .map(|p| {
-                                let now = std::fs::read(&p).ok();
-                                (p, now)
-                            })
-                            .collect();
+                        let now: Changes = files.iter().map(|p| (self.root.join(p), self.read_file(p).ok().flatten())).collect();
                         self.view(s, cfg, now, &memories)
                     }
                     // it may have seen half of a write
@@ -254,7 +251,7 @@ impl Workspace {
         let mut files = Vec::new();
         for p in seen.paths().filter(|p| !memory.as_ref().is_some_and(|m| crate::config::in_folder(p, m))) {
             // a path that cannot be used is no reason to stop every write
-            let Ok(now) = crate::txn::Plan::read(&self.root, p) else { continue };
+            let Ok(now) = self.read_file(p) else { continue };
             if !base.inputs.has(&self.root.join(p), now.as_deref()) {
                 files.push((p.clone(), now));
             }
@@ -307,7 +304,7 @@ impl Workspace {
     /// unless one with write `seq` is in place already.
     pub(crate) fn publish_writes(&self, seq: u64, prepared: Option<Prepared>) {
         let _publishing = crate::calllog::phase("publish.wait", || lock(&self.publish));
-        let (upto, files, memories) = {
+        let (upto, mut files, accepted, memories) = {
             let own = lock(&self.own);
             if own.published >= seq {
                 // a write that came later took this one along
@@ -315,8 +312,15 @@ impl Workspace {
             }
             let new = || own.between(own.published, own.seq);
             let files: Changes = new().flat_map(|w| w.files.iter().map(|(p, c)| (self.root.join(p), c.clone()))).collect();
-            (own.seq, files, new().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
+            let accepted: Vec<String> = new().flat_map(|w| w.accepted.clone()).collect();
+            (own.seq, files, accepted, new().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
         };
+        for p in accepted {
+            // one that cannot be read now stays as it is shown; a reload reports it
+            if let Ok(now) = self.read_file(&p) {
+                files.insert(self.root.join(&p), now);
+            }
+        }
         let Some((sig, now)) = lock(&self.cache).clone() else { return };
         let alone = memories.is_empty() && lock(&self.own).published + 1 == upto;
         let new = match (now, prepared) {
@@ -331,6 +335,54 @@ impl Workspace {
             own.published = upto;
             own.trim();
         }
+    }
+
+    /// A file as everybody must see it: with the writes that are answered but
+    /// not saved yet.
+    pub fn read_file(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        // the layer first: a write leaves it only when it is in the file
+        let waiting = lock(&self.waiting).clone();
+        waiting.content(rel, || crate::txn::Plan::read(&self.root, rel))
+    }
+
+    /// What the waiting writes change, for a load.
+    pub(super) fn waiting_changes(&self) -> Changes {
+        let waiting = lock(&self.waiting).clone();
+        let now = |p| waiting.content(p, || crate::txn::Plan::read(&self.root, p));
+        // a file that cannot be read: the load comes upon it itself
+        waiting.paths().filter_map(|p| Some((self.root.join(p), now(p).ok()?))).collect()
+    }
+
+    /// Take in a write that is in the accept log. From now on no reload and no
+    /// other write misses it; the graph has it after [`Workspace::index`]. This
+    /// waits for no snapshot being built and reads no file, so it can stand
+    /// between the log and the answer. Returns its number.
+    pub fn accepted(&self, write: Arc<Accept>) -> u64 {
+        let paths = write.files.iter().map(|f| f.path().to_string()).collect();
+        // held for both, so the layer has every write that has a number
+        let mut waiting = lock(&self.waiting);
+        Arc::make_mut(&mut waiting).add(write);
+        let mut own = lock(&self.own);
+        own.seq += 1;
+        let seq = own.seq;
+        own.writes.push((seq, Written { accepted: paths, ..Default::default() }));
+        seq
+    }
+
+    /// Bring the graph up to accepted write `seq` at least. It takes as long as
+    /// building the graph: not on the way to an answer.
+    pub fn index(&self, seq: u64) {
+        self.publish_writes(seq, None);
+        if lock(&self.own).published < seq {
+            // it could not be built in memory: from the files, then
+            self.recheck();
+        }
+    }
+
+    /// These accepted writes are in the files now, on disk.
+    pub fn saved(&self, ops: &[String]) {
+        Arc::make_mut(&mut lock(&self.waiting)).done(ops);
+        self.recheck();
     }
 
     /// Have the files checked again soon (after a write that failed midway).
@@ -352,5 +404,52 @@ impl Workspace {
     /// The loaded snapshot, if any, without checking the sources.
     pub fn loaded(&self) -> Option<Result<Arc<Snapshot>, String>> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, r)| r.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accept_log::FileOp;
+
+    /// The graph is built after the answer, and that takes its time. The next
+    /// write must not wait for it, neither to plan nor to be taken in.
+    #[test]
+    fn a_write_is_accepted_while_a_snapshot_is_built() {
+        let d = tempfile::tempdir().unwrap();
+        crate::local::isolate_state(std::env::temp_dir().join("seogo-unit-state"));
+        std::fs::write(d.path().join("seogo.toml"), "schema_version = 1\n").unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        ws.snapshot().unwrap();
+        let write = |op: &str, after: &str| Accept {
+            op: op.into(),
+            at: String::new(),
+            date: String::new(),
+            request: None,
+            tool: String::new(),
+            room: String::new(),
+            actor: String::new(),
+            targets: Vec::new(),
+            confirm: None,
+            files: vec![FileOp::Put { path: "a.md".into(), before: None, after: after.into() }],
+            answer: serde_json::Value::Null,
+        };
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|t| {
+            let building = lock(&ws.publish);
+            t.spawn(|| {
+                ws.accepted(Arc::new(write("1", "one")));
+                let last = ws.accepted(Arc::new(write("2", "two")));
+                let seen = ws.read_file("a.md").unwrap();
+                let base = ws.write_base().is_ok();
+                done.send((last, seen, base)).unwrap();
+            });
+            let got = wait.recv_timeout(std::time::Duration::from_secs(20));
+            drop(building);
+            assert_eq!(got.expect("it waited for the snapshot"), (2, Some(b"two".to_vec()), true));
+        });
+        ws.index(2);
+        let own = lock(&ws.own);
+        assert_eq!((own.published, own.writes.len()), (2, 0));
     }
 }
