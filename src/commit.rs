@@ -500,6 +500,70 @@ pub(crate) fn uncommitted(ws: &Workspace) -> Result<Uncommitted, String> {
     Ok(Uncommitted { files: out, note })
 }
 
+/// Which files of the audit log a commit takes.
+struct Chosen {
+    /// With the content that was checked.
+    include: Vec<(String, Option<Vec<u8>>)>,
+    skipped: Vec<Value>,
+    /// Skipped files that are looked at again by the next commit.
+    pending: Map<String, Value>,
+}
+
+/// Of the files seogo wrote (`latest`), those that git has as changed, that
+/// still say what seogo wrote, and that hold nothing of someone else.
+fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::collections::BTreeMap<String, Noted>) -> Result<Chosen, String> {
+    let candidates: Vec<String> = latest.keys().filter(|p| globs.is_empty() || globs.iter().any(|g| g.is_match(p))).cloned().collect();
+    let changed = if in_git { git_changed(root, &candidates)? } else { Default::default() };
+    let mut include = Vec::new();
+    let mut skipped = Vec::new();
+    let mut pending = Map::new();
+    let staged_before = if in_git && !candidates.is_empty() {
+        let paths: Vec<&str> = candidates.iter().map(String::as_str).collect();
+        Some((index_blobs(root, &paths, &[])?, tree_blobs(root, "HEAD", &paths).unwrap_or_default()))
+    } else {
+        None
+    };
+    for (path, Noted { before, after, gap, .. }) in latest {
+        if !candidates.contains(path) {
+            skipped.push(json!({"path": path, "why": "not in commit.paths"}));
+            continue;
+        }
+        if in_git && !changed.contains(path) {
+            // already committed, reverted, or ignored by git: nothing to do
+            continue;
+        }
+        let data = match std::fs::read(root.join(path)) {
+            Ok(d) => Some(d),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("{path}: {e}")),
+        };
+        let now = data.as_ref().map(|d| txn::sha256(d));
+        let why = if *gap {
+            Some("changed by someone else between two seogo writes")
+        } else if &now != after {
+            Some("changed by someone else after seogo wrote it")
+        } else if in_git && !matches_head(root, path, before) {
+            Some("had uncommitted changes before seogo wrote it")
+        } else if let Some((index, head)) = &staged_before
+            && index.get(path) != head.get(path)
+            && !staged_as_written(index.get(path), head.get(path), expected_blob(root, path, data.as_deref())?)
+        {
+            Some("other content is staged for it in the index")
+        } else {
+            None
+        };
+        match why {
+            Some(w) => {
+                skipped.push(json!({"path": path, "why": w}));
+                // keep trying while the difference is still uncommitted
+                pending.insert(path.clone(), json!({"before": before, "after": after, "gap": gap}));
+            }
+            None => include.push((path.clone(), data)),
+        }
+    }
+    Ok(Chosen { include, skipped, pending })
+}
+
 /// Commit the files seogo changed since the last `seogo commit`.
 ///
 /// Candidates come from the audit log after the last entry the previous run
@@ -570,55 +634,7 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
             return Ok(json!({"ok": false, "dry_run": dry_run, "error": error, "memory_export": {"error": e}}));
         }
     };
-    let candidates: Vec<String> = latest.keys().filter(|p| globs.is_empty() || globs.iter().any(|g| g.is_match(p))).cloned().collect();
-    let changed = if in_git { git_changed(&ws.root, &candidates)? } else { Default::default() };
-    let mut include = Vec::new();
-    let mut skipped = Vec::new();
-    let mut pending = Map::new();
-    let staged_before = if in_git && !candidates.is_empty() {
-        let paths: Vec<&str> = candidates.iter().map(String::as_str).collect();
-        Some((index_blobs(&ws.root, &paths, &[])?, tree_blobs(&ws.root, "HEAD", &paths).unwrap_or_default()))
-    } else {
-        None
-    };
-    for (path, Noted { before, after, gap, .. }) in latest {
-        if !candidates.contains(path) {
-            skipped.push(json!({"path": path, "why": "not in commit.paths"}));
-            continue;
-        }
-        if in_git && !changed.contains(path) {
-            // already committed, reverted, or ignored by git: nothing to do
-            continue;
-        }
-        let data = match std::fs::read(ws.root.join(path)) {
-            Ok(d) => Some(d),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(format!("{path}: {e}")),
-        };
-        let now = data.as_ref().map(|d| txn::sha256(d));
-        let why = if *gap {
-            Some("changed by someone else between two seogo writes")
-        } else if &now != after {
-            Some("changed by someone else after seogo wrote it")
-        } else if in_git && !matches_head(&ws.root, path, before) {
-            Some("had uncommitted changes before seogo wrote it")
-        } else if let Some((index, head)) = &staged_before
-            && index.get(path) != head.get(path)
-            && !staged_as_written(index.get(path), head.get(path), expected_blob(&ws.root, path, data.as_deref())?)
-        {
-            Some("other content is staged for it in the index")
-        } else {
-            None
-        };
-        match why {
-            Some(w) => {
-                skipped.push(json!({"path": path, "why": w}));
-                // keep trying while the difference is still uncommitted
-                pending.insert(path.clone(), json!({"before": before, "after": after, "gap": gap}));
-            }
-            None => include.push((path.clone(), data)),
-        }
-    }
+    let Chosen { mut include, mut skipped, pending } = choose(&ws.root, &globs, in_git, latest)?;
     // the exported entry files: compared with the store, not the audit log
     skipped.extend(memory.skipped);
     if !memory.files.is_empty() {
