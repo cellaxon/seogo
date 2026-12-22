@@ -88,6 +88,11 @@ pub enum No {
 
 type Reply<T> = Sender<T>;
 
+/// A write with its place, on its way into the log.
+type Ordered = (u64, Box<Accept>, Reply<Result<u64, No>>);
+
+type Work = Box<dyn FnOnce(&Workspace, &Saver) + Send>;
+
 enum Msg {
     Accept {
         from: u64,
@@ -259,7 +264,7 @@ impl Saver {
         if !ws.set_saver(saver.clone()) {
             return Err("this process saves writes for the workspace already".into());
         }
-        let thread = |name: &str, f: Box<dyn FnOnce(&Workspace, &Saver) + Send>| {
+        let thread = |name: &str, f: Work| {
             let (ws, s) = (ws.clone(), saver.clone());
             std::thread::Builder::new().name(name.into()).spawn(move || f(&ws, &s)).map_err(|e| format!("{name}: {e}"))
         };
@@ -406,7 +411,7 @@ impl Saver {
     }
 
     /// Put writes in the log, show them, answer.
-    fn put(&self, ws: &Workspace, log: &mut Option<Log>, writes: Vec<(u64, Box<Accept>, Reply<Result<u64, No>>)>) {
+    fn put(&self, ws: &Workspace, log: &mut Option<Log>, writes: Vec<Ordered>) {
         let entries: Vec<Entry> = writes.iter().map(|(_, w, _)| Entry::Accept(w.clone())).collect();
         if entries.is_empty() {
             return;
@@ -859,6 +864,9 @@ enum Failed {
 /// Writes that change the same files, oldest first: saved together or not.
 type Group = Vec<Arc<Accept>>;
 
+/// What a write does to one file: (its place among the writes, before, after).
+type Step<'a> = (usize, Option<&'a str>, Option<&'a str>);
+
 fn whole(f: &FileOp) -> Option<(&str, Option<&str>, Option<&str>)> {
     match f {
         FileOp::Put { path, before, after } => Some((path, before.as_deref(), Some(after))),
@@ -1026,7 +1034,7 @@ impl<'a> Draft<'a> {
 /// They wait again, without the lines they added to lists: those may be there.
 fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>) -> HashSet<String> {
     let Some(booted) = booted else { return HashSet::new() };
-    let mut steps: BTreeMap<&str, Vec<(usize, Option<&str>, Option<&str>)>> = BTreeMap::new();
+    let mut steps: BTreeMap<&str, Vec<Step>> = BTreeMap::new();
     for (i, w) in c.writes.iter().enumerate() {
         for (path, before, after) in w.write.files.iter().filter_map(whole) {
             steps.entry(path).or_default().push((i, before, after));
