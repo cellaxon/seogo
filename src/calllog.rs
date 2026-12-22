@@ -100,6 +100,12 @@ pub fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// [`phase`] for a flush to disk: a write that was slow only because the disk
+/// was busy shows in this step.
+pub fn disk_sync<T>(f: impl FnOnce() -> T) -> T {
+    phase("disk.sync", f)
+}
+
 /// Start collecting steps on this thread.
 pub fn begin() {
     PHASES.with(|p| *p.borrow_mut() = Some(Vec::new()));

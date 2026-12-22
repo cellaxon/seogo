@@ -21,6 +21,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - The line is written after the answer, and a process that ended right then could lose it. The process now waits for
   its last lines (2 seconds at most). A running server answers as fast as before.
+- The new step `disk.sync` in the call log is the time a write spent flushing files to disk, so a write that was slow
+  only because the disk was busy can be told apart.
 
 ### The nightly commit and push no longer gets stuck
 
