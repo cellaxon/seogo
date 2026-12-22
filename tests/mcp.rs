@@ -942,4 +942,18 @@ fn wiki_create_and_update_take_the_new_arguments() {
     assert!(e.contains("\"code\":\"conflict\"") && e.contains(&format!("expect_sha={sha}")), "{e}");
     s.call("wiki_page_update", who(json!({"id": "Note", "text": "new", "body_only": true, "expect_sha": sha}))).unwrap();
     assert!(fx.read("wiki/pages/research/note.md").contains("kind: \"research\""));
+    // move: a non-ASCII folder (Korean, as escapes), with the current hash
+    let sha = s.call("wiki_page_get", json!({"id": "wiki/pages/research/note"})).unwrap()["sha256"].as_str().unwrap().to_string();
+    let dir = "business/\u{bd80}\u{b3d9}\u{c0b0}/2026";
+    let v = s.call("wiki_page_move", who(json!({"id": "wiki/pages/research/note", "dir": dir, "expect_sha": sha}))).unwrap();
+    let new = format!("wiki/pages/{dir}/note.md");
+    assert_eq!(v["path"], new.as_str(), "{v}");
+    assert!(fx.read(&new).contains("kind: \"research\"") && !fx.root().join("wiki/pages/research/note.md").exists());
+    let h = s.call("wiki_history", json!({"id": new})).unwrap();
+    let last = h["changes_by_seogo"].as_array().unwrap().last().cloned().unwrap();
+    assert_eq!(
+        (last["tool"].as_str(), last["actor"].as_str(), last["from"].as_str()),
+        (Some("wiki_page_move"), Some("a"), Some("wiki/pages/research/note.md")),
+        "{h}"
+    );
 }

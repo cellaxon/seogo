@@ -50,7 +50,7 @@ the ways described below.
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->
 
-<!-- seogo:agents begin id=tools v=2 -->
+<!-- seogo:agents begin id=tools v=3 -->
 ## seogo tools and write rights {#seogo-tools}
 
 - **Read**: `workspace_ping` (is the server up; loads nothing),
@@ -65,7 +65,8 @@ the ways described below.
 - **Resources**: `resource_register`, `resource_update`, `resource_delete`,
   `resource_list`, `resource_get`.
 - **Wiki**: `wiki_page_get`, `wiki_page_list`, `wiki_lint`, `wiki_history`,
-  `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`.
+  `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_move`,
+  `wiki_page_archive`.
 
 Arguments: the target is always `id` (several: `ids`), a body is `text`.
 Names and labels are for reading and finding only: write targets must be

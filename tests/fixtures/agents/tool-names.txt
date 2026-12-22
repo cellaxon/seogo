@@ -26,6 +26,7 @@ wiki_page_archive
 wiki_page_create
 wiki_page_get
 wiki_page_list
+wiki_page_move
 wiki_page_update
 workspace_check
 workspace_ping

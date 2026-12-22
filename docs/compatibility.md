@@ -60,6 +60,8 @@ Added after 0.2.0 (Unreleased; 0.2.0 refuses them):
 | `[[wiki.areas]]` | `seogo.toml` | yes |
 | `wiki_page_create` `area`, `dir`, `frontmatter` | MCP tool arguments | n/a |
 | `wiki_page_update` `expect_sha`, `body_only`, `refresh_updated` | MCP tool arguments | n/a |
+| `wiki_page_move` | MCP tool | n/a |
+| `wiki_page_move` in `[permissions] confirm` | `seogo.toml` | yes |
 
 A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server

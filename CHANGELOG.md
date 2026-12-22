@@ -21,6 +21,18 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   it was read; the `conflict` error's hint names the current sha256) and
   `body_only` (keeps the front matter, replaces the body).
 - `wiki_page_get` answers `sha256`, `area` and `read_only`.
+- `wiki_page_move` moves a page to another folder (`dir` under the page
+  folder, or `area`), keeping its file name unless `slug` is given. It
+  takes `expect_sha`, refuses read-only areas at either end, rewrites the
+  `[[...]]` and Markdown links that reach the page (and the moved page's
+  own relative links), regenerates the index and logs
+  `move [title](new) from <old path> (by <actor>, room <room>)`. Folder
+  names may be non-ASCII. The audit entry names both paths, and
+  `wiki_history` follows the page back through its moves (`paths`).
+  `wiki_page_move` can be listed in `[permissions] confirm`.
+  The AGENTS.md template's `tools` section (now v3) names it; `seogo
+  doctor` reports an untouched v2 section as behind and `seogo setup
+  --apply` updates it.
 
 ### Changed
 
@@ -45,6 +57,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- `wiki_page_create` added `# <title>` above a body that already started
+  with an H1, so the page had two. Now a body that starts with an H1
+  (after blank lines) keeps it and no second one is added; when it differs
+  from `title`, the answer says so (`h1`, `notice`). `wiki_page_update`
+  with `body_only` keeps the page's current H1 when the new body has none.
 - Two sections of one file with the same id (the same `{#anchor}`, or the
   same title without an anchor) were merged into one node, and reads showed
   only the first body. Now the first section keeps the id and every later

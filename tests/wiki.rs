@@ -331,3 +331,192 @@ fn body_only_keeps_the_front_matter() {
     wiki::page_update_with(&fx.ws, "Gamma", &e, &opts(&c)).unwrap();
     assert_eq!(fx.read("wiki/pages/gamma.md"), "# Gamma\n\nnew\n");
 }
+
+// ------------------------------------------------------------------ one H1 per page
+
+fn h1_count(t: &str) -> usize {
+    t.lines().filter(|l| l.starts_with("# ")).count()
+}
+
+#[test]
+fn create_keeps_a_body_h1_instead_of_adding_a_second() {
+    let fx = common::fixture();
+    let c = common::hr();
+    // a body with its own H1 that differs from the title: kept, and the answer says so
+    let p = wiki::NewPage { title: "Short title", body: "\n\n# The Long Heading\n\nText.", slug: Some("own-h1"), ..Default::default() };
+    let v = wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap();
+    let t = fx.read("wiki/pages/own-h1.md");
+    assert_eq!(h1_count(&t), 1, "{t}");
+    assert!(t.contains("---\n\n# The Long Heading\n\nText.\n") && !t.contains("# Short title"), "{t}");
+    assert!(t.contains("title: \"Short title\""), "{t}");
+    assert_eq!(v["h1"], "The Long Heading", "{v}");
+    assert!(v["notice"].as_str().unwrap().contains("The Long Heading"), "{v}");
+    // the same heading as the title: no notice
+    let p = wiki::NewPage { title: "Same", body: "# Same\n\nx", slug: Some("same"), ..Default::default() };
+    let v = wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap();
+    assert_eq!(h1_count(&fx.read("wiki/pages/same.md")), 1);
+    assert!(v.get("notice").is_none(), "{v}");
+    // a body starting with an H2 (or text) still gets the title as H1
+    let p = wiki::NewPage { title: "Sub", body: "## Part\n\nx", slug: Some("sub"), ..Default::default() };
+    let v = wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap();
+    assert!(fx.read("wiki/pages/sub.md").contains("---\n\n# Sub\n\n## Part\n"), "{}", fx.read("wiki/pages/sub.md"));
+    assert!(v.get("h1").is_none(), "{v}");
+    // a dry run shows the same single-H1 text
+    let p = wiki::NewPage { title: "Dry", body: "# Dry heading\n\nx", slug: Some("dry"), ..Default::default() };
+    let v = wiki::page_create_with(&fx.ws, &p, &wiki::WriteOpts { caller: &c, dry_run: true, confirm: None }).unwrap();
+    let d = v["files"].as_array().unwrap().iter().find(|f| f["path"] == "wiki/pages/dry.md").unwrap()["diff"].as_str().unwrap().to_string();
+    assert_eq!(d.lines().filter(|l| l.starts_with("+# ")).count(), 1, "{d}");
+}
+
+#[test]
+fn body_only_keeps_one_h1() {
+    let fx = common::fixture();
+    let c = common::hr();
+    fx.write("wiki/pages/beta.md", "---\ntitle: Beta\nupdated: 2000-01-01\n---\n\n# Beta\n\nOld body.\n");
+    // no H1 in the new body: the page keeps its heading
+    let mut e = wiki::PageEdit::new("New body only.");
+    e.body_only = true;
+    let v = wiki::page_update_with(&fx.ws, "Beta", &e, &opts(&c)).unwrap();
+    let t = fx.read("wiki/pages/beta.md");
+    assert!(t.ends_with("---\n\n# Beta\n\nNew body only.\n"), "{t}");
+    assert_eq!(v["h1"], "Beta", "{v}");
+    // its own H1 replaces the old one (one H1), and a differing one is mentioned
+    let mut e = wiki::PageEdit::new("# Beta Renamed\n\nText.\n");
+    e.body_only = true;
+    let v = wiki::page_update_with(&fx.ws, "Beta", &e, &opts(&c)).unwrap();
+    let t = fx.read("wiki/pages/beta.md");
+    assert_eq!(h1_count(&t), 1, "{t}");
+    assert!(t.ends_with("---\n\n# Beta Renamed\n\nText.\n"), "{t}");
+    assert!(v["notice"].as_str().unwrap().contains("differs"), "{v}");
+}
+
+// ------------------------------------------------------------------ move
+
+/// "business/<Korean>/2026": real estate in Korean, written as escapes so
+/// the test source stays ASCII.
+const KR: &str = "\u{bd80}\u{b3d9}\u{c0b0}";
+
+#[test]
+fn move_to_a_non_ascii_folder_rewrites_links_index_log_and_history() {
+    let fx = common::fixture();
+    let c = common::hr();
+    // a page created at the top of page_dir, then edited by seogo
+    let p = wiki::NewPage {
+        title: "Review",
+        body: "See [Alpha](alpha.md#top), [[beta]] and [self](20261222_review.md).",
+        slug: Some("20261222_review"),
+        ..Default::default()
+    };
+    wiki::page_create_with(&fx.ws, &p, &opts(&c)).unwrap();
+    fx.write(
+        "wiki/pages/alpha.md",
+        &format!(
+            "{}\nLinks: [review](20261222_review.md) and [[wiki/pages/20261222_review]] and [[Review|the review]].\n\n```\n[keep](20261222_review.md)\n```\n",
+            fx.read("wiki/pages/alpha.md")
+        ),
+    );
+    let sha = wiki::page_get(&fx.ws, "wiki/pages/20261222_review").unwrap()["sha256"].as_str().unwrap().to_string();
+    let dir = format!("business/{KR}/2026");
+    let m = wiki::PageMove { dir: Some(&dir), expect_sha: Some(&sha), ..Default::default() };
+    let v = wiki::page_move(&fx.ws, "wiki/pages/20261222_review", &m, &opts(&c)).unwrap();
+    let new = format!("wiki/pages/business/{KR}/2026/20261222_review.md");
+    assert_eq!(v["path"], new.as_str(), "{v}");
+    assert_eq!(v["from"], "wiki/pages/20261222_review.md");
+    assert!(!fx.root().join("wiki/pages/20261222_review.md").exists());
+    // the moved page's own relative links follow it
+    let t = fx.read(&new);
+    assert!(t.contains("[Alpha](../../../alpha.md#top)") && t.contains("[[beta]]") && t.contains("[self](20261222_review.md)"), "{t}");
+    // links to it are rewritten; code blocks and title links stay as they are
+    let a = fx.read("wiki/pages/alpha.md");
+    assert!(a.contains(&format!("[review](business/{KR}/2026/20261222_review.md)")), "{a}");
+    assert!(a.contains(&format!("[[wiki/pages/business/{KR}/2026/20261222_review]]")), "{a}");
+    assert!(a.contains("[[Review|the review]]") && a.contains("```\n[keep](20261222_review.md)\n```"), "{a}");
+    // index and log
+    let idx = fx.read("wiki/index.md");
+    assert!(idx.contains(&format!("- [Review](pages/business/{KR}/2026/20261222_review.md)")) && !idx.contains("(pages/20261222_review.md)"), "{idx}");
+    let log = fx.read("wiki/log.md");
+    assert!(
+        log.contains(&format!("move [Review](pages/business/{KR}/2026/20261222_review.md) from `wiki/pages/20261222_review.md` (by tester, room HR)")),
+        "{log}"
+    );
+    assert!(log.contains(&format!("create [Review](pages/business/{KR}/2026/20261222_review.md)")), "older log lines point to the new path: {log}");
+    // nothing new is broken: only the fixture's own missing page
+    let lint = wiki::lint_ws(&fx.ws, 100).unwrap();
+    assert_eq!(lint["broken_links"]["count"], 1, "{lint}");
+    // the page resolves by its new path, keeps its backlinks, and its history goes back through the move
+    let g = wiki::page_get(&fx.ws, &new).unwrap();
+    assert!(g["backlinks"].as_array().unwrap().iter().any(|b| b == "wiki/pages/alpha.md"), "{g}");
+    let h = wiki::history(&fx.ws, &new).unwrap();
+    let tools: Vec<&str> = h["changes_by_seogo"].as_array().unwrap().iter().map(|x| x["tool"].as_str().unwrap()).collect();
+    assert_eq!(tools, vec!["wiki_page_create", "wiki_page_move"], "{h}");
+    assert_eq!(h["changes_by_seogo"][1]["from"], "wiki/pages/20261222_review.md");
+    assert_eq!(h["changes_by_seogo"][1]["room"], "HR");
+    assert_eq!(h["paths"], serde_json::json!([new, "wiki/pages/20261222_review.md"]));
+    // and it can move again, back to the top with a new file name
+    let m = wiki::PageMove { slug: Some("review"), ..Default::default() };
+    let v = wiki::page_move(&fx.ws, &new, &m, &opts(&c)).unwrap();
+    assert_eq!(v["path"], "wiki/pages/review.md");
+    let a = fx.read("wiki/pages/alpha.md");
+    assert!(a.contains("[review](review.md)") && a.contains("[[wiki/pages/review]]"), "{a}");
+    assert_eq!(wiki::history(&fx.ws, "wiki/pages/review").unwrap()["changes_by_seogo"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn move_renames_stem_links_and_refuses_bad_moves() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let o = opts(&c);
+    // alpha links to beta by its file name: a new slug rewrites it
+    let m = wiki::PageMove { slug: Some("beta-two"), dir: Some("archive"), ..Default::default() };
+    wiki::page_move(&fx.ws, "wiki/pages/beta", &m, &o).unwrap();
+    assert!(fx.read("wiki/pages/alpha.md").contains("See [[beta-two]] and"), "{}", fx.read("wiki/pages/alpha.md"));
+    assert!(fx.read("wiki/pages/archive/beta-two.md").contains("Back to [[Alpha]]"));
+    // refusals change nothing
+    let before = fx.read("wiki/pages/gamma.md");
+    let none = wiki::PageMove::default();
+    assert!(wiki::page_move(&fx.ws, "Gamma", &none, &o).unwrap_err().contains("give dir"));
+    let m = wiki::PageMove { dir: Some("x"), expect_sha: Some("00"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap_err().starts_with("conflict:"));
+    let m = wiki::PageMove { dir: Some("../out"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap_err().contains("plain relative folder"));
+    let m = wiki::PageMove { slug: Some("alpha"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap_err().contains("already exists"));
+    let m = wiki::PageMove { slug: Some("gamma"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap_err().contains("already there"));
+    let m = wiki::PageMove { slug: Some("GAMMA"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap_err().contains("letter case"));
+    let m = wiki::PageMove { dir: Some("y"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "wiki/index", &m, &o).is_err());
+    assert_eq!(fx.read("wiki/pages/gamma.md"), before);
+    // a dry run writes nothing
+    let m = wiki::PageMove { dir: Some("z"), ..Default::default() };
+    let v = wiki::page_move(&fx.ws, "Gamma", &m, &wiki::WriteOpts { caller: &c, dry_run: true, confirm: None }).unwrap();
+    assert_eq!(v["dry_run"], true);
+    assert!(fx.root().join("wiki/pages/gamma.md").exists() && !fx.root().join("wiki/pages/z").exists());
+}
+
+#[test]
+fn move_honours_read_only_areas() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let o = opts(&c);
+    fx.write("wiki/locked/note.md", "---\ntitle: Note\n---\n\n# Note\n\nSee [gamma](../pages/gamma.md).\n");
+    fx.write("wiki/pages/delta.md", "# Delta\n\nx\n");
+    add_areas(
+        &fx,
+        "pages = [\"wiki/**/*.md\"]",
+        &format!("[[wiki.areas]]\npath = \"wiki/locked\"\nread_only = true\n\n[[wiki.areas]]\npath = \"wiki/{KR}\"\n"),
+    );
+    // out of, or into, a read-only area: refused
+    let m = wiki::PageMove { dir: Some("x"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "wiki/locked/note", &m, &o).unwrap_err().contains("read-only"));
+    let m = wiki::PageMove { area: Some("wiki/locked"), ..Default::default() };
+    assert!(wiki::page_move(&fx.ws, "Delta", &m, &o).unwrap_err().contains("read-only"));
+    assert!(!fx.root().join("wiki/locked/delta.md").exists());
+    // a read-only page that links to the moved page is left as it is and named
+    let m = wiki::PageMove { area: Some(&format!("wiki/{KR}")), ..Default::default() };
+    let v = wiki::page_move(&fx.ws, "Gamma", &m, &o).unwrap();
+    assert_eq!(v["path"], format!("wiki/{KR}/gamma.md").as_str(), "{v}");
+    assert_eq!(v["links_not_updated"], serde_json::json!(["wiki/locked/note.md"]), "{v}");
+    assert!(fx.read("wiki/locked/note.md").contains("(../pages/gamma.md)"));
+}

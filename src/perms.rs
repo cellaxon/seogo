@@ -234,6 +234,7 @@ pub const GATES: &[&str] = &[
     "wiki_page_create",
     "wiki_page_update",
     "wiki_page_archive",
+    "wiki_page_move",
 ];
 
 /// Gate names from before the tool rename; still accepted (`seogo check` warns).

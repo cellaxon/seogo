@@ -340,7 +340,7 @@ docs and memories.
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries (under a lock next to the file). A path inside the workspace is refused when the config loads, and a file that does not parse or holds a value that is not a token is never rewritten. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:
@@ -462,7 +462,14 @@ Page writes (see [DESIGN.md section 5](DESIGN.md#5-wiki-layer)):
 numbers, booleans or lists of those; `title` and `updated` are set by seogo).
 `wiki_page_update` takes `expect_sha` (the `sha256` from `wiki_page_get`),
 `body_only` (keep the front matter) and `refresh_updated` (default `true`:
-front matter `updated` becomes today).
+front matter `updated` becomes today). A page has one H1: `wiki_page_create`
+adds `# <title>` only when the body does not start with an H1, and a
+`body_only` body without an H1 keeps the page's current one.
+`wiki_page_move` moves a page to `dir` (under the page_dir) or `area`,
+keeping its file name unless `slug` is given; it takes `expect_sha`,
+refuses read-only areas, rewrites the wiki and Markdown links that reach
+the page (and the moved page's own relative links), regenerates the index
+and logs `move ... from <old path> (by <actor>, room <room>)`.
 
 ### `[server]`
 

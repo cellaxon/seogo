@@ -1,5 +1,6 @@
 //! LLM wiki layer: pages are Markdown files; links, backlinks, index, log,
-//! lint and history are derived. Existing pages are never moved.
+//! lint and history are derived. A page moves only through `wiki_page_move`,
+//! which rewrites the links to it.
 
 use crate::config::{Config, WikiConfig};
 use crate::graph::{Doc, Graph, push_node};
@@ -509,6 +510,26 @@ fn one_line(what: &str, s: &str) -> Result<(), String> {
     if s.contains(['\n', '\r']) { Err(format!("{what} must be a single line")) } else { Ok(()) }
 }
 
+/// Text after a leading front matter block (the whole text when there is none).
+fn after_frontmatter(text: &str) -> &str {
+    if let Some(rest) = text.strip_prefix("---\n")
+        && let Some(end) = rest.find("\n---")
+    {
+        let tail = &rest[end + 4..];
+        return tail.split_once('\n').map(|(_, b)| b).unwrap_or("");
+    }
+    text
+}
+
+/// The H1 a body starts with (`# Title`, after blank lines and front matter).
+fn leading_h1(body: &str) -> Option<String> {
+    let first = after_frontmatter(body).lines().find(|l| !l.trim().is_empty())?;
+    let t = first.trim_end().strip_prefix("# ")?;
+    // closing hashes are not part of the heading (`# Title #`)
+    let t = t.trim_end_matches('#').trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
 /// Set (or replace) keys in a page's frontmatter, adding one if missing.
 /// A key that is already there keeps its place.
 fn set_frontmatter(text: &str, keys: &[(&str, String)]) -> String {
@@ -542,13 +563,13 @@ pub struct WriteOpts<'a> {
     pub confirm: Option<&'a str>,
 }
 
-fn run(ws: &Workspace, cfg: &Config, plan: Plan, o: &WriteOpts, tool: &str, target: String) -> Result<Value, String> {
+fn run(ws: &Workspace, cfg: &Config, plan: Plan, o: &WriteOpts, tool: &str, targets: Vec<String>) -> Result<Value, String> {
     // the global switch applies to the wiki too ([wiki] read_only and the areas are checked by each tool)
     if !cfg.write.enabled {
         return Err("writes are disabled ([write] enabled = false)".into());
     }
     let wo = crate::write::Opts { caller: o.caller, tool, dry_run: o.dry_run, confirm: o.confirm, date: None };
-    crate::write::finish(ws, cfg, plan, &wo, tool, vec![target], None)
+    crate::write::finish(ws, cfg, plan, &wo, tool, targets, None)
 }
 
 /// A page to create (`wiki_page_create`).
@@ -574,30 +595,10 @@ pub fn page_create_with(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Va
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     let title = p.title;
-    let base = match p.area {
-        Some(a) => {
-            let a = a.trim_end_matches('/');
-            let Some(area) = w.areas.iter().find(|x| x.path == a) else {
-                let known: Vec<&str> = w.areas.iter().map(|x| x.path.as_str()).collect();
-                return Err(format!("no wiki area {a:?} (areas: {})", if known.is_empty() { "none".into() } else { known.join(", ") }));
-            };
-            area.page_dir.clone().unwrap_or_else(|| area.path.clone())
-        }
-        None => w.page_dir.clone().ok_or("[wiki] page_dir is not set; pages cannot be created (or give `area`)")?,
-    };
-    let base = base.trim_end_matches('/').to_string();
-    let folder = match p.dir.map(|d| d.trim_end_matches('/')).filter(|d| !d.is_empty()) {
-        Some(d) => {
-            crate::config::check_rel_dir(&format!("dir {d:?}"), d)?;
-            format!("{base}/{d}")
-        }
-        None => base,
-    };
+    let folder = target_folder(&w, p.area, p.dir)?;
     one_line("title", title)?;
     let slug = p.slug.map(String::from).unwrap_or_else(|| slugify(title));
-    if slug.is_empty() || slug.contains(['/', '\\', '.']) {
-        return Err("invalid slug".into());
-    }
+    check_slug(&slug)?;
     let path = format!("{folder}/{slug}.md");
     writable(&w, &path)?;
     if !is_page_path(&w, &path)? {
@@ -614,13 +615,27 @@ pub fn page_create_with(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Va
     let today = util::today(s.cfg.settings.utc_offset_hours);
     let mut head = vec![format!("title: {}", yaml_str(title)), format!("updated: {today}")];
     head.extend(extra);
-    let text = format!("---\n{}\n---\n\n# {title}\n\n{}\n", head.join("\n"), util::normalize_newlines(p.body).trim_end());
+    let body = util::normalize_newlines(p.body);
+    let body = body.trim_start_matches('\n').trim_end();
+    // a body that already starts with an H1 keeps it: the page gets one H1
+    let own_h1 = leading_h1(body);
+    let text = match &own_h1 {
+        Some(_) => format!("---\n{}\n---\n\n{body}\n", head.join("\n")),
+        None => format!("---\n{}\n---\n\n# {title}\n\n{body}\n", head.join("\n")),
+    };
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(text.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title.to_string())], &[])?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "create", (title, &path), "")?;
-    let mut r = run(ws, &s.cfg, plan, o, "wiki_page_create", path.clone())?;
+    let mut r = run(ws, &s.cfg, plan, o, "wiki_page_create", vec![path.clone()])?;
     r["path"] = json!(path);
+    if let Some(h) = own_h1 {
+        if util::norm(&h) != util::norm(title) {
+            r["notice"] =
+                json!(format!("the body starts with its own H1 {h:?}: kept as the page heading, no `# {title}` added (front matter title is {title:?})"));
+        }
+        r["h1"] = json!(h);
+    }
     Ok(r)
 }
 
@@ -658,22 +673,25 @@ pub fn page_update_with(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) 
     }
     // the file as it is now (the same text wiki_page_get hashes)
     let current = util::read_text(&ws.root.join(&path))?;
-    if let Some(want) = e.expect_sha {
-        let have = txn::sha256(current.as_bytes());
-        let want = want.trim().trim_start_matches("sha256:").to_ascii_lowercase();
-        if want != have {
-            return Err(format!("conflict: {path} changed since it was read (expect_sha {want}, current sha256 {have})"));
-        }
-    }
+    expect_sha(&path, &current, e.expect_sha)?;
     let given = util::normalize_newlines(e.text);
+    let mut kept_h1: Option<String> = None;
     let mut new = if e.body_only {
         if given.starts_with("---\n") {
             return Err("body_only takes the body without front matter; leave body_only out to replace the whole page".into());
         }
         let body = given.trim_start_matches('\n');
+        // the page keeps one H1: the body's own, or else the one it has now
+        let body = match (leading_h1(body), leading_h1(&current)) {
+            (None, Some(h)) if !body.trim().is_empty() => {
+                kept_h1 = Some(h.clone());
+                format!("# {h}\n\n{body}")
+            }
+            _ => body.to_string(),
+        };
         match crate::graph::frontmatter(&current) {
             Some(fm) => format!("---\n{fm}---\n\n{body}"),
-            None => body.to_string(),
+            None => body,
         }
     } else {
         given
@@ -687,10 +705,23 @@ pub fn page_update_with(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) 
     crate::tools::refuse_secrets(&new, &s.cfg.settings)?;
     let mut plan = Plan::default();
     let title = title_of(&new, &n.get_str("_stem"));
+    // a body_only H1 that differs from the front matter title is worth a word
+    let differs = match (e.body_only, leading_h1(&new), front_field(&new, "title")) {
+        (true, Some(h), Some(t)) if kept_h1.is_none() && util::norm(&h) != util::norm(&t) => Some((h, t)),
+        _ => None,
+    };
     plan.put(&ws.root, &path, Some(new.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title)], &[])?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "update", (&n.label, &path), "")?;
-    run(ws, &s.cfg, plan, o, "wiki_page_update", path)
+    let mut r = run(ws, &s.cfg, plan, o, "wiki_page_update", vec![path])?;
+    if let Some(h) = kept_h1 {
+        r["h1"] = json!(h);
+        r["notice"] = json!("the body has no H1, so the page keeps its heading; start the body with `# ...` to change it");
+    } else if let Some((h, t)) = differs {
+        r["h1"] = json!(h);
+        r["notice"] = json!(format!("the body's H1 {h:?} differs from the front matter title {t:?}"));
+    }
+    Ok(r)
 }
 
 /// Archive a page: it gets `status: archived` frontmatter and leaves the index.
@@ -714,7 +745,267 @@ pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> R
     plan.put(&ws.root, &path, Some(new.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[], std::slice::from_ref(&path))?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "archive", (&n.label, &path), &format!(": {reason}"))?;
-    run(ws, &s.cfg, plan, o, "wiki_page_archive", path)
+    run(ws, &s.cfg, plan, o, "wiki_page_archive", vec![path])
+}
+
+/// Where to move a page (`wiki_page_move`).
+#[derive(Default)]
+pub struct PageMove<'a> {
+    /// A `[[wiki.areas]]` path: the page goes under that area's page_dir.
+    pub area: Option<&'a str>,
+    /// Subfolder under the page_dir (`a/b`); none = the page_dir itself.
+    pub dir: Option<&'a str>,
+    /// New file name without `.md`; default: the current one.
+    pub slug: Option<&'a str>,
+    /// Refuse unless the page's current sha256 (from wiki_page_get) is this.
+    pub expect_sha: Option<&'a str>,
+}
+
+/// The folder a page goes to: the area's page_dir (or `[wiki] page_dir`),
+/// plus `dir`.
+fn target_folder(w: &WikiConfig, area: Option<&str>, dir: Option<&str>) -> Result<String, String> {
+    let base = match area {
+        Some(a) => {
+            let a = a.trim_end_matches('/');
+            let Some(area) = w.areas.iter().find(|x| x.path == a) else {
+                let known: Vec<&str> = w.areas.iter().map(|x| x.path.as_str()).collect();
+                return Err(format!("no wiki area {a:?} (areas: {})", if known.is_empty() { "none".into() } else { known.join(", ") }));
+            };
+            area.page_dir.clone().unwrap_or_else(|| area.path.clone())
+        }
+        None => w.page_dir.clone().ok_or("[wiki] page_dir is not set; give `area`")?,
+    };
+    let base = base.trim_end_matches('/').to_string();
+    match dir.map(|d| d.trim_end_matches('/')).filter(|d| !d.is_empty()) {
+        Some(d) => {
+            crate::config::check_rel_dir(&format!("dir {d:?}"), d)?;
+            Ok(format!("{base}/{d}"))
+        }
+        None => Ok(base),
+    }
+}
+
+fn check_slug(slug: &str) -> Result<(), String> {
+    if slug.is_empty() || slug.contains(['/', '\\', '.', '\n', '\r']) { Err("invalid slug".into()) } else { Ok(()) }
+}
+
+fn expect_sha(path: &str, current: &str, want: Option<&str>) -> Result<(), String> {
+    if let Some(want) = want {
+        let have = txn::sha256(current.as_bytes());
+        let want = want.trim().trim_start_matches("sha256:").to_ascii_lowercase();
+        if want != have {
+            return Err(format!("conflict: {path} changed since it was read (expect_sha {want}, current sha256 {have})"));
+        }
+    }
+    Ok(())
+}
+
+fn dir_of(path: &str) -> &str {
+    path.rsplit_once('/').map(|(d, _)| d).unwrap_or("")
+}
+
+/// A page being moved from `old` to `new` (paths with `.md`).
+struct Moved<'a> {
+    old: &'a str,
+    new: &'a str,
+    /// The page's index in the graph.
+    node: usize,
+    /// The new stem when the slug changes and `[[new-stem]]` names only this page.
+    new_stem_link: Option<String>,
+}
+
+/// Rewrite the links of one file (`at` = its path before, `at_new` = after)
+/// so they still reach the moved page, and so relative links of the moved
+/// page itself still reach their targets. Code blocks are left alone.
+fn rewrite_links(text: &str, at: &str, at_new: &str, r: &Resolver, m: &Moved) -> String {
+    let (dir_old, dir_new) = (dir_of(at), dir_of(at_new));
+    let mut out = String::with_capacity(text.len());
+    let mut in_code = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            out.push_str(line);
+            continue;
+        }
+        if in_code {
+            out.push_str(line);
+            continue;
+        }
+        // (start, end, replacement) of the link targets to change on this line
+        let mut edits: Vec<(usize, usize, String)> = Vec::new();
+        for c in wikilink_re().captures_iter(line) {
+            let g = c.get(1).unwrap();
+            let t = g.as_str().trim();
+            if resolve_link(None, r, at, t, true) != Ok(Some(m.node)) {
+                continue;
+            }
+            let rep = if t == m.old {
+                Some(m.new.to_string())
+            } else if t == page_id(m.old) {
+                Some(page_id(m.new))
+            } else if !r.by_path.contains_key(&format!("{t}.md")) && util::norm(t) == util::norm(&stem_of(m.old)) && stem_of(m.old) != stem_of(m.new) {
+                // found by its file name, which changes
+                Some(m.new_stem_link.clone().unwrap_or_else(|| page_id(m.new)))
+            } else {
+                None
+            };
+            if let Some(rep) = rep {
+                edits.push((g.start(), g.end(), rep));
+            }
+        }
+        for c in mdlink_re().captures_iter(line) {
+            let g = c.get(1).unwrap();
+            let raw = g.as_str();
+            let angle = raw.starts_with('<') && raw.ends_with('>') && raw.len() >= 2;
+            let inner = if angle { &raw[1..raw.len() - 1] } else { raw };
+            if inner.starts_with('#') || inner.contains("://") || inner.starts_with("mailto:") {
+                continue;
+            }
+            let (target, anchor) = match inner.split_once('#') {
+                Some((t, a)) => (t, Some(a)),
+                None => (inner, None),
+            };
+            if target.is_empty() {
+                continue;
+            }
+            let abs = join_rel(dir_old, &pct_decode(target));
+            if abs.starts_with("..") {
+                continue;
+            }
+            let abs_new = if abs == m.old { m.new.to_string() } else { abs.clone() };
+            let rooted = target.starts_with('/');
+            if abs_new == abs && (dir_old == dir_new || rooted) {
+                continue;
+            }
+            let mut link = if rooted { format!("/{abs_new}") } else { relative(dir_new, &abs_new) };
+            if let Some(a) = anchor {
+                link = format!("{link}#{a}");
+            }
+            if angle {
+                link = format!("<{link}>");
+            }
+            if link != raw {
+                edits.push((g.start(), g.end(), link));
+            }
+        }
+        if edits.is_empty() {
+            out.push_str(line);
+            continue;
+        }
+        edits.sort_by_key(|e| e.0);
+        let mut pos = 0;
+        for (a, b, rep) in edits {
+            if a < pos {
+                continue;
+            }
+            out.push_str(&line[pos..a]);
+            out.push_str(&rep);
+            pos = b;
+        }
+        out.push_str(&line[pos..]);
+    }
+    out
+}
+
+fn stem_of(path: &str) -> String {
+    page_id(path).rsplit('/').next().unwrap_or("").to_string()
+}
+
+/// Move a page to another folder (and/or file name). The links that reach it
+/// are rewritten, the index is regenerated and the log says where it came
+/// from; the audit entry names both paths, so `wiki_history` follows it.
+pub fn page_move(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
+    if mv.area.is_none() && mv.dir.is_none() && mv.slug.is_none() {
+        return Err("give dir, area or slug: where the page goes".into());
+    }
+    let i = page_index(&s, &w, key)?;
+    let n = &s.graph.nodes[i];
+    let old = n.get_str("_path");
+    if w.index.as_ref() == Some(&old) || w.log.as_ref() == Some(&old) {
+        return Err("the index and log pages are maintained by seogo".into());
+    }
+    writable(&w, &old)?;
+    let current = util::read_text(&ws.root.join(&old))?;
+    expect_sha(&old, &current, mv.expect_sha)?;
+    let folder = target_folder(&w, mv.area, mv.dir)?;
+    let slug = mv.slug.map(|x| x.trim().to_string()).unwrap_or_else(|| stem_of(&old));
+    check_slug(&slug)?;
+    let new = format!("{folder}/{slug}.md");
+    if new == old {
+        return Err(format!("{old} is already there"));
+    }
+    writable(&w, &new)?;
+    if !is_page_path(&w, &new)? {
+        return Err(format!("{new} is not matched by [wiki] pages, so it would not be a wiki page: use another dir or widen pages"));
+    }
+    if w.index.as_ref() == Some(&new) || w.log.as_ref() == Some(&new) {
+        return Err("the index and log pages are maintained by seogo".into());
+    }
+    // a case-only rename is the same file on Windows and macOS: refuse it
+    // rather than write and delete one file in the same transaction
+    if new.to_lowercase() == old.to_lowercase() {
+        return Err(format!("{new} differs from {old} only in letter case; move it elsewhere first"));
+    }
+    if Plan::read(&ws.root, &new)?.is_some() {
+        return Err(format!("{new} already exists"));
+    }
+    let r = resolver(&s.graph, &w);
+    let new_stem = stem_of(&new);
+    let others_with_stem = r.by_stem.get(&util::norm(&new_stem)).is_some_and(|v| v.iter().any(|j| *j != i));
+    let m = Moved { old: &old, new: &new, node: i, new_stem_link: (!others_with_stem).then(|| new_stem.clone()) };
+
+    let mut plan = Plan::default();
+    let mut updated: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    // the moved page itself (its relative links follow it)
+    let moved_text = rewrite_links(&current, &old, &new, &r, &m);
+    if moved_text != current {
+        updated.push(new.clone());
+    }
+    plan.put(&ws.root, &old, None)?;
+    plan.put(&ws.root, &new, Some(moved_text.into_bytes()))?;
+    // every other page that links to it, and the log (the index is regenerated)
+    let mut files: Vec<String> = s.graph.of_type(&w.node_type).map(|(_, x)| x.get_str("_path")).filter(|p| *p != old && w.index.as_ref() != Some(p)).collect();
+    if let Some(log) = &w.log
+        && !files.contains(log)
+    {
+        files.push(log.clone());
+    }
+    for p in files {
+        let Some(bytes) = Plan::read(&ws.root, &p)? else { continue };
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let fixed = rewrite_links(&text, &p, &p, &r, &m);
+        if fixed == text {
+            continue;
+        }
+        if w.log.as_ref() != Some(&p) && writable(&w, &p).is_err() {
+            skipped.push(p);
+            continue;
+        }
+        plan.put(&ws.root, &p, Some(fixed.into_bytes()))?;
+        updated.push(p);
+    }
+    let active = n.get_str("status") == "active";
+    let extra = if active { vec![(new.clone(), n.label.clone())] } else { Vec::new() };
+    regenerate_index(&s, &w, &mut plan, &ws.root, &extra, std::slice::from_ref(&old))?;
+    let who = [("by", o.caller.actor.as_str()), ("room", o.caller.room.as_str())]
+        .iter()
+        .filter(|(_, v)| !v.trim().is_empty())
+        .map(|(k, v)| format!("{k} {}", v.replace(['\n', '\r', '`'], " ")))
+        .collect::<Vec<_>>();
+    let who = if who.is_empty() { String::new() } else { format!(" ({})", who.join(", ")) };
+    log_line(&mut plan, &w, &ws.root, &s.cfg, "move", (&n.label, &new), &format!(" from `{old}`{who}"))?;
+    let mut out = run(ws, &s.cfg, plan, o, "wiki_page_move", vec![new.clone(), old.clone()])?;
+    out["path"] = json!(new);
+    out["from"] = json!(old);
+    out["links_updated"] = json!(updated);
+    if !skipped.is_empty() {
+        out["notice"] = json!(format!("these read-only pages still link to the old path: {}", skipped.join(", ")));
+        out["links_not_updated"] = json!(skipped);
+    }
+    Ok(out)
 }
 
 /// Ingest a raw source (text) into raw_dir and create a summary page stub.
@@ -738,7 +1029,7 @@ pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&st
     let header = source_url.map(|u| format!("source: {}\n", yaml_str(u))).unwrap_or_default();
     plan.put(&ws.root, &raw_path, Some(format!("---\ntitle: {}\ningested: {today}\n{header}---\n\n{}\n", yaml_str(title), content.trim_end()).into_bytes()))?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "ingest", (title, &raw_path), "")?;
-    let mut r = run(ws, &s.cfg, plan, o, "wiki_ingest", raw_path.clone())?;
+    let mut r = run(ws, &s.cfg, plan, o, "wiki_ingest", vec![raw_path.clone()])?;
     r["raw_path"] = json!(raw_path);
     r["next"] = json!("summarise the source into new or existing pages with page_create/page_update and link back to the raw file");
     Ok(r)
@@ -752,15 +1043,30 @@ pub fn history(ws: &Workspace, key: &str) -> Result<Value, String> {
     let path = s.graph.nodes[i].get_str("_path");
     let audit = ws.root.join(&s.cfg.write.audit_log);
     let text = std::fs::read_to_string(&audit).unwrap_or_default();
+    // newest first, so a move switches to the path the page had before it
     let mut out = Vec::new();
-    for l in text.lines() {
+    let mut at = path.clone();
+    let mut paths = vec![path.clone()];
+    for l in text.lines().rev() {
         let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
-        if v["files"].as_array().is_some_and(|f| f.iter().any(|x| value_str(&x["path"]) == path)) {
-            out.push(json!({"time": v["time"], "actor": v["actor"], "room": v["room"], "tool": v["tool"]}));
+        if !v["files"].as_array().is_some_and(|f| f.iter().any(|x| value_str(&x["path"]) == at)) {
+            continue;
         }
+        let mut e = json!({"time": v["time"], "actor": v["actor"], "room": v["room"], "tool": v["tool"]});
+        if v["tool"] == "wiki_page_move"
+            && value_str(&v["targets"][0]) == at
+            && let Some(from) = v["targets"][1].as_str()
+        {
+            e["from"] = json!(from);
+            e["to"] = json!(at);
+            at = from.to_string();
+            paths.push(at.clone());
+        }
+        out.push(e);
     }
+    out.reverse();
     let n = &s.graph.nodes[i];
     Ok(
-        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| txn::sha256(d.text.as_bytes())), "changes_by_seogo": out, "note": "edits made outside seogo are in git history"}),
+        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| txn::sha256(d.text.as_bytes())), "paths": paths, "changes_by_seogo": out, "note": "edits made outside seogo are in git history (git log --follow for a moved page)"}),
     )
 }
