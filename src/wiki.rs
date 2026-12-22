@@ -130,12 +130,7 @@ pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> R
             f.insert("_path".into(), json!(r));
             f.insert("_stem".into(), json!(stem));
             f.insert("title".into(), json!(title));
-            let mtime = std::fs::metadata(&path)
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(now);
+            let mtime = crate::inputs::mtime(&path).unwrap_or(now);
             let updated = front_field(&text, "updated").filter(|d| util::is_date(d));
             let age_days = match &updated {
                 Some(d) => days_since(d, now),
@@ -471,6 +466,7 @@ fn regenerate_index(s: &Snapshot, w: &WikiConfig, plan: &mut Plan, root: &Path, 
         let link = relative(dir, &p);
         text.push_str(&format!("- [{t}]({link})\n"));
     }
+    plan.derived.insert(index.clone());
     plan.put(root, index, Some(text.into_bytes()))
 }
 
@@ -592,6 +588,10 @@ pub fn page_create(ws: &Workspace, title: &str, body: &str, slug: Option<&str>, 
 }
 
 pub fn page_create_with(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
+    crate::accept::op(ws, || create(ws, p, o))
+}
+
+fn create(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     let title = p.title;
@@ -662,11 +662,16 @@ pub fn page_update(ws: &Workspace, key: &str, text: &str, o: &WriteOpts) -> Resu
 }
 
 pub fn page_update_with(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Value, String> {
+    crate::accept::op(ws, || update(ws, key, e, o))
+}
+
+fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let path = n.get_str("_path");
+    crate::accept::current(ws, [path.as_str()])?;
     writable(&w, &path)?;
     if w.index.as_ref() == Some(&path) || w.log.as_ref() == Some(&path) {
         return Err("the index and log pages are maintained by seogo".into());
@@ -731,6 +736,10 @@ pub fn page_update_with(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) 
 
 /// Archive a page: it gets `status: archived` frontmatter and leaves the index.
 pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Value, String> {
+    crate::accept::op(ws, || archive(ws, key, reason, o))
+}
+
+fn archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     if reason.trim().is_empty() {
@@ -739,6 +748,7 @@ pub fn page_archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> R
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let path = n.get_str("_path");
+    crate::accept::current(ws, [path.as_str()])?;
     writable(&w, &path)?;
     if w.index.as_ref() == Some(&path) || w.log.as_ref() == Some(&path) {
         return Err("the index and log pages are maintained by seogo".into());
@@ -920,6 +930,10 @@ fn stem_of(path: &str) -> String {
 /// are rewritten, the index is regenerated and the log says where it came
 /// from; the audit entry names both paths, so `wiki_history` follows it.
 pub fn page_move(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<Value, String> {
+    crate::accept::op(ws, || move_page(ws, key, mv, o))
+}
+
+fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     if mv.area.is_none() && mv.dir.is_none() && mv.slug.is_none() {
@@ -928,6 +942,7 @@ pub fn page_move(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Res
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let old = n.get_str("_path");
+    crate::accept::current(ws, [old.as_str()])?;
     if w.index.as_ref() == Some(&old) || w.log.as_ref() == Some(&old) {
         return Err("the index and log pages are maintained by seogo".into());
     }
@@ -971,8 +986,16 @@ pub fn page_move(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Res
     }
     plan.put(&ws.root, &old, None)?;
     plan.put(&ws.root, &new, Some(moved_text.into_bytes()))?;
-    // every other page that links to it, and the log (the index is regenerated)
-    let mut files: Vec<String> = s.graph.of_type(&w.node_type).map(|(_, x)| x.get_str("_path")).filter(|p| *p != old && w.index.as_ref() != Some(p)).collect();
+    // every other page that links to it, and the log (the index is regenerated).
+    // Which pages those are is known from the loaded texts; only they are read
+    let mut files: Vec<String> = Vec::new();
+    for (_, x) in s.graph.of_type(&w.node_type) {
+        if let Some(d) = x.doc("page").filter(|d| d.path != old && w.index.as_ref() != Some(&d.path))
+            && rewrite_links(&d.text, &d.path, &d.path, &r, &m) != d.text
+        {
+            files.push(d.path.clone());
+        }
+    }
     if let Some(log) = &w.log
         && !files.contains(log)
     {
@@ -1015,6 +1038,10 @@ pub fn page_move(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Res
 
 /// Ingest a raw source (text) into raw_dir and create a summary page stub.
 pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&str>, o: &WriteOpts) -> Result<Value, String> {
+    crate::accept::op(ws, || ingest_source(ws, title, content, source_url, o))
+}
+
+fn ingest_source(ws: &Workspace, title: &str, content: &str, source_url: Option<&str>, o: &WriteOpts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     let raw = w.raw_dir.clone().ok_or("[wiki] raw_dir is not set; ingest is disabled")?;

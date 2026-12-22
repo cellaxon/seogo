@@ -16,9 +16,9 @@
 //! watched folder that is removed or replaced triggers a full check and a new
 //! watch; the scheduler's periodic run is a full check too. When no watch can
 //! be set up the workspace falls back to checking on every call, as before,
-//! and tries again now and then. seogo's own writes reload in the writing
-//! call ([`crate::store::Workspace::invalidate`]), so the next read sees
-//! them; the events they cause find nothing new and do not reload again.
+//! and tries again now and then. seogo's own writes are put into the snapshot
+//! by the writing call ([`crate::store::Workspace::wrote`]), so the next read
+//! sees them; the files are read again here, in the background.
 
 use crate::config::{Config, SourceDef};
 use crate::idle::{IdleJob, Reason, Scheduler, Waiting};
@@ -84,8 +84,13 @@ pub struct Watch {
     log: Option<Arc<crate::calllog::CallLog>>,
     /// Calls in [`Watch::catch_up`].
     waiters: AtomicUsize,
+    /// When seogo itself wrote and the files were not read again since. The
+    /// snapshot already has the write, so this is not a pending change.
+    own_write: Mutex<Option<Instant>>,
     #[cfg(feature = "fault-injection")]
     delay_ms: std::sync::atomic::AtomicU64,
+    #[cfg(feature = "fault-injection")]
+    delay_end_ms: std::sync::atomic::AtomicU64,
 }
 
 #[cfg(feature = "fault-injection")]
@@ -117,6 +122,9 @@ pub fn start(ws: &Arc<Workspace>, log: Option<Arc<crate::calllog::CallLog>>) -> 
         last_retry: Mutex::new(Instant::now()),
         log,
         waiters: AtomicUsize::new(0),
+        own_write: Mutex::new(None),
+        #[cfg(feature = "fault-injection")]
+        delay_end_ms: Default::default(),
         #[cfg(feature = "fault-injection")]
         delay_ms: std::sync::atomic::AtomicU64::new(std::env::var("SEOGO_TEST_RELOAD_DELAY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0)),
     });
@@ -144,7 +152,9 @@ impl IdleJob for Watch {
             return Waiting::default();
         }
         let first = self.pending.lock().unwrap_or_else(|e| e.into_inner()).first;
-        Waiting { count: self.pending(), since: first, urgent: self.waiters.load(Ordering::SeqCst) > 0 }
+        let own = *self.own_write.lock().unwrap_or_else(|e| e.into_inner());
+        let since = first.into_iter().chain(own).min();
+        Waiting { count: self.pending() + usize::from(own.is_some()), since, urgent: self.waiters.load(Ordering::SeqCst) > 0 }
     }
 
     fn run(&self, reason: Reason) {
@@ -188,6 +198,12 @@ impl Watch {
     /// True while the watcher serves reads from memory.
     pub fn active(&self) -> bool {
         self.fallback.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+    }
+
+    /// seogo wrote: read the files again in the background, when idle.
+    pub(crate) fn own_write(&self) {
+        self.own_write.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Instant::now);
+        self.sched.notify();
     }
 
     fn set_fallback(&self, reason: Option<String>) {
@@ -285,17 +301,26 @@ impl Watch {
         self.on_events(Ok(vec![notify_debouncer_full::DebouncedEvent::new(Event::new(EventKind::Other).set_flag(Flag::Rescan), Instant::now())]));
     }
 
-    /// Tests: every reload takes this much longer.
+    /// Tests: every reload takes this much longer, before it reads the files.
+    /// 0 also ends a delay that is running.
     #[cfg(feature = "fault-injection")]
     pub fn set_test_delay(&self, ms: u64) {
-        self.delay_ms.store(ms, std::sync::atomic::Ordering::SeqCst);
+        self.delay_ms.store(ms, Ordering::SeqCst);
+    }
+
+    /// Tests: like [`Watch::set_test_delay`], after the files were read and
+    /// before the result is used.
+    #[cfg(feature = "fault-injection")]
+    pub fn set_test_delay_end(&self, ms: u64) {
+        self.delay_end_ms.store(ms, Ordering::SeqCst);
     }
 
     #[cfg(feature = "fault-injection")]
-    pub(crate) fn test_delay(&self) {
-        let ms = self.delay_ms.load(std::sync::atomic::Ordering::SeqCst);
-        if ms > 0 {
-            std::thread::sleep(Duration::from_millis(ms));
+    pub(crate) fn test_delay(&self, end: bool) {
+        let ms = if end { &self.delay_end_ms } else { &self.delay_ms };
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(ms.load(Ordering::SeqCst)) {
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -408,6 +433,7 @@ impl Watch {
     /// Apply what was collected: check every source and reload if anything
     /// changed. Runs on the scheduler thread.
     fn apply(&self, ws: &Workspace, reason: Reason) {
+        self.own_write.lock().unwrap_or_else(|e| e.into_inner()).take();
         let g = self.generation();
         let n = self.pending();
         let ts = crate::util::now_rfc3339();

@@ -388,6 +388,11 @@ fn with_sync(svc: &crate::memory::MemoryService, mut v: Value) -> Value {
 
 // ---------- memory ----------
 
+/// Memory entries were written: the next read sees them.
+fn wrote<'a>(ws: &Workspace, items: impl IntoIterator<Item = &'a MemoryItem>) {
+    ws.wrote(crate::store::Written { memories: items.into_iter().cloned().collect(), ..Default::default() }, None);
+}
+
 fn memsvc(ws: &Workspace) -> Result<Arc<crate::memory::MemoryService>, String> {
     ws.memory()?.ok_or_else(|| "no [memory] store configured".into())
 }
@@ -404,7 +409,14 @@ pub fn memory_owner(ws: &Workspace, owner: &str) -> Result<String, String> {
 pub fn memory_owner_exact(ws: &Workspace, owner: &str) -> Result<(String, Value), String> {
     let s = snap(ws)?;
     let types = s.cfg.memory.as_ref().map(|m| m.owner_types.clone()).unwrap_or_default();
-    let i = bundle::resolve_exact(&s.graph, owner, &types)?;
+    let i = match bundle::resolve_exact(&s.graph, owner, &types) {
+        Ok(i) => i,
+        Err(e) => {
+            // the event logs may name an owner the snapshot does not have yet
+            crate::write::current_records(ws, &s.cfg)?;
+            return Err(e);
+        }
+    };
     Ok((s.graph.nodes[i].id.clone(), bundle::target_json(&s.graph.nodes[i])))
 }
 
@@ -484,7 +496,11 @@ pub struct NewMemory<'a> {
 }
 
 pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
-    let NewMemory { owner, text, tags, date, expires, source, dry_run } = m;
+    crate::accept::op(ws, || add_memory(ws, &m))
+}
+
+fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
+    let NewMemory { owner, text, tags, date, expires, source, dry_run } = *m;
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
     let (owner, target) = memory_owner_exact(ws, owner)?;
@@ -493,7 +509,9 @@ pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
     let _adding = if dry_run { None } else { Some(svc.add_lock(&owner)?) };
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let day = date.map(String::from).unwrap_or_else(|| crate::util::today(svc.utc_offset_hours));
-    if let Some(m) = svc.list(Some(&owner), &ListFilter::default())?.into_iter().find(|m| m.date == day && norm(&m.text) == norm(text)) {
+    let mut same = svc.backend.of_owner(&owner)?;
+    same.retain(|m| m.status == crate::memory::ACTIVE && m.date == day && norm(&m.text) == norm(text));
+    if let Some(m) = same.into_iter().min_by_key(|m| m.sort_key()) {
         return Ok(json!({"duplicate": true, "item": m, "target": target}));
     }
     // the same checks for dry runs and real writes; one write with the expiry
@@ -502,7 +520,7 @@ pub fn memory_add(ws: &Workspace, m: NewMemory) -> Result<Value, String> {
         return Ok(json!({"dry_run": true, "would_add": item, "target": target}));
     }
     svc.insert(&item)?;
-    ws.invalidate();
+    wrote(ws, [&item]);
     Ok(with_sync(&svc, json!({"item": item, "target": target})))
 }
 
@@ -526,7 +544,7 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool) -> Res
     if dry_run {
         return Ok(json!({"dry_run": true, "mode": svc.update_mode, "item": new, "archived": old}));
     }
-    ws.invalidate();
+    wrote(ws, [Some(&new), old.as_ref()].into_iter().flatten());
     Ok(with_sync(&svc, json!({"item": new, "archived": old})))
 }
 
@@ -536,7 +554,7 @@ pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool) -> R
     if dry_run {
         return Ok(json!({"dry_run": true, "would_archive": item}));
     }
-    ws.invalidate();
+    wrote(ws, [&item]);
     Ok(with_sync(&svc, json!({"archived": item})))
 }
 

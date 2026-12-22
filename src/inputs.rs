@@ -1,0 +1,277 @@
+//! What a load of the graph read: file texts, folder listings and which files
+//! were there.
+//!
+//! Every load runs inside [`record`], and [`crate::util::read_text`],
+//! [`crate::util::walk_glob`] and [`is_file`] answer through it on that
+//! thread. Two uses:
+//!
+//! - **A reload reads only the files that changed.** A file with the mtime and
+//!   size it had when it was read comes from the last load: the same test the
+//!   workspace signature uses to decide whether to reload at all. Reading
+//!   every source file is cheap while the operating system has the files
+//!   cached, but takes seconds to minutes on a busy hard disk.
+//! - **A write is checked before it is written.** The graph is built again
+//!   from what the last load read plus the new contents ([`Changes`]), by the
+//!   same code and without looking at the other files on disk
+//!   ([`From::Memory`]).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// A file changed this recently is read again next time: a second change
+/// within the file system's time resolution would keep mtime and size.
+const SETTLED: Duration = Duration::from_secs(2);
+
+/// New file contents by full path (None = the file is removed).
+pub(crate) type Changes = HashMap<PathBuf, Option<Vec<u8>>>;
+
+#[derive(Clone)]
+struct Text {
+    stamp: (u128, u64),
+    /// The same stamp later means the same text (see [`SETTLED`]).
+    settled: bool,
+    text: Result<Arc<str>, String>,
+}
+
+/// (folder, glob, excluded names, folders instead of files)
+type ListKey = (PathBuf, String, String, bool);
+
+/// Everything one load read.
+#[derive(Default)]
+pub struct Inputs {
+    files: HashMap<PathBuf, Text>,
+    lists: HashMap<ListKey, Vec<PathBuf>>,
+    present: HashMap<PathBuf, bool>,
+    /// Files read from disk (the others came from the load before).
+    pub(crate) read: usize,
+}
+
+/// Where a load reads from.
+pub(crate) enum From {
+    /// The files as they are now; unchanged ones from this earlier load.
+    Disk(Arc<Inputs>),
+    /// What this load read, with these changes on top. Only something it
+    /// never looked at is read from disk.
+    Memory(Arc<Inputs>, Changes),
+}
+
+struct Load {
+    from: From,
+    new: Inputs,
+}
+
+thread_local! {
+    static LOAD: RefCell<Option<Load>> = const { RefCell::new(None) };
+    static UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Run a load and return what it read.
+pub(crate) fn record<T>(from: From, f: impl FnOnce() -> T) -> (T, Inputs) {
+    /// Ends the load also when `f` panics.
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            LOAD.with(|l| *l.borrow_mut() = None);
+        }
+    }
+    LOAD.with(|l| *l.borrow_mut() = Some(Load { from, new: Inputs::default() }));
+    let end = End;
+    let r = f();
+    let new = LOAD.with(|l| l.borrow_mut().take()).map(|l| l.new).unwrap_or_default();
+    drop(end);
+    (r, new)
+}
+
+/// Run `f` with a time limit on looking at files: once it has passed, reads
+/// fail at once and `f` must throw its result away ([`expired`]).
+pub(crate) fn until<T>(limit: Option<Instant>, f: impl FnOnce() -> T) -> T {
+    struct Back(Option<Instant>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            UNTIL.with(|u| u.set(self.0));
+        }
+    }
+    let _back = Back(UNTIL.with(|u| u.replace(limit)));
+    f()
+}
+
+/// The limit of [`until`] has passed.
+pub(crate) fn expired() -> bool {
+    UNTIL.with(|u| u.get()).is_some_and(|t| Instant::now() >= t)
+}
+
+const EXPIRED: &str = "reading the workspace took too long";
+
+/// A UTF-8 file with universal newlines and without a BOM.
+pub(crate) fn decode(path: &Path, bytes: Vec<u8>) -> Result<String, String> {
+    let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
+    Ok(crate::util::normalize_newlines(text.strip_prefix('\u{feff}').unwrap_or(&text)))
+}
+
+fn read_now(path: &Path) -> Result<String, String> {
+    if expired() {
+        return Err(EXPIRED.into());
+    }
+    decode(path, std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
+}
+
+/// The mtime (nanoseconds since 1970) is known and [`SETTLED`] ago or more.
+fn settled(mtime: u128) -> bool {
+    mtime > 0 && mtime + SETTLED.as_nanos() <= now_nanos()
+}
+
+fn now_nanos() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+}
+
+impl Load {
+    fn read(&mut self, path: &Path) -> Result<String, String> {
+        if let From::Memory(base, changes) = &self.from {
+            let known = match changes.get(path) {
+                Some(Some(b)) => {
+                    let text = decode(path, b.clone()).map(Arc::from);
+                    Some(Text { stamp: (now_nanos(), b.len() as u64), settled: false, text })
+                }
+                Some(None) => return Err(self.missing(path)),
+                None => base.files.get(path).cloned(),
+            };
+            if let Some(t) = known {
+                self.new.files.insert(path.to_path_buf(), t.clone());
+                return t.text.map(|t| t.to_string());
+            }
+            if base.present.get(path) == Some(&false) {
+                return Err(self.missing(path));
+            }
+        }
+        // the stamp before the read: a change in between is seen next time
+        let stamp = crate::util::stamp(path);
+        if let From::Disk(last) = &self.from
+            && let Some(t) = last.files.get(path).filter(|t| t.settled && t.stamp == stamp)
+        {
+            self.new.files.insert(path.to_path_buf(), t.clone());
+            return t.text.clone().map(|t| t.to_string());
+        }
+        self.new.read += 1;
+        let r = read_now(path);
+        if stamp.1 == u64::MAX {
+            self.new.present.insert(path.to_path_buf(), false);
+        } else {
+            self.new.files.insert(path.to_path_buf(), Text { stamp, settled: settled(stamp.0), text: r.clone().map(Arc::from) });
+        }
+        r
+    }
+
+    /// The error reading a file that is not there gives.
+    fn missing(&mut self, path: &Path) -> String {
+        self.new.present.insert(path.to_path_buf(), false);
+        format!("{}: {}", path.display(), std::io::Error::from_raw_os_error(2))
+    }
+
+    fn is_file(&mut self, path: &Path) -> bool {
+        let known = match &self.from {
+            From::Disk(_) => None,
+            From::Memory(base, changes) => match changes.get(path) {
+                Some(c) => Some(c.is_some()),
+                None => base.files.contains_key(path).then_some(true).or_else(|| base.present.get(path).copied()),
+            },
+        };
+        let r = known.unwrap_or_else(|| path.is_file());
+        self.new.present.insert(path.to_path_buf(), r);
+        r
+    }
+
+    fn walk(&mut self, root: &Path, glob: &str, exclude: &[String], dirs: bool) -> Result<Vec<PathBuf>, String> {
+        let key: ListKey = (root.to_path_buf(), glob.to_string(), exclude.join("\0"), dirs);
+        let now = || if expired() { Err(EXPIRED.to_string()) } else { crate::util::walk_glob_now(root, glob, exclude, dirs) };
+        let list = match &self.from {
+            From::Disk(_) => now()?,
+            From::Memory(base, changes) => {
+                let mut list = match base.lists.get(&key) {
+                    Some(l) => l.clone(),
+                    None => now()?,
+                };
+                overlay(&mut list, changes, root, glob, exclude, dirs)?;
+                list
+            }
+        };
+        self.new.lists.insert(key, list.clone());
+        Ok(list)
+    }
+}
+
+/// Bring a listing up to date with changed files, by the rules of
+/// [`crate::util::walk_glob`]. Folders stay when their last file goes (a write
+/// never removes one).
+fn overlay(list: &mut Vec<PathBuf>, changes: &Changes, root: &Path, glob: &str, exclude: &[String], dirs: bool) -> Result<(), String> {
+    let start = root.join(crate::util::glob_base(glob));
+    let near: Vec<(&PathBuf, bool)> = changes.iter().filter(|(p, _)| p.starts_with(&start)).map(|(p, c)| (p, c.is_some())).collect();
+    if near.is_empty() {
+        return Ok(());
+    }
+    let re = crate::util::glob_regex(glob)?;
+    for (path, there) in near {
+        // the folders from the start of the walk down to the file
+        let mut parents: Vec<&Path> = path.ancestors().skip(1).take_while(|d| *d != start && d.starts_with(&start)).collect();
+        parents.reverse();
+        let open = parents.iter().take_while(|d| !d.file_name().is_some_and(|n| exclude.iter().any(|x| n.to_string_lossy() == x.as_str()))).count();
+        let add = |p: &Path, list: &mut Vec<PathBuf>| {
+            if re.is_match(&crate::util::rel(root, p)) && !list.iter().any(|x| x == p) {
+                list.push(p.to_path_buf());
+            }
+        };
+        if dirs && there {
+            parents[..open].iter().for_each(|d| add(d, list));
+        } else if !dirs && there && open == parents.len() {
+            add(path, list);
+        } else if !dirs && !there {
+            list.retain(|x| x != path);
+        }
+    }
+    list.sort();
+    Ok(())
+}
+
+impl Inputs {
+    /// `now` (the bytes on disk, None = no file) is what this load saw. A file
+    /// the load never looked at counts as seen: the graph does not use it.
+    pub(crate) fn same(&self, path: &Path, now: Option<&[u8]>) -> bool {
+        match (self.files.get(path), now) {
+            (Some(t), Some(b)) => match (&t.text, decode(path, b.to_vec())) {
+                (Ok(a), Ok(b)) => **a == *b,
+                (a, b) => a.is_err() && b.is_err(),
+            },
+            (Some(_), None) => false,
+            (None, now) => self.present.get(path).is_none_or(|p| *p == now.is_some()),
+        }
+    }
+}
+
+fn with<T>(f: impl FnOnce(&mut Load) -> T) -> Option<T> {
+    LOAD.with(|l| l.borrow_mut().as_mut().map(f))
+}
+
+pub(crate) fn read_text(path: &Path) -> Result<String, String> {
+    with(|l| l.read(path)).unwrap_or_else(|| read_now(path))
+}
+
+pub(crate) fn walk_glob(root: &Path, glob: &str, exclude: &[String], dirs: bool) -> Result<Vec<PathBuf>, String> {
+    match with(|l| l.walk(root, glob, exclude, dirs)) {
+        Some(r) => r,
+        None if expired() => Err(EXPIRED.into()),
+        None => crate::util::walk_glob_now(root, glob, exclude, dirs),
+    }
+}
+
+/// [`Path::is_file`], as the running load sees it.
+pub(crate) fn is_file(path: &Path) -> bool {
+    with(|l| l.is_file(path)).unwrap_or_else(|| path.is_file())
+}
+
+/// When a file this load read was last changed (seconds since 1970).
+pub(crate) fn mtime(path: &Path) -> Option<i64> {
+    let nanos = with(|l| l.new.files.get(path).map(|t| t.stamp.0)).flatten().unwrap_or_else(|| crate::util::stamp(path).0);
+    (nanos > 0).then_some((nanos / 1_000_000_000) as i64)
+}

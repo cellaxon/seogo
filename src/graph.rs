@@ -96,7 +96,7 @@ pub struct Graph {
     /// Lines of event logs and the resource registry that could not be
     /// applied (bad JSON, an id created twice, ...). They are skipped so the
     /// rest of the workspace stays readable; `check` reports them as errors
-    /// and a write that adds one is rolled back.
+    /// and a write that adds one is refused.
     pub load_errors: Vec<String>,
     /// Ids a sections source found more than once in one file (two headings
     /// with the same `{#anchor}`, or the same title without one). The first
@@ -293,7 +293,7 @@ pub fn push_node(g: &mut Graph, ty: &str, id: String, fields: Map<String, Value>
 /// Resource registry: JSONL events register/update/archive/purge.
 fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph) -> Result<(), String> {
     let path = root.join(&r.registry);
-    if !path.is_file() {
+    if !crate::inputs::is_file(&path) {
         return Ok(());
     }
     let text = read_text(&path)?;
@@ -454,7 +454,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                         let mut list = Vec::new();
                         for d in docs {
                             let f = path.join(d);
-                            if f.is_file() {
+                            if crate::inputs::is_file(&f) {
                                 list.push(Doc::new(d, rel(root, &f), read_text(&f)?));
                             }
                         }
@@ -711,7 +711,7 @@ fn run_check(c: &CheckDef, nodes: &[Node], ty: &str, root: &Path, maps: &Maps) -
             for n in nodes.iter().filter(|n| n.matches(&f)) {
                 let base = root.join(n.get_str("_path"));
                 for file in files {
-                    if !base.join(file).is_file() {
+                    if !crate::inputs::is_file(&base.join(file)) {
                         missing.push(format!("{}/{file}", n.get_str("_path")));
                     }
                 }

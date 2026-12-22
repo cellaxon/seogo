@@ -76,6 +76,10 @@ pub trait Backend: Send + Sync {
     fn location(&self) -> &Path;
     fn all(&self) -> Result<Vec<MemoryItem>, String>;
     fn get(&self, id: &str) -> Result<Option<MemoryItem>, String>;
+    /// The entries of one owner (a write looks only at these).
+    fn of_owner(&self, owner: &str) -> Result<Vec<MemoryItem>, String> {
+        Ok(self.all()?.into_iter().filter(|m| m.owner == owner).collect())
+    }
     /// Apply changes for one owner atomically.
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String>;
     /// Replace the whole store content (used by migrate --force/--merge).
@@ -398,7 +402,7 @@ impl MemoryService {
         let at = self.backend.location();
         let dir = if self.backend.kind() == "markdown" { at.join(".locks") } else { sqlite_mem::state_dir(at) };
         lock_dir(&dir)?;
-        crate::txn::lock_file(&dir.join(format!("{owner}.add.lock")), crate::txn::LOCK_TIMEOUT)
+        crate::accept::lock_file(&dir.join(format!("{owner}.add.lock")))
     }
 
     /// Store a planned entry in one write.

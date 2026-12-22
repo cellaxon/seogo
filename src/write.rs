@@ -1,10 +1,11 @@
 //! Write tools: persona (node) CRUD, resources, and `seogo commit`.
 
+use crate::accept;
 use crate::bundle;
 use crate::config::{Config, EventWrite, EventsDef, FieldKind, SourceDef, TypeDef};
 use crate::graph::Node;
 use crate::perms::{self, Caller};
-use crate::store::Workspace;
+use crate::store::{Prepared, Snapshot, Workspace, Written};
 use crate::txn::{self, Context, Plan};
 use crate::util::{self, value_str};
 use serde_json::{Map, Value, json};
@@ -40,7 +41,6 @@ fn writable(cfg: &Config) -> Result<(), String> {
     if cfg.write.enabled { Ok(()) } else { Err("writes are disabled ([write] enabled = false)".into()) }
 }
 
-/// Run a plan: preview on dry run, confirmation gate, apply with verification.
 /// Protected paths of this workspace: `[write] protected` plus the config file.
 pub fn protected_paths(ws: &Workspace, cfg: &Config) -> Vec<String> {
     let mut extra = cfg.write.protected.clone();
@@ -52,6 +52,57 @@ pub fn protected_paths(ws: &Workspace, cfg: &Config) -> Vec<String> {
     extra
 }
 
+/// The check a plan must pass before it is written: the workspace with the
+/// plan in place still loads, and every line of the event logs and the resource
+/// registry that could be applied before still can. It runs in memory on
+/// `base`, so it needs no lock and changes nothing. Returns the workspace as
+/// it is after the write.
+pub(crate) fn check_plan(ws: &Workspace, base: &std::sync::Arc<Snapshot>, plan: &Plan) -> Result<std::sync::Arc<Snapshot>, String> {
+    let after = ws.with_files(base, plan.files.iter().map(|f| (f.rel.clone(), f.after.clone())).collect())?;
+    no_new_errors(&base.graph.load_errors, &after)?;
+    Ok(after)
+}
+
+/// Lines that could not be applied before this write (`known`) are not its
+/// fault; a new one is.
+fn no_new_errors(known: &[String], after: &Snapshot) -> Result<(), String> {
+    let new: Vec<&str> = after.graph.load_errors.iter().filter(|e| !known.contains(e)).map(String::as_str).collect();
+    if new.is_empty() { Ok(()) } else { Err(new.join("; ")) }
+}
+
+/// Get a plan ready to be written: take the write lock, make sure the plan was
+/// made on the files as they are now, and check it.
+fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -> Result<Prepared, String> {
+    let (Some(loaded), Some(base)) = (accept::loaded(), accept::base()) else { return Err("a write runs inside accept::op".into()) };
+    let first = !accept::has_lock();
+    if first {
+        accept::hold(crate::calllog::phase("write.lock", || accept::lock_file(&txn::write_lock_path(&ws.root)?))?);
+        // a journal that cannot be finished blocks every write
+        txn::recover_locked(&ws.root, audit_log, protected)?;
+    }
+    let mut moved = Vec::new();
+    for f in plan.changed() {
+        let now = Plan::read(&ws.root, &f.rel)?;
+        if now != f.before {
+            if !plan.derived.contains(&f.rel) {
+                return Err(format!("conflict: {} changed since it was read; nothing written", f.rel));
+            }
+            moved.push((f.rel.clone(), now));
+        }
+    }
+    // another write of this server came first: plan on its result
+    if first && ws.loaded().and_then(Result::ok).is_some_and(|s| !std::sync::Arc::ptr_eq(&s, &loaded)) {
+        return Err(accept::newer());
+    }
+    if !moved.is_empty() {
+        return Err(accept::changed(moved));
+    }
+    let after = crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
+        .map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
+    Ok((loaded, after))
+}
+
+/// Run a plan: preview on dry run, confirmation gate, check, write.
 pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
     let extra = protected_paths(ws, cfg);
     for f in plan.changed() {
@@ -59,6 +110,8 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
             return Err(format!("{} is inside protected path {p}", f.rel));
         }
     }
+    // the plan must not rest on an old copy of a file it changes
+    accept::current_as(ws, plan.files.iter().map(|f| (f.rel.clone(), f.before.clone())).collect())?;
     let mut preview = plan.preview();
     if let Some(n) = &notice {
         preview["notice"] = json!(n);
@@ -101,21 +154,34 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
         });
         return Ok(preview);
     }
+    // tests compare the check before the write with the one it replaced
+    let old_check = txn::fault::hit("check_after_write");
+    let prepared = if plan.changed().is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };
+    accept::begin()?;
     if gated && terminal {
         crate::approval::take(&ws.root, &code, gate)?;
     }
     let ctx =
         Context { root: &ws.root, audit_log: &cfg.write.audit_log, actor: &o.caller.actor, room: &o.caller.room, tool: o.tool, targets, protected: &extra };
-    // lines that could not be applied before this write are not its fault;
-    // a new one is, and rolls the write back
-    let known: Vec<String> = ws.snapshot().map(|s| s.graph.load_errors.clone()).unwrap_or_default();
-    let res = plan.apply(&ctx, || {
-        ws.invalidate();
-        let s = ws.snapshot()?;
-        let new: Vec<&String> = s.graph.load_errors.iter().filter(|e| !known.contains(e)).collect();
-        if new.is_empty() { Ok(()) } else { Err(new.iter().map(|e| e.as_str()).collect::<Vec<_>>().join("; ")) }
-    })?;
-    ws.invalidate();
+    let res = match prepared {
+        Some(p) => {
+            let r = crate::calllog::phase("write.files", || plan.apply_locked(&ctx, || Ok(())));
+            match r {
+                Ok(_) => ws.wrote(Written { files: plan.files.into_iter().map(|f| (f.rel, f.after)).collect(), ..Default::default() }, Some(p)),
+                Err(_) => ws.recheck(),
+            }
+            r?
+        }
+        None => {
+            let known: Vec<String> = ws.snapshot().map(|s| s.graph.load_errors.clone()).unwrap_or_default();
+            let r = plan.apply(&ctx, || {
+                ws.recheck();
+                no_new_errors(&known, &*ws.refresh()?.0?)
+            });
+            ws.recheck();
+            r?
+        }
+    };
     let mut out = json!({"ok": true, "changed": res["changed"]});
     if let Some(n) = notice {
         out["notice"] = json!(n);
@@ -251,10 +317,22 @@ fn doc_plan(ws: &Workspace, cfg: &Config, plan: &mut Plan, ty: &str, folder: &st
     Ok(())
 }
 
-pub fn node_create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
+/// The event logs and the resource registry: which nodes there are and what
+/// their fields say is decided on these files as they are now.
+pub(crate) fn current_records(ws: &Workspace, cfg: &Config) -> Result<(), String> {
+    let logs = cfg.types.iter().filter_map(events_of).map(|e| e.path.as_str());
+    accept::current(ws, logs.chain(cfg.resources.as_ref().map(|r| r.registry.as_str())))
+}
+
+pub fn node_create(ws: &Workspace, ty: &str, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    accept::op(ws, || create(ws, ty, fields.clone(), docs.clone(), o))
+}
+
+fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
+    current_records(ws, cfg)?;
     no_secrets(cfg, &fields, &docs)?;
     let t = type_def(cfg, ty)?;
     let ev = events_of(t).ok_or_else(|| format!("type {ty} has no event log; create is not supported"))?;
@@ -363,6 +441,18 @@ fn lifecycle(
     id: &str,
     ty: Option<&str>,
     which: &str,
+    change: (Map<String, Value>, Map<String, Value>),
+    o: &Opts,
+    gate: &str,
+) -> Result<Value, String> {
+    accept::op(ws, || lifecycle_once(ws, id, ty, which, change.clone(), o, gate))
+}
+
+fn lifecycle_once(
+    ws: &Workspace,
+    id: &str,
+    ty: Option<&str>,
+    which: &str,
     (fields, docs): (Map<String, Value>, Map<String, Value>),
     o: &Opts,
     gate: &str,
@@ -370,6 +460,7 @@ fn lifecycle(
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
+    current_records(ws, cfg)?;
     no_secrets(cfg, &fields, &docs)?;
     let (_, n) = existing(&s, id, ty)?;
     let t = type_def(cfg, &n.ty)?;
@@ -432,7 +523,12 @@ pub fn node_update(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<Strin
 }
 
 pub fn node_replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    accept::op(ws, || replace(ws, id, ty, fields.clone(), docs.clone(), o))
+}
+
+fn replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
+    current_records(ws, &s.cfg)?;
     no_secrets(&s.cfg, &fields, &docs)?;
     let (_, n) = existing(&s, id, ty)?;
     let t = type_def(&s.cfg, &n.ty)?;
@@ -451,21 +547,23 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
         return Err("reason is required".into());
     }
     if purge {
-        let s = ws.snapshot()?;
-        let (_, n) = existing(&s, id, ty)?;
-        if !s.cfg.write.purge.contains(&n.ty) {
-            return Err(format!("purging {} is not allowed by configuration; nodes are archived instead", n.ty));
-        }
-        if events_of(type_def(&s.cfg, &n.ty)?).is_some() {
-            return Err(format!("{} nodes come from an event log and are never purged; archive them instead", n.ty));
-        }
-        let mut plan = Plan::default();
-        for d in &n.docs {
-            if !d.path.is_empty() {
-                plan.put(&ws.root, &d.path, None)?;
+        return accept::op(ws, || {
+            let s = ws.snapshot()?;
+            let (_, n) = existing(&s, id, ty)?;
+            if !s.cfg.write.purge.contains(&n.ty) {
+                return Err(format!("purging {} is not allowed by configuration; nodes are archived instead", n.ty));
             }
-        }
-        return finish(ws, &s.cfg, plan, o, "node_end:purge", vec![format!("{}:{}", n.ty, n.id)], None);
+            if events_of(type_def(&s.cfg, &n.ty)?).is_some() {
+                return Err(format!("{} nodes come from an event log and are never purged; archive them instead", n.ty));
+            }
+            let mut plan = Plan::default();
+            for d in &n.docs {
+                if !d.path.is_empty() {
+                    plan.put(&ws.root, &d.path, None)?;
+                }
+            }
+            finish(ws, &s.cfg, plan, o, "node_end:purge", vec![format!("{}:{}", n.ty, n.id)], None)
+        });
     }
     let mut f = Map::new();
     f.insert("reason".into(), json!(reason));
@@ -569,9 +667,14 @@ pub struct RegisterArgs<'a> {
 }
 
 pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<Value, String> {
+    accept::op(ws, || register(ws, a, o))
+}
+
+fn register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
+    current_records(ws, cfg)?;
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let kind = rc.kinds.iter().find(|k| k.name == a.kind).ok_or_else(|| format!("unknown resource kind {}", a.kind))?;
     let oi = bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?;
@@ -624,9 +727,14 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 }
 
 pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, replace_with: Option<&str>, o: &Opts) -> Result<Value, String> {
+    accept::op(ws, || update_resource(ws, id, description, replace_with, o))
+}
+
+fn update_resource(ws: &Workspace, id: &str, description: Option<&str>, replace_with: Option<&str>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
+    current_records(ws, cfg)?;
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
     let n = &s.graph.nodes[i];
@@ -651,9 +759,14 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
 }
 
 pub fn resource_delete(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
+    accept::op(ws, || delete_resource(ws, id, reason, purge, o))
+}
+
+fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
+    current_records(ws, cfg)?;
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
     let n = &s.graph.nodes[i];

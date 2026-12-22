@@ -605,7 +605,9 @@ fn ok(v: Value) -> Result<String, String> {
 pub fn error_json(message: &str) -> String {
     let m = message.to_lowercase();
     let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
-    let (code, hint) = if has(&["not approved yet", "approval "]) {
+    let (code, hint) = if message.starts_with(crate::accept::NOT_ACCEPTED) {
+        ("not_accepted", "nothing was written and nothing will be: send the same request again")
+    } else if has(&["not approved yet", "approval "]) {
         ("approval_required", "show the dry run to the owner; the owner runs `seogo approve <code>` in a terminal; then call again with confirm")
     } else if has(&["may not use", "room token", "room_token", "need `room`", "need `actor`", "differs from the identity"]) {
         ("permission_denied", "check room, room_token and actor; a room's token comes from `seogo token --room <name>`")
@@ -624,7 +626,7 @@ pub fn error_json(message: &str) -> String {
     } else if has(&["disabled", "read_only", "read-only", "not configured", "is not writable"]) {
         ("unavailable", "this workspace does not allow it (see workspace_types and the config)")
     } else if has(&["verification failed"]) {
-        ("check_failed", "the change was rolled back because the workspace checks failed; fix the input")
+        ("check_failed", "nothing was written because the workspace checks fail with this change; fix the input")
     } else {
         ("invalid_argument", "see the tool's input schema and description")
     };
@@ -636,6 +638,15 @@ pub fn error_json(message: &str) -> String {
         _ => hint.to_string(),
     };
     json!({"error": {"code": code, "message": message, "hint": hint}}).to_string()
+}
+
+/// The code [`error_json`] gives a message.
+pub(crate) fn error_code(message: &str) -> &'static str {
+    match crate::calllog::error_of(&error_json(message)).0.as_str() {
+        "not_found" => "not_found",
+        "ambiguous" => "ambiguous",
+        _ => "",
+    }
 }
 
 fn fail(e: String) -> String {
@@ -772,6 +783,8 @@ pub struct Seogo {
     log: Option<Arc<crate::calllog::CallLog>>,
     /// How calls arrive when not over HTTP: "stdio", or "call" for `seogo call`.
     via: &'static str,
+    /// Longest a write waits before it is accepted.
+    accept: std::time::Duration,
 }
 
 impl Seogo {
@@ -781,12 +794,18 @@ impl Seogo {
 
     /// `hooks`: commands from the per-PC local config (never from the repository).
     pub fn with_hooks(ws: Arc<Workspace>, hooks: crate::config::HooksConfig) -> Self {
-        Seogo { ws, hooks, tool_router: Self::tool_router(), log: None, via: "stdio" }
+        Seogo { ws, hooks, tool_router: Self::tool_router(), log: None, via: "stdio", accept: crate::accept::LIMIT }
     }
 
     /// Log every tool call to `log` (servers and `seogo call` do; tests choose).
     pub fn with_log(mut self, log: Option<Arc<crate::calllog::CallLog>>) -> Self {
         self.log = log;
+        self
+    }
+
+    /// Another limit than [`crate::accept::LIMIT`] (tests).
+    pub fn with_accept_limit(mut self, limit: std::time::Duration) -> Self {
+        self.accept = limit;
         self
     }
 
@@ -818,10 +837,12 @@ impl Seogo {
     }
 
     fn node_type_of(&self, id: &str, ty: Option<&str>) -> Result<String, String> {
-        let s = self.ws.snapshot()?;
-        let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
-        let i = crate::bundle::resolve_exact(&s.graph, id, &types)?;
-        Ok(s.graph.nodes[i].ty.clone())
+        crate::accept::op(&self.ws, || {
+            let s = self.ws.snapshot()?;
+            let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
+            let i = crate::bundle::resolve_exact(&s.graph, id, &types).or_else(|e| write::current_records(&self.ws, &s.cfg).and(Err(e)))?;
+            Ok(s.graph.nodes[i].ty.clone())
+        })
     }
 
     /// Record a memory write for `seogo commit`. The write already happened,
@@ -1415,6 +1436,8 @@ impl Seogo {
     /// the connection down. A write interrupted by a panic is rolled back from
     /// its journal by the next write. A connection bound to a room fills in
     /// `room` and `room_token` for write tools and refuses different values.
+    /// A write that is not accepted in time is answered with `not_accepted` and
+    /// is never written ([`crate::accept`]).
     /// With `phases`, the time spent waiting for a thread and in each named
     /// step is recorded there.
     async fn run_tool(
@@ -1459,7 +1482,9 @@ impl Seogo {
         let handle = tokio::runtime::Handle::current();
         let tool = name.clone();
         let queued = std::time::Instant::now();
-        let joined = tokio::task::spawn_blocking(move || {
+        let gate = (!read_only).then(|| crate::accept::Gate::new(self.accept));
+        let worker_gate = gate.clone();
+        let mut worker = tokio::task::spawn_blocking(move || {
             let waited = queued.elapsed();
             if phases.is_some() {
                 crate::calllog::begin();
@@ -1474,8 +1499,11 @@ impl Seogo {
             // a lookup may run again, see below
             let again = read_only.then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
             let tcc = rmcp::handler::server::tool::ToolCallContext::new(&this, request, context);
-            // writes and approval gates plan on the files as they are now
-            let r = if read_only { handle.block_on(this.tool_router.call(tcc)) } else { crate::store::fresh(|| handle.block_on(this.tool_router.call(tcc))) };
+            let call = || handle.block_on(this.tool_router.call(tcc));
+            let r = match worker_gate {
+                Some(g) => crate::accept::within(g, call),
+                None => call(),
+            };
             // "not found" while changes wait may only mean the file is new:
             // apply them first (bounded), then look again
             let r = match again {
@@ -1491,8 +1519,20 @@ impl Seogo {
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = steps;
             }
             r
-        })
-        .await;
+        });
+        let joined = match gate {
+            None => worker.await,
+            Some(g) => tokio::select! {
+                r = &mut worker => r,
+                // the thread may hang in a read; it can no longer write
+                _ = tokio::time::sleep_until(g.until.into()) => {
+                    if g.refuse() {
+                        return Ok(tool_error(&g.error()));
+                    }
+                    worker.await
+                }
+            },
+        };
         match joined {
             // arguments that do not fit the schema come back from the router
             // as plain text; give them the same JSON shape as every other error
@@ -1503,7 +1543,9 @@ impl Seogo {
                 let text = res.content[0].as_text().map(|t| t.text.clone()).unwrap_or_default();
                 Ok(tool_error(&format!("invalid arguments: {}", text.trim_start_matches("failed to deserialize parameters:").trim())))
             }
-            Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if read_only => Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res))),
+            Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if read_only || is_not_found_result(&res) => {
+                Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res)))
+            }
             Ok(r) => r,
             Err(e) if e.is_panic() => {
                 Ok(tool_error(&format!("internal error in {name} (panic); a partial write, if any, is rolled back by the next write; see the server log")))

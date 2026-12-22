@@ -30,7 +30,6 @@
 use super::{ACTIVE, ARCHIVED, Backend, Change, MemoryItem, apply_changes, safe_owner};
 use crate::util;
 use serde_json::{Map, Value};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -98,10 +97,20 @@ impl MarkdownStore {
         Ok(p)
     }
 
-    fn lock(&self, owner: &str) -> Result<File, String> {
+    fn lock_path(&self, owner: &str) -> Result<PathBuf, String> {
         let d = self.dir.join(".locks");
         super::lock_dir(&d)?;
-        crate::txn::lock_file(&d.join(format!("{owner}.lock")), crate::txn::LOCK_TIMEOUT)
+        Ok(d.join(format!("{owner}.lock")))
+    }
+
+    /// One entry file, by the rules of [`MarkdownStore::scan`].
+    fn read_item(&self, owner: &str, id: &str) -> Option<MemoryItem> {
+        let path = self.item_file(owner, id).ok()?;
+        // a link is never read, and the name must be spelled like this
+        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+            return None;
+        }
+        util::read_text(&path).and_then(|t| parse_item(&t)).ok().filter(|m| m.owner == owner && m.id == id)
     }
 
     /// Every legacy owner file and entry file, with every folder or entry
@@ -421,7 +430,7 @@ impl MarkdownStore {
             if dry_run {
                 continue;
             }
-            let _lock = self.lock(&owner)?;
+            let _lock = crate::txn::lock_file(&self.lock_path(&owner)?, crate::txn::LOCK_TIMEOUT)?;
             // one owner at a time, all or nothing
             let mut ops = Vec::new();
             for m in &items {
@@ -441,7 +450,22 @@ impl MarkdownStore {
     }
 }
 
-/// One file change of a [`MarkdownStore::write_all`].
+/// Put a written entry where [`MarkdownStore::scan`] would list it.
+pub(crate) fn put_in_order(items: &mut Vec<MemoryItem>, m: &MemoryItem) {
+    if let Some(x) = items.iter_mut().find(|x| x.id == m.id) {
+        // a reload may have read a later change already
+        if x.updated <= m.updated {
+            *x = m.clone();
+        }
+        return;
+    }
+    let key = |m: &MemoryItem| (m.owner.clone(), m.id.clone());
+    // entry files in order, then entries of legacy owner files
+    let files = 1 + items.windows(2).take_while(|w| key(&w[0]) < key(&w[1])).count();
+    let at = items[..files.min(items.len())].partition_point(|x| key(x) < key(m));
+    items.insert(at, m.clone());
+}
+
 /// What one walk of the memory folder found.
 #[derive(Default)]
 struct Listing {
@@ -453,6 +477,7 @@ struct Listing {
     errors: Vec<String>,
 }
 
+/// One file change of a [`MarkdownStore::write_all`].
 struct Op {
     path: PathBuf,
     /// Content when it was read (None = did not exist).
@@ -662,7 +687,33 @@ impl Backend for MarkdownStore {
         Ok(items)
     }
     fn get(&self, id: &str) -> Result<Option<MemoryItem>, String> {
-        Ok(self.all()?.into_iter().find(|m| m.id == id))
+        // the entry's own file first: a write must not wait for all the others
+        let mut owners: Vec<String> = std::fs::read_dir(&self.dir)
+            .map(|rd| rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().to_string()).collect())
+            .unwrap_or_default();
+        owners.retain(|o| !o.starts_with('.'));
+        owners.sort();
+        match owners.iter().find_map(|o| self.read_item(o, id)) {
+            Some(m) => Ok(Some(m)),
+            None => Ok(self.all()?.into_iter().find(|m| m.id == id)),
+        }
+    }
+    fn of_owner(&self, owner: &str) -> Result<Vec<MemoryItem>, String> {
+        safe_owner(owner)?;
+        let mut items: Vec<MemoryItem> = Vec::new();
+        for e in std::fs::read_dir(self.dir.join(owner)).into_iter().flatten().flatten() {
+            if let Some(id) = e.file_name().to_string_lossy().strip_suffix(".md").filter(|n| !n.starts_with('.')) {
+                items.extend(self.read_item(owner, id));
+            }
+        }
+        if let Some(old) = util::read_text(&self.legacy_file(owner)?).ok().and_then(|t| self.parse(owner, &t).ok()) {
+            old.into_iter().for_each(|m| {
+                if !items.iter().any(|x| x.id == m.id) {
+                    items.push(m);
+                }
+            });
+        }
+        Ok(items)
     }
     fn upgrade(&self, dry_run: bool) -> Result<Value, String> {
         MarkdownStore::upgrade(self, dry_run)
@@ -677,7 +728,7 @@ impl Backend for MarkdownStore {
     }
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
         safe_owner(owner)?;
-        let _lock = self.lock(owner)?;
+        let _lock = crate::accept::lock_file(&self.lock_path(owner)?)?;
         let legacy = self.legacy_ids(owner);
         let mut ops: Vec<Op> = Vec::new();
         let mut legacy_changes: Vec<Change> = Vec::new();
@@ -716,6 +767,7 @@ impl Backend for MarkdownStore {
         if !legacy_changes.is_empty() {
             ops.push(self.legacy_op(owner, &legacy_changes)?);
         }
+        crate::accept::begin()?;
         self.write_all(&ops)
     }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {

@@ -685,18 +685,19 @@ Now:
   `not_found` error carries `snapshot_stale`, `pending_changes` and `snapshot_loaded_at`, and its
   hint says to retry. Other reads never wait.
 - **A reload reads only changed files.** The texts of the source files stay in memory; a file is
-  read again when its mtime or size changed (or it changed in the last 2 s). The reload in a
-  write call does the same, so a write does not wait for the whole workspace. `max_delay_ms` bounds when a reload starts, not how long it
-  takes.
+  read again when its mtime or size changed (or it changed in the last 2 s). `max_delay_ms`
+  bounds when a reload starts, not how long it takes.
 - **Normal priority on Windows.** The Task Scheduler starts tasks at low CPU, disk and memory
   priority, and a low-priority program hardly runs while others keep the PC busy: a reload of a
   second can take minutes. `seogow` (which the tasks start) and
   `seogo serve` set themselves back to normal at start
   (`SEOGO_PRIORITY=inherit` keeps what it was started with).
-- **Writes and checks see the files as they are.** Write tools, approval gates and
-  `workspace_check` check every source first, as before, and wait for a reload when one is
-  needed. After seogo's own write the graph is reloaded in the writing call, so the next read
-  sees it; the events the write causes find nothing new and do not reload again.
+- **Writes do not wait for a reload.** A write tool reads only the files it changes, checks the
+  result in memory before it writes, and puts it in place for the next read. A server ends a write
+  that cannot start within 5 s with `not_accepted`; it is never written later
+  ([write-guarantees.md](write-guarantees.md)). The files are read again once in the background.
+- **`workspace_check` sees the files as they are.** It checks every source first and waits for a
+  reload when one is needed.
 - **Safety nets.** An overflowing event queue, a watch error, a watched folder that is removed or
   replaced, or a config change that moves source folders leads to a full check and a new watch.
   Every `full_check_minutes` while idle a full check runs anyway. Where no watch can be set up
@@ -756,7 +757,9 @@ clone.
   connection is bound to a room), `args`, `error` (`code` and `message`) on failure, and `steps`:
   milliseconds and count per named step inside the server (`wait.thread`,
   `snapshot.signature`, the change check before every call; `snapshot.wait`, waiting for
-  another call's reload; `snapshot.reload`, `load.memory`, `load.graph`, `graph.sources`,
+  another call's reload; `write.lock`, `write.check` (the check before a write),
+  `snapshot.in_memory`, `write.catch_up`, `publish.wait` and `write.files` in a write;
+  `snapshot.reload`, `load.memory`, `load.graph`, `graph.sources`,
   `graph.relations`, `bundle.render`, `check.*` for each part of `workspace_check`, including its git
   questions). A call still running after 10 s also writes an `"event": "running"` line, so a
   call that never finishes leaves a trace. `seogo log-incident` adds an `"event": "incident"`

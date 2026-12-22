@@ -1,0 +1,256 @@
+//! From a write request to the moment it is accepted.
+//!
+//! A write tool plans on the snapshot the server has ([`op`]), never on a
+//! reload it waits for. The files it is about to change are read directly: if
+//! one of them says something else than the snapshot (someone edited it, or
+//! another write came first), the snapshot is brought up to date with those
+//! files in memory and the write is planned again. So an outside change of a
+//! target is never overwritten with old content, and a reload of the whole
+//! workspace, however slow, holds up no write.
+//!
+//! Everything before the first change to a file is the *wait*. It is limited
+//! to [`LIMIT`]: [`begin`] is the one step from waiting to writing, and a
+//! request is on one side of it or the other. [`Gate::refuse`] ends the wait;
+//! after that `begin` fails, so a request answered with `not_accepted` is never
+//! written later.
+
+use crate::store::{Snapshot, Workspace};
+use crate::txn;
+use std::cell::RefCell;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+/// Longest a write waits before it is accepted.
+pub const LIMIT: Duration = Duration::from_secs(5);
+
+/// Most times a write is planned again because its files changed meanwhile.
+const ROUNDS: usize = 5;
+
+/// How every error of a request that was not accepted starts.
+pub const NOT_ACCEPTED: &str = "not_accepted: ";
+
+const WAITING: u8 = 0;
+const ACCEPTED: u8 = 1;
+const REFUSED: u8 = 2;
+
+/// One request's way from waiting to accepted or refused.
+pub struct Gate {
+    state: AtomicU8,
+    limit: Duration,
+    pub until: Instant,
+}
+
+impl Gate {
+    pub fn new(limit: Duration) -> Arc<Gate> {
+        Arc::new(Gate { state: AtomicU8::new(WAITING), limit, until: Instant::now() + limit })
+    }
+
+    fn step(&self, to: u8) -> bool {
+        match self.state.compare_exchange(WAITING, to, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => true,
+            Err(now) => now == to,
+        }
+    }
+
+    /// End the wait. False when the request was accepted before.
+    pub fn refuse(&self) -> bool {
+        self.step(REFUSED)
+    }
+
+    /// The answer to a request refused by the time limit.
+    pub fn error(&self) -> String {
+        not_accepted(&format!("the write could not start within {:.1}s (files, a lock or the first load are slow)", self.limit.as_secs_f64()))
+    }
+}
+
+fn not_accepted(why: &str) -> String {
+    format!("{NOT_ACCEPTED}{why}; nothing was written, and this request will not be written later")
+}
+
+/// Why a write is planned again.
+enum Again {
+    /// These files are not what the snapshot has: (path, content now).
+    Files(Vec<(String, Option<Vec<u8>>)>),
+    /// Another write was published before this one had the write lock.
+    Newer,
+    /// The error may only be due to outside changes that are not loaded yet.
+    CatchUp,
+}
+
+struct Op {
+    /// The loaded snapshot this write started from.
+    loaded: Arc<Snapshot>,
+    /// `loaded`, up to date with the files this write looked at.
+    base: Arc<Snapshot>,
+    again: Option<Again>,
+    /// The workspace write lock, kept while the write is planned again.
+    lock: Option<std::fs::File>,
+}
+
+thread_local! {
+    static GATE: RefCell<Option<Arc<Gate>>> = const { RefCell::new(None) };
+    static OP: RefCell<Option<Op>> = const { RefCell::new(None) };
+}
+
+/// Run a write tool behind `gate`.
+pub fn within<T>(gate: Arc<Gate>, f: impl FnOnce() -> T) -> T {
+    struct Back(Option<Arc<Gate>>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            GATE.with(|g| *g.borrow_mut() = self.0.take());
+        }
+    }
+    let _back = Back(GATE.with(|g| g.borrow_mut().replace(gate)));
+    f()
+}
+
+fn gate() -> Option<Arc<Gate>> {
+    GATE.with(|g| g.borrow().clone())
+}
+
+/// When a server's write gives up looking for newer state and goes on with
+/// what it has: a part of the limit is left for the write itself. None on the
+/// command line, which loads the workspace itself first.
+pub(crate) fn look_until(part: f64) -> Option<Instant> {
+    gate().map(|g| g.until - g.limit.mul_f64(1.0 - part))
+}
+
+/// A lock a write needs before it is accepted.
+pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
+    let left = gate().map_or(LIMIT, |g| g.until.saturating_duration_since(Instant::now()));
+    txn::lock_file(path, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
+}
+
+/// Accept the request: called with every lock held and every check passed,
+/// right before the first file changes.
+pub(crate) fn begin() -> Result<(), String> {
+    txn::fault::run("accept");
+    match gate() {
+        Some(g) if g.state.load(Ordering::SeqCst) != ACCEPTED && (Instant::now() >= g.until || !g.step(ACCEPTED)) => {
+            g.refuse();
+            Err(g.error())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn with_op<T>(f: impl FnOnce(&mut Op) -> T) -> Option<T> {
+    OP.with(|o| o.borrow_mut().as_mut().map(f))
+}
+
+/// The snapshot the write on this thread plans on.
+pub(crate) fn base() -> Option<Arc<Snapshot>> {
+    with_op(|o| o.base.clone())
+}
+
+/// The loaded snapshot that write started from.
+pub(crate) fn loaded() -> Option<Arc<Snapshot>> {
+    with_op(|o| o.loaded.clone())
+}
+
+pub(crate) fn has_lock() -> bool {
+    with_op(|o| o.lock.is_some()).unwrap_or(false)
+}
+
+/// Keep the workspace write lock until this write is done.
+pub(crate) fn hold(lock: std::fs::File) {
+    with_op(|o| o.lock = Some(lock));
+}
+
+fn again(a: Again) -> String {
+    with_op(|o| o.again = Some(a));
+    "conflict: the workspace changed while the write was planned; nothing written".into()
+}
+
+/// Stop here and plan again: these files changed.
+pub(crate) fn changed(files: Vec<(String, Option<Vec<u8>>)>) -> String {
+    again(Again::Files(files))
+}
+
+/// Stop here and plan again on what is loaded now.
+pub(crate) fn newer() -> String {
+    again(Again::Newer)
+}
+
+/// `error`, after another try once waiting outside changes are loaded.
+pub(crate) fn or_catch_up(error: String) -> String {
+    again(Again::CatchUp);
+    error
+}
+
+/// Compare files this write depends on with the snapshot; stop and plan again
+/// when one differs.
+pub(crate) fn current<'a>(ws: &Workspace, files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
+    let mut read = Vec::new();
+    for rel in files {
+        read.push((rel.to_string(), txn::Plan::read(&ws.root, rel)?));
+    }
+    current_as(ws, read)
+}
+
+/// [`current`] for files that were just read.
+pub(crate) fn current_as(ws: &Workspace, mut files: Vec<(String, Option<Vec<u8>>)>) -> Result<(), String> {
+    let Some(base) = base() else { return Ok(()) };
+    files.retain(|(rel, now)| !base.inputs.same(&ws.root.join(rel), now.as_deref()));
+    if files.is_empty() { Ok(()) } else { Err(changed(files)) }
+}
+
+/// Run the planning (and, inside it, the writing) of one write tool. `f` runs
+/// again when the state it planned on was out of date; nothing is written
+/// before it stops doing so. An `op` inside another is part of it.
+pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            OP.with(|o| *o.borrow_mut() = None);
+        }
+    }
+    if base().is_some() {
+        return f();
+    }
+    let mut caught_up = false;
+    let mut start = || match ws.write_base() {
+        Err(_) if !std::mem::replace(&mut caught_up, true) && ws.catch_up() => ws.write_base(),
+        r => r,
+    };
+    let (mut loaded, mut base) = start()?;
+    let mut lock = None;
+    for _ in 0..ROUNDS {
+        OP.with(|o| *o.borrow_mut() = Some(Op { loaded: loaded.clone(), base: base.clone(), again: None, lock: lock.take() }));
+        let end = End;
+        let r = f();
+        let op = OP.with(|o| o.borrow_mut().take());
+        drop(end);
+        let Some(op) = op else { return r };
+        lock = op.lock;
+        let not_found = || matches!(&r, Err(e) if matches!(crate::server::error_code(e), "not_found" | "ambiguous"));
+        match op.again {
+            Some(Again::Files(files)) => match ws.with_files(&base, files) {
+                Ok(b) => base = b,
+                // the changed files do not load without other outside changes
+                Err(e) => {
+                    lock = None;
+                    if caught_up || !ws.catch_up() {
+                        return Err(e);
+                    }
+                    caught_up = true;
+                    (loaded, base) = ws.write_base()?;
+                }
+            },
+            Some(Again::Newer) => (loaded, base) = ws.write_base()?,
+            None if !not_found() => return r,
+            // nothing was written yet: load what waits, then look again
+            _ => {
+                lock = None;
+                if caught_up || !ws.catch_up() {
+                    return r;
+                }
+                caught_up = true;
+                (loaded, base) = ws.write_base()?;
+            }
+        }
+    }
+    Err("conflict: the files of this write keep changing; nothing written".into())
+}
