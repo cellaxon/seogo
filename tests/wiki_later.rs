@@ -542,17 +542,36 @@ fn writes_at_the_same_time_are_all_in_the_index_and_the_log() {
             });
         }
         let (ws, s) = (&ws, s.as_ref().unwrap());
+        // a move depends on every other page
         t.spawn(move || {
+            let c = common::hr();
+            for dir in ["one", "two", "one", "two"] {
+                wiki::page_move(ws, "Gamma", &PageMove { dir: Some(dir), ..Default::default() }, &o(&c)).unwrap();
+            }
+        });
+        let saving = t.spawn(move || {
             for _ in 0..5 {
                 assert_eq!(s.flush(ws, PATIENCE)["ok"], true);
             }
         });
+        // while the lines go from the layer into the file they are there once
+        let mut had = 0;
+        while !saving.is_finished() {
+            let log = String::from_utf8(ws.read_file("wiki/log.md").unwrap().unwrap_or_default()).unwrap();
+            let mut made: Vec<&str> = log.lines().filter(|l| l.contains(" create [")).collect();
+            assert!(made.len() >= had, "a line is gone: {log}");
+            had = made.len();
+            made.sort();
+            made.dedup();
+            assert_eq!(made.len(), had, "a line is there twice: {log}");
+        }
     });
     let shown = wiki::page_get(&ws, "wiki/index").unwrap()["text"].clone();
     assert_eq!(s.unwrap().flush(&ws, PATIENCE)["ok"], true);
     let (index, log) = (fx.read("wiki/index.md"), fx.read("wiki/log.md"));
     assert_eq!(shown, index);
     assert_eq!((index.matches("[Page ").count(), log.matches("create [Page ").count(), log.matches("# Log").count()), (16, 16, 1), "{index}{log}");
+    assert!(index.contains("(pages/two/gamma.md)") && log.matches("move [Gamma](pages/two/gamma.md)").count() == 4, "{index}{log}");
     assert!(saver::conflicts(fx.root()).is_empty());
 }
 

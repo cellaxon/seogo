@@ -14,6 +14,10 @@ fn settings(quiet_ms: u64, max_delay_ms: u64) -> Settings {
 /// A fixture workspace with a watcher using `s`.
 fn watched(s: Settings) -> (common::Fx, Arc<Workspace>, Arc<seogo::watch::Watch>) {
     let fx = common::fixture();
+    // a file of the last 2 s is looked at by every reload, reported or not
+    age_files(fx.root());
+    // there from the start, so it is watched from the start
+    std::fs::create_dir_all(fx.root().join("memories")).unwrap();
     let ws = Arc::new(Workspace::open(fx.root(), None).unwrap());
     assert!(ws.set_scheduler(Scheduler::new(s)));
     let w = seogo::watch::start(&ws, None);
@@ -231,4 +235,301 @@ fn a_reload_reads_only_changed_files() {
     // a second write at once, of the same size, is not missed
     seogo::wiki::page_update(ws, "wiki/extra-3.md", "# Extra 3\n\nwritteN.\n", &o).unwrap();
     assert!(page("extra-3").unwrap().contains("writteN."));
+}
+
+/// Everything the graph holds, as text to compare.
+fn graph(ws: &Workspace) -> Vec<String> {
+    let s = ws.snapshot().unwrap();
+    let g = &s.graph;
+    let node = |i: usize| format!("{}:{}", g.nodes[i].ty, g.nodes[i].id);
+    let mut v: Vec<String> = g.nodes.iter().map(|n| format!("{} {} {} {:?} {:?}", n.ty, n.id, n.label, n.fields, n.docs)).collect();
+    v.extend(g.edges.iter().map(|e| format!("{} {} -> {}", e.rel, node(e.from), node(e.to))));
+    let mut files: Vec<String> = g.files.iter().map(|(p, t)| format!("{p}: {t}")).collect();
+    files.sort();
+    v.extend(files);
+    v.extend(g.warnings.iter().chain(&g.load_errors).chain(&g.duplicates).cloned());
+    v
+}
+
+/// Apply what the watcher reported until the server shows what a new process
+/// reads from the files, in the time a report may take.
+fn same_as_the_files(what: &str, ws: &Workspace, w: &seogo::watch::Watch) {
+    let start = Instant::now();
+    loop {
+        w.catch_up(Duration::from_secs(10));
+        let files = match Workspace::open(&ws.root, None).unwrap().snapshot() {
+            Ok(_) => graph(&Workspace::open(&ws.root, None).unwrap()),
+            Err(e) => vec![e],
+        };
+        let shown = ws.snapshot().map(|_| graph(ws)).unwrap_or_else(|e| vec![e]);
+        if shown == files {
+            return;
+        }
+        let differ: Vec<_> = shown.iter().filter(|x| !files.contains(x)).chain(files.iter().filter(|x| !shown.contains(x))).collect();
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}: {differ:#?} {}", w.status());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Applies only when asked, so the test decides what is one apply.
+fn on_request() -> Settings {
+    settings(600_000, 600_000)
+}
+
+fn full_checks(w: &seogo::watch::Watch) -> u64 {
+    w.status()["full_checks"].as_u64().unwrap()
+}
+
+#[test]
+fn only_reported_paths_are_checked_and_the_result_is_that_of_a_full_load() {
+    let (fx, ws, w) = watched(on_request());
+    fx.write("wiki/pages/deep/er/one.md", "# One\n\n[alpha](../../alpha.md)\n");
+    seogo::tools::memory_add(&ws, seogo::tools::NewMemory { owner: "0001", text: "Plays chess.", source: "test", ..Default::default() }).unwrap();
+    same_as_the_files("a new folder and a memory", &ws, &w);
+    let checks = full_checks(&w);
+    let at = |p: &str| fx.root().join(p);
+    let step = |what: &str, f: &dyn Fn()| {
+        f();
+        same_as_the_files(what, &ws, &w);
+    };
+    step("a changed page", &|| fx.write("wiki/pages/alpha.md", "# Alpha\n\nNew. [beta](beta.md)\n"));
+    step("a changed document of a person", &|| edit(&fx, "Likes coffee."));
+    step("a changed event log", &|| fx.write("people.jsonl", &(fx.read("people.jsonl") + "not an event\n")));
+    step("a new page", &|| fx.write("wiki/pages/new.md", "# New\n\n[alpha](alpha.md)\n"));
+    step("a removed page", &|| std::fs::remove_file(at("wiki/pages/gamma.md")).unwrap());
+    step("a removed document", &|| std::fs::remove_file(at("people/0002-bora/MEMORY.md")).unwrap());
+    step("a document that was missing", &|| fx.write("people/0002-bora/MEMORY.md", "# Memory\n\nBack.\n"));
+    step("a renamed page", &|| std::fs::rename(at("wiki/pages/new.md"), at("wiki/pages/newer.md")).unwrap());
+    step("a page replaced by rename", &|| {
+        fx.write("wiki/pages/alpha.md.tmp", "# Alpha\n\nReplaced.\n");
+        std::fs::rename(at("wiki/pages/alpha.md.tmp"), at("wiki/pages/alpha.md")).unwrap();
+    });
+    step("a renamed folder", &|| std::fs::rename(at("wiki/pages/deep"), at("wiki/pages/moved")).unwrap());
+    step("the folder of a person renamed", &|| std::fs::rename(at("people/0004-dee"), at("people/0004-dora")).unwrap());
+    step("and back", &|| std::fs::rename(at("people/0004-dora"), at("people/0004-dee")).unwrap());
+    fx.write("wiki/pages/x/same.md", "# X\n");
+    fx.write("wiki/pages/y/same.md", "# Y, longer\n");
+    same_as_the_files("two folders", &ws, &w);
+    step("two folders change places", &|| {
+        std::fs::rename(at("wiki/pages/x"), at("wiki/pages/z")).unwrap();
+        std::fs::rename(at("wiki/pages/y"), at("wiki/pages/x")).unwrap();
+        std::fs::rename(at("wiki/pages/z"), at("wiki/pages/y")).unwrap();
+    });
+    step("a folder moved in from outside", &|| {
+        let outside = fx.dir.path().join("outside");
+        std::fs::create_dir_all(outside.join("sub")).unwrap();
+        std::fs::write(outside.join("sub/in.md"), "# In\n").unwrap();
+        std::fs::rename(&outside, at("wiki/pages/in")).unwrap();
+    });
+    step("a removed folder", &|| std::fs::remove_dir_all(at("wiki/pages/moved")).unwrap());
+    step("a page and a folder change places", &|| {
+        std::fs::remove_file(at("wiki/pages/newer.md")).unwrap();
+        fx.write("wiki/pages/newer.md/inside.md", "# Inside\n");
+    });
+    step("a page changes only the case of its name", &|| std::fs::rename(at("wiki/pages/beta.md"), at("wiki/pages/Beta.md")).unwrap());
+    step("a memory entry changed by hand", &|| {
+        let dir = at("memories/0001");
+        let entry = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "md")).unwrap();
+        let text = std::fs::read_to_string(&entry).unwrap();
+        std::fs::write(&entry, text.replace("chess", "go")).unwrap();
+    });
+    assert_eq!(full_checks(&w), checks, "everything was checked: {}", w.status());
+    // a page that is no text makes the load fail, and its repair mends it
+    std::fs::write(at("wiki/pages/newest.md"), [0xff, 0xfe, 0x00]).unwrap();
+    same_as_the_files("a page that cannot be read", &ws, &w);
+    fx.write("wiki/pages/newest.md", "# Newest\n");
+    same_as_the_files("the page is mended", &ws, &w);
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace("wiki/**/*.md", "wiki/pages/*.md"));
+    same_as_the_files("a changed setting", &ws, &w);
+}
+
+/// One changed page is one page read, among many.
+#[test]
+fn one_reported_page_is_the_only_one_read() {
+    let fx = common::fixture();
+    for i in 0..50 {
+        fx.write(&format!("wiki/extra-{i}.md"), &format!("# Extra {i}\n"));
+    }
+    age_files(fx.root());
+    std::fs::create_dir_all(fx.root().join("memories")).unwrap();
+    let ws = Arc::new(Workspace::open(fx.root(), None).unwrap());
+    assert!(ws.set_scheduler(Scheduler::new(on_request())));
+    let w = seogo::watch::start(&ws, None);
+    let checks = full_checks(&w);
+    fx.write("wiki/extra-7.md", "# Extra 7\n\nNew.\n");
+    wait_for("the change is seen", Duration::from_secs(10), || w.pending() > 0);
+    assert!(w.catch_up(Duration::from_secs(10)));
+    assert_eq!((ws.files_read(), full_checks(&w)), (1, checks), "{}", w.status());
+    let one = ws.paths_looked_at();
+    same_as_the_files("one page", &ws, &w);
+    // nothing to do: a full check right after finds the same state
+    assert!(!ws.refresh().unwrap().1, "the reload left a wrong signature");
+    let all = ws.paths_looked_at();
+    assert!(all > 60 && one < 30, "looked at {one} paths for one page, {all} for everything");
+}
+
+#[test]
+fn a_pull_of_many_files_gives_what_a_full_load_gives() {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let o =
+            std::process::Command::new("git").args(["-c", "user.name=Test", "-c", "user.email=test@example.com"]).args(args).current_dir(dir).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    };
+    let (fx, ws, w) = watched(on_request());
+    let other = fx.dir.path().join("other");
+    for i in 0..30 {
+        fx.write(&format!("wiki/pages/p{i}.md"), &format!("# P {i}\n"));
+    }
+    git(fx.root(), &["init", "-q", "-b", "main"]);
+    git(fx.root(), &["add", "wiki", "people", "rooms", "people.jsonl"]);
+    git(fx.root(), &["commit", "-q", "-m", "one"]);
+    git(fx.dir.path(), &["clone", "-q", "ws", "other"]);
+    same_as_the_files("before the pull", &ws, &w);
+    let checks = full_checks(&w);
+    for i in 0..10 {
+        std::fs::write(other.join(format!("wiki/pages/p{i}.md")), format!("# P {i}\n\n[next](p{}.md)\n", i + 1)).unwrap();
+        std::fs::remove_file(other.join(format!("wiki/pages/p{}.md", i + 10))).unwrap();
+        std::fs::write(other.join(format!("wiki/pages/q{i}.md")), format!("# Q {i}\n")).unwrap();
+    }
+    std::fs::create_dir_all(other.join("wiki/moved")).unwrap();
+    std::fs::rename(other.join("wiki/pages/p25.md"), other.join("wiki/moved/p25.md")).unwrap();
+    std::fs::write(other.join("people/0001-ada/NOTES.md"), "# Notes\n\nPulled.\n").unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-q", "-m", "two"]);
+    git(fx.root(), &["pull", "-q", "--ff-only", "../other", "main"]);
+    same_as_the_files("after the pull", &ws, &w);
+    assert!(notes(&ws).contains("Pulled."));
+    assert_eq!(full_checks(&w), checks, "{}", w.status());
+}
+
+/// A report that never came is made good by the next full check, also when
+/// other reports kept the server from ever being without work.
+#[test]
+fn a_missed_report_is_made_good_by_the_next_full_check() {
+    let mut s = settings(100, 1_000);
+    s.full_check = Duration::from_secs(8);
+    let (fx, ws, w) = watched(s);
+    let busy = ws.scheduler().call_guard();
+    edit(&fx, "Likes milk.");
+    wait_for("the change is seen", Duration::from_secs(10), || w.pending() > 0);
+    std::thread::sleep(Duration::from_millis(700));
+    w.forget_pending();
+    drop(busy);
+    let checks = full_checks(&w);
+    let start = Instant::now();
+    let mut missed = false;
+    let mut i = 0;
+    while !notes(&ws).contains("Likes milk.") {
+        // reported changes elsewhere: they do not bring the missed one in
+        i += 1;
+        fx.write(&format!("wiki/pages/n{i}.md"), "# N\n");
+        std::thread::sleep(Duration::from_millis(300));
+        missed |= full_checks(&w) == checks && w.status()["reloads"].as_u64().unwrap() > 0;
+        assert!(start.elapsed() < Duration::from_secs(30), "{}", w.status());
+    }
+    assert!(missed && full_checks(&w) > checks, "{}", w.status());
+}
+
+/// Writes that are accepted and not saved stay on top of what the paths say.
+#[test]
+fn waiting_writes_stay_on_top_of_reported_changes() {
+    use seogo::accept_log::{Accept, FileOp};
+    let (fx, ws, w) = watched(on_request());
+    let page = |p: &str| ws.snapshot().unwrap().graph.nodes.iter().flat_map(|n| &n.docs).find(|d| d.path == p).map(|d| d.text.clone());
+    let write = |op: &str, path: &str, after: &str| Accept {
+        op: op.into(),
+        files: vec![FileOp::Put { path: path.into(), before: std::fs::read_to_string(fx.root().join(path)).ok(), after: after.into() }],
+        at: "2026-01-05T01:02:03.456Z".into(),
+        date: "2026-01-05".into(),
+        request: None,
+        tool: "wiki_page_update".into(),
+        room: "Build".into(),
+        actor: "ada".into(),
+        targets: vec![path.into()],
+        confirm: None,
+        answer: serde_json::json!({"ok": true}),
+    };
+    let (alpha, new) = ("wiki/pages/alpha.md", "wiki/pages/waiting.md");
+    ws.accepted(Arc::new(write("1", alpha, "# Alpha\n\nwaiting\n")));
+    ws.index(ws.accepted(Arc::new(write("2", new, "# Waiting\n"))));
+    let checks = full_checks(&w);
+    // the same file and its folder change outside, and another page
+    fx.write("wiki/pages/beta.md", "# Beta\n\noutside\n");
+    fx.write("wiki/pages/other.md", "# Other\n");
+    fx.write(alpha, "# Alpha\n\noutside\n");
+    wait_for("the changes are loaded", Duration::from_secs(10), || w.catch_up(Duration::from_secs(5)) && page("wiki/pages/other.md").is_some());
+    assert!(page(alpha).unwrap().contains("waiting") && page(new).is_some() && page("wiki/pages/beta.md").unwrap().contains("outside"));
+    assert_eq!(full_checks(&w), checks, "{}", w.status());
+    // set aside, not saved: a listing or text of theirs must not live on
+    ws.saved(&["1".into(), "2".into()]);
+    fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nmore\n"));
+    wait_for("the files count again", Duration::from_secs(10), || {
+        w.catch_up(Duration::from_secs(5));
+        page(new).is_none()
+    });
+    same_as_the_files("without waiting writes", &ws, &w);
+}
+
+/// A check that finds a change and the reload it leads to look at a file once,
+/// and so do two sources that name the same file.
+#[test]
+fn one_check_looks_at_each_file_once() {
+    let fx = common::fixture();
+    for i in 0..50 {
+        fx.write(&format!("wiki/extra-{i}.md"), &format!("# Extra {i}\n"));
+    }
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace(r#"["wiki/**/*.md"]"#, r#"["wiki/**/*.md", "wiki/*.md"]"#));
+    age_files(fx.root());
+    let ws = Workspace::open(fx.root(), None).unwrap();
+    ws.snapshot().unwrap();
+    assert!(!ws.refresh().unwrap().1);
+    let check = ws.paths_looked_at();
+    fx.write("wiki/extra-7.md", "# Extra 7\n\nNew.\n");
+    assert!(ws.refresh().unwrap().1);
+    assert_eq!(ws.files_read(), 1);
+    // the page, its folder's others, and what only the reload asks for
+    let reload = ws.paths_looked_at();
+    assert!(check > 50 && reload < check + 10, "{check} paths for a check, {reload} with a reload");
+    assert!(graph(&ws).iter().any(|n| n.contains("New.")));
+}
+
+/// A memory write that is answered and not saved is not in the memory folder:
+/// a reload for a change elsewhere must not take the entries from before it.
+#[test]
+fn a_waiting_memory_stays_when_something_else_is_reported() {
+    use seogo::accept_log::{Accept, FileOp};
+    let (fx, ws, w) = watched(on_request());
+    seogo::tools::memory_add(&ws, seogo::tools::NewMemory { owner: "0001", text: "Plays chess.", source: "test", ..Default::default() }).unwrap();
+    age_files(&fx.root().join("memories"));
+    // settled files, so the next reload has no reason of its own to read them
+    std::thread::sleep(Duration::from_millis(1_500));
+    same_as_the_files("a saved memory", &ws, &w);
+    assert!(!ws.refresh().unwrap().1);
+    let entry =
+        std::fs::read_dir(fx.root().join("memories/0001")).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "md")).unwrap();
+    let (id, new) = (entry.file_stem().unwrap().to_string_lossy().to_string(), "01ARZ3NDEKTSV4RRFFQ69G5FAV");
+    let after = std::fs::read_to_string(&entry).unwrap().replace(&id, new).replace("chess", "go");
+    let write = Accept {
+        op: "1".into(),
+        at: "2026-01-05T01:02:03.456Z".into(),
+        date: "2026-01-05".into(),
+        request: None,
+        tool: "memory_add".into(),
+        room: "Build".into(),
+        actor: "ada".into(),
+        targets: vec!["0001".into()],
+        confirm: None,
+        files: vec![FileOp::Put { path: format!("memories/0001/{new}.md"), before: None, after }],
+        answer: serde_json::json!({"ok": true}),
+    };
+    ws.index(ws.accepted(Arc::new(write)));
+    let has = |text: &str| graph(&ws).iter().any(|n| n.contains(text));
+    assert!(has("Plays go."));
+    let checks = full_checks(&w);
+    for i in 0..2 {
+        fx.write(&format!("wiki/pages/other{i}.md"), &format!("# Other page {i}\n"));
+        wait_for("the page is loaded", Duration::from_secs(10), || w.catch_up(Duration::from_secs(5)) && has(&format!("Other page {i}")));
+        assert!(has("Plays go.") && has("Plays chess."), "after change {i}: {}", w.status());
+    }
+    assert_eq!(full_checks(&w), checks, "{}", w.status());
 }

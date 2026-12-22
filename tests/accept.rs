@@ -78,9 +78,9 @@ fn pause_reload(fx: &Fx, w: &seogo::watch::Watch, end: bool) {
         w.set_test_delay(PAUSED)
     }
     fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nedited by hand\n"));
-    wait_for("the edit is seen", || w.pending() > 0);
-    // a waiting caller makes the reload start at once
-    assert!(!w.catch_up(Duration::from_millis(500)), "the reload is paused");
+    // a waiting caller makes the reload start at once; a report about another
+    // file that came first is done with sooner, without the edit
+    wait_for("the reload is paused", || w.pending() > 0 && !w.catch_up(Duration::from_millis(500)));
 }
 
 fn finish_reload(w: &seogo::watch::Watch) {

@@ -156,12 +156,17 @@ pub(crate) fn walk_glob_now(root: &Path, glob: &str, exclude: &[String], want_di
 
 /// (mtime nanos, len) of a path, or (0, u64::MAX) when missing.
 pub fn stamp(path: &Path) -> (u128, u64) {
+    crate::inputs::stamp(path)
+}
+
+/// [`stamp`] on the disk, and whether the path is a file.
+pub(crate) fn stamp_now(path: &Path) -> ((u128, u64), bool) {
     match std::fs::metadata(path) {
         Ok(m) => {
             let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-            (t, m.len())
+            ((t, m.len()), m.is_file())
         }
-        Err(_) => (0, u64::MAX),
+        Err(_) => ((0, u64::MAX), false),
     }
 }
 

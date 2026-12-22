@@ -128,7 +128,8 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
 - All sources are read at start. A cheap signature (path, mtime, size of every source file and
   folder listing) tells whether anything changed; then the graph is reloaded. The CLI compares it
   before every call. A server watches the source folders instead and applies changes in the
-  background when it is idle (at the latest after a set delay); reads answer from the loaded
+  background when it is idle (at the latest after a set delay), looking only at the reported paths,
+  with the signature of everything compared every 10 minutes; reads answer from the loaded
   snapshot at once and say when changes are waiting. Writes compare only the files they change
   and check the result in memory; `workspace_check` compares the signature first. See [config.md](config.md#background-work-and-the-file-watcher).
 - Search: in-memory, case-insensitive, all terms must match; results are grouped by node with

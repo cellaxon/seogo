@@ -316,7 +316,9 @@ fn run<T>(ws: &Workspace, all: bool, f: impl Fn() -> Result<T, String>) -> Resul
     };
     let (mut loaded, mut base, mut from) = start()?;
     let (mut lock, mut others) = (None, None);
-    for _ in 0..ROUNDS {
+    // a write that is answered first keeps nobody out while it is planned again;
+    // each round is short, and the time limit ends them too
+    for _ in 0..if all { 4 * ROUNDS } else { ROUNDS } {
         OP.with(|o| *o.borrow_mut() = Some(Op { loaded: loaded.clone(), base: base.clone(), from, again: None, others: others.take(), lock: lock.take() }));
         let end = End;
         let r = f();

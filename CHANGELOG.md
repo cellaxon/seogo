@@ -62,6 +62,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   leave pages out of the index at its next page write.
 - `seogo check` warns about folders in the wiki settings that do not exist.
 - Writes rebuild the workspace in memory faster: each pattern is compiled once, not again for every write.
+- Changes made outside seogo are loaded faster: a server looks only at the paths the file watcher
+  reported, and at each file once. Everything is still checked every `full_check_minutes`, also
+  when changes keep coming, and after a lost event or a watch error. The call log has `checked`
+  and `paths_looked_at` for every apply. Details: [config.md](docs/config.md#background-work-and-the-file-watcher).
 - Fixed: a memory added while `seogo migrate` replaced the store of a workspace
   could be lost. `migrate` and `export` into a workspace now hold the writer lock.
 - Fixed: when the first file in a list from git had a name that starts with a space, seogo read the

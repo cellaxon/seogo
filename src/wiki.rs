@@ -549,8 +549,14 @@ fn relative(from_dir: &str, to: &str) -> String {
 /// relative to the log's own folder.
 fn log_line(plan: &mut Plan, w: &WikiConfig, ws: &Workspace, cfg: &Config, verb: &str, (label, path): (&str, &str), rest: &str) -> Result<(), String> {
     if let Some(log) = &w.log {
-        let (now, planned) = (ws.read_file(log)?, plan.content(ws, log)?);
-        let new = now.is_none() && planned.is_none();
+        let new = plan.content(ws, log)?.is_none();
+        // links in it that were rewritten, line by line: both texts from one read
+        let lines = |t: &Option<Vec<u8>>| -> Vec<String> {
+            let t = String::from_utf8_lossy(t.as_deref().unwrap_or_default()).into_owned();
+            t.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect()
+        };
+        let rewritten = plan.files.iter().find(|f| &f.rel == log).map(|f| lines(&f.before).into_iter().zip(lines(&f.after)));
+        let replace = rewritten.into_iter().flatten().filter(|(a, b)| a != b).collect();
         if new {
             plan.put(ws, log, Some(b"# Log\n\n".to_vec()))?;
         }
@@ -558,12 +564,6 @@ fn log_line(plan: &mut Plan, w: &WikiConfig, ws: &Workspace, cfg: &Config, verb:
         let label = label.replace(['[', ']', '\n'], " ");
         let line = format!("- {} {verb} [{label}]({}){rest}", util::today(cfg.settings.utc_offset_hours), relative(dir, path));
         plan.append_line(ws, log, &line)?;
-        // links in it that were rewritten, line by line
-        let lines = |t: Option<Vec<u8>>| -> Vec<String> {
-            let t = String::from_utf8_lossy(&t.unwrap_or_default()).into_owned();
-            t.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect()
-        };
-        let replace = lines(now).into_iter().zip(lines(planned)).filter(|(a, b)| a != b).collect();
         let later = plan.later.get_or_insert_default();
         // of two that begin the log one has to come after the other
         later.all |= new;

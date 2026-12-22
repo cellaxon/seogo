@@ -7,14 +7,17 @@
 //! FSEvents, ReadDirectoryChangesW) only collects the paths that changed in
 //! the folders the sources live in. It is an [`IdleJob`]: the workspace's
 //! idle scheduler ([`crate::idle`]) applies the collected changes when no
-//! call has run for a moment, or after the longest allowed delay, by the
-//! same check and reload on its own thread. Reads never wait for it: they get
+//! call has run for a moment, or after the longest allowed delay, on its own
+//! thread. It looks only at the paths that were reported
+//! ([`Workspace::refresh_paths`]); a folder stands for everything below it.
+//! Reads never wait for it: they get
 //! the last loaded snapshot, and their answer says so while changes wait
 //! ([`Watch::pending`]).
 //!
 //! Safety nets: a lost or overflowing event queue, a watch error, or a
 //! watched folder that is removed or replaced triggers a full check and a new
-//! watch; the scheduler's periodic run is a full check too. When no watch can
+//! watch. Every [`crate::idle::Settings::full_check`] everything is checked,
+//! whatever was reported, so a missed event is made good by then. When no watch can
 //! be set up the workspace falls back to checking on every call, as before,
 //! and tries again now and then. seogo's own writes are put into the snapshot
 //! by the writing call ([`crate::store::Workspace::wrote`]), so the next read
@@ -27,7 +30,7 @@ use notify_debouncer_full::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_full::{DebounceEventResult, Debouncer, NoCache};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -59,6 +62,7 @@ struct Stats {
     overflows: u64,
     errors: u64,
     applies: u64,
+    full_checks: u64,
     reloads: u64,
     last_apply: Option<String>,
     last_apply_ms: f64,
@@ -82,6 +86,8 @@ pub struct Watch {
     stats: Mutex<Stats>,
     last_retry: Mutex<Instant>,
     log: Option<Arc<crate::calllog::CallLog>>,
+    /// When everything was checked last, whatever the events said.
+    last_full: Mutex<Instant>,
     /// Calls in [`Watch::catch_up`].
     waiters: AtomicUsize,
     /// When seogo itself wrote and the files were not read again since. The
@@ -121,6 +127,7 @@ pub fn start(ws: &Arc<Workspace>, log: Option<Arc<crate::calllog::CallLog>>) -> 
         stats: Mutex::new(Stats::default()),
         last_retry: Mutex::new(Instant::now()),
         log,
+        last_full: Mutex::new(Instant::now()),
         waiters: AtomicUsize::new(0),
         own_write: Mutex::new(None),
         #[cfg(feature = "fault-injection")]
@@ -138,6 +145,8 @@ pub fn start(ws: &Arc<Workspace>, log: Option<Arc<crate::calllog::CallLog>>) -> 
     // load once before reads start relying on the snapshot
     let _ = ws.refresh();
     w.watch_now(ws);
+    // a change after that load and before the watch is reported by nobody
+    let _ = ws.refresh();
     sched.register(w.clone());
     w
 }
@@ -261,6 +270,7 @@ impl Watch {
             "last_apply_ms": st.last_apply_ms,
             "applies": st.applies,
             "reloads": st.reloads,
+            "full_checks": st.full_checks,
             "overflows": st.overflows,
             "errors": st.errors,
             "last_error": st.last_error,
@@ -335,8 +345,13 @@ impl Watch {
                         p.rescan = true;
                         changed = true;
                     }
+                    // something changed, and nobody knows where
+                    if e.paths.is_empty() && !e.need_rescan() && !e.kind.is_access() {
+                        p.rescan = true;
+                        changed = true;
+                    }
                     for path in &e.paths {
-                        if !relevant(path) {
+                        if !crate::touched::relevant(path) {
                             continue;
                         }
                         changed = true;
@@ -430,16 +445,24 @@ impl Watch {
         }
     }
 
-    /// Apply what was collected: check every source and reload if anything
-    /// changed. Runs on the scheduler thread.
+    /// Apply what was collected: look at the paths that were reported, or at
+    /// every source when that is not enough, and reload if anything changed. Runs on the scheduler thread.
     fn apply(&self, ws: &Workspace, reason: Reason) {
         self.own_write.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let g = self.generation();
+        let (g, paths, mut all) = {
+            let p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            (p.generation, p.paths.clone(), p.rescan || p.rewatch || p.dropped > 0)
+        };
         let n = self.pending();
+        all |= reason == Reason::Periodic || self.last_full.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= self.sched.settings.full_check;
+        let roots = self.roots.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let ts = crate::util::now_rfc3339();
         let start = Instant::now();
         crate::calllog::begin();
-        let r = ws.refresh();
+        let r = if all { ws.refresh() } else { ws.refresh_paths(&paths, &roots, &mut all) };
+        if all && r.is_ok() {
+            *self.last_full.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        }
         let steps = crate::calllog::finish();
         let ms = (start.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
         self.clear_seen(g);
@@ -451,12 +474,13 @@ impl Watch {
         {
             let mut st = self.stats.lock().unwrap_or_else(|e| e.into_inner());
             st.applies += 1;
+            st.full_checks += u64::from(all);
             st.reloads += u64::from(reloaded);
             st.last_apply = Some(ts.clone());
             st.last_apply_ms = ms;
         }
         if let Some(log) = &self.log {
-            let mut e = json!({"ts": ts, "event": "apply", "job": self.name(), "reason": reason.as_str(), "pending_changes": n, "reloaded": reloaded, "files_read": if reloaded { ws.files_read() } else { 0 }, "ms": ms, "pid": std::process::id(), "workspace": crate::util::display_path(&ws.root), "steps": steps});
+            let mut e = json!({"ts": ts, "event": "apply", "job": self.name(), "reason": reason.as_str(), "pending_changes": n, "checked": if all { "all" } else { "paths" }, "paths_looked_at": ws.paths_looked_at(), "reloaded": reloaded, "files_read": if reloaded { ws.files_read() } else { 0 }, "ms": ms, "pid": std::process::id(), "workspace": crate::util::display_path(&ws.root), "steps": steps});
             if let Some(err) = error {
                 e["error"] = crate::calllog::error_entry("load", &err, &[]);
             }
@@ -470,25 +494,6 @@ impl Watch {
             self.pending.lock().unwrap_or_else(|e| e.into_inner()).rewatch = true;
         }
     }
-}
-
-/// Paths that can never change the graph: git and seogo's own state, lock
-/// folders, and media files.
-fn relevant(path: &Path) -> bool {
-    let parts: Vec<String> =
-        path.components().filter_map(|c| if let Component::Normal(s) = c { Some(s.to_string_lossy().to_lowercase()) } else { None }).collect();
-    if parts.iter().any(|p| p == ".git" || p == ".locks" || p == "node_modules" || p == "target") {
-        return false;
-    }
-    if parts.windows(2).any(|w| w[0] == ".seogo" && w[1] == "local") {
-        return false;
-    }
-    const MEDIA: &[&str] = &[
-        "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "svg", "heic", "avif", "tif", "tiff", "mp4", "mov", "webm", "m4v", "mkv", "avi", "mp3", "wav",
-        "flac", "ogg", "m4a", "pdf", "zip", "7z", "gz", "tar", "psd", "tmp", "swp", "part",
-    ];
-    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    !MEDIA.contains(&ext.as_str())
 }
 
 /// The folders to watch: (path, recursive). The folders of every source
