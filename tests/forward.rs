@@ -404,6 +404,61 @@ fn a_damaged_record_is_looked_up_in_the_audit_log() {
     assert_eq!((code, v.get("repeated")), (0, None), "{v}");
 }
 
+/// A number whose record was forgotten is used for another request, and that
+/// one stops before it writes: its next try is written, not answered with the
+/// old write.
+#[test]
+fn a_number_used_again_is_not_answered_with_the_old_write() {
+    let fx = common::fixture();
+    assert_eq!(call(&fx, "wiki_page_create", &page(&fx, "Reused"), &[]).0, 0);
+    let write =
+        |t: &str, id: &str| call(&fx, "wiki_page_update", &hr(&fx, json!({"id": "reused", "text": format!("# Reused\n\n{t}\n")})), &["--request-id", id]);
+    for (t, id) in [("first", "again-0001"), ("second", "again-0002"), ("third", "again-0003")] {
+        assert_eq!(write(t, id).0, 0);
+    }
+    let d = fx.dir.path().join("state/requests").join(seogo::server::instance_key(fx.root()));
+    let file = |id: &str| d.join(format!("{}.jsonl", &seogo::txn::sha256(id.as_bytes())[..32]));
+    let started = std::fs::read_to_string(file("again-0002")).unwrap().lines().next().unwrap().to_string();
+    std::fs::write(file("again-0001"), started + "\n").unwrap();
+    let (code, v, _) = write("second", "again-0001");
+    assert_eq!((code, v.get("repeated")), (0, None), "{v}");
+    assert!(fx.read("wiki/pages/reused.md").contains("second"));
+    assert_eq!(write("second", "again-0001").1["repeated"], true);
+}
+
+/// `status`, `bundle` and `doctor` send the server token only to the server.
+#[test]
+fn the_token_goes_only_to_a_server_that_proves_itself() {
+    let fx = common::fixture();
+    let token = token(&fx);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let all = seen.clone();
+    let port = other_program(&fx, move |r, s| {
+        all.lock().unwrap().push(r);
+        respond(s, 404, &json!(null));
+    });
+    // bundle and doctor ask on the port of the config
+    let cfg = fx.read("seogo.toml");
+    let set = |port: u16| fx.write("seogo.toml", &cfg.replace("\nport = 47821\n", &format!("\nport = {port}\n")));
+    assert!(cfg.contains("\nport = 47821\n"));
+    set(port);
+    let bundle = ["bundle", "room", "01", "--time"];
+    let (code, v, _) = run(&fx, &["status"], "");
+    assert_eq!((code, v["running"].as_bool()), (1, Some(false)), "{v}");
+    let (code, _, err) = run(&fx, &bundle, "");
+    assert!(code == 0 && err.contains("files:"), "{err}");
+    run(&fx, &["doctor"], "");
+    let got = seen.lock().unwrap().clone();
+    assert!(got.len() >= 3 && got.iter().all(|r| r.starts_with("GET /hello") && !r.contains(&token)), "{got:?}");
+    // the server itself answers as before
+    let (_s, port) = serve(&fx);
+    set(port);
+    let (code, v, _) = run(&fx, &["status"], "");
+    assert_eq!(code, 0, "{v}");
+    let (code, _, err) = run(&fx, &bundle, "");
+    assert!(code == 0 && err.contains("server:"), "{err}");
+}
+
 #[test]
 fn memory_waits_in_the_queue_when_the_state_folder_cannot_be_written() {
     let fx = common::fixture();

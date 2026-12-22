@@ -2200,7 +2200,7 @@ pub fn status(ws: &Workspace) -> Result<i32, String> {
             return Ok(1);
         }
     };
-    match crate::client::get(port, &format!("/health/{token}"), std::time::Duration::from_secs(2), std::time::Duration::from_secs(10)) {
+    match crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_secs(2), std::time::Duration::from_secs(10)) {
         Ok((200, body)) => {
             println!("{}", body.trim());
             Ok(0)

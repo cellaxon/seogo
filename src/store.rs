@@ -547,9 +547,19 @@ impl Workspace {
             .or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(0) } else { Err(e) })
             .map_err(|e| format!("{rel}: {e}"))?;
         let mut paths = std::collections::BTreeSet::new();
+        // memory entries are not part of any file made from the whole workspace
+        let memory = base.cfg.memory.as_ref().map(|m| m.path.trim_end_matches('/').to_string());
         for line in String::from_utf8_lossy(&text).lines() {
             let Ok(entry) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-            paths.extend(entry["files"].as_array().into_iter().flatten().filter_map(|f| f["path"].as_str()).map(String::from));
+            paths.extend(
+                entry["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f["path"].as_str())
+                    .filter(|p| !memory.as_ref().is_some_and(|m| crate::config::in_folder(p, m)))
+                    .map(String::from),
+            );
         }
         let mut files = Vec::new();
         for p in paths {

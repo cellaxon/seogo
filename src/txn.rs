@@ -756,9 +756,14 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
     let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": failed.is_empty(), "recovered": recovered});
     let noted = if fault::hit("rollback_note") { Err("injected failure".to_string()) } else { append_audit(root, audit_log, &note) };
     if failed.is_empty() {
-        // without the note the audit log says that the write is in place: the
-        // journal stays, and the next recovery rolls back and notes it again
-        noted.map_err(|e| format!("the old files are back, but this could not be recorded ({e}); the next write tries again"))?;
+        // without the note the audit log says that the write is in place, so the
+        // journal stays for the next recovery. As "staging" it only says that
+        // nothing was written: the files are a person's to change again
+        if let Err(e) = noted {
+            j.state = "staging".into();
+            let _ = j.save(dir);
+            return Err(format!("the old files are back, but this could not be recorded ({e}); the next write tries again"));
+        }
         remove_new_dirs(root, j);
         let _ = remove_txn_dir(dir);
         Ok(())
@@ -971,8 +976,7 @@ fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
 
 /// What a journal folder stops. Memory entries are not in this list: they
 /// use their own per-owner lock and no journal (docs/write-guarantees.md).
-pub const BLOCKED: &str =
-    "file writes are blocked (node, resource and wiki writes, event-log changes and `seogo commit`; memory entries use their own lock and are not)";
+pub const BLOCKED: &str = "file writes are blocked (node, resource and wiki writes, event-log changes and `seogo commit`; memory entries are not)";
 
 /// What a folder in `.seogo/local/txn/` means for the next write.
 #[derive(Debug, Clone, PartialEq, Eq)]

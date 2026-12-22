@@ -149,6 +149,26 @@ fn complete(buf: &[u8]) -> bool {
     head.lines().find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok()).is_some_and(|n| buf.len() >= split + 4 + n)
 }
 
+/// Ask whoever is on this connection to prove that it knows the token
+/// ([`proof`]). False: a server from before `/hello`, one with another token,
+/// or another program.
+fn proves(s: &mut TcpStream, port: u16, token: &str, wait: Duration) -> Result<bool, String> {
+    let nonce = crate::server::random_token();
+    let (status, body) = exchange(s, &format!("GET /hello?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"), wait)?;
+    let answer: Value = serde_json::from_str(&body).unwrap_or_default();
+    Ok(status == 200 && answer["proof"].as_str().is_some_and(|p| crate::perms::same_secret(p, &proof(token, &nonce, port))))
+}
+
+/// GET a path that holds the server token: sent only after the server proved
+/// that it knows the token, on the same connection.
+pub fn get_with_token(port: u16, token: &str, path: &str, wait: Duration, read: Duration) -> Result<(u16, String), String> {
+    let mut s = connect(port, wait).map_err(|e| e.to_string())?;
+    if !proves(&mut s, port, token, read)? {
+        return Err(format!("what answers on port {port} is not a seogo of this version with this token; the token was not sent"));
+    }
+    exchange(&mut s, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"), read)
+}
+
 /// What a server answers to `GET /hello?nonce=...`: only who has the token can
 /// make it (HMAC-SHA256), and it says nothing about the token. The port is part
 /// of it, so an answer taken from the server on another port does not fit.
@@ -181,7 +201,7 @@ pub fn bundle_from_server(port: u16, token: &str, workspace: &Path, q: &BundleQu
         enc(&q.include.join(",")),
         enc(&workspace.to_string_lossy())
     );
-    let (status, body) = get(port, &path, Duration::from_millis(300), Duration::from_secs(20))?;
+    let (status, body) = get_with_token(port, token, &path, Duration::from_millis(300), Duration::from_secs(20))?;
     match status {
         200 => Ok(body),
         _ => Err(format!("server answered {status}: {}", body.trim())),
@@ -245,15 +265,10 @@ pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, from: Caller,
         // it is starting or stopping
         Err(_) => return Ok(Reach::NoServer),
     };
-    let nonce = crate::server::random_token();
-    let hello = format!("GET /hello?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    match exchange(&mut s, &hello, wait) {
+    match proves(&mut s, port, &token, wait) {
         Err(why) => return Ok(Reach::Silent { sent: false, why }),
-        Ok((200, b))
-            if serde_json::from_str::<Value>(&b)
-                .is_ok_and(|v| v["proof"].as_str().is_some_and(|p| crate::perms::same_secret(p, &proof(&token, &nonce, port)))) => {}
-        // a server from before `/hello`, one with another token, or another program
-        Ok(_) => {
+        Ok(true) => {}
+        Ok(false) => {
             return refused(format!(
                 "a server runs for this workspace, but what answers on port {port} is not a seogo of this version with this token; the request was not sent"
             ));

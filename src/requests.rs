@@ -132,7 +132,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
         && (read.is_err() || !bytes.is_empty())
         && let Some(entry) = audited(ws, &r.id)?
     {
-        if entry["tool"] != r.tool.as_str() || entry["request_hash"].as_str().is_some_and(|h| h != r.hash) {
+        if !is_of(&entry, r) {
             return Err(format!("{REUSED}; nothing was written"));
         }
         return Ok(Start::Done(repeated(&from_audit(&entry, &r.id), Some("the record of this number is damaged; this answer is from the audit log"))));
@@ -147,7 +147,8 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
         if let Some(answer) = lines.next().and_then(|l| l["answer"].as_str().map(String::from)) {
             return Ok(Start::Done(repeated(&answer, None)));
         }
-        if let Some(entry) = audited(ws, &r.id)? {
+        // an entry of another request: this number was forgotten and used again
+        if let Some(entry) = audited(ws, &r.id)?.filter(|e| is_of(e, r)) {
             let answer = from_audit(&entry, &r.id);
             let _ = append(&mut file, &json!({"answer": answer}));
             return Ok(Start::Done(repeated(&answer, Some("the first answer was lost; this one is from the audit log"))));
@@ -228,6 +229,12 @@ fn append(f: &mut std::fs::File, v: &Value) -> std::io::Result<()> {
     f.seek(std::io::SeekFrom::End(0))?;
     f.write_all(format!("{v}\n").as_bytes())?;
     f.sync_data()
+}
+
+/// The audit entry is of this request. Entries of 0.2.1 and earlier have no
+/// hash.
+fn is_of(entry: &Value, r: &Request) -> bool {
+    entry["tool"] == r.tool.as_str() && entry["request_hash"].as_str().is_none_or(|h| h == r.hash)
 }
 
 /// The audit entry of the write with this number, if the write is in place. A

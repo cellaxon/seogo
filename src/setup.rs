@@ -1332,7 +1332,8 @@ pub fn watch_item(cfg: &crate::config::Config) -> Value {
     let Some(token) = crate::client::read_token(&cfg.server.token_file) else {
         return item("watch", "info", "no server token on this PC; the watcher runs inside `seogo serve`");
     };
-    let health = crate::client::get(port, &format!("/health/{token}"), std::time::Duration::from_millis(300), std::time::Duration::from_secs(10));
+    let health =
+        crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_millis(300), std::time::Duration::from_secs(10));
     let Ok((200, body)) = health else {
         return item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"));
     };

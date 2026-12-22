@@ -61,8 +61,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **Restart the servers with this version when you upgrade.** With a server of
   0.2.1 or earlier, `seogo call` writes end with an error, `memory add` queues
   the entry, and nothing is written until the restart (`--direct` still writes).
-- A command sends its token and request only to a server that has proved to
-  know the token, and never to one that uses another config file (`--config`).
+- A command sends the server token only to a server that has proved to know it:
+  `seogo call`, `memory add`, `status`, `bundle` and `doctor`. With a server of
+  0.2.1 or earlier `status` says that it is not running and `bundle` reads the files.
+- `seogo call` and `memory add` never write by a server that uses another config
+  file (`--config`).
 - Through a server, writes from the command line run the per-PC hook
   `on_change`. Before, they never did.
 - New argument `request_id` on every write tool, made up by the command line

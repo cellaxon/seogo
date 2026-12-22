@@ -85,10 +85,11 @@ pub fn token(fx: &super::common::Fx) -> String {
 
 /// Another program on the port in the state file. `answer` gets each first
 /// request and the connection.
-pub fn other_program(fx: &super::common::Fx, answer: impl Fn(String, TcpStream) + Send + 'static) {
+pub fn other_program(fx: &super::common::Fx, answer: impl Fn(String, TcpStream) + Send + 'static) -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     std::fs::create_dir_all(fx.dir.path().join("state")).unwrap();
-    std::fs::write(state_file(fx, "json"), json!({"port": l.local_addr().unwrap().port()}).to_string()).unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::fs::write(state_file(fx, "json"), json!({"port": port}).to_string()).unwrap();
     std::thread::spawn(move || {
         for s in l.incoming() {
             let mut s = s.unwrap();
@@ -96,6 +97,7 @@ pub fn other_program(fx: &super::common::Fx, answer: impl Fn(String, TcpStream) 
             answer(request, s);
         }
     });
+    port
 }
 
 pub fn instance_lock(fx: &super::common::Fx) -> std::fs::File {

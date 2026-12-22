@@ -344,7 +344,7 @@ database file while the server runs.
   `seogo bundle` CLI asks it first and reads the files itself when no server answers (the
   output is identical either way).
 - `GET /hello?nonce=...` (no token) answers `{"proof"}`: an HMAC-SHA256 of the nonce and the port
-  under the server token. A command asks this first and sends its token and request, on the same
+  under the server token. A command (also `status`, `bundle` and `doctor`) asks this first and sends its token and request, on the same
   connection, only when the proof fits: the port in the state file may be that of a server that
   is gone, with another program on it by now.
 - `POST /call` (bearer token) runs one tool for the command line: `{"workspace", "config", "tool", "args"}` ->

@@ -181,7 +181,8 @@ same owner, date and text.
 - **Audit before change.** Every applied transaction has an audit entry with
   the hashes of every file before and after. A rolled-back transaction also
   has a rollback note, so `seogo commit` skips it. If the note cannot be
-  written, the journal stays and the next write rolls back and notes it again. A write refused before
+  written, the journal stays only for the note, which the next write adds; the files
+  may be changed meanwhile. A write refused before
   step 4 (`not_accepted`, `conflict`, `check_failed`) has no audit entry,
   because no file changed.
 
