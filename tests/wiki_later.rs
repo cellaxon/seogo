@@ -331,6 +331,7 @@ fn writes_at_the_same_time_are_all_in_the_index_and_the_log() {
             made.sort();
             made.dedup();
             assert_eq!(made.len(), had, "a line is there twice: {log}");
+            std::thread::sleep(Duration::from_millis(1));
         }
     });
     let shown = wiki::page_get(&ws, "wiki/index").unwrap()["text"].clone();
