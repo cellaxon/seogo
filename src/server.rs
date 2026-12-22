@@ -69,7 +69,7 @@ pub fn load_or_create_token(token_file: &str) -> Result<String, String> {
 // Conventions (every tool): the target is `id`, several targets are `ids`, a
 // body is `text`; lists take `limit` and `offset`; large answers take
 // `max_bytes` and say `truncated` with a `next` hint; writes take `dry_run`,
-// `diff`, `confirm`, `room`, `room_token` and `actor`. Unknown arguments are
+// `diff`, `confirm`, `room`, `room_token`, `actor` and `request_id`. Unknown arguments are
 // refused.
 
 thread_local! {
@@ -116,6 +116,12 @@ macro_rules! write_req {
             /// Who is writing (person or agent name), recorded in the audit log.
             #[serde(default)]
             pub actor: Option<String>,
+            /// A number you choose for this write (8 to 128 letters, digits, `-`, `_`, `.`, `:`).
+            /// After a lost answer send the same request with the same number: it is not
+            /// written twice, you get the first answer. Use a new number for every new write.
+            #[serde(default)]
+            #[allow(dead_code)]
+            pub request_id: Option<String>,
         }
         impl $name {
             fn who(&self) -> Who {
@@ -607,6 +613,8 @@ pub fn error_json(message: &str) -> String {
     let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
     let (code, hint) = if message.starts_with(crate::accept::NOT_ACCEPTED) {
         ("not_accepted", "nothing was written and nothing will be: send the same request again")
+    } else if message.starts_with(crate::requests::REUSED) {
+        ("request_id_reused", "use a new request_id for a new write; to repeat a write, send exactly the same arguments")
     } else if has(&["not approved yet", "approval "]) {
         ("approval_required", "show the dry run to the owner; the owner runs `seogo approve <code>` in a terminal; then call again with confirm")
     } else if has(&["may not use", "room token", "room_token", "need `room`", "need `actor`", "differs from the identity"]) {
@@ -774,6 +782,16 @@ fn dry_view(mut v: Value, diff: bool) -> Value {
 
 // ------------------------------------------------------------------ server
 
+/// The permission group of a write tool.
+fn write_group(tool: &str) -> &'static str {
+    match tool.split('_').next().unwrap_or("") {
+        "memory" => "memory",
+        "resource" => "resource",
+        "wiki" => "wiki",
+        _ => "persona",
+    }
+}
+
 #[derive(Clone)]
 pub struct Seogo {
     ws: Arc<Workspace>,
@@ -783,6 +801,10 @@ pub struct Seogo {
     log: Option<Arc<crate::calllog::CallLog>>,
     /// How calls arrive when not over HTTP: "stdio", or "call" for `seogo call`.
     via: &'static str,
+    /// Who sent the call when not an MCP client: "cli" for the command line.
+    client: Option<&'static str>,
+    /// What the `source` of a new memory entry starts with.
+    source: &'static str,
     /// Longest a write waits before it is accepted.
     accept: std::time::Duration,
 }
@@ -794,7 +816,7 @@ impl Seogo {
 
     /// `hooks`: commands from the per-PC local config (never from the repository).
     pub fn with_hooks(ws: Arc<Workspace>, hooks: crate::config::HooksConfig) -> Self {
-        Seogo { ws, hooks, tool_router: Self::tool_router(), log: None, via: "stdio", accept: crate::accept::LIMIT }
+        Seogo { ws, hooks, tool_router: Self::tool_router(), log: None, via: "stdio", client: None, source: "mcp", accept: crate::accept::LIMIT }
     }
 
     /// Log every tool call to `log` (servers and `seogo call` do; tests choose).
@@ -807,6 +829,19 @@ impl Seogo {
     pub fn with_accept_limit(mut self, limit: std::time::Duration) -> Self {
         self.accept = limit;
         self
+    }
+
+    /// Whether `tool` writes; None when this seogo has no such tool.
+    pub fn writes(tool: &str) -> Option<bool> {
+        Some(Self::tool_router().get(tool)?.annotations.as_ref().and_then(|a| a.read_only_hint) != Some(true))
+    }
+
+    /// Whether this seogo has `tool` and every one of these arguments.
+    pub fn knows(tool: &str, args: &Map<String, Value>) -> bool {
+        let router = Self::tool_router();
+        let Some(t) = router.get(tool) else { return false };
+        let known = t.input_schema.get("properties").and_then(Value::as_object);
+        args.keys().all(|k| known.is_some_and(|p| p.contains_key(k)))
     }
 
     fn transport(&self) -> &'static str {
@@ -919,12 +954,7 @@ impl Seogo {
             return false;
         }
         if write_tool && let Some(role) = bound_role {
-            let group = match family {
-                "memory" => "memory",
-                "resource" => "resource",
-                "wiki" => "wiki",
-                _ => "persona",
-            };
+            let group = write_group(name);
             return cfg.permissions.roles.iter().find(|r| r.name == role).is_some_and(|r| r.groups.iter().any(|g| g == group));
         }
         true
@@ -1076,7 +1106,7 @@ impl Seogo {
     )]
     fn memory_add(&self, Parameters(r): Parameters<MemoryAddReq>) -> Result<String, String> {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
-        let src = format!("mcp:{}:{}", c.room, c.actor);
+        let src = format!("{}:{}:{}", self.source, c.room, c.actor);
         let v = tools::memory_add(
             &self.ws,
             tools::NewMemory {
@@ -1431,6 +1461,54 @@ impl Seogo {
         res
     }
 
+    /// Run a write tool, at most once per `request_id` ([`crate::requests`]).
+    fn write_once(
+        &self,
+        mut request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+        handle: &tokio::runtime::Handle,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        use crate::requests::{Request, Start, start};
+        use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
+        let run = |request| handle.block_on(self.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context)));
+        let args = request.arguments.get_or_insert_with(Default::default);
+        let id = match args.get("request_id").and_then(Value::as_str) {
+            Some(id) if args.get("dry_run") != Some(&Value::Bool(true)) => id,
+            _ => return run(request),
+        };
+        match Request::new(id, &request.name, args).and_then(|r| start(&self.ws, &r)) {
+            Err(e) => Ok(tool_error(&e)),
+            Ok(Start::Done(answer)) => Ok(match self.may_repeat(&request.name, args) {
+                Ok(()) => CallToolResult::success(vec![ContentBlock::text(answer)]).into(),
+                Err(e) => tool_error(&e),
+            }),
+            Ok(Start::Run(ticket)) => {
+                if request.name == "memory_add" && args.get("date").is_none_or(Value::is_null) {
+                    args.insert("date".into(), json!(ticket.date));
+                }
+                let r = run(request);
+                match r {
+                    Ok(CallToolResponse::Complete(mut res)) => {
+                        let text: String = res.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect();
+                        res.content = vec![ContentBlock::text(ticket.finish(res.is_error == Some(true), &text))];
+                        Ok(CallToolResponse::Complete(res))
+                    }
+                    r => {
+                        ticket.finish(true, "");
+                        r
+                    }
+                }
+            }
+        }
+    }
+
+    /// An answer given before goes only to a caller who may use the tool.
+    fn may_repeat(&self, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
+        let s = |k: &str| args.get(k).and_then(Value::as_str).map(String::from);
+        let who = Who { room: s("room"), room_token: s("room_token"), actor: s("actor") };
+        self.auth(write_group(tool), s("type").as_deref(), &who, true).map(|_| ())
+    }
+
     /// Every tool runs on a blocking thread (file and git work never stalls the
     /// async runtime), and a panic becomes an error result instead of taking
     /// the connection down. A write interrupted by a panic is rolled back from
@@ -1498,11 +1576,9 @@ impl Seogo {
             READ_WHO.with(|w| *w.borrow_mut() = who);
             // a lookup may run again, see below
             let again = read_only.then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
-            let tcc = rmcp::handler::server::tool::ToolCallContext::new(&this, request, context);
-            let call = || handle.block_on(this.tool_router.call(tcc));
             let r = match worker_gate {
-                Some(g) => crate::accept::within(g, call),
-                None => call(),
+                Some(g) => crate::accept::within(g, || this.write_once(request, context, &handle)),
+                None => handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context))),
             };
             // "not found" while changes wait may only mean the file is new:
             // apply them first (bounded), then look again
@@ -1569,6 +1645,7 @@ impl ServerHandler for Seogo {
         let tool = request.name.to_string();
         let args = crate::calllog::summarize_args(request.arguments.as_ref());
         let mut secrets = crate::calllog::secrets_in(request.arguments.as_ref());
+        let writes = self.tool_router.get(&tool).and_then(|t| t.annotations.as_ref()).and_then(|a| a.read_only_hint) != Some(true);
         let transport = if context.extensions.get::<axum::http::request::Parts>().is_some() { "http" } else { self.transport() };
         let bound = self.bound_identity(&context.extensions).ok().flatten();
         let room = bound.as_ref().map(|(r, _)| r.clone());
@@ -1581,13 +1658,14 @@ impl ServerHandler for Seogo {
         let r = tokio::select! {
             r = &mut run => r,
             _ = tokio::time::sleep(std::time::Duration::from_millis(crate::calllog::SLOW_MS)) => {
-                let running = json!({"ts": ts, "event": "running", "call": call, "tool": tool, "after_ms": crate::calllog::SLOW_MS, "transport": transport, "pid": std::process::id(), "room": room, "args": args});
+                let running = json!({"ts": ts, "event": "running", "call": call, "tool": tool, "after_ms": crate::calllog::SLOW_MS, "transport": transport, "client": self.client, "seogo": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "room": room, "args": args});
                 let l = log.clone();
                 tokio::task::spawn_blocking(move || l.write(&running));
                 run.await
             }
         };
         let ms = (start.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;
+        let mut wrote = false;
         let (ok, bytes, error) = match &r {
             Ok(rmcp::model::CallToolResponse::Complete(res)) => {
                 let text: String = res.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.as_str()).collect();
@@ -1595,13 +1673,20 @@ impl ServerHandler for Seogo {
                     let (code, message) = crate::calllog::error_of(&text);
                     (false, text.len(), Some((code, message)))
                 } else {
+                    wrote = writes && crate::calllog::wrote(&text);
                     (true, text.len(), None)
                 }
             }
             Ok(_) => (true, 0, None),
             Err(e) => (false, 0, Some((e.data.as_ref().and_then(|d| d["error"]["code"].as_str()).unwrap_or("protocol").to_string(), e.message.to_string()))),
         };
-        let mut entry = json!({"ts": ts, "call": call, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "transport": transport, "pid": std::process::id(), "workspace": crate::util::display_path(&self.ws.root)});
+        let mut entry = json!({"ts": ts, "call": call, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "transport": transport, "seogo": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "workspace": crate::util::display_path(&self.ws.root)});
+        if let Some(c) = self.client {
+            entry["client"] = json!(c);
+        }
+        if writes {
+            entry["wrote"] = json!(wrote);
+        }
         if let Some(room) = room {
             entry["room"] = json!(room);
         }
@@ -1644,18 +1729,55 @@ impl ServerHandler for Seogo {
 
 // ------------------------------------------------------------------ run
 
-/// Per-user state folder for instance locks ($SEOGO_STATE_DIR overrides;
-/// `local::isolate_state` overrides both, as `<dir>/state`).
-fn lock_dir() -> PathBuf {
+/// Per-user state folder for instance locks and request numbers
+/// ($SEOGO_STATE_DIR overrides; `local::isolate_state` overrides both, as
+/// `<dir>/state`).
+pub(crate) fn state_dir() -> PathBuf {
     if let Some(d) = crate::local::state_override() {
         return d.join("state");
     }
     std::env::var("SEOGO_STATE_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(perms::expand("%LOCALAPPDATA%/seogo")))
 }
 
+/// The name of this workspace (its resolved root) in the state folder.
+pub fn instance_key(root: &Path) -> String {
+    format!("{:016x}", crate::util::fnv64(root.to_string_lossy().as_bytes()))
+}
+
 fn instance_paths(ws: &Workspace) -> (PathBuf, PathBuf) {
-    let h = format!("{:016x}", crate::util::fnv64(ws.root.to_string_lossy().as_bytes()));
-    (lock_dir().join(format!("{h}.lock")), lock_dir().join(format!("{h}.json")))
+    let h = instance_key(&ws.root);
+    (state_dir().join(format!("{h}.lock")), state_dir().join(format!("{h}.json")))
+}
+
+/// What the state folder says about the HTTP server of a workspace.
+pub(crate) enum Running {
+    No,
+    Port(u16),
+    /// The instance lock is held, but nothing says on which port.
+    Unknown,
+}
+
+/// Look for the HTTP server that runs for this workspace on this PC (it holds
+/// the instance lock). The port may be an old one while a server starts.
+pub(crate) fn running(ws: &Workspace) -> Running {
+    let (lock_path, info_path) = instance_paths(ws);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    loop {
+        let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path) else { return Running::No };
+        // shared, so that two commands that look do not take each other for a server
+        if f.try_lock_shared().is_ok() {
+            return Running::No;
+        }
+        let info: Value = std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        if let Some(p) = info["port"].as_u64().and_then(|p| u16::try_from(p).ok()) {
+            return Running::Port(p);
+        }
+        // it is starting or stopping
+        if std::time::Instant::now() >= until {
+            return Running::Unknown;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 pub fn run(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), String> {
@@ -1750,24 +1872,22 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
         return res;
     }
     let (lock_path, info_path) = instance_paths(&ws);
-    std::fs::create_dir_all(lock_dir()).map_err(|e| e.to_string())?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path).map_err(|e| e.to_string())?;
-    if lock.try_lock().is_err() {
+    std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
+    // a command that looks whether a server runs holds the lock for a moment
+    let Ok(lock) = crate::txn::lock_file(&lock_path, std::time::Duration::from_millis(500)) else {
         return Err(format!("a seogo server is already running for {} (see `seogo status`)", crate::util::display_path(&ws.root)));
-    }
+    };
     let token = load_or_create_token(&cfg.server.token_file)?;
     let started = crate::util::now_rfc3339();
-    std::fs::write(
-        &info_path,
-        json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started}).to_string(),
-    )
-    .map_err(|e| e.to_string())?;
+    let info = json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started});
+    crate::util::replace_file(&info_path, info.to_string().as_bytes())?;
     let ws_flush = ws.clone();
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
         let ws2 = ws.clone();
         let hooks2 = hooks.clone();
         let log2 = log.clone();
+        let (ws5, hooks3, log3) = (ws.clone(), hooks.clone(), log.clone());
         let service = StreamableHttpService::new(
             move || Ok(Seogo::with_hooks(ws2.clone(), hooks2.clone()).with_log(log2.clone())),
             Arc::new(LocalSessionManager::default()), StreamableHttpServerConfig::default());
@@ -1808,11 +1928,26 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
                 }
             }
         };
+        let call = move |axum::Json(c): axum::Json<CliCall>| {
+            let seogo = Seogo::with_hooks(ws5.clone(), hooks3.clone()).with_log(log3.clone());
+            call_endpoint(seogo, c)
+        };
+        // proves to a command that this is the server, before it sends its token
+        let hello_token = token.clone();
+        let hello = move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+            use axum::response::IntoResponse;
+            let r = match q.get("nonce").filter(|n| perms::valid_token(n)) {
+                Some(n) => axum::Json(json!({"proof": crate::client::proof(&hello_token, n, port)})).into_response(),
+                None => (axum::http::StatusCode::BAD_REQUEST, "nonce is required").into_response(),
+            };
+            std::future::ready(r)
+        };
         // the same endpoints with the token in an Authorization: Bearer header
         let bearer_token = token.clone();
         let bearer = axum::Router::new()
             .route("/health", axum::routing::get(health.clone()))
             .route("/bundle", axum::routing::get(bundle.clone()))
+            .route("/call", axum::routing::post(call))
             .nest_service("/mcp", service.clone())
             .route_layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
                 let ok = bearer_ok(req.headers(), &bearer_token);
@@ -1825,6 +1960,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>) -> Result<(), Stri
             return Err("the server token is not a valid token".into());
         }
         let app = axum::Router::new()
+            .route("/hello", axum::routing::get(hello))
             .route(&format!("/health/{token}"), axum::routing::get(health))
             .route(&format!("/bundle/{token}"), axum::routing::get(bundle))
             .nest_service(&format!("/mcp/{token}"), service)
@@ -1879,14 +2015,53 @@ fn csv(s: Option<&String>) -> Vec<String> {
     s.map(|x| x.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default()
 }
 
+/// Whether a client's workspace folder is the one this server serves.
+fn serves(ws: &Workspace, folder: &str) -> bool {
+    Path::new(folder).canonicalize().is_ok_and(|p| p == ws.root)
+}
+
+/// The body of `POST /call`: one tool call of the command line.
+#[derive(Deserialize)]
+pub(crate) struct CliCall {
+    workspace: String,
+    /// The config file of the command: it may set other permissions.
+    config: String,
+    tool: String,
+    args: Map<String, Value>,
+    /// What the `source` of a memory entry starts with ("cli" for `seogo memory add`).
+    #[serde(default)]
+    source: String,
+}
+
+/// `POST /call` (bearer token): run one tool as `seogo call` does in its own
+/// process, with the same permissions, and answer
+/// `{"seogo": version, "is_error": bool, "text": answer}`.
+async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response {
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    if !serves(&seogo.ws, &c.workspace) {
+        return (StatusCode::CONFLICT, "this server serves another workspace").into_response();
+    }
+    if Path::new(&c.config).canonicalize().ok() != seogo.ws.config_path.canonicalize().ok() {
+        return (StatusCode::PRECONDITION_FAILED, "this server uses another config file").into_response();
+    }
+    (seogo.via, seogo.client) = ("http", Some("cli"));
+    if c.source == "cli" {
+        seogo.source = "cli";
+    }
+    // a task of its own: it goes on, and is logged, when the client is gone
+    match tokio::spawn(async move { call_in_process(seogo, &c.tool, Value::Object(c.args)).await }).await {
+        Ok(Ok((is_error, text))) => axum::Json(json!({"seogo": env!("CARGO_PKG_VERSION"), "is_error": is_error, "text": text})).into_response(),
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
 /// GET /bundle/<token>?name=&target=&people=&include=&workspace= (plain text).
 fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>) -> (axum::http::StatusCode, String) {
     use axum::http::StatusCode;
-    if let Some(w) = q.get("workspace") {
-        let same = std::path::Path::new(w).canonicalize().map(|p| p == ws.root).unwrap_or(false);
-        if !same {
-            return (StatusCode::CONFLICT, "this server serves another workspace".into());
-        }
+    if q.get("workspace").is_some_and(|w| !serves(ws, w)) {
+        return (StatusCode::CONFLICT, "this server serves another workspace".into());
     }
     let (Some(name), Some(target)) = (q.get("name"), q.get("target")) else {
         return (StatusCode::BAD_REQUEST, "name and target are required".into());
@@ -2137,62 +2312,63 @@ pub fn init_interactive(dir: &Path) -> Result<(), String> {
     init_with(dir, &mut lock, &mut out).map(|_| ())
 }
 
-/// Call one tool through the real MCP protocol in this process (`seogo call`).
-/// Returns (is_error, text).
+/// Call one tool through the real MCP protocol in this process (`seogo call`
+/// without a server). Returns (is_error, text).
 pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String), String> {
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
+    let mut seogo = Seogo::new(Arc::new(ws)).with_log(crate::calllog::CallLog::open_default().map(Arc::new));
+    (seogo.via, seogo.client) = ("call", Some("cli"));
+    rt.block_on(call_in_process(seogo, name, args))
+}
+
+async fn call_in_process(seogo: Seogo, name: &str, args: Value) -> Result<(bool, String), String> {
     use rmcp::ServiceExt;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let ws = Arc::new(ws);
-    rt.block_on(async move {
-        let (client, server) = tokio::io::duplex(1 << 20);
-        let (sr, sw) = tokio::io::split(server);
-        // serve() waits for the handshake, so it runs alongside the client side
-        let server_task = tokio::spawn(async move {
-            let mut seogo = Seogo::new(ws).with_log(crate::calllog::CallLog::open_default().map(Arc::new));
-            seogo.via = "call";
-            if let Ok(svc) = seogo.serve((sr, sw)).await {
-                let _ = svc.waiting().await;
-            }
-        });
-        let (cr, mut cw) = tokio::io::split(client);
-        let mut lines = tokio::io::BufReader::new(cr).lines();
-        let send = |v: Value| format!("{v}\n");
-        cw.write_all(
+    let (client, server) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server);
+    // serve() waits for the handshake, so it runs alongside the client side
+    let server_task = tokio::spawn(async move {
+        if let Ok(svc) = seogo.serve((sr, sw)).await {
+            let _ = svc.waiting().await;
+        }
+    });
+    let (cr, mut cw) = tokio::io::split(client);
+    let mut lines = tokio::io::BufReader::new(cr).lines();
+    let send = |v: Value| format!("{v}\n");
+    cw.write_all(
             send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "seogo-call", "version": env!("CARGO_PKG_VERSION")}}}))
                 .as_bytes(),
         )
         .await
         .map_err(|e| e.to_string())?;
-        // wait for the initialize answer
-        loop {
-            let l = lines.next_line().await.map_err(|e| e.to_string())?.ok_or("server closed")?;
-            if serde_json::from_str::<Value>(&l).ok().is_some_and(|v| v["id"] == 1) {
-                break;
-            }
+    // wait for the initialize answer
+    loop {
+        let l = lines.next_line().await.map_err(|e| e.to_string())?.ok_or("server closed")?;
+        if serde_json::from_str::<Value>(&l).ok().is_some_and(|v| v["id"] == 1) {
+            break;
         }
-        cw.write_all(send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).as_bytes()).await.map_err(|e| e.to_string())?;
-        cw.write_all(send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": args}})).as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        let res = loop {
-            let l = lines.next_line().await.map_err(|e| e.to_string())?.ok_or("server closed")?;
-            if let Ok(v) = serde_json::from_str::<Value>(&l)
-                && v["id"] == 2
-            {
-                break v;
-            }
-        };
-        drop(cw);
-        server_task.abort();
-        if let Some(e) = res.get("error") {
-            let msg = e["message"].as_str().unwrap_or("").to_string();
-            return Ok((true, if msg.trim_start().starts_with('{') { msg } else { error_json(&msg) }));
+    }
+    cw.write_all(send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).as_bytes()).await.map_err(|e| e.to_string())?;
+    cw.write_all(send(json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": name, "arguments": args}})).as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    let res = loop {
+        let l = lines.next_line().await.map_err(|e| e.to_string())?.ok_or("server closed")?;
+        if let Ok(v) = serde_json::from_str::<Value>(&l)
+            && v["id"] == 2
+        {
+            break v;
         }
-        let r = &res["result"];
-        let text: String = r["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
-        Ok((r["isError"] == true, text))
-    })
+    };
+    drop(cw);
+    server_task.abort();
+    if let Some(e) = res.get("error") {
+        let msg = e["message"].as_str().unwrap_or("").to_string();
+        return Ok((true, if msg.trim_start().starts_with('{') { msg } else { error_json(&msg) }));
+    }
+    let r = &res["result"];
+    let text: String = r["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+    Ok((r["isError"] == true, text))
 }
 
 /// Resolves on Ctrl+C, and on SIGTERM (Unix) or a console close, logoff or

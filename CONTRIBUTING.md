@@ -40,7 +40,7 @@ command, so releases can be compared. `python <script> --help` lists every optio
   ```sh
   seogo --workspace <copy> serve --http    # the build to test, in another terminal
   python scripts/bench_writes.py --workspace <copy> --seogo <build> --owner <node id> --room <room>
-  python scripts/bench_writes.py ... --mode call --count 20    # one `seogo call` per write
+  python scripts/bench_writes.py ... --mode call --count 20    # one `seogo call` per write, through the server if it runs
   ```
 
   Measure with and without other builds running, and note which it was with `--label`. Put the

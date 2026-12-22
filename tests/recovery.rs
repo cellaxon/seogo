@@ -197,6 +197,43 @@ fn a_write_whose_commit_cannot_be_recorded_fails_and_rolls_back() {
     assert!(log.contains("\"rolled_back\":true"), "{log}");
 }
 
+/// A rollback that cannot be noted in the audit log is not finished: the
+/// journal stays until it is, or the log would say that the write is in place.
+#[test]
+fn a_rollback_is_only_done_when_the_audit_log_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let log = || std::fs::read_to_string(root.join(".seogo/audit.jsonl")).unwrap();
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    // a failed write, then a crash
+    for crashed in [false, true] {
+        let before = log_len(root);
+        let mut plan = Plan::default();
+        plan.put(root, "a.md", Some(b"new\n".to_vec())).unwrap();
+        if crashed {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || panic!("power cut"))));
+            assert!(r.is_err());
+            txn::fault::set("rollback_note");
+            txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap_err();
+        } else {
+            txn::fault::set("rollback_note");
+            let e = plan.apply(&ctx(root), || Err("no".into())).unwrap_err();
+            assert!(e.contains("could not be recorded"), "{e}");
+        }
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "old\n");
+        assert_eq!((txn::leftovers(root).len(), log_len(root)), (1, before + 1));
+        // the next one notes it
+        txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap();
+        assert!(txn::leftovers(root).is_empty());
+        assert!(log().lines().last().unwrap().contains("\"rolled_back\":true"), "{}", log());
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "old\n");
+    }
+}
+
+fn log_len(root: &std::path::Path) -> usize {
+    std::fs::read_to_string(root.join(".seogo/audit.jsonl")).map_or(0, |t| t.lines().count())
+}
+
 // ------------------------------------------------------------------ A: temporary files never write through a link
 
 /// Re-review A: a hard link placed at the name the old code used for the

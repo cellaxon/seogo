@@ -1,10 +1,15 @@
-//! Client side: `.seogo/client.toml` discovery and the server-first bundle
-//! fetch used by `seogo bundle` (falls back to reading files directly).
+//! Client side: `.seogo/client.toml` discovery, the server-first bundle
+//! fetch used by `seogo bundle` (falls back to reading files directly), and
+//! tool calls handed to the running server ([`call`]).
 
+use crate::server::Running;
+use crate::store::Workspace;
 use serde::Deserialize;
+use serde_json::{Map, Value, json};
 use std::io::{Read as _, Write as _};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Per-project client settings (`.seogo/client.toml`). Holds no secrets:
 /// tokens are referenced by file path.
@@ -86,21 +91,77 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
     out
 }
 
+fn connect(port: u16, limit: Duration) -> std::io::Result<TcpStream> {
+    TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), limit)
+}
+
 /// Plain HTTP GET to 127.0.0.1. Ok((status, body)).
-pub fn get(port: u16, path: &str, connect: Duration, read: Duration) -> Result<(u16, String), String> {
-    let mut s = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), connect).map_err(|e| e.to_string())?;
-    s.set_read_timeout(Some(read)).ok();
-    write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").map_err(|e| e.to_string())?;
+pub fn get(port: u16, path: &str, wait: Duration, read: Duration) -> Result<(u16, String), String> {
+    let mut s = connect(port, wait).map_err(|e| e.to_string())?;
+    exchange(&mut s, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"), read)
+}
+
+/// Send one request and read its answer, at most `wait` in all. An answer cut
+/// short is an error.
+fn exchange(s: &mut TcpStream, request: &str, wait: Duration) -> Result<(u16, String), String> {
+    let until = Instant::now() + wait;
+    s.set_write_timeout(Some(wait)).ok();
+    // a server that refuses a request may answer before it has read it all
+    let sent = s.write_all(request.as_bytes());
     let mut buf = Vec::new();
-    s.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    let mut part = [0u8; 1 << 16];
+    while !complete(&buf) {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!("no answer within {:.0} s", wait.as_secs_f64()));
+        }
+        s.set_read_timeout(Some(left)).ok();
+        match s.read(&mut part) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&part[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+            Err(_) if !buf.is_empty() => break,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    if buf.is_empty() {
+        return Err(sent.err().map_or("the connection closed without an answer".into(), |e| e.to_string()));
+    }
     let split = buf.windows(4).position(|w| w == b"\r\n\r\n").ok_or("bad response")?;
     let head = String::from_utf8_lossy(&buf[..split]).to_string();
     let mut body = buf[split + 4..].to_vec();
     if head.to_lowercase().contains("transfer-encoding: chunked") {
         body = dechunk(&body);
     }
+    let length = head.lines().filter_map(|l| l.split_once(':')).find(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+    if length.and_then(|(_, v)| v.trim().parse::<usize>().ok()).is_some_and(|n| body.len() < n) {
+        return Err("the connection closed in the middle of the answer".into());
+    }
     let status: u16 = head.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
     Ok((status, String::from_utf8_lossy(&body).to_string()))
+}
+
+/// The bytes hold a whole answer with a `Content-Length`; any other answer ends
+/// with the connection.
+fn complete(buf: &[u8]) -> bool {
+    let Some(split) = buf.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&buf[..split]).to_ascii_lowercase();
+    head.lines().find_map(|l| l.strip_prefix("content-length:")?.trim().parse::<usize>().ok()).is_some_and(|n| buf.len() >= split + 4 + n)
+}
+
+/// What a server answers to `GET /hello?nonce=...`: only who has the token can
+/// make it (HMAC-SHA256), and it says nothing about the token. The port is part
+/// of it, so an answer taken from the server on another port does not fit.
+pub fn proof(token: &str, nonce: &str, port: u16) -> String {
+    use sha2::{Digest, Sha256};
+    let mut key = [0u8; 64];
+    match token.as_bytes() {
+        t if t.len() <= 64 => key[..t.len()].copy_from_slice(t),
+        t => key[..32].copy_from_slice(&Sha256::digest(t)),
+    }
+    let inner = Sha256::new().chain_update(key.map(|b| b ^ 0x36)).chain_update(format!("seogo hello\n{nonce}\n{port}")).finalize();
+    let outer = Sha256::new().chain_update(key.map(|b| b ^ 0x5c)).chain_update(inner).finalize();
+    outer.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 pub struct BundleQuery<'a> {
@@ -126,3 +187,107 @@ pub fn bundle_from_server(port: u16, token: &str, workspace: &Path, q: &BundleQu
         _ => Err(format!("server answered {status}: {}", body.trim())),
     }
 }
+
+/// What became of a tool call handed to the server of a workspace.
+#[derive(Debug)]
+pub enum Reach {
+    /// No server runs for this workspace: do the call in this process.
+    NoServer,
+    /// The server ran the tool.
+    Answer { version: String, is_error: bool, text: String },
+    /// The server did not run the tool. `hint`: what to do; `queue`: a memory
+    /// entry may wait in the queue, which a server of the workspace writes.
+    Refused { why: String, hint: &'static str, queue: bool },
+    /// No answer. `sent`: the server may have run the tool.
+    Silent { sent: bool, why: String },
+}
+
+/// How long the server may take to accept a connection. A closed port is
+/// refused sooner (about 2 s on Windows, at once elsewhere).
+const CONNECT: Duration = Duration::from_secs(4);
+
+/// The longest wait a command takes; a longer one means this.
+pub const MAX_WAIT: u64 = 86_400;
+
+/// Hand one tool call to the HTTP server that runs for this workspace. The
+/// server is found through its instance lock and state file. Another program
+/// may have the port by now, so the server first proves that it knows the
+/// token ([`proof`]); the token and the request go only to that server, on the
+/// same connection. `source` is "cli" for `memory add`.
+pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, source: &str, wait: Duration) -> Result<Reach, String> {
+    let until = Instant::now() + wait;
+    let refused = |why: String| Ok(Reach::Refused { why, hint: RESTART, queue: true });
+    let port = match crate::server::running(ws) {
+        Running::No => return Ok(Reach::NoServer),
+        Running::Port(p) => p,
+        Running::Unknown => return refused("a server runs for this workspace, but its state file cannot be read".into()),
+    };
+    let Some(token) = read_token(&ws.config()?.server.token_file) else {
+        return refused("a server runs for this workspace, but its token file cannot be read".into());
+    };
+    let mut s = match connect(port, CONNECT) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Ok(Reach::Silent { sent: false, why: "it does not accept the connection".into() }),
+        // it is starting or stopping
+        Err(_) => return Ok(Reach::NoServer),
+    };
+    let nonce = crate::server::random_token();
+    let hello = format!("GET /hello?nonce={nonce} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    match exchange(&mut s, &hello, wait) {
+        Err(why) => return Ok(Reach::Silent { sent: false, why }),
+        Ok((200, b))
+            if serde_json::from_str::<Value>(&b)
+                .is_ok_and(|v| v["proof"].as_str().is_some_and(|p| crate::perms::same_secret(p, &proof(&token, &nonce, port)))) => {}
+        // a server from before `/hello`, one with another token, or another program
+        Ok(_) => {
+            return refused(format!(
+                "a server runs for this workspace, but what answers on port {port} is not a seogo of this version with this token; the request was not sent"
+            ));
+        }
+    }
+    let body = json!({"workspace": ws.root.to_string_lossy(), "config": ws.config_path.to_string_lossy(), "tool": tool, "args": args, "source": source});
+    let body = body.to_string();
+    if body.len() > crate::server::MAX_BODY {
+        let why = format!("the request is {} bytes; the server takes at most {}", body.len(), crate::server::MAX_BODY);
+        return Ok(Reach::Refused { why, hint: TOO_LARGE, queue: true });
+    }
+    let request = format!(
+        "POST /call HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (status, body) = match exchange(&mut s, &request, until.saturating_duration_since(Instant::now())) {
+        Ok(r) => r,
+        Err(why) => return Ok(Reach::Silent { sent: true, why }),
+    };
+    Ok(match status {
+        200 => match serde_json::from_str::<Value>(&body) {
+            Ok(v) if v["text"].is_string() => Reach::Answer {
+                version: v["seogo"].as_str().unwrap_or("?").into(),
+                is_error: v["is_error"] == true,
+                text: v["text"].as_str().unwrap_or_default().into(),
+            },
+            _ => Reach::Silent { sent: true, why: "the answer could not be read".into() },
+        },
+        412 => Reach::Refused { why: "the running server uses another config file than this command".into(), hint: OTHER_CONFIG, queue: false },
+        500.. => Reach::Silent { sent: true, why: format!("the server answered HTTP {status}: {}", body.trim()) },
+        _ => return refused(format!("the server answered HTTP {status}: {}", body.trim())),
+    })
+}
+
+/// A sentence for an answer that shows that the server is another build than
+/// this command: it does not know the tool or an argument.
+pub fn other_build(version: &str, tool: &str, args: &Map<String, Value>, text: &str) -> Option<String> {
+    let mine = env!("CARGO_PKG_VERSION");
+    let argument = text.contains("unknown field");
+    if !(argument || text.contains("is not available here")) || !(version != mine || (argument && crate::server::Seogo::knows(tool, args))) {
+        return None;
+    }
+    let versions = if version == mine { format!("another build of seogo {mine}") } else { format!("seogo {version}, this command is seogo {mine}") };
+    Some(format!("the running server is {versions}, so it may not know this tool or argument. Nothing was written. {RESTART}"))
+}
+
+/// What to do about a server that does not take the call.
+pub const RESTART: &str = "Restart the server if its version or token is not the current one, or add --direct to run the command without the server";
+
+const OTHER_CONFIG: &str = "Leave out --config to use the server's config, or add --direct to run the command without the server";
+const TOO_LARGE: &str = "Add --direct to write it without the server, or make the request smaller";

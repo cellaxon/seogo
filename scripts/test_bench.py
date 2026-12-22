@@ -112,6 +112,17 @@ class CallStatsTest(unittest.TestCase):
         self.assertEqual((http["count"], http["dry_run"], http["failed"], http["slow"], http["max_ms"]), (4, 1, {"busy": 1}, 1, 12000.0))
         self.assertEqual(s["writes"]["call"]["count"], 1)
 
+    def test_new_lines_say_who_called_and_what_was_written(self):
+        s = self.collect([
+            call(ms=100.0), call(ms=200.0, client="cli", wrote=True, seogo="1.2.4"),
+            call(ms=1.0, client="cli", wrote=False), call(ms=2.0, client="cli", wrote=False, args={"dry_run": True}),
+            call(ms=300.0, transport="call", client="cli", wrote=True),
+        ])
+        w = s["writes"]
+        self.assertEqual([w[t]["count"] for t in ("http", "http cli", "call")], [1, 1, 1])
+        self.assertEqual((w["http cli"]["not_written"], w["http cli"]["dry_run"], w["http cli"]["max_ms"]), (1, 1, 200.0))
+        self.assertIn("| writes, command line, through the server | 1 | 200.0 |", call_stats.render(s))
+
     def test_period_and_version(self):
         s = self.collect([call(ts="2026-01-05T09:59:59Z"), call(), call(ts="2026-01-05T11:00:00Z")], since="2026-01-05T10:00", until="2026-01-05T11:00", version="1.2.3")
         self.assertEqual((s["lines"], s["version"]), (1, "1.2.3"))

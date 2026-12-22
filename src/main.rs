@@ -5,6 +5,8 @@ use seogo::store::Workspace;
 use seogo::{migrate, server, tools, util, write};
 use std::path::PathBuf;
 
+mod cli;
+
 /// A shared library for a team of AI agents: plain files that give every
 /// session its context and keep what it learns, served over MCP.
 #[derive(Parser)]
@@ -62,11 +64,22 @@ enum Cmd {
         #[arg(long)]
         with_room_token: bool,
     },
-    /// Call one MCP tool in this process: seogo call <tool> --json '{...}' (or --json - for stdin).
+    /// Call one MCP tool: seogo call <tool> --json '{...}' (or --json - for stdin).
+    /// A server that runs for the workspace does the call; without one this process does.
     Call {
         tool: String,
         #[arg(long, default_value = "{}")]
         json: String,
+        /// The number of this write (made up when not given, and shown in the
+        /// answer). The same number and arguments again never write twice.
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Do the call in this process even when a server runs.
+        #[arg(long)]
+        direct: bool,
+        /// Seconds to wait for the server's answer.
+        #[arg(long, default_value_t = 60)]
+        wait: u64,
     },
     /// One node as JSON.
     Get {
@@ -233,9 +246,16 @@ enum MemCmd {
         actor: String,
         #[arg(long)]
         dry_run: bool,
-        /// Seconds to wait for the owner's memory lock before giving up.
+        /// Seconds to wait for the owner's memory lock before giving up
+        /// (a running server gets at least 10 seconds to answer).
         #[arg(long, default_value_t = 30)]
         lock_wait: u64,
+        /// The number of this write (see `seogo call`).
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Write in this process even when a server runs.
+        #[arg(long)]
+        direct: bool,
         /// Fail instead of queuing the entry in .seogo/local/pending/ when
         /// it cannot be written now.
         #[arg(long)]
@@ -438,7 +458,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
-        Cmd::Call { tool, json } => {
+        Cmd::Call { tool, json, request_id, direct, wait } => {
             let raw = if json == "-" {
                 let mut s = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).map_err(|e| e.to_string())?;
@@ -447,12 +467,12 @@ fn run(cli: Cli) -> Result<i32, String> {
                 json
             };
             let args: serde_json::Value = serde_json::from_str(&raw).map_err(|e| format!("--json: {e}"))?;
-            if !args.is_object() {
+            let serde_json::Value::Object(args) = args else {
                 return Err("--json must be a JSON object".into());
-            }
+            };
             let mut ws = workspace()?;
             ws.hold_memory = false;
-            let (is_err, text) = server::call_tool(ws, &tool, args)?;
+            let (is_err, text) = cli::call(ws, &tool, args, request_id, direct, std::time::Duration::from_secs(wait.min(seogo::client::MAX_WAIT)))?;
             // the tool's text exactly (a bundle ends with its own newline)
             if text.ends_with('\n') {
                 print!("{text}");
@@ -527,66 +547,13 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Memory { cmd } => {
             let ws = workspace()?;
             let v = match cmd {
-                MemCmd::Add { owner, text, tags, date, room, room_token, actor, dry_run, lock_wait, no_queue } => {
-                    if room.trim().is_empty() || actor.trim().is_empty() {
-                        return Err("memory add needs --room and --actor (recorded in the audit log)".into());
-                    }
-                    let cfg = ws.config()?;
-                    let caller = seogo::perms::authorize(
-                        &cfg,
-                        &seogo::perms::Request {
-                            group: "memory",
-                            node_type: None,
-                            room: Some(&room),
-                            room_token: room_token.clone().or_else(|| std::env::var("SEOGO_ROOM_TOKEN").ok()).as_deref().filter(|t| !t.is_empty()),
-                            actor: Some(&actor),
-                            write: true,
-                        },
-                    )?;
-                    let source = format!("cli:{room}:{actor}");
-                    let new = |date: Option<&str>, dry_run: bool| {
-                        tools::memory_add(
-                            &ws,
-                            tools::NewMemory { owner: &owner, text: &text, tags: &tags, date, source: &source, dry_run, ..Default::default() },
-                        )
-                    };
-                    // every check first (a refused entry is never queued)
-                    let plan = new(date.as_deref(), true)?;
-                    if dry_run || plan.get("duplicate").is_some() {
-                        print(&plan);
-                        return Ok(0);
-                    }
-                    let item = &plan["would_add"];
-                    let (oid, day) = (item["owner"].as_str().unwrap_or_default().to_string(), item["date"].as_str().unwrap_or_default().to_string());
-                    let written = tools::memory_lock_free(&ws, &oid, std::time::Duration::from_secs(lock_wait)).and_then(|_| new(Some(&day), false));
-                    let v = match written {
-                        Ok(v) => v,
-                        Err(e) if no_queue => return Err(e),
-                        Err(e) => {
-                            let entry = seogo::pending::MemoryEntry {
-                                owner: oid,
-                                text: text.clone(),
-                                tags: tags.clone(),
-                                date: day,
-                                expires: None,
-                                source,
-                                room,
-                                actor,
-                            };
-                            let f = seogo::pending::enqueue(&ws.root, &entry, &e)?;
-                            print(&serde_json::json!({
-                                "queued": true,
-                                "file": util::display_path(&f),
-                                "error": e,
-                                "note": "not written yet; `seogo memory pending --apply` or the next server start writes it"
-                            }));
-                            return Ok(2);
-                        }
-                    };
-                    if let Some(o) = v["item"]["owner"].as_str().filter(|_| !dry_run && v.get("duplicate").is_none()) {
-                        tools::audit_memory(&ws, &caller, "memory_add", o, &[v["item"]["id"].as_str().unwrap_or_default()], &Default::default())?;
-                    }
-                    v
+                MemCmd::Add { owner, text, tags, date, room, room_token, actor, dry_run, lock_wait, no_queue, request_id, direct } => {
+                    let room_token = room_token.or_else(|| std::env::var("SEOGO_ROOM_TOKEN").ok()).filter(|t| !t.is_empty());
+                    let lock_wait = lock_wait.min(seogo::client::MAX_WAIT);
+                    let a = cli::Add { owner, text, tags, date, room, room_token, actor, dry_run, lock_wait, no_queue, request_id, direct };
+                    let (code, v) = cli::memory_add(&ws, &a)?;
+                    print(&v);
+                    return Ok(code);
                 }
                 MemCmd::Pending { apply } => {
                     if !apply {

@@ -66,6 +66,50 @@ Taking changed files of a memory export folder into the database (after
 `git pull`) is not part of the request that happens to notice them: it is
 finished even when that request ends with `not_accepted`.
 
+## One write per request number
+
+Every write tool takes an optional `request_id`: 8 to 128 letters, digits,
+`-`, `_`, `.` or `:`, chosen by the caller. `seogo call` and `seogo memory
+add` make one up when none is given (`--request-id`). The answer of a write
+with a number shows it.
+
+- **Same number, same request:** written once. Later tries get the first
+  answer with `"repeated": true`. This holds across restarts, for a server
+  and the command line together, and for requests sent at the same time (the
+  later ones wait; if the first one takes too long they end with `busy` and
+  can be sent again).
+- **Same number, another request:** error `request_id_reused`, nothing is
+  written. The tool and every argument count, except `room_token`.
+- **An error, a dry run or a request for approval** wrote nothing and is not
+  remembered: the same number can be used again.
+- **A repeated answer is only given to a caller who may use the tool** (room,
+  room token and actor are checked again). An approval code is not used twice.
+- **Remembered for 7 days** (`[requests] keep_days` in the
+  [local config](config.md#local-config)), on this PC only: in
+  `requests/<workspace>/` of the state folder (`%LOCALAPPDATA%/seogo`,
+  `$SEOGO_STATE_DIR` overrides). The files hold the answers, which name files
+  and, for memory tools, contain the entry; tokens are not stored.
+- **When the process stopped between the write and its answer,** the audit log
+  decides: its entries carry the number and a hash of the request. If the write is there and was not
+  rolled back, the caller gets an answer made from it (with a `note`); if not,
+  it is written now. The same holds when the record of a number is damaged.
+- **Memory entries are an exception.** A Markdown store writes its audit entry
+  right after the files, a sqlite store writes none. If the process stops in
+  between, `memory_add` is repeated with the date of the first try and
+  recognised as a duplicate (if the record is damaged: with today's date);
+  `memory_update` and `memory_forget` may end with an error that the entry is
+  already archived, whose `note` says that the first try may have worked.
+- **Not covered: a power cut right after a write.** The audit log is not
+  flushed to the disk, and neither are renames (see [below](#what-is-not-guaranteed)).
+  If a power cut takes the audit entry and the recorded answer but not the
+  files, the same number is done again: a new page then ends with "already
+  exists", an update is written a second time.
+- If the number cannot be recorded, nothing is written (`not_accepted`);
+  `seogo memory add` queues the entry.
+
+Without a number a write behaves as before: `memory_add` still recognises the
+same owner, date and text.
+
 ## What you can rely on
 
 - **No partial files.** Each file is replaced by a rename. A reader sees the
@@ -91,7 +135,8 @@ finished even when that request ends with `not_accepted`.
   again first.
 - **Audit before change.** Every applied transaction has an audit entry with
   the hashes of every file before and after. A rolled-back transaction also
-  has a rollback note, so `seogo commit` skips it. A write refused before
+  has a rollback note, so `seogo commit` skips it. If the note cannot be
+  written, the journal stays and the next write rolls back and notes it again. A write refused before
   step 4 (`not_accepted`, `conflict`, `check_failed`) has no audit entry,
   because no file changed.
 

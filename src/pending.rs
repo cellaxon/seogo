@@ -19,7 +19,7 @@
 //! write.
 
 use crate::store::Workspace;
-use crate::{tools, txn, util};
+use crate::{requests, tools, txn, util};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -41,6 +41,17 @@ pub struct MemoryEntry {
     pub source: String,
     pub room: String,
     pub actor: String,
+    /// The number and content hash of the request, so an entry that a server
+    /// wrote after all is not written again ([`crate::requests`]).
+    pub request: Option<(String, String)>,
+    /// The config file of the command ([`config_name`]): only a process with
+    /// the same one writes the entry.
+    pub config: Option<String>,
+}
+
+/// The config file in use, relative to the workspace when it is inside.
+pub fn config_name(ws: &Workspace) -> String {
+    if ws.config_path.starts_with(&ws.root) { util::rel(&ws.root, &ws.config_path) } else { util::display_path(&ws.config_path) }
 }
 
 /// Queue one memory entry. Returns the file it was written to.
@@ -60,6 +71,9 @@ pub fn enqueue(root: &Path, e: &MemoryEntry, error: &str) -> Result<PathBuf, Str
         "actor": e.actor,
         "attempts": 0,
         "last_error": error,
+        "request_id": e.request.as_ref().map(|r| &r.0),
+        "request_hash": e.request.as_ref().map(|r| &r.1),
+        "config": e.config,
     });
     util::replace_file(&path, serde_json::to_string_pretty(&v).unwrap().as_bytes())?;
     Ok(path)
@@ -109,6 +123,8 @@ fn entry_of(v: &Value) -> Result<MemoryEntry, String> {
         source: s("source")?,
         room: s("room")?,
         actor: s("actor")?,
+        request: v["request_id"].as_str().zip(v["request_hash"].as_str()).map(|(i, h)| (i.to_string(), h.to_string())),
+        config: v["config"].as_str().map(String::from),
     })
 }
 
@@ -166,17 +182,29 @@ pub fn apply(ws: &Workspace) -> Value {
 }
 
 fn write_one(ws: &Workspace, e: &MemoryEntry) -> Result<Value, String> {
+    if let Some(c) = e.config.as_ref().filter(|c| **c != config_name(ws)) {
+        return Err(format!("queued by a command with another config file; `seogo --config {c} memory pending --apply` writes it"));
+    }
+    let Some((id, hash)) = &e.request else { return write_entry(ws, e, &e.date) };
+    let r = requests::Request { date: Some(e.date.clone()), ..requests::Request::with_hash(id, "memory_add", hash.clone())? };
+    match requests::start(ws, &r)? {
+        requests::Start::Done(answer) => {
+            let mut v: Value = serde_json::from_str(&answer).unwrap_or(json!({}));
+            v["duplicate"] = json!(true);
+            Ok(v)
+        }
+        requests::Start::Run(t) => {
+            let r = write_entry(ws, e, &t.date);
+            t.finish(r.is_err(), &r.as_ref().map(Value::to_string).unwrap_or_default());
+            r
+        }
+    }
+}
+
+fn write_entry(ws: &Workspace, e: &MemoryEntry, date: &str) -> Result<Value, String> {
     let mut v = tools::memory_add(
         ws,
-        tools::NewMemory {
-            owner: &e.owner,
-            text: &e.text,
-            tags: &e.tags,
-            date: Some(&e.date),
-            expires: e.expires.as_deref(),
-            source: &e.source,
-            dry_run: false,
-        },
+        tools::NewMemory { owner: &e.owner, text: &e.text, tags: &e.tags, date: Some(date), expires: e.expires.as_deref(), source: &e.source, dry_run: false },
     )?;
     if let Some(o) = v["item"]["owner"].as_str().filter(|_| v.get("duplicate").is_none()).map(String::from) {
         let caller = crate::perms::Caller { role: String::new(), room: e.room.clone(), actor: e.actor.clone() };

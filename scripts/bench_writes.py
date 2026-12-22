@@ -11,7 +11,8 @@ has a git remote unless --allow-remote is given.
 
   --mode http   (default) through the running HTTP server of the workspace, over
                 one MCP connection; the time is what the client waits
-  --mode call   one `seogo call` process per write; the time includes its start
+  --mode call   one `seogo call` process per write; the time includes its start. It goes
+                through the server when one runs for the workspace
 
 The server and this script must see the same SEOGO_CONFIG_DIR, SEOGO_STATE_DIR and
 SEOGO_LOG_DIR. Requests go one after another. The mix and its order are the same for
