@@ -932,6 +932,13 @@ impl Saver {
                 all.iter_mut().for_each(|e| e["txn"] = json!(stamp));
                 all
             };
+            for (path, (_, after)) in &plan.files {
+                let of: HashSet<String> =
+                    done.iter().filter(|w| w.files.iter().any(|f| matches!(f, FileOp::Line { path: p, .. } if p == path))).map(|w| w.op.clone()).collect();
+                if let Some(t) = after.clone().filter(|_| !of.is_empty()) {
+                    ws.saving_list(path, t, of);
+                }
+            }
             plan.plan().apply_noted(&ctx, true, entries, || Ok(())).map_err(Failed::These)?;
         }
         self.finish(ws, &done, None)?;

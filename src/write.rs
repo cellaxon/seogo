@@ -319,7 +319,11 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
         }
     }
     // the plan must not rest on an old copy of a file it changes
-    accept::current_as(ws, plan.files.iter().map(|f| (f.rel.clone(), f.before.clone())).collect())?;
+    // (where it is answered first, lines and the index are added to whatever
+    // those files say when it is saved: other writes may come in between)
+    let first = plan.later.is_some() && ws.saver().is_some_and(|s| s.accepting());
+    let rests = plan.files.iter().filter(|f| !first || !plan.derived.contains(&f.rel));
+    accept::current_as(ws, rests.map(|f| (f.rel.clone(), f.before.clone())).collect())?;
     let code = match confirmed(ws, cfg, &plan, o, gate, &targets, notice.as_deref())? {
         Go::Answer(preview) => return Ok(preview),
         Go::Write { approval } => approval,

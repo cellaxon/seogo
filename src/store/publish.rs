@@ -369,7 +369,28 @@ impl Workspace {
                 return Ok(Some(t.as_bytes().to_vec()));
             }
         }
-        waiting.content(rel, || crate::txn::Plan::read(&self.root, rel))
+        self.with_waiting(waiting, rel)
+    }
+
+    /// A file with what waits for it on top.
+    fn with_waiting(&self, mut waiting: Arc<crate::waiting::Waiting>, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            let text = waiting.content(rel, || crate::txn::Plan::read(&self.root, rel));
+            if !waiting.is_list(rel) {
+                return text;
+            }
+            // saved while the file was read: the lines could be there twice
+            let now = lock(&self.waiting).clone();
+            if Arc::ptr_eq(&now, &waiting) {
+                return text;
+            }
+            waiting = now;
+        }
+    }
+
+    /// The transaction about to run adds the lines of these writes to a list.
+    pub(crate) fn saving_list(&self, path: &str, text: Vec<u8>, ops: std::collections::HashSet<String>) {
+        Arc::make_mut(&mut lock(&self.waiting)).saving(path, text, ops);
     }
 
     /// Whether there is such a file or folder, as everybody must see it.
@@ -389,7 +410,7 @@ impl Workspace {
     /// What the waiting writes change, for a load.
     pub(super) fn waiting_changes(&self) -> Changes {
         let waiting = lock(&self.waiting).clone();
-        let now = |p| waiting.content(p, || crate::txn::Plan::read(&self.root, p));
+        let now = |p| self.with_waiting(waiting.clone(), p);
         // a file that cannot be read: the load comes upon it itself
         waiting.paths().filter_map(|p| Some((self.root.join(p), now(p).ok()?))).collect()
     }
