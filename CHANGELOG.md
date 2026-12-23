@@ -2,6 +2,24 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+### Fixed
+
+- **A `git commit` that ran into seogo's time limit could go on and commit that every file is gone** (Windows). Git for
+  Windows starts the real git from a small `git.exe`, and seogo ended only the small one and then removed the index the
+  other still used. Now all processes are ended together, on every system, and a commit whose git was stopped is
+  still looked at by the next `seogo commit` or `seogo sync`. The files in the workspace were never touched. To see whether a
+  repository has such a commit: `git log --diff-filter=D --stat`.
+- **A lock file left by such a git no longer stops every later commit** (`Unable to create ... commit-index.lock: File
+  exists`). seogo uses a new index name for each commit and removes what was left after a day.
+- A git command may take 5 minutes, not 2: on a busy hard disk the nightly commit ran into the limit.
+
+### Added
+
+- `seogo doctor` says when the last commit failed, and why (`commit failed`), and names lock files that were left
+  (`git locks`). It never removes a lock of git itself.
+
 ## 0.3.0 (2026-12-23)
 
 One writer at a time, writes that wait for less, and a nightly push that does not get stuck. The file formats of a
