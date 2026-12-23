@@ -280,8 +280,11 @@ Only where this PC's local config says `[accept] mode = "async"`
 - run `seogo flush`. It must end with exit code 0 and `left: 0`. A newer or equal version also saves by itself what
   is left when it starts; this step shows a problem while the old version still runs. If it says that answered writes are
   missing, connect the drive of the accept log; `--accept-loss` is only for a log that is gone for good;
-- before going back to a version without `seogo flush` (0.3.0 and earlier), run `seogo flush --stop` instead and remove `[accept]` from the local
-  config. With another exit code than 0 do not go back: the error names the writes that are not in the files.
+- before going back to a version without `seogo flush` (0.3.0 and earlier), run `seogo flush --stop` instead. With
+  another exit code than 0 do not go back: the error names the writes that are not in the files. The answer must also say
+  `conflicts: 0`; if not, settle them with `write_resolve` first, for they are not in the files either and the exit code is 0 all the same.
+  Then remove `[accept]`, and `on_conflict` in `[hooks]`, from the local config
+  ([the order](compatibility.md#going-back-from-040-to-030)).
 
 If `--stop` was forgotten, an older version refuses to change files and to commit and names the folder of the waiting writes; it
-does not refuse memory writes. Start the newer version again and run the command.
+does not refuse memory writes. Do not delete that folder: start the newer version again and run the command.

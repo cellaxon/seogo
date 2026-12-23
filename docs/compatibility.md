@@ -108,16 +108,22 @@ answers `invalid_argument` (unknown field).
 
 ### Going back from 0.4.0 to 0.3.0
 
-The workspace files keep their formats. Where `[accept] mode = "async"` was never set, install 0.3.0 and restart the
-servers. Otherwise do this first, **while 0.4.0 is still installed**:
+The workspace files keep their formats. When the local config has neither `[accept]` nor `on_conflict` in `[hooks]`, install
+0.3.0 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
+is still installed**:
 
-1. Settle the conflicts that were kept aside (`write_resolve`): 0.3.0 does not know `.seogo/local/conflicts/` and does
-   not mention them.
-2. Run `seogo flush --stop`. With another exit code than 0 do not go back: the error names the writes that are not in the files.
-3. Remove `[accept]`, and `on_conflict` in `[hooks]`, from the local config. Then install 0.3.0 and restart the servers.
+1. Run `seogo flush --stop`. With another exit code than 0 do not go back: the error names the writes that are not in the files.
+2. Look at `conflicts` in its answer. **It can be more than 0 although the exit code is 0 and `left` is 0:** when someone else
+   changed the same lines, saving keeps an answered write aside instead of putting it into the files. Settle them with `write_resolve`
+   (it works after step 1 too), and do not go back before `seogo flush --stop`, run once more, says `"conflicts": 0`. 0.3.0 does not know
+   `.seogo/local/conflicts/` and does not mention it.
+3. Remove `[accept]`, and `on_conflict` in `[hooks]`, from the local config; 0.3.0 does not start with them. Then install 0.3.0
+   and restart the servers.
 
-Without step 2, 0.3.0 and earlier refuse every node, wiki and resource write and `seogo commit`, and name the folder of the
-waiting writes. They do not refuse memory writes. To go back further, do this first and then the steps below.
+Without step 1, 0.3.0 and earlier refuse every node, wiki and resource write and `seogo commit` while answered writes wait,
+and name the folder of the waiting writes. They do not refuse memory writes. **Do not delete the folder
+`.seogo/local/txn/accept-log`**, although the end of that error speaks of deleting a folder: install 0.4.0 again and start with step 1.
+To go back further, do this first and then the steps below.
 
 ### Going back from 0.3.0 to 0.2.1
 

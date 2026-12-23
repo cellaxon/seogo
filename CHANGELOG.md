@@ -30,7 +30,7 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.0:
 - A server that starts while a command saves those writes begins to answer first when the command is done, not only after a restart.
   Until then `/health` and `seogo doctor` say `starting`.
 - `seogo call write_resolve` without `keep` only looks, so it saves nothing first.
-- Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.
+- Before going back to an older seogo run `seogo flush --stop`, settle the conflicts it names, and remove `[accept]`.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
 
