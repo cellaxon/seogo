@@ -229,8 +229,15 @@ fn run(v: &Value, sync: bool, time: &Value) -> Option<Run> {
 
 /// Runs that failed or did not end: the same error is said once.
 fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool) -> Vec<Value> {
-    // (code, error, when, how often, the last of them, it worked again)
-    let mut out: Vec<(&str, &str, i64, u64, i64, Option<i64>)> = Vec::new();
+    struct Same<'a> {
+        code: &'a str,
+        error: &'a str,
+        first: i64,
+        count: u64,
+        last: i64,
+        worked: Option<i64>,
+    }
+    let mut out: Vec<Same> = Vec::new();
     let part = runs.iter().filter(|r| within(r.at));
     for r in part.filter(|r| r.ok == Some(false) || r.ok.is_none() && r.at < now - STILL_RUNS) {
         let code = match (r.ok, r.sync) {
@@ -241,19 +248,19 @@ fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool) -> 
         };
         // a sync commits too
         let worked = runs.iter().find(|x| x.at > r.at && x.ok == Some(true) && (x.sync || !r.sync)).map(|x| x.at);
-        match out.iter_mut().find(|(c, e, ..)| *c == code && *e == r.error) {
+        match out.iter_mut().find(|s| s.code == code && s.error == r.error) {
             Some(same) => {
-                same.3 += 1;
-                same.4 = r.at;
-                same.5 = worked;
+                same.count += 1;
+                same.last = r.at;
+                same.worked = worked;
             }
-            None => out.push((code, r.error.as_str(), r.at, 1, r.at, worked)),
+            None => out.push(Same { code, error: &r.error, first: r.at, count: 1, last: r.at, worked }),
         }
     }
     let time = |t: i64| util::rfc3339(t * 1000);
     let mut out: Vec<Value> = out
         .into_iter()
-        .map(|(code, e, at, n, last, worked)| json!({"code": code, "time": time(at), "detail": e, "count": n, "last": time(last), "worked_later": worked.map(time)}))
+        .map(|s| json!({"code": s.code, "time": time(s.first), "detail": s.error, "count": s.count, "last": time(s.last), "worked_later": s.worked.map(time)}))
         .collect();
     // of a version that did not note its runs; the note is there until a commit works
     if let Some(f) = commit::last_failure(root) {
