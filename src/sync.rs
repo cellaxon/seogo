@@ -155,7 +155,8 @@ fn half_done(root: &std::path::Path, report: &mut Value, before: &str) -> String
 
 /// Commits that delete files which are still there, for the report.
 fn lost_json(lost: &[crate::held::Held]) -> Value {
-    json!(lost.iter().map(|(c, w)| json!({"commit": c, "files": w})).collect::<Vec<_>>())
+    // a commit without any file would name them all
+    json!(lost.iter().map(|(c, w)| json!({"commit": c, "count": w.len(), "files": w.iter().take(10).collect::<Vec<_>>()})).collect::<Vec<_>>())
 }
 
 /// Name the changes that are in no commit.

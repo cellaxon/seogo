@@ -81,7 +81,7 @@ Added in 0.3.0 (0.2.1 refuses them):
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
 | `[requests]` | local config (per PC, outside the workspace) | no |
 
-Added after 0.3.0 (0.3.0 refuses them):
+Added after 0.3.1 (0.3.1 refuses them):
 
 | setting or argument | where | shared |
 |---|---|---|
@@ -105,11 +105,25 @@ A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server
 answers `invalid_argument` (unknown field).
 
+### Going back from 0.3.1 to 0.3.0
+
+There is no setting to remove and nothing to convert: install 0.3.0 and restart the servers. Three things:
+
+- If `seogo sync` stops with `deleted_but_there`, put that right first, as its message says: 0.3.0 does not look for it and may push
+  the commit.
+- **0.3.0 has the fault again that 0.3.1 corrects**: on Windows a `git commit` that takes longer than two minutes can end in a
+  commit without any file. Turn a nightly commit off, or look at its commits before a push. Such a commit of
+  0.3.0 may have no note, and 0.3.0 does not look for files it deleted by mistake.
+- 0.3.0 cannot commit while a file `.seogo/local/commit-index.lock` or `commit-index-real.lock` is there. 0.3.1 removes such a file
+  of an earlier version only a day after it was made. When no git is running, delete it.
+
+`.seogo/local/commit-failed.json` and files `commit-index-*` there can stay; 0.3.0 does not read them.
+
 ### Going back from 0.3.0 to 0.2.1
 
 The workspace files keep their formats, so there is nothing to convert. 0.3.0 adds files under `.seogo/local/` that
 0.2.1 does not read (`held-commits.json`, `writer.json`), and a folder of request numbers in the state folder; they
-can stay. Ask the rooms to pause their writes, then do this in order, **while 0.3.0 is still installed**:
+can stay. From 0.3.1 the steps are the same. Ask the rooms to pause their writes, then do this in order, **while 0.3.0 is still installed**:
 
 1. Remove the 0.3.0 settings above, and put `min_seogo` back.
 2. **Look for commits that are held back.** 0.2.1 does not know `.seogo/local/held-commits.json`, and its
