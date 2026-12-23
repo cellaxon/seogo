@@ -324,6 +324,84 @@ mod open_elsewhere {
         clean(root);
     }
 
+    /// Do `f` between the last comparison of the first file and its rename (or
+    /// removal), with what that returns for a program that saves it just then.
+    fn save_at_the_swap(path: &Path) -> std::sync::mpsc::Receiver<(Option<i32>, String)> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = path.to_path_buf();
+        txn::fault::on("txn_swap", move || {
+            let saved = std::fs::write(&path, "by hand\n").map_or_else(|e| e.raw_os_error(), |()| None);
+            tx.send((saved, std::fs::read_to_string(&path).unwrap())).unwrap();
+        });
+        rx
+    }
+
+    /// A save after the comparison cannot get lost: the program that saves is
+    /// told that the file is in use. Reading goes on.
+    #[test]
+    fn nobody_can_save_between_the_comparison_and_the_rename() {
+        const IN_USE: Option<i32> = Some(32);
+        for text in [Some("seogo\n"), None] {
+            let d = folder();
+            let root = d.path();
+            let saved = save_at_the_swap(&root.join("a.md"));
+            write(root, &[("a.md", text)]).unwrap();
+            assert_eq!(saved.recv().unwrap(), (IN_USE, "old\n".into()));
+            assert_eq!(read(root, "a.md"), text.unwrap_or("(none)"));
+            std::fs::write(root.join("a.md"), "by hand\n").unwrap();
+            clean(root);
+        }
+        // the same when a file is put back, or a new one taken away
+        for (file, old) in [("a.md", "old\n"), ("new.md", "(none)")] {
+            let d = folder();
+            let root = d.path();
+            let (put_back, b) = (std::rc::Rc::new(std::cell::RefCell::new(None)), root.join("b.md"));
+            let (keep, path) = (put_back.clone(), root.join(file));
+            before_file(1, move || {
+                *keep.borrow_mut() = Some(save_at_the_swap(&path));
+                std::fs::write(b, "by hand\n").unwrap();
+            });
+            write(root, &[(file, Some("seogo\n")), ("b.md", Some("seogo\n"))]).unwrap_err();
+            let saved = put_back.borrow_mut().take().unwrap();
+            assert_eq!(saved.recv().unwrap(), (IN_USE, "seogo\n".into()));
+            assert_eq!([read(root, file), read(root, "b.md")], [old, "by hand\n"]);
+            clean(root);
+        }
+    }
+
+    /// A program that keeps a file open for writing, but lets it be replaced, is
+    /// waited for only a moment.
+    #[test]
+    fn a_file_open_for_writing_is_replaced_when_it_may_be() {
+        let d = folder();
+        let root = d.path();
+        let open = std::fs::OpenOptions::new().append(true).share_mode(7).open(root.join("a.md")).unwrap();
+        for text in [Some("seogo\n"), None] {
+            write(root, &[("a.md", text)]).unwrap();
+            assert_eq!(read(root, "a.md"), text.unwrap_or("(none)"));
+        }
+        drop(open);
+        clean(root);
+    }
+
+    /// Opened when the write has the lock already and has looked: it still ends
+    /// before anything is replaced or logged.
+    #[test]
+    fn a_file_opened_after_the_last_look_with_the_lock_stops_the_write_in_time() {
+        let d = folder();
+        let root = d.path();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let b = root.join("b.md");
+        txn::fault::on("txn_staged", move || tx.send(open(&b).unwrap()).unwrap());
+        let e = write(root, &[("a.md", Some("seogo\n")), ("b.md", Some("seogo\n"))]).unwrap_err();
+        assert!(e.contains("b.md is open in another program") && e.contains("nothing was written"), "{e}");
+        assert_eq!([read(root, "a.md"), read(root, "b.md")], ["old\n", "old\n"]);
+        assert!(!root.join(LOG).exists(), "nothing happened, so nothing is logged");
+        clean(root);
+        drop(rx.recv().unwrap());
+        write(root, &[("a.md", Some("next\n")), ("b.md", Some("next\n"))]).unwrap();
+    }
+
     /// A file that may not be replaced (here: read-only) is not one that is open:
     /// the answer, the state and the next write all say so, until it may be.
     #[test]
