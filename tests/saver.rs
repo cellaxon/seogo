@@ -406,7 +406,7 @@ fn a_batch_flushes_each_folder_once() {
     let r = s.flush(&ws, PATIENCE);
     assert!(r["ok"] == true && r["saved"] == 10, "{r}");
     // the journal three times, the audit log, ten new files, their names, ten answers
-    let expected = if cfg!(windows) { 0 } else { 0 };
+    let expected = if cfg!(windows) { 36 } else { 33 };
     assert_eq!(counted.recv().unwrap(), Some(expected));
     s.stop(&ws, PATIENCE);
 }
