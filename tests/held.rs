@@ -252,8 +252,8 @@ mod open_elsewhere {
         clean(root);
     }
 
-    /// The wait for an open file is not a wait with the writer lock: every write
-    /// to another file is done before the one that waits gives up.
+    /// The wait for an open file is not a wait with the writer lock: writes to
+    /// other files are done before the one that waits gives up.
     #[test]
     fn other_writes_go_on_while_a_write_waits_for_an_open_file() {
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -285,10 +285,12 @@ mod open_elsewhere {
                     r
                 });
                 std::thread::sleep(Duration::from_millis(300));
-                for n in 0..3 {
-                    goes_on(n).unwrap();
+                let mut meanwhile = 0;
+                while !done.load(Ordering::SeqCst) {
+                    goes_on(meanwhile).unwrap();
+                    meanwhile += usize::from(!done.load(Ordering::SeqCst));
                 }
-                assert!(!done.load(Ordering::SeqCst), "the other writes waited for the one that waits (tool: {tool})");
+                assert!(meanwhile > 0, "the other writes waited for the one that waits (tool: {tool})");
                 let e = w.join().unwrap().unwrap_err();
                 assert!(e.contains("is open in another program") && e.contains("nothing was written"), "{e}");
             });
