@@ -341,6 +341,12 @@ impl Workspace {
         *self.starts_later.lock().unwrap_or_else(|e| e.into_inner()) = why;
     }
 
+    /// Another reason, unless it was told to stop trying.
+    pub(crate) fn still_starts_later(&self, why: String) {
+        let mut now = self.starts_later.lock().unwrap_or_else(|e| e.into_inner());
+        *now = now.take().map(|_| why);
+    }
+
     /// The watcher, when this workspace has one.
     pub fn watcher(&self) -> Option<&Arc<crate::watch::Watch>> {
         self.watch.get()

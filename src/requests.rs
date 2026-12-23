@@ -271,7 +271,7 @@ fn is_of(entry: &Value, r: &Request) -> bool {
 fn audited(ws: &Workspace, id: &str) -> Result<Option<Value>, String> {
     let cfg = ws.config()?;
     if !txn::leftovers(&ws.root).is_empty() {
-        let _lock = accept::writer(ws)?;
+        let _lock = accept::writer(ws, false)?;
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg))?;
     }
     let text = crate::audit::text(&txn::safe_path(&ws.root, &cfg.write.audit_log)?)?;

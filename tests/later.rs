@@ -194,6 +194,44 @@ fn while_taken<T>(fx: &common::Fx, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+/// What `/health` says of answered writes.
+fn writes_of(fx: &common::Fx, port: u16) -> Value {
+    let path = format!("/health/{}", token(fx));
+    let (_, h) = seogo::client::get(port, &path, std::time::Duration::from_secs(1), std::time::Duration::from_secs(10)).unwrap();
+    serde_json::from_str::<Value>(&h).unwrap()["writes"].clone()
+}
+
+/// `seogo flush --stop` counts also for a server that still waits for the log.
+#[test]
+fn a_server_that_waits_for_the_log_can_be_told_to_stop() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    add(&fx, "Tea at four.");
+    drop(s);
+    let log = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log;
+    let owner = seogo::txn::lock_file(&log.join("owner.lock"), std::time::Duration::from_secs(5)).unwrap();
+    let (_s, port) = serve(&fx);
+    assert_eq!(writes_of(&fx, port)["state"], "starting");
+    std::thread::scope(|t| {
+        let stop = t.spawn(|| run(&fx, &["flush", "--stop"], ""));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while writes_of(&fx, port)["state"] == "starting" {
+            assert!(std::time::Instant::now() < until, "it goes on trying");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // the other one still has them, so this is not over
+        assert!(!stop.is_finished());
+        drop(owner);
+        let (code, v, err) = stop.join().unwrap();
+        assert_eq!((code, &v["ok"], on_disk(&fx).len()), (0, &json!(true), 1), "{v} {err}");
+    });
+    // longer than the pause between two tries
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert!(seogo::accept_place::mark(fx.root()).unwrap().is_none() && writes_of(&fx, port)["accepting"] != true);
+    assert_ne!(add(&fx, "Tidy desk.")["status"], "accepted");
+    assert_eq!(on_disk(&fx).len(), 2);
+}
+
 /// A command saves what a killed server left, longer than a new server waits: that
 /// one says so, and answers first as soon as the log is free, without a restart.
 #[test]
@@ -202,18 +240,14 @@ fn a_server_that_started_while_a_command_saved_answers_first_later() {
     let (s, _) = serve(&fx);
     add(&fx, "Tea at four.");
     drop(s);
-    let health = |port: u16| {
-        let (_, h) =
-            seogo::client::get(port, &format!("/health/{}", token(&fx)), std::time::Duration::from_secs(1), std::time::Duration::from_secs(10)).unwrap();
-        serde_json::from_str::<Value>(&h).unwrap()["writes"].clone()
-    };
+    let health = |port| writes_of(&fx, port);
     let (_s, port) = while_taken(&fx, || {
         let (s, port) = serve(&fx);
         let h = health(port);
         assert_eq!((&h["state"], &h["accepting"], h["last_error"].is_string()), (&json!("starting"), &json!(false), true), "{h}");
         // it does not say that nothing is left
         let f = ok(&fx, "workspace_flush", json!({}));
-        assert_eq!((&f["ok"], &f["starting"]), (&json!(false), &json!(true)), "{f}");
+        assert_eq!((&f["ok"], &f["elsewhere"]), (&json!(false), &json!(true)), "{f}");
         let mut cfg = (*fx.ws.config().unwrap()).clone();
         cfg.server.port = port;
         let items = seogo::setup::server_items(&cfg);

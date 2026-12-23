@@ -301,6 +301,21 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
     if let Some(s) = ws.saver() {
         return Ok((stop || !s.state().queue.is_empty()).then(|| flush_here(ws, stop)));
     }
+    let args = if stop { serde_json::Map::from_iter([("stop".to_string(), json!(true))]) } else { Default::default() };
+    let wait = if patience < PATIENCE { patience } else { FLUSH_WAIT };
+    if stop {
+        // also a server that does not have the log yet has to hear it, or it would
+        // take it when this is over
+        let deaf = |why: &str| format!("the server cannot be told to stop answering writes before they are saved ({why})");
+        match client::call(ws, FLUSH, &args, client::Caller::Command, wait)? {
+            Reach::NoServer => {}
+            Reach::Answer { is_error: false, text, .. } => match serde_json::from_str::<Value>(&text).map_err(|e| deaf(&e.to_string()))? {
+                v if v["elsewhere"] == true => {}
+                v => return Ok(Some(v)),
+            },
+            Reach::Answer { text: why, .. } | Reach::Refused { why, .. } | Reach::Silent { why, .. } => return Err(deaf(&why)),
+        }
+    }
     let until = Instant::now() + patience;
     loop {
         if ws.saver().is_some() {
@@ -314,11 +329,10 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
         }
         let waits = |why: &str| format!("answered writes may wait in {} ({why})", util::display_path(&mark.log));
         let why = if accept_place::owned(&mark) {
-            let args = if stop { serde_json::Map::from_iter([("stop".to_string(), json!(true))]) } else { Default::default() };
-            match client::call(ws, FLUSH, &args, client::Caller::Command, if patience < PATIENCE { patience } else { FLUSH_WAIT })? {
+            match client::call(ws, FLUSH, &args, client::Caller::Command, wait)? {
                 Reach::Answer { is_error: false, text, .. } => match serde_json::from_str::<Value>(&text).map_err(|e| waits(&e.to_string()))? {
                     // a command has them, and that server waits for it too
-                    v if v["starting"] == true => util::value_str(&v["error"]),
+                    v if v["elsewhere"] == true => util::value_str(&v["error"]),
                     v => return Ok(Some(v)),
                 },
                 Reach::Answer { text, .. } => return Err(waits(&text)),
@@ -341,9 +355,17 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
 
 /// Save what waits in this process.
 pub(crate) fn flush_here(ws: &Workspace, stop: bool) -> Value {
+    if stop && ws.saver().is_none() && ws.starts_later().is_some() {
+        // with the lock no try is on its way
+        match writer::hold(&ws.root, txn::command_wait()) {
+            Ok(_held) => ws.set_starts_later(None),
+            Err(e) => return json!({"ok": false, "saved": 0, "error": e}),
+        }
+    }
     let Some(s) = ws.saver() else {
-        if let Some(why) = ws.starts_later() {
-            return json!({"ok": false, "starting": true, "saved": 0, "error": format!("the server does not have the log of answered writes yet and goes on trying: {why}")});
+        let owned = || accept_place::mark(&ws.root).is_ok_and(|m| m.is_some_and(|m| accept_place::owned(&m)));
+        if let Some(why) = ws.starts_later().or_else(|| owned().then(|| "another seogo has it".into())) {
+            return json!({"ok": false, "elsewhere": true, "saved": 0, "error": format!("this server does not have the log of answered writes: {why}")});
         }
         return json!({"ok": true, "saved": 0, "left": 0, "conflicts": conflicts(&ws.root).len()});
     };
@@ -551,10 +573,11 @@ impl No {
 }
 
 impl Saver {
-    /// Take the log of this workspace and everything it still holds.
-    fn open(ws: &Workspace, settings: Settings, accepting: bool) -> Result<(Saver, Hands), String> {
+    /// Take the log of this workspace and everything it still holds. The writer lock comes with it: until everybody can see that
+    /// this process has the log, nobody may write as if it had not.
+    fn open(ws: &Workspace, settings: Settings, accepting: bool) -> Result<(Saver, Hands, writer::Held), String> {
+        let held = writer::hold(&ws.root, txn::command_wait())?;
         let (mark, log, mut contents) = {
-            let held = writer::hold(&ws.root, txn::command_wait())?;
             let id = accept_place::workspace_id(&ws.root, &held)?;
             // what waits is where the mark says, whatever the settings say now
             let old = accept_place::mark(&ws.root)?;
@@ -575,6 +598,7 @@ impl Saver {
             }
             (mark, log, contents)
         };
+        fault::run("log_taken");
         let ((to, inbox), (index, to_index)) = (mpsc::channel(), mpsc::channel());
         let saver = Saver {
             settings,
@@ -604,18 +628,19 @@ impl Saver {
             }
             ws.recheck();
         }
-        Ok((saver, hands))
+        Ok((saver, hands, held))
     }
 
     /// Accept writes for this workspace from now on; what an earlier process
     /// left is visible when this returns, and is saved in the background.
     /// Without `accepting` only that is done.
     pub fn start(ws: &Arc<Workspace>, settings: Settings, accepting: bool) -> Result<Arc<Saver>, String> {
-        let (saver, Hands { log, inbox, to_index }) = Saver::open(ws, settings, accepting)?;
+        let (saver, Hands { log, inbox, to_index }, held) = Saver::open(ws, settings, accepting)?;
         let saver = Arc::new(saver);
         if !ws.set_saver(saver.clone()) {
             return Err("this process saves writes for the workspace already".into());
         }
+        drop(held);
         let thread = |name: &str, f: Work| {
             let (ws, s) = (ws.clone(), saver.clone());
             std::thread::Builder::new().name(name.into()).spawn(move || f(&ws, &s)).map_err(|e| format!("{name}: {e}"))
@@ -644,7 +669,7 @@ impl Saver {
 
     /// After [`Saver::start`] failed (`why`): try again until it works, then call
     /// `then`. The server goes on meanwhile, and answers writes when they are in
-    /// the files.
+    /// the files. `seogo flush --stop` ends it.
     pub fn start_later(ws: &Arc<Workspace>, settings: Settings, accepting: bool, why: String, then: impl FnOnce(&Workspace) + Send + 'static) {
         ws.set_starts_later(Some(why));
         let ws = ws.clone();
@@ -659,13 +684,18 @@ impl Saver {
                     pause = first;
                     continue;
                 }
-                match Saver::start(&ws, settings.clone(), accepting) {
+                let held = writer::hold(&ws.root, txn::command_wait());
+                if ws.starts_later().is_none() {
+                    // `seogo flush --stop`
+                    return;
+                }
+                match held.and_then(|_held| Saver::start(&ws, settings.clone(), accepting)) {
                     Ok(s) => {
                         ws.set_starts_later(None);
                         eprintln!("seogo: the log of answered writes is this server's now: {}", util::display_path(&s.mark.log));
                         return then(&ws);
                     }
-                    Err(e) => ws.set_starts_later(Some(e)),
+                    Err(e) => ws.still_starts_later(e),
                 }
                 pause = (pause * 2).min(MOST_PAUSE);
             }
@@ -681,7 +711,9 @@ impl Saver {
         if accept_place::mark(&ws.root)?.is_none() {
             return Ok(None);
         }
-        let (saver, Hands { log, inbox, .. }) = Saver::open(ws, Settings::default(), false)?;
+        let (saver, Hands { log, inbox, .. }, held) = Saver::open(ws, Settings::default(), false)?;
+        // the thread that saves needs it
+        drop(held);
         let saver = &saver;
         let r = std::thread::scope(|t| {
             t.spawn(move || saver.accept_loop(ws, log, &inbox));

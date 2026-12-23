@@ -651,8 +651,9 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
     let (owner, target) = memory_owner_exact(ws, owner)?;
+    let alone = crate::accept::alone(ws);
     let later = if dry_run { None } else { later(ws, &svc) };
-    let _writer = if dry_run || later.is_some() { None } else { Some(crate::accept::writer(ws)?) };
+    let _writer = if dry_run || later.is_some() { None } else { Some(crate::accept::writer(ws, alone)?) };
     // idempotent: same owner, date and normalised text; nothing can be added
     // between the look and the write
     let adding = if dry_run { None } else { Some(svc.add_lock(&owner)?) };
@@ -769,6 +770,7 @@ pub fn memory_lock_free(ws: &Workspace, owner: &str, wait: std::time::Duration) 
 pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
+    let alone = crate::accept::alone(ws);
     if !dry_run && let Some(s) = later(ws, &svc) {
         for _ in 0..ROUNDS {
             let from = s.number();
@@ -781,7 +783,7 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
             }
         }
     }
-    let _writer = if dry_run { None } else { Some(crate::accept::writer(ws)?) };
+    let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let (new, old) = svc.update_opt(id, text, dry_run)?;
     if dry_run {
@@ -794,6 +796,7 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
 
 pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     let svc = memsvc(ws)?;
+    let alone = crate::accept::alone(ws);
     if !dry_run && let Some(s) = later(ws, &svc) {
         for _ in 0..ROUNDS {
             let from = s.number();
@@ -806,7 +809,7 @@ pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, call
             }
         }
     }
-    let _writer = if dry_run { None } else { Some(crate::accept::writer(ws)?) };
+    let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let item = svc.forget_opt(id, reason, dry_run)?;
     if dry_run {

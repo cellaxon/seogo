@@ -222,6 +222,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
 - **When a server starts while a command still saves** what the last server left, it waits 5 seconds and then goes on without the
   log: it answers writes when they are in the files, `/health` says `starting` (`writes`) and `seogo doctor` warns. It tries again every
   second while another process has the log, after other errors at most a minute apart, and answers first from then on, without a restart.
+  `seogo flush --stop` ends that too.
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
   `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.

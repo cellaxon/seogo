@@ -44,6 +44,93 @@ fn o(caller: &seogo::perms::Caller) -> WriteOpts<'_> {
     WriteOpts { caller, dry_run: false, confirm: None }
 }
 
+type Answer = std::thread::JoinHandle<Result<Value, String>>;
+
+/// A write of a request, on its own thread, that has come as far as the writer lock.
+/// It goes on when told.
+fn request(ws: &Arc<Workspace>) -> (std::sync::mpsc::Sender<()>, Answer) {
+    let ((tx, there), (go, goes)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
+    let ws = ws.clone();
+    let w = std::thread::spawn(move || {
+        fault::on("writer_lock", move || {
+            tx.send(()).unwrap();
+            goes.recv().unwrap();
+        });
+        let gate = seogo::accept::Gate::new(seogo::accept::LIMIT);
+        seogo::accept::within(gate, || wiki::page_update(&ws, "Alpha", "# Alpha\n\nLate.\n", &o(&common::hr())))
+    });
+    there.recv().unwrap();
+    (go, w)
+}
+
+fn later() -> Settings {
+    Settings { quiet: LONG, max_delay: LONG, dir: None }
+}
+
+/// The write was refused; sent again it is there once.
+fn refused_and_again(ws: &Workspace, s: &Saver, root: &Path, first: Result<Value, String>) {
+    let e = first.unwrap_err();
+    assert!(e.starts_with("not_accepted: ") && e.contains("took over"), "{e}");
+    let lines = || files(root).get("wiki/log.md").map_or(0, |t| t.matches("update [Alpha](").count());
+    let before = lines();
+    assert_eq!(s.flush(ws, PATIENCE)["saved"], 0);
+    assert!(!files(root)["wiki/pages/alpha.md"].contains("Late."));
+    assert_eq!(wiki::page_update(ws, "Alpha", "# Alpha\n\nLate.\n", &o(&common::hr())).unwrap()["status"], "accepted");
+    assert_eq!(s.flush(ws, PATIENCE)["saved"], 1);
+    assert_eq!(lines(), before + 1);
+}
+
+/// The server begins to answer first while a write waits for the lock.
+#[test]
+fn a_write_that_waited_while_the_server_took_over_is_refused() {
+    let fx = common::fixture();
+    let (ws, _) = open(fx.root(), false);
+    ws.snapshot().unwrap();
+    let (go, w) = request(&ws);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    go.send(()).unwrap();
+    refused_and_again(&ws, &s, fx.root(), w.join().unwrap());
+}
+
+/// It has the log and the others cannot see that yet: nobody writes in between.
+#[test]
+fn nobody_writes_between_the_log_and_the_server_that_has_it() {
+    let fx = common::fixture();
+    let (ws, _) = open(fx.root(), false);
+    ws.snapshot().unwrap();
+    let (go, w) = request(&ws);
+    fault::on("log_taken", move || {
+        go.send(()).unwrap();
+        // time to write, if it may
+        std::thread::sleep(Duration::from_millis(700));
+    });
+    let s = Saver::start(&ws, later(), true).unwrap();
+    refused_and_again(&ws, &s, fx.root(), w.join().unwrap());
+}
+
+/// It begins while a write is planned, and answers another one: both are there.
+#[test]
+fn a_write_planned_while_the_server_took_over_is_planned_again() {
+    let fx = common::fixture();
+    let (ws, _) = open(fx.root(), false);
+    let ws2 = ws.clone();
+    fault::on("planned", move || {
+        let other = move || {
+            Saver::start(&ws2, later(), true).unwrap();
+            let v = wiki::page_update(&ws2, "Beta", "# Beta\n\nFirst.\n", &o(&common::hr())).unwrap();
+            assert_eq!(v["status"], "accepted");
+        };
+        std::thread::spawn(other).join().unwrap();
+    });
+    let v = wiki::page_update(&ws, "Alpha", "# Alpha\n\nLate.\n", &o(&common::hr())).unwrap();
+    assert_eq!(v["status"], "accepted", "{v}");
+    assert_eq!(ws.saver().unwrap().flush(&ws, PATIENCE)["ok"], true);
+    let now = files(fx.root());
+    assert!(now["wiki/pages/alpha.md"].contains("Late.") && now["wiki/pages/beta.md"].contains("First."));
+    let of = |t: &str| now["wiki/log.md"].matches(t).count();
+    assert_eq!((of("update [Alpha]("), of("update [Beta](")), (1, 1), "{}", now["wiki/log.md"]);
+}
+
 const STEPS: usize = 9;
 
 /// One write after another, each kind at least once.

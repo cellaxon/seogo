@@ -175,22 +175,33 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
 /// Become the writer of the workspace for a plan, once no other program has its
 /// files open. A server's request stops waiting a moment before its time limit,
 /// so that its error says which file is open.
-pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan) -> Result<writer::Held, String> {
-    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws))
+pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan, alone: bool) -> Result<writer::Held, String> {
+    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws, alone))
+}
+
+/// Whether no writes are answered first here: asked before a write looks for those
+/// that are, and told to [`writer`].
+pub(crate) fn alone(ws: &Workspace) -> bool {
+    ws.saver().is_none()
 }
 
 /// Become the writer of the workspace. A server's request stops waiting a
 /// moment before its time limit, so that its error says who has the lock.
-pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {
+pub(crate) fn writer(ws: &Workspace, alone: bool) -> Result<writer::Held, String> {
     let left = || look_until(0.95).map(|u| u.saturating_duration_since(Instant::now()));
-    let alone = ws.saver().is_none();
     settled(ws, left().unwrap_or(saver::PATIENCE)).map_err(|e| not_accepted(&e))?;
-    let Some(left) = left() else { return txn::write_lock(&ws.root) };
-    let held = writer::hold(&ws.root, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })?;
-    crate::accept_place::nobody_left(&ws.root).map_err(|e| not_accepted(&e))?;
+    txn::fault::run("writer_lock");
+    let held = match left() {
+        None => txn::write_lock(&ws.root)?,
+        Some(left) => {
+            let held = writer::hold(&ws.root, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })?;
+            crate::accept_place::nobody_left(&ws.root).map_err(|e| not_accepted(&e))?;
+            held
+        }
+    };
     if alone && ws.saver().is_some() {
         // planned without the writes that were answered since
-        return Err(not_accepted("the server began to answer writes before they are saved just now"));
+        return Err(not_accepted("the server took over answered writes just now"));
     }
     Ok(held)
 }
