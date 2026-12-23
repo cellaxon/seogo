@@ -361,6 +361,7 @@ impl Plan {
                 return abort(&journal, format!("backup of {}: {e}", f.rel));
             }
         }
+        fault::run("txn_staged");
         // opened by another program since [`lock_when_free`] looked? Rare, and the
         // last moment to stop with nothing to take back
         if let Err(e) = wait_free(ctx.root, self, BUSY) {
