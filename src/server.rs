@@ -689,7 +689,7 @@ pub const MAX_LIMIT: usize = 1000;
 
 /// A list limit: the default when absent, else 1 to [`MAX_LIMIT`] (0 would
 /// return the same `next` offset forever).
-fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
+pub(crate) fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
     match v {
         None => Ok(default),
         Some(n) if (1..=MAX_LIMIT).contains(&n) => Ok(n),
@@ -700,7 +700,7 @@ fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
 /// Keep `items` within offset/limit/max_bytes; add count, truncated and next.
 /// The first item is always kept so paging moves on; if it alone is over
 /// `max_bytes` the result says `item_over_max_bytes`.
-fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: usize, tool: &str) -> Value {
+pub(crate) fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: usize, tool: &str) -> Value {
     let arr = v[key].as_array().cloned().unwrap_or_default();
     let more_known = arr.len();
     let mut items: Vec<Value> = arr.into_iter().skip(offset).take(limit).collect();
@@ -1074,6 +1074,15 @@ impl Seogo {
         let v = tools::get_many(&self.ws, &r.ids, r.ty.as_deref(), r.filter.as_ref(), &r.fields, &r.docs, offset.saturating_add(limit).saturating_add(1))
             .map_err(fail_lookup)?;
         ok(page_list(v, "nodes", offset, limit, max, "node_get"))
+    }
+
+    #[tool(
+        description = "Find files in the open folders by name, or every line in them with a text (to look something up). `total` counts all hits; `skipped` names open files that were not looked at. Links and closed names are not mentioned.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn file_find(&self, Parameters(r): Parameters<files::FileFindReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        ok(files::find(&self.ws, &r, DEFAULT_MAX_BYTES, files::FIND_TIME).map_err(|e| e.to_string())?)
     }
 
     #[tool(

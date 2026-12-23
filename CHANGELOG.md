@@ -6,8 +6,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Files by path
 
+- New tool `file_find`: file names by pattern, or every line with a text (exactly as written, or a regular
+  expression). It counts all hits and names the files it did not look at.
 - New tool `file_read`: files of the workspace, some lines, one section, or the headings, and up to 20 files in one call.
-  It is listed only when `[files] roots` in `seogo.toml` opens folders; by default none is open. See
+  Both are listed only when `[files] roots` in `seogo.toml` opens folders; by default none is open. See
   [config.md](docs/config.md#files).
 
 ### Fixed

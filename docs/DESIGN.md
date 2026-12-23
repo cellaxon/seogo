@@ -543,9 +543,22 @@ Paths are workspace-relative; links are not followed; a closed path gets the sam
 there is such a file, a folder or a link. Upper and lower case count as the system counts them, and composed and
 decomposed characters (a name from a Mac) are the same, so neither opens a closed folder. Texts are UTF-8, or UTF-16 with a byte order mark, and come with `\n` newlines. A
 line that looks like a secret (`settings.secret_builtin`, `secret_patterns`) is replaced by a note and
-counted in `hidden_lines`. This prevents accidents; it is no boundary against somebody who hides
+counted in `hidden_lines`. `file_find` does not match such a
+line. This prevents accidents; it is no boundary against somebody who hides
 a secret on purpose. The `types` of a role do not apply: an open folder is open to every
 role that may read.
+
+`file_find` is for finding everything: the text is taken exactly as written and not split into words
+(`node_search` is the tool for a loose question), `total` counts all matching lines also when the answer
+is cut, and files that were not looked at are named with the reason. Composed and decomposed characters
+are the same. There is no index, so nothing can be missing from one: each call walks the open folders
+and reads the files, eight at a time. A search stops after 10 seconds and says so (`incomplete`); the next call sees more files, so it starts
+again from offset 0.
+
+An answer never looks like "it is not there" when nobody looked: a `path` outside the open folders is refused with
+their names, a `path` that no open file matches gets a `note`, and a root that is missing or a link is in `skipped`.
+The words are the same for a closed place and one that does not exist. Links and closed names inside the open folders
+are not mentioned.
 
 ## 3. Context layer
 
@@ -643,6 +656,7 @@ or writes the connection's room may not do, are not listed.
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
 | `context_bundle` | `name, id, ids?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
+| `file_find` | `path?, text?, regex?, context?, limit?, offset?, max_bytes?` | files in the open folders (2.13) by name, or the lines with a text; `total`, `files_scanned` and what was skipped | |
 | `file_read` | `paths, lines? or section? or toc?, offset?, max_bytes?` | texts of files in the open folders (2.13); what is no text by its absolute path | |
 | `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |
 | `memory_update` | `id, text` | new entry + archived old (append mode) | yes |

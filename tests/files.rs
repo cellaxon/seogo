@@ -1,4 +1,4 @@
-//! Workspace files by path: `file_read`.
+//! Workspace files by path: `file_find` and `file_read`.
 mod common;
 use seogo::files::{self, FileReadReq};
 use serde_json::{Value, json};
@@ -241,6 +241,7 @@ fn a_closed_name_is_closed_in_both_ways_to_write_it() {
                 fx.write(&format!("{dir}/a.md"), "closed");
                 assert_eq!(code(&fx, &format!("{dir}/a.md")), "forbidden_path", "{dir:?}");
             }
+            assert_eq!(paths(&find(&fx, json!({}))), ["docs/guide.md"]);
             let warnings = seogo::tools::check(&fx.ws).unwrap()["warnings"].to_string();
             assert!(!warnings.contains("files."), "the setting does close it: {warnings}");
         }
@@ -307,6 +308,7 @@ fn links_are_not_followed() {
         assert!(fx.root().join(name).join("x.md").is_file(), "the link works");
         assert_eq!(code(&fx, &format!("{name}/x.md")), "forbidden_path");
     }
+    assert_eq!(paths(&find(&fx, json!({}))), ["docs/guide.md", "docs/sub/x.md"]);
 }
 
 fn link(to: &std::path::Path, at: &std::path::Path) {
@@ -377,4 +379,194 @@ fn an_edit_is_seen_at_once() {
         fx.write("docs/a.md", &format!("{i:02}"));
         assert_eq!(text(&fx, json!({"paths": ["docs/a.md"]})), format!("{i:02}"));
     }
+}
+
+// ------------------------------------------------------------------ file_find
+
+fn find_in(fx: &common::Fx, args: Value, time: std::time::Duration) -> Result<Value, Value> {
+    let r: files::FileFindReq = serde_json::from_value(args).unwrap();
+    files::find(&fx.ws, &r, 40_000, time).map_err(|e| serde_json::from_str::<Value>(&e.to_string()).unwrap()["error"].clone())
+}
+
+fn find(fx: &common::Fx, args: Value) -> Value {
+    find_in(fx, args.clone(), files::FIND_TIME).unwrap_or_else(|e| panic!("{args}: {e}"))
+}
+
+/// The hits as (path, line).
+fn at(v: &Value) -> Vec<(String, u64)> {
+    v["hits"].as_array().unwrap().iter().map(|h| (h["path"].as_str().unwrap().to_string(), h["line"].as_u64().unwrap_or(0))).collect()
+}
+
+fn paths(v: &Value) -> Vec<String> {
+    at(v).into_iter().map(|h| h.0).collect()
+}
+
+#[test]
+fn names_are_found_by_glob_folder_or_name() {
+    let fx = docs();
+    for p in ["docs/a.md", "docs/b.txt", "docs/sub/a.md", "docs/sub/deep/c.md", "docs/subs/d.md", "docs/.env", "docs/api-token.json", "people/x.md"] {
+        fx.write(p, "x");
+    }
+    let all = ["docs/a.md", "docs/b.txt", "docs/guide.md", "docs/sub/a.md", "docs/sub/deep/c.md", "docs/subs/d.md"];
+    let v = find(&fx, json!({}));
+    assert_eq!((paths(&v), &v["total"]), (all.map(String::from).to_vec(), &json!(6)), "closed names are not shown: {v}");
+    assert!(v["hits"][0]["bytes"] == 1 && v["hits"][0]["modified"].is_string());
+    for (path, want) in [
+        ("docs", &all[..]),
+        ("docs/", &all[..]),
+        ("docs/sub", &all[3..5]),
+        ("docs/sub/a.md", &all[3..4]),
+        ("docs/*.md", &[all[0], all[2]][..]),
+        ("docs/**/*.md", &[all[0], all[2], all[3], all[4], all[5]][..]),
+        ("docs/sub/**", &all[3..5]),
+        ("a.md", &[all[0], all[3]][..]),
+        ("*.txt", &all[1..2]),
+        ("**/c.md", &all[4..5]),
+        ("*/sub/a.md", &all[3..4]),
+    ] {
+        assert_eq!(paths(&find(&fx, json!({"path": path}))), want, "{path}");
+    }
+    // a place nobody looks at is not "nothing found", and it is not said whether it is there
+    for p in ["people/*.md", "nothing/**", "people/x.md", "people/gone.md"] {
+        let e = find_in(&fx, json!({"path": p, "text": "x"}), files::FIND_TIME).unwrap_err();
+        assert!(e["code"] == "forbidden_path" && e["hint"].as_str().unwrap().contains("docs"), "{p}: {e}");
+    }
+    let note = |p: &str| {
+        let v = find(&fx, json!({"path": p, "text": "x"}));
+        assert_eq!((&v["total"], &v["files_scanned"]), (&json!(0), &json!(0)), "{p}");
+        v["note"].as_str().unwrap().replace(p, "?")
+    };
+    for p in ["people", "docs/gone", "docs/gone/**", "docs/.env", "docs/secrets/**", "gone.md"] {
+        assert_eq!(note(p), note("docs/no.md"), "{p}");
+    }
+    assert!(note("people").contains("open folders: docs"));
+    assert!(find(&fx, json!({"path": "docs/*.md", "text": "not there"})).get("note").is_none(), "somebody did look");
+    for bad in ["../x", "/docs", "c:x", "docs\\a.md", "docs/../people", ""] {
+        assert_eq!(find_in(&fx, json!({"path": bad}), files::FIND_TIME).unwrap_err()["code"], "invalid_argument", "{bad}");
+    }
+    let v = find(&fx, json!({"limit": 4}));
+    assert_eq!((paths(&v).len(), &v["total"], &v["next"]["offset"]), (4, &json!(6), &json!(4)));
+    assert_eq!(paths(&find(&fx, json!({"limit": 4, "offset": 4}))), all[4..]);
+}
+
+#[test]
+fn a_root_that_cannot_be_searched_is_named() {
+    let fx = opened("roots = [\"docs\", \"wiki\", \"gone\", \"in\"]");
+    fx.write("wiki/docs", "a file with the name of a folder");
+    link(&fx.root().join("docs"), &fx.root().join("in"));
+    let v = find(&fx, json!({"text": "folder"}));
+    let skipped: Vec<&str> = v["skipped"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
+    assert_eq!((skipped, v["total"].as_u64() > Some(0)), (vec!["gone", "in"], true), "{v}");
+    // the name of an open folder is only that folder
+    let v = find(&fx, json!({"path": "docs"}));
+    assert_eq!((paths(&v), v.get("skipped")), (vec!["docs/guide.md".to_string()], None), "{v}");
+    let v = find(&fx, json!({"path": "gone"}));
+    assert!(v["skipped"][0]["path"] == "gone" && v["note"].is_string(), "{v}");
+}
+
+#[test]
+fn every_line_with_the_text_is_found() {
+    let fx = docs();
+    let word = GUIDE.lines().nth(10).unwrap().split(' ').next().unwrap(); // two Korean syllables
+    let mut all = std::collections::BTreeMap::from([("docs/guide.md".to_string(), guide())]);
+    for i in 0..60 {
+        let t: String = (0..i).map(|n| if n % 7 == i % 5 { format!("{n} a.b {word}{word} (x)\r\n") } else { format!("{n} acb A.B\r\n") }).collect();
+        let p = format!("docs/f{}/{i}.md", i % 9);
+        fx.write(&p, &t);
+        all.insert(p, t);
+    }
+    let lines = |ok: &dyn Fn(&str) -> bool| -> Vec<(String, u64)> {
+        all.iter().flat_map(|(p, t)| t.lines().enumerate().filter(|(_, l)| ok(l)).map(|(i, _)| (p.clone(), i as u64 + 1))).collect()
+    };
+    let phrase = format!("a.b {word}");
+    for (args, want) in [
+        (json!({"text": word}), lines(&|l| l.contains(word))),
+        (json!({"text": phrase}), lines(&|l| l.contains(&phrase))),
+        (json!({"text": "a.b"}), lines(&|l| l.contains("a.b"))),
+        (json!({"text": "(x)"}), lines(&|l| l.contains("(x)"))),
+        (json!({"text": "a.b", "regex": true}), lines(&|l| l.contains("a.b") || l.contains("acb"))),
+        (json!({"text": "^1 .*B$", "regex": true}), lines(&|l| l.starts_with("1 ") && l.ends_with('B'))),
+        (json!({"text": "not there"}), vec![]),
+    ] {
+        // in pages, together everything and nothing twice
+        let (mut got, mut offset) = (Vec::new(), json!(0));
+        while !offset.is_null() {
+            let mut a = args.clone();
+            (a["offset"], a["limit"], a["max_bytes"]) = (offset, json!(37), json!(1500));
+            let v = find(&fx, a);
+            assert!(v["hits"].to_string().len() <= 1500);
+            assert_eq!((v["total"].as_u64(), &v["files_scanned"]), (Some(want.len() as u64), &json!(all.len())), "the total is known on every page");
+            got.extend(at(&v));
+            offset = v["next"]["offset"].clone();
+        }
+        let mut want = want;
+        want.sort();
+        got.sort();
+        assert_eq!(got, want, "{args}");
+    }
+    let v = find(&fx, json!({"text": word, "path": "guide.md", "context": 2, "limit": 1}));
+    let n = v["hits"][0]["line"].as_u64().unwrap() as usize;
+    let g = guide();
+    let l: Vec<&str> = g.lines().collect();
+    assert_eq!((&v["hits"][0]["before"], &v["hits"][0]["after"]), (&json!(l[n - 3..n - 1]), &json!(l[n..n + 2])));
+    for bad in [json!({"text": ""}), json!({"text": "a\nb"}), json!({"text": "(", "regex": true}), json!({"regex": true}), json!({"text": "a", "context": 11})]
+    {
+        assert_eq!(find_in(&fx, bad.clone(), files::FIND_TIME).unwrap_err()["code"], "invalid_argument", "{bad}");
+    }
+}
+
+#[test]
+fn composed_and_decomposed_text_are_the_same() {
+    let fx = docs();
+    let (one, two) = ("caf\u{e9}", "cafe\u{301}");
+    fx.write("docs/one.md", one);
+    fx.write("docs/two.md", two);
+    for t in [one, two] {
+        let v = find(&fx, json!({"text": t}));
+        assert_eq!(paths(&v), ["docs/one.md", "docs/two.md"]);
+        assert_eq!(v["hits"][1]["text"], two, "shown as it is in the file");
+    }
+    // the shown piece of a long line has the hit, also when the line gets shorter with composed characters
+    fx.write("docs/long.txt", &format!("{}needle{}", two.repeat(5000), two.repeat(5000)));
+    let v = find(&fx, json!({"text": "needle"}));
+    assert!(v["hits"][0]["text"].as_str().unwrap().contains("needle"), "{v}");
+}
+
+#[test]
+fn a_search_says_what_it_did_not_look_at() {
+    let cfg = "roots = [\"docs\"]\nmax_file_mb = 1";
+    let fx = opened(cfg);
+    fx.write("docs/big.txt", &"needle\n".repeat(160_000));
+    fx.write("docs/a.png", "needle");
+    fx.write("docs/small.txt", "needle\n");
+    std::fs::write(fx.root().join("docs/latin.txt"), b"needle caf\xe9").unwrap();
+    fx.write("docs/.env", "needle");
+    let v = find(&fx, json!({"text": "needle"}));
+    assert_eq!((paths(&v), &v["files_scanned"], &v["no_text"]), (vec!["docs/small.txt".to_string()], &json!(2), &json!({"image": 1})), "{v}");
+    let skipped: Vec<&str> = v["skipped"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
+    assert_eq!((skipped, &v["skipped_files"]), (vec!["docs/big.txt", "docs/latin.txt"], &json!(2)));
+    assert!(v.get("incomplete").is_none());
+    let v = find_in(&fx, json!({"text": "needle"}), std::time::Duration::ZERO).unwrap();
+    assert!(v["incomplete"].is_string(), "{v}");
+}
+
+#[test]
+fn a_search_cannot_guess_a_secret() {
+    let fx = docs();
+    fx.write("docs/notes.md", &format!("one\npassword: {}\nthree\n", "hunter2hunter2"));
+    for t in ["hunter2", "password", "looks like a secret"] {
+        let v = find(&fx, json!({"text": t}));
+        assert_eq!((&v["total"], v.get("hidden_lines")), (&json!(0), None), "{t}: {v}");
+    }
+    let v = find(&fx, json!({"text": "three", "context": 1}));
+    assert_eq!((&v["hits"][0]["line"], &v["hits"][0]["before"], &v["hidden_lines"]), (&json!(3), &json!([seogo::tools::HIDDEN]), &json!(1)));
+}
+
+#[test]
+fn a_long_line_is_shown_in_part() {
+    let fx = docs();
+    fx.write("docs/data.json", &format!("{}needle{}", "\u{e9}".repeat(50_000), "y".repeat(50_000)));
+    let v = find(&fx, json!({"text": "needle"}));
+    let t = v["hits"][0]["text"].as_str().unwrap();
+    assert!(t.contains("needle") && t.len() < 700, "{}", t.len());
 }

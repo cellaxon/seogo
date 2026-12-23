@@ -546,17 +546,19 @@ and logs `move ... from <old path> (by <actor>, room <room>)`.
 
 ### `[files]`
 
-Folders whose files agents may read by path with `file_read`. Without it the tool is not listed.
+Folders whose files agents may find with `file_find` and read by path with `file_read`. Without it the
+tools are not listed.
 
 | key | type | default | meaning |
 |---|---|---|---|
 | `roots` | array of folders | `[]` | Open folders, relative to the workspace, e.g. `["docs", "wiki"]`. No glob, not the workspace itself. A root may lie in a folder that `settings.exclude` names; below a root those names stay closed. |
 | `exclude` | array of folders | `[]` | Folders inside the roots that stay closed. |
+| `max_file_mb` | 1 to 16 | `2` | `file_find` does not look into larger files; it names them in `skipped`. |
 
 `seogo check` warns about a root that does not exist or is a link, and about an `exclude` that closes nothing, e.g.
 because its name is not written correctly.
 
-Never read, whatever the settings say, because of their name (upper and lower case are the same; a copy like
+Never read or shown, whatever the settings say, because of their name (upper and lower case are the same; a copy like
 `server.key.bak` counts as the file):
 
 - links; folders and files named `.git`, `.seogo`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `secrets`, `.secrets` or `credentials`;
