@@ -106,7 +106,8 @@ pub(crate) fn remember(ws: &Workspace, w: &crate::accept_log::Accept) -> Result<
     let first = json!({"at": util::rfc3339_secs(&w.at).unwrap_or_else(util::now_secs), "tool": w.tool, "hash": r.hash, "date": w.date});
     let both = format!("{first}\n{}\n", json!({"answer": w.answer.to_string()}));
     clear(&mut f).and_then(|()| f.write_all(both.as_bytes())).and_then(|()| f.sync_all()).map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
-    path.parent().map_or(Ok(()), txn::sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&path)))
+    // the folders above may be new too
+    path.ancestors().skip(1).take(3).try_for_each(txn::sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&path)))
 }
 
 /// What to do with a request.

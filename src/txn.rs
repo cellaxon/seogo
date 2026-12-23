@@ -392,7 +392,12 @@ impl Plan {
             discard(ctx.root, &dir, j, false);
             Err(err)
         };
+        let names = |dir: &Path| [dir, &txn_root(ctx.root)].into_iter().try_for_each(sync_folder).map_err(|e| format!("{}: {e}", util::display_path(dir)));
         journal.save(&dir)?;
+        // what a power failure leaves of the staged files or the audit entries has its journal
+        if lasting && let Err(e) = names(&dir) {
+            return abort(&journal, e);
+        }
         // stage new contents and copy old ones (the target is never missing)
         for (f, jf) in changed.iter().zip(&journal.files) {
             let path = safe_path(ctx.root, &f.rel)?;
@@ -426,7 +431,6 @@ impl Plan {
         }
         fault::run("txn_audited");
         journal.state = "committing".into();
-        let names = |dir: &Path| [dir, &txn_root(ctx.root)].into_iter().try_for_each(sync_folder).map_err(|e| format!("{}: {e}", util::display_path(dir)));
         if let Err(e) = journal.save(&dir).and_then(|()| if lasting { names(&dir) } else { Ok(()) }) {
             // the audit entry is already written: mark it as never applied
             let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": true, "recovered": false});
@@ -455,7 +459,7 @@ impl Plan {
         }
         if lasting
             && failure.is_none()
-            && let Err(e) = keep_names(ctx.root, &changed, &new_dirs)
+            && let Err(e) = keep_names(ctx.root, changed.iter().map(|f| f.rel.as_str()), &new_dirs)
         {
             failure = Some(format!("the new files could not be brought to disk, rolled back: {e}"));
         }
@@ -474,6 +478,9 @@ impl Plan {
         // rename). If that fails the write did not happen: roll back.
         journal.state = "committed".into();
         let marked = if fault::hit("mark_committed") { Err("injected failure".to_string()) } else { journal.save(&dir) };
+        // on disk before anybody hears of it: what a power failure leaves as
+        // `committing` is rolled back
+        let marked = marked.and_then(|()| if lasting { sync_file(&dir.join("journal.json")) } else { Ok(()) });
         if let Err(e) = marked {
             journal.state = "committing".into();
             let err = format!("could not record the commit ({e}); rolled back");
@@ -525,15 +532,15 @@ pub(crate) fn sync_file(path: &Path) -> Result<(), String> {
 }
 
 /// Bring what a transaction renamed, made and removed to disk.
-fn keep_names(root: &Path, changed: &[&FileChange], new_dirs: &[PathBuf]) -> Result<(), String> {
+fn keep_names<'a>(root: &Path, changed: impl Iterator<Item = &'a str>, new_dirs: &[PathBuf]) -> Result<(), String> {
     if fault::hit("keep_names") {
         return Err("injected failure".into());
     }
-    for f in changed {
-        let path = safe_path(root, &f.rel)?;
-        match (&f.after, path.parent()) {
-            (Some(_), _) => sync_file(&path)?,
-            (None, Some(d)) if d.exists() => sync_folder(d).map_err(|e| format!("{}: {e}", f.rel))?,
+    for rel in changed {
+        let path = safe_path(root, rel)?;
+        match path.parent() {
+            _ if path.exists() => sync_file(&path)?,
+            Some(d) if d.exists() => sync_folder(d).map_err(|e| format!("{rel}: {e}"))?,
             _ => {}
         }
     }
@@ -913,7 +920,9 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
         remove_staged(root, j);
     }
     let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": failed.is_empty(), "recovered": recovered});
-    let noted = if fault::hit("rollback_note") { Err("injected failure".to_string()) } else { append_audit(root, audit_log, &note) };
+    // the old files are on disk before the note says so
+    let kept = if failed.is_empty() { keep_names(root, j.files.iter().map(|f| f.path.as_str()), &[]) } else { Ok(()) };
+    let noted = if fault::hit("rollback_note") { Err("injected failure".to_string()) } else { kept.and_then(|()| append_audit(root, audit_log, &note)) };
     if failed.is_empty() {
         // without the note the audit log says that the write is in place, so the
         // journal stays for the next recovery. As "staging" it only says that

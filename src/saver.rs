@@ -505,8 +505,10 @@ impl Saver {
             threads: Default::default(),
         };
         let mut hands = Hands { log, inbox, to_index };
+        // the files of a transaction that a kill left half way say nothing yet: it is taken back first
+        let whole = contents.writes.iter().all(|w| w.done.is_none()) || saver.enter(ws).is_ok();
         let audit = ws.config().and_then(|c| txn::safe_path(&ws.root, &c.write.audit_log)).and_then(|p| crate::audit::text(&p)).unwrap_or_default();
-        saver.state().again = lost_by_power_failure(&ws.root, &mut contents, util::booted(), &audit);
+        saver.state().again = lost_by_power_failure(&ws.root, &mut contents, util::booted().filter(|_| whole), &audit);
         hands.log.unfinished(&saver.state().again);
         ws.forget_waiting();
         saver.take_in(ws, contents);
@@ -1000,17 +1002,7 @@ impl Saver {
         let again = self.state().again.clone();
         let ops: HashSet<&str> = waiting.writes().iter().map(|w| w.op.as_str()).filter(|o| !again.contains(*o)).collect();
         let text = txn::safe_path(&ws.root, &cfg.write.audit_log).and_then(|p| crate::audit::text(&p)).map_err(Failed::All)?;
-        let mut found: HashMap<String, Vec<String>> = HashMap::new();
-        for l in text.lines().filter(|l| l.contains("\"op\":") || l.contains("rolled_back")) {
-            let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
-            let txn = util::value_str(&v["txn"]);
-            if v["rolled_back"] == true {
-                found.remove(&txn);
-            } else if let Some(op) = v["op"].as_str().filter(|o| ops.contains(o)) {
-                found.entry(txn).or_default().push(op.into());
-            }
-        }
-        Ok(found.into_values().flatten().collect())
+        Ok(audited(&text, &ops))
     }
 
     /// Save these writes in one transaction; `saved` are in the files already.
@@ -1340,6 +1332,21 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Which of these writes the audit log has, and were not taken back.
+fn audited(audit: &str, ops: &HashSet<&str>) -> HashSet<String> {
+    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    for l in audit.lines().filter(|l| l.contains("\"op\":") || l.contains("rolled_back")) {
+        let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
+        let txn = util::value_str(&v["txn"]);
+        if v["rolled_back"] == true {
+            found.remove(&txn);
+        } else if let Some(op) = v["op"].as_str().filter(|o| ops.contains(o)) {
+            found.entry(txn).or_default().push(op.into());
+        }
+    }
+    found.into_values().flatten().collect()
+}
+
 /// Write number `n` is in the log: everybody sees it from now on. The state is
 /// locked meanwhile, so [`Saver::number`] never names a write that is not there.
 fn add(s: &mut State, n: u64, w: Arc<Accept>, ws: &Workspace) -> u64 {
@@ -1616,7 +1623,8 @@ impl<'a> Draft<'a> {
         // last: without it the folder is not finished
         let info = json!({"at": util::now_rfc3339(), "writes": writes, "files": files});
         util::replace_file(&dir.join("info.json"), serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes())?;
-        dir.ancestors().take(4).try_for_each(txn::sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
+        txn::sync_file(&dir.join("info.json"))?;
+        dir.ancestors().skip(1).take(3).try_for_each(txn::sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
         Ok(format!(".seogo/local/conflicts/{}", last.op))
     }
 }
@@ -1647,7 +1655,13 @@ fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>, aud
     };
     let mut lost = HashSet::new();
     let mut lines = lost_lines(root, c, audit, undone);
+    // in the files, but the log had not heard of it yet: its files say nothing about earlier writes
+    let open: HashSet<&str> = c.writes.iter().filter(|w| w.done.is_none()).map(|w| w.write.op.as_str()).collect();
+    let newer = audited(audit, &open);
     for (path, steps) in steps {
+        if steps.iter().any(|(i, ..)| newer.contains(&c.writes[*i].write.op)) {
+            continue;
+        }
         let done = |i: &usize| c.writes[*i].done.as_ref().filter(|d| d.archive.is_none()).and_then(|d| util::rfc3339_secs(&d.at));
         let Some((_, _, after)) = steps.iter().rfind(|(i, ..)| done(i).is_some()) else { continue };
         let Ok(now) = txn::Plan::read(root, path) else { continue };
