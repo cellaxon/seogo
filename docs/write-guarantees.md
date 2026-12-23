@@ -205,6 +205,8 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   writes in it are lost, and the `note` says that this may be so.
 - **Damaged lines:** the other lines are saved, and a copy of the file stays in `damaged/` of the log. `seogo doctor`,
   `/health` and `seogo commit` mention it until somebody has looked at the copy and removed it.
+- **When the workspace cannot be loaded** (a file is no text, for example), nodes and resources wait, because nobody can tell
+  whether another PC used the same number. The reason is in `/health` and `seogo doctor`; pages and memory entries are saved.
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
   `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.
