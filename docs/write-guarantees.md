@@ -193,7 +193,13 @@ nothing is `saved` when the file says so already, and `accepted` while the first
 - **What is checked before the answer** is the same as without the setting, except that the workspace is not loaded once more
   with the new text when only wiki pages change: whatever a page says, the workspace loads. A page that is also a source of a node type is
   still checked that way, and so is every write of a node or a resource. A confirmation code stays valid when waiting writes are saved meanwhile, and works once, also after a kill.
-- **What cannot be saved** (a locked file, a full disk) is tried again after 1, 2, 4 seconds and so on, at most a minute
+- **A file that another program has open** (Windows) does not hold up the answer: the write is in the log, and reads show it.
+  Only the writes to this file wait, and those that change the same files (a new page waits for an open wiki index); the
+  others are saved as usual. The server looks once a second whether the file is closed and then saves by itself, so the
+  write is in the file about 2 seconds after the file is closed, or at its usual time if that is later. If somebody
+  changed the file meanwhile, the two are put together or seogo's text is kept aside, as above. After a kill the next server
+  start goes on with it. `seogo flush` (which gives up after about 7 seconds), `seogo doctor` and `/health` name the file.
+- **What cannot be saved for another reason** (a full disk) is tried again after 1, 2, 4 seconds and so on, at most a minute
   apart; other writes are saved meanwhile. `/health` (`writes`) and `seogo doctor` show it. `seogo commit` then
   commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo sync`
   stops before it fetches, and pushes nothing. The server's daily commit tries again every 10 minutes

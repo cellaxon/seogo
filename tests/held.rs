@@ -399,6 +399,21 @@ mod open_elsewhere {
         assert_eq!(notes(root), [false, true], "noted once when it failed and once when it was done");
     }
 
+    /// The audit log could not take the note that the write failed: the next write
+    /// adds it, also while the file is still open. Without it the write counts as done.
+    #[test]
+    fn a_missing_note_of_an_unfinished_rollback_is_added() {
+        let d = folder();
+        let root = d.path();
+        txn::fault::set("rollback_note");
+        let _open = half_undone(root);
+        assert_eq!(notes(root), Vec::<bool>::new());
+        for text in ["one\n", "two\n"] {
+            write(root, &[("c.md", Some(text))]).unwrap();
+            assert_eq!(notes(root), [false]);
+        }
+    }
+
     /// Somebody edits the file before it could be put back: it stays, and a
     /// person has to look. Putting the old text back is enough, too.
     #[test]

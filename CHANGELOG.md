@@ -18,6 +18,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   The local config's `[hooks] on_conflict` can tell somebody.
 - Big files, files that are no text, and purges are answered when they are saved: `status` says `accepted` or `saved`
   ([the table](docs/write-guarantees.md#writes-that-are-answered-first)).
+- A file that another program has open delays only its own writes. They are saved about 2 seconds after it is closed;
+  `seogo flush` and `seogo doctor` name the file meanwhile.
 - An accept log that is not there, or not whole, is an error everywhere and not an empty one. `seogo flush --accept-loss` goes on
   without it.
 - Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.

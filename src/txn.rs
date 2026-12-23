@@ -428,8 +428,10 @@ impl Plan {
             }
         }
         // opened by another program since [`lock_when_free`] looked? Rare, and the
-        // last moment to stop with nothing to take back
-        if let Err(e) = wait_free(ctx.root, self, BUSY) {
+        // last moment to stop with nothing to take back. A write that is answered
+        // already is tried again anyway
+        let busy = if lasting { BUSY_LOCKED } else { BUSY };
+        if let Err(e) = wait_free(ctx.root, self, busy) {
             return abort(&journal, e);
         }
         // audit first: if the log cannot be written nothing changes
@@ -457,7 +459,7 @@ impl Plan {
         }
         // commit: one atomic rename (or remove) per file
         let mut failure: Option<String> = None;
-        let until = std::time::Instant::now() + BUSY;
+        let until = std::time::Instant::now() + busy;
         for (n, f) in changed.iter().enumerate() {
             fault::run("txn_replace");
             if let Err(e) = replace(ctx.root, f, journal.files[n].tmp.as_deref(), until) {
@@ -570,7 +572,7 @@ fn is_busy(e: &std::io::Error) -> bool {
 
 /// Whether another program has the file open without sharing its removal, which
 /// a rename over it needs. Elsewhere than on Windows an open file can be replaced.
-fn held(path: &Path) -> bool {
+pub(crate) fn held(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt as _;
@@ -1134,7 +1136,8 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
         // the old files are on disk before the note says so
         keep_names(root, j.files.iter().map(|f| f.path.as_str()), &[]).and_then(|()| append_audit(root, audit_log, &note))
     } else if again {
-        Ok(())
+        // the note may have failed the first time, or a kill came before it
+        unaudit(root, audit_log, &j.txn, &note)
     } else {
         append_audit(root, audit_log, &note)
     };
@@ -1162,7 +1165,7 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
 
 /// The files of earlier writes that could not be put back yet, because another
 /// program has them open.
-fn not_undone(root: &Path) -> Vec<String> {
+pub(crate) fn not_undone(root: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return Vec::new() };
     let journals = rd.flatten().filter_map(|e| serde_json::from_slice::<Journal>(&read_regular(&e.path().join("journal.json")).ok()?).ok());
     let open = journals.filter(|j| matches!(j.state.as_str(), "committing" | "rollback_failed"));
