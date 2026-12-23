@@ -257,6 +257,11 @@ pub fn now_secs() -> i64 {
 /// When this PC started, in seconds since 1970, where a rename that was on
 /// disk can be gone after a power failure (None: not here).
 pub(crate) fn booted() -> Option<i64> {
+    // a test that says when it was, also where names are safe (tests/power.rs)
+    #[cfg(feature = "fault-injection")]
+    if let Some(s) = std::env::var("SEOGO_TEST_BOOTED").ok().and_then(|s| s.parse().ok()) {
+        return Some(s);
+    }
     #[cfg(windows)]
     {
         // SAFETY: a call without arguments that reads a counter

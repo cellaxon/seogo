@@ -59,7 +59,8 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>, S
 
 fn put_json(path: &Path, v: &impl Serialize) -> Result<(), String> {
     util::replace_file(path, serde_json::to_string(v).expect("plain JSON").as_bytes())?;
-    sync_folder(path.parent().expect("a file in a folder")).map_err(|e| format!("{}: {e}", util::display_path(path)))
+    // with its new name: on Windows a flush of the folder does nothing
+    txn::sync_file(path)
 }
 
 /// The number of this workspace, made if it has none. Only the writer of the

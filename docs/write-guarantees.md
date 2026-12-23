@@ -150,6 +150,10 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   the audit entries (they name the write, `op`), the files, the answer for the request
   number, the note in the accept log that it is done; each is on disk before the next one
   starts. Whoever finds the log after a crash looks in the audit log which writes are in the files already.
+- **A power failure:** other than with writes that are answered when they are made, names are flushed too, not only texts. A test
+  replays what a disk can hold after a failure at any call of a server (`tests/power.rs`): with the rules of Linux, and
+  with those that NTFS is said to have. **It was never tried with a real power failure (not verified),** and a disk that says it
+  flushed and did not is beyond it.
 - **Every tool sees it at once.** Programs that read
   the files themselves see it when it is saved: call `workspace_flush` or run `seogo flush` first. The
   `on_change` hook runs when the write is saved; it does not run for a write that was kept aside or was saved after a restart.
