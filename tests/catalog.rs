@@ -66,7 +66,8 @@ fn entries_are_found_by_their_fields() {
         (json!({"where": {"scene": "Coffee shop"}}), 34),
         (json!({"where": {"not": {"scene": "cafe"}}}), 68),
         (json!({"where": {"best": true}}), 3),
-        (json!({"where": {"team": {"contains": "Bora"}, "scene": "sea"}}), 6),
+        (json!({"where": {"tag": {"contains": "Bora"}, "scene": "sea"}}), 6),
+        (json!({"where": {"path": {"contains": "0003/1"}}}), 1),
         (json!({"id": "0003", "where": {"scene": "cafe"}}), 1),
     ] {
         assert_eq!(count(&fx, args.clone()), n, "{args}");
@@ -75,8 +76,14 @@ fn entries_are_found_by_their_fields() {
     let r = &v["resources"][0];
     assert_eq!((&r["tag"], &r["id"], &r["scene"], &r["best"], r.get("team")), (&json!("Cy"), &json!("0003"), &json!("cafe"), &json!(true), None));
     assert!(std::path::Path::new(&files(&v)[0]).is_file(), "{v}");
-    let v = ask(&fx, json!({"where": {"scenery": "cafe"}})).unwrap();
-    assert!(v["note"].as_str().unwrap().contains("scene, best"), "the fields there are: {v}");
+    // a field that is not shown cannot be guessed either, and is not told from one that is not there
+    for (field, cond) in [("team", json!({"team": "Ada team"})), ("teem", json!({"any": [{"scene": "sea"}, {"not": {"field": "teem", "exists": true}}]}))] {
+        let e = ask(&fx, json!({"where": cond})).unwrap_err();
+        assert_eq!(e.replace(field, "?"), ask(&fx, json!({"where": {"nothing": 1}})).unwrap_err().replace("nothing", "?"));
+        assert!(e.contains("tag, id, scene, best"), "{e}");
+    }
+    let v = ask(&fx, json!({"where": {"scene": "forest"}})).unwrap();
+    assert!(v["note"].as_str().unwrap().contains("none matches"), "{v}");
     for bad in [
         json!({"id": "nobody"}),
         json!({"status": "all"}),
@@ -143,8 +150,51 @@ fn only_files_on_this_pc_are_picked() {
         fx.write("photos/index.json", &list(path));
         assert!(files(&ask(&fx, json!({"pick": 1})).unwrap()).is_empty(), "{path}");
     }
+    let v = ask(&fx, json!({})).unwrap();
+    assert!(v["resources"][0]["exists"] == false && v["resources"][0].get("absolute_path").is_none(), "not told as if it were here: {v}");
     fx.write("photos/index.json", "{");
     assert!(ask(&fx, json!({})).unwrap_err().contains("photos/index.json"));
+}
+
+#[test]
+fn a_listed_file_says_whether_it_is_here() {
+    let fx = photos();
+    std::fs::remove_file(fx.root().join("photos/0003/1.jpg")).unwrap();
+    let v = ask(&fx, json!({"id": "0003"})).unwrap();
+    let here: Vec<bool> = v["resources"].as_array().unwrap().iter().map(|r| r["exists"].as_bool().unwrap()).collect();
+    assert_eq!(here, [true, false, true]);
+    // only the page that is shown
+    let v = ask(&fx, json!({"offset": 50, "limit": 2})).unwrap();
+    let all = v["resources"].as_array().unwrap();
+    assert_eq!((all.len(), all.iter().filter(|r| r.is_object()).count(), all[51].is_object()), (102, 2, true));
+}
+
+#[test]
+fn a_catalog_that_does_not_fit_its_list_is_told() {
+    let warnings = |fx: &common::Fx| -> Vec<String> {
+        let v = seogo::tools::check(&fx.ws).unwrap();
+        v["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).filter(|w| w.contains("catalog")).collect()
+    };
+    let fx = photos();
+    assert_eq!(warnings(&fx), Vec::<String>::new());
+    let types = seogo::tools::list_types(&fx.ws).unwrap();
+    assert_eq!((&types["catalogs"][0]["name"], &types["catalogs"][0]["where"]), (&json!("photo"), &json!(["tag", "id", "scene", "best"])));
+    let good = fx.read("seogo.toml");
+    for (from, to, says) in [
+        ("people[].photos[]", "people[].pictures[]", "no entry at items"),
+        ("label = \"tag\"", "path = \"file\"\nlabel = \"tag\"", "the field \"file\""),
+        ("\"best\"", "\"bets\"", "the field \"bets\""),
+    ] {
+        fx.write("seogo.toml", &good.replace(from, to));
+        let w = warnings(&fx);
+        assert!(w.len() == 1 && w[0].contains(says), "{w:?}");
+        if !to.contains("bets") {
+            assert_eq!(ask(&fx, json!({})).unwrap()["note"], w[0], "the tool says it too");
+        }
+    }
+    fx.write("seogo.toml", &good);
+    std::fs::remove_file(fx.root().join("photos/index.json")).unwrap();
+    assert!(warnings(&fx)[0].contains("cannot be read"));
 }
 
 #[test]
@@ -159,9 +209,13 @@ fn a_changed_list_is_seen_at_once() {
 
 #[test]
 fn wrong_catalogs_are_refused() {
-    for (from, to) in
-        [("name = \"photo\"", "name = \"avatar\""), ("photos/index.json", "../index.json"), ("people[].photos[]", "people.photos"), ("label =", "lable =")]
-    {
+    for (from, to) in [
+        ("name = \"photo\"", "name = \"avatar\""),
+        ("photos/index.json", "../index.json"),
+        ("people[].photos[]", "people.photos"),
+        ("people[].photos[]", "people[][]"),
+        ("label =", "lable ="),
+    ] {
         let fx = common::fixture();
         let bad = CATALOG.replace(from, to);
         assert_ne!(bad, CATALOG);

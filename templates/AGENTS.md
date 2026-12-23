@@ -46,7 +46,10 @@ the ways described below.
 4. To look something up, use the seogo tools first (people, wiki and memory
    with their tools, other open folders with `file_find` and `file_read`).
    Use your own file tools for files you edit, folders that are not open and
-   source code, and whenever a seogo tool fails once: do not try it again.
+   source code. An error that says what to change, `not_accepted` and an
+   answer that is `incomplete`: call again as it says. When a tool does not
+   answer, or the same error comes again, do not go on trying: use your own
+   tools for reading, and follow "When the seogo server fails".
 5. Prepare again when the room's rules, people or memories change, or when
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->

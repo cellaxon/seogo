@@ -63,16 +63,38 @@ fn value(c: &Catalog, list: &Value, e: &Entry, key: &str) -> Option<Value> {
     Some(other.map_or_else(|| v.clone(), |o| json!([v, o])))
 }
 
+/// The path of an entry, when it is in the workspace.
+fn inside(root: &Path, path: &str) -> Option<PathBuf> {
+    let p = root.join(path);
+    // a share is not asked whether it is the workspace: that alone would connect to it
+    let share = |s: &str| s.replace('\\', "/").starts_with("//");
+    let other = share(&util::display_path(&p)) && !share(&util::display_path(root));
+    (!other && util::is_inside(root, &p)).then_some(p)
+}
+
 /// The file of an entry, when the workspace has it on this PC.
 fn file(root: &Path, path: &str) -> Option<PathBuf> {
-    let p = root.join(path);
-    (util::is_inside(root, &p) && p.is_file()).then_some(p)
+    inside(root, path).filter(|p| p.is_file())
+}
+
+/// The fields that an answer shows. A condition takes no other one: with it a
+/// caller could find out, value by value, what the answer leaves out.
+fn open_fields(c: &Catalog) -> Vec<&String> {
+    c.label.iter().chain(&c.owner).chain(&c.fields).collect()
+}
+
+/// What `workspace_types` says about a catalog.
+pub(crate) fn about(c: &Catalog) -> Value {
+    json!({"name": c.name, "where": open_fields(c), "call": "resource_list with kind = name"})
 }
 
 fn shown(c: &Catalog, root: &Path, e: &Entry) -> Value {
     let path = field(e, &c.path).map(util::value_str).unwrap_or_default();
-    let mut v = json!({"absolute_path": util::display_path(&root.join(&path)).replace('\\', "/")});
-    for key in c.label.iter().chain(&c.owner).chain(&c.fields) {
+    let mut v = match inside(root, &path) {
+        Some(p) => json!({"absolute_path": util::display_path(&p).replace('\\', "/"), "exists": p.is_file()}),
+        None => json!({"exists": false, "note": "its path is outside the workspace"}),
+    };
+    for key in open_fields(c) {
         if let Some(x) = field(e, key) {
             v[key] = x.clone();
         }
@@ -83,6 +105,11 @@ fn shown(c: &Catalog, root: &Path, e: &Entry) -> Value {
 /// The entries that match, or a few of them at random.
 fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, String> {
     let filter = Filter::parse(r.filter.as_ref())?;
+    let open: Vec<&String> = open_fields(c);
+    if let Some(k) = filter.fields().into_iter().find(|k| *k != c.path && !open.iter().any(|o| o == k)) {
+        let open = open.into_iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+        return Err(format!("{}: where has the field {k:?}; it takes {open} (`fields` in [[resources.catalogs]] adds others)", c.name));
+    }
     let owner = match (r.id.as_deref(), &c.owner) {
         (None, _) => None,
         (Some(_), None) => return Err(format!("{}: `id` needs `owner` in its [[resources.catalogs]]", c.name)),
@@ -91,16 +118,10 @@ fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, Strin
             Some((key, s.graph.nodes[crate::bundle::resolve(&s.graph, id, &[])?].id.clone()))
         }
     };
-    let path = crate::txn::safe_path(&ws.root, &c.file)?;
-    let size = std::fs::metadata(&path).map_err(|e| format!("catalog {}: {} cannot be read: {e}", c.name, c.file))?.len();
-    if size > MAX_LIST {
-        return Err(format!("catalog {}: {} is over {} MiB", c.name, c.file, MAX_LIST >> 20));
-    }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("catalog {}: {} cannot be read: {e}", c.name, c.file))?;
-    let list: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("catalog {}: {}: {e}", c.name, c.file))?;
+    let list = load(&ws.root, c)?;
     let mut all = Vec::new();
     entries(&list, &c.items.split('.').collect::<Vec<_>>(), &Vec::new(), &mut all);
-    let known = all.first().map(|e| e.iter().rev().flat_map(|o| o.keys().cloned()).collect::<Vec<_>>());
+    let wrong = mistakes(c, &all);
     all.retain(|e| {
         field(e, &c.path).is_some()
             && owner.as_ref().is_none_or(|(key, id)| field(e, key).is_some_and(|v| util::value_str(v) == *id))
@@ -108,10 +129,15 @@ fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, Strin
     });
     let mut v = json!({"matches": all.len()});
     if all.is_empty() {
-        v["note"] = json!(format!("nothing in {} matches; fields for `where`: {}", c.name, known.unwrap_or_default().join(", ")));
+        v["note"] = json!(wrong.into_iter().next().unwrap_or_else(|| format!("the list has entries, but none matches `id` and `where` (catalog {})", c.name)));
     }
     v["resources"] = match r.pick {
-        None => all.iter().map(|e| shown(c, &ws.root, e)).collect(),
+        // only what the answer shows is looked for on the disk
+        None => {
+            let from = r.offset.unwrap_or(0);
+            let page = from..from.saturating_add(r.limit.unwrap_or(crate::server::RESOURCES));
+            all.iter().enumerate().map(|(i, e)| if page.contains(&i) { shown(c, &ws.root, e) } else { Value::Null }).collect()
+        }
         Some(n) => {
             let picked = pick(ws, c, &all, n);
             if picked.is_empty() && !all.is_empty() {
@@ -126,6 +152,44 @@ fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, Strin
         }
     };
     Ok(v)
+}
+
+/// The list as it is now.
+fn load(root: &Path, c: &Catalog) -> Result<Value, String> {
+    let path = crate::txn::safe_path(root, &c.file)?;
+    let size = std::fs::metadata(&path).map_err(|e| format!("catalog {}: {} cannot be read: {e}", c.name, c.file))?.len();
+    if size > MAX_LIST {
+        return Err(format!("catalog {}: {} is over {} MiB", c.name, c.file, MAX_LIST >> 20));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("catalog {}: {} cannot be read: {e}", c.name, c.file))?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("catalog {}: {}: {e}", c.name, c.file))
+}
+
+/// What in the settings of a catalog does not fit its list.
+fn mistakes(c: &Catalog, all: &[Entry]) -> Vec<String> {
+    let nowhere = |k: &String| !all.iter().any(|e| field(e, k).is_some());
+    if all.is_empty() {
+        return vec![format!("catalog {}: there is no entry at items = {:?} in {}", c.name, c.items, c.file)];
+    }
+    let mut out = Vec::new();
+    if nowhere(&c.path) {
+        out.push(format!("catalog {}: no entry in {} has the field {:?} (`path`)", c.name, c.file, c.path));
+    }
+    out.extend(open_fields(c).into_iter().filter(|k| nowhere(k)).map(|k| format!("catalog {}: no entry in {} has the field {k:?}", c.name, c.file)));
+    out
+}
+
+/// Catalogs that cannot give what their settings say: for `seogo check`.
+pub(crate) fn problems(root: &Path, r: &crate::config::ResourcesConfig) -> Vec<String> {
+    let of = |c: &Catalog| match load(root, c) {
+        Err(e) => vec![e],
+        Ok(list) => {
+            let mut all = Vec::new();
+            entries(&list, &c.items.split('.').collect::<Vec<_>>(), &Vec::new(), &mut all);
+            mistakes(c, &all)
+        }
+    };
+    r.catalogs.iter().flat_map(of).collect()
 }
 
 /// `n` entries whose files are here. The owners are shuffled first and take

@@ -459,7 +459,7 @@ pub struct ResourceListReq {
     /// Owner node id or alias.
     #[serde(default)]
     pub id: Option<String>,
-    /// A kind of registered files, or the name of a catalog ([[resources.catalogs]], e.g. photos).
+    /// A kind of registered files, or the name of a catalog, e.g. of photos (workspace_types lists them).
     #[serde(default)]
     pub kind: Option<String>,
     /// Catalogs: conditions on the fields, e.g. {"scene": "cafe", "team": {"contains": "Dev"}}.
@@ -690,15 +690,26 @@ fn tool_error(message: &str) -> rmcp::model::CallToolResponse {
     rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error_json(message))]).into()
 }
 
+/// Default `limit` of `resource_list`.
+pub(crate) const RESOURCES: usize = 200;
+
 /// Largest `limit` a list tool takes.
 pub const MAX_LIMIT: usize = 1000;
 
-/// A list limit: the default when absent, else 1 to [`MAX_LIMIT`] (0 would
-/// return the same `next` offset forever).
 /// Tools that still answer when they are called but are not listed any more:
-/// `node_get` does what they did. The next release removes them.
+/// `node_get` does what they did. They stay until 0.5.0 at least.
 pub const UNLISTED: &[&str] = &["node_query", "resource_get"];
 
+/// The answer of such a tool, with what to call instead.
+fn unlisted(mut v: Value, tool: &str) -> Result<String, String> {
+    if let Some((_, new, how)) = crate::agents::TOOL_RENAMES.iter().find(|(old, ..)| *old == tool) {
+        v["deprecated"] = json!(format!("{tool} goes away in a later version; use {}", format!("{new} {how}").trim_end()));
+    }
+    ok(v)
+}
+
+/// A list limit: the default when absent, else 1 to [`MAX_LIMIT`] (0 would
+/// return the same `next` offset forever).
 pub(crate) fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
     match v {
         None => Ok(default),
@@ -1088,7 +1099,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Find workspace files by name, or every line in them with a text (to look something up). `total` counts all hits; files that were not looked at are named.",
+        description = "Find files in the open folders by name, or every line in them with a text (to look something up). `total` counts all hits; `skipped` names open files that were not looked at. Links and closed names are not mentioned.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn file_find(&self, Parameters(r): Parameters<files::FileFindReq>) -> Result<String, String> {
@@ -1110,7 +1121,7 @@ impl Seogo {
         self.read(Some(&r.ty)).map_err(fail)?;
         let (offset, limit) = (r.offset.unwrap_or(0), lim(r.limit, 100).map_err(fail)?);
         let v = tools::query(&self.ws, &r.ty, r.filter.as_ref(), &r.fields, offset.saturating_add(limit).saturating_add(1)).map_err(fail)?;
-        ok(page_list(v, "nodes", offset, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_query"))
+        unlisted(page_list(v, "nodes", offset, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_query"), "node_query")
     }
 
     #[tool(
@@ -1343,13 +1354,13 @@ impl Seogo {
             Some(v) => v,
             None => write::resource_list(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref()).map_err(fail)?,
         };
-        ok(page_list(v, "resources", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
+        ok(page_list(v, "resources", r.offset.unwrap_or(0), lim(r.limit, RESOURCES).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
     }
 
     #[tool(description = "One resource with hash verification.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     fn resource_get(&self, Parameters(r): Parameters<IdReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        ok(write::resource_get(&self.ws, &r.id).map_err(fail)?)
+        unlisted(write::resource_get(&self.ws, &r.id).map_err(fail)?, "resource_get")
     }
 
     #[tool(

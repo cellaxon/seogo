@@ -588,6 +588,7 @@ fn unlisted_tools_still_answer() {
     let old = s.call("node_query", json!({"type": "person"})).unwrap();
     let new = s.call("node_get", json!({"type": "person"})).unwrap();
     assert!(old["count"].as_u64() > Some(0) && old["nodes"] == new["nodes"], "{old} {new}");
+    assert!(old["deprecated"].as_str().unwrap().contains("node_get with type and filter") && new.get("deprecated").is_none(), "{old}");
     // node_get says of a resource what resource_get said
     for (changed, ok) in [(false, true), (true, false)] {
         if changed {
@@ -596,6 +597,14 @@ fn unlisted_tools_still_answer() {
         let old = s.call("resource_get", json!({"id": id})).unwrap();
         let new = s.call("node_get", json!({"id": id})).unwrap();
         assert_eq!((&old["hash_ok"], &new["hash_ok"]), (&json!(ok), &json!(ok)), "{new}");
+        for (k, v) in old.as_object().unwrap().iter().filter(|(k, _)| *k != "deprecated") {
+            let there = if k == "exists" { &new["present"] } else { new.get(k).unwrap_or(&new["fields"][k]) };
+            // the old answer has the path as Windows itself writes long ones
+            let same = if k == "absolute_path" { v.as_str().unwrap().trim_start_matches("//?/") == there } else { v == there };
+            assert!(same, "{k}: {v} {there}");
+        }
+        assert!(std::path::Path::new(new["absolute_path"].as_str().unwrap()).is_file(), "{new}");
+        assert!(old["deprecated"].as_str().unwrap().ends_with("use node_get with id"), "{old}");
     }
 }
 

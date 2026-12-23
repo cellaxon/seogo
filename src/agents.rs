@@ -43,7 +43,7 @@ pub const TOOL_RENAMES: &[(&str, &str, &str)] = &[
     ("get_many", "node_get", "with ids"),
     ("query", "node_get", "with type and filter"),
     ("node_query", "node_get", "with type and filter"),
-    ("resource_get", "node_get", ""),
+    ("resource_get", "node_get", "with id"),
     ("search", "node_search", ""),
     ("related", "node_related", ""),
     ("bundle", "context_bundle", ""),

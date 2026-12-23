@@ -101,7 +101,13 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         rels.push(json!({"name": m.owner_relation, "from": m.node_type, "to": m.owner_types, "builtin": true}));
     }
     let bundles: Vec<Value> = s.cfg.bundles.iter().map(|b| json!({"name": b.name, "target": b.target, "description": b.description})).collect();
-    Ok(json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64}))
+    let mut v =
+        json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64});
+    let catalogs: Vec<Value> = s.cfg.resources.iter().flat_map(|r| &r.catalogs).map(crate::catalog::about).collect();
+    if !catalogs.is_empty() {
+        v["catalogs"] = json!(catalogs);
+    }
+    Ok(v)
 }
 
 /// One node by id, alias or partial name. Nothing, or several nodes, is an
@@ -129,8 +135,10 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
 fn presence(ws: &Workspace, s: &Snapshot, i: usize, v: &mut Value) {
     let n = &s.graph.nodes[i];
     if s.cfg.resources.as_ref().is_some_and(|r| r.node_type == n.ty) {
-        let here = ws.root.join(n.get_str("path")).is_file();
+        let path = ws.root.join(n.get_str("path"));
+        let here = path.is_file();
         v["present"] = json!(here);
+        v["absolute_path"] = json!(crate::util::display_path(&path).replace('\\', "/"));
         if !here {
             v["note"] = json!("missing on this PC");
         }
@@ -530,6 +538,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(large.iter().cloned());
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
+    warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(&ws.root, r)));
+    warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
     let local = crate::local::path(&ws.root);
     if s.cfg.schema_version.is_none() {
         warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));

@@ -10,6 +10,10 @@ Usage:
 --staged and --history also check commit identities: the only e-mail allowed there
 is the organisation's public contact address (or a noreply address), so personal
 names and addresses never enter the history. Deny-list entries apply to identities too.
+Two exceptions for commits that GitHub makes when it merges a pull request: the author (the
+account's public name and noreply address) is not compared with the deny-list, and in the first
+line "Merge pull request #<n> from <branch>" the entries that this author has are allowed, for
+the branch starts with the account. Other entries are found there, and all other checks apply.
 
 Checks (all files except LICENSE texts and Cargo.lock):
   * absolute local paths (drive letters, /Users/<name>, /home/<name>)
@@ -93,6 +97,12 @@ def check_identity(where, ident, deny, findings):
         findings.append((where, 0, "deny-list entry in commit identity"))
 
 
+# a commit GitHub made: it is the committer, and the author has GitHub's noreply address
+GITHUB = re.compile(r"GitHub <noreply@github\.com>")
+GITHUB_AUTHOR = re.compile(r"[^<>]* <[^@\s<>]+@users\.noreply\.github\.com>")
+MERGE_LINE = re.compile(r"Merge pull request #[0-9]+ from [^\s]+")
+
+
 def history(deny, findings):
     out = subprocess.check_output(["git", "log", "HEAD", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x1e"], cwd=ROOT).decode("utf8")
     for rec in out.split("\x1e"):
@@ -101,7 +111,8 @@ def history(deny, findings):
             continue
         sha, author, committer, body = rec.split("\x00", 3)
         where = "commit " + sha[:10]
-        check_identity(where, author, deny, findings)
+        by_github = bool(GITHUB.fullmatch(committer) and GITHUB_AUTHOR.fullmatch(author))
+        check_identity(where, author, [] if by_github else deny, findings)
         check_identity(where, committer, deny, findings)
         for n, line in enumerate(body.splitlines(), 1):
             for name, rule in RULES:
@@ -111,7 +122,8 @@ def history(deny, findings):
                 elif rule.search(line):
                     findings.append((where, n, name + " in message"))
             low = line.lower()
-            if any(w in low for w in deny):
+            merge = by_github and n == 1 and MERGE_LINE.fullmatch(line)
+            if any(w in low for w in deny if not (merge and w in author.lower())):
                 findings.append((where, n, "deny-list entry in message"))
     history_diffs(deny, findings)
 
