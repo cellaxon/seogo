@@ -342,7 +342,8 @@ fn in_git(ws: &Workspace, cfg: &Config, entries: &[Value], from: i64, within: im
 }
 
 /// The commits of `seogo commit`, oldest first, by the author's time: a rebase
-/// keeps it.
+/// keeps it. From git alone: a rebase gives the commits that a note of a run
+/// names new ids, so one that is not found is not lost.
 fn commits(root: &Path, from: i64, within: impl Fn(i64) -> bool) -> Result<Vec<Value>, String> {
     let own = util::regex(r"^seogo: \S+ changes \(\d+ audit entries, (\d+) files\)").map_err(|e| e.to_string())?;
     let since = format!("--since={}", util::rfc3339(from * 1000));

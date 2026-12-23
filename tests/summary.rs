@@ -224,9 +224,19 @@ fn the_nightly_job_ends_with_a_summary() {
     assert_eq!((&v["uncommitted"]["files"], &v["commits"][0]["files"]), (&json!(0), &json!(1)), "{v}");
     assert_eq!((codes(&v), &v["unknown"]), (vec!["not_pushed"], &json!([])), "{v}");
 
+    // another PC pushed first: the rebase gives the noted commit a new id, which is no loss
+    let noted = git(a, &["rev-parse", "HEAD"]);
+    let b = fx.dir.path().join("b");
+    git(fx.dir.path(), &["clone", "-q", fx.dir.path().join("remote.git").to_str().unwrap(), b.to_str().unwrap()]);
+    std::fs::write(b.join("theirs.txt"), "theirs\n").unwrap();
+    git(&b, &["add", "theirs.txt"]);
+    git(&b, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "theirs"]);
+    git(&b, &["push", "-q"]);
     let (ok, said) = seogo(&fx, &["sync", "--push", "--yes"]);
     assert!(ok, "{said}");
+    assert!(fx.read(".seogo/local/runs.jsonl").contains(&noted) && !git(a, &["log", "--format=%H"]).contains(&noted));
     let v = look();
+    assert!(v["commits"].as_array().unwrap().iter().any(|c| c["files"] == 1) && v["unknown"] == json!([]), "{v}");
     assert_eq!((codes(&v), &v["push"]["outgoing"]), (vec![], &json!(0)), "{v}");
     assert!(v["push"]["last"].is_string(), "{v}");
     let (ok, text) = seogo(&fx, &["summary"]);
