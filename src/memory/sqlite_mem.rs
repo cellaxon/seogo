@@ -27,10 +27,10 @@
 //! A server that is killed (or loses power) before a sync would lose the
 //! changes since the last one, so every change is first appended to a small
 //! per-process pending file (`.locks/<db>.pending-<pid>-<n>.jsonl`, flushed
-//! to disk before the write call returns) and the file is emptied after each
-//! sync. The next server start writes the rows of a pending file whose
-//! process is gone (later `updated` wins) and deletes it. Each server also
-//! keeps `.locks/<db>.sync-<pid>-<n>.json` up to date for `seogo doctor`.
+//! to disk before the write call returns) and the file is emptied after a
+//! sync that left nothing unwritten. The next server start writes the rows of a
+//! pending file whose process is gone (later `updated` wins) and deletes it.
+//! Each server also keeps `.locks/<db>.sync-<pid>-<n>.json` up to date for `seogo doctor`.
 
 use super::sqlite::{self as sq, e};
 use super::{Backend, Change, MemoryItem};
@@ -378,6 +378,8 @@ impl MemSqliteStore {
         let jf =
             std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&jpath).map_err(|x| format!("{}: {x}", jpath.display()))?;
         hold_alive(&jf).map_err(|x| format!("{}: {x}", jpath.display()))?;
+        // the names on the way too, or a power failure takes the file with all that is in it
+        dir.ancestors().take(3).try_for_each(crate::txn::sync_folder).map_err(|x| format!("{}: {x}", dir.display()))?;
         let inner = Arc::new(Inner {
             path: path.to_path_buf(),
             file: Mutex::new(file),
@@ -530,6 +532,7 @@ impl Inner {
             }
         }
         tx.commit().map_err(e)?;
+        crate::txn::fault::run("memory_synced");
         // bring the memory copy up to date
         let mem = lock(&self.mem);
         let mut st = lock(&self.st);
@@ -588,13 +591,15 @@ impl Inner {
             s.last_sync_ms = ms;
             s.last_error = None;
         }
-        // the pending file holds exactly what is still unwritten
-        if write {
-            let left: Vec<MemoryItem> = st.dirty.keys().filter_map(|id| sq::get(&mem, id).ok().flatten()).collect();
-            let mut j = lock(&self.journal);
-            if let Some(j) = j.as_mut() {
-                rewrite_journal(j, &left)?;
-            }
+        // the pending file holds all that is still unwritten. A change that came
+        // during this sync is only there: then it stays as it is, because a
+        // server that is killed between emptying it and writing it anew would
+        // lose that change (older rows in it do no harm, the later one counts)
+        if write
+            && st.dirty.is_empty()
+            && let Some(j) = lock(&self.journal).as_mut()
+        {
+            empty_journal(j)?;
         }
         Ok(())
     }
@@ -639,14 +644,11 @@ impl Inner {
     }
 }
 
-fn rewrite_journal(j: &mut Journal, items: &[MemoryItem]) -> Result<(), String> {
+fn empty_journal(j: &mut Journal) -> Result<(), String> {
     use std::io::Seek as _;
     let err = |x: std::io::Error| format!("{}: {x}", j.path.display());
     j.file.set_len(0).map_err(err)?;
     j.file.seek(std::io::SeekFrom::Start(0)).map_err(err)?;
-    for m in items {
-        writeln!(j.file, "{}", serde_json::to_string(m).unwrap_or_default()).map_err(err)?;
-    }
     j.file.sync_data().map_err(err)
 }
 
@@ -713,7 +715,7 @@ impl Backend for MemSqliteStore {
         st.generation += 1;
         drop(st);
         if let Some(j) = lock(&i.journal).as_mut() {
-            rewrite_journal(j, &[])?;
+            empty_journal(j)?;
         }
         Ok(())
     }

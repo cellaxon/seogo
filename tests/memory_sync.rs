@@ -269,6 +269,26 @@ fn changes_of_a_killed_server_are_written_by_the_next_start() {
 }
 
 #[test]
+fn a_change_that_comes_during_a_sync_stays_in_the_pending_file() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("m.db");
+    let s = std::rc::Rc::new(MemSqliteStore::open(&db).unwrap());
+    insert(&*s, &item("a", "p1", "One.", "2026-12-22T00:00:01.000Z"));
+    let other = s.clone();
+    seogo::txn::fault::on("memory_synced", move || insert(&*other, &item("b", "p1", "Two.", "2026-12-22T00:00:02.000Z")));
+    s.sync_now().unwrap();
+    assert_eq!((s.pending(), file_text(&db, "b")), (1, None));
+    // whenever the server is killed now, the row is in the file
+    let text = std::fs::read_to_string(&pending_files(&db)[0]).unwrap();
+    assert!(text.contains("One.") && text.contains("Two."), "nothing was taken out of it meanwhile: {text}");
+    std::rc::Rc::into_inner(s).unwrap().abandon();
+    let s = MemSqliteStore::open(&db).unwrap();
+    assert_eq!((s.stats().recovered, file_text(&db, "b").as_deref()), (1, Some("Two.")));
+    s.sync_now().unwrap();
+    assert_eq!(std::fs::metadata(&pending_files(&db)[0]).unwrap().len(), 0);
+}
+
+#[test]
 fn recovery_keeps_a_later_command_line_write() {
     let d = tempfile::tempdir().unwrap();
     let db = d.path().join("m.db");
