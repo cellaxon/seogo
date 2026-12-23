@@ -7,6 +7,7 @@
 # Downloads seogo-<target>.tar.gz and SHA256SUMS from GitHub Releases (or from
 # --base, which may be a local folder), verifies the checksum, and installs the
 # binary into --dir (default: $SEOGO_INSTALL_DIR or ~/.local/bin).
+# The macOS binaries are built for each release but not tested.
 set -eu
 
 version="${SEOGO_VERSION:-latest}"
@@ -17,7 +18,7 @@ while [ $# -gt 0 ]; do
     --version) version="$2"; shift 2 ;;
     --dir) dir="$2"; shift 2 ;;
     --base) base="$2"; shift 2 ;;
-    -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -71,4 +72,5 @@ case ":$PATH:" in
   *":$dir:"*) ;;
   *) echo "seogo: add $dir to your PATH, e.g. echo 'export PATH=\"$dir:\$PATH\"' >> ~/.profile" ;;
 esac
+[ "$os" != Darwin ] || echo "seogo: note: the macOS build is not tested; please report what fails"
 echo "next: seogo init, then seogo serve --http (see README)"

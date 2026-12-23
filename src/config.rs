@@ -1169,6 +1169,31 @@ fn default_archived_heading() -> String {
     "Archived".into()
 }
 
+/// Why there is no config, and what to do: the workspace may be a folder
+/// above or below the one that was named, or there is none yet.
+fn no_config(root: &Path, path: &Path) -> String {
+    let show = crate::util::display_path;
+    let has = |d: &Path| d.join("seogo.toml").is_file();
+    if path.parent() != Some(root) || !path.ends_with("seogo.toml") {
+        return format!("config {}: there is no such file; correct --config", show(path));
+    }
+    let mut near: Vec<_> = root.ancestors().skip(1).find(|d| has(d)).map(Path::to_path_buf).into_iter().collect();
+    if near.is_empty() {
+        near = std::fs::read_dir(root).into_iter().flatten().flatten().map(|e| e.path()).filter(|d| has(d)).collect();
+        near.sort();
+    }
+    let start = format!("config {}: there is no seogo.toml in this folder", show(path));
+    let named = "name the workspace with --workspace <folder> or SEOGO_WORKSPACE";
+    match near.as_slice() {
+        [] => format!("{start}; for a new workspace run `seogo init` there first, for an existing one {named}"),
+        list => {
+            let more = if list.len() > 3 { format!(" and {} more", list.len() - 3) } else { String::new() };
+            let list: Vec<String> = list.iter().take(3).map(|d| show(d)).collect();
+            format!("{start}, but there is one in {}{more}; {named} (for a new workspace here run `seogo init`)", list.join(", "))
+        }
+    }
+}
+
 impl Config {
     /// Load the config of the workspace folder it is in.
     pub fn load(path: &Path) -> Result<Config, String> {
@@ -1177,7 +1202,10 @@ impl Config {
 
     /// Load a config file for the workspace `root` (it may be elsewhere).
     pub fn load_for(root: &Path, path: &Path) -> Result<Config, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("config {}: {e}", path.display()))?;
+        let text = std::fs::read_to_string(path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => no_config(root, path),
+            _ => format!("config {}: {e}", path.display()),
+        })?;
         let cfg: Config = toml::from_str(&text).map_err(|e| crate::setup::unreadable(root, &format!("config {}", path.display()), &e))?;
         cfg.validate().map_err(|e| crate::setup::refused(root, e))?;
         Ok(cfg)

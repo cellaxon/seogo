@@ -224,7 +224,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   second while another process has the log, after other errors at most a minute apart, and answers first from then on, without a restart.
   `seogo flush --stop` ends that too.
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
-  `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
+  `.seogo/local/txn/accept-log/`. Versions up to 0.3.0 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.
 - **When the outcome is unknown** (the log cannot be written and cannot be read back), the caller gets no
   success: the error says that it is not known whether the write counts. The same request number
@@ -361,8 +361,9 @@ macOS an open file is replaced like any other.
   a program that saves in that moment (about a millisecond, more on a busy slow disk) gets the usual error for a file that is in use, and can save
   again. Reading goes on. A gap stays where a file cannot be held like that: a save that lands between the
   comparison and the rename is then lost without a copy. That is so on Linux and macOS, where nothing keeps
-  other programs from writing; on Windows for a program that saves with a rename of the newer (POSIX) kind, for
-  one that has had the file open for writing for longer than 0.2 seconds and lets it be replaced, and on file systems
+  other programs from writing; on Windows for a program that saves with a rename of the newer (POSIX) kind or with
+  `ReplaceFile`, or that deletes the file or renames it away and writes a new one (many editors save in one of these
+  ways), for one that has had the file open for writing for longer than 0.2 seconds and lets it be replaced, and on file systems
   that do not replace an open file. The gap is the time of one rename, about 0.2 ms in a test
   on an SSD, however many files the write has. Before this comparison was added, it was the
   time to stage and flush all files: 15 to 70 ms there, and 1.5 to 2.6 seconds on a slow disk.

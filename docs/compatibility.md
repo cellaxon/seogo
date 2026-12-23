@@ -41,7 +41,7 @@ on one clone, or a PC that upgrades before the others.
   are errors). Add them to a shared workspace only when every PC runs the
   version that knows them, and raise `min_seogo` in `.seogo/setup.toml` at
   the same time.
-- **What an older seogo says about them** (versions after 0.2.1): when it
+- **What an older seogo says about them** (0.3.0 and later): when it
   cannot read `seogo.toml`, `.seogo/setup.toml` or the local config, it looks
   at `min_seogo` first. Below that version the error starts with the version
   the workspace needs, the version that runs and how to upgrade. Without
@@ -61,7 +61,6 @@ Settings added in 0.2 (0.1.x refuses them):
 | `memory.sqlite_sync` | `seogo.toml` | yes |
 | `[agents]` | `.seogo/setup.toml` | yes |
 | `[idle]` | local config (per PC, outside the workspace) | no |
-| `[accept]` | local config (per PC, outside the workspace) | no |
 
 Added in 0.2.1 (0.2.0 refuses them):
 
@@ -73,7 +72,7 @@ Added in 0.2.1 (0.2.0 refuses them):
 | `wiki_page_move` | MCP tool | n/a |
 | `wiki_page_move` in `[permissions] confirm` | `seogo.toml` | yes |
 
-Added after 0.2.1 (0.2.1 refuses them):
+Added in 0.3.0 (0.2.1 refuses them):
 
 | setting or argument | where | shared |
 |---|---|---|
@@ -81,6 +80,14 @@ Added after 0.2.1 (0.2.1 refuses them):
 | `warn_bytes`, `rules_on_demand`, `docs_on_demand` in `[[bundles]]` / `[[bundles.cases]]` | `seogo.toml` | yes |
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
 | `[requests]` | local config (per PC, outside the workspace) | no |
+
+Added in 0.4.0, in development (0.3.0 refuses them):
+
+| setting or argument | where | shared |
+|---|---|---|
+| `[accept]` | local config (per PC, outside the workspace) | no |
+| `on_conflict` in `[hooks]` | local config (per PC, outside the workspace) | no |
+| `workspace_flush`, `write_resolve` | MCP tools | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
@@ -98,6 +105,52 @@ do not wait for a commit or sync of another process; two memory writes still nev
 A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server
 answers `invalid_argument` (unknown field).
+
+### Going back from 0.4.0 to 0.3.0
+
+The workspace files keep their formats. When the local config has neither `[accept]` nor `on_conflict` in `[hooks]`, install
+0.3.0 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
+is still installed**:
+
+1. Run `seogo flush --stop`. With another exit code than 0 do not go back: the error names the writes that are not in the files.
+2. Look at `conflicts` in its answer. **It can be more than 0 although the exit code is 0 and `left` is 0:** when someone else
+   changed the same lines, saving keeps an answered write aside instead of putting it into the files. Settle them with `write_resolve`
+   (it works after step 1 too), and do not go back before `seogo flush --stop`, run once more, says `"conflicts": 0`. 0.3.0 does not know
+   `.seogo/local/conflicts/` and does not mention it.
+3. Remove `[accept]`, and `on_conflict` in `[hooks]`, from the local config; 0.3.0 does not start with them. Then install 0.3.0
+   and restart the servers.
+
+Without step 1, 0.3.0 and earlier refuse every node, wiki and resource write and `seogo commit` while answered writes wait,
+and name the folder of the waiting writes. They do not refuse memory writes. **Do not delete the folder
+`.seogo/local/txn/accept-log`**, although the end of that error speaks of deleting a folder: install 0.4.0 again and start with step 1.
+To go back further, do this first and then the steps below.
+
+### Going back from 0.3.0 to 0.2.1
+
+The workspace files keep their formats, so there is nothing to convert. 0.3.0 adds files under `.seogo/local/` that
+0.2.1 does not read (`held-commits.json`, `writer.json`), and a folder of request numbers in the state folder; they
+can stay. Ask the rooms to pause their writes, then do this in order, **while 0.3.0 is still installed**:
+
+1. Remove the 0.3.0 settings above, and put `min_seogo` back.
+2. **Look for commits that are held back.** 0.2.1 does not know `.seogo/local/held-commits.json`, and its
+   `seogo sync --push` pushes a commit that 0.3.0 held back because a git hook had added other files to it. When
+   `commits` in that file is not empty, run `seogo sync` with 0.3.0, without `--push` (it takes in what is new on the
+   remote; `--dry-run` does not look at these commits). If the answer has `held_commits`, a person looks at them first
+   and takes out what must not be pushed. If it has `"ok": true` and no `held_commits`, go on: the file keeps its entry
+   for a commit that was corrected already. With `"ok": false` for another reason these commits were not looked at yet.
+3. **Finish a rollback that is not done.** While `.seogo/local/txn/` holds one, 0.2.1 refuses every node, wiki and
+   resource write and `seogo commit`, also after a restart. `seogo doctor` names the file: close it in the other program
+   and make a node or wiki write, or start the server again, with 0.3.0. The folder is then empty.
+4. Write what is queued: `seogo memory pending --apply` ends with `"left": 0`. With sqlite memory, stop the server
+   cleanly so that it writes its changes to the database; the export folder is not kept up to date by 0.2.1.
+5. Stop all servers. **Look into `.seogo/local/txn/` once more**, because a write may have come in meanwhile: when it is
+   not empty, start the 0.3.0 server again, which finishes the rollback, and stop it.
+6. Install 0.2.1 and start the servers. The steps with their commands:
+   [release-checklist.md](release-checklist.md#3-go-back).
+
+Agents must not send `request_id` to 0.2.1; it answers `unknown field`.
+
+### Going back to 0.2.0 or 0.1.1
 
 Going back from 0.2.1 to 0.2.0 needs no data change: remove
 `[[wiki.areas]]` and `wiki_page_move` from `seogo.toml` first (and put

@@ -91,6 +91,11 @@ the node came from).
 Every source has `kind`, one of `files`, `dirs`, `records`, `inline`, `sections`, `events`.
 Patterns (`pattern`) are a glob string or a list of globs, relative to the workspace.
 
+`seogo check` (also `workspace_check`) warns when a source gives no node, and says where it
+looked: the folder does not exist, or nothing in it fits. It is never an error. To leave a type
+empty on purpose, keep its folder or file there and empty; a `.gitkeep` or a README in the
+folder does not count. While no type and no wiki page was read at all, empty places are named too.
+
 **`kind = "files"`**: one node per matching file. Markdown frontmatter, TOML, YAML and JSON
 documents become fields; the file text becomes one doc.
 
@@ -724,7 +729,7 @@ empty config; an invalid one is a `check` error.
 | `keep_days` | integer | `7` | Days a `request_id` is remembered on this PC (see [write-guarantees.md](write-guarantees.md#one-write-per-request-number)). |
 
 `[accept]` (see [write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). A seogo older than this setting refuses a
-local config that has it: run `seogo flush --stop` and remove the table before going back.
+local config that has it: before [going back](compatibility.md#going-back-from-040-to-030) run `seogo flush --stop`, settle the conflicts and remove the table.
 
 | key | type | default | meaning |
 |---|---|---|---|
