@@ -324,6 +324,24 @@ mod open_elsewhere {
         clean(root);
     }
 
+    /// Opened when the write has the lock already and has looked: it still ends
+    /// before anything is replaced or logged.
+    #[test]
+    fn a_file_opened_after_the_last_look_with_the_lock_stops_the_write_in_time() {
+        let d = folder();
+        let root = d.path();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let b = root.join("b.md");
+        txn::fault::on("txn_staged", move || tx.send(open(&b).unwrap()).unwrap());
+        let e = write(root, &[("a.md", Some("seogo\n")), ("b.md", Some("seogo\n"))]).unwrap_err();
+        assert!(e.contains("b.md is open in another program") && e.contains("nothing was written"), "{e}");
+        assert_eq!([read(root, "a.md"), read(root, "b.md")], ["old\n", "old\n"]);
+        assert!(!root.join(LOG).exists(), "nothing happened, so nothing is logged");
+        clean(root);
+        drop(rx.recv().unwrap());
+        write(root, &[("a.md", Some("next\n")), ("b.md", Some("next\n"))]).unwrap();
+    }
+
     /// A file that may not be replaced (here: read-only) is not one that is open:
     /// the answer, the state and the next write all say so, until it may be.
     #[test]
