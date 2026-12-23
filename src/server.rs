@@ -1758,8 +1758,7 @@ impl ServerHandler for Seogo {
             r = &mut run => r,
             _ = tokio::time::sleep(std::time::Duration::from_millis(crate::calllog::SLOW_MS)) => {
                 let running = json!({"ts": ts, "event": "running", "call": call, "tool": tool, "after_ms": crate::calllog::SLOW_MS, "transport": transport, "client": self.client, "seogo": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "room": room, "args": args});
-                let l = log.clone();
-                tokio::task::spawn_blocking(move || l.write(&running));
+                log.write_later(running);
                 run.await
             }
         };
@@ -1801,7 +1800,7 @@ impl ServerHandler for Seogo {
             }
         }
         // file work stays off the async threads
-        tokio::task::spawn_blocking(move || log.write(&entry));
+        log.write_later(entry);
         r
     }
 
@@ -1957,6 +1956,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     // outside changes are applied in the background (falls back to a check
     // on every call where folders cannot be watched)
     crate::watch::start(&ws, log.clone());
+    let last_lines = log.clone();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     if !http {
         let ws_end = ws.clone();
@@ -1972,6 +1972,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
         });
         // memory changes still held in memory go to the file before exit
         ws_end.close_memory();
+        settle(&last_lines);
         return res;
     }
     let (lock_path, info_path) = instance_paths(&ws);
@@ -2109,6 +2110,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
             .map_err(|e| e.to_string())
     });
     ws_flush.close_memory();
+    settle(&last_lines);
     let _ = std::fs::remove_file(&info_path);
     drop(lock);
     res
@@ -2418,13 +2420,23 @@ pub fn init_interactive(dir: &Path) -> Result<(), String> {
     init_with(dir, &mut lock, &mut out).map(|_| ())
 }
 
+/// The process ends: wait for the last lines of the call log.
+fn settle(log: &Option<Arc<crate::calllog::CallLog>>) {
+    if let Some(l) = log {
+        l.settle();
+    }
+}
+
 /// Call one tool through the real MCP protocol in this process (`seogo call`
 /// without a server). Returns (is_error, text).
 pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String), String> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let mut seogo = Seogo::new(Arc::new(ws)).with_log(crate::calllog::CallLog::open_default().map(Arc::new));
+    let log = crate::calllog::CallLog::open_default().map(Arc::new);
+    let mut seogo = Seogo::new(Arc::new(ws)).with_log(log.clone());
     (seogo.via, seogo.client) = ("call", Some("cli"));
-    rt.block_on(call_in_process(seogo, name, args))
+    let r = rt.block_on(call_in_process(seogo, name, args));
+    settle(&log);
+    r
 }
 
 async fn call_in_process(seogo: Seogo, name: &str, args: Value) -> Result<(bool, String), String> {
