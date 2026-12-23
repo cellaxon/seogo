@@ -9,6 +9,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.
+- On Windows, a git that seogo had only half started when seogo itself was ended stayed for ever, and a program that reads the
+  output of seogo to its end waited for ever. Now git, and what it started, ends when seogo is ended. When seogo ends by
+  itself, what git left running on purpose goes on, as before.
 
 ## 0.3.1 (2026-12-24)
 

@@ -6,6 +6,10 @@
 //! that goes on after seogo gave up still makes its commit. So all of them are
 //! ended: on Windows they are in one job object, elsewhere they are found by
 //! their parents (one whose parent has ended before is not found).
+//!
+//! On Windows they also end when seogo itself is ended, from the moment they
+//! exist: a program that is only half started would stay for ever, and with it
+//! whoever reads the output of seogo to its end.
 
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -86,12 +90,14 @@ mod os {
     use super::*;
     use std::os::windows::io::AsRawHandle as _;
     use std::os::windows::process::CommandExt as _;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, NTSTATUS};
+    use std::sync::{Mutex, OnceLock, PoisonError};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, NTSTATUS, SetHandleInformation};
     use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JobObjectBasicAccountingInformation, QueryInformationJobObject,
-        TerminateJobObject,
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation, QueryInformationJobObject,
+        SetInformationJobObject, TerminateJobObject,
     };
-    use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+    use windows_sys::Win32::System::Threading::{CREATE_SUSPENDED, GetCurrentProcess};
 
     // std does not give the handle of the first thread, which ResumeThread needs
     #[link(name = "ntdll", kind = "raw-dylib")]
@@ -101,9 +107,78 @@ mod os {
 
     /// A job object with the program and everything it starts. Closing it ends
     /// nothing: what git leaves running on purpose goes on.
-    pub struct Tree(Option<Job>);
+    pub struct Tree {
+        job: Option<Job>,
+        _with_seogo: EndsWithSeogo,
+    }
 
     struct Job(HANDLE);
+
+    // SAFETY: a job handle may be used from any thread
+    unsafe impl Send for Job {}
+    // SAFETY: as above
+    unsafe impl Sync for Job {}
+
+    /// While one of these is there, all that seogo has started ends when seogo ends,
+    /// however that happens. seogo is itself in a job, so what it starts is
+    /// in it from the first moment. Only seogo has the handle.
+    struct EndsWithSeogo;
+
+    /// How many [`EndsWithSeogo`] there are.
+    static HELD: Mutex<usize> = Mutex::new(0);
+
+    impl EndsWithSeogo {
+        fn new() -> EndsWithSeogo {
+            let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+            *held += 1;
+            if *held == 1 {
+                Self::set(true);
+            }
+            EndsWithSeogo
+        }
+
+        fn set(on: bool) {
+            // tests of a debug build: git goes on, as with seogo 0.3.1 and older
+            #[cfg(debug_assertions)]
+            if std::env::var_os("SEOGO_TEST_CHILD_GOES_ON").is_some() {
+                return;
+            }
+            static OWN: OnceLock<Option<Job>> = OnceLock::new();
+            let own = OWN.get_or_init(|| {
+                // SAFETY: plain Win32 calls; the handle is checked and owned by Job
+                unsafe {
+                    let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                    (!h.is_null()).then(|| Job(h)).filter(|j| AssignProcessToJobObject(j.0, GetCurrentProcess()) != 0)
+                }
+            });
+            let Some(job) = own else { return };
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = if on { JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE } else { 0 };
+            let size = std::mem::size_of_val(&info) as u32;
+            // SAFETY: a valid job handle and a buffer of the given size
+            unsafe { SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const info).cast(), size) };
+        }
+    }
+
+    impl Drop for EndsWithSeogo {
+        fn drop(&mut self) {
+            let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+            *held -= 1;
+            if *held == 0 {
+                Self::set(false);
+            }
+        }
+    }
+
+    /// Whoever started seogo may have given it handles that every program it starts
+    /// gets too: one that outlives seogo would keep the output of seogo open.
+    /// (A child that shall have them gets a copy from std.)
+    fn keep_own_output() {
+        for h in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
+            // SAFETY: a plain Win32 call; it only fails when there is no such handle
+            unsafe { SetHandleInformation(h as HANDLE, HANDLE_FLAG_INHERIT, 0) };
+        }
+    }
 
     impl Drop for Job {
         fn drop(&mut self) {
@@ -125,7 +200,15 @@ mod os {
 
     /// Start it in a job of its own, before it can start anything itself.
     pub fn start(mut cmd: Command) -> std::io::Result<(Child, Tree)> {
+        keep_own_output();
+        let with_seogo = EndsWithSeogo::new();
         let mut child = cmd.creation_flags(CREATE_SUSPENDED).spawn()?;
+        // tests of a debug build end seogo here: it says so in this file
+        #[cfg(debug_assertions)]
+        if let Some(f) = std::env::var_os("SEOGO_TEST_CHILD_STARTING") {
+            let _ = std::fs::write(f, format!("{} ", child.id()));
+            std::thread::sleep(Duration::from_secs(120));
+        }
         let process = child.as_raw_handle() as HANDLE;
         // SAFETY: plain Win32 calls; the job handle is checked and owned by Job,
         // `process` is the handle of the live child
@@ -138,19 +221,42 @@ mod os {
             let _ = child.kill();
             return Err(std::io::Error::other(format!("the program could not be started (status {resumed:#x})")));
         }
-        Ok((child, Tree(job)))
+        Ok((child, Tree { job, _with_seogo: with_seogo }))
     }
 
     impl Tree {
         /// End them all. False when some may still run.
         pub fn end(&self, child: &mut Child) -> bool {
-            let Some(job) = &self.0 else {
+            let Some(job) = &self.job else {
                 let _ = child.kill();
                 return false;
             };
             // SAFETY: a valid job handle
             unsafe { TerminateJobObject(job.0, 1) };
             wait_until(|| job.running() == Some(0) && matches!(child.try_wait(), Ok(Some(_))))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::Foundation::GetHandleInformation;
+
+        #[test]
+        fn a_program_does_not_get_the_output_of_seogo() {
+            let own = [std::io::stdout().as_raw_handle() as HANDLE, std::io::stderr().as_raw_handle() as HANDLE];
+            // SAFETY: plain Win32 calls with the handles of this process
+            let given = own.map(|h| unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } != 0);
+            assert!(given.contains(&true), "no output to look at");
+            let mut c = Command::new("cmd");
+            c.args(["/c", "exit 3"]);
+            assert_eq!(run(c, Duration::from_secs(60), None).unwrap().code, Some(3));
+            for h in own.into_iter().zip(given).filter_map(|(h, given)| given.then_some(h)) {
+                let mut flags = 0;
+                // SAFETY: as above
+                assert!(unsafe { GetHandleInformation(h, &mut flags) } != 0);
+                assert_eq!(flags & HANDLE_FLAG_INHERIT, 0);
+            }
         }
     }
 }

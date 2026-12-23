@@ -1134,7 +1134,8 @@ fn a_hook_that_changes_the_subject_does_not_hide_the_commit() {
 }
 
 /// Only seogo is killed; its `git commit` waits in a slow hook and makes the
-/// commit while the next seogo makes its own.
+/// commit while the next seogo makes its own. (On Windows git ends with seogo
+/// now; an older seogo leaves it.)
 #[test]
 fn a_commit_that_outlives_its_seogo_is_not_forgotten() {
     let (fx, _b, _t) = two_pcs();
@@ -1155,6 +1156,7 @@ fn a_commit_that_outlives_its_seogo_is_not_forgotten() {
     fx.write("private.md", "mine\n");
     let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
         .args(["--workspace", a.to_str().unwrap(), "commit"])
+        .env("SEOGO_TEST_CHILD_GOES_ON", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1249,6 +1251,115 @@ fn a_git_commit_that_is_stopped_ends_with_all_it_started() {
     assert_eq!(doctor_item(&fx.ws, "commit failed").0, "ok");
 }
 
+/// seogo with its output on a pipe, and what tells when that was read to its end.
+#[cfg(windows)]
+fn seogo_read(a: &Path, env: &[(&str, &Path)]) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    c.args(["--workspace", a.to_str().unwrap(), "commit"]).envs(env.iter().copied());
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    let mut child = c.spawn().unwrap();
+    let mut out = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::copy(&mut out, &mut std::io::sink());
+        let _ = tx.send(());
+    });
+    (child, rx)
+}
+
+/// `cond` within half a minute.
+#[cfg(windows)]
+fn soon(mut cond: impl FnMut() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while !cond() {
+        if start.elapsed().as_secs() >= 30 {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    true
+}
+
+/// seogo is ended while git has been made and has not run yet: git does not
+/// stay, and who reads the output of seogo to its end gets there.
+#[cfg(windows)]
+#[test]
+fn a_git_that_was_only_half_started_ends_with_seogo() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let starting = a.join(".git/starting");
+    let (mut seogo, read) = seogo_read(a, &[("SEOGO_TEST_CHILD_STARTING", &starting)]);
+    let id = || std::fs::read_to_string(&starting).ok().and_then(|t| t.strip_suffix(' ')?.parse::<u32>().ok());
+    let there = soon(|| id().is_some());
+    let id = id();
+    let runs = || {
+        let o = std::process::Command::new("tasklist").args(["/NH", "/FI", &format!("PID eq {}", id.unwrap())]).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).contains("git.exe")
+    };
+    let before = there && runs();
+    seogo.kill().unwrap();
+    seogo.wait().unwrap();
+    assert!(before, "git was not started");
+    let ended = soon(|| !runs());
+    let read_to_end = read.recv_timeout(std::time::Duration::from_secs(10)).is_ok();
+    if !ended {
+        let _ = std::process::Command::new("taskkill").args(["/F", "/PID", &id.unwrap().to_string()]).output();
+    }
+    assert!(ended && read_to_end, "git ended: {ended}, the output was read to its end: {read_to_end}");
+    // no lock is left either
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+}
+
+/// The same while git and a hook are at work: they end, and no commit comes later.
+#[cfg(windows)]
+#[test]
+fn a_git_at_work_ends_with_seogo() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let head = git(a, &["rev-parse", "HEAD"]);
+    let h = hook(a, "i=0; while [ $i -lt 600 ]; do echo . >> .git/alive; sleep 0.1; i=$((i+1)); done");
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let alive = || std::fs::metadata(a.join(".git/alive")).map_or(0, |m| m.len());
+    let (mut seogo, read) = seogo_read(a, &[]);
+    let started = soon(|| alive() > 0);
+    seogo.kill().unwrap();
+    seogo.wait().unwrap();
+    assert!(started, "the hook did not start");
+    assert!(read.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "the output of seogo is still open");
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let before = alive();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(alive(), before, "the hook goes on");
+    assert_eq!(git(a, &["rev-parse", "HEAD"]), head);
+    std::fs::remove_file(h).unwrap();
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+}
+
+/// What a hook leaves running on purpose goes on after seogo is done.
+#[test]
+fn what_a_hook_leaves_running_goes_on() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let h = hook(a, "(i=0; while [ ! -f .git/go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; echo x > .git/later) < /dev/null > /dev/null 2>&1 &");
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let (code, r) = seogo_cmd(a, &["commit"]);
+    std::fs::remove_file(h).unwrap();
+    assert_eq!(code, 0, "{r}");
+    assert!(!a.join(".git/later").exists());
+    std::fs::write(a.join(".git/go"), "").unwrap();
+    let start = std::time::Instant::now();
+    while !a.join(".git/later").exists() {
+        assert!(start.elapsed().as_secs() < 30, "it was ended");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
 /// A lock next to an index of seogo that was ended does not stop the next
 /// commit. It goes after a day; a fresh one may still be needed. git's own
 /// locks are only named.
@@ -1300,6 +1411,7 @@ fn a_late_commit_that_deletes_every_file_is_never_pushed() {
         let head = git(a, &["rev-parse", "HEAD"]);
         let mut seogo = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
             .args(["--workspace", a.to_str().unwrap(), "commit"])
+            .env("SEOGO_TEST_CHILD_GOES_ON", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
