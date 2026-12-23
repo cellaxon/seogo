@@ -9,7 +9,7 @@
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::store::Workspace;
-use crate::{files, tools, wiki, write};
+use crate::{catalog, files, tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -460,8 +460,15 @@ pub struct ResourceListReq {
     /// Owner node id or alias.
     #[serde(default)]
     pub id: Option<String>,
+    /// A kind of registered files, or the name of a catalog, e.g. of photos (workspace_types lists them).
     #[serde(default)]
     pub kind: Option<String>,
+    /// Catalogs: conditions on the fields, e.g. {"scene": "cafe", "team": {"contains": "Dev"}}.
+    #[serde(default, rename = "where")]
+    pub filter: Option<Value>,
+    /// Catalogs: this many files at random (1 to 20), not those picked lately.
+    #[serde(default)]
+    pub pick: Option<usize>,
     /// active (default), archived, purged or all.
     #[serde(default)]
     pub status: Option<String>,
@@ -683,6 +690,9 @@ fn fail_lookup(e: crate::bundle::LookupError) -> String {
 fn tool_error(message: &str) -> rmcp::model::CallToolResponse {
     rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error_json(message))]).into()
 }
+
+/// Default `limit` of `resource_list`.
+pub(crate) const RESOURCES: usize = 200;
 
 /// Largest `limit` a list tool takes.
 pub const MAX_LIMIT: usize = 1000;
@@ -1328,8 +1338,11 @@ impl Seogo {
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        let v = write::resource_list(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref()).map_err(fail)?;
-        ok(page_list(v, "resources", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
+        let v = match catalog::of(&self.ws, &r).map_err(fail)? {
+            Some(v) => v,
+            None => write::resource_list(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref()).map_err(fail)?,
+        };
+        ok(page_list(v, "resources", r.offset.unwrap_or(0), lim(r.limit, RESOURCES).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
     }
 
     #[tool(description = "One resource with hash verification.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]

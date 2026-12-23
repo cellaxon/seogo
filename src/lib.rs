@@ -7,6 +7,7 @@ pub mod approval;
 mod audit;
 pub mod bundle;
 pub mod calllog;
+pub mod catalog;
 pub mod child;
 pub mod client;
 pub mod commit;

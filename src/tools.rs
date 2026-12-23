@@ -101,7 +101,13 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         rels.push(json!({"name": m.owner_relation, "from": m.node_type, "to": m.owner_types, "builtin": true}));
     }
     let bundles: Vec<Value> = s.cfg.bundles.iter().map(|b| json!({"name": b.name, "target": b.target, "description": b.description})).collect();
-    Ok(json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64}))
+    let mut v =
+        json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64});
+    let catalogs: Vec<Value> = s.cfg.resources.iter().flat_map(|r| &r.catalogs).map(crate::catalog::about).collect();
+    if !catalogs.is_empty() {
+        v["catalogs"] = json!(catalogs);
+    }
+    Ok(v)
 }
 
 /// One node by id, alias or partial name. Nothing, or several nodes, is an
@@ -527,6 +533,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(large.iter().cloned());
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
+    warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(&ws.root, r)));
     warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
     let local = crate::local::path(&ws.root);
     if s.cfg.schema_version.is_none() {
