@@ -382,6 +382,13 @@ pub(crate) fn workspace_of(dir: &Path) -> Result<Option<String>, String> {
     Ok(check_meta(dir)?["workspace"].as_str().map(String::from))
 }
 
+/// Copies of damaged segments: until a person removes them, somebody has to look.
+pub fn damaged(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir.join("damaged")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    v.sort();
+    v
+}
+
 /// What a person gave up with [`accept_loss`].
 pub(crate) enum Loss {
     Nothing,

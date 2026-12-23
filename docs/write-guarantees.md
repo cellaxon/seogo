@@ -202,6 +202,8 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   `accepted_loss`. When only `meta.json` is gone or cannot be read, it is made again and every write that is there is saved
   (`note`). If the first or the last part of the log is gone together with `meta.json`, seogo cannot see that: the answered
   writes in it are lost, and the `note` says that this may be so.
+- **Damaged lines:** the other lines are saved, and a copy of the file stays in `damaged/` of the log. `seogo doctor`,
+  `/health` and `seogo commit` mention it until somebody has looked at the copy and removed it.
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
   `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.

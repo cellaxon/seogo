@@ -337,6 +337,45 @@ fn nothing_goes_on_without_a_log_that_is_not_there() {
     }
 }
 
+#[test]
+fn damaged_lines_are_named_until_somebody_removed_the_copies() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    let log = s.mark.log.clone();
+    s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+    s.accept(0, write("2", vec![put("b.md", None, "b")])).unwrap();
+    s.stop(&ws, Duration::ZERO);
+    drop((s, ws));
+    let segment = std::fs::read_dir(&log).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "log")).unwrap();
+    let mut bytes = std::fs::read(&segment).unwrap();
+    bytes[60] ^= 1;
+    std::fs::write(&segment, bytes).unwrap();
+    // three times: the segment itself is gone by then
+    for _ in 0..3 {
+        let ws = open(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        for n in 0..3 {
+            let path = format!("n{n}-{}.md", seogo::util::ulid());
+            s.accept(s.number(), write(&path.clone(), vec![put(&path, None, "n")])).unwrap();
+            assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        }
+        let st = s.status(root);
+        assert!(st["state"] == "damaged" && st["last_error"].as_str().unwrap().contains("damaged"), "{st}");
+        s.stop(&ws, PATIENCE);
+        let doctor = saver::doctor_items(root);
+        assert!(doctor.iter().any(|(s, t)| *s == "error" && t.contains("damaged")), "{doctor:?}");
+        let f = ws.save_waiting_writes().unwrap();
+        assert!(f.left.is_none() && f.notes.iter().any(|n| n.contains("damaged")), "{:?}", f.notes);
+    }
+    assert!(!segment.exists() && text(root, "b.md").is_some());
+    std::fs::remove_dir_all(log.join("damaged")).unwrap();
+    assert!(saver::doctor_items(root).iter().all(|(_, t)| !t.contains("damaged")));
+    assert!(open(root).save_waiting_writes().unwrap().notes.is_empty());
+}
+
 /// Only `meta.json` is gone or cannot be read: the writes are there and are saved,
 /// and only what is really missing is called lost.
 #[test]
