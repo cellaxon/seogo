@@ -413,6 +413,102 @@ fn a_log_git_wrote_with_crlf_is_committed_every_time() {
     }
 }
 
+const INDEX: &str = "wiki/index.md";
+
+/// `file` as git writes it with `core.autocrlf=true`.
+fn checked_out(root: &Path, file: &str) -> String {
+    std::fs::remove_file(root.join(file)).unwrap();
+    git(root, &["checkout", "-q", "--", file]);
+    let text = std::fs::read_to_string(root.join(file)).unwrap();
+    assert!(text.contains("\r\n"), "git did not write CRLF: this test shows nothing");
+    text
+}
+
+/// A change of a page writes the index as a whole, and a document is sent as a
+/// whole: neither changes the line ends git gave the file, and nothing is
+/// written when it says the same. Else git names a file as changed that has
+/// nothing to commit, and the next sync with new commits stops there.
+#[test]
+fn a_file_seogo_writes_whole_keeps_the_line_ends_git_gave_it() {
+    let (fx, b, _t) = two_pcs_crlf("true");
+    let (a, wb) = (fx.root(), Workspace::open(&b, None).unwrap());
+    let who = common::hr();
+    let o = seogo::wiki::WriteOpts { caller: &who, dry_run: false, confirm: None };
+    let all_crlf = |t: &str| t.contains("\r\n") && !t.replace("\r\n", "").contains('\n');
+    // the index as seogo writes it, on both PCs
+    seogo::wiki::page_create(&fx.ws, "Gamma", "One.", Some("gamma"), &o).unwrap();
+    assert_eq!(sync::sync(&fx.ws, false).unwrap()["ok"], true);
+    push(&fx.ws).unwrap();
+    assert_eq!(sync::sync(&wb, false).unwrap()["ok"], true);
+    let index = checked_out(a, INDEX);
+    // a page changes, the index does not
+    checked_out(a, "wiki/pages/gamma.md");
+    seogo::wiki::page_update(&fx.ws, "gamma", "# Gamma\n\nTwo.\n", &o).unwrap();
+    assert_eq!(fx.read(INDEX), index);
+    assert!(all_crlf(&fx.read("wiki/pages/gamma.md")), "{:?}", fx.read("wiki/pages/gamma.md"));
+    // a document is sent again as it is, then with a change
+    let doc = "people/0001-ada/NOTES.md";
+    let notes = checked_out(a, doc);
+    let n = write::Opts { caller: &who, tool: "node_update", dry_run: false, confirm: None, date: None };
+    let send = |text: String| write::node_update(&fx.ws, "0001", None, Map::new(), json!({"NOTES.md": text}).as_object().unwrap().clone(), &n).unwrap();
+    let r = send(notes.replace("\r\n", "\n"));
+    assert_eq!((fx.read(doc), &r["changed"]), (notes.clone(), &json!([])), "{r}");
+    send(notes.replace("\r\n", "\n") + "- one more\n");
+    assert_eq!(fx.read(doc), notes + "- one more\r\n");
+    // the other PC pushes meanwhile
+    remember(&wb, "0001", "Fact from B.");
+    assert_eq!(sync::sync(&wb, false).unwrap()["ok"], true);
+    push(&wb).unwrap();
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && r["incoming"] == 1 && r.get("dirty").is_none(), "{r}");
+    assert_eq!(r["commit"]["skipped"], json!([]), "{r}");
+    assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
+    // an index that changes keeps them too
+    checked_out(a, INDEX);
+    seogo::wiki::page_create(&fx.ws, "Delta", "One.", Some("delta"), &o).unwrap();
+    assert!(all_crlf(&fx.read(INDEX)) && fx.read(INDEX).contains("delta.md"), "{:?}", fx.read(INDEX));
+}
+
+/// What seogo 0.3.1 and older left (and some editors do): a file with other line
+/// ends than git gave it, and nothing else. It does not stop a sync, and a change
+/// of a person next to it still does.
+#[test]
+fn a_file_with_only_other_line_ends_does_not_stop_a_sync() {
+    let (fx, b, _t) = two_pcs_crlf("true");
+    let (a, wb) = (fx.root(), Workspace::open(&b, None).unwrap());
+    assert_eq!(sync::sync(&fx.ws, false).unwrap()["ok"], true);
+    push(&fx.ws).unwrap();
+    remember(&wb, "0001", "Fact from B.");
+    assert_eq!(sync::sync(&wb, false).unwrap()["ok"], true);
+    push(&wb).unwrap();
+    // git refuses to add such a file with this setting
+    git(a, &["config", "core.safecrlf", "true"]);
+    let lf = checked_out(a, INDEX).replace("\r\n", "\n");
+    fx.write(INDEX, &lf);
+    assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), format!("M {INDEX}"), "git does not name it: this test shows nothing");
+    // a person's change, also of the mode alone or staged, is one
+    let room = "rooms/02-ops.md";
+    let text = checked_out(a, room);
+    fx.write(room, &(text.clone() + "by hand\r\n"));
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == false && r["dirty"] == json!([room]), "{r}");
+    git(a, &["add", room]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == false && r["dirty"] == json!([room]), "{r}");
+    git(a, &["reset", "-q", "--", room]);
+    fx.write(room, &text);
+    git(a, &["update-index", "--chmod=+x", room]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == false && r["dirty"] == json!([room]), "{r}");
+    git(a, &["update-index", "--chmod=-x", room]);
+    let r = sync::sync(&fx.ws, true).unwrap();
+    assert!(r["ok"] == true && r["incoming"] == 1 && r.get("dirty").is_none(), "{r}");
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && r["incoming"] == 1 && r.get("dirty").is_none(), "{r}");
+    assert_eq!((fx.read(INDEX), git(a, &["diff", "--cached", "--name-only"])), (lf, String::new()));
+    assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
+}
+
 /// What the nightly job runs: (exit code, answer).
 fn nightly(root: &Path) -> (i32, serde_json::Value) {
     let run = |args: &[&str]| {

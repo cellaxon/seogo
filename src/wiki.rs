@@ -473,7 +473,7 @@ fn regenerate_index(s: &Snapshot, w: &WikiConfig, plan: &mut Plan, root: &Path, 
         text.push_str(&format!("- [{t}]({link})\n"));
     }
     plan.derived.insert(index.clone());
-    plan.put(root, index, Some(text.into_bytes()))
+    plan.put_text(root, index, &text)
 }
 
 fn relative(from_dir: &str, to: &str) -> String {
@@ -726,7 +726,7 @@ fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Valu
         (true, Some(h), Some(t)) if kept_h1.is_none() && util::norm(&h) != util::norm(&t) => Some((h, t)),
         _ => None,
     };
-    plan.put(&ws.root, &path, Some(new.into_bytes()))?;
+    plan.put_text(&ws.root, &path, &new)?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title)], &[])?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "update", (&n.label, &path), "")?;
     let mut r = run(ws, &s.cfg, plan, o, "wiki_page_update", vec![path])?;
@@ -763,7 +763,7 @@ fn archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Val
     let text = n.doc("page").map(|d| d.text.clone()).unwrap_or_default();
     let new = set_frontmatter(&util::normalize_newlines(&text), &[("status", "archived".into()), ("archived_reason", yaml_str(&reason))]);
     let mut plan = Plan::default();
-    plan.put(&ws.root, &path, Some(new.into_bytes()))?;
+    plan.put_text(&ws.root, &path, &new)?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[], std::slice::from_ref(&path))?;
     log_line(&mut plan, &w, &ws.root, &s.cfg, "archive", (&n.label, &path), &format!(": {reason}"))?;
     run(ws, &s.cfg, plan, o, "wiki_page_archive", vec![path])

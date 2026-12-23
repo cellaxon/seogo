@@ -348,7 +348,7 @@ fn doc_plan(ws: &Workspace, cfg: &Config, plan: &mut Plan, ty: &str, folder: &st
         if folder.is_empty() {
             return Err("node has no folder for docs".into());
         }
-        plan.put(&ws.root, &format!("{folder}/{name}"), Some(text.as_bytes().to_vec()))?;
+        plan.put_text(&ws.root, &format!("{folder}/{name}"), text)?;
     }
     Ok(())
 }

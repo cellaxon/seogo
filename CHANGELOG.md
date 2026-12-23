@@ -37,6 +37,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - With `core.autocrlf=true` (Windows), a log that git had written with CRLF, e.g. in the rebase of a `seogo sync`, was committed
   once more and then left out every time (`had uncommitted changes before seogo wrote it`): seogo added its lines with LF. It
   now adds them with the line end of the file, and commits a log that has both. There is nothing to do.
+- With `core.autocrlf=true` (Windows), a wiki index that git had written with CRLF was written with LF by the next change of
+  any page, also when it still said the same. git then named it as changed but had nothing to commit, and `seogo sync`
+  stopped: "uncommitted changes that seogo did not write". The index, wiki pages and documents now keep the line ends they
+  have, and are not written when nothing else differs. A file that an older version left like this no longer stops a sync.
 - On Windows, a git that seogo had only half started when seogo itself was ended stayed for ever, and a program that reads the
   output of seogo to its end waited for ever. Now such a git ends with seogo. One that is at work still finishes what it does.
 - A git hook that leaves a process running, with its output open, no longer holds `seogo commit` (and the write lock) until

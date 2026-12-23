@@ -130,6 +130,33 @@ pub(crate) fn git_changed(root: &Path, paths: &[String]) -> Result<std::collecti
     Ok(out)
 }
 
+/// Tracked files of the workspace that `git status` names: (changed, the same).
+/// The same: only the line ends in the folder are others than `git checkout`
+/// writes, so there is nothing to commit. git compares the size first and calls
+/// such a file changed until its index was told ([`note_same`]).
+pub(crate) fn changed_and_same(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut named: Vec<String> = status_paths(root, &["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", "."])?.into_iter().collect();
+    named.sort();
+    if named.is_empty() {
+        return Ok(Default::default());
+    }
+    // `git diff` compares the contents (with the setting that is the default)
+    let diff = ["-c", "diff.autoRefreshIndex=true", "diff", "--name-only", "--no-renames", "--no-ext-diff", "--relative", "-z"];
+    let mut other: std::collections::HashSet<String> = git_names(root, &[&diff[..], &["--", "."]].concat())?.into_iter().collect();
+    other.extend(git_names(root, &[&diff[..], &["--cached", "--", "."]].concat())?);
+    Ok(named.into_iter().partition(|p| other.contains(p)))
+}
+
+/// Tell git's index that these files ([`changed_and_same`]) are as it has them.
+/// No content is staged; a rebase would stop at them.
+pub(crate) fn note_same(root: &Path, same: &[String]) -> Result<(), String> {
+    if same.is_empty() {
+        return Ok(());
+    }
+    // (safecrlf=true refuses to look at a file with other line ends)
+    git_input(root, &["-c", "core.safecrlf=false", "update-index", "-z", "--stdin"], &[], Some(same.join("\0").as_bytes())).map(|_| ())
+}
+
 /// Workspace-relative paths from `git status --porcelain=v1 -z` (the old
 /// name of a rename or copy is skipped; a workspace in a subfolder of the
 /// repository gets its own relative paths; paths outside it are dropped).
