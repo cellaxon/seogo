@@ -143,7 +143,7 @@ pub(crate) fn look_until(part: f64) -> Option<Instant> {
 /// A lock a write needs before it is accepted. Outside a server's request
 /// (the command line, the queue of waiting memory entries, which is tried
 /// again) it waits as long as other commands do.
-pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
+pub(crate) fn lock_file(path: &Path) -> Result<txn::Locked, String> {
     let Some(g) = gate() else { return txn::lock_file(path, txn::LOCK_TIMEOUT) };
     txn::lock_file(path, g.until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
 }

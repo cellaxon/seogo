@@ -35,6 +35,7 @@
 use super::sqlite::{self as sq, e};
 use super::{Backend, Change, MemoryItem};
 use crate::idle::{IdleJob, Reason, Waiting};
+use crate::txn::Locked;
 use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -86,7 +87,7 @@ struct State {
 }
 
 struct Journal {
-    file: File,
+    file: Locked,
     path: PathBuf,
 }
 
@@ -323,6 +324,7 @@ fn recover_pending(path: &Path, file: &mut Connection) -> Result<u64, String> {
         if f.try_lock().is_err() {
             continue;
         }
+        let f = Locked::of(f);
         let (items, bad) = read_pending(&f);
         let w = upsert_newer(file, &items)?;
         if w > 0 || bad > 0 {
@@ -393,7 +395,7 @@ impl MemSqliteStore {
                 retry_at: None,
                 stats: SyncStats { recovered, ..Default::default() },
             }),
-            journal: Mutex::new(Some(Journal { file: jf, path: jpath })),
+            journal: Mutex::new(Some(Journal { file: Locked::of(jf), path: jpath })),
             status_path: dir.join(format!("{}.sync-{tag}.json", db_name(path))),
         });
         inner.write_status();
@@ -747,6 +749,7 @@ pub fn doctor_items(path: &Path) -> Vec<(&'static str, String)> {
     for (p, tag) in pending_files(path) {
         let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) else { continue };
         if f.try_lock().is_ok() {
+            let f = Locked::of(f);
             let (items, bad) = read_pending(&f);
             if items.is_empty() && bad == 0 {
                 out.push(("info", format!("{}: empty pending file of a server that ended; the next server start removes it", crate::util::display_path(&p))));

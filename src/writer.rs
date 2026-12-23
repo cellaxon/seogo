@@ -21,7 +21,6 @@
 use crate::{txn, util};
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::fs::File;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
@@ -35,7 +34,7 @@ struct State {
     /// Reasons to stay the writer between two writes.
     keeps: usize,
     /// The locked file, while this process is the writer.
-    file: Option<File>,
+    file: Option<txn::Locked>,
 }
 
 #[derive(Default)]
