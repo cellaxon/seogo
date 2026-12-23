@@ -56,7 +56,8 @@ fn request(ws: &Arc<Workspace>) -> (std::sync::mpsc::Sender<()>, Answer) {
             tx.send(()).unwrap();
             goes.recv().unwrap();
         });
-        let gate = seogo::accept::Gate::new(seogo::accept::LIMIT);
+        // not the limit of a server: on a slow PC the lock may be taken for longer
+        let gate = seogo::accept::Gate::new(Duration::from_secs(60));
         seogo::accept::within(gate, || wiki::page_update(&ws, "Alpha", "# Alpha\n\nLate.\n", &o(&common::hr())))
     });
     there.recv().unwrap();

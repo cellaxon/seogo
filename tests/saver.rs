@@ -297,7 +297,7 @@ fn a_merge_of_a_person_puts_saving_off() {
     // takes that back with `git reset --hard` takes back what is saved before
     let lock = root.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
-    s.accept(0, write("2", vec![put("a.md", Some("a"), "b")])).unwrap();
+    s.accept(s.number(), write("2", vec![put("a.md", Some("a"), "b")])).unwrap();
     let r = s.flush(&ws, PATIENCE);
     assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("index.lock"), "{r}");
     assert_eq!((text(root, "a.md").unwrap(), &s.status(root)["state"]), ("a".into(), &json!("waiting")));
@@ -306,7 +306,7 @@ fn a_merge_of_a_person_puts_saving_off() {
     assert_eq!(text(root, "a.md").unwrap(), "b");
     // one that is there for a moment is waited for
     std::fs::write(&lock, "").unwrap();
-    s.accept(0, write("3", vec![put("a.md", Some("b"), "c")])).unwrap();
+    s.accept(s.number(), write("3", vec![put("a.md", Some("b"), "c")])).unwrap();
     std::thread::scope(|t| {
         t.spawn(|| {
             std::thread::sleep(Duration::from_millis(300));
