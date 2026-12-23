@@ -257,20 +257,18 @@ fn a_few_kills_lose_nothing() {
             let bad = ledger::check(&copy, before, &l).1;
             assert!(bad.iter().any(|b| b.starts_with(what)), "{what} is not found: {bad:?}");
         };
-        let yes =
-            |tool: &str| ledger.entries.iter().find(|e| e.said == Said::Yes && e.tool == tool && !files_with(root, &e.marker).is_empty()).unwrap().clone();
+        // (what a person changed in a file of memory is theirs and not compared)
+        let edited = |p: &String| p.starts_with("memories/") && ledger.edits.iter().any(|e| e.path == *p);
+        let yes = |tool: &str| {
+            let there = |e: &&Entry| files_with(root, &e.marker).first().is_some_and(|p| !edited(p));
+            ledger.entries.iter().filter(|e| e.said == Said::Yes && e.tool == tool).find(there).unwrap().clone()
+        };
         let line = |root: &Path, file: &str, with: &str, times: usize| {
             let t = std::fs::read_to_string(root.join(file)).unwrap();
-            let mut hit = false;
-            let out: String = t
-                .lines()
-                .flat_map(|l| {
-                    let this = !hit && l.contains(with);
-                    hit |= this;
-                    std::iter::repeat_n(format!("{l}\n"), if this { times } else { 1 })
-                })
-                .collect();
-            assert!(hit, "{with} in {file}");
+            // the last one: a write that was taken back and made again has an audit
+            // entry before it that counts no more
+            let hit = t.lines().enumerate().filter(|(_, l)| l.contains(with)).last().map(|(n, _)| n).unwrap_or_else(|| panic!("{with} in {file}"));
+            let out: String = t.lines().enumerate().flat_map(|(n, l)| std::iter::repeat_n(format!("{l}\n"), if n == hit { times } else { 1 })).collect();
             std::fs::write(root.join(file), out).unwrap();
         };
         let audit = ".seogo/local/audit.jsonl";
