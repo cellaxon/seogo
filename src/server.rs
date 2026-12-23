@@ -1178,7 +1178,7 @@ impl Seogo {
             return ok(self.ws.saver().map_or(Value::Null, |s| s.status(&self.ws.root)));
         }
         crate::accept::begin().map_err(fail)?;
-        ok(crate::saver::flush_here(&self.ws, false))
+        ok(crate::saver::flush_here(&self.ws, false, None))
     }
 
     #[tool(
@@ -2261,7 +2261,12 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
     // whoever has the server's token may
     if c.tool == crate::saver::FLUSH && c.client != "stdio" {
         let stop = c.args.get("stop") == Some(&json!(true));
-        return match tokio::task::spawn_blocking(move || crate::saver::flush_here(&seogo.ws, stop)).await {
+        // a part of it: the command says how far it is, and asks for the next
+        let part = (c.args.get("part") == Some(&json!(true))).then(|| {
+            let n = |k: &str| c.args.get(k).and_then(Value::as_u64);
+            n("upto").map(|upto| crate::saver::Further { upto, begun: std::time::Duration::from_millis(n("begun_ms").unwrap_or(0)) })
+        });
+        return match tokio::task::spawn_blocking(move || crate::saver::flush_here(&seogo.ws, stop, part)).await {
             Ok(v) => axum::Json(json!({"seogo": env!("CARGO_PKG_VERSION"), "is_error": false, "text": v.to_string()})).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         };

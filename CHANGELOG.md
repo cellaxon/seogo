@@ -29,6 +29,8 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   cannot be done, the error no longer says that the request will never be written: an earlier try with its `request_id` may count.
 - A server that starts while a command saves those writes begins to answer first when the command is done, not only after a restart.
   Until then `/health` and `seogo doctor` say `starting`.
+- `seogo flush`, `commit` and `sync` wait for as long as saving gets on, also when one transaction takes minutes on a hard disk, and say
+  once a minute how much is left.
 - `seogo call write_resolve` without `keep` only looks, so it saves nothing first.
 - While a git works or left its `index.lock`, nothing is saved; after a minute the answers (`storage_warning`) and `/health` say so.
 - Before going back to an older seogo run `seogo flush --stop`, settle the conflicts it names, and remove `[accept]`.

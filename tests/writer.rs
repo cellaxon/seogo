@@ -205,7 +205,13 @@ fn append(mut call: impl FnMut(&str, &Value) -> (i32, Value), fx: &common::Fx, t
 fn processes_that_write_at_once_lose_nothing() {
     const EACH: usize = 6;
     let fx = common::fixture();
-    assert_eq!(call(&fx, "wiki_page_create", &page(&fx, "shared"), &[]).0, 0);
+    // a busy disk: nothing was written, send it again
+    let first = (0..5)
+        .inspect(|n| println!("the first write, try {}", n + 1))
+        .map(|_| call(&fx, "wiki_page_create", &page(&fx, "shared"), &[]))
+        .find(|(_, v, _)| v["error"]["code"] != "not_accepted");
+    let (code, v, err) = first.expect("never accepted");
+    assert_eq!(code, 0, "{v} {err}");
     let (_a, _) = serve(&fx);
     let (_b, _) = serve_with(&fx, "state-b");
     // the second server of one state folder ends by itself

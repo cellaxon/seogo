@@ -220,6 +220,25 @@ fn a_server_saves_what_the_last_one_left_also_when_it_accepts_nothing() {
     assert_eq!((&h["writes"]["state"], &h["writes"]["accepting"]), (&json!("ok"), &json!(false)), "{h}");
 }
 
+/// A flush that takes long says how much is left, whether this command saves or a
+/// server does, and counts everything once.
+#[test]
+fn a_flush_on_a_slow_disk_says_that_it_goes_on() {
+    for by_server in [false, true] {
+        let fx = common::fixture();
+        answered(&fx, &[PAGE, OTHER, "wiki/pages/third.md"]);
+        fn slow(c: &mut std::process::Command) -> &mut std::process::Command {
+            c.env("SEOGO_TEST_SLOW", "500").env("SEOGO_TEST_PART_MS", "300")
+        }
+        let _s = by_server.then(|| serve_as(&fx, "state", |c| slow(c).spawn().unwrap()));
+        let o = slow(&mut command(&fx)).arg("flush").output().unwrap();
+        let (r, err): (Value, _) = (serde_json::from_slice(&o.stdout).unwrap(), String::from_utf8_lossy(&o.stderr));
+        assert_eq!((&r["ok"], &r["saved"], &r["left"], r.get("going")), (&json!(true), &json!(3), &json!(0), None), "{r} {err}");
+        assert!(o.status.success() && err.contains("3 answered write(s) are not in the files yet; saving goes on"), "{by_server} {err}");
+        assert!(there(&fx, PAGE) && there(&fx, OTHER));
+    }
+}
+
 #[test]
 fn the_server_flushes_for_a_command_and_can_be_told_to_stop() {
     let fx = common::fixture();

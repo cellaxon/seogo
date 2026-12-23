@@ -892,6 +892,14 @@ pub mod fault {
             die_at(&point);
         });
     }
+    /// `SEOGO_TEST_SLOW`: every flush to disk takes this many milliseconds longer.
+    pub(crate) fn slow() {
+        static BY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let ms = *BY.get_or_init(|| std::env::var("SEOGO_TEST_SLOW").ok().and_then(|s| s.parse().ok()).unwrap_or(0));
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
     pub(crate) fn dies_at(point: &str) -> bool {
         DIES.lock().unwrap().as_deref() == Some(point)
     }
@@ -932,6 +940,8 @@ pub mod fault {
 /// Without the `fault-injection` feature no step ever fails on purpose.
 #[cfg(not(feature = "fault-injection"))]
 pub(crate) mod fault {
+    #[inline(always)]
+    pub(crate) fn slow() {}
     #[inline(always)]
     pub(crate) fn run(_point: &str) {}
     #[inline(always)]
