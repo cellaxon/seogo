@@ -234,7 +234,7 @@ macOS an open file is replaced like any other.
   can change files at any time. A change of a file the write replaces is
   caught when it lands before the comparison in step 6, right before this file
   is replaced. On Windows seogo holds the file open from before this comparison until it is replaced:
-  a program that saves in that moment (under a millisecond) gets the usual error for a file that is in use, and can save
+  a program that saves in that moment (about a millisecond, more on a busy slow disk) gets the usual error for a file that is in use, and can save
   again. Reading goes on. A gap stays where a file cannot be held like that: a save that lands between the
   comparison and the rename is then lost without a copy. That is so on Linux and macOS, where nothing keeps
   other programs from writing; on Windows for a program that saves with a rename of the newer (POSIX) kind, for

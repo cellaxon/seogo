@@ -17,7 +17,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - A file that somebody saves while seogo is about to replace it is compared once more right before it is
   replaced. The write then ends with `conflict` and is taken back completely; before, their text was lost. On
   Windows other programs cannot write into the file between this comparison and the replacement: they are told that
-  the file is in use (for less than a millisecond). What gap is left is in [write-guarantees.md](docs/write-guarantees.md#what-is-not-guaranteed).
+  the file is in use (for about a millisecond). What gap is left is in [write-guarantees.md](docs/write-guarantees.md#what-is-not-guaranteed).
 
 ### `seogo call` without a server always leaves its line in the call log
 
