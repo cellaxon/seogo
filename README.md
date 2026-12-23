@@ -80,9 +80,10 @@ VS Code, Claude Desktop, Orca: see [docs/clients](docs/clients/README.md) and th
 templates in [adapters/](adapters/). For example, Claude Code over HTTP:
 
 ```sh
-claude mcp add --scope project --transport http seogo "http://127.0.0.1:47891/mcp/\${SEOGO_TOKEN}"
+claude mcp add --scope project --transport http seogo 'http://127.0.0.1:47891/mcp/${SEOGO_TOKEN}'
 ```
 
+The guides and templates use port 47821; for this example, change it to 47891.
 Then ask the agent to call `context_bundle` with name `session` and id `01`.
 
 Any client can also get the session context without MCP: `seogo bundle` prints
@@ -102,9 +103,11 @@ seogo check                       # loads everything and runs the checks
 The config says which files are read. `init` writes one of three layouts: `notes` reads
 `notes/**/*.md`, `personas` reads the folders `people/*`, `wiki` reads `wiki/**/*.md`. If your
 files are elsewhere, change `pattern` (for a wiki, `pages`) in `seogo.toml`; `seogo check` warns
-about every type for which it read nothing and says where it looked. `init` defines no
-bundle: take the `[[bundles]]` of [examples/team](examples/team/seogo.toml) as a start
-([reference](docs/config.md#bundles)).
+about every type for which it read nothing and says where it looked. A note's id is its file
+name, so files with the same name in different folders (`docs/a/index.md`, `docs/b/index.md`)
+become one node without a warning: when you widen `pattern`, change the `id` line of the same
+source to `id = { from = "path" }`. `init` defines no bundle: take the `[[bundles]]` of
+[examples/team](examples/team/seogo.toml) as a start ([reference](docs/config.md#bundles)).
 
 **6. Tell the agents** — add `[agents]` to `.seogo/setup.toml` and run
 `seogo setup --apply`: the workspace's `AGENTS.md` gets seogo's rules for every
