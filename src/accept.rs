@@ -17,6 +17,7 @@
 use crate::store::{Snapshot, Workspace};
 use crate::{txn, writer};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -93,6 +94,8 @@ struct Op {
     others: Option<Files>,
     /// The workspace write lock, kept while the write is planned again.
     lock: Option<writer::Held>,
+    /// The files this write has read ([`read`]).
+    read: HashMap<String, Option<Vec<u8>>>,
 }
 
 thread_local! {
@@ -159,9 +162,28 @@ pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {
     writer::hold(&ws.root, until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
 }
 
+/// What a file says to the write that is planned on this thread. It is read once:
+/// a plan says what its new text was made from, and that has to be the text it was
+/// made from, not what somebody left there a moment later.
+pub(crate) fn read(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    if let Some(text) = with_op(|o| o.read.get(rel).cloned()).flatten() {
+        return Ok(text);
+    }
+    let text = txn::Plan::read(root, rel)?;
+    with_op(|o| o.read.insert(rel.into(), text.clone()));
+    txn::fault::run("read_once");
+    Ok(text)
+}
+
+/// The write is made: what comes next on this thread reads again.
+pub(crate) fn made() {
+    with_op(|o| o.read.clear());
+}
+
 /// Accept the request: called with every lock held and every check passed,
 /// right before the first file changes.
 pub(crate) fn begin() -> Result<(), String> {
+    made();
     txn::fault::run("accept");
     match gate() {
         Some(g) if g.state.load(Ordering::SeqCst) != ACCEPTED && (Instant::now() >= g.until || !g.step(ACCEPTED)) => {
@@ -236,7 +258,7 @@ pub(crate) fn or_catch_up(error: String) -> String {
 pub(crate) fn current<'a>(ws: &Workspace, files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let mut read = Vec::new();
     for rel in files {
-        read.push((rel.to_string(), txn::Plan::read(&ws.root, rel)?));
+        read.push((rel.to_string(), self::read(&ws.root, rel)?));
     }
     current_as(ws, read)
 }
@@ -269,7 +291,10 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
     let (mut loaded, mut base) = start()?;
     let (mut lock, mut others) = (None, None);
     for _ in 0..ROUNDS {
-        OP.with(|o| *o.borrow_mut() = Some(Op { loaded: loaded.clone(), base: base.clone(), again: None, others: others.take(), lock: lock.take() }));
+        OP.with(|o| {
+            *o.borrow_mut() =
+                Some(Op { loaded: loaded.clone(), base: base.clone(), again: None, others: others.take(), lock: lock.take(), read: HashMap::new() })
+        });
         let end = End;
         let r = f();
         let op = OP.with(|o| o.borrow_mut().take());

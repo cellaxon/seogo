@@ -113,6 +113,12 @@ fn join_rel(base_dir: &str, target: &str) -> String {
     parts.join("/")
 }
 
+/// A page as the write that is planned on this thread sees it.
+fn text_of(ws: &Workspace, path: &str) -> Result<String, String> {
+    let bytes = crate::accept::read(&ws.root, path)?.ok_or_else(|| format!("{path}: no such file"))?;
+    crate::inputs::decode(Path::new(path), bytes)
+}
+
 pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> Result<(), String> {
     let now = util::now_secs();
     let mut seen = HashSet::new();
@@ -486,7 +492,7 @@ fn relative(from_dir: &str, to: &str) -> String {
 /// relative to the log's own folder.
 fn log_line(plan: &mut Plan, w: &WikiConfig, root: &Path, cfg: &Config, verb: &str, (label, path): (&str, &str), rest: &str) -> Result<(), String> {
     if let Some(log) = &w.log {
-        if Plan::read(root, log)?.is_none() && plan.content(root, log)?.is_none() {
+        if crate::accept::read(root, log)?.is_none() && plan.content(root, log)?.is_none() {
             plan.put(root, log, Some(b"# Log\n\n".to_vec()))?;
         }
         let dir = log.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
@@ -609,7 +615,7 @@ fn create(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
         None => Vec::new(),
     };
     crate::tools::refuse_secrets(&format!("{title}\n{}\n{}", extra.join("\n"), p.body), &s.cfg.settings)?;
-    if Plan::read(&ws.root, &path)?.is_some() {
+    if crate::accept::read(&ws.root, &path)?.is_some() {
         return Err(format!("{path} already exists"));
     }
     let today = util::today(s.cfg.settings.utc_offset_hours);
@@ -677,7 +683,7 @@ fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Valu
         return Err("the index and log pages are maintained by seogo".into());
     }
     // the file as it is now (the same text wiki_page_get hashes)
-    let current = util::read_text(&ws.root.join(&path))?;
+    let current = text_of(ws, &path)?;
     let given = util::normalize_newlines(e.text);
     let mut kept_h1: Option<String> = None;
     let mut new = if e.body_only {
@@ -947,7 +953,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
         return Err("the index and log pages are maintained by seogo".into());
     }
     writable(&w, &old)?;
-    let current = util::read_text(&ws.root.join(&old))?;
+    let current = text_of(ws, &old)?;
     expect_sha(&old, &current, mv.expect_sha)?;
     let folder = target_folder(&w, mv.area, mv.dir)?;
     let slug = mv.slug.map(|x| x.trim().to_string()).unwrap_or_else(|| stem_of(&old));
@@ -968,7 +974,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
     if new.to_lowercase() == old.to_lowercase() {
         return Err(format!("{new} differs from {old} only in letter case; move it elsewhere first"));
     }
-    if Plan::read(&ws.root, &new)?.is_some() {
+    if crate::accept::read(&ws.root, &new)?.is_some() {
         return Err(format!("{new} already exists"));
     }
     let r = resolver(&s.graph, &w);
@@ -1002,7 +1008,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
         files.push(log.clone());
     }
     for p in files {
-        let Some(bytes) = Plan::read(&ws.root, &p)? else { continue };
+        let Some(bytes) = crate::accept::read(&ws.root, &p)? else { continue };
         let text = String::from_utf8_lossy(&bytes).to_string();
         let fixed = rewrite_links(&text, &p, &p, &r, &m);
         if fixed == text {
@@ -1054,7 +1060,7 @@ fn ingest_source(ws: &Workspace, title: &str, content: &str, source_url: Option<
     let today = util::today(s.cfg.settings.utc_offset_hours);
     let raw_path = format!("{}/{today}-{slug}.md", raw.trim_end_matches('/'));
     writable(&w, &raw_path)?;
-    if Plan::read(&ws.root, &raw_path)?.is_some() {
+    if crate::accept::read(&ws.root, &raw_path)?.is_some() {
         return Err(format!("{raw_path} already exists"));
     }
     let mut plan = Plan::default();
