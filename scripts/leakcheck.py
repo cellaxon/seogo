@@ -10,6 +10,9 @@ Usage:
 --staged and --history also check commit identities: the only e-mail allowed there
 is the organisation's public contact address (or a noreply address), so personal
 names and addresses never enter the history. Deny-list entries apply to identities too.
+Two places that GitHub writes itself when it merges a pull request are not compared with the
+deny-list: the author of such a commit (the account's public name and noreply address), and
+its first line "Merge pull request #<n> from <branch>". All other checks apply to them.
 
 Checks (all files except LICENSE texts and Cargo.lock):
   * absolute local paths (drive letters, /Users/<name>, /home/<name>)
@@ -93,6 +96,12 @@ def check_identity(where, ident, deny, findings):
         findings.append((where, 0, "deny-list entry in commit identity"))
 
 
+# a commit GitHub made: it is the committer, and the author has GitHub's noreply address
+GITHUB = re.compile(r"GitHub <noreply@github\.com>")
+GITHUB_AUTHOR = re.compile(r"[^<>]* <[^@\s<>]+@users\.noreply\.github\.com>")
+MERGE_LINE = re.compile(r"Merge pull request #[0-9]+ from [^\s]+")
+
+
 def history(deny, findings):
     out = subprocess.check_output(["git", "log", "HEAD", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x1e"], cwd=ROOT).decode("utf8")
     for rec in out.split("\x1e"):
@@ -101,7 +110,8 @@ def history(deny, findings):
             continue
         sha, author, committer, body = rec.split("\x00", 3)
         where = "commit " + sha[:10]
-        check_identity(where, author, deny, findings)
+        by_github = bool(GITHUB.fullmatch(committer) and GITHUB_AUTHOR.fullmatch(author))
+        check_identity(where, author, [] if by_github else deny, findings)
         check_identity(where, committer, deny, findings)
         for n, line in enumerate(body.splitlines(), 1):
             for name, rule in RULES:
@@ -110,6 +120,8 @@ def history(deny, findings):
                         findings.append((where, n, "e-mail in message"))
                 elif rule.search(line):
                     findings.append((where, n, name + " in message"))
+            if by_github and n == 1 and MERGE_LINE.fullmatch(line):
+                continue
             low = line.lower()
             if any(w in low for w in deny):
                 findings.append((where, n, "deny-list entry in message"))

@@ -88,7 +88,7 @@ how to set the copy apart (no git remote, its own port, token files and `SEOGO_*
 ### Why everything changes together
 
 The command line and stdio servers hand their writes to the HTTP server, and they do that only
-with a server that can prove itself (after 0.2.1). While the versions are mixed:
+with a server that can prove itself (0.3.0 and later). While the versions are mixed:
 
 | Mix | What happens |
 |---|---|
@@ -232,7 +232,14 @@ not start.
    ```
 
    `unknown field` names the key that is still there.
-3. [ ] **Write what waits**: `seogo --workspace <workspace> memory pending --apply` ends with `"left": 0`.
+3. [ ] **Finish what the new version started**, while it is still installed:
+   - `seogo --workspace <workspace> memory pending --apply` ends with `"left": 0`;
+   - `.seogo/local/txn` is empty. An unfinished rollback in it makes 0.2.1 refuse every write; `seogo doctor` names the
+     file to close, and the next write or server start of the new version finishes it;
+   - `.seogo/local/held-commits.json` is missing or its `commits` are empty. 0.2.1 does not know this file and pushes the
+     commits that were held back, so a person looks at them first.
+
+   Details: [going back from 0.3.0 to 0.2.1](compatibility.md#going-back-from-030-to-021).
 4. [ ] **Stop** the HTTP server and the stdio servers, as in section 2.
 5. [ ] **sqlite memory store only:** a server that was ended hard may leave changes that are not in the
    database yet; `seogo --workspace <workspace> doctor` then shows a `memory sync` warning. Before you install the
