@@ -622,6 +622,8 @@ pub fn error_json(message: &str) -> String {
         ("permission_denied", "check room, room_token and actor; a room's token comes from `seogo token --room <name>`")
     } else if has(&["conflict:"]) {
         ("conflict", "the target changed since it was read; read it again and retry")
+    } else if has(&[crate::txn::HELD]) {
+        ("busy", "close the file in the program that has it open (an editor, a backup, a viewer), then send the same request again")
     } else if has(&["protected path"]) {
         ("forbidden_path", "this path is never written by seogo tools")
     } else if has(&["timed out"]) {

@@ -486,7 +486,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         use crate::txn::Leftover;
         warnings.push(match status {
             Leftover::CleanupPending => format!("{d}: a finished write left its journal folder; the next write removes it (nothing is blocked)"),
-            Leftover::Recoverable => format!("{d}: an interrupted write; the next write or server start rolls it back by itself"),
+            Leftover::Recoverable => {
+                format!("{d}: an interrupted write; the next write or server start rolls it back by itself, once no other program has its files open")
+            }
             Leftover::NeedsPerson(why) => format!(
                 "{d}: {why}; {} until a person resolves it. Compare the backups with the current files, restore what you need, then delete the folder",
                 crate::txn::BLOCKED

@@ -143,9 +143,10 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
 - `dry_run`: returns the list of files, each with its number of added and removed lines and a
   line diff (one hunk per place that changes); nothing is written. A long diff is cut short, the
   numbers are always those of the whole change.
-- Atomic transaction: stage every file as a temp file next to the target, re-check each
-  target's mtime and hash right before commit, then rename all; if anything fails, restore from
-  the staged backups, with a journal that the next write rolls back after a crash. What this
+- Atomic transaction: stage every file as a temp file next to the target, then rename one after
+  the other, comparing each target again right before its rename; if anything fails, restore from
+  the staged backups, with a journal that the next write rolls back after a crash. A file that
+  another program has open is waited for (2 seconds). What this
   does and does not guarantee is in [write-guarantees.md](write-guarantees.md).
 - Conflict detection: a target changed since it was read -> the write is refused.
 - Audit log (JSONL): time, actor, caller tag, tool, target ids, files with before/after hash.

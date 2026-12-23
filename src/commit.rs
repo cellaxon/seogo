@@ -591,12 +591,19 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
     let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log, &protected_paths(ws, cfg))? };
     // a finished write whose folder is still there blocks nothing (also in a
     // dry run, which does not clean it up)
-    let left: Vec<String> =
-        txn::leftover_status(&ws.root, &protected_paths(ws, cfg)).into_iter().filter(|(_, s)| *s != txn::Leftover::CleanupPending).map(|(d, _)| d).collect();
+    let mut left = txn::leftover_status(&ws.root, &protected_paths(ws, cfg));
+    left.retain(|(_, s)| *s != txn::Leftover::CleanupPending);
     if !left.is_empty() {
+        let person = left.iter().any(|(_, s)| matches!(s, txn::Leftover::NeedsPerson(_)));
+        let dirs = left.into_iter().map(|(d, _)| d).collect::<Vec<_>>().join(", ");
+        let todo = if person {
+            "Compare the backups with the current files (`seogo check` lists them), then delete the folder"
+        } else {
+            "The next write or `seogo commit` undoes it, once no other program has its files open"
+        };
         return Ok(json!({
             "ok": false,
-            "error": format!("an interrupted write is not finished ({}); not committing. Compare the backups with the current files (`seogo check` lists them), then delete the folder", left.join(", ")),
+            "error": format!("an interrupted write is not finished ({dirs}); not committing. {todo}"),
             "recovered": recovered,
         }));
     }

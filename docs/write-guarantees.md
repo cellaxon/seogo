@@ -28,13 +28,16 @@ does not wait for a reload of the workspace. Then it applies the plan:
    `seogo check` error (for example a new person that no room lists yet); run
    `workspace_check` or `seogo check` after a batch of writes. From here on the
    write is accepted (see [the time limit](#at-most-5-seconds-until-a-write-starts)).
-4. Compare the files a last time, then write a journal to `.seogo/local/txn/<id>/journal.json`. Stage each new
+4. Compare the files again, then write a journal to `.seogo/local/txn/<id>/journal.json`. Stage each new
    content as a temporary file next to its target, flushed to disk. Copy each
-   old content into the journal folder as a backup.
+   old content into the journal folder as a backup. Wait up to 2 seconds for a
+   file that [another program has open](#files-that-another-program-has-open);
+   if it stays open, stop: nothing was written.
 5. Add the audit entry. If the audit log cannot be written, stop and write
    nothing.
 6. Mark the journal `committing`. Replace each file with one atomic rename,
-   or remove it.
+   or remove it. Right before that, compare this file once more: if someone changed it since step 4,
+   every file is put back and the write ends with the same `conflict` as in step 2.
 7. Mark the journal `committed` (one atomic rename). This is the commit
    point: if it cannot be recorded, every file is rolled back and the write
    fails. Then the journal folder is deleted; if that fails, the write still
@@ -183,15 +186,16 @@ same owner, date and text.
 - **Crashes are undone.** If the process dies after step 6 began, the journal
   stays as `committing`. The next write, the next `seogo serve` start or the
   next `seogo commit` rolls it back before doing anything else (`seogo commit`
-  never commits a half-applied transaction, and refuses while a failed
-  rollback is waiting for a person). A `committed` journal is never rolled
+  never commits a half-applied transaction, and refuses while a rollback is
+  not finished). A `committed` journal is never rolled
   back; only its folder is removed. It records
   `{"rolled_back": true, "recovered": true}` in the audit log. If the process
   dies before step 6, the staged files are dropped and nothing changed.
 - **People's edits win.** Recovery removes a file the transaction created,
   or puts back the old content of a file it changed, only if that file still
-  holds what the transaction wrote (or already the old content). If someone
-  edited it in the meantime, recovery leaves it in place, marks the journal
+  holds what the transaction wrote. A file the transaction had not replaced
+  yet is left as it is, whoever changed it. If someone edited a file after the
+  transaction had replaced it, recovery leaves it in place, marks the journal
   `rollback_failed` and keeps the backup.
 - **An answered write stays visible.** A reload that started before a write and
   ends after it does not take the write back: the files of the write are read
@@ -204,6 +208,15 @@ same owner, date and text.
   step 4 (`not_accepted`, `conflict`, `check_failed`) has no audit entry,
   because no file changed.
 
+## Files that another program has open
+
+On Windows a file cannot be replaced while a program has it open without allowing
+that: some editors and viewers, backup and search tools, a Python script. Most of them let it go
+within milliseconds. A write tries again for up to 2 seconds. Then it ends with the
+error `busy`, which names the file: nothing was written, and the next write is
+not affected. Close the file there and send the request again. On Linux and
+macOS an open file is replaced like any other.
+
 ## What is not guaranteed
 
 - **Several files do not switch at the same instant.** Between two renames,
@@ -215,8 +228,11 @@ same owner, date and text.
   finds the old content, which is still a consistent state.
 - **Only seogo writers take the lock.** An editor, a script or `git pull`
   can change files at any time. A change of a file the write replaces is
-  caught when it lands before the last comparison in step 4; one that lands
-  after it is not.
+  caught when it lands before the comparison in step 6, right before this file
+  is replaced. No system call compares and renames in one step, so a gap stays: a save that lands
+  between the two is lost without a copy. It is the time of one rename, about 0.2 ms in a test
+  on an SSD, however many files the write has. Before this comparison was added, it was the
+  time to stage and flush all files: 15 to 70 ms there, and 1.5 to 2.6 seconds on a slow disk.
 - **Outside changes of other files may not be in the check yet.** The check
   compares the files the write depends on, not the whole workspace. If someone
   just edited another file and the server has not loaded it, the write is
@@ -242,21 +258,30 @@ same owner, date and text.
   (`journal.json.tmp-` and 16 hex digits); those files and the empty folder
   are removed one by one, never recursively. Anything else in it blocks
   writes like an unreadable journal.
-- **A failed rollback needs a person, and blocks file writes until then.**
-  A rollback that cannot finish (a person edited a file after the crash, or
-  a file cannot be replaced) marks the journal `rollback_failed`. From then
-  on every transaction write (node, resource and wiki writes, event-log
-  changes), `seogo commit` and each server start stop with an error naming
-  the folder, until a person resolves it; reads keep working. Memory entries
-  are not blocked: they use no journal (see below). If several
-  journals were waiting, the error also lists the ones that were finished
-  before it stopped. To resolve it: `seogo check` and `seogo doctor` list the
+- **A rollback that cannot finish is tried again.** The journal is marked
+  `rollback_failed` and notes which files are back (`settled`); those are
+  nobody's but yours from then on. Every write, `seogo commit` and server start
+  tries the rest again.
+  - *Another program has a file open:* only writes to that file wait
+    (`busy`), and `seogo commit` does not commit. Until then the file holds the text of the
+    write that failed. Other files can be written. When the program lets the file go, the next
+    write puts it back; there is nothing to do by hand.
+  - *Someone edited a file after the transaction had replaced it, or its backup cannot
+    be read:* a person has to look. Every transaction write (node, resource and
+    wiki writes, event-log changes), `seogo commit` and each server start stop with an
+    error naming the folder and the file; reads keep working. Memory entries
+    are not blocked: they use no journal (see below). If several
+    journals were waiting, the error also lists the ones that were finished
+    before it stopped.
+
+  To resolve it: `seogo check` and `seogo doctor` list the
   folders in `.seogo/local/txn/` and say which need a person (a finished
   write whose folder is still there, or an interrupted write the next write
   rolls back, need nothing). Each holds `journal.json` (the file list) and
   the old contents, named `0`, `1` and so on in journal order. Compare them
-  with the current files, restore what you need by hand, then delete the
-  folder. seogo does not retry or delete it by itself.
+  with the current files, put into the file what you want to keep, then delete the
+  folder. A file that has its old content again needs nothing more: the next write sees it and
+  removes the folder itself.
 - **Temporary files are always new.** Staged files, restore copies and
   journal saves are created under names that do not exist yet (restore copies
   and journal saves under a random name) and never open an existing file, so
