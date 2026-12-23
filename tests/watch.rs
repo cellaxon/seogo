@@ -40,7 +40,8 @@ fn edit(fx: &common::Fx, text: &str) {
 
 #[test]
 fn outside_changes_wait_for_a_quiet_moment() {
-    let (fx, ws, w) = watched(settings(300, 20_000));
+    // a longest delay that no PC reaches: only the quiet moment can apply it
+    let (fx, ws, w) = watched(settings(300, 3_600_000));
     assert!(w.active(), "{}", w.status());
     assert!(notes(&ws).contains("Likes tea."));
     let busy = ws.scheduler().call_guard();
@@ -49,9 +50,14 @@ fn outside_changes_wait_for_a_quiet_moment() {
     // a call is running: the read answers from the loaded snapshot
     std::thread::sleep(Duration::from_millis(600));
     assert!(notes(&ws).contains("Likes tea."), "applied while busy");
+    assert_eq!(w.status()["applies"], 0, "{}", w.status());
+    let ends = Instant::now();
     drop(busy);
-    wait_for("applied once quiet", Duration::from_secs(10), || notes(&ws).contains("Likes coffee."));
-    assert_eq!(w.pending(), 0);
+    wait_for("applied once quiet", Duration::from_secs(60), || notes(&ws).contains("Likes coffee."));
+    assert!(ends.elapsed() >= Duration::from_millis(300), "applied {:?} after the call", ends.elapsed());
+    // a read sees the new text a moment before the watcher has put it down as
+    // applied, and one save can be reported twice: the second finds nothing new
+    wait_for("nothing waits any more", Duration::from_secs(60), || w.pending() == 0 && w.status()["reloads"] != 0);
     assert_eq!(w.status()["reloads"], 1, "{}", w.status());
 }
 

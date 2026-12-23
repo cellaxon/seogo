@@ -2,6 +2,9 @@
 # Uses wslc when present, otherwise docker; pick one with -Engine.
 # The work folder is mounted at /src; the build output and the cargo registry
 # live in named volumes inside the container engine, never in the work folder.
+# /tmp, where the tests make their workspaces, is in memory: on a hard disk every
+# flushed write takes so long that tests with a time limit fail. "exec" because
+# the tests run git hooks there.
 # -Volume names another build volume, for a second work folder tested at the
 # same time (cargo could otherwise reuse the other folder's build).
 # -Engine, -Image, -Volume and -Fresh are taken by name only; every other argument goes
@@ -29,6 +32,7 @@ if ($Fresh) {
 $cmd = 'git --version && cargo test --locked "$@"'
 $run = @(
     "run", "--rm",
+    "--tmpfs", "/tmp:exec",
     "-v", "${src}:/src",
     "-v", "${target}:/target",
     "-v", "${registry}:/usr/local/cargo/registry",
