@@ -194,6 +194,14 @@ first and last left out. A file leaves the list once seogo commits it, or
 once the other change is committed or reverted. Commit your change to the file, and
 the next `seogo commit` takes what seogo writes to it after that.
 
+### The runs of commit and sync
+
+Each `seogo commit` and `seogo sync` leaves two lines in `.seogo/local/runs.jsonl` (not with `--dry-run`): `"state": "start"`
+when it begins, and `"state": "end"` with the same `id` and its outcome. A start without an end means that the command was ended in the middle, or
+still runs. The end has `ok`, `ms`, `commits` (each with the number of its `files`), `skipped` (the files left out, and why), and `error` when it failed;
+a sync that came that far also has `pushed` and `outgoing`, the commits that are only on this PC. No texts of files are in it. At 1 MB the file becomes `runs.1.jsonl`, in place of the one before. The daily
+commit of a server (`[commit.schedule]`) is in the audit log instead, as `scheduled_commit`.
+
 ## Locks: what can block what
 
 - **Writes.** Every write takes the workspace's writer lock

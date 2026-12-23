@@ -29,6 +29,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
 
+### A failed nightly commit stays noted
+
+- `seogo commit` and `seogo sync` note on this PC when each run began and how it ended (`.seogo/local/runs.jsonl`): the
+  error, the commits, the files left out and whether it pushed. Before, the next commit that worked removed the only note of a
+  failure. See [server-outage.md](docs/server-outage.md#the-runs-of-commit-and-sync).
+
 ### Fixed
 
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
