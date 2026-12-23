@@ -755,7 +755,9 @@ fn found(mut v: Value, hits: Vec<Value>, looked: Looked, r: &FileFindReq, (offse
         v["skipped"] = looked.skipped.iter().take(MAX_SKIPPED).map(|(path, why)| json!({"path": path, "why": why})).collect();
     }
     if looked.cut {
-        v["incomplete"] = json!("the time was over before every file was looked at; total counts only what was: narrow `path`");
+        v["incomplete"] = json!(
+            "the time was over before every file was looked at; total counts only what was; call again (files that were read once are faster) or narrow `path`"
+        );
     }
     v["hits"] = json!(hits);
     crate::server::page_list(v, "hits", offset, limit, r.max_bytes.unwrap_or(default_bytes), "file_find")
