@@ -20,6 +20,16 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
 
+### The memory search finds similar entries when nothing matches exactly
+
+- When no entry holds every word as written, `memory_search` and `seogo memory search` now look for similar ones:
+  other Korean particles and verb endings, other spacing, most words of a question, and loan words in
+  Hangul or Latin letters. Of 116 made-up Korean questions they find 109 instead of 56.
+- Such an answer has two new fields, `similar: true` and `note`. A search that found something before gives the same
+  answer as before, in the same order and without these fields.
+- **A script that takes an empty answer to mean "not known"** should look at `similar` too.
+- A search without an exact match takes longer, about 0.1 seconds with 10,000 entries.
+
 ### Less memory for files
 
 - The texts of wiki pages are no longer all in memory: links, titles and hashes are, and a text is read from its file

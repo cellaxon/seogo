@@ -50,6 +50,23 @@ fn suite(kind: &str) {
     assert_eq!(s.search("short answers", None, false).unwrap().len(), 1);
     assert_eq!(s.search("short answers", None, true).unwrap().len(), 2);
     assert_eq!(s.search("tea", Some("p2"), false).unwrap().len(), 1);
+    // nothing holds the words as written: similar entries, with the same filters
+    let similar = |q: &str, owner, all| {
+        let (v, similar) = s.search_or_similar(q, owner, all).unwrap();
+        (v.into_iter().map(|m| m.text).collect::<Vec<_>>(), similar)
+    };
+    let (now, before) = ("Prefers very short answers.".to_string(), "Prefers short answers.".to_string());
+    assert_eq!(similar("short answers", None, true), (vec![before.clone(), now.clone()], false));
+    assert_eq!(similar("long answers", None, false), (vec![], false), "one word of two is not enough");
+    assert_eq!(similar("shortanswers", None, false), (vec![now.clone()], true), "an archived entry stays out");
+    assert_eq!(similar("shortanswers", None, true), (vec![before, now], true));
+    assert_eq!(similar("shortanswers", Some("p2"), true), (vec![], false), "another owner");
+    assert_eq!(similar("Likes, tea!", None, false), (vec!["Likes tea".into()], true));
+    assert_eq!(similar("likes \u{6771}\u{4eac}", None, false), (vec![], false), "a word of another script counts");
+    assert_eq!(similar("?!", None, false), (vec![], false));
+    assert_eq!(similar(&"tea? ".repeat(51), None, false), (vec![], false), "a pasted text is no question");
+    assert!(s.search("shortanswers", None, false).unwrap().is_empty(), "the exact search stays exact");
+    assert!(s.search_or_similar(" ", None, false).is_err());
     // conflict: a stale expected_updated is refused
     let cur = s.backend.get(&new.id).unwrap().unwrap();
     let mut x = cur.clone();

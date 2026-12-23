@@ -75,6 +75,15 @@ fn everybody_sees_an_answered_entry_before_it_is_in_a_file() {
     assert_eq!(listed(&fx), want);
     let found = ok(&fx, "memory_search", json!({"text": "five"}));
     assert_eq!(found["items"][0]["id"], u["item"]["id"]);
+    // similar entries too, and both answers say what they are
+    let near = ok(&fx, "memory_search", json!({"text": "teaat, five!", "limit": 1}));
+    assert_eq!((&near["items"][0]["id"], &near["similar"], &near["count"]), (&u["item"]["id"], &json!(true), &json!(1)), "{near}");
+    let (_, near, _) = run(&fx, &["memory", "search", "--text", "teaat, five!"], "");
+    assert_eq!((&near["items"][0]["id"], &near["similar"], near["note"].is_string()), (&u["item"]["id"], &json!(true), true), "{near}");
+    assert!(found.get("similar").is_none() && found.get("note").is_none(), "{found}");
+    // a similar fact is not a duplicate
+    let (code, v, _) = call(&fx, "memory_add", &hr(&fx, json!({"id": "0001", "text": "Teaat, five!", "date": "2026-01-05", "dry_run": true})), &[]);
+    assert!(code == 0 && v.get("duplicate").is_none() && v["would_add"].is_object(), "{v}");
     // a command that reads the files itself
     let (_, v, _) = run(&fx, &["memory", "list", "--owner", "0001", "--all"], "");
     assert_eq!(texts(&v), want);

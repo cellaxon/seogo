@@ -1,6 +1,19 @@
 # Second set of made-up questions, written before any method was chosen and
 # measured once at the end. Same rules as memory_search_ko.toml.
 
+[goal]
+found = 90
+clean = 90
+found_per_kind = 80
+
+# The rules were not changed after this set was measured.
+[now]
+endings = [6, 8]
+spacing = [6, 6]
+mixed = [5, 6]
+sentences = [6, 8]
+look_alike = [6, 5]
+
 [memories]
 "집결" = ["0001", "등산 모임은 일요일 새벽 여섯 시에 역 앞에서 출발한다."]
 "물병" = ["0001", "산에 갈 때는 물병을 두 개씩 챙긴다."]

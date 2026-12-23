@@ -1253,7 +1253,10 @@ impl Seogo {
         ok(page_list(v, "items", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "memory_list"))
     }
 
-    #[tool(description = "Search memory entries.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
+    #[tool(
+        description = "Search memory entries for all words of text. When none has them all, similar entries come instead, marked `similar: true`.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
     fn memory_search(&self, Parameters(r): Parameters<MemorySearchReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         let v = tools::memory_search(&self.ws, &r.text, r.id.as_deref(), r.include_archived).map_err(fail)?;
