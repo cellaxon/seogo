@@ -113,7 +113,7 @@ Copy-Item "$bin\seogo.exe", "$bin\seogow.exe" $keep
 & "$keep\seogo.exe" --version                      # seogo <old>
 ```
 
-macOS and Linux:
+macOS and Linux (the macOS files are built, not tested: try the new one on a copy of the workspace first):
 
 ```sh
 cp ~/.local/bin/seogo ~/.local/bin/seogo-old

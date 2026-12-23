@@ -104,6 +104,11 @@ pub struct Graph {
     /// `<id>@<line>` so no text is merged away. One message per repeat
     /// (also in `warnings`).
     pub duplicates: Vec<String>,
+    /// Files, folders, records and sections taken as a node or a part of one.
+    read: usize,
+    /// Sources that gave no node: the type and the place of the source in its
+    /// `sources`. `check` says where it looked.
+    pub unread: Vec<(String, usize)>,
     /// A note for nodes involved in a duplicate id, shown when they are read.
     pub notes: HashMap<usize, String>,
 }
@@ -389,6 +394,7 @@ fn id_from(rule: &IdRule, name: &str, stem: &str, path: &str) -> Result<Option<S
 }
 
 fn upsert(g: &mut Graph, ty: &str, id: String, fields: Map<String, Value>, docs: Vec<Doc>) {
+    g.read += 1;
     let key = (ty.to_string(), id.clone());
     match g.index.get(&key) {
         Some(&i) => {
@@ -424,6 +430,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
     let ex = &cfg.settings.exclude;
     let start = g.nodes.len();
     for (si, src) in t.sources.iter().enumerate() {
+        let before = g.read;
         match src {
             SourceDef::Files { pattern, id, doc, extract } => {
                 let extracts = compile_extracts(extract)?;
@@ -581,7 +588,9 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                 }
             }
         }
-        let _ = si;
+        if g.read == before {
+            g.unread.push((t.name.clone(), si));
+        }
     }
     let n_src = t.sources.len();
     let range = start..g.nodes.len();

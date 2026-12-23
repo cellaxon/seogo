@@ -18,6 +18,8 @@ workspace do not change.
 - With sqlite memory, decide **before the first `seogo commit` or `seogo sync`** whether memory may go into git
   (see "Cannot be undone").
 - If a script or a bot runs `seogo sync`, let it report `dirty` (see "Breaking").
+- `seogo check` and `workspace_check` have new warnings: a source or a wiki that gave nothing, and a wiki folder in the
+  settings that does not exist. They do not change `ok` or the exit code; correct the setting, or create the folder.
 - New settings are optional. Add them to a shared workspace only when every PC has 0.3.0, and raise `min_seogo` to
   `0.3.0` in the same commit: `warn_bytes`, `rules_on_demand` and `docs_on_demand` in `[[bundles]]` and
   `[[bundles.cases]]`. `[requests]` is a setting of one PC. Without them there is nothing to change.
@@ -43,6 +45,17 @@ workspace do not change.
 - **sqlite memory only:** the first `seogo commit` or `seogo sync`, also a scheduled one, puts every memory entry,
   archived ones too, into git as readable text. Once pushed, it stays in the history of every clone. To keep memory out of git, ignore
   the folder (`/memory-export/`) in `.gitignore` before that.
+
+### The first steps say what is missing
+
+- `seogo check` (also `workspace_check`) warns when a source of a type, or the wiki, gave nothing, and says where it
+  looked. Before, `seogo init` in a folder whose files are not under `notes/` ended with `"ok": true, "nodes": 0`. It is
+  a warning: `ok` and the exit code stay as they were. A folder or file that is there and empty is not
+  reported, unless nothing at all was read.
+- Without a `seogo.toml` the error says to run `seogo init`, or names the folder above or below that has one.
+- The README starts with a copy of `examples/team`, so that search and a context bundle work before any
+  configuration. It no longer says that memory is consolidated periodically; seogo never did that.
+- The README and `install.sh` say that the macOS files are built but not tested.
 
 ### A file that is open in another program no longer stops every write
 
