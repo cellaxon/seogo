@@ -70,6 +70,11 @@ pub struct Workspace {
     waiting: crate::waiting::Shared,
     /// The layer was read from the log of another process.
     borrowed: std::sync::atomic::AtomicBool,
+    /// How often this process has that log itself now: then the layer is not read
+    /// from it, also not by a thread that began to before.
+    own_log: std::sync::atomic::AtomicUsize,
+    /// Why this server cannot take in writes yet, while it goes on trying.
+    starts_later: Mutex<Option<String>>,
     /// Who takes in writes and saves them later, when this process does
     /// ([`crate::saver`]).
     saver: std::sync::OnceLock<Arc<crate::saver::Saver>>,
@@ -113,6 +118,8 @@ impl Workspace {
             looked: Default::default(),
             waiting: Default::default(),
             borrowed: Default::default(),
+            own_log: Default::default(),
+            starts_later: Default::default(),
             saver: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
@@ -324,6 +331,20 @@ impl Workspace {
 
     pub(crate) fn set_saver(&self, s: Arc<crate::saver::Saver>) -> bool {
         self.saver.set(s).is_ok()
+    }
+
+    pub(crate) fn starts_later(&self) -> Option<String> {
+        self.starts_later.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn set_starts_later(&self, why: Option<String>) {
+        *self.starts_later.lock().unwrap_or_else(|e| e.into_inner()) = why;
+    }
+
+    /// Another reason, unless it was told to stop trying.
+    pub(crate) fn still_starts_later(&self, why: String) {
+        let mut now = self.starts_later.lock().unwrap_or_else(|e| e.into_inner());
+        *now = now.take().map(|_| why);
     }
 
     /// The watcher, when this workspace has one.

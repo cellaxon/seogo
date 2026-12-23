@@ -76,7 +76,19 @@ impl Gate {
 }
 
 pub(crate) fn not_accepted(why: &str) -> String {
-    format!("{NOT_ACCEPTED}{why}; nothing was written, and this request will not be written later")
+    format!("{NOT_ACCEPTED}{why}{NOT_LATER}")
+}
+
+const NOT_LATER: &str = "; nothing was written, and this request will not be written later";
+
+/// The same before anybody could look whether an earlier try with this number
+/// counts: about that one it says nothing.
+pub(crate) fn not_started(why: &str) -> String {
+    let why = why.strip_prefix(NOT_ACCEPTED).unwrap_or(why);
+    let why = why.strip_suffix(NOT_LATER).unwrap_or(why);
+    format!(
+        "{NOT_ACCEPTED}{why}; this request was not started. If it was sent before with the same request_id, that try may count and be saved later: send it again with the same request_id, not with a new one"
+    )
 }
 
 /// (workspace-relative path, content now; None = no file)
@@ -163,18 +175,34 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
 /// Become the writer of the workspace for a plan, once no other program has its
 /// files open. A server's request stops waiting a moment before its time limit,
 /// so that its error says which file is open.
-pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan) -> Result<writer::Held, String> {
-    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws))
+pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan, alone: bool) -> Result<writer::Held, String> {
+    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws, alone))
+}
+
+/// Whether no writes are answered first here: asked before a write looks for those
+/// that are, and told to [`writer`].
+pub(crate) fn alone(ws: &Workspace) -> bool {
+    ws.saver().is_none()
 }
 
 /// Become the writer of the workspace. A server's request stops waiting a
 /// moment before its time limit, so that its error says who has the lock.
-pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {
+pub(crate) fn writer(ws: &Workspace, alone: bool) -> Result<writer::Held, String> {
     let left = || look_until(0.95).map(|u| u.saturating_duration_since(Instant::now()));
     settled(ws, left().unwrap_or(saver::PATIENCE)).map_err(|e| not_accepted(&e))?;
-    let Some(left) = left() else { return txn::write_lock(&ws.root) };
-    let held = writer::hold(&ws.root, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })?;
-    crate::accept_place::nobody_left(&ws.root).map_err(|e| not_accepted(&e))?;
+    txn::fault::run("writer_lock");
+    let held = match left() {
+        None => txn::write_lock(&ws.root)?,
+        Some(left) => {
+            let held = writer::hold(&ws.root, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })?;
+            crate::accept_place::nobody_left(&ws.root).map_err(|e| not_accepted(&e))?;
+            held
+        }
+    };
+    if alone && ws.saver().is_some() {
+        // planned without the writes that were answered since
+        return Err(not_accepted("the server took over answered writes just now"));
+    }
     Ok(held)
 }
 
@@ -335,10 +363,11 @@ fn run<T>(ws: &Workspace, all: bool, f: impl Fn() -> Result<T, String>) -> Resul
     if base().is_some() {
         return f();
     }
-    let all = all && ws.saver().is_some();
+    // (a server may begin to accept while this runs)
+    let all = || all && ws.saver().is_some();
     let mut from = 0;
     let mut write_base = || {
-        if all {
+        if all() {
             // in this order: what comes in between is planned again
             from = ws.saver().map_or(0, |s| s.number());
             ws.show_accepted();
@@ -354,7 +383,7 @@ fn run<T>(ws: &Workspace, all: bool, f: impl Fn() -> Result<T, String>) -> Resul
     let (mut lock, mut others) = (None, None);
     // a write that is answered first keeps nobody out while it is planned again;
     // each round is short, and the time limit ends them too
-    for _ in 0..if all { 4 * ROUNDS } else { ROUNDS } {
+    for _ in 0..if all() { 4 * ROUNDS } else { ROUNDS } {
         OP.with(|o| {
             *o.borrow_mut() =
                 Some(Op { loaded: loaded.clone(), base: base.clone(), from, again: None, others: others.take(), lock: lock.take(), read: HashMap::new() })
@@ -368,7 +397,7 @@ fn run<T>(ws: &Workspace, all: bool, f: impl Fn() -> Result<T, String>) -> Resul
         let not_found = || matches!(&r, Err(e) if matches!(crate::server::error_code(e), "not_found" | "ambiguous"));
         match op.again {
             Some(Again::Files(mut files)) => {
-                if all {
+                if all() {
                     // the change may be an answered write: then the graph has it by now
                     (loaded, base, from) = write_base()?;
                     files = files.into_iter().map(|(p, _)| ws.read_file(&p).map(|now| (p, now))).collect::<Result<_, _>>()?;

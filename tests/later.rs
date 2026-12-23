@@ -187,6 +187,151 @@ fn a_command_has_time_to_save_what_a_killed_server_left() {
     assert_eq!(on_disk(&fx).len(), 2);
 }
 
+/// Another process has the log of answered writes: what `f` does meanwhile.
+fn while_taken<T>(fx: &common::Fx, f: impl FnOnce() -> T) -> T {
+    let log = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log;
+    let _owner = seogo::txn::lock_file(&log.join("owner.lock"), std::time::Duration::from_secs(5)).unwrap();
+    f()
+}
+
+/// What `/health` says of answered writes.
+fn writes_of(fx: &common::Fx, port: u16) -> Value {
+    let path = format!("/health/{}", token(fx));
+    let (_, h) = seogo::client::get(port, &path, std::time::Duration::from_secs(1), std::time::Duration::from_secs(10)).unwrap();
+    serde_json::from_str::<Value>(&h).unwrap()["writes"].clone()
+}
+
+/// `seogo flush --stop` counts also for a server that still waits for the log.
+#[test]
+fn a_server_that_waits_for_the_log_can_be_told_to_stop() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    add(&fx, "Tea at four.");
+    drop(s);
+    let log = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log;
+    let owner = seogo::txn::lock_file(&log.join("owner.lock"), std::time::Duration::from_secs(5)).unwrap();
+    let (_s, port) = serve(&fx);
+    assert_eq!(writes_of(&fx, port)["state"], "starting");
+    std::thread::scope(|t| {
+        let stop = t.spawn(|| run(&fx, &["flush", "--stop"], ""));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while writes_of(&fx, port)["state"] == "starting" {
+            assert!(std::time::Instant::now() < until, "it goes on trying");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        // the other one still has them, so this is not over
+        assert!(!stop.is_finished());
+        drop(owner);
+        let (code, v, err) = stop.join().unwrap();
+        assert_eq!((code, &v["ok"], on_disk(&fx).len()), (0, &json!(true), 1), "{v} {err}");
+    });
+    // longer than the pause between two tries
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert!(seogo::accept_place::mark(fx.root()).unwrap().is_none() && writes_of(&fx, port)["accepting"] != true);
+    assert_ne!(add(&fx, "Tidy desk.")["status"], "accepted");
+    assert_eq!(on_disk(&fx).len(), 2);
+}
+
+/// The log is not whole, so the server cannot take it: being told to stop does not
+/// mean that nothing is left.
+#[test]
+fn stopping_a_server_without_its_log_does_not_hide_what_is_left() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    add(&fx, "Tea at four.");
+    drop(s);
+    let meta = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log.join("meta.json");
+    let aside = fx.dir.path().join("meta.json");
+    std::fs::rename(&meta, &aside).unwrap();
+    let (_s, _) = serve(&fx);
+    // the second time the server has stopped trying
+    for _ in 0..2 {
+        let (code, v, err) = run(&fx, &["flush", "--stop"], "");
+        assert_eq!((code, on_disk(&fx).len()), (1, 0), "{v} {err}");
+    }
+    std::fs::rename(&aside, &meta).unwrap();
+    let (code, v, err) = run(&fx, &["flush", "--stop"], "");
+    assert_eq!((code, &v["ok"], on_disk(&fx).len()), (0, &json!(true), 1), "{v} {err}");
+    assert!(seogo::accept_place::mark(fx.root()).unwrap().is_none());
+}
+
+/// A server that starts does not listen yet: it has not been told.
+#[test]
+fn a_server_that_does_not_listen_yet_was_not_told_to_stop() {
+    let fx = early();
+    let _lock = instance_lock(&fx);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    std::fs::write(state_file(&fx, "json"), json!({"port": port}).to_string()).unwrap();
+    let (code, v, err) = run(&fx, &["flush", "--stop"], "");
+    assert!(code == 1 && format!("{v} {err}").contains("Stop the server"), "{code} {v} {err}");
+}
+
+/// A command saves what a killed server left, longer than a new server waits: that
+/// one says so, and answers first as soon as the log is free, without a restart.
+#[test]
+fn a_server_that_started_while_a_command_saved_answers_first_later() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    add(&fx, "Tea at four.");
+    drop(s);
+    let health = |port| writes_of(&fx, port);
+    let (_s, port) = while_taken(&fx, || {
+        let (s, port) = serve(&fx);
+        let h = health(port);
+        assert_eq!((&h["state"], &h["accepting"], h["last_error"].is_string()), (&json!("starting"), &json!(false), true), "{h}");
+        // it does not say that nothing is left
+        let f = ok(&fx, "workspace_flush", json!({}));
+        assert_eq!((&f["ok"], &f["elsewhere"]), (&json!(false), &json!(true)), "{f}");
+        let mut cfg = (*fx.ws.config().unwrap()).clone();
+        cfg.server.port = port;
+        let items = seogo::setup::server_items(&cfg);
+        assert!(items.iter().any(|i| i["check"] == "answered writes" && i["status"] == "warn"), "{items:?}");
+        (s, port)
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while health(port)["accepting"] != true {
+        assert!(std::time::Instant::now() < until, "{}", health(port));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(add(&fx, "Tidy desk.")["status"], "accepted");
+    assert_eq!(ok(&fx, "workspace_flush", json!({}))["ok"], true);
+    assert_eq!((on_disk(&fx).len(), listed(&fx).len(), audited(&fx, "memory_add")), (2, 2, 2));
+}
+
+/// What was left cannot be saved now: the error does not say that a request which was
+/// answered before will never be written, and with the same number it is written once.
+#[test]
+fn a_command_that_cannot_look_says_nothing_about_an_earlier_try() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    let args = hr(&fx, json!({"id": "0001", "text": "Tea at four.", "date": "2026-01-05"}));
+    let again = || call(&fx, "memory_add", &args, &["--request-id", "tea-request-1"]);
+    assert_eq!(again().0, 0);
+    drop(s);
+    let (code, v, _) = while_taken(&fx, again);
+    let e = &v["error"];
+    assert_eq!((code, &e["code"]), (1, &json!("not_accepted")), "{v}");
+    let said = format!("{} {}", e["message"], e["hint"]);
+    assert!(!said.contains("will not be written later") && !said.contains("nothing will be") && said.contains("same request_id"), "{said}");
+    let (code, v, _) = again();
+    assert_eq!((code, &v["repeated"], on_disk(&fx).len()), (0, &json!(true), 1), "{v}");
+}
+
+/// To look at what was kept aside nothing has to be saved first.
+#[test]
+fn kept_writes_are_listed_while_nothing_can_be_saved() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    ok(&fx, "wiki_page_update", hr(&fx, json!({"id": "Gamma", "text": "# Gamma\n\nOurs.\n"})));
+    fx.write("wiki/pages/gamma.md", "# Gamma\n\nTheirs.\n");
+    ok(&fx, "workspace_flush", json!({}));
+    add(&fx, "Tea at four.");
+    drop(s);
+    let (code, v, err) = while_taken(&fx, || call(&fx, "write_resolve", &hr(&fx, json!({})), &[]));
+    assert_eq!((code, &v["count"]), (0, &json!(1)), "{v} {err}");
+    assert_eq!(on_disk(&fx).len(), 0);
+}
+
 #[test]
 fn an_entry_somebody_changed_meanwhile_stays_as_they_left_it() {
     let fx = early();

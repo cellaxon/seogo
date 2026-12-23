@@ -77,6 +77,7 @@ fn no_new_errors(known: &[String], after: &Snapshot) -> Result<(), String> {
 /// made on the files as they are now, and check it.
 fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -> Result<Prepared, String> {
     let (Some(loaded), Some(base)) = (accept::loaded(), accept::base()) else { return Err("a write runs inside accept::op".into()) };
+    let alone = accept::alone(ws);
     crate::txn::fault::run("planned");
     if let Some(s) = ws.saver() {
         // answered writes of the same files come first: they have to be in them
@@ -93,7 +94,7 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     }
     let first = !accept::has_lock();
     if first {
-        accept::hold(crate::calllog::phase("write.lock", || accept::writer_for(ws, plan))?);
+        accept::hold(crate::calllog::phase("write.lock", || accept::writer_for(ws, plan, alone))?);
         // a journal that cannot be finished blocks every write
         txn::recover_locked(&ws.root, audit_log, protected)?;
     }

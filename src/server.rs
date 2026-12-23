@@ -631,7 +631,7 @@ pub fn error_json(message: &str) -> String {
     let m = message.to_lowercase();
     let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
     let (code, hint) = if message.starts_with(crate::accept::NOT_ACCEPTED) {
-        ("not_accepted", "nothing was written and nothing will be: send the same request again")
+        ("not_accepted", "this try writes nothing, now or later: send the same request again, with the same request_id")
     } else if message.starts_with(crate::requests::REUSED) {
         ("request_id_reused", "use a new request_id for a new write; to repeat a write, send exactly the same arguments")
     } else if has(&["not approved yet", "approval "]) {
@@ -1004,8 +1004,10 @@ impl Seogo {
             "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (w.any_writable() && cfg.write.enabled)),
             "node" => !write_tool || cfg.write.enabled,
             // where every answered write is in the files there is nothing to save
-            _ if name == crate::saver::FLUSH => self.ws.saver().is_some(),
-            _ if name == crate::resolve::TOOL => self.ws.saver().is_some() || !crate::saver::conflicts(&self.ws.root).is_empty(),
+            _ if name == crate::saver::FLUSH => self.ws.saver().is_some() || self.ws.starts_later().is_some(),
+            _ if name == crate::resolve::TOOL => {
+                self.ws.saver().is_some() || self.ws.starts_later().is_some() || !crate::saver::conflicts(&self.ws.root).is_empty()
+            }
             _ => true,
         };
         if !configured {
@@ -1617,9 +1619,10 @@ impl Seogo {
         use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
         let run = |request| handle.block_on(self.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context)));
         let args = request.arguments.get_or_insert_with(Default::default);
+        let looks = crate::resolve::only_shows(&request.name, args.get("keep"));
         let id = match args.get("request_id").and_then(Value::as_str) {
             // saving again is right: an old answer would say nothing about now
-            Some(id) if args.get("dry_run") != Some(&Value::Bool(true)) && request.name != crate::saver::FLUSH => id,
+            Some(id) if args.get("dry_run") != Some(&Value::Bool(true)) && request.name != crate::saver::FLUSH && !looks => id,
             _ => return run(request),
         };
         match Request::new(id, &request.name, args).and_then(|r| start(&self.ws, &r)) {
@@ -2008,8 +2011,9 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     let accept = crate::saver::Settings::for_workspace(&ws.root)?;
     let saves = http && (accept.is_some() || crate::accept_place::mark(&ws.root).map_or(true, |m| m.is_some()));
     // memory entries `seogo memory add` queued while it could not write
-    let queued = |ws: &Workspace| {
-        if second || cfg.memory.as_ref().is_none_or(|m| m.read_only) || crate::pending::files(&ws.root).is_empty() {
+    let no_queue = second || cfg.memory.as_ref().is_none_or(|m| m.read_only);
+    let queued = move |ws: &Workspace| {
+        if no_queue || crate::pending::files(&ws.root).is_empty() {
             return;
         }
         let r = crate::pending::apply(ws);
@@ -2059,11 +2063,15 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     crate::util::replace_file(&info_path, info.to_string().as_bytes())?;
     if saves {
         let accepting = accept.is_some();
-        match crate::saver::Saver::start(&ws, accept.unwrap_or_default(), accepting) {
+        let settings = accept.unwrap_or_default();
+        match crate::saver::Saver::start(&ws, settings.clone(), accepting) {
             Ok(s) if accepting => eprintln!("seogo: writes are answered from {}", crate::util::display_path(&s.mark.log)),
             Ok(_) => {}
             // nothing is written past answered writes: `accept::writer`
-            Err(e) => eprintln!("seogo: writes are not answered early: {e}"),
+            Err(e) => {
+                eprintln!("seogo: writes are not answered early yet; this is tried again: {e}");
+                crate::saver::Saver::start_later(&ws, settings, accepting, e, queued);
+            }
         }
         queued(&ws);
     }
@@ -2538,9 +2546,10 @@ pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String
     // what a killed server left comes first. The call itself has only a part of its limit for that
     if Seogo::writes(name) == Some(true)
         && args["dry_run"] != true
+        && !crate::resolve::only_shows(name, args.get("keep"))
         && let Err(e) = crate::accept::settled(&ws, crate::txn::command_wait())
     {
-        return Ok((true, error_json(&crate::accept::not_accepted(&e))));
+        return Ok((true, error_json(&crate::accept::not_started(&e))));
     }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     let log = crate::calllog::CallLog::open_default().map(Arc::new);

@@ -306,22 +306,36 @@ mod open_elsewhere {
     /// lock: it lets go of the lock, waits, and is done after all.
     #[test]
     fn a_file_opened_while_the_write_waits_for_the_lock_is_waited_for() {
-        let d = folder();
-        let root = d.path();
-        let lock = txn::write_lock(root).unwrap();
-        std::thread::scope(|s| {
-            let w = s.spawn(|| write(root, &[("a.md", Some("seogo\n"))]));
-            std::thread::sleep(Duration::from_millis(300));
-            let open = open(&root.join("a.md")).unwrap();
-            drop(lock);
-            std::thread::sleep(Duration::from_millis(600));
-            write(root, &[("b.md", Some("meanwhile\n"))]).unwrap();
-            assert!(!w.is_finished());
-            drop(open);
-            w.join().unwrap().unwrap();
+        // a write waits 2 s for the file; where the other write takes longer than
+        // that, it has given up, and this says nothing
+        let waited = (0..5).any(|_| {
+            let d = folder();
+            let root = d.path();
+            let lock = txn::write_lock(root).unwrap();
+            let waited = std::thread::scope(|s| {
+                let w = s.spawn(|| write(root, &[("a.md", Some("seogo\n"))]));
+                std::thread::sleep(Duration::from_millis(300));
+                let open = open(&root.join("a.md")).unwrap();
+                let since = std::time::Instant::now();
+                drop(lock);
+                std::thread::sleep(Duration::from_millis(600));
+                write(root, &[("b.md", Some("meanwhile\n"))]).unwrap();
+                let over = w.is_finished();
+                let took = since.elapsed();
+                drop(open);
+                let r = w.join().unwrap();
+                if took > Duration::from_millis(1900) && r.as_ref().is_err_and(|e| e.contains("is open in another program")) {
+                    return false;
+                }
+                assert!(!over && r.is_ok(), "after {took:?}: {r:?}");
+                true
+            });
+            let want = if waited { "seogo\n" } else { "old\n" };
+            assert_eq!([read(root, "a.md"), read(root, "b.md")], [want, "meanwhile\n"]);
+            clean(root);
+            waited
         });
-        assert_eq!([read(root, "a.md"), read(root, "b.md")], ["seogo\n", "meanwhile\n"]);
-        clean(root);
+        assert!(waited, "the other write took too long each time");
     }
 
     /// Do `f` between the last comparison of the first file and its rename (or

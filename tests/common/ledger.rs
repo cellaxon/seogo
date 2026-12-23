@@ -22,6 +22,8 @@ pub enum Said {
 pub struct Entry {
     pub request: String,
     pub tool: String,
+    /// The title of the wiki page it is about.
+    pub page: Option<String>,
     /// Words that only this write has.
     pub marker: String,
     pub said: Said,
@@ -138,16 +140,8 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
         // how often its words are where this tool puts them
         let there = match e.tool.as_str() {
             t if t.starts_with("memory_") => count("memories/", m),
-            // a page can leave a path twice, when the first move was kept aside: the
-            // lines are right when there are as many as moves from there in the audit log
-            "wiki_page_move" => {
-                let from = |e: &Entry| e.answer["from"].as_str().unwrap_or(&e.marker).to_string();
-                let path = from(e);
-                let lines = log.iter().filter(|l| l.contains(&format!("from `{path}`"))).count();
-                let moves = ledger.entries.iter().filter(|o| o.tool == e.tool && from(o) == path);
-                let want: usize = moves.map(|o| by_request.get(o.request.as_str()).map_or(0, Vec::len)).sum();
-                if lines == want { by_request.get(e.request.as_str()).map_or(0, Vec::len) } else { lines }
-            }
+            // it leaves only its line in the log, which is looked at below
+            "wiki_page_move" => by_request.get(e.request.as_str()).map_or(0, Vec::len),
             t if t.starts_with("wiki_") => {
                 files.iter().filter(|(p, _)| p.starts_with("wiki/") && *p != "wiki/log.md" && *p != "wiki/index.md").map(|(_, t)| t.matches(m).count()).sum()
             }
@@ -201,6 +195,34 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
     let known: BTreeSet<&str> = ledger.entries.iter().map(|e| e.request.as_str()).collect();
     for r in by_request.keys().filter(|r| !known.contains(*r)) {
         bad.push(format!("the audit log has a write nobody asked for: {r}"));
+    }
+
+    // each wiki write has its line in the log. Two of one kind to one page (and two moves
+    // from one place, when the first was kept aside) have the same line: as many
+    // as there are such writes in the audit log
+    let mut of_line: BTreeMap<String, Vec<&Entry>> = BTreeMap::new();
+    for e in &ledger.entries {
+        let Some(page) = &e.page else { continue };
+        let line = match e.tool.strip_prefix("wiki_page_").unwrap_or(&e.tool) {
+            "move" => format!(" from `{}`", e.answer["from"].as_str().unwrap_or(&e.marker)),
+            verb => format!(" {verb} [{page}]("),
+        };
+        of_line.entry(line).or_default().push(e);
+    }
+    for (line, writes) in of_line {
+        let have = log.iter().filter(|l| l.contains(&line)).count();
+        let made: Vec<&&Entry> = writes.iter().filter(|e| by_request.contains_key(e.request.as_str())).collect();
+        let want: usize = made.iter().map(|e| by_request[e.request.as_str()].len()).sum();
+        if have != want {
+            let how = if have < want { "LOST" } else { "TWICE" };
+            let of: Vec<&str> = made.iter().map(|e| e.request.as_str()).collect();
+            bad.push(format!(
+                "{how} the line of {} in wiki/log.md: \"{}\" is there {have} times, {want} expected ({})",
+                writes[0].tool,
+                line.trim(),
+                of.join(", ")
+            ));
+        }
     }
 
     // what a person wrote stays, once
@@ -289,7 +311,8 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
 
 impl Ledger {
     pub fn save(&self, file: &Path) {
-        let e = |e: &Entry| json!({"request": e.request, "tool": e.tool, "marker": e.marker, "said": format!("{:?}", e.said), "answer": e.answer});
+        let e =
+            |e: &Entry| json!({"request": e.request, "tool": e.tool, "page": e.page, "marker": e.marker, "said": format!("{:?}", e.said), "answer": e.answer});
         let p = |e: &Edit| json!({"path": e.path, "marker": e.marker});
         let all: Vec<String> = self.entries.iter().map(e).chain(self.edits.iter().map(p)).map(|v| v.to_string()).collect();
         std::fs::write(file, all.join("\n")).unwrap();

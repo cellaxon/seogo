@@ -223,6 +223,59 @@ fn one_blocked_file_does_not_hold_up_the_others() {
     s.stop(&ws, PATIENCE);
 }
 
+/// Some of a batch are saved, then something fails: when the rest is tried one by
+/// one, the saved ones are not taken up again.
+#[test]
+fn what_a_batch_saved_before_it_failed_is_left_alone() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    std::fs::write(root.join("seogo.toml"), "schema_version = 1\n[wiki]\npages = \"wiki/*.md\"\n[write]\naudit_log = \"audit.jsonl\"\n").unwrap();
+    std::fs::create_dir_all(root.join("wiki")).unwrap();
+    std::fs::write(root.join("wiki/a.md"), "# A\n\none\n\ntwo\n\nthree\n").unwrap();
+    std::fs::write(root.join("b.md"), "b\n").unwrap();
+    let ws = open(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    // two writes of one line: with the second in the file the first does not fit any more
+    let say = |one: &str| format!("# A\n\n{one}\n\ntwo\n\nthree\n");
+    s.accept(0, write("1", vec![put("wiki/a.md", Some(&say("one")), &say("ONE"))])).unwrap();
+    s.accept(1, write("2", vec![put("wiki/a.md", Some(&say("ONE")), &say("1"))])).unwrap();
+    s.accept(2, write("3", vec![put("b.md", Some("b\n"), "B\n")])).unwrap();
+    // a person changed another line of the page, which is put together, and all of the
+    // other file, which has to be kept aside; and that fails
+    std::fs::write(root.join("wiki/a.md"), "# A\n\none\n\ntwo\n\nTHREE\n").unwrap();
+    std::fs::write(root.join("b.md"), "by hand\n").unwrap();
+    std::fs::create_dir_all(root.join(".seogo/local")).unwrap();
+    std::fs::write(root.join(".seogo/local/conflicts"), "").unwrap();
+    let r = s.flush(&ws, PATIENCE);
+    assert_eq!((&r["ok"], &r["left"], &r["failed"][0]["op"]), (&json!(false), &json!(1), &json!("3")), "{r}");
+    std::fs::remove_file(root.join(".seogo/local/conflicts")).unwrap();
+    wait_for("retry", || s.status(root)["waiting"] == 0);
+    let kept: Vec<String> = saver::conflicts(root).iter().map(|d| d.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert_eq!(kept, ["3"], "a saved write is kept aside");
+    assert_eq!(text(root, "wiki/a.md").unwrap(), "# A\n\n1\n\ntwo\n\nTHREE\n");
+    assert_eq!(ops(root), ["1", "2"]);
+    s.stop(&ws, PATIENCE);
+}
+
+/// The files of a batch are in place and only its commit could not be recorded: its
+/// lines are not added again.
+#[test]
+fn a_batch_that_was_left_in_place_is_not_written_again() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![line("1")])).unwrap();
+    s.accept(1, write("2", vec![line("2")])).unwrap();
+    fault::set_in("flush_committed", &ws.root);
+    fault::set_in("mark_taken_back", &ws.root);
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    assert_eq!((text(root, LIST).as_deref(), s.status(root)["waiting"].clone()), (Some("1\n2\n"), json!(0)));
+    s.stop(&ws, PATIENCE);
+}
+
 #[test]
 fn a_merge_of_a_person_puts_saving_off() {
     common::isolate_state();
@@ -473,6 +526,10 @@ fn killed_child() {
     if point == "answered" {
         std::process::abort();
     }
+    if point == "txn_restore" {
+        // the commit is not on disk, so the files are put back; the kill is in between
+        fault::set_in("flush_committed", &ws.root);
+    }
     fault::die_at(&point);
     s.flush(&ws, PATIENCE);
     // the last points are after the last answer
@@ -491,6 +548,7 @@ fn a_kill_at_any_point_loses_nothing_and_saves_nothing_twice() {
         "txn_staging",
         "txn_audited",
         "txn_renaming",
+        "txn_restore",
         "txn_committed",
         "save_files",
         "save_answers",

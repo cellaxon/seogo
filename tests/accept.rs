@@ -467,6 +467,8 @@ fn a_refused_write_is_never_written_later() {
     drop((lock, owner));
     finish_reload(&w);
     std::thread::sleep(Duration::from_millis(500));
+    // the short limit was for the refusals: a busy PC may need longer for a write
+    let mut c = Client::new(&ws, 5 * SECOND);
     for (tool, args, text) in blocked_writes() {
         assert!(!on_disk(fx.root(), text), "{tool} was written after not_accepted");
         // the same request works now, once
