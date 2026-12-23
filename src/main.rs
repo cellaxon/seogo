@@ -314,6 +314,8 @@ enum MemCmd {
 }
 
 fn main() {
+    #[cfg(feature = "fault-injection")]
+    seogo::txn::fault::die_as_told();
     let cli = Cli::parse();
     let code = match run(cli) {
         Ok(c) => c,

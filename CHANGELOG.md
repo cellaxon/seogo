@@ -41,6 +41,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - The first search after such a pause reads the pages, so it takes longer than the next ones.
 - A reload no longer looks through unchanged wiki pages for links and front matter again.
 
+### Nothing is left behind by a kill
+
+- Fixed: when seogo was killed while it wrote a new file next to an old one, the unfinished `.seogo-tmp-...` file stayed in the
+  workspace for good. The next write or server start now removes it.
+
 ### `seogo call` without a server always leaves its line in the call log
 
 - The line is written after the answer, and a process that ended right then could lose it. The process now waits for

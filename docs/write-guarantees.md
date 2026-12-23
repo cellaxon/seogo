@@ -323,8 +323,9 @@ same owner, date and text.
   workspace's own: `[write] protected` and the config file, as for a
   write), staged and backup names must be the ones seogo gives
   (they are rebuilt, not taken from the file), and each new folder must be a
-  parent of one of its files. A staged file is removed only if it holds what
-  the journal says. A journal that cannot be read or fails these checks is
+  parent of one of its files. After a kill the staged files are removed, also
+  half written ones: plain files with the number of that journal in their name,
+  next to its files. A journal that cannot be read or fails these checks is
   not touched: every write (and `seogo commit`) stops with an error naming
   it until a person compares and removes it. `seogo serve` still starts and
   serves reads. A journal folder without `journal.json` (a crash before the
