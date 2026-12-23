@@ -1996,6 +1996,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     // outside changes are applied in the background (falls back to a check
     // on every call where folders cannot be watched)
     crate::watch::start(&ws, log.clone());
+    crate::page::let_go_when_idle(&ws);
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     if !http {
         let ws_end = ws.clone();

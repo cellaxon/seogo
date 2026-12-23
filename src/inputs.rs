@@ -20,6 +20,7 @@
 //! sources, wiki globs and bundles name it. When a watcher said which paths
 //! changed ([`Touched`]), a reload looks only at those.
 
+use crate::page::Page;
 use crate::touched::Touched;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -42,7 +43,7 @@ struct Text {
     /// A symbolic link: a change of the file it leads to may be reported
     /// under another name, or not at all.
     link: bool,
-    text: Result<Arc<str>, String>,
+    text: Result<Arc<Page>, String>,
 }
 
 /// (folder, glob, excluded names, folders instead of files)
@@ -253,19 +254,19 @@ impl Load {
         }
     }
 
-    fn read(&mut self, path: &Path) -> Result<String, String> {
+    fn read(&mut self, path: &Path) -> Result<Arc<Page>, String> {
         // made by this load: whatever was known of it before is older
         if self.derived.contains(path)
             && let Some(t) = self.new.files.get(path)
         {
-            return t.text.clone().map(|t| t.to_string());
+            return t.text.clone();
         }
         let (From::Disk(_, changes, _) | From::Memory(_, changes)) = &self.from;
         match changes.get(path) {
             Some(Some(b)) => {
-                let text = decode(path, b.clone()).map(Arc::from);
+                let text = decode(path, b.clone()).map(Page::new);
                 self.new.files.insert(path.to_path_buf(), Text { stamp: (now_nanos(), b.len() as u64), settled: false, link: false, text: text.clone() });
-                return text.map(|t| t.to_string());
+                return text;
             }
             Some(None) => return Err(self.missing(path)),
             None => {}
@@ -273,7 +274,7 @@ impl Load {
         if let From::Memory(base, _) = &self.from {
             if let Some(t) = base.files.get(path).cloned() {
                 self.new.files.insert(path.to_path_buf(), t.clone());
-                return t.text.map(|t| t.to_string());
+                return t.text;
             }
             if base.present.get(path) == Some(&false) {
                 return Err(self.missing(path));
@@ -283,7 +284,7 @@ impl Load {
             // for the signature: what the text belongs to, not what is there now
             note(path, Look { stamp: t.stamp, settled: true, file: true });
             self.new.files.insert(path.to_path_buf(), t.clone());
-            return t.text.map(|t| t.to_string());
+            return t.text;
         }
         // the stamp before the read: a change in between is seen next time
         let Look { stamp, settled, .. } = look(path);
@@ -291,15 +292,15 @@ impl Load {
             && let Some(t) = last.files.get(path).filter(|t| t.settled && t.stamp == stamp)
         {
             self.new.files.insert(path.to_path_buf(), t.clone());
-            return t.text.clone().map(|t| t.to_string());
+            return t.text.clone();
         }
         self.new.read += 1;
-        let r = read_now(path);
+        let r = read_now(path).map(Page::new);
         if stamp.1 == u64::MAX {
             self.new.present.insert(path.to_path_buf(), false);
         } else {
             let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-            self.new.files.insert(path.to_path_buf(), Text { stamp, settled, link, text: r.clone().map(Arc::from) });
+            self.new.files.insert(path.to_path_buf(), Text { stamp, settled, link, text: r.clone() });
         }
         r
     }
@@ -385,7 +386,13 @@ fn overlay(list: &mut Vec<PathBuf>, changes: &Changes, root: &Path, glob: &str, 
 impl Inputs {
     /// The text this load had of a file.
     pub(crate) fn text(&self, path: &Path) -> Option<Arc<str>> {
-        self.files.get(path).and_then(|t| t.text.clone().ok())
+        self.files.get(path).and_then(|t| t.text.as_ref().ok()).map(|p| p.text())
+    }
+
+    /// Drop what was made from the texts and not used for this long. Returns
+    /// the bytes let go.
+    pub(crate) fn let_go(&self, idle: Duration) -> usize {
+        self.files.values().filter_map(|t| t.text.as_ref().ok()).map(|p| p.let_go(idle)).sum()
     }
 
     fn trusts(&self, t: &Touched, path: &Path) -> bool {
@@ -440,7 +447,7 @@ impl Inputs {
     pub(crate) fn same(&self, path: &Path, now: Option<&[u8]>) -> bool {
         match (self.files.get(path), now) {
             (Some(t), Some(b)) => match (&t.text, decode(path, b.to_vec())) {
-                (Ok(a), Ok(b)) => **a == *b,
+                (Ok(a), Ok(b)) => *a.text() == *b,
                 (a, b) => a.is_err() && b.is_err(),
             },
             (Some(_), None) => false,
@@ -460,7 +467,12 @@ fn with<T>(f: impl FnOnce(&mut Load) -> T) -> Option<T> {
 }
 
 pub(crate) fn read_text(path: &Path) -> Result<String, String> {
-    with(|l| l.read(path)).unwrap_or_else(|| read_now(path))
+    read_page(path).map(|p| p.text().to_string())
+}
+
+/// [`read_text`], shared with the load that read the same text before.
+pub(crate) fn read_page(path: &Path) -> Result<Arc<Page>, String> {
+    with(|l| l.read(path)).unwrap_or_else(|| read_now(path).map(Page::new))
 }
 
 pub(crate) fn walk_glob(root: &Path, glob: &str, exclude: &[String], dirs: bool) -> Result<Vec<PathBuf>, String> {
@@ -477,8 +489,8 @@ pub(crate) fn is_derived(path: &Path) -> bool {
 }
 
 /// What such a file will say.
-pub(crate) fn put(path: &Path, text: &str) {
-    let text = Text { stamp: (now_nanos(), text.len() as u64), settled: false, link: false, text: Ok(text.into()) };
+pub(crate) fn put(path: &Path, page: &Arc<Page>) {
+    let text = Text { stamp: (now_nanos(), page.bytes() as u64), settled: false, link: false, text: Ok(page.clone()) };
     with(|l| l.new.files.insert(path.to_path_buf(), text));
 }
 

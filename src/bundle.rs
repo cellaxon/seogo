@@ -284,7 +284,7 @@ fn rules_text(g: &Graph, case: &CaseDef) -> Result<Rendered, String> {
     for r in &case.rules {
         let n = &g.nodes[find(r)?];
         if let Some(d) = n.docs.first() {
-            out.block(Part::Rules, &n.id, None, d.text.trim_end_matches('\n'));
+            out.block(Part::Rules, &n.id, None, d.text().trim_end_matches('\n'));
         }
     }
     let mut lines = String::new();
@@ -292,7 +292,7 @@ fn rules_text(g: &Graph, case: &CaseDef) -> Result<Rendered, String> {
         let n = &g.nodes[find(&r.name)?];
         if let Some(d) = n.docs.first() {
             let title = Some(n.get_str("heading")).filter(|h| !h.is_empty()).unwrap_or_else(|| n.label.clone());
-            lines.push_str(&on_demand_line(&title, r, n, &d.name, &d.text));
+            lines.push_str(&on_demand_line(&title, r, n, &d.name, &d.text()));
         }
     }
     if !lines.is_empty() {
@@ -402,7 +402,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
     if all.len() < case.min_members {
         return Err(format!("{}: fewer than {} members", target.id, case.min_members));
     }
-    let target_text = target.doc(&case.target_doc).map(|d| d.text.clone()).unwrap_or_default();
+    let target_text = target.doc(&case.target_doc).map(|d| d.text().to_string()).unwrap_or_default();
     if let Some(p) = &case.count_pattern {
         let want = p.replace("{n}", &all.len().to_string());
         if !target_text.contains(&want) {
@@ -465,7 +465,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
         body.block(Part::Layout, "", Some(i), &n.render_maps(&case.item_heading, &cfg.maps));
         let find_doc = |d: &str| {
             let doc = n.doc(d);
-            if case.require_docs && doc.is_none_or(|x| util::is_blank(&x.text)) {
+            if case.require_docs && doc.is_none_or(|x| util::is_blank(&x.text())) {
                 return Err(format!("{}: {d} missing or empty", n.label));
             }
             Ok(doc)
@@ -474,12 +474,12 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
             let Some(doc) = find_doc(d)? else { continue };
             let heading = util::render_template(&case.doc_heading, |k| if k == "doc" { Some(d.clone()) } else { n.get(k).map(|v| util::value_str(&v)) });
             body.block(Part::Docs, d, Some(i), &heading);
-            body.block(Part::Docs, d, Some(i), &doc.text);
+            body.block(Part::Docs, d, Some(i), &doc.text());
         }
         let mut lines = String::new();
         for d in case.docs_on_demand.iter().filter(|d| !docs.contains(&d.name)) {
             if let Some(doc) = find_doc(&d.name)? {
-                lines.push_str(&on_demand_line(&d.name, d, n, &d.name, &doc.text));
+                lines.push_str(&on_demand_line(&d.name, d, n, &d.name, &doc.text()));
             }
         }
         if !lines.is_empty() {
@@ -506,7 +506,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
                 for m in mems {
                     let tags = m.get("tags").and_then(|v| v.as_array().cloned()).unwrap_or_default();
                     let tags: Vec<String> = tags.iter().map(util::value_str).collect();
-                    s.push_str(&format!("\n- {} {} [{}] ({})", m.get_str("date"), m.doc("text").map(|d| d.text.as_str()).unwrap_or(""), tags.join(","), m.id));
+                    s.push_str(&format!("\n- {} {} [{}] ({})", m.get_str("date"), m.doc("text").map(|d| d.text()).unwrap_or_default(), tags.join(","), m.id));
                 }
                 body.block(Part::Memories, "", Some(i), &s);
             }

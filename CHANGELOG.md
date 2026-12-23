@@ -17,6 +17,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
 
+### Less memory for files
+
+- The text of a file is in memory once instead of twice. The copy in lower case, which only `search` needs, is made by
+  the first search and dropped after 10 minutes without one.
+- A reload no longer looks through unchanged wiki pages for links and front matter again.
+
 ### The nightly commit and push no longer gets stuck
 
 - `seogo sync` goes on when files have uncommitted changes that seogo did not

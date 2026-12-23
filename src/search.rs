@@ -47,19 +47,20 @@ pub fn search(g: &Graph, text: &str, types: &[String], filter: &Filter, limit: u
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let lower: Vec<_> = n.docs.iter().map(|d| d.lower()).collect();
         let all = terms
             .iter()
-            .all(|t| fields_text.contains(t.as_str()) || n.label.to_lowercase().contains(t.as_str()) || n.docs.iter().any(|d| d.lower.contains(t.as_str())));
+            .all(|t| fields_text.contains(t.as_str()) || n.label.to_lowercase().contains(t.as_str()) || lower.iter().any(|d| d.contains(t.as_str())));
         if !all {
             continue;
         }
         let mut passages: Vec<(usize, Passage)> = Vec::new();
-        for d in &n.docs {
-            if !terms.iter().any(|t| d.lower.contains(t.as_str())) {
+        for (d, lower) in n.docs.iter().zip(&lower) {
+            if !terms.iter().any(|t| lower.contains(t.as_str())) {
                 continue;
             }
             let mut line_no = 1;
-            for para in d.text.split("\n\n") {
+            for para in d.text().split("\n\n") {
                 let lower = para.to_lowercase();
                 let found = terms.iter().filter(|t| lower.contains(t.as_str())).count();
                 if found > 0 {
