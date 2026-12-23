@@ -116,9 +116,8 @@ macro_rules! write_req {
             /// Who is writing (person or agent name), recorded in the audit log.
             #[serde(default)]
             pub actor: Option<String>,
-            /// A number you choose for this write (8 to 128 letters, digits, `-`, `_`, `.`, `:`).
-            /// After a lost answer send the same request with the same number: it is not
-            /// written twice, you get the first answer. Use a new number for every new write.
+            /// A number you choose for this write. After a lost answer repeat the
+            /// same request with it: nothing is written twice.
             #[serde(default)]
             #[allow(dead_code)]
             pub request_id: Option<String>,
@@ -148,7 +147,7 @@ pub struct NodeGetReq {
     /// Type of the node(s): needed when an id or name is shared by several types.
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
-    /// Instead of ids: all nodes of `type` matching this filter (see node_query).
+    /// Instead of ids: all nodes of `type` matching this filter, e.g. {"status": "active", "team": {"in": ["01"]}}.
     #[serde(default)]
     pub filter: Option<Value>,
     /// Only these fields (then no doc list and no relations unless `docs` is given).
@@ -195,7 +194,7 @@ pub struct NodeSearchReq {
     pub text: String,
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
-    /// Filter on the matching nodes (see node_query).
+    /// Filter on the matching nodes (as in node_get).
     #[serde(default)]
     pub filter: Option<Value>,
     #[serde(default)]
@@ -636,11 +635,11 @@ pub fn error_json(message: &str) -> String {
     } else if has(&["timed out"]) {
         ("busy", "another write is running; retry shortly (the message names the lock file)")
     } else if has(&["matches several", "ambiguous", "did you mean"]) {
-        ("ambiguous", "give `type`, or use the exact id (node_search or node_query shows types and ids)")
+        ("ambiguous", "give `type`, or use the exact id (node_search shows types and ids)")
     } else if has(&["no page matches", "nothing matches", "not found", "has the id or alias", "no node", "unknown bundle", "unknown type", "unknown resource"])
         || m.starts_with("no ")
     {
-        ("not_found", "use node_search or node_query to find the exact id")
+        ("not_found", "use node_search to find the exact id")
     } else if has(&["disabled", "read_only", "read-only", "not configured", "is not writable"]) {
         ("unavailable", "this workspace does not allow it (see workspace_types and the config)")
     } else if has(&["verification failed"]) {
@@ -696,6 +695,10 @@ pub const MAX_LIMIT: usize = 1000;
 
 /// A list limit: the default when absent, else 1 to [`MAX_LIMIT`] (0 would
 /// return the same `next` offset forever).
+/// Tools that still answer when they are called but are not listed any more:
+/// `node_get` does what they did. The next release removes them.
+pub const UNLISTED: &[&str] = &["node_query", "resource_get"];
+
 pub(crate) fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
     match v {
         None => Ok(default),
@@ -897,7 +900,8 @@ impl Seogo {
     /// Every tool this seogo serves (before any role hides some), sorted.
     /// The one source of the current tool names (see `agents`).
     pub fn tool_names() -> Vec<String> {
-        let mut names: Vec<String> = Self::tool_router().list_all().into_iter().map(|t| t.name.to_string()).collect();
+        let mut names: Vec<String> =
+            Self::tool_router().list_all().into_iter().map(|t| t.name.to_string()).filter(|n| !UNLISTED.contains(&n.as_str())).collect();
         names.sort();
         names
     }
@@ -1842,7 +1846,8 @@ impl ServerHandler for Seogo {
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
         rmcp::handler::server::common::reject_cursor(request.as_ref())?;
         let role = self.bound_role(&context.extensions);
-        let tools: Vec<rmcp::model::Tool> = self.tool_router.list_all().into_iter().filter(|t| self.visible(&t.name, role.as_deref())).collect();
+        let tools: Vec<rmcp::model::Tool> =
+            self.tool_router.list_all().into_iter().filter(|t| !UNLISTED.contains(&t.name.as_ref()) && self.visible(&t.name, role.as_deref())).collect();
         Ok(rmcp::model::ListToolsResult { tools, ..Default::default() })
     }
 

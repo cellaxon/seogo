@@ -113,7 +113,7 @@ and `id` together (`node_related` also gives `via_type`).
 
 ### 2.6 Filters
 
-One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundle cases). Tools also take a short form: `{"status": "active", "team": ["01", "02"]}` (all must hold; a list means `in`).
+One structure everywhere (config, `node_search`, `node_get`, bundle cases). Tools also take a short form: `{"status": "active", "team": ["01", "02"]}` (all must hold; a list means `in`).
 
 ```toml
 { field = "status", eq = "active" }
@@ -514,7 +514,7 @@ in `adapters/`).
   file that differs on both sides is listed under `differ`. The folder is per PC: local config
   `[mirror] path`.
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
-  `resource_get`/`resource_list`, `present: false` in `node_get`/`node_query`.
+  `resource_list`, `present: false` in `node_get`.
 
 ### 2.13 Files by path
 
@@ -633,7 +633,6 @@ or writes the connection's room may not do, are not listed.
 | `workspace_types` | - | types, counts, fields, relations, bundles | |
 | `workspace_check` | - | errors and warnings | |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
-| `node_query` | `type, filter?, fields?, limit?, offset?, max_bytes?` | nodes | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
 | `context_bundle` | `name, id, ids?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
@@ -654,7 +653,6 @@ or writes the connection's room may not do, are not listed.
 | `resource_update` | `id, text? (description), replace_with?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
 | `resource_list` | `id? (owner), kind? (or a catalog), where?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
-| `resource_get` | `id` | metadata with hash check | |
 | `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |
 | `wiki_page_list` | `prefix?, limit?, offset?, max_bytes?` | pages | |
 | `wiki_lint` | `limit?` | findings per category | |

@@ -19,6 +19,14 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### A shorter tool list
+
+- `node_query` and `resource_get` are not listed any more; `node_get` does both (`type` with `filter`; a resource by its
+  id, now with `hash_ok`). They still answer when called and go away in the next release.
+- The description of `request_id`, repeated in every write tool, is shorter. The list is smaller than before
+  the file tools were added.
+- The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
+
 ### A file that is open in another program no longer stops every write
 
 - On Windows, a file that another program had open for a moment while seogo replaced it left a failed rollback,

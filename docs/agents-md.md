@@ -115,7 +115,8 @@ write instead:
 | `list_types` | `workspace_types` |
 | `get` | `node_get` |
 | `get_many` | `node_get` with `ids` |
-| `query` | `node_query` |
+| `query`, `node_query` | `node_get` with `type` and `filter` |
+| `resource_get` | `node_get` |
 | `search` | `node_search` |
 | `related` | `node_related` |
 | `bundle` | `context_bundle` |

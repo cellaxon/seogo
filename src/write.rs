@@ -853,17 +853,23 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
         v["note"] = json!("missing on this PC (excluded from git or not synced yet; see `seogo doctor`)");
     }
     if verify {
-        let max = ws.config().ok().and_then(|c| c.resources.as_ref().map(|r| r.max_bytes)).unwrap_or(u64::MAX);
-        match txn::sha256_file(&abs, max) {
-            Ok((h, _)) => v["hash_ok"] = json!(h == n.get_str("sha256")),
-            Err(e) if abs.is_file() => {
-                v["hash_ok"] = Value::Null;
-                v["hash_skipped"] = json!(e);
-            }
-            Err(_) => v["hash_ok"] = Value::Null,
-        }
+        verify_hash(ws, n, &mut v);
     }
     v
+}
+
+/// Whether the file of a registered resource is still the one registered.
+pub(crate) fn verify_hash(ws: &Workspace, n: &Node, v: &mut Value) {
+    let abs = ws.root.join(n.get_str("path"));
+    let max = ws.config().ok().and_then(|c| c.resources.as_ref().map(|r| r.max_bytes)).unwrap_or(u64::MAX);
+    match txn::sha256_file(&abs, max) {
+        Ok((h, _)) => v["hash_ok"] = json!(h == n.get_str("sha256")),
+        Err(e) if abs.is_file() => {
+            v["hash_ok"] = Value::Null;
+            v["hash_skipped"] = json!(e);
+        }
+        Err(_) => v["hash_ok"] = Value::Null,
+    }
 }
 
 pub fn resource_get(ws: &Workspace, id: &str) -> Result<Value, String> {
