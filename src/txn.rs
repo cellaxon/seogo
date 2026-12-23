@@ -1139,7 +1139,8 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
             let _ = std::fs::remove_file(p);
         }
     }
-    if recovered {
+    // a staged file tells the next try that its target was never replaced
+    if recovered && done {
         remove_staged(root, j);
     }
     let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": done, "recovered": recovered});
