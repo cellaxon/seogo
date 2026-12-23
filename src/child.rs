@@ -23,6 +23,11 @@ pub(crate) const STILL_RUNS: &str = "and a process it started may still run";
 /// is finished first.
 const ENDING: Duration = Duration::from_secs(30);
 
+/// Once a program has ended, what it wrote is read until nothing came for this
+/// long, and at most for [`ENDING`]: a process it left running may have its output
+/// open for as long as it likes.
+const QUIET: Duration = Duration::from_secs(5);
+
 /// Outcome of [`run`].
 pub struct CmdOutput {
     /// Exit code (None when ended by a signal).
@@ -34,11 +39,11 @@ pub struct CmdOutput {
 /// Run a command with a time limit, with `input` on its standard input (written by
 /// a thread, so a command that writes before it reads never blocks; without
 /// it standard input is empty). Both output pipes are drained by reader threads,
-/// so a chatty command never blocks on a full pipe.
+/// so a chatty command never blocks on a full pipe. What the command leaves
+/// running is not waited for ([`QUIET`]).
 /// Errors: the program could not start (`io::ErrorKind::NotFound` when it is not
 /// installed) or it was stopped (`TimedOut`, [`STOPPED`]).
 pub fn run(mut cmd: Command, timeout: Duration, input: Option<Vec<u8>>) -> std::io::Result<CmdOutput> {
-    use std::io::Read as _;
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, tree) = os::start(cmd)?;
     if let (Some(data), Some(mut si)) = (input, child.stdin.take()) {
@@ -47,18 +52,8 @@ pub fn run(mut cmd: Command, timeout: Duration, input: Option<Vec<u8>>) -> std::
             let _ = si.write_all(&data);
         });
     }
-    let mut so = child.stdout.take().expect("piped stdout");
-    let mut se = child.stderr.take().expect("piped stderr");
-    let out_t = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let err_t = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
+    let out = Reader::start(child.stdout.take().expect("piped stdout"));
+    let err = Reader::start(child.stderr.take().expect("piped stderr"));
     let start = Instant::now();
     let status = loop {
         if let Some(st) = child.try_wait()? {
@@ -70,7 +65,52 @@ pub fn run(mut cmd: Command, timeout: Duration, input: Option<Vec<u8>>) -> std::
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    Ok(CmdOutput { code: status.code(), stdout: out_t.join().unwrap_or_default(), stderr: err_t.join().unwrap_or_default() })
+    Ok(CmdOutput { code: status.code(), stdout: out.rest(), stderr: err.rest() })
+}
+
+/// Reads an output in a thread of its own. The thread goes on until the output
+/// ends, also when nobody wants it any more: a process that writes to an output
+/// nobody reads is ended by it.
+struct Reader(std::sync::mpsc::Receiver<Vec<u8>>);
+
+impl Reader {
+    fn start(mut from: impl std::io::Read + Send + 'static) -> Reader {
+        let (to, parts) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut part = vec![0; 64 * 1024];
+            loop {
+                match from.read(&mut part) {
+                    Ok(n) if n > 0 => {
+                        let _ = to.send(part[..n].to_vec());
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    _ => break,
+                }
+            }
+        });
+        Reader(parts)
+    }
+
+    /// What came, once the program has ended (see [`QUIET`]).
+    fn rest(self) -> Vec<u8> {
+        let ended = Instant::now();
+        let mut all = Vec::new();
+        while let Ok(part) = self.0.recv_timeout(QUIET) {
+            all.extend(part);
+            if ended.elapsed() > ENDING {
+                break;
+            }
+        }
+        all
+    }
+}
+
+/// Whoever started seogo may have given it handles that every program it starts
+/// gets too (Windows): one that outlives seogo would keep the output of seogo
+/// open. (A child that shall have them gets a copy from std.)
+pub(crate) fn keep_own_output() {
+    #[cfg(windows)]
+    os::keep_own_output();
 }
 
 /// Wait at most [`ENDING`] until `ended`.
@@ -160,10 +200,8 @@ mod os {
         }
     }
 
-    /// Whoever started seogo may have given it handles that every program it starts
-    /// gets too: one that outlives seogo would keep the output of seogo open.
-    /// (A child that shall have them gets a copy from std.)
-    fn keep_own_output() {
+    /// See [`super::keep_own_output`].
+    pub(super) fn keep_own_output() {
         for h in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] {
             // SAFETY: a plain Win32 call; it only fails when there is no such handle
             unsafe { SetHandleInformation(h as HANDLE, HANDLE_FLAG_INHERIT, 0) };
@@ -234,13 +272,26 @@ mod os {
 
         #[test]
         fn a_program_does_not_get_the_output_of_seogo() {
+            let git: fn() = || {
+                let mut c = Command::new("cmd");
+                c.args(["/c", "exit 3"]);
+                assert_eq!(run(c, Duration::from_secs(60), None).unwrap().code, Some(3));
+            };
+            let hook: fn() = || {
+                let argv = ["cmd", "/c", "exit 3"].map(String::from);
+                assert_eq!(crate::schedule::run_hook(std::path::Path::new("."), &argv, "SEOGO_X", "x"), Ok(3));
+            };
+            for start in [git, hook] {
+                not_given(start);
+            }
+        }
+
+        fn not_given(start: fn()) {
             let own = [std::io::stdout().as_raw_handle() as HANDLE, std::io::stderr().as_raw_handle() as HANDLE];
             // SAFETY: plain Win32 calls with the handles of this process
             let given = own.map(|h| unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } != 0);
             assert!(given.contains(&true), "no output to look at");
-            let mut c = Command::new("cmd");
-            c.args(["/c", "exit 3"]);
-            assert_eq!(run(c, Duration::from_secs(60), None).unwrap().code, Some(3));
+            start();
             for h in own.into_iter().zip(given).filter_map(|(h, given)| given.then_some(h)) {
                 let mut flags = 0;
                 // SAFETY: as above

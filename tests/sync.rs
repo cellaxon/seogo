@@ -1266,7 +1266,6 @@ fn seogo_read(a: &Path, env: &[(&str, &Path)]) -> (std::process::Child, std::syn
 }
 
 /// `cond` within half a minute.
-#[cfg(windows)]
 fn soon(mut cond: impl FnMut() -> bool) -> bool {
     let start = std::time::Instant::now();
     while !cond() {
@@ -1329,6 +1328,54 @@ fn what_a_hook_leaves_running_goes_on() {
         assert!(start.elapsed().as_secs() < 30, "it was ended");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// What a hook leaves running has the output of git open: seogo does not wait
+/// until it ends.
+#[test]
+fn a_hook_that_leaves_a_process_does_not_hold_the_commit() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let h = hook(a, "echo from the hook; (i=0; while [ ! -f .git/go ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done; echo x > .git/later) &");
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let start = std::time::Instant::now();
+    let (code, r) = seogo_cmd(a, &["commit"]);
+    let took = start.elapsed().as_secs();
+    let ended = a.join(".git/later").exists();
+    std::fs::write(a.join(".git/go"), "").unwrap();
+    assert!(soon(|| a.join(".git/later").exists()));
+    std::fs::remove_file(h).unwrap();
+    assert!(!ended && took < 60, "seogo waited for it: {took} s");
+    assert!(code == 0 && r["commit"].is_string(), "{r}");
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+}
+
+/// A rebase that git was ended in (the PC went off) and that left git's lock: the
+/// steps seogo names work.
+#[test]
+fn a_rebase_that_left_its_lock_is_explained() {
+    let (fx, b, _t) = two_pcs();
+    let a = fx.root();
+    for (pc, text) in [(&b, "from B\n"), (&a.to_path_buf(), "from A\n")] {
+        std::fs::write(pc.join("both.md"), text).unwrap();
+        git(pc, &["add", "both.md"]);
+        git(pc, &["commit", "-q", "-m", text.trim()]);
+    }
+    git(&b, &["push", "-q"]);
+    git(a, &["fetch", "-q"]);
+    let o = std::process::Command::new("git").args(["rebase", "origin/main"]).current_dir(a).output().unwrap();
+    assert!(!o.status.success() && a.join(".git/rebase-merge").exists());
+    let e = sync::sync(&fx.ws, false).unwrap_err();
+    assert!(e.contains("--continue / --abort"), "{e}");
+    let lock = a.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let e = sync::sync(&fx.ws, false).unwrap_err();
+    assert!(e.contains("index.lock") && e.contains("no git is running") && e.contains("`git rebase --abort` (not --continue)"), "{e}");
+    std::fs::remove_file(lock).unwrap();
+    git(a, &["rebase", "--abort"]);
+    assert_eq!((fx.read("both.md").as_str(), git(a, &["status", "--porcelain"]).as_str()), ("from A\n", ""));
 }
 
 /// A lock next to an index of seogo that was ended does not stop the next
@@ -1441,9 +1488,7 @@ fn looking_at_the_files_does_not_lock_the_index() {
 }
 
 /// seogo is ended while its rebase changes the files: git goes on to the end, and
-/// the next sync finds nothing to put right. (Elsewhere git ends when it says
-/// something and nobody reads it.)
-#[cfg(windows)]
+/// the next sync finds nothing to put right.
 #[test]
 fn a_rebase_goes_on_when_seogo_is_ended() {
     let (fx, b, _t) = two_pcs();
