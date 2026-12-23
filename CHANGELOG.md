@@ -11,7 +11,7 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 
 - `[accept] mode = "async"` in the local config: the HTTP server answers `memory_add`, `memory_update`,
   `memory_forget`, the five wiki writes and the writes of nodes and resources when they are in a log on disk, and puts them into the files after 10 minutes without a call, at the
-  latest after 30 minutes. Reads see them at once. A killed server loses none and saves none twice. See
+  latest after 30 minutes. Reads see them at once; `file_read` and `file_find` mark such a file with `unsaved`. A killed server loses none and saves none twice. See
   [write-guarantees.md](docs/write-guarantees.md#writes-that-are-answered-first).
 - `seogo flush` and the tool `workspace_flush` (listed only with this setting) save what waits now. `seogo commit`, `seogo sync` and
   every command that writes do so by themselves. What cannot be saved makes `commit` and `sync` end with exit code 1;
@@ -47,6 +47,31 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - **A script that takes an empty answer to mean "not known"** should look at `similar` too.
 - A search without an exact match takes longer, about 0.1 seconds with 10,000 entries.
 
+### Files by path
+
+- New tool `file_find`: file names by pattern, or every line with a text (exactly as written, or a regular
+  expression). It counts all hits and names the files it did not look at.
+- New tool `file_read`: files of the workspace, some lines, one section, or the headings, and up to 20 files in one call.
+  Both are listed only when `[files] roots` in `seogo.toml` opens folders; by default none is open. See
+  [config.md](docs/config.md#files).
+
+### Pick from a list of files
+
+- `resource_list` also reads lists that something else keeps, e.g. an index of photos (`[[resources.catalogs]]` in
+  `seogo.toml`): `where` finds entries, `pick` takes some at random. Owners take turns, and the last 60 picks do
+  not come again while others match (kept in memory, so a restart forgets them). See
+  [config.md](docs/config.md#resources).
+
+### A shorter tool list
+
+- `node_query` and `resource_get` are not listed any more; `node_get` does both (`type` with `filter`; a resource by its
+  id, now with `absolute_path` and `hash_ok`; its fields are under `fields`, and `exists` is `present`). They still
+  answer when called, with a `deprecated` note, until 0.5.0 at least. Change to make: use `node_get`. Without `limit` it
+  gives 50 nodes, `node_query` gives 100; `next` says where to go on.
+- The description of `request_id`, repeated in every write tool, is shorter. The list is smaller than before
+  the file tools were added.
+- The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
+
 ### `seogo sync --push` does not stop for a page that is made again
 
 - When a page was moved and another one was made with its old name just before the push, the push stopped with
@@ -80,6 +105,14 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   and `paths_looked_at` for every apply. Details: [config.md](docs/config.md#background-work-and-the-file-watcher).
 - The new step `disk.sync` in the call log is the time a write spent flushing files to disk, so a write that was slow
   only because the disk was busy can be told apart.
+
+### Fixed
+
+- On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
+  next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
+  they are let go.
+- On Windows, a git that seogo had only half started when seogo itself was ended stayed for ever, and a program that reads the
+  output of seogo to its end waited for ever. Now such a git ends with seogo. One that is at work still finishes what it does.
 
 ## 0.3.1 (2026-12-24)
 

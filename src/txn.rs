@@ -4,7 +4,7 @@
 use crate::{util, writer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
 
@@ -92,27 +92,32 @@ pub struct Context<'a> {
 
 /// Refuse absolute paths, `..`, and symlinks anywhere on the way.
 pub fn safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    plain_path(rel)?;
+    let mut cur = root.to_path_buf();
+    for c in Path::new(rel).components() {
+        cur.push(c);
+        if std::fs::symlink_metadata(&cur).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            return Err(format!("path {rel:?} goes through a symlink"));
+        }
+    }
+    Ok(cur)
+}
+
+/// The part of [`safe_path`] that is about the path as it is written; nothing
+/// is looked at on the disk.
+pub(crate) fn plain_path(rel: &str) -> Result<(), String> {
     let p = Path::new(rel);
     if p.is_absolute() || rel.contains('\\') || rel.contains(':') {
         return Err(format!("path {rel:?} must be workspace-relative with forward slashes"));
     }
-    let mut cur = root.to_path_buf();
     for c in p.components() {
-        match c {
-            Component::Normal(x) => {
-                portable_name(&x.to_string_lossy()).map_err(|e| format!("path {rel:?}: {e}"))?;
-                if let Some(why) = alias_name(&x.to_string_lossy()) {
-                    return Err(format!("path {rel:?} is not allowed: {why}"));
-                }
-                cur.push(x);
-                if std::fs::symlink_metadata(&cur).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-                    return Err(format!("path {rel:?} goes through a symlink"));
-                }
-            }
-            _ => return Err(format!("path {rel:?} is not allowed")),
+        let Component::Normal(x) = c else { return Err(format!("path {rel:?} is not allowed")) };
+        portable_name(&x.to_string_lossy()).map_err(|e| format!("path {rel:?}: {e}"))?;
+        if let Some(why) = alias_name(&x.to_string_lossy()) {
+            return Err(format!("path {rel:?} is not allowed: {why}"));
         }
     }
-    Ok(cur)
+    Ok(())
 }
 
 /// A file or folder name every OS can create and delete: no Windows device
@@ -771,9 +776,43 @@ fn txn_root(root: &Path) -> PathBuf {
 /// How long commands (commit, sync, server start) wait for a lock.
 pub const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// A locked file; dropping it lets the lock go. Closing the file is not enough
+/// on Linux: the lock belongs to every copy of the open file, and a child that
+/// is being started has a copy of all of them until its program runs. So a
+/// lock that was only closed can live on for a moment.
+#[derive(Debug)]
+pub struct Locked(File);
+
+impl Locked {
+    /// Take over a file this process has just locked.
+    pub(crate) fn of(file: File) -> Locked {
+        Locked(file)
+    }
+}
+
+impl std::ops::Deref for Locked {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Locked {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // if this fails, closing the file lets it go
+        let _ = self.0.unlock();
+    }
+}
+
 /// Take an exclusive lock on `path`, waiting up to `timeout`. The error
 /// names the lock file so a stuck holder can be found.
-pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::File, String> {
+pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<Locked, String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", util::display_path(d)))?;
     }
@@ -781,7 +820,7 @@ pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::F
     let start = std::time::Instant::now();
     loop {
         match f.try_lock() {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(Locked(f)),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < timeout => std::thread::sleep(std::time::Duration::from_millis(25)),
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(format!(
@@ -1379,10 +1418,7 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
     }
     if !bad.is_empty() {
         let done = if out.is_empty() { "nothing else was changed".to_string() } else { format!("finished before stopping: {}", out.join("; ")) };
-        return Err(format!(
-            "{BLOCKED}: an interrupted write left a journal seogo will not act on by itself ({}); {done}. If a file was changed: compare the backup in that folder with it, put into the file what you want to keep, then delete the folder; reads and memory entries go on meanwhile (`seogo check` lists it; see docs/write-guarantees.md)",
-            bad.join("; ")
-        ));
+        return Err(format!("{BLOCKED}: an interrupted write left a journal seogo will not act on by itself ({}); {done}{UNBLOCK}", bad.join("; ")));
     }
     Ok(out)
 }
@@ -1488,6 +1524,9 @@ fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
 /// What a journal folder stops. Memory entries are not in this list: they
 /// use their own per-owner lock and no journal (docs/write-guarantees.md).
 pub const BLOCKED: &str = "file writes are blocked (node, resource and wiki writes, event-log changes and `seogo commit`; memory entries are not)";
+
+/// How a person puts that right.
+pub(crate) const UNBLOCK: &str = ". If a file was changed: compare the backup in that folder with it, put into the file what you want to keep, then delete the folder; reads and memory entries go on meanwhile (`seogo check` lists it; see docs/write-guarantees.md)";
 
 /// What a folder in `.seogo/local/txn/` means for the next write.
 #[derive(Debug, Clone, PartialEq, Eq)]

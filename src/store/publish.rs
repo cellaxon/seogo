@@ -536,6 +536,18 @@ impl Workspace {
         lock(&self.waiting).clone()
     }
 
+    /// The same for a tool that reads files by path and needs no graph. Ask for
+    /// it before you look at the disk: a write leaves it only when it is there.
+    pub(crate) fn unsaved(&self) -> Arc<crate::waiting::Waiting> {
+        self.look_at_log();
+        let waiting = self.waiting();
+        if waiting.derived().next().is_some() {
+            // made from the graph; whoever reads such a file sees that there is none
+            let _ = self.snapshot();
+        }
+        waiting
+    }
+
     /// What the waiting writes change, for a load.
     pub(super) fn waiting_changes(&self) -> Changes {
         let waiting = lock(&self.waiting).clone();

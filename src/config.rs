@@ -38,6 +38,8 @@ pub struct Config {
     #[serde(default)]
     pub wiki: Option<WikiConfig>,
     #[serde(default)]
+    pub files: Option<FilesConfig>,
+    #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
     pub commit: CommitConfig,
@@ -166,6 +168,42 @@ pub struct ResourcesConfig {
     /// Largest file a `copy` resource may import (bytes, default 100 MiB).
     #[serde(default = "default_max_bytes")]
     pub max_bytes: u64,
+    /// Lists of files that something else keeps ([`crate::catalog`]).
+    #[serde(default)]
+    pub catalogs: Vec<Catalog>,
+}
+
+/// A JSON file that lists files, e.g. an index of photos.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Catalog {
+    /// The `kind` that `resource_list` takes for it.
+    pub name: String,
+    /// The JSON file, workspace-relative.
+    pub file: String,
+    /// Where its entries are, e.g. "people[].photos[]".
+    pub items: String,
+    /// Field with the path of the file (absolute or workspace-relative). All
+    /// fields may also be those of an object around the entry.
+    #[serde(default = "default_catalog_path")]
+    pub path: String,
+    /// Field with the node id of the owner; random picks take turns over the owners.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// Field with the text that belongs under the file.
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Other fields an answer shows and `where` takes.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Fields whose values have a second name: field -> key of the table
+    /// {value: name} at the top of the JSON file.
+    #[serde(default)]
+    pub names: std::collections::BTreeMap<String, String>,
+}
+
+fn default_catalog_path() -> String {
+    "path".into()
 }
 
 fn default_max_bytes() -> u64 {
@@ -333,6 +371,26 @@ fn default_stale() -> u64 {
 }
 fn default_page_type() -> String {
     "page".into()
+}
+
+fn default_max_file_mb() -> u64 {
+    2
+}
+
+/// Folders agents may read files from by path ([`crate::files`]).
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct FilesConfig {
+    /// Open folders, workspace-relative. Empty (default) = no file tool. They
+    /// go before `settings.exclude`: a root may lie in a folder named there.
+    #[serde(default)]
+    pub roots: Vec<String>,
+    /// Folders inside the roots that stay closed.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+    /// `file_find` does not look into larger files (MiB).
+    #[serde(default = "default_max_file_mb")]
+    pub max_file_mb: u64,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -1290,6 +1348,21 @@ impl Config {
             .collect();
         if let Some(w) = &self.wiki {
             w.validate()?;
+        }
+        if let Some(r) = &self.resources {
+            for (i, c) in r.catalogs.iter().enumerate() {
+                let what = format!("resources.catalogs {:?}", c.name);
+                if c.name.is_empty() || r.kinds.iter().any(|k| k.name == c.name) || r.catalogs[..i].iter().any(|o| o.name == c.name) {
+                    return Err(format!("{what}: the name must be there and not be used by another catalog or a kind"));
+                }
+                check_rel_dir(&format!("{what}: file {:?}", c.file), &c.file)?;
+                if !c.items.contains("[]") || c.items.split('.').any(|s| s.strip_suffix("[]").unwrap_or(s).contains(['[', ']'])) {
+                    return Err(format!("{what}: items {:?}: use keys and [] for each array, like \"people[].photos[]\"", c.items));
+                }
+            }
+        }
+        if let Some(f) = &self.files {
+            crate::files::validate(f)?;
         }
         crate::perms::validate(&self.permissions, &all)?;
         crate::bundle::check_wrap(&self.bundles)?;

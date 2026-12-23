@@ -335,14 +335,28 @@ fn a_merge_of_a_person_puts_saving_off() {
     let r = s.flush(&ws, PATIENCE);
     assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("a rebase is in progress"), "{r}");
     assert_eq!(text(root, "a.md").unwrap(), "4");
-    std::fs::remove_dir(root.join(".git/rebase-merge")).unwrap();
-    // what the message of a sync says: the server ends before the lock is deleted,
-    // and saves when it starts again
+    // the steps that the error names, done one after another as they stand there: a git
+    // was ended when it had changed one file
+    let git = |args: &[&str]| {
+        let id = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+        std::process::Command::new("git").args(id).args(args).current_dir(root).output().unwrap().status.success()
+    };
+    assert!(git(&["add", "a.md"]) && git(&["commit", "-q", "-m", "x"]));
     std::fs::write(&lock, "").unwrap();
+    // not before: it would be saved in between
+    std::fs::remove_dir(root.join(".git/rebase-merge")).unwrap();
+    std::fs::write(root.join("a.md"), "half").unwrap();
+    let e = s.flush(&ws, Duration::from_secs(4))["error"].as_str().unwrap().to_string();
+    let steps = ["git status", "stop the seogo servers", "delete that file", "put those files back", "start the servers again"];
+    let at: Vec<usize> = steps.iter().map(|p| e.find(p).unwrap_or_else(|| panic!("{p}: {e}"))).collect();
+    assert!(at.is_sorted(), "{e}");
     let begun = Instant::now();
     s.stop(&ws, PATIENCE);
     assert!(begun.elapsed() < Duration::from_secs(20) && accept_place::mark(root).unwrap().is_some());
+    assert!(!git(&["checkout", "--", "a.md"]), "git puts nothing back while its lock is there");
     std::fs::remove_file(&lock).unwrap();
+    assert_eq!(text(root, "a.md").unwrap(), "half", "nobody saves in between");
+    assert!(git(&["checkout", "--", "a.md"]));
     assert_eq!(text(root, "a.md").unwrap(), "4");
     let ws = open(root);
     let s = Saver::start(&ws, later(), true).unwrap();

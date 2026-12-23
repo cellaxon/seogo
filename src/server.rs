@@ -9,7 +9,7 @@
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::store::Workspace;
-use crate::{tools, wiki, write};
+use crate::{catalog, files, tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -116,9 +116,8 @@ macro_rules! write_req {
             /// Who is writing (person or agent name), recorded in the audit log.
             #[serde(default)]
             pub actor: Option<String>,
-            /// A number you choose for this write (8 to 128 letters, digits, `-`, `_`, `.`, `:`).
-            /// After a lost answer send the same request with the same number: it is not
-            /// written twice, you get the first answer. Use a new number for every new write.
+            /// A number you choose for this write. After a lost answer repeat the
+            /// same request with it: nothing is written twice.
             #[serde(default)]
             #[allow(dead_code)]
             pub request_id: Option<String>,
@@ -148,7 +147,7 @@ pub struct NodeGetReq {
     /// Type of the node(s): needed when an id or name is shared by several types.
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
-    /// Instead of ids: all nodes of `type` matching this filter (see node_query).
+    /// Instead of ids: all nodes of `type` matching this filter, e.g. {"status": "active", "team": {"in": ["01"]}}.
     #[serde(default)]
     pub filter: Option<Value>,
     /// Only these fields (then no doc list and no relations unless `docs` is given).
@@ -195,7 +194,7 @@ pub struct NodeSearchReq {
     pub text: String,
     #[serde(default, rename = "type")]
     pub ty: Option<String>,
-    /// Filter on the matching nodes (see node_query).
+    /// Filter on the matching nodes (as in node_get).
     #[serde(default)]
     pub filter: Option<Value>,
     #[serde(default)]
@@ -464,8 +463,15 @@ pub struct ResourceListReq {
     /// Owner node id or alias.
     #[serde(default)]
     pub id: Option<String>,
+    /// A kind of registered files, or the name of a catalog, e.g. of photos (workspace_types lists them).
     #[serde(default)]
     pub kind: Option<String>,
+    /// Catalogs: conditions on the fields, e.g. {"scene": "cafe", "team": {"contains": "Dev"}}.
+    #[serde(default, rename = "where")]
+    pub filter: Option<Value>,
+    /// Catalogs: this many files at random (1 to 20), not those picked lately.
+    #[serde(default)]
+    pub pick: Option<usize>,
     /// active (default), archived, purged or all.
     #[serde(default)]
     pub status: Option<String>,
@@ -647,11 +653,11 @@ pub fn error_json(message: &str) -> String {
     } else if has(&["timed out"]) {
         ("busy", "another write is running; retry shortly (the message names the lock file)")
     } else if has(&["matches several", "ambiguous", "did you mean"]) {
-        ("ambiguous", "give `type`, or use the exact id (node_search or node_query shows types and ids)")
+        ("ambiguous", "give `type`, or use the exact id (node_search shows types and ids)")
     } else if has(&["no page matches", "nothing matches", "not found", "has the id or alias", "no node", "unknown bundle", "unknown type", "unknown resource"])
         || m.starts_with("no ")
     {
-        ("not_found", "use node_search or node_query to find the exact id")
+        ("not_found", "use node_search to find the exact id")
     } else if has(&["disabled", "read_only", "read-only", "not configured", "is not writable"]) {
         ("unavailable", "this workspace does not allow it (see workspace_types and the config)")
     } else if has(&["verification failed"]) {
@@ -702,12 +708,27 @@ fn tool_error(message: &str) -> rmcp::model::CallToolResponse {
     rmcp::model::CallToolResult::error(vec![rmcp::model::ContentBlock::text(error_json(message))]).into()
 }
 
+/// Default `limit` of `resource_list`.
+pub(crate) const RESOURCES: usize = 200;
+
 /// Largest `limit` a list tool takes.
 pub const MAX_LIMIT: usize = 1000;
 
+/// Tools that still answer when they are called but are not listed any more:
+/// `node_get` does what they did. They stay until 0.5.0 at least.
+pub const UNLISTED: &[&str] = &["node_query", "resource_get"];
+
+/// The answer of such a tool, with what to call instead.
+fn unlisted(mut v: Value, tool: &str) -> Result<String, String> {
+    if let Some((_, new, how)) = crate::agents::TOOL_RENAMES.iter().find(|(old, ..)| *old == tool) {
+        v["deprecated"] = json!(format!("{tool} goes away in a later version; use {}", format!("{new} {how}").trim_end()));
+    }
+    ok(v)
+}
+
 /// A list limit: the default when absent, else 1 to [`MAX_LIMIT`] (0 would
 /// return the same `next` offset forever).
-fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
+pub(crate) fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
     match v {
         None => Ok(default),
         Some(n) if (1..=MAX_LIMIT).contains(&n) => Ok(n),
@@ -718,7 +739,7 @@ fn lim(v: Option<usize>, default: usize) -> Result<usize, String> {
 /// Keep `items` within offset/limit/max_bytes; add count, truncated and next.
 /// The first item is always kept so paging moves on; if it alone is over
 /// `max_bytes` the result says `item_over_max_bytes`.
-fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: usize, tool: &str) -> Value {
+pub(crate) fn page_list(mut v: Value, key: &str, offset: usize, limit: usize, max_bytes: usize, tool: &str) -> Value {
     let arr = v[key].as_array().cloned().unwrap_or_default();
     let more_known = arr.len();
     let mut items: Vec<Value> = arr.into_iter().skip(offset).take(limit).collect();
@@ -908,7 +929,8 @@ impl Seogo {
     /// Every tool this seogo serves (before any role hides some), sorted.
     /// The one source of the current tool names (see `agents`).
     pub fn tool_names() -> Vec<String> {
-        let mut names: Vec<String> = Self::tool_router().list_all().into_iter().map(|t| t.name.to_string()).collect();
+        let mut names: Vec<String> =
+            Self::tool_router().list_all().into_iter().map(|t| t.name.to_string()).filter(|n| !UNLISTED.contains(&n.as_str())).collect();
         names.sort();
         names
     }
@@ -1003,6 +1025,7 @@ impl Seogo {
             "resource" => cfg.resources.is_some() && (!write_tool || cfg.write.enabled),
             "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (w.any_writable() && cfg.write.enabled)),
             "node" => !write_tool || cfg.write.enabled,
+            "file" => cfg.files.as_ref().is_some_and(|f| !f.roots.is_empty()),
             // where every answered write is in the files there is nothing to save
             _ if name == crate::saver::FLUSH => self.ws.saver().is_some() || self.ws.starts_later().is_some(),
             _ if name == crate::resolve::TOOL => {
@@ -1108,12 +1131,30 @@ impl Seogo {
         ok(page_list(v, "nodes", offset, limit, max, "node_get"))
     }
 
+    #[tool(
+        description = "Find files in the open folders by name, or every line in them with a text (to look something up). `total` counts all hits; `skipped` names open files that were not looked at. Links and closed names are not mentioned.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn file_find(&self, Parameters(r): Parameters<files::FileFindReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        ok(files::find(&self.ws, &r, DEFAULT_MAX_BYTES, files::FIND_TIME).map_err(|e| e.to_string())?)
+    }
+
+    #[tool(
+        description = "Read workspace files by path (to look something up; to edit a file, read it with your own tool): whole, some lines, one section, or the headings. Long texts come in parts.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn file_read(&self, Parameters(r): Parameters<files::FileReadReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        ok(files::read(&self.ws, &r, DEFAULT_MAX_BYTES).map_err(|e| e.to_string())?)
+    }
+
     #[tool(description = "Nodes of a type matching a filter.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     fn node_query(&self, Parameters(r): Parameters<NodeQueryReq>) -> Result<String, String> {
         self.read(Some(&r.ty)).map_err(fail)?;
         let (offset, limit) = (r.offset.unwrap_or(0), lim(r.limit, 100).map_err(fail)?);
         let v = tools::query(&self.ws, &r.ty, r.filter.as_ref(), &r.fields, offset.saturating_add(limit).saturating_add(1)).map_err(fail)?;
-        ok(page_list(v, "nodes", offset, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_query"))
+        unlisted(page_list(v, "nodes", offset, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "node_query"), "node_query")
     }
 
     #[tool(
@@ -1372,14 +1413,17 @@ impl Seogo {
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        let v = write::resource_list(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref()).map_err(fail)?;
-        ok(page_list(v, "resources", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
+        let v = match catalog::of(&self.ws, &r).map_err(fail)? {
+            Some(v) => v,
+            None => write::resource_list(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref()).map_err(fail)?,
+        };
+        ok(page_list(v, "resources", r.offset.unwrap_or(0), lim(r.limit, RESOURCES).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
     }
 
     #[tool(description = "One resource with hash verification.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
     fn resource_get(&self, Parameters(r): Parameters<IdReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        ok(write::resource_get(&self.ws, &r.id).map_err(fail)?)
+        unlisted(write::resource_get(&self.ws, &r.id).map_err(fail)?, "resource_get")
     }
 
     #[tool(
@@ -1688,6 +1732,8 @@ impl Seogo {
             Err(e) => return Ok(tool_error(&e)),
         };
         let read_only = self.tool_router.get(&name).and_then(|t| t.annotations.as_ref()).and_then(|a| a.read_only_hint) == Some(true);
+        // these look at the files themselves, not at the graph: no change waits for them
+        let on_disk = name.starts_with("file_");
         let read_bound = bound.clone();
         if let Some((room, token)) = bound
             && !read_only
@@ -1724,7 +1770,7 @@ impl Seogo {
             let who = read_bound.map(|(room, token)| Who { room: Some(room), room_token: Some(token), actor: None });
             READ_WHO.with(|w| *w.borrow_mut() = who);
             // a lookup may run again, see below
-            let again = read_only.then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
+            let again = (read_only && !on_disk).then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
             let r = match worker_gate {
                 Some(g) => crate::accept::within(g, || this.write_once(request, context, &handle)),
                 None => handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context))),
@@ -1768,7 +1814,7 @@ impl Seogo {
                 let text = res.content[0].as_text().map(|t| t.text.clone()).unwrap_or_default();
                 Ok(tool_error(&format!("invalid arguments: {}", text.trim_start_matches("failed to deserialize parameters:").trim())))
             }
-            Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if read_only || is_not_found_result(&res) => {
+            Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if !on_disk && (read_only || is_not_found_result(&res)) => {
                 Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res)))
             }
             Ok(r) => r,
@@ -1876,7 +1922,8 @@ impl ServerHandler for Seogo {
     ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
         rmcp::handler::server::common::reject_cursor(request.as_ref())?;
         let role = self.bound_role(&context.extensions);
-        let tools: Vec<rmcp::model::Tool> = self.tool_router.list_all().into_iter().filter(|t| self.visible(&t.name, role.as_deref())).collect();
+        let tools: Vec<rmcp::model::Tool> =
+            self.tool_router.list_all().into_iter().filter(|t| !UNLISTED.contains(&t.name.as_ref()) && self.visible(&t.name, role.as_deref())).collect();
         Ok(rmcp::model::ListToolsResult { tools, ..Default::default() })
     }
 
@@ -1929,6 +1976,7 @@ pub(crate) fn running(ws: &Workspace) -> Running {
         let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path) else { return Running::No };
         // shared, so that two commands that look do not take each other for a server
         if f.try_lock_shared().is_ok() {
+            drop(crate::txn::Locked::of(f));
             return Running::No;
         }
         let info: Value = std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);

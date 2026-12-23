@@ -63,6 +63,11 @@ impl Waiting {
         self.files.contains_key(path)
     }
 
+    /// When the last write that waits for this file was answered.
+    pub fn last(&self, path: &str) -> Option<&str> {
+        self.files.get(path)?.last().map(|(w, _)| w.at.as_str())
+    }
+
     fn steps(&self, path: &str) -> impl DoubleEndedIterator<Item = (&str, &FileOp)> {
         self.files.get(path).into_iter().flatten().map(|(w, i)| (w.op.as_str(), &w.files[*i]))
     }

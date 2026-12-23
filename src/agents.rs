@@ -41,7 +41,9 @@ pub const TOOL_RENAMES: &[(&str, &str, &str)] = &[
     ("list_types", "workspace_types", ""),
     ("get", "node_get", ""),
     ("get_many", "node_get", "with ids"),
-    ("query", "node_query", ""),
+    ("query", "node_get", "with type and filter"),
+    ("node_query", "node_get", "with type and filter"),
+    ("resource_get", "node_get", "with id"),
     ("search", "node_search", ""),
     ("related", "node_related", ""),
     ("bundle", "context_bundle", ""),
@@ -51,7 +53,7 @@ pub const TOOL_RENAMES: &[(&str, &str, &str)] = &[
 ];
 
 /// Prefixes of tool names: an unknown name with one of them is reported.
-const TOOL_FAMILIES: &[&str] = &["workspace_", "node_", "context_", "memory_", "resource_", "wiki_"];
+const TOOL_FAMILIES: &[&str] = &["workspace_", "node_", "context_", "memory_", "resource_", "wiki_", "file_"];
 
 static BEGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!-- seogo:agents begin id=([a-z0-9-]+) v=([0-9]+)(?: sha=([0-9a-f]+))? -->\s*$").unwrap());
 static END: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^<!-- seogo:agents end id=([a-z0-9-]+) -->\s*$").unwrap());

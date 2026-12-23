@@ -451,6 +451,40 @@ programs running as the same OS user.
 | `node_type` | string | `"resource"` | Type name of resource nodes. |
 | `import_roots` | array of strings | `[]` | Folders outside the workspace that `copy` resources may read from (variables expanded). Empty: sources must be inside the workspace. A source must not be a symlink itself and must resolve to a file inside the workspace or one of these folders; relative sources may not pass through any symlink. Files in protected paths (`.git`, `.seogo`, the config file, `[write] protected`) are never copied. |
 | `max_bytes` | integer | `104857600` (100 MiB) | Largest file a `copy` resource may import. |
+| `catalogs` | array of tables | `[]` | Lists of files that something else keeps, see below. |
+
+`[[resources.catalogs]]`: a JSON file that lists files, e.g. an index of photos a script writes. `resource_list`
+with `kind` = the name of the catalog finds entries (`where`) and picks some at random (`pick`), so
+the files need no entry in the registry. The JSON file is read on every call and never written; answers
+hold paths, not contents. A catalog is separate from `[files]`: a listed file in a folder that `files.exclude`
+closes is shown with its path too. Picked files (no videos, 20 MiB together) are read once in the background, so
+the client opens them from memory.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `name` | string | required | The `kind` for `resource_list`. Not the name of a resource kind. |
+| `file` | string | required | The JSON file, workspace-relative. |
+| `items` | string | required | Where the entries are: keys joined with `.`, `[]` for each array, e.g. `"people[].photos[]"`. |
+| `path` | string | `"path"` | Field with the path of the file: absolute or workspace-relative. A file outside the workspace is not picked. |
+| `owner` | string | none | Field with the node id of the owner. Allows `id` in `resource_list`; picks take turns over the owners. |
+| `label` | string | none | Field with the text that belongs under the file. |
+| `fields` | array of strings | `[]` | Other fields an answer shows. `where` takes `path`, `owner`, `label` and these, and refuses a field that is not named here. |
+| `names` | table | none | Field = key of a table `{value: other name}` at the top of the JSON file; `where` then takes both names. |
+
+A field is looked up in the entry first, then in the objects around it. `seogo check` warns when the list cannot be
+read, has nothing at `items`, or has no entry with a field that is named here. `[resources]` needs its `registry` also
+when only catalogs are used; the file need not exist. `workspace_types` tells agents the names of the catalogs.
+
+```toml
+[[resources.catalogs]]
+name = "photo"
+file = "photos/index.json"        # {"scenes": {"cafe": "Café"}, "people": [{"id": "0001", "tag": "Ada", "photos": [{"path": "...", "scene": "cafe"}]}]}
+items = "people[].photos[]"
+owner = "id"
+label = "tag"
+fields = ["scene"]
+names = { scene = "scenes" }
+```
 
 `kinds` entries:
 
@@ -543,6 +577,36 @@ keeping its file name unless `slug` is given; it takes `expect_sha`,
 refuses read-only areas, rewrites the wiki and Markdown links that reach
 the page (and the moved page's own relative links), regenerates the index
 and logs `move ... from <old path> (by <actor>, room <room>)`.
+
+### `[files]`
+
+Folders whose files agents may find with `file_find` and read by path with `file_read`. Without it the
+tools are not listed.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `roots` | array of folders | `[]` | Open folders, relative to the workspace, e.g. `["docs", "wiki"]`. No glob, not the workspace itself. A root may lie in a folder that `settings.exclude` names; below a root those names stay closed. |
+| `exclude` | array of folders | `[]` | Folders inside the roots that stay closed. |
+| `max_file_mb` | 1 to 16 | `2` | `file_find` does not look into larger files; it names them in `skipped`. |
+
+`seogo check` warns about a root that does not exist or is a link, and about an `exclude` that closes nothing, e.g.
+because its name is not written correctly.
+
+Never read or shown, whatever the settings say, because of their name (upper and lower case are the same; a copy like
+`server.key.bak` counts as the file):
+
+- links; folders and files named `.git`, `.seogo`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `secrets`, `.secrets` or `credentials`;
+- `.env*`, `*.env`, `*.tfstate`, `rooms.toml`, `.docker/config.json`, and what holds logins: `.npmrc`, `.pypirc`, `.netrc`,
+  `.pgpass`, `.htpasswd`, `.git-credentials`;
+- key files: `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.p8`, `*.ppk`, `*.jks`, `*.keystore`, `*.kdbx`, `*.asc`, `id_rsa*` and the like;
+- files with `token`, `credential`, `secret`, `password` or `service-account` anywhere in their name, unless they are
+  documents (`.md`, `.rst`, `.adoc`, `.html`). This also closes a harmless `tokenizer.json`; give it another name to open it.
+
+Where writes are [answered first](write-guarantees.md#writes-that-are-answered-first), a file is shown with those that are not
+in it yet and has `unsaved: true`.
+
+A name is no proof: a key in a file with another name is open, so do not open a folder that holds keys. Texts over
+16 MiB are not read. One answer holds at most 1 MiB, also with `max_bytes: 0`; the rest comes with `next`.
 
 ### `[server]`
 

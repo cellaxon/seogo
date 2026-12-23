@@ -157,6 +157,9 @@ log = "wiki/log.md"
 read_only = false
 roots = ["wiki/index.md"]
 
+[files]
+roots = ["docs"]
+
 [permissions]
 default_role = "member"
 require_room = true

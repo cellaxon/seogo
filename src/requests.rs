@@ -124,7 +124,7 @@ pub enum Start {
 /// The right to do one numbered write. Dropped without [`Ticket::finish`] (a
 /// panic) it leaves the request open, as a stopped process does.
 pub struct Ticket {
-    file: std::fs::File,
+    file: txn::Locked,
     id: String,
     /// The day of the first try, for an entry without a date.
     pub date: String,
@@ -311,7 +311,7 @@ fn folder(root: &Path) -> Result<PathBuf, String> {
 
 /// Open and lock one number's file. A server's request gives up before its
 /// time limit; other commands wait as long as they do for any lock.
-fn lock(path: &Path) -> Result<std::fs::File, String> {
+fn lock(path: &Path) -> Result<txn::Locked, String> {
     let until = accept::look_until(0.8).unwrap_or_else(|| Instant::now() + txn::LOCK_TIMEOUT);
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true).create(true).truncate(false);
@@ -320,7 +320,7 @@ fn lock(path: &Path) -> Result<std::fs::File, String> {
     let f = o.open(path).map_err(|e| not_recorded(path, e))?;
     loop {
         match f.try_lock() {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(txn::Locked::of(f)),
             Err(std::fs::TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err("timed out: the first request with this request_id is still running; send it again with the same number to get its answer".into());
@@ -345,6 +345,7 @@ fn prune(dir: &Path, keep: Duration) {
             && let Ok(f) = std::fs::OpenOptions::new().write(true).open(&p)
             && f.try_lock().is_ok()
         {
+            let _mine = txn::Locked::of(f);
             let _ = std::fs::remove_file(&p);
         }
     }

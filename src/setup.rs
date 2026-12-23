@@ -1144,7 +1144,7 @@ fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
             item(
                 "git locks",
                 "warn",
-                format!("left by a git that was ended? Nobody can commit while they are there: {names}. seogo does not touch them; when no git is running, delete them"),
+                format!("left by a git that was ended? Nobody can commit while they are there: {names}. seogo does not touch them. When no git is running, look at `git status`. If it shows changes that nobody made: stop the seogo servers of this workspace, delete the locks, put those files back, start the servers again. If not: delete them"),
             )
         }
         Ok(l) if l.own > 0 => item(

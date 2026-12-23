@@ -88,6 +88,11 @@ Added in 0.4.0, in development (0.3.1 refuses them):
 | `[accept]` | local config (per PC, outside the workspace) | no |
 | `on_conflict` in `[hooks]` | local config (per PC, outside the workspace) | no |
 | `workspace_flush`, `write_resolve` | MCP tools | n/a |
+| `[files]` | `seogo.toml` | yes |
+| `file_find`, `file_read` | MCP tools | n/a |
+| `[[resources.catalogs]]` | `seogo.toml` | yes |
+| `where`, `pick` in `resource_list` | MCP tool arguments | n/a |
+| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
