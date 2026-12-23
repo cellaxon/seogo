@@ -395,6 +395,97 @@ fn missing_folders(root: &std::path::Path, w: &crate::config::WikiConfig) -> Vec
         .collect()
 }
 
+/// Whether a folder has a file seogo could have been meant to read. A
+/// placeholder that only keeps an empty folder in git (`.gitkeep`, a README)
+/// does not count.
+fn holds_files(dir: &std::path::Path, exclude: &[String]) -> bool {
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                if !exclude.contains(&name) {
+                    stack.push(e.path());
+                }
+            } else if !name.starts_with('.') && !name.to_ascii_lowercase().starts_with("readme") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Types (and the wiki) with a source that gave nothing, and where seogo
+/// looked: a folder with another name, or files the pattern does not match,
+/// would otherwise look like a workspace without problems. A place that is
+/// there and empty is left empty on purpose, so it is named only when
+/// nothing was read at all.
+fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<String> {
+    use crate::config::SourceDef;
+    let wiki = cfg.wiki.as_ref();
+    let nothing = cfg.types.iter().map(|t| &t.name).chain(wiki.map(|w| &w.node_type)).all(|t| g.of_type(t).next().is_none());
+    let globs = |list: Vec<String>, what: &str, say_missing: bool| -> Vec<String> {
+        let place = |p: String| {
+            let base = crate::util::glob_base(&p);
+            let dir = root.join(&base);
+            if !dir.is_dir() {
+                say_missing.then(|| format!("{p:?} (there is no folder {base:?})"))
+            } else if holds_files(&dir, &cfg.settings.exclude) {
+                Some(format!("{p:?} (no {what} there fits)"))
+            } else {
+                nothing.then(|| format!("{p:?} (no {what} there)"))
+            }
+        };
+        list.into_iter().filter_map(place).collect()
+    };
+    let file = |p: &str, what: &str| -> Vec<String> {
+        let empty = crate::util::read_text(&root.join(p)).is_ok_and(|t| t.trim().is_empty());
+        if empty && !nothing { Vec::new() } else { vec![format!("{p:?} (no {what} in it)")] }
+    };
+    let mut out = Vec::new();
+    for t in &cfg.types {
+        let places: Vec<String> = g
+            .unread
+            .iter()
+            .filter(|(ty, _)| *ty == t.name)
+            .flat_map(|(_, i)| match &t.sources[*i] {
+                SourceDef::Files { pattern, .. } => globs(pattern.list(), "file", true),
+                SourceDef::Dirs { pattern, .. } => globs(pattern.list(), "folder", true),
+                SourceDef::Records { path, filter: Some(_), .. } => file(path, "record that passes `where`"),
+                // without a filter only an empty list has no record
+                SourceDef::Records { path, .. } => {
+                    if nothing {
+                        file(path, "record")
+                    } else {
+                        Vec::new()
+                    }
+                }
+                SourceDef::Sections { path, levels } => {
+                    file(path, &format!("heading of level {}", levels.iter().map(usize::to_string).collect::<Vec<_>>().join(" or ")))
+                }
+                SourceDef::Events(ev) => file(&ev.path, "record"),
+                SourceDef::Inline { .. } => Vec::new(),
+            })
+            .collect();
+        if !places.is_empty() {
+            out.push(format!(
+                "type {:?}: nothing was read from {}; correct the source in the config, or put the files there (paths are relative to {})",
+                t.name,
+                places.join(", "),
+                crate::util::display_path(root)
+            ));
+        }
+    }
+    // a folder of the wiki that is missing has its own warning
+    if let Some(w) = wiki.filter(|w| g.of_type(&w.node_type).next().is_none()) {
+        let places = globs(w.pages.list(), "file", false);
+        if !places.is_empty() {
+            out.push(format!("wiki: no page was read from {}; correct wiki.pages, or put the pages there", places.join(", ")));
+        }
+    }
+    out
+}
+
 pub fn check(ws: &Workspace) -> Result<Value, String> {
     // a check looks at the files as they are now, not at a snapshot a watcher
     // has not updated yet
@@ -435,6 +526,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     let mut warnings = g.warnings.clone();
     warnings.extend(large.iter().cloned());
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
+    warnings.extend(unread_sources(&ws.root, &s.cfg, g));
     let local = crate::local::path(&ws.root);
     if s.cfg.schema_version.is_none() {
         warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));
