@@ -647,3 +647,25 @@ fn a_load_remembers_the_entries_it_read() {
     assert_eq!(texts(s.all().unwrap()), ["ten"]);
     assert_eq!(texts(store().all().unwrap()), ["ten"]);
 }
+
+/// Two changes within the same tick of the clock leave the same time and size:
+/// what changed a moment ago is read again, and is not kept.
+#[test]
+fn a_file_that_has_just_changed_is_read_again() {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc("markdown", d.path(), false);
+    let m = s.add("p1", "first", &[], None, "test").unwrap();
+    let path = d.path().join("m/p1").join(format!("{}.md", m.id));
+    let texts = |s: &MemoryService| -> Vec<String> {
+        let mut t: Vec<String> = s.list(Some("p1"), &ListFilter::default()).unwrap().into_iter().map(|m| m.text).collect();
+        t.extend(s.backend.all().unwrap().into_iter().map(|m| m.text));
+        t
+    };
+    let before = std::fs::read_to_string(&path).unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(texts(&s), ["first", "first"]);
+    // same length, same time
+    std::fs::write(&path, before.replace("first", "other")).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    assert_eq!(texts(&s), ["other", "other"]);
+}

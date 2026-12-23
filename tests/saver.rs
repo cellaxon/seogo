@@ -275,6 +275,42 @@ fn a_write_nobody_looks_after_is_not_written_past() {
 }
 
 #[test]
+fn what_could_not_be_recorded_is_not_answered_as_done() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    let log = s.mark.log.clone();
+    for point in ["log_write", "log_sync"] {
+        fault::set_in(point, &log);
+        let e = s.accept(s.number(), write("1", vec![put("a.md", None, "a")])).unwrap_err();
+        assert!(matches!(&e, No::Refused(e) if e.contains("accept_log_full")), "{point}: {e:?}");
+        assert_eq!((ws.read_file("a.md").unwrap(), repeated(&ws, "1")), (None, None), "{point}");
+        assert_eq!(s.status(root)["waiting"], 0);
+    }
+    s.accept(s.number(), write("2", vec![put("a.md", None, "a")])).unwrap();
+
+    // it cannot be taken back either: nobody says that it was done or was not,
+    // until the log is read again
+    fault::set_in("log_sync", &log);
+    fault::set_in("log_undo", &log);
+    let e = s.accept(s.number(), write("3", vec![put("b.md", None, "b")])).unwrap_err();
+    assert!(matches!(e, No::Unknown(_)), "{e:?}");
+    wait_for("answer after the log was read again", || repeated(&ws, "3").is_some());
+    // what was read may have been in memory only: it is written once more
+    let lines = |op: &str| {
+        let all = std::fs::read_dir(&log).unwrap().filter_map(|e| std::fs::read_to_string(e.unwrap().path()).ok()).collect::<String>();
+        all.matches(&format!("\"kind\":\"accept\",\"op\":\"{op}\"")).count()
+    };
+    assert_eq!((lines("2"), lines("3")), (1, 2));
+    assert_eq!(read(&log).unwrap().writes.len(), 2);
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    s.stop(&ws, PATIENCE);
+    assert_eq!((ops(root), text(root, "b.md").unwrap()), (vec!["2".to_string(), "3".to_string()], "b".to_string()));
+}
+
+#[test]
 fn nothing_goes_on_without_a_log_that_is_not_there() {
     common::isolate_state();
     let d = tempfile::tempdir().unwrap();

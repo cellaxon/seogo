@@ -149,7 +149,8 @@ nothing is `saved` when the file says so already, and `accepted` while the first
 - **An answered write is not lost and not saved twice,** wherever the process is killed. The order is:
   the audit entries (they name the write, `op`), the files, the answer for the request
   number, the note in the accept log that it is done; each is on disk before the next one
-  starts. Whoever finds the log after a crash looks in the audit log which writes are in the files already.
+  starts. Whoever finds the log after a crash looks in the audit log which writes are in the files already. (Without the audit
+  log, when somebody removed it after a kill in that moment, a line of the wiki log or of a resource may be added twice; whole files are compared.)
 - **A power failure:** other than with writes that are answered when they are made, names are flushed too, not only texts. A test
   replays what a disk can hold after a failure at any call of a server (`tests/power.rs`): with the rules of Linux, and
   with those that NTFS is said to have. **It was never tried with a real power failure (not verified),** and a disk that says it
@@ -207,6 +208,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   `/health` and `seogo commit` mention it until somebody has looked at the copy and removed it.
 - **When the workspace cannot be loaded** (a file is no text, for example), nodes and resources wait, because nobody can tell
   whether another PC used the same number. The reason is in `/health` and `seogo doctor`; pages and memory entries are saved.
+- **A failed rollback** ([below](#what-is-not-guaranteed)) holds up everything that waits, memory entries too: they are saved the same way as the rest.
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
   `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.
@@ -356,7 +358,8 @@ same owner, date and text.
   on every transaction write (node, resource and wiki writes, event-log
   changes), `seogo commit` and each server start stop with an error naming
   the folder, until a person resolves it; reads keep working. Memory entries
-  are not blocked: they use no journal (see below). If several
+  are not blocked: they use no journal (see below). (With writes that are
+  answered first they are answered, and saved when it is resolved.) If several
   journals were waiting, the error also lists the ones that were finished
   before it stopped. To resolve it: `seogo check` and `seogo doctor` list the
   folders in `.seogo/local/txn/` and say which need a person (a finished

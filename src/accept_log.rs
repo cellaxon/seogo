@@ -306,6 +306,10 @@ fn read_all(dir: &Path) -> std::io::Result<Result<(Contents, Segments), String>>
             let (when, ops, archive) = match e {
                 Entry::Accept(write) => {
                     open.entry(n).or_default().insert(write.op.clone());
+                    if at.contains_key(&write.op) {
+                        // put in the log once more ([`Log::again`])
+                        continue;
+                    }
                     at.insert(write.op.clone(), out.writes.len());
                     out.writes.push(Logged { write: *write, done: None });
                     continue;
@@ -458,6 +462,10 @@ impl Log {
         if marked {
             contents = contents.whole(dir)?;
         }
+        // a process that was killed may not have come to flush what is read here
+        for (n, _) in segments.iter().filter(|(_, open)| !open.is_empty()) {
+            txn::sync_file(&segment_path(dir, *n))?;
+        }
         for (path, _) in &contents.damaged {
             let bytes = std::fs::read(path).map_err(|e| err(path, e))?;
             let copies = dir.join("damaged");
@@ -491,9 +499,9 @@ impl Log {
         let text: String = entries.iter().map(line).collect();
         let n = self.segment().map_err(Refused::Clean)?;
         let (file, path, len) = self.current.as_mut().expect("segment() opened one");
-        if let Err(e) = write(file, text.as_bytes()) {
+        if let Err(e) = write(file, path, text.as_bytes()) {
             let e = err(path, e);
-            let undone = undo(file, *len);
+            let undone = undo(file, path, *len);
             // never append behind a failure
             self.current = None;
             return Err(match undone {
@@ -520,6 +528,12 @@ impl Log {
         if let Some(s) = self.segments.values_mut().next() {
             s.extend(ops.iter().cloned());
         }
+    }
+
+    /// Append writes that were read from this log, but by a process that had seen
+    /// a flush of them fail: they may be nowhere but in memory.
+    pub(crate) fn again(&mut self, writes: &[Accept]) -> Result<(), Refused> {
+        if writes.is_empty() { Ok(()) } else { self.append(&writes.iter().map(|w| Entry::Accept(Box::new(w.clone()))).collect::<Vec<_>>()) }
     }
 
     /// The segment to append to; a new one when there is none or it is full.
@@ -569,20 +583,20 @@ impl Log {
     }
 }
 
-fn write(file: &mut File, bytes: &[u8]) -> std::io::Result<()> {
+fn write(file: &mut File, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let injected = || std::io::Error::other("injected failure");
-    if fault::hit("log_write") || fault::dies_at("log_half") {
+    if fault::hit_at("log_write", path) || fault::dies_at("log_half") {
         file.write_all(&bytes[..bytes.len() / 2])?;
         fault::run("log_half");
         return Err(injected());
     }
     file.write_all(bytes)?;
-    if fault::hit("log_sync") { Err(injected()) } else { file.sync_data() }
+    if fault::hit_at("log_sync", path) { Err(injected()) } else { file.sync_data() }
 }
 
 /// Take back an append that failed.
-fn undo(file: &File, len: u64) -> std::io::Result<()> {
-    if fault::hit("log_undo") {
+fn undo(file: &File, path: &Path, len: u64) -> std::io::Result<()> {
+    if fault::hit_at("log_undo", path) {
         return Err(std::io::Error::other("injected failure"));
     }
     file.set_len(len)?;
