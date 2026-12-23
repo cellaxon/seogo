@@ -452,6 +452,80 @@ fn commit_skips_files_a_person_changed_between_two_seogo_writes() {
     assert!(r["skipped"].as_array().unwrap().is_empty(), "{r}");
 }
 
+/// Once a person has committed a page, their edits from before are no reason to
+/// leave out what seogo writes to it later, also when no `seogo commit` ran in
+/// between, and also with the notes of an older version. Edits they have not
+/// committed still are.
+#[test]
+fn a_page_is_committed_again_after_the_person_committed_it() {
+    let page = "people/0001-ada/NOTES.md";
+    let old_notes = |fx: &common::Fx| {
+        let mut st: serde_json::Value = serde_json::from_str(&fx.read(".seogo/local/commit-state.json")).unwrap();
+        for v in st["pending"].as_object_mut().unwrap().values_mut() {
+            v.as_object_mut().unwrap().remove("starts");
+        }
+        fx.write(".seogo/local/commit-state.json", &st.to_string());
+    };
+    // the person's edit is there before seogo's first write, or between two
+    for between in [false, true] {
+        for older in [false, true] {
+            let fx = common::fixture();
+            git_repo(&fx);
+            let run = || write::commit(&fx.ws, false).unwrap();
+            let skipped = |why: &str| {
+                let r = run();
+                assert!(r["commit"].is_null() && r["skipped"][0]["path"] == page, "{why}: {r}");
+            };
+            if between {
+                notes(&fx, "0001", "one\n");
+            }
+            fx.write(page, "one\nmine\n");
+            notes(&fx, "0001", "one\nmine\ntwo\n");
+            skipped("the person's edit is not committed");
+            if older {
+                old_notes(&fx);
+            }
+            git(fx.root(), &["commit", "-q", "-m", "by hand", "--", page]);
+            notes(&fx, "0001", "one\nmine\ntwo\nthree\n");
+            notes(&fx, "0001", "one\nmine\ntwo\nthree\nfour\n");
+            let r = run();
+            assert_eq!((&r["files"], &r["skipped"]), (&serde_json::json!([page]), &serde_json::json!([])), "{r}");
+            let d = git(fx.root(), &["show", "--format=", "HEAD"]);
+            assert!(d.contains("+three") && d.contains("+four") && !d.contains("+mine"), "{d}");
+            // and again: a new edit, committed only in part
+            fx.write(page, "one\nmine\ntwo\nthree\nfour\nprivate\n");
+            notes(&fx, "0001", "one\nmine\ntwo\nthree\nfour\nprivate\nfive\n");
+            skipped("a new edit");
+            let now = fx.read(page);
+            fx.write(page, "one\nmine\ntwo\nthree\nfour\nfive\n");
+            git(fx.root(), &["commit", "-q", "-m", "a part", "--", page]);
+            fx.write(page, &now);
+            notes(&fx, "0001", &(now + "six\n"));
+            skipped("their line is not in HEAD");
+            assert!(!git(fx.root(), &["log", "-p"]).contains("private"));
+        }
+    }
+}
+
+/// The person commits what they had staged, while seogo wrote on: HEAD is what
+/// one of the writes that already were left out started from.
+#[test]
+fn a_page_is_committed_after_the_person_committed_an_earlier_state() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let page = "people/0001-ada/NOTES.md";
+    fx.write(page, "mine\n");
+    notes(&fx, "0001", "mine\none\n");
+    git(fx.root(), &["add", page]);
+    notes(&fx, "0001", "mine\none\ntwo\n");
+    assert_eq!(write::commit(&fx.ws, false).unwrap()["skipped"][0]["path"], page);
+    git(fx.root(), &["commit", "-q", "-m", "by hand"]);
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([page]), "{r}");
+    let d = git(fx.root(), &["show", "--format=", "HEAD"]);
+    assert!(d.contains("+two") && !d.contains("+mine") && !d.contains("+one"), "{d}");
+}
+
 /// H5: different content staged in the real index for a seogo file is
 /// neither committed nor thrown away by the index reset.
 #[test]

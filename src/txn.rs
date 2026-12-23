@@ -73,7 +73,7 @@ impl Files for PathBuf {
 
 impl Files for crate::store::Workspace {
     fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
-        self.read_file(rel)
+        crate::accept::read(self, rel)
     }
 }
 
@@ -315,7 +315,7 @@ impl Plan {
         if self.changed().is_empty() {
             return Ok(json!({"changed": []}));
         }
-        let _lock = write_lock(ctx.root)?;
+        let _lock = lock_when_free(ctx.root, self, None, || write_lock(ctx.root))?;
         // a journal that cannot be finished blocks every write
         recover_locked(ctx.root, ctx.audit_log, ctx.protected)?;
         self.apply_locked(ctx, verify)
@@ -350,11 +350,19 @@ impl Plan {
                 return Err(format!("{} is inside protected path {p}", f.rel));
             }
         }
+        // an earlier write whose files are not back yet must not be built on
+        for rel in not_undone(ctx.root) {
+            if changed.iter().any(|f| f.rel.to_lowercase() == rel.to_lowercase()) {
+                return Err(format!(
+                    "{rel} {HELD}, so an earlier write to it is not undone yet; close it there, then send the request again; nothing was written"
+                ));
+            }
+        }
         // conflict check
         for f in &changed {
             let now = Self::read(ctx.root, &f.rel)?;
             if now != f.before {
-                return Err(format!("conflict: {} changed since it was read; nothing written", f.rel));
+                return Err(changed_meanwhile(&f.rel));
             }
         }
         // folders this transaction creates (removed again on failure)
@@ -384,6 +392,8 @@ impl Plan {
                     tmp: f.after.as_ref().map(|_| tmp_name(&f.rel, &stamp, n)),
                     backup: f.before.as_ref().map(|_| n.to_string()),
                     after: f.after.as_ref().map(|a| sha256(a)),
+                    settled: false,
+                    stuck: None,
                 })
                 .collect(),
             new_dirs: new_dirs.iter().filter_map(|d| d.strip_prefix(ctx.root).ok()).map(|d| d.to_string_lossy().replace('\\', "/")).collect(),
@@ -417,6 +427,11 @@ impl Plan {
                 return abort(&journal, format!("backup of {}: {e}", f.rel));
             }
         }
+        // opened by another program since [`lock_when_free`] looked? Rare, and the
+        // last moment to stop with nothing to take back
+        if let Err(e) = wait_free(ctx.root, self, BUSY) {
+            return abort(&journal, e);
+        }
         // audit first: if the log cannot be written nothing changes
         let files: Vec<Value> = changed
             .iter()
@@ -424,7 +439,7 @@ impl Plan {
             .collect();
         if let Err(e) = append_audits(ctx.root, ctx.audit_log, &entries(&stamp, &files), lasting) {
             // some of several entries may be there, also after a failed flush
-            return match lasting.then(|| unaudit(ctx.root, ctx.audit_log, &stamp)) {
+            return match lasting.then(|| unaudit(ctx.root, ctx.audit_log, &stamp, &never(&stamp))) {
                 None | Some(Ok(())) => abort(&journal, e),
                 Some(Err(u)) => Err(format!("{e}; {u}")),
             };
@@ -442,17 +457,13 @@ impl Plan {
         }
         // commit: one atomic rename (or remove) per file
         let mut failure: Option<String> = None;
-        for jf in &journal.files {
-            // checked again right before use: a folder may have become a link
-            let r = match safe_path(ctx.root, &jf.path) {
-                Err(e) => Err(std::io::Error::other(e)),
-                Ok(path) => match &jf.tmp {
-                    Some(t) => std::fs::rename(ctx.root.join(t), &path),
-                    None => std::fs::remove_file(&path),
-                },
-            };
-            if let Err(e) = r {
-                failure = Some(format!("{}: {e}", jf.path));
+        let until = std::time::Instant::now() + BUSY;
+        for (n, f) in changed.iter().enumerate() {
+            fault::run("txn_replace");
+            if let Err(e) = replace(ctx.root, f, journal.files[n].tmp.as_deref(), until) {
+                failure = Some(e);
+                // this one and the rest are as they were, or as someone else left them
+                journal.files[n..].iter_mut().for_each(|f| f.settled = true);
                 break;
             }
             fault::run("txn_renaming");
@@ -469,9 +480,9 @@ impl Plan {
             failure = Some(format!("verification failed, rolled back: {e}"));
         }
         if let Some(err) = failure {
-            return Err(match roll_back(ctx.root, ctx.audit_log, &dir, &mut journal, false) {
+            return Err(match roll_back(ctx.root, ctx.audit_log, &dir, &mut journal, false, BUSY) {
                 Ok(()) => err,
-                Err(kept) => format!("{err}; {kept}"),
+                Err(kept) => format!("{err}; {}", kept.why),
             });
         }
         // the commit point: the journal is marked `committed` (one atomic
@@ -484,9 +495,9 @@ impl Plan {
         if let Err(e) = marked {
             journal.state = "committing".into();
             let err = format!("could not record the commit ({e}); rolled back");
-            return Err(match roll_back(ctx.root, ctx.audit_log, &dir, &mut journal, false) {
+            return Err(match roll_back(ctx.root, ctx.audit_log, &dir, &mut journal, false, BUSY) {
                 Ok(()) => err,
-                Err(kept) => format!("{err}; {kept}"),
+                Err(kept) => format!("{err}; {}", kept.why),
             });
         }
         fault::run("txn_committed");
@@ -509,26 +520,17 @@ pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Flush a file that has its content already, with its name.
+/// Flush a file that has its content already, with its name. A scanner that looks
+/// at the new file lets it go in a moment.
 pub(crate) fn sync_file(path: &Path) -> Result<(), String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
     let flush = || {
         // Windows flushes only what is open for writing
         let f = OpenOptions::new().read(true).write(cfg!(windows)).open(path)?;
         crate::calllog::disk_sync(|| f.sync_all())?;
         path.parent().map_or(Ok(()), sync_folder)
     };
-    let mut tries = 0;
-    loop {
-        match flush() {
-            Ok(()) => return Ok(()),
-            // a scanner that looks at the new file lets it go in a moment
-            Err(_) if tries < 10 && cfg!(windows) => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(e) => return Err(format!("{}: {e}", util::display_path(path))),
-        }
-    }
+    while_busy(path, until, flush).map_err(|e| format!("{}: {e}", util::display_path(path)))
 }
 
 /// Bring what a transaction renamed, made and removed to disk.
@@ -545,6 +547,134 @@ fn keep_names<'a>(root: &Path, changed: impl Iterator<Item = &'a str>, new_dirs:
         }
     }
     new_dirs.iter().filter_map(|d| d.parent()).try_for_each(sync_folder).map_err(|e| format!("new folders: {e}"))
+}
+
+/// How long a write waits for files that another program has open: before it has
+/// the writer lock, and again for one that is opened after that.
+const BUSY: std::time::Duration = std::time::Duration::from_secs(2);
+/// The same for the look right after taking the lock, which can be given back,
+/// and for the files of an earlier write: every other write waits meanwhile.
+const BUSY_LOCKED: std::time::Duration = std::time::Duration::from_millis(200);
+/// Said of a file that cannot be replaced for this reason.
+pub(crate) const HELD: &str = "is open in another program that does not let it be replaced";
+
+fn changed_meanwhile(rel: &str) -> String {
+    format!("conflict: {rel} changed since it was read; nothing written")
+}
+
+/// Windows: the file is open without the right for others to replace it.
+fn is_busy(e: &std::io::Error) -> bool {
+    // access denied (also: being deleted), sharing violation, lock violation
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// Whether another program has the file open without sharing its removal, which
+/// a rename over it needs. Elsewhere than on Windows an open file can be replaced.
+fn held(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const DELETE: u32 = 0x0001_0000;
+        OpenOptions::new().access_mode(DELETE).share_mode(7).open(path).is_err_and(|e| e.raw_os_error() == Some(32))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// Whether `e`, from replacing or reading `path`, is due to another program that
+/// has it open: that passes by itself. Access can also be denied for good.
+fn open_elsewhere(path: &Path, e: &std::io::Error) -> bool {
+    is_busy(e) && (e.raw_os_error() != Some(5) || held(path))
+}
+
+/// Do `f`, again and again until `until` while another program has `path` open.
+fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut longest = 2;
+    let mut once_more = true;
+    loop {
+        match f() {
+            Err(e) if is_busy(&e) && std::time::Instant::now() < until && !path.is_dir() => {
+                // not at a fixed pace: a program that opens the file again and
+                // again could have it open at every single try
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros());
+                std::thread::sleep(std::time::Duration::from_micros(u64::from(500 + now % (longest * 1000))));
+                longest = (longest * 2).min(10);
+            }
+            // closed right after the last try, or access is denied for good
+            Err(e) if once_more && is_busy(&e) && !open_elsewhere(path, &e) => once_more = false,
+            r => return r,
+        }
+    }
+}
+
+fn not_replaced(rel: &str, path: &Path, e: &std::io::Error) -> String {
+    if open_elsewhere(path, e) { format!("{rel} {HELD}; close it there, then send the request again") } else { format!("{rel}: {e}") }
+}
+
+/// Wait at most `wait` until no other program has a file of this plan open.
+fn wait_free(root: &Path, plan: &Plan, wait: std::time::Duration) -> Result<(), String> {
+    let until = std::time::Instant::now() + wait;
+    for f in plan.changed().iter().filter(|f| f.before.is_some()) {
+        let path = safe_path(root, &f.rel)?;
+        let free = || if held(&path) { Err(std::io::Error::from_raw_os_error(32)) } else { Ok(()) };
+        while_busy(&path, until, free).map_err(|e| format!("{}; nothing was written", not_replaced(&f.rel, &path, &e)))?;
+    }
+    Ok(())
+}
+
+/// Take the writer lock (`lock`) for a plan once no other program has its files
+/// open. The wait for them is without the lock, so it holds up no other write: a
+/// file opened again meanwhile is waited for without it once more, [`BUSY`] in
+/// all and not beyond `until`.
+pub(crate) fn lock_when_free<L>(root: &Path, plan: &Plan, until: Option<std::time::Instant>, lock: impl Fn() -> Result<L, String>) -> Result<L, String> {
+    let mut left = BUSY;
+    loop {
+        let start = std::time::Instant::now();
+        left = until.map_or(left, |u| left.min(u.saturating_duration_since(start)));
+        wait_free(root, plan, left)?;
+        left = left.saturating_sub(start.elapsed());
+        let locked = lock()?;
+        match wait_free(root, plan, BUSY_LOCKED) {
+            Ok(()) => return Ok(locked),
+            Err(e) if left <= BUSY_LOCKED => return Err(e),
+            Err(_) => left -= BUSY_LOCKED,
+        }
+    }
+}
+
+/// The content of a file; None when there is none.
+fn content_now(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(d) => Ok(Some(d)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Put the new content of one file in place, unless someone changed the file
+/// since the plan was made: it is compared again right before the rename.
+fn replace(root: &Path, f: &FileChange, tmp: Option<&str>, until: std::time::Instant) -> Result<(), String> {
+    let path = safe_path(root, &f.rel).map_err(|e| format!("{}: {e}", f.rel))?;
+    let done = while_busy(&path, until, || {
+        // checked again right before use: a folder may have become a link
+        safe_path(root, &f.rel).map_err(std::io::Error::other)?;
+        if content_now(&path)? != f.before {
+            return Ok(false);
+        }
+        match tmp {
+            Some(t) => std::fs::rename(root.join(t), &path),
+            None => std::fs::remove_file(&path),
+        }
+        .map(|()| true)
+    });
+    match done {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(changed_meanwhile(&f.rel)),
+        Err(e) => Err(not_replaced(&f.rel, &path, &e)),
+    }
 }
 
 /// Per-PC state folder (never committed): locks, journals, commit state.
@@ -754,6 +884,14 @@ struct JournalFile {
     backup: Option<String>,
     /// Hash of the new content (None = delete).
     after: Option<String>,
+    /// Nothing is left to roll back: the old content is back, or the file was
+    /// never replaced. What it holds from then on is somebody else's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    settled: bool,
+    /// Why the last try to put it back failed, when it was not a program that
+    /// has it open: this does not pass by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stuck: Option<String>,
 }
 
 impl Journal {
@@ -761,8 +899,10 @@ impl Journal {
     /// through a hard link someone placed there) and renamed into place.
     fn save(&self, dir: &Path) -> Result<(), String> {
         let p = dir.join("journal.json");
-        let t = dir.join(format!("{JOURNAL_TMP}{}", util::random_hex()));
-        util::replace_via(&t, &p, serde_json::to_string(self).unwrap().as_bytes()).map_err(|e| format!("{}: {e}", util::display_path(&p)))
+        let text = serde_json::to_string(self).unwrap();
+        let until = std::time::Instant::now() + BUSY;
+        while_busy(&p, until, || util::replace_via(&dir.join(format!("{JOURNAL_TMP}{}", util::random_hex())), &p, text.as_bytes()))
+            .map_err(|e| format!("{}: {e}", util::display_path(&p)))
     }
 }
 
@@ -879,87 +1019,162 @@ fn validate(root: &Path, dir: &Path, j: &Journal, extra: &[String]) -> Result<()
     Ok(())
 }
 
-/// Put every file of a committing transaction back to its old content.
-fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovered: bool) -> Result<(), String> {
-    let mut failed = Vec::new();
-    for f in j.files.iter().rev() {
-        let path = match safe_path(root, &f.path) {
-            Ok(p) => p,
-            Err(e) => {
-                failed.push(e);
-                continue;
-            }
-        };
-        let r = match &f.backup {
-            // copy back through a temporary file so the target is replaced
-            // atomically, but only over what this transaction wrote (or the
-            // old content itself): a person's edit after a crash is kept
-            Some(b) => {
-                let cur = match std::fs::read(&path) {
-                    Ok(d) => Ok(Some(sha256(&d))),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Err(e) => Err(e),
-                };
-                // the backup must be a plain file in the journal folder, not a link
-                match (cur, read_regular(&dir.join(b))) {
-                    (Err(e), _) => Err(e),
-                    (_, Err(e)) => Err(std::io::Error::other(format!("backup {b}: {e}"))),
-                    (Ok(c), Ok(old)) if c != f.after && c != Some(sha256(&old)) => Err(std::io::Error::other("changed after the transaction; left in place")),
-                    (Ok(_), Ok(old)) => {
-                        // a fresh random name next to the target: an existing
-                        // file (or a hard link to one elsewhere) is never opened
-                        let t = path.with_file_name(format!(".seogo-tmp-{}-restore-{}", j.txn, util::random_hex()));
-                        util::replace_via(&t, &path, &old)
+/// What rolling back one file takes.
+enum Undo {
+    /// It holds the old content, or was never replaced.
+    Nothing,
+    /// It holds what the transaction wrote; put this back (None: remove it).
+    Restore(Option<Vec<u8>>),
+    /// Somebody changed it after the transaction.
+    Changed,
+}
+
+fn undo_of(root: &Path, dir: &Path, f: &JournalFile) -> std::io::Result<Undo> {
+    let path = safe_path(root, &f.path).map_err(std::io::Error::other)?;
+    // the staged file is still there: it never took the place of this one
+    let staged = |t: &String| safe_path(root, t).is_ok_and(|p| std::fs::read(p).is_ok_and(|d| Some(sha256(&d)) == f.after));
+    if f.settled || f.tmp.as_ref().is_some_and(staged) {
+        return Ok(Undo::Nothing);
+    }
+    // the backup must be a plain file in the journal folder, not a link
+    let old = match &f.backup {
+        Some(b) => Some(read_regular(&dir.join(b)).map_err(|e| std::io::Error::other(format!("backup {b}: {e}")))?),
+        None => None,
+    };
+    if path.is_dir() {
+        return Ok(Undo::Changed);
+    }
+    let now = content_now(&path)?;
+    Ok(match now {
+        now if now == old => Undo::Nothing,
+        now if now.as_ref().map(|d| sha256(d)) == f.after => Undo::Restore(old),
+        _ => Undo::Changed,
+    })
+}
+
+/// Why a rollback did not finish.
+struct Unfinished {
+    why: String,
+    /// Only files that other programs have open are in the way: everything else
+    /// can be written, and a later write finishes it.
+    held: bool,
+}
+
+/// Put every file of a committing transaction back to its old content; files
+/// that another program has open are tried for `wait`. What is back is noted in
+/// the journal, so a later try does not look at it again.
+fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovered: bool, wait: std::time::Duration) -> Result<(), Unfinished> {
+    let again = j.state == "rollback_failed";
+    let until = std::time::Instant::now() + wait;
+    let (mut failed, mut held_only) = (Vec::new(), true);
+    let txn = j.txn.clone();
+    for f in j.files.iter_mut().rev() {
+        let path = root.join(&f.path);
+        // looked at again before each try: a person's edit is kept
+        let done = while_busy(&path, until, || {
+            match undo_of(root, dir, f)? {
+                Undo::Nothing => {}
+                Undo::Changed => return Ok(false),
+                Undo::Restore(None) => std::fs::remove_file(&path)?,
+                // through a fresh random name next to the target: the target is
+                // replaced atomically, and an existing file (or a hard link to
+                // one elsewhere) is never opened
+                Undo::Restore(Some(old)) => {
+                    let t = path.with_file_name(format!(".seogo-tmp-{txn}-restore-{}", util::random_hex()));
+                    util::write_new_file(&t, &old)?;
+                    fault::run("txn_restore");
+                    // an edit while that was written
+                    let r = match undo_of(root, dir, f) {
+                        Ok(Undo::Restore(_)) => std::fs::rename(&t, &path).map(|()| true),
+                        Ok(now) => Ok(matches!(now, Undo::Nothing)),
+                        Err(e) => Err(e),
+                    };
+                    if !matches!(r, Ok(true)) || t.exists() {
+                        let _ = std::fs::remove_file(&t);
                     }
+                    return r;
                 }
             }
-            // a new file: remove it only if it still holds what this transaction wrote
-            None => match std::fs::read(&path) {
-                Ok(d) if Some(sha256(&d)) == f.after => std::fs::remove_file(&path),
-                Ok(_) => Err(std::io::Error::other("changed after the transaction; left in place")),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(e) => Err(e),
-            },
-        };
-        if let Err(e) = r {
-            failed.push(format!("{}: {e}", f.path));
+            Ok(true)
+        });
+        f.stuck = None;
+        match done {
+            Ok(true) => f.settled = true,
+            Ok(false) => {
+                held_only = false;
+                let old = f.backup.as_ref().map_or("there was no such file before".into(), |b| format!("its old content is the file {b} in that folder"));
+                failed.push(format!("{}: changed after the transaction; left in place ({old})", f.path));
+            }
+            Err(e) if open_elsewhere(&path, &e) => {
+                failed.push(format!("{} {HELD}", f.path));
+            }
+            Err(e) => {
+                held_only = false;
+                failed.push(format!("{}: {e}", f.path));
+                f.stuck = Some(e.to_string());
+            }
         }
-        if let Some(t) = &f.tmp
-            && let Ok(p) = safe_path(root, t)
-        {
+    }
+    let done = failed.is_empty();
+    // first what is settled, then the staged files that say so too
+    j.state = if done { "committing" } else { "rollback_failed" }.into();
+    let _ = j.save(dir);
+    for t in j.files.iter().filter(|f| f.settled).filter_map(|f| f.tmp.as_ref()) {
+        if let Ok(p) = safe_path(root, t) {
             let _ = std::fs::remove_file(p);
         }
     }
     if recovered {
         remove_staged(root, j);
     }
-    let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": failed.is_empty(), "recovered": recovered});
-    // the old files are on disk before the note says so
-    let kept = if failed.is_empty() { keep_names(root, j.files.iter().map(|f| f.path.as_str()), &[]) } else { Ok(()) };
-    let noted = if fault::hit("rollback_note") { Err("injected failure".to_string()) } else { kept.and_then(|()| append_audit(root, audit_log, &note)) };
-    if failed.is_empty() {
+    let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": done, "recovered": recovered});
+    let noted = if fault::hit("rollback_note") {
+        Err("injected failure".to_string())
+    } else if done {
+        // the old files are on disk before the note says so
+        keep_names(root, j.files.iter().map(|f| f.path.as_str()), &[]).and_then(|()| append_audit(root, audit_log, &note))
+    } else if again {
+        Ok(())
+    } else {
+        append_audit(root, audit_log, &note)
+    };
+    if done {
         // without the note the audit log says that the write is in place, so the
         // journal stays for the next recovery. As "staging" it only says that
         // nothing was written: the files are a person's to change again
         if let Err(e) = noted {
             j.state = "staging".into();
             let _ = j.save(dir);
-            return Err(format!("the old files are back, but this could not be recorded ({e}); the next write tries again"));
+            return Err(Unfinished { why: format!("the old files are back, but this could not be recorded ({e}); the next write tries again"), held: false });
         }
         remove_new_dirs(root, j);
         let _ = remove_txn_dir(dir);
-        Ok(())
-    } else {
-        // never delete the only copy of the old content
-        j.state = "rollback_failed".into();
-        let _ = j.save(dir);
-        Err(format!("rollback incomplete ({}), backup kept in {}", failed.join("; "), util::display_path(dir)))
+        return Ok(());
     }
+    if let Err(e) = noted {
+        held_only = false;
+        failed.push(e);
+    }
+    let what = if again { "an earlier rollback did not finish" } else { "rollback incomplete" };
+    // the only copy of the old content is never deleted
+    Err(Unfinished { why: format!("{what} ({}), backup kept in {}; the next write tries again", failed.join("; "), util::display_path(dir)), held: held_only })
+}
+
+/// The files of earlier writes that could not be put back yet, because another
+/// program has them open.
+fn not_undone(root: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return Vec::new() };
+    let journals = rd.flatten().filter_map(|e| serde_json::from_slice::<Journal>(&read_regular(&e.path().join("journal.json")).ok()?).ok());
+    let open = journals.filter(|j| matches!(j.state.as_str(), "committing" | "rollback_failed"));
+    open.flat_map(|j| j.files).filter(|f| !f.settled).map(|f| f.path).collect()
 }
 
 /// Finish transactions a crash left behind: staging ones are dropped,
 /// committing ones are rolled back, committed ones only lose their journal
-/// folder. Failed rollbacks are left for a person (`seogo check` lists them).
+/// folder. A rollback that did not finish is tried again. While only files that
+/// other programs have open are in the way, it waits for the next write and
+/// stops only writes to these files; when somebody changed a file meanwhile it
+/// is left for a person (`seogo check` lists it).
 /// A journal that cannot be read or does not pass [`validate`] is not
 /// touched and is an error, so no write runs until a person looks at it.
 /// `protected` are the workspace's own protected paths
@@ -1039,18 +1254,18 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
         match j.state.as_str() {
             "staging" => {
                 // stopped between the audit entry and the first change
-                if let Err(e) = unaudit(root, audit_log, &j.txn) {
+                if let Err(e) = unaudit(root, audit_log, &j.txn, &never(&j.txn)) {
                     bad.push(format!("{}: {e}", j.txn));
                     continue;
                 }
                 discard(root, &dir, &j, true);
                 out.push(format!("{}: dropped (nothing was written)", j.txn));
             }
-            "committing" => match roll_back(root, audit_log, &dir, &mut j, true) {
+            "committing" | "rollback_failed" => match roll_back(root, audit_log, &dir, &mut j, true, BUSY_LOCKED) {
                 Ok(()) => out.push(format!("{}: rolled back", j.txn)),
-                Err(e) => bad.push(format!("{}: {e}", j.txn)),
+                Err(e) if e.held => out.push(format!("{}: {}", j.txn, e.why)),
+                Err(e) => bad.push(format!("{}: {}", j.txn, e.why)),
             },
-            "rollback_failed" => bad.push(format!("{}: an earlier rollback did not finish; backup kept in {}", j.txn, util::display_path(&dir))),
             "committed" => match remove_txn_dir(&dir) {
                 Ok(()) => out.push(format!("{}: already committed; journal removed", j.txn)),
                 Err(e) => out.push(format!("{}: already committed; journal folder not removed yet ({e})", j.txn)),
@@ -1061,22 +1276,27 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
     if !bad.is_empty() {
         let done = if out.is_empty() { "nothing else was changed".to_string() } else { format!("finished before stopping: {}", out.join("; ")) };
         return Err(format!(
-            "{BLOCKED}: an interrupted write left a journal seogo will not act on ({}); {done}. Compare the backups in that folder with the current files and restore what you need, then delete the folder (`seogo check` lists it; see docs/write-guarantees.md)",
+            "{BLOCKED}: an interrupted write left a journal seogo will not act on by itself ({}); {done}. If a file was changed: compare the backup in that folder with it, put into the file what you want to keep, then delete the folder; reads and memory entries go on meanwhile (`seogo check` lists it; see docs/write-guarantees.md)",
             bad.join("; ")
         ));
     }
     Ok(out)
 }
 
-/// Note in the audit log that a transaction never happened, if it is there.
-fn unaudit(root: &Path, audit_log: &str, txn: &str) -> Result<(), String> {
+/// What is noted of a transaction that never happened.
+fn never(txn: &str) -> Value {
+    json!({"time": util::now_rfc3339(), "txn": txn, "rolled_back": true, "complete": true, "recovered": true})
+}
+
+/// Add this note to the audit log if the transaction is there without one.
+fn unaudit(root: &Path, audit_log: &str, txn: &str, note: &Value) -> Result<(), String> {
     let text = crate::audit::text(&safe_path(root, audit_log)?)?;
     let entries: Vec<Value> =
         text.lines().filter(|l| l.contains(txn)).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["txn"] == txn).collect();
     if entries.is_empty() || entries.iter().any(|v| v["rolled_back"] == true) {
         return Ok(());
     }
-    append_audit(root, audit_log, &json!({"time": util::now_rfc3339(), "txn": txn, "rolled_back": true, "complete": true, "recovered": true}))
+    append_audit(root, audit_log, note)
 }
 
 /// A journal save file: `journal.json.tmp-` and 16 lowercase hex digits
@@ -1172,10 +1392,12 @@ pub enum Leftover {
     /// server start) removes it; nothing is blocked.
     CleanupPending,
     /// An interrupted write with a journal seogo can act on: the next write
-    /// (or server start) drops or rolls it back by itself.
+    /// (or server start) drops or rolls it back by itself, once no other
+    /// program has its files open.
     Recoverable,
-    /// A failed rollback, or a journal seogo will not act on: file writes
-    /// stay blocked until a person resolves it. The text says why.
+    /// Somebody changed a file after the interrupted write, or seogo will not
+    /// act on the journal: file writes stay blocked until a person resolves
+    /// it. The text says why.
     NeedsPerson(String),
 }
 
@@ -1200,8 +1422,17 @@ pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftov
             validate(root, &dir, &j, protected)?;
             Ok(match j.state.as_str() {
                 "committed" => Leftover::CleanupPending,
-                "rollback_failed" => Leftover::NeedsPerson("an earlier rollback did not finish".into()),
-                _ => Leftover::Recoverable,
+                "staging" => Leftover::Recoverable,
+                state => {
+                    let stops = j.files.iter().find_map(|f| match undo_of(root, &dir, f) {
+                        Ok(Undo::Changed) => Some(format!("{} was changed after it", f.path)),
+                        Err(e) if !open_elsewhere(&root.join(&f.path), &e) => Some(format!("{}: {e}", f.path)),
+                        Ok(Undo::Restore(_)) => f.stuck.as_ref().map(|e| format!("{} could not be put back: {e}; the next write tries again", f.path)),
+                        _ => None,
+                    });
+                    let what = if state == "rollback_failed" { "an earlier rollback did not finish" } else { "an interrupted write cannot be rolled back" };
+                    stops.map_or(Leftover::Recoverable, |why| Leftover::NeedsPerson(format!("{what}: {why}")))
+                }
             })
         })()
         .unwrap_or_else(Leftover::NeedsPerson);

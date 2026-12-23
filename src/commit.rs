@@ -159,6 +159,11 @@ fn settle_own_commit(root: &Path, old_head: &str, tree: &str) -> Result<String, 
     ))
 }
 
+/// File names as they are: `*` and `[` in a name match no other file.
+fn literal() -> (&'static str, &'static Path) {
+    ("GIT_LITERAL_PATHSPECS", Path::new("1"))
+}
+
 /// Let the real index follow HEAD (`git reset -- <path>`) for the paths
 /// `nobody_changed` accepts, and return the others. The check and the reset
 /// run on a copy of the index while seogo holds git's own `index.lock`, and
@@ -182,7 +187,7 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
     };
     let copy = local.join("commit-index-real");
     let copy_env = std::path::PathBuf::from(util::display_path(&copy));
-    let env = [("GIT_INDEX_FILE", copy_env.as_path())];
+    let env = [("GIT_INDEX_FILE", copy_env.as_path()), literal()];
     // (kept paths, whether the copy was written to the lock file)
     let result = (|| -> Result<(Vec<String>, bool), String> {
         let _ = std::fs::remove_file(&copy);
@@ -238,19 +243,26 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
 /// Let the real index follow a commit whose seogo was stopped before it did
 /// that: the entries of `paths` (repository paths) that still are what they
 /// were in `from`, the HEAD before `commit`. Anything else was staged by a
-/// person and stays. False = git's index was in use.
+/// person and stays. The paths can be anywhere in the repository. False =
+/// git's index was in use.
 pub(crate) fn index_follows(root: &Path, from: &str, commit: &str, paths: &[String]) -> Result<bool, String> {
-    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
-    let paths: Vec<&str> = paths.iter().filter_map(|p| p.strip_prefix(prefix.as_str())).collect();
-    let (old, new, head) = (tree_blobs(root, from, &paths)?, tree_blobs(root, commit, &paths)?, tree_blobs(root, "HEAD", &paths)?);
-    let index = index_blobs(root, &paths, &[])?;
+    if paths.is_empty() {
+        return Ok(true);
+    }
+    let top = std::path::PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?);
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let (old, new, head) = (tree_blobs(&top, from, &paths)?, tree_blobs(&top, commit, &paths)?, tree_blobs(&top, "HEAD", &paths)?);
+    let index = index_blobs(&top, &paths, &[literal()])?;
+    // a deleted file whose name is a folder in the index now: git would reset
+    // what a person staged in that folder too
+    let folder = |p: &str| !head.contains_key(p) && index.keys().any(|k| k.strip_prefix(p).is_some_and(|r| r.starts_with('/')));
     let behind: Vec<&str> =
-        paths.into_iter().filter(|p| index.get(*p) == old.get(*p) && index.get(*p) != head.get(*p) && head.get(*p) == new.get(*p)).collect();
+        paths.into_iter().filter(|p| index.get(*p) == old.get(*p) && index.get(*p) != head.get(*p) && head.get(*p) == new.get(*p) && !folder(p)).collect();
     if behind.is_empty() {
         return Ok(true);
     }
     let local = txn::local_folder(root, &[], true)?;
-    Ok(reset_index_locked(root, &local, &behind, |p, now| now == old.get(p))?.is_empty())
+    Ok(reset_index_locked(&top, &local, &behind, |p, now| now == old.get(p))?.is_empty())
 }
 
 /// Whether a staged index entry (that differs from HEAD) is exactly what
@@ -371,8 +383,10 @@ pub fn commit_skipped(root: &Path) -> Map<String, Value> {
 
 /// A file seogo wrote since the last commit, by the audit log.
 struct Noted {
-    /// The content before seogo first wrote it.
-    before: Option<String>,
+    /// The content before each write of seogo since the last change of someone
+    /// else. If HEAD has one of them, everything since then is seogo's: what
+    /// was in the file before is committed (or gone).
+    starts: Vec<Option<String>>,
     /// The content seogo last wrote.
     after: Option<String>,
     /// Someone changed it between two seogo writes.
@@ -435,7 +449,14 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
     let mut files = std::collections::BTreeMap::new();
     for (path, v) in state["pending"].as_object().into_iter().flatten() {
         let first = text_of(&state["skipped"][path]["first"]);
-        files.insert(path.clone(), Noted { before: text_of(&v["before"]), after: text_of(&v["after"]), gap: v["gap"] == true, first });
+        let gap = v["gap"] == true;
+        let starts = match v["starts"].as_array() {
+            Some(a) => a.iter().map(text_of).collect(),
+            // from an older version: `before` is from before the change of someone else
+            None if gap => Vec::new(),
+            None => vec![text_of(&v["before"])],
+        };
+        files.insert(path.clone(), Noted { starts, after: text_of(&v["after"]), gap, first });
     }
     for e in &new {
         for f in e["files"].as_array().into_iter().flatten() {
@@ -444,11 +465,17 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
                 std::collections::btree_map::Entry::Occupied(mut x) => {
                     let x: &mut Noted = x.get_mut();
                     // the next write must start from what the last one left
-                    x.gap |= x.after != before;
+                    if x.after != before {
+                        x.gap = true;
+                        x.starts.clear();
+                    }
+                    if !x.starts.contains(&before) {
+                        x.starts.push(before);
+                    }
                     x.after = after;
                 }
                 std::collections::btree_map::Entry::Vacant(x) => {
-                    x.insert(Noted { before, after, gap: false, first: text_of(&e["time"]) });
+                    x.insert(Noted { starts: vec![before], after, gap: false, first: text_of(&e["time"]) });
                 }
             }
         }
@@ -523,7 +550,7 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
     } else {
         None
     };
-    for (path, Noted { before, after, gap, .. }) in latest {
+    for (path, Noted { starts, after, gap, .. }) in latest {
         if !candidates.contains(path) {
             skipped.push(json!({"path": path, "why": "not in commit.paths"}));
             continue;
@@ -538,12 +565,13 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
             Err(e) => return Err(format!("{path}: {e}")),
         };
         let now = data.as_ref().map(|d| txn::sha256(d));
-        let why = if *gap {
-            Some("changed by someone else between two seogo writes")
+        let between = Some("changed by someone else between two seogo writes");
+        let why = if *gap && !in_git {
+            between
         } else if &now != after {
-            Some("changed by someone else after seogo wrote it")
-        } else if in_git && !matches_head(root, path, before) {
-            Some("had uncommitted changes before seogo wrote it")
+            if *gap { between } else { Some("changed by someone else after seogo wrote it") }
+        } else if in_git && !matches_head(root, path, starts) {
+            if *gap { between } else { Some("had uncommitted changes before seogo wrote it") }
         } else if let Some((index, head)) = &staged_before
             && index.get(path) != head.get(path)
             && !staged_as_written(index.get(path), head.get(path), expected_blob(root, path, data.as_deref())?)
@@ -556,7 +584,7 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
             Some(w) => {
                 skipped.push(json!({"path": path, "why": w}));
                 // keep trying while the difference is still uncommitted
-                pending.insert(path.clone(), json!({"before": before, "after": after, "gap": gap}));
+                pending.insert(path.clone(), json!({"starts": starts, "before": starts.first(), "after": after, "gap": gap}));
             }
             None => include.push((path.clone(), data)),
         }
@@ -568,9 +596,10 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
 ///
 /// Candidates come from the audit log after the last entry the previous run
 /// saw (remembered by entry id). A file is committed only if git reports it
-/// as changed, it still has the content seogo wrote and, before seogo first
-/// wrote it, it matched HEAD (so a person's uncommitted edits are never swept
-/// in). Skipped files are remembered and retried on later runs until they are
+/// as changed, it still has the content seogo wrote and it matched HEAD before
+/// one of seogo's writes, with nothing but seogo's writes since (so a person's
+/// uncommitted edits are never swept in, and committed ones do not count).
+/// Skipped files are remembered and retried on later runs until they are
 /// committed or someone commits or reverts them. The commit is built in a
 /// temporary index: the real index is never touched on failure. Every git
 /// command has a time limit; errors carry git's exit code and stderr.
@@ -600,12 +629,19 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
     let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log, &protected_paths(ws, cfg))? };
     // a finished write whose folder is still there blocks nothing (also in a
     // dry run, which does not clean it up)
-    let left: Vec<String> =
-        txn::leftover_status(&ws.root, &protected_paths(ws, cfg)).into_iter().filter(|(_, s)| *s != txn::Leftover::CleanupPending).map(|(d, _)| d).collect();
+    let mut left = txn::leftover_status(&ws.root, &protected_paths(ws, cfg));
+    left.retain(|(_, s)| *s != txn::Leftover::CleanupPending);
     if !left.is_empty() {
+        let person = left.iter().any(|(_, s)| matches!(s, txn::Leftover::NeedsPerson(_)));
+        let dirs = left.into_iter().map(|(d, _)| d).collect::<Vec<_>>().join(", ");
+        let todo = if person {
+            "Compare the backups with the current files (`seogo check` lists them), then delete the folder"
+        } else {
+            "The next write or `seogo commit` undoes it, once no other program has its files open"
+        };
         return Ok(json!({
             "ok": false,
-            "error": format!("an interrupted write is not finished ({}); not committing. Compare the backups with the current files (`seogo check` lists them), then delete the folder", left.join(", ")),
+            "error": format!("an interrupted write is not finished ({dirs}); not committing. {todo}"),
             "recovered": recovered,
         }));
     }

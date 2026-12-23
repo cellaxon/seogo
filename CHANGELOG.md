@@ -60,6 +60,30 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - The new step `disk.sync` in the call log is the time a write spent flushing files to disk, so a write that was slow
   only because the disk was busy can be told apart.
 
+### A file that is open in another program no longer stops every write
+
+- On Windows, a file that another program had open for a moment while seogo replaced it left a failed rollback,
+  and from then on every write and `seogo commit` was refused until a person deleted a folder (also in 0.2.1).
+  Now a write waits up to 2 seconds for the file. If it stays open, only this write fails (`busy`, naming the
+  file) and nothing was written. Writes to other files go on meanwhile.
+- A rollback that did not finish is tried again by the next write or server start, also one that an
+  earlier version left. While a file is still open elsewhere, only writes to that file and `seogo commit` wait.
+  A person is needed only when somebody edited a file after the failed write had replaced it, or when seogo may
+  not replace the file; the error names the file and its backup, and `seogo check` and `seogo doctor` say the same.
+- A file that somebody saves while seogo is about to replace it is compared once more right before it is
+  replaced. The write then ends with `conflict` and is taken back completely; before, their text was lost. What
+  gap is left is in [write-guarantees.md](docs/write-guarantees.md#what-is-not-guaranteed).
+
+### An edit at the moment of a write is not lost
+
+- A write read some files twice while it was prepared. What somebody saved between the two was overwritten, and the
+  write answered as done (also in 0.2.1). It happened to a wiki log that did not exist yet or is not one of the wiki's
+  `pages`, and to a page changed by `wiki_page_update` without `expect_sha`. Now each file is read once: the page
+  update ends with `conflict`, and a log line is added to what the file says now.
+- Memory in Markdown files: an entry edited by hand without a new `updated` time while seogo changed it was overwritten.
+  Now the whole entry is compared, and the change ends with `conflict`. `seogo memory upgrade` no longer removes an old
+  file that was edited while it was converted.
+
 ### The nightly commit and push no longer gets stuck
 
 - `seogo sync` goes on when files have uncommitted changes that seogo did not
@@ -89,6 +113,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Fixed: when seogo was stopped right after its commit, `git status` went on showing the files as
   changed, and with sqlite memory every later `seogo commit` failed on an empty commit. The
   next run now brings git's index up to date and leaves alone what a person staged.
+- Fixed: a page with a person's uncommitted edit stayed out of every later `seogo commit`, also after the
+  person had committed it, when seogo wrote to it again before the next `seogo commit`. Now only edits that
+  are still uncommitted keep a page out; they are never part of seogo's commit, as before.
+- Fixed: files that a git hook added to seogo's commit were left behind in git's index. A new file showed as a
+  staged deletion, and the next `git commit` of a person would have deleted it. The index now follows the commit for
+  these files too, except for what a person staged.
 - In the reflog seogo's commits are named `seogo-<id>: ...` instead of `commit: ...`.
 - The person's git settings (`log.showSignature`, output encoding, quoted file names) no longer change
   what seogo reads from git. With signed commits, `log.showSignature` and `color.ui = always`

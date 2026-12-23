@@ -93,7 +93,7 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     }
     let first = !accept::has_lock();
     if first {
-        accept::hold(crate::calllog::phase("write.lock", || accept::writer(ws))?);
+        accept::hold(crate::calllog::phase("write.lock", || accept::writer_for(ws, plan))?);
         // a journal that cannot be finished blocks every write
         txn::recover_locked(&ws.root, audit_log, protected)?;
     }
@@ -299,6 +299,7 @@ fn accept_plan(
     let w =
         crate::saver::Later { tool: o.tool, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code.map(|c| c.0), answer };
     let from = accept::planned_after();
+    accept::made();
     crate::txn::fault::run("planned_later");
     match crate::saver::answer_first(saver, from, rest, w) {
         Ok(v) => {
@@ -886,7 +887,7 @@ fn waiting_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str
     if let Some(pp) = txn::protected(&rel, &protected_paths(ws, &*ws.config()?)) {
         return Err(format!("{src} is inside protected path {pp}"));
     }
-    let data = ws.read_file(&rel)?.ok_or_else(|| format!("{src}: no such file"))?;
+    let data = accept::read(ws, &rel)?.ok_or_else(|| format!("{src}: no such file"))?;
     if data.len() as u64 > rc.max_bytes {
         return Err(format!("{src} is {} bytes, over [resources] max_bytes = {}", data.len(), rc.max_bytes));
     }
@@ -952,7 +953,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<Value, String>
             let file = Path::new(src).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
             let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
             let rel = util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) });
-            if ws.read_file(&rel)?.is_some() {
+            if accept::read(ws, &rel)?.is_some() {
                 return Err(format!("{rel} already exists"));
             }
             let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
