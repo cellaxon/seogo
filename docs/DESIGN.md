@@ -359,6 +359,9 @@ database file while the server runs.
   workspace), shared by servers and the command line. See
   [write-guarantees.md](write-guarantees.md#one-write-per-request-number).
 - Single instance per workspace: exclusive lock file + port bind check.
+- Memory: of a wiki page the snapshot has the links, front matter and hash. The text is read from the file when a read
+  needs it and dropped after 10 minutes without use (`src/page.rs`); a file changed since the snapshot was loaded is
+  answered as it is now. Writes that are answered but not saved keep their text in memory.
 - Concurrency: reads use an immutable snapshot. Writes of every process take the workspace's writer
   lock (`src/writer.rs`): an OS lock on `.seogo/local/write.lock`, in-process turns for the
   threads of one process, and `keep` for a process that must stay the writer between writes. See

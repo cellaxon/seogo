@@ -24,6 +24,7 @@ pub mod local;
 pub mod memory;
 pub mod merge;
 pub mod migrate;
+pub mod page;
 pub mod pending;
 pub mod perms;
 pub mod priority;

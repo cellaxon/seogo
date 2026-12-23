@@ -15,7 +15,7 @@ fn settings(quiet_ms: u64, max_delay_ms: u64) -> Settings {
 fn watched(s: Settings) -> (common::Fx, Arc<Workspace>, Arc<seogo::watch::Watch>) {
     let fx = common::fixture();
     // a file of the last 2 s is looked at by every reload, reported or not
-    age_files(fx.root());
+    common::age_files(fx.root());
     // there from the start, so it is watched from the start
     std::fs::create_dir_all(fx.root().join("memories")).unwrap();
     let ws = Arc::new(Workspace::open(fx.root(), None).unwrap());
@@ -27,7 +27,7 @@ fn watched(s: Settings) -> (common::Fx, Arc<Workspace>, Arc<seogo::watch::Watch>
 fn notes(ws: &Workspace) -> String {
     let s = ws.snapshot().unwrap();
     let n = s.graph.nodes.iter().find(|n| n.ty == "person" && n.id == "0001").unwrap();
-    n.docs.iter().find(|d| d.name == "NOTES.md").map(|d| d.text.clone()).unwrap_or_default()
+    n.docs.iter().find(|d| d.name == "NOTES.md").map(|d| d.text().to_string()).unwrap_or_default()
 }
 
 fn wait_for(what: &str, limit: Duration, mut f: impl FnMut() -> bool) {
@@ -186,20 +186,6 @@ fn a_waiting_lookup_applies_changes_at_once() {
     assert!(notes(&ws).contains("Likes lemonade."));
 }
 
-fn age_files(dir: &std::path::Path) -> usize {
-    let mut n = 0;
-    for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
-        if e.file_type().unwrap().is_dir() {
-            n += age_files(&e.path());
-        } else {
-            let old = std::time::SystemTime::now() - Duration::from_secs(3600);
-            std::fs::File::options().write(true).open(e.path()).unwrap().set_modified(old).unwrap();
-            n += 1;
-        }
-    }
-    n
-}
-
 /// One changed file is one file read, not the whole workspace again.
 #[test]
 fn a_reload_reads_only_changed_files() {
@@ -207,9 +193,9 @@ fn a_reload_reads_only_changed_files() {
     for i in 0..50 {
         fx.write(&format!("wiki/extra-{i}.md"), &format!("# Extra {i}\n\nText {i}.\n"));
     }
-    age_files(fx.root());
+    common::age_files(fx.root());
     let ws = &fx.ws;
-    let page = |id: &str| ws.snapshot().unwrap().graph.nodes.iter().find(|n| n.id.ends_with(id)).map(|n| n.docs[0].text.clone());
+    let page = |id: &str| ws.snapshot().unwrap().graph.nodes.iter().find(|n| n.id.ends_with(id)).map(|n| n.docs[0].text().to_string());
     assert!(page("extra-7").unwrap().contains("Text 7."));
     let all = ws.files_read();
     assert!(all > 50, "{all}");
@@ -350,7 +336,7 @@ fn one_reported_page_is_the_only_one_read() {
     for i in 0..50 {
         fx.write(&format!("wiki/extra-{i}.md"), &format!("# Extra {i}\n"));
     }
-    age_files(fx.root());
+    common::age_files(fx.root());
     std::fs::create_dir_all(fx.root().join("memories")).unwrap();
     let ws = Arc::new(Workspace::open(fx.root(), None).unwrap());
     assert!(ws.set_scheduler(Scheduler::new(on_request())));
@@ -435,7 +421,7 @@ fn a_missed_report_is_made_good_by_the_next_full_check() {
 fn waiting_writes_stay_on_top_of_reported_changes() {
     use seogo::accept_log::{Accept, FileOp};
     let (fx, ws, w) = watched(on_request());
-    let page = |p: &str| ws.snapshot().unwrap().graph.nodes.iter().flat_map(|n| &n.docs).find(|d| d.path == p).map(|d| d.text.clone());
+    let page = |p: &str| ws.snapshot().unwrap().graph.nodes.iter().flat_map(|n| &n.docs).find(|d| d.path == p).map(|d| d.text().to_string());
     let write = |op: &str, path: &str, after: &str| Accept {
         op: op.into(),
         files: vec![FileOp::Put { path: path.into(), before: std::fs::read_to_string(fx.root().join(path)).ok(), after: after.into() }],
@@ -479,7 +465,7 @@ fn one_check_looks_at_each_file_once() {
         fx.write(&format!("wiki/extra-{i}.md"), &format!("# Extra {i}\n"));
     }
     fx.write("seogo.toml", &fx.read("seogo.toml").replace(r#"["wiki/**/*.md"]"#, r#"["wiki/**/*.md", "wiki/*.md"]"#));
-    age_files(fx.root());
+    common::age_files(fx.root());
     let ws = Workspace::open(fx.root(), None).unwrap();
     ws.snapshot().unwrap();
     assert!(!ws.refresh().unwrap().1);
@@ -500,7 +486,7 @@ fn a_waiting_memory_stays_when_something_else_is_reported() {
     use seogo::accept_log::{Accept, FileOp};
     let (fx, ws, w) = watched(on_request());
     seogo::tools::memory_add(&ws, seogo::tools::NewMemory { owner: "0001", text: "Plays chess.", source: "test", ..Default::default() }).unwrap();
-    age_files(&fx.root().join("memories"));
+    common::age_files(&fx.root().join("memories"));
     // settled files, so the next reload has no reason of its own to read them
     std::thread::sleep(Duration::from_millis(1_500));
     same_as_the_files("a saved memory", &ws, &w);

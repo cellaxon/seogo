@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, TryLockError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What a watcher saw since the last check: the paths, the folders it watches,
 /// and room to say that everything was checked all the same.
@@ -631,6 +631,15 @@ impl Workspace {
         if self.watch.get().is_some_and(|w| w.active()) {
             let _ = self.refresh();
         }
+    }
+
+    /// Drop the texts that can be made or read again and were not used for this
+    /// long. Returns the bytes let go.
+    pub fn let_go(&self, idle: Duration) -> usize {
+        let last = lock(&self.inputs).clone();
+        // a write made in memory may be ahead of the last load
+        let shown = self.loaded().and_then(Result::ok).map(|s| s.inputs.clone());
+        last.let_go(idle) + shown.map_or(0, |i| i.let_go(idle))
     }
 
     /// The loaded snapshot, if any, without checking the sources.

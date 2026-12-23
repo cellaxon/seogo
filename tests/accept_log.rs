@@ -276,7 +276,7 @@ fn the_waiting_layer_gives_each_file_as_it_will_be() {
 /// The text of a wiki page in the snapshot.
 fn page(ws: &Workspace, path: &str) -> Option<String> {
     let s = ws.snapshot().unwrap();
-    s.graph.nodes.iter().flat_map(|n| &n.docs).find(|d| d.path == path).map(|d| d.text.clone())
+    s.graph.nodes.iter().flat_map(|n| &n.docs).find(|d| d.path == path).map(|d| d.text().to_string())
 }
 
 const PAGE: &str = "wiki/pages/alpha.md";

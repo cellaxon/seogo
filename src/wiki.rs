@@ -5,10 +5,12 @@
 use crate::accept_log::FileOp;
 use crate::config::{Config, WikiConfig};
 use crate::graph::{Doc, Graph, push_node};
+use crate::inputs::read_wiki_page;
+use crate::page::{Head, Link, Page};
 use crate::perms::Caller;
 use crate::store::{Snapshot, Workspace};
 use crate::txn::{self, Plan};
-use crate::util::{self, read_text, rel, value_str};
+use crate::util::{self, rel, value_str};
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -28,18 +30,23 @@ fn page_id(path: &str) -> String {
     path.strip_suffix(".md").unwrap_or(path).to_string()
 }
 
-fn title_of(text: &str, fallback: &str) -> String {
+fn title_of(text: &str) -> Option<String> {
     if let Some(t) = crate::graph::frontmatter_value(text, "title") {
-        return t;
+        return Some(t);
     }
     if let Some(fm) = crate::graph::frontmatter(text) {
         for l in fm.lines() {
             if let Some(t) = l.strip_prefix("title:") {
-                return t.trim().trim_matches('"').to_string();
+                return Some(t.trim().trim_matches('"').to_string());
             }
         }
     }
-    text.lines().find_map(|l| l.strip_prefix("# ")).map(|t| t.trim().to_string()).unwrap_or_else(|| fallback.to_string())
+    text.lines().find_map(|l| l.strip_prefix("# ")).map(|t| t.trim().to_string())
+}
+
+/// What a page says about itself.
+pub(crate) fn head_of(text: &str) -> Head {
+    Head { title: title_of(text), updated: front_field(text, "updated").filter(|d| util::is_date(d)), status: front_field(text, "status") }
 }
 
 pub(crate) fn front_field(text: &str, key: &str) -> Option<String> {
@@ -52,7 +59,7 @@ pub(crate) fn front_field(text: &str, key: &str) -> Option<String> {
 
 /// Raw link targets of a page: wiki links and relative Markdown links (with
 /// the line number), excluding web, mail and in-page anchors.
-pub fn raw_links(text: &str) -> Vec<(usize, String, bool)> {
+pub fn raw_links(text: &str) -> Vec<Link> {
     let mut out = Vec::new();
     let mut in_code = false;
     for (i, line) in text.lines().enumerate() {
@@ -136,33 +143,33 @@ pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> R
             if index == Some(&r) {
                 index_at = Some(g.nodes.len());
             }
-            let text = if index == Some(&r) { String::new() } else { read_text(&path)? };
+            let page = if index == Some(&r) { Page::new("") } else { read_wiki_page(&path)? };
+            let head = page.head();
             let id = page_id(&r);
             let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            let title = title_of(&text, &stem);
+            let title = head.title.clone().unwrap_or_else(|| stem.clone());
             let mut f = Map::new();
             f.insert("_path".into(), json!(r));
             f.insert("_stem".into(), json!(stem));
             f.insert("title".into(), json!(title));
             let mtime = crate::inputs::mtime(&path).unwrap_or(now);
-            let updated = front_field(&text, "updated").filter(|d| util::is_date(d));
-            let age_days = match &updated {
+            let age_days = match &head.updated {
                 Some(d) => days_since(d, now),
                 None => (now - mtime) / 86400,
             };
-            f.insert("updated".into(), json!(updated.unwrap_or_default()));
+            f.insert("updated".into(), json!(head.updated.as_deref().unwrap_or_default()));
             f.insert("age_days".into(), json!(age_days));
-            f.insert("status".into(), json!(front_field(&text, "status").unwrap_or_else(|| "active".into())));
-            push_node(g, &w.node_type, id, f, vec![Doc::new("page", r, text)], title);
+            f.insert("status".into(), json!(head.status.as_deref().unwrap_or("active")));
+            push_node(g, &w.node_type, id, f, vec![Doc::of("page", r, page)], title);
         }
     }
     if let Some(index) = index {
-        let text = index_text(index, &listed(g, w));
-        crate::inputs::put(&root.join(index), &text);
+        let page = Page::new(index_text(index, &listed(g, w))).keep();
+        crate::inputs::put(&root.join(index), &page);
         if let Some(n) = index_at.map(|i| &mut g.nodes[i]) {
-            n.label = title_of(&text, &n.get_str("_stem"));
+            n.label = page.head().title.clone().unwrap_or_else(|| n.get_str("_stem"));
             n.fields.insert("title".into(), json!(n.label));
-            n.docs = vec![Doc::new("page", index.clone(), text)];
+            n.docs = vec![Doc::of("page", index.clone(), page)];
         }
     }
     Ok(())
@@ -223,8 +230,8 @@ pub fn page_links(g: &Graph, w: &WikiConfig) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     for (i, n) in g.of_type(&w.node_type) {
         let Some(d) = n.doc("page") else { continue };
-        for (_, t, wiki) in raw_links(&d.text) {
-            if let Ok(Some(j)) = resolve_link(None, &r, &d.path, &t, wiki) {
+        for (_, t, wiki) in d.page.links() {
+            if let Ok(Some(j)) = resolve_link(None, &r, &d.path, t, *wiki) {
                 out.push((i, j));
             }
         }
@@ -242,6 +249,12 @@ fn claim_re() -> &'static Regex {
     R.get_or_init(|| Regex::new(r"^\s*(?:[-*]\s+)?\**([^:|*]{2,40}?)\**\s*[:：]\s*(.*\d.*)$").unwrap())
 }
 
+/// `http://` or `https://`, in any case.
+fn has_url(text: &str) -> bool {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new("(?i-u)https?://").unwrap()).is_match(text)
+}
+
 /// Lint the wiki: broken links, orphans, stale pages, contradiction
 /// candidates and unsourced numeric claims.
 pub fn lint(s: &Snapshot, w: &WikiConfig, ws: &Workspace, limit: usize) -> Value {
@@ -254,11 +267,12 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, ws: &Workspace, limit: usize) -> Value
     let mut claims: BTreeMap<String, Vec<(String, String, usize)>> = BTreeMap::new();
     let roots: HashSet<String> = w.roots.iter().cloned().chain(w.index.iter().cloned()).chain(w.log.iter().cloned()).collect();
     let mut pages = 0;
+    crate::page::warm(g.of_type(&w.node_type).flat_map(|(_, n)| &n.docs));
     for (i, n) in g.of_type(&w.node_type) {
         pages += 1;
         let Some(d) = n.doc("page") else { continue };
-        for (line, t, wiki) in raw_links(&d.text) {
-            match resolve_link(Some(ws), &r, &d.path, &t, wiki) {
+        for (line, t, wiki) in d.page.links() {
+            match resolve_link(Some(ws), &r, &d.path, t, *wiki) {
                 Ok(Some(j)) => {
                     if j != i {
                         *inbound.entry(j).or_default() += 1;
@@ -274,9 +288,10 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, ws: &Workspace, limit: usize) -> Value
             stale.push(json!({"page": d.path, "age_days": age}));
         }
         // A page that cites anything (markdown link, bare URL or footnote) counts as sourced.
-        let page_has_sources = d.lower.contains("http://") || d.lower.contains("https://") || d.text.contains("[^");
+        let text = d.text();
+        let page_has_sources = has_url(&text) || text.contains("[^");
         let mut in_code = false;
-        for (ln, line) in d.text.lines().enumerate() {
+        for (ln, line) in text.lines().enumerate() {
             if line.trim_start().starts_with("```") {
                 in_code = !in_code;
                 continue;
@@ -363,8 +378,9 @@ pub fn page_get(ws: &Workspace, key: &str) -> Result<Value, String> {
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let names = |v: Vec<usize>| v.into_iter().map(|j| s.graph.nodes[j].get_str("_path")).collect::<Vec<_>>();
-    let text = n.doc("page").map(|d| d.text.clone()).unwrap_or_default();
     let path = n.get_str("_path");
+    // removed since it was loaded: as after the next load
+    let text = n.doc("page").and_then(|d| d.page.read()).ok_or_else(|| format!("no page matches {key:?}"))?;
     let rules = w.rules(&path);
     let mut out = json!({
         "path": path,
@@ -374,7 +390,7 @@ pub fn page_get(ws: &Workspace, key: &str) -> Result<Value, String> {
         "area": rules.area,
         "read_only": rules.read_only,
         "sha256": txn::sha256(text.as_bytes()),
-        "text": text,
+        "text": &*text,
         "links": names(s.graph.follow(i, "links_to")),
         "backlinks": names(s.graph.follow(i, "<-links_to")),
     });
@@ -513,7 +529,7 @@ pub(crate) fn index_with(s: &Snapshot, w: &WikiConfig, files: &BTreeMap<String, 
         pages.remove(p);
         let Some(text) = text.clone().map(|t| crate::inputs::decode(Path::new(p), t)).transpose()? else { continue };
         if front_field(&text, "status").is_none_or(|s| s == "active") {
-            pages.insert(p.clone(), title_of(&text, &stem_of(p)));
+            pages.insert(p.clone(), title_of(&text).unwrap_or_else(|| stem_of(p)));
         }
     }
     Ok(Some((index.clone(), index_text(index, &pages))))
@@ -791,7 +807,7 @@ fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Valu
     expect_sha(&path, &current, e.expect_sha)?;
     crate::tools::refuse_secrets(&new, &s.cfg.settings)?;
     let mut plan = Plan::default();
-    let title = title_of(&new, &n.get_str("_stem"));
+    let title = title_of(&new).unwrap_or_else(|| n.get_str("_stem"));
     // a body_only H1 that differs from the front matter title is worth a word
     let differs = match (e.body_only, leading_h1(&new), front_field(&new, "title")) {
         (true, Some(h), Some(t)) if kept_h1.is_none() && util::norm(&h) != util::norm(&t) => Some((h, t)),
@@ -830,7 +846,7 @@ fn archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Val
         return Err("the index and log pages are maintained by seogo".into());
     }
     let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = n.doc("page").map(|d| d.text.clone()).unwrap_or_default();
+    let text = text_of(ws, &path)?;
     let new = set_frontmatter(&util::normalize_newlines(&text), &[("status", "archived".into()), ("archived_reason", yaml_str(&reason))]);
     let mut plan = Plan::default();
     plan.put(ws, &path, Some(new.into_bytes()))?;
@@ -1065,9 +1081,11 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
     // every other page that links to it, and the log (the index is regenerated).
     // Which pages those are is known from the loaded texts; only they are read
     let mut files: Vec<String> = Vec::new();
+    crate::page::warm(s.graph.of_type(&w.node_type).flat_map(|(_, x)| &x.docs));
     for (_, x) in s.graph.of_type(&w.node_type) {
         if let Some(d) = x.doc("page").filter(|d| d.path != old && w.index.as_ref() != Some(&d.path))
-            && rewrite_links(&d.text, &d.path, &d.path, &r, &m) != d.text
+            && let text = d.text()
+            && rewrite_links(&text, &d.path, &d.path, &r, &m) != *text
         {
             files.push(d.path.clone());
         }
@@ -1160,7 +1178,7 @@ pub(crate) fn put_kept(ws: &Workspace, op: &str, files: Vec<Kept>, text: Option<
                 Some(t) => {
                     let t = crate::inputs::decode(Path::new(&f.path), t.clone())?;
                     crate::tools::refuse_secrets(&t, &s.cfg.settings)?;
-                    let title = title_of(&t, &stem_of(&f.path));
+                    let title = title_of(&t).unwrap_or_else(|| stem_of(&f.path));
                     about = Some((title.clone(), f.path.clone()));
                     let active = is_page(&s.cfg, &f.path) && front_field(&t, "status").is_none_or(|s| s == "active");
                     if active { shown.push((f.path.clone(), title)) } else { hidden.push(f.path.clone()) }
@@ -1255,6 +1273,6 @@ pub fn history(ws: &Workspace, key: &str) -> Result<Value, String> {
     out.reverse();
     let n = &s.graph.nodes[i];
     Ok(
-        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| txn::sha256(d.text.as_bytes())), "paths": paths, "changes_by_seogo": out, "note": "edits made outside seogo are in git history (git log --follow for a moved page)"}),
+        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| d.page.sha256()), "paths": paths, "changes_by_seogo": out, "note": "edits made outside seogo are in git history (git log --follow for a moved page)"}),
     )
 }

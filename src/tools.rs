@@ -30,14 +30,14 @@ pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_r
     // asking for fields means: only those (no doc list, no relations)
     let only_fields = !fields.is_empty();
     if !only_fields {
-        let list: Vec<Value> = n.docs.iter().map(|d| json!({"name": d.name, "path": d.path, "bytes": d.text.len()})).collect();
+        let list: Vec<Value> = n.docs.iter().map(|d| json!({"name": d.name, "path": d.path, "bytes": d.page.bytes()})).collect();
         out["docs"] = Value::Array(list);
     }
     if !docs.is_empty() {
         let mut texts = Map::new();
         for d in docs {
             if let Some(doc) = n.doc(d) {
-                texts.insert(d.clone(), Value::String(doc.text.clone()));
+                texts.insert(d.clone(), Value::String(doc.text().to_string()));
             }
         }
         out["text"] = Value::Object(texts);
