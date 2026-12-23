@@ -242,15 +242,7 @@ impl Exported {
         // the folder; the next look takes it in
         let left = crate::accept::look_until(0.5).filter(|_| !force).map(|t| t.saturating_duration_since(std::time::Instant::now()));
         let wait = left.map_or(IMPORT_WAIT, |t| t.min(IMPORT_WAIT));
-        let look = || crate::accept::aside(|| crate::calllog::phase("memory.import", || self.reconcile(Mode::In { force }, wait)));
-        let mut taken = look();
-        // an entry was changed while it was compared: compare again
-        for _ in 0..3 {
-            if !taken.as_ref().is_err_and(|e| e.starts_with("conflict: ")) {
-                break;
-            }
-            taken = look();
-        }
+        let taken = crate::accept::aside(|| crate::calllog::phase("memory.import", || self.reconcile(Mode::In { force }, wait)));
         if let Err(e) = taken {
             eprintln!("seogo: memory export folder: {e}");
             lock(&self.seen).1.problems = vec![format!("could not read {}: {e}", util::display_path(&self.dir))];
@@ -268,6 +260,24 @@ impl Exported {
     }
 
     fn reconcile(&self, mode: Mode, wait: Duration) -> Result<Report, String> {
+        let mut settled = Vec::new();
+        let mut done = self.reconcile_once(mode, wait, &mut settled);
+        // an entry was changed while it was compared: compare again
+        for _ in 0..3 {
+            if !done.as_ref().is_err_and(|e| e.starts_with("conflict: ") || e.ends_with(" already exists")) {
+                break;
+            }
+            done = self.reconcile_once(mode, wait, &mut settled);
+        }
+        done.map(|mut r| {
+            settled.append(&mut r.conflicts);
+            Report { conflicts: settled, ..r }
+        })
+    }
+
+    /// `settled` gets the conflicts of owners that were taken in before another
+    /// one failed: the next try does not find them again.
+    fn reconcile_once(&self, mode: Mode, wait: Duration, settled: &mut Vec<Conflict>) -> Result<Report, String> {
         let _lock = self.lock(wait)?;
         let dry_run = mode == Mode::Out { dry_run: true };
         // taken before the files are read, so a later change is seen again
@@ -278,6 +288,10 @@ impl Exported {
             self.remember(&signature, &state);
             return Ok(Report::default());
         }
+        // the rows a change is written over. Read before `accepted`, which adds
+        // what a server has not written yet, so a row changed since is noticed
+        self.inner.flush()?;
+        let under: HashMap<String, MemoryItem> = self.inner.all()?.into_iter().map(|m| (m.id.clone(), m)).collect();
         let (rows, notes) = self.inner.accepted()?;
         let mut report = Report { notes, ..Default::default() };
         let mut store: BTreeMap<String, MemoryItem> = rows.into_iter().map(|m| (m.id.clone(), m)).collect();
@@ -334,16 +348,17 @@ impl Exported {
             if !dry_run {
                 let mut changes = Vec::new();
                 for m in &items {
-                    // `old` is the entry that was compared above, not the one of now: a
+                    // `old` is the row of before the comparison, not the one of now: a
                     // change since then must not be overwritten
-                    match store.get(&m.id) {
+                    match under.get(&m.id) {
                         None => changes.push(Change::Insert(m.clone())),
                         Some(old) => changes.push(Change::Replace { item: m.clone(), old: Box::new(old.clone()) }),
                     }
                 }
                 if let Err(e) = self.inner.apply(&owner, &changes) {
-                    // the next try finds the owners before this one settled already
-                    state.conflicts.extend(report.conflicts.into_iter().filter(|c| done.contains(&c.owner)));
+                    report.conflicts.retain(|c| done.contains(&c.owner));
+                    state.conflicts.extend(report.conflicts.iter().cloned());
+                    settled.append(&mut report.conflicts);
                     self.save_state(&state)?;
                     return Err(e);
                 }
