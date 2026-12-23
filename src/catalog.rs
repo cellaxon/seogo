@@ -28,6 +28,9 @@ const MAX_LIST: u64 = 64 * 1024 * 1024;
 /// An entry and the objects it lies in, the innermost last.
 type Entry<'a> = Vec<&'a Map<String, Value>>;
 
+/// The paths picked lately, the newest first, for each workspace and catalog.
+type Picks = HashMap<(PathBuf, String), VecDeque<String>>;
+
 /// The entries at `at`, e.g. `people[].photos[]`: every object of the array
 /// `photos` in every object of the array `people`.
 fn entries<'a>(v: &'a Value, at: &[&str], over: &Entry<'a>, out: &mut Vec<Entry<'a>>) {
@@ -129,7 +132,7 @@ fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, Strin
 /// turns, so one with many files does not come more often. What was picked
 /// lately comes only when nothing else is left, the oldest first.
 fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, all: &'b [Entry<'a>], n: usize) -> Vec<&'b Entry<'a>> {
-    static LAST: Mutex<Option<HashMap<(PathBuf, String), VecDeque<String>>>> = Mutex::new(None);
+    static LAST: Mutex<Option<Picks>> = Mutex::new(None);
     let path = |e: &Entry| field(e, &c.path).map(util::value_str).unwrap_or_default();
     // held to the end, so two calls at the same time do not pick the same
     let mut kept = LAST.lock().unwrap_or_else(PoisonError::into_inner);
