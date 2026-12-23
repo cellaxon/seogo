@@ -126,7 +126,7 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
 fn presence(ws: &Workspace, s: &Snapshot, i: usize, v: &mut Value) {
     let n = &s.graph.nodes[i];
     if s.cfg.resources.as_ref().is_some_and(|r| r.node_type == n.ty) {
-        let here = ws.root.join(n.get_str("path")).is_file();
+        let here = ws.is_file(&n.get_str("path"));
         v["present"] = json!(here);
         if !here {
             v["note"] = json!("missing on this PC");

@@ -137,6 +137,13 @@ impl Workspace {
         self.view(base, &base.cfg, files.into_iter().map(|(p, c)| (self.root.join(p), c)).collect(), &[])
     }
 
+    /// The workspace as its files are, without what waits (and without the
+    /// memory entries). Nobody sees it.
+    pub(crate) fn as_saved(&self, cfg: &Arc<Config>) -> Result<Arc<Snapshot>, String> {
+        let last = lock(&self.inputs).clone();
+        self.build(cfg, inputs::From::Disk(last, Changes::default(), None), || Ok(Default::default())).0
+    }
+
     /// Build `base` again with changed files and memory entries, from memory.
     pub(super) fn view(&self, base: &Snapshot, cfg: &Arc<Config>, files: Changes, items: &[MemoryItem]) -> Result<Arc<Snapshot>, String> {
         let memories = match (items.is_empty(), self.memory()?) {
