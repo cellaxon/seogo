@@ -574,7 +574,7 @@ impl Workspace {
     /// Answered writes that another process has in its log, or left there, as
     /// this process must see the files. One that has the log itself knows.
     pub(super) fn look_at_log(&self) {
-        if self.saver().is_some() {
+        if self.own_log.load(Ordering::SeqCst) > 0 {
             return;
         }
         let read = match crate::accept_place::mark(&self.root) {
@@ -598,7 +598,8 @@ impl Workspace {
         writes.into_iter().filter(|w| w.done.is_none()).for_each(|w| new.add(Arc::new(w.write)));
         let ops = |w: &Waiting| w.writes().iter().map(|w| w.op.clone()).collect::<Vec<_>>();
         let mut now = lock(&self.waiting);
-        if ops(&now) != ops(&new) {
+        // taken over while it was read: what was read is old
+        if self.own_log.load(Ordering::SeqCst) == 0 && ops(&now) != ops(&new) {
             *now = Arc::new(new);
             self.self_dirty.store(true, Ordering::SeqCst);
         }
@@ -606,7 +607,14 @@ impl Workspace {
 
     /// The log is this process's from now on: it adds the writes itself.
     pub(crate) fn forget_waiting(&self) {
-        *lock(&self.waiting) = Default::default();
+        let mut waiting = lock(&self.waiting);
+        self.own_log.fetch_add(1, Ordering::SeqCst);
+        *waiting = Default::default();
+    }
+
+    /// The log is not this process's any more.
+    pub(crate) fn gave_log_back(&self) {
+        self.own_log.fetch_sub(1, Ordering::SeqCst);
     }
 
     /// Bring the graph up to accepted write `seq` at least. It takes as long as

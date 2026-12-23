@@ -187,6 +187,80 @@ fn a_command_has_time_to_save_what_a_killed_server_left() {
     assert_eq!(on_disk(&fx).len(), 2);
 }
 
+/// Another process has the log of answered writes: what `f` does meanwhile.
+fn while_taken<T>(fx: &common::Fx, f: impl FnOnce() -> T) -> T {
+    let log = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log;
+    let _owner = seogo::txn::lock_file(&log.join("owner.lock"), std::time::Duration::from_secs(5)).unwrap();
+    f()
+}
+
+/// A command saves what a killed server left, longer than a new server waits: that
+/// one says so, and answers first as soon as the log is free, without a restart.
+#[test]
+fn a_server_that_started_while_a_command_saved_answers_first_later() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    add(&fx, "Tea at four.");
+    drop(s);
+    let health = |port: u16| {
+        let (_, h) =
+            seogo::client::get(port, &format!("/health/{}", token(&fx)), std::time::Duration::from_secs(1), std::time::Duration::from_secs(10)).unwrap();
+        serde_json::from_str::<Value>(&h).unwrap()["writes"].clone()
+    };
+    let (_s, port) = while_taken(&fx, || {
+        let (s, port) = serve(&fx);
+        let h = health(port);
+        assert_eq!((&h["state"], &h["accepting"], h["last_error"].is_string()), (&json!("starting"), &json!(false), true), "{h}");
+        // it does not say that nothing is left
+        let f = ok(&fx, "workspace_flush", json!({}));
+        assert_eq!((&f["ok"], &f["starting"]), (&json!(false), &json!(true)), "{f}");
+        let mut cfg = (*fx.ws.config().unwrap()).clone();
+        cfg.server.port = port;
+        let items = seogo::setup::server_items(&cfg);
+        assert!(items.iter().any(|i| i["check"] == "answered writes" && i["status"] == "warn"), "{items:?}");
+        (s, port)
+    });
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while health(port)["accepting"] != true {
+        assert!(std::time::Instant::now() < until, "{}", health(port));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(add(&fx, "Tidy desk.")["status"], "accepted");
+    assert_eq!(ok(&fx, "workspace_flush", json!({}))["ok"], true);
+    assert_eq!((on_disk(&fx).len(), listed(&fx).len(), audited(&fx, "memory_add")), (2, 2, 2));
+}
+
+/// What was left cannot be saved now: the error does not say that a request which was
+/// answered before will never be written, and with the same number it is written once.
+#[test]
+fn a_command_that_cannot_look_says_nothing_about_an_earlier_try() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    let args = hr(&fx, json!({"id": "0001", "text": "Tea at four.", "date": "2026-01-05"}));
+    let again = || call(&fx, "memory_add", &args, &["--request-id", "tea-request-1"]);
+    assert_eq!(again().0, 0);
+    drop(s);
+    let (code, v, _) = while_taken(&fx, &again);
+    let e = &v["error"];
+    assert_eq!((code, &e["code"]), (1, &json!("not_accepted")), "{v}");
+    let said = format!("{} {}", e["message"], e["hint"]);
+    assert!(!said.contains("will not be written later") && !said.contains("nothing will be") && said.contains("same request_id"), "{said}");
+    let (code, v, _) = again();
+    assert_eq!((code, &v["repeated"], on_disk(&fx).len()), (0, &json!(true), 1), "{v}");
+}
+
+/// To look at what was kept aside nothing has to be saved first.
+#[test]
+fn kept_writes_are_listed_while_nothing_can_be_saved() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    add(&fx, "Tea at four.");
+    drop(s);
+    let (code, v, err) = while_taken(&fx, || call(&fx, "write_resolve", &hr(&fx, json!({})), &[]));
+    assert_eq!((code, &v["count"]), (0, &json!(0)), "{v} {err}");
+    assert_eq!(on_disk(&fx).len(), 0);
+}
+
 #[test]
 fn an_entry_somebody_changed_meanwhile_stays_as_they_left_it() {
     let fx = early();

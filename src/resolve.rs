@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 /// The tool.
 pub const TOOL: &str = "write_resolve";
 
+/// Whether this call only lists or shows them: it changes nothing.
+pub fn only_shows(tool: &str, keep: Option<&Value>) -> bool {
+    tool == TOOL && keep.is_none_or(Value::is_null)
+}
+
 /// The mark of a settled one.
 pub const DONE: &str = "resolved.json";
 

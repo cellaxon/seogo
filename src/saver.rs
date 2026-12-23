@@ -303,6 +303,10 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
     }
     let until = Instant::now() + patience;
     loop {
+        if ws.saver().is_some() {
+            // this server took them over meanwhile
+            return settle_with(ws, until.saturating_duration_since(Instant::now()), stop);
+        }
         let Some(mark) = accept_place::mark(&ws.root)? else { return Ok(None) };
         if !accept_place::owned(&mark) {
             // a log that is not there does not come back by waiting
@@ -312,7 +316,11 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
         let why = if accept_place::owned(&mark) {
             let args = if stop { serde_json::Map::from_iter([("stop".to_string(), json!(true))]) } else { Default::default() };
             match client::call(ws, FLUSH, &args, client::Caller::Command, if patience < PATIENCE { patience } else { FLUSH_WAIT })? {
-                Reach::Answer { is_error: false, text, .. } => return serde_json::from_str(&text).map(Some).map_err(|e| waits(&e.to_string())),
+                Reach::Answer { is_error: false, text, .. } => match serde_json::from_str::<Value>(&text).map_err(|e| waits(&e.to_string()))? {
+                    // a command has them, and that server waits for it too
+                    v if v["starting"] == true => util::value_str(&v["error"]),
+                    v => return Ok(Some(v)),
+                },
                 Reach::Answer { text, .. } => return Err(waits(&text)),
                 Reach::Refused { why, .. } | Reach::Silent { why, .. } => return Err(waits(&why)),
                 // it starts or stops, or a command saves them right now
@@ -333,7 +341,12 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
 
 /// Save what waits in this process.
 pub(crate) fn flush_here(ws: &Workspace, stop: bool) -> Value {
-    let Some(s) = ws.saver() else { return json!({"ok": true, "saved": 0, "left": 0, "conflicts": conflicts(&ws.root).len()}) };
+    let Some(s) = ws.saver() else {
+        if let Some(why) = ws.starts_later() {
+            return json!({"ok": false, "starting": true, "saved": 0, "error": format!("the server does not have the log of answered writes yet and goes on trying: {why}")});
+        }
+        return json!({"ok": true, "saved": 0, "left": 0, "conflicts": conflicts(&ws.root).len()});
+    };
     if stop {
         s.close();
     }
@@ -363,8 +376,10 @@ pub(crate) fn health(ws: &Workspace) -> Option<Value> {
         Ok(Some(m)) => accept_log::read(&m.log).err(),
         Err(e) => Some(e),
     };
-    let error = error.or_else(|| damaged_note(&ws.root))?;
-    Some(json!({"state": "damaged", "accepting": false, "last_error": error}))
+    if let Some(error) = error.or_else(|| damaged_note(&ws.root)) {
+        return Some(json!({"state": "damaged", "accepting": false, "last_error": error}));
+    }
+    Some(json!({"state": "starting", "accepting": false, "last_error": ws.starts_later()?}))
 }
 
 /// Damaged lines of the accept log that nobody has looked at yet.
@@ -627,6 +642,39 @@ impl Saver {
         Ok(saver)
     }
 
+    /// After [`Saver::start`] failed (`why`): try again until it works, then call
+    /// `then`. The server goes on meanwhile, and answers writes when they are in
+    /// the files.
+    pub fn start_later(ws: &Arc<Workspace>, settings: Settings, accepting: bool, why: String, then: impl FnOnce(&Workspace) + Send + 'static) {
+        ws.set_starts_later(Some(why));
+        let ws = ws.clone();
+        let work = move || {
+            let first = Duration::from_secs(1);
+            let mut pause = first;
+            loop {
+                std::thread::sleep(pause);
+                // a command that saves them needs the writer lock, and a try would
+                // keep that from it while it waits for the log
+                if accept_place::mark(&ws.root).is_ok_and(|m| m.is_some_and(|m| accept_place::owned(&m))) {
+                    pause = first;
+                    continue;
+                }
+                match Saver::start(&ws, settings.clone(), accepting) {
+                    Ok(s) => {
+                        ws.set_starts_later(None);
+                        eprintln!("seogo: the log of answered writes is this server's now: {}", util::display_path(&s.mark.log));
+                        return then(&ws);
+                    }
+                    Err(e) => ws.set_starts_later(Some(e)),
+                }
+                pause = (pause * 2).min(MOST_PAUSE);
+            }
+        };
+        if let Err(e) = std::thread::Builder::new().name("seogo-start".into()).spawn(work) {
+            eprintln!("seogo: it is not tried again: {e}");
+        }
+    }
+
     /// Save what a process that is gone left in the log, in this process and
     /// now. None: there was nothing. Not for a thread that has the writer lock.
     pub fn absorb(ws: &Workspace, patience: Duration) -> Result<Option<Value>, String> {
@@ -635,13 +683,15 @@ impl Saver {
         }
         let (saver, Hands { log, inbox, .. }) = Saver::open(ws, Settings::default(), false)?;
         let saver = &saver;
-        std::thread::scope(|t| {
+        let r = std::thread::scope(|t| {
             t.spawn(move || saver.accept_loop(ws, log, &inbox));
             t.spawn(|| saver.save_loop(ws));
             let r = saver.flush(ws, patience);
             saver.stop(ws, Duration::ZERO);
-            Ok(Some(r))
-        })
+            r
+        });
+        ws.gave_log_back();
+        Ok(Some(r))
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -1009,13 +1059,18 @@ impl Saver {
         }
         for batch in batches.into_iter().filter(|b| !b.is_empty()) {
             let r = match self.save(ws, &batch, &saved) {
-                // find out which one it is, and save the others
-                Err(Failed::These(_)) if batch.len() > 1 => batch.iter().try_for_each(|g| match self.save(ws, std::slice::from_ref(g), &saved) {
-                    Err(Failed::These(e)) => {
-                        self.trouble(g, e, false);
-                        Ok(())
-                    }
-                    r => r,
+                // find out which one it is, and save the others. Some may be in
+                // the files by now: they are not looked at again
+                Err(Failed::These(_)) if batch.len() > 1 => self.in_place(ws, &waiting).and_then(|saved| {
+                    let left: HashSet<String> = self.state().queue.values().map(|i| i.write.op.clone()).collect();
+                    let groups = batch.iter().map(|g| g.iter().filter(|w| left.contains(&w.op)).cloned().collect::<Group>());
+                    groups.filter(|g| !g.is_empty()).try_for_each(|g| match self.save(ws, std::slice::from_ref(&g), &saved) {
+                        Err(Failed::These(e)) => {
+                            self.trouble(&g, e, false);
+                            Ok(())
+                        }
+                        r => r,
+                    })
                 }),
                 Err(Failed::These(e)) => {
                     self.trouble(&batch[0], e, false);

@@ -135,7 +135,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
     // a server that is gone may have answered this number: its log says so, not
     // the record here. Before the record is locked, because saving writes it
     accept::settled(ws, accept::look_until(0.5).map_or(crate::saver::PATIENCE, |u| u.saturating_duration_since(Instant::now())))
-        .map_err(|e| accept::not_accepted(&e))?;
+        .map_err(|e| accept::not_started(&e))?;
     let keep = keep(ws);
     let dir = folder(&ws.root)?;
     prune(&dir, keep);
@@ -149,6 +149,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
         return Ok(Start::Done(repeated(&w.answer.to_string(), None)));
     }
     let cannot = |e| not_recorded(&path, e);
+    let looked = || audited(ws, &r.id).map_err(|e| if e.starts_with(accept::NOT_ACCEPTED) { accept::not_started(&e) } else { e });
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
     let text = String::from_utf8_lossy(&bytes);
@@ -158,7 +159,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
     // whether this number was written
     if first.is_none()
         && (read.is_err() || !bytes.is_empty())
-        && let Some(entry) = audited(ws, &r.id)?
+        && let Some(entry) = looked()?
     {
         if !is_of(&entry, r) {
             return Err(format!("{REUSED}; nothing was written"));
@@ -176,7 +177,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
             return Ok(Start::Done(repeated(&answer, None)));
         }
         // an entry of another request: this number was forgotten and used again
-        if let Some(entry) = audited(ws, &r.id)?.filter(|e| is_of(e, r)) {
+        if let Some(entry) = looked()?.filter(|e| is_of(e, r)) {
             let answer = from_audit(&entry, &r.id);
             let _ = append(&mut file, &json!({"answer": answer}));
             return Ok(Start::Done(repeated(&answer, Some("the first answer was lost; this one is from the audit log"))));

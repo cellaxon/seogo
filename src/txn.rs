@@ -494,9 +494,19 @@ impl Plan {
         let marked = if fault::hit("mark_committed") { Err("injected failure".to_string()) } else { journal.save(&dir) };
         // on disk before anybody hears of it: what a power failure leaves as
         // `committing` is rolled back
-        let marked = marked.and_then(|()| if lasting { sync_file(&dir.join("journal.json")) } else { Ok(()) });
-        if let Err(e) = marked {
+        let file = dir.join("journal.json");
+        let flush = || if lasting { sync_file(&file) } else { Ok(()) };
+        let failed = |point: &str| if fault::hit_at(point, &file) { Err("injected failure".to_string()) } else { Ok(()) };
+        let says_so = marked.is_ok();
+        if let Err(e) = marked.and_then(|()| failed("flush_committed")).and_then(|()| flush()) {
             journal.state = "committing".into();
+            // the journal says `committed`: a kill while the old files are put back
+            // would leave them for the new ones. First it has to say otherwise
+            if says_so && let Err(j) = failed("mark_taken_back").and_then(|()| journal.save(&dir)).and_then(|()| flush()) {
+                return Err(format!(
+                    "could not record the commit ({e}), nor that it is taken back ({j}); the new files are left in place, and the next write finishes this one or takes it back"
+                ));
+            }
             let err = format!("could not record the commit ({e}); rolled back");
             return Err(match roll_back(ctx.root, ctx.audit_log, &dir, &mut journal, false, BUSY) {
                 Ok(()) => err,

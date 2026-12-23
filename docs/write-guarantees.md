@@ -219,6 +219,9 @@ nothing is `saved` when the file says so already, and `accepted` while the first
 - **When the workspace cannot be loaded** (a file is no text, for example), nodes and resources wait, because nobody can tell
   whether another PC used the same number. The reason is in `/health` and `seogo doctor`; pages and memory entries are saved.
 - **A failed rollback** ([below](#what-is-not-guaranteed)) holds up everything that waits, memory entries too: they are saved the same way as the rest.
+- **When a server starts while a command still saves** what the last server left, it waits 5 seconds and then goes on without the
+  log: it answers writes when they are in the files, `/health` says `starting` (`writes`) and `seogo doctor` warns. It tries again every
+  second while another process has the log, after other errors at most a minute apart, and answers first from then on, without a restart.
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
   `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.
@@ -233,13 +236,18 @@ lock, slow files, the first load of the workspace. A write that is not accepted
 by then ends with the error code `not_accepted`:
 
 - nothing was written, and
-- nothing will be: the request is given up for good, also when the lock is
-  freed or the disk answers a moment later. Send the same request again.
+- nothing will be: this try is given up for good, also when the lock is
+  freed or the disk answers a moment later. Send the same request again, with the same `request_id`.
+
+When seogo cannot even look whether an earlier try with that number counts, because answered writes that a killed server left
+cannot be saved now, the message says "this request was not started" instead. The earlier try may
+still be saved then: use the same number, not a new one.
 
 Once a write is accepted it can no longer end this way: it is written, or it
 fails with another error. The answer still comes after the files are saved, so
 a disk that hangs at that point can delay it beyond 5 seconds. The limit is for
-requests to a server (and `seogo call`). Other commands (`seogo commit`,
+requests to a server (and `seogo call`). Without a server, `seogo call` first saves what a killed one left, and that has a time of
+its own: up to 30 seconds for the lock, then as long as saving goes on (it gives up after 30 seconds without progress). Other commands (`seogo commit`,
 `seogo sync`), the server start and the queue of waiting memory entries wait
 for a lock for up to 30 seconds (the queue for 5), and the error names the lock file. A queued
 entry that cannot be written stays in the queue and is tried again.

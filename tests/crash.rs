@@ -281,6 +281,14 @@ fn a_few_kills_lose_nothing() {
         found("TWICE wiki_page_create", &|r, _| line(r, &at, &page.marker, 2));
         found("LINES wiki/log.md", &|r, _| line(r, "wiki/log.md", "- ", 0));
         found("LINES wiki/log.md", &|r, _| line(r, "wiki/log.md", "- ", 2));
+        // one is lost and another is there twice: the number of lines is right
+        let its = format!(" create [{}](", page.page.as_deref().unwrap());
+        let one_for_another = |r: &Path| {
+            line(r, "wiki/log.md", &its, 0);
+            line(r, "wiki/log.md", "- ", 2);
+        };
+        found("LOST the line of wiki_page_create", &|r, _| one_for_another(r));
+        found("TWICE the line of ", &|r, _| one_for_another(r));
         found("LOST node_create", &|r, _| line(r, "people.jsonl", &new.marker, 0));
         found("TWICE node_create", &|r, _| line(r, "people.jsonl", &new.marker, 2));
         found("NUMBER", &|r, _| {

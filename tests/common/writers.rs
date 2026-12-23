@@ -176,12 +176,13 @@ impl World {
     }
 
     /// Note what came of the request; None: it has to be sent again.
-    pub fn note(&self, tool: &str, request: &str, marker: &str, got: Got) -> Option<Option<Value>> {
+    pub fn note(&self, tool: &str, args: &Value, marker: &str, got: Got) -> Option<Option<Value>> {
         let (said, answer) = match got {
             Got::Answer(v) => (Said::Yes, v),
             Got::Error(v) => {
                 let t = v.to_string();
-                if t.contains("outcome unknown") || t.contains("server_silent") || t.contains("server_no_answer") {
+                if t.contains("outcome unknown") || t.contains("server_silent") || t.contains("server_no_answer") || t.contains("this request was not started")
+                {
                     return None;
                 }
                 // a write without a server was killed: nobody can know
@@ -194,7 +195,14 @@ impl World {
             self.repeated.fetch_add(1, Ordering::SeqCst);
         }
         let ok = (said == Said::Yes).then(|| answer.clone());
-        self.ledger.lock().unwrap().entries.push(Entry { request: request.into(), tool: tool.into(), marker: marker.into(), said, answer });
+        self.ledger.lock().unwrap().entries.push(Entry {
+            request: args["request_id"].as_str().unwrap().into(),
+            tool: tool.into(),
+            page: tool.starts_with("wiki_").then(|| args["title"].as_str().or(args["id"].as_str()).unwrap().into()),
+            marker: marker.into(),
+            said,
+            answer,
+        });
         Some(ok)
     }
 
@@ -206,7 +214,7 @@ impl World {
         loop {
             let port = self.up();
             let got = if client == 0 { self.by_mcp(port, tool, &args) } else { self.by_call(port, tool, &args) };
-            if let Some(v) = self.note(tool, &request, marker, got) {
+            if let Some(v) = self.note(tool, &args, marker, got) {
                 return v;
             }
             std::thread::sleep(Duration::from_millis(rng.below(60)));
@@ -336,7 +344,7 @@ impl World {
         let mut die = points.map(|p| format!("{}@0", rng.pick(p)));
         for _ in 0..10 {
             let got = self.by_command(tool, &args, die.take().as_deref());
-            if self.note(tool, args["request_id"].as_str().unwrap(), &m, got).is_some() {
+            if self.note(tool, &args, &m, got).is_some() {
                 return;
             }
         }

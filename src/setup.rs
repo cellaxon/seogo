@@ -987,7 +987,7 @@ pub fn doctor(ws: &Workspace) -> Value {
         Err(e) => items.push(item("workspace", "error", e)),
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
-    items.push(watch_item(&cfg));
+    items.extend(server_items(&cfg));
     // a journal left by an interrupted write or a failed rollback: only one
     // seogo will not act on needs a person
     let protected = ws.config().map(|c| crate::write::protected_paths(ws, &c)).unwrap_or_default();
@@ -1405,21 +1405,32 @@ pub fn call_log_item(dir: Option<&Path>) -> Value {
     item("call log", if r.server_failed > 0 || r.slow > 0 || r.long_reloads > 0 { "warn" } else { "ok" }, detail)
 }
 
-/// The running HTTP server's file watcher (from its /health): watching or
-/// checking every call, changes waiting, the last apply, overflows and
-/// errors; a warning when it falls behind or runs at low priority. A stdio
+/// What the running HTTP server says of itself (from its /health). Its file
+/// watcher: watching or checking every call, changes waiting, the last apply,
+/// overflows and errors; a warning when it falls behind or runs at low
+/// priority. And whether it cannot answer writes first yet. A stdio
 /// server is not asked (its watcher is in the call log).
-pub fn watch_item(cfg: &crate::config::Config) -> Value {
+pub fn server_items(cfg: &crate::config::Config) -> Vec<Value> {
     let port = cfg.server.port;
     let Some(token) = crate::client::read_token(&cfg.server.token_file) else {
-        return item("watch", "info", "no server token on this PC; the watcher runs inside `seogo serve`");
+        return vec![item("watch", "info", "no server token on this PC; the watcher runs inside `seogo serve`")];
     };
     let health =
         crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_millis(300), std::time::Duration::from_secs(10));
     let Ok((200, body)) = health else {
-        return item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"));
+        return vec![item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"))];
     };
-    watch_report(&serde_json::from_str(&body).unwrap_or_default())
+    let v: Value = serde_json::from_str(&body).unwrap_or_default();
+    let mut items = vec![watch_report(&v)];
+    if v["writes"]["state"] == "starting" {
+        let why = v["writes"]["last_error"].as_str().unwrap_or_default();
+        items.push(item(
+            "answered writes",
+            "warn",
+            format!("the server answers writes only when they are in the files, until it has their log; it goes on trying: {why}"),
+        ));
+    }
+    items
 }
 
 /// The `watch` item for a server's /health answer.
