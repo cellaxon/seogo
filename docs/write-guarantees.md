@@ -200,7 +200,8 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   new log is begun. The error names the folder. Bring it back and try again. Only when it is gone for good run
   `seogo flush --accept-loss`: what is still there is saved, and it goes on without the rest, which the answer names in
   `accepted_loss`. When only `meta.json` is gone or cannot be read, it is made again and every write that is there is saved
-  (`note`).
+  (`note`). If the first or the last part of the log is gone together with `meta.json`, seogo cannot see that: the answered
+  writes in it are lost, and the `note` says that this may be so.
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
   `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.
