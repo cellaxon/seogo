@@ -81,6 +81,8 @@ Added after 0.2.1 (0.2.1 refuses them):
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
 | `[files]` | `seogo.toml` | yes |
 | `file_find`, `file_read` | MCP tools | n/a |
+| `[[resources.catalogs]]` | `seogo.toml` | yes |
+| `where`, `pick` in `resource_list` | MCP tool arguments | n/a |
 | `[requests]` | local config (per PC, outside the workspace) | no |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their

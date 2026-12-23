@@ -653,7 +653,7 @@ or writes the connection's room may not do, are not listed.
 | `resource_register` | `id (owner), kind, path or source, text? (description)` | metadata | yes |
 | `resource_update` | `id, text? (description), replace_with?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
-| `resource_list` | `id? (owner), kind?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
+| `resource_list` | `id? (owner), kind? (or a catalog), where?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
 | `resource_get` | `id` | metadata with hash check | |
 | `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |
 | `wiki_page_list` | `prefix?, limit?, offset?, max_bytes?` | pages | |

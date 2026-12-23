@@ -67,7 +67,8 @@ the ways described below.
   replaces a document), `node_end`, `node_restore`, `node_suspend`,
   `node_resume`.
 - **Resources**: `resource_register`, `resource_update`, `resource_delete`,
-  `resource_list`, `resource_get`.
+  `resource_list` (also catalogs, e.g. of photos: `where`,
+  `pick`), `resource_get`.
 - **Wiki**: `wiki_page_get`, `wiki_page_list`, `wiki_lint`, `wiki_history`,
   `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_move`,
   `wiki_page_archive`.

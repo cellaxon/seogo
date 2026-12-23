@@ -12,6 +12,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   Both are listed only when `[files] roots` in `seogo.toml` opens folders; by default none is open. See
   [config.md](docs/config.md#files).
 
+### Pick from a list of files
+
+- `resource_list` also reads lists that something else keeps, e.g. an index of photos (`[[resources.catalogs]]` in
+  `seogo.toml`): `where` finds entries, `pick` takes some at random. Owners take turns, and the last 60 picks do
+  not come again while others match (kept in memory, so a restart forgets them). See
+  [config.md](docs/config.md#resources).
+
 ### A file that is open in another program no longer stops every write
 
 - On Windows, a file that another program had open for a moment while seogo replaced it left a failed rollback,
