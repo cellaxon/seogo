@@ -336,6 +336,59 @@ fn a_change_on_both_sides_keeps_both_and_says_so() {
     assert!(tools::check(&b).unwrap().get("memory_conflicts").is_none());
 }
 
+/// A file changed (`git pull`), and while it is taken in the same entry is
+/// changed by a call that gets its answer: the later one stays, the other one is
+/// kept as well. Entries of another owner that were settled before are named once.
+#[test]
+fn a_change_while_a_file_is_taken_in_is_not_overwritten() {
+    use seogo::memory::{export::Exported, sqlite::SqliteStore};
+    for server in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("memory.db");
+        let inner: Box<dyn Backend> = if server { Box::new(MemSqliteStore::open(&db).unwrap()) } else { Box::new(SqliteStore::open(&db).unwrap()) };
+        let store = std::rc::Rc::new(Exported::open(inner, &db, None, true).unwrap());
+        let item = |id: &str, owner: &str, text: &str, updated: &str| MemoryItem {
+            id: id.into(),
+            owner: owner.into(),
+            text: text.into(),
+            tags: vec![],
+            date: "2026-01-01".into(),
+            created: "2026-01-01T00:00:00Z".into(),
+            updated: updated.into(),
+            status: "active".into(),
+            source: String::new(),
+            reason: String::new(),
+            expires: String::new(),
+        };
+        let change = |store: &Exported, new: MemoryItem| {
+            let old = Box::new(store.get(&new.id).unwrap().unwrap());
+            store.apply(&new.owner.clone(), &[Change::Replace { item: new, old }]).unwrap();
+        };
+        for (id, owner) in [("a", "0001"), ("b", "0002")] {
+            store.apply(owner, &[Change::Insert(item(id, owner, "first", "2026-01-01T00:00:01Z"))]).unwrap();
+        }
+        store.export(false).unwrap();
+        // "a" was changed here already, "b" is changed at the worst moment
+        change(&store, item("a", "0001", "by a call", "2026-01-01T00:00:02Z"));
+        for (id, owner) in [("a", "0001"), ("b", "0002")] {
+            let p = d.path().join(format!("memory-export/{owner}/{id}.md"));
+            let t = std::fs::read_to_string(&p).unwrap().replace("first", "pulled").replace("00:00:01Z", "00:00:03Z");
+            std::fs::write(&p, t).unwrap();
+        }
+        let s = store.clone();
+        seogo::txn::fault::on("memory_import", move || change(&s, item("b", "0002", "by a call", "2026-01-01T00:00:04Z")));
+        store.signature();
+        let mut now: Vec<_> = store.all().unwrap().into_iter().map(|m| (m.owner, m.text, m.status)).collect();
+        now.sort();
+        let is = |o: &str, t: &str, s: &str| (o.to_string(), t.to_string(), s.to_string());
+        let want = [is("0001", "by a call", "archived"), is("0001", "pulled", "active"), is("0002", "by a call", "active"), is("0002", "pulled", "archived")];
+        assert_eq!(now, want, "server {server}");
+        let st = store.export_status().unwrap();
+        assert_eq!(st.problems, Vec::<String>::new());
+        assert_eq!(st.conflicts.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    }
+}
+
 #[test]
 fn a_change_after_an_entry_from_a_fast_clock_is_later_than_it() {
     let a = Pc::new();

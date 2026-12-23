@@ -242,7 +242,15 @@ impl Exported {
         // the folder; the next look takes it in
         let left = crate::accept::look_until(0.5).filter(|_| !force).map(|t| t.saturating_duration_since(std::time::Instant::now()));
         let wait = left.map_or(IMPORT_WAIT, |t| t.min(IMPORT_WAIT));
-        let taken = crate::accept::aside(|| crate::calllog::phase("memory.import", || self.reconcile(Mode::In { force }, wait)));
+        let look = || crate::accept::aside(|| crate::calllog::phase("memory.import", || self.reconcile(Mode::In { force }, wait)));
+        let mut taken = look();
+        // an entry was changed while it was compared: compare again
+        for _ in 0..3 {
+            if !taken.as_ref().is_err_and(|e| e.starts_with("conflict: ")) {
+                break;
+            }
+            taken = look();
+        }
         if let Err(e) = taken {
             eprintln!("seogo: memory export folder: {e}");
             lock(&self.seen).1.problems = vec![format!("could not read {}: {e}", util::display_path(&self.dir))];
@@ -320,17 +328,26 @@ impl Exported {
         for id in &skip {
             files.remove(id);
         }
+        crate::txn::fault::run("memory_import");
+        let mut done: Vec<String> = Vec::new();
         for (owner, items) in take {
             if !dry_run {
                 let mut changes = Vec::new();
                 for m in &items {
-                    match self.inner.get(&m.id)? {
+                    // `old` is the entry that was compared above, not the one of now: a
+                    // change since then must not be overwritten
+                    match store.get(&m.id) {
                         None => changes.push(Change::Insert(m.clone())),
-                        Some(cur) if &cur == m => {}
-                        Some(cur) => changes.push(Change::Replace { item: m.clone(), old: Box::new(cur) }),
+                        Some(old) => changes.push(Change::Replace { item: m.clone(), old: Box::new(old.clone()) }),
                     }
                 }
-                self.inner.apply(&owner, &changes)?;
+                if let Err(e) = self.inner.apply(&owner, &changes) {
+                    // the next try finds the owners before this one settled already
+                    state.conflicts.extend(report.conflicts.into_iter().filter(|c| done.contains(&c.owner)));
+                    self.save_state(&state)?;
+                    return Err(e);
+                }
+                done.push(owner);
             }
             store.extend(items.into_iter().map(|m| (m.id.clone(), m)));
         }
