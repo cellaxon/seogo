@@ -36,9 +36,8 @@ use crate::txn::fault;
 use crate::waiting::{Waiting, add_line};
 use crate::{accept, git, requests, txn, util, writer};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -70,6 +69,8 @@ const LOOK: Duration = Duration::from_secs(1);
 const INDEX_WAIT: Duration = Duration::from_secs(30);
 /// Begins the error while that lock is there.
 const INDEX_LOCKED: &str = "a git is at work or was ended before it was done";
+/// So many failures one after another, and files no longer count as getting on.
+const FAILURES: usize = 5;
 /// Saving that is held up for longer than this is reported.
 const SAID_AFTER: Duration = Duration::from_secs(60);
 
@@ -173,6 +174,8 @@ struct Trouble {
     since: Instant,
     next: Instant,
     at: Instant,
+    /// When it failed, the last times.
+    failed: VecDeque<Instant>,
     error: String,
     /// The first file concerned, or the one that is open.
     path: String,
@@ -183,21 +186,23 @@ struct Trouble {
     git: bool,
 }
 
-/// When saving last got on: a write was done, or a file of one was brought to disk.
-/// On a hard disk many writes in one transaction take longer than [`PATIENCE`].
+/// When saving last got on. Only the thread that saves says so: whoever waits
+/// counts from its own beginning, and does not begin again when another one comes.
+#[derive(Clone, Copy)]
 struct Going {
-    at: Mutex<Instant>,
-    /// Files count. Not when saving fails again and again, or that would never end.
-    files: AtomicBool,
-}
-
-impl Going {
-    fn on(&self) {
-        *lock(&self.at) = Instant::now();
-    }
+    /// A write was done.
+    write: Instant,
+    /// A file of one was brought to disk: on a hard disk many writes in one
+    /// transaction take longer than [`PATIENCE`].
+    file: Instant,
 }
 
 impl Trouble {
+    /// How often it failed since then ([`FAILURES`] at most).
+    fn failures(&self, begun: Instant) -> usize {
+        self.failed.iter().filter(|t| **t >= begun).count()
+    }
+
     fn long(&self) -> bool {
         self.since.elapsed() > SAID_AFTER
     }
@@ -262,7 +267,7 @@ pub struct Saver {
     changed: Condvar,
     calls: Arc<Scheduler>,
     threads: Mutex<Vec<JoinHandle<()>>>,
-    going: Arc<Going>,
+    going: Arc<Mutex<Going>>,
 }
 
 /// What the threads work with.
@@ -334,13 +339,22 @@ fn part() -> Duration {
     SAID_AFTER
 }
 
+/// A flush that goes on after its first part.
+pub(crate) struct Further {
+    /// The last write it is about.
+    pub upto: u64,
+    /// How long ago it began: a part does not begin to count again.
+    pub begun: Duration,
+}
+
 /// A flush has no limit as long as it gets on. `one` does a part of it, up to the
 /// write that the part before says (None: the first); in between it is said how
 /// much is left, so that nobody takes it for stuck.
-fn in_parts<E>(mut one: impl FnMut(Option<u64>) -> Result<Value, E>) -> Result<Value, E> {
+fn in_parts<E>(mut one: impl FnMut(Option<Further>) -> Result<Value, E>) -> Result<Value, E> {
+    let begun = Instant::now();
     let (mut upto, mut saved, mut aside) = (None, 0, 0);
     loop {
-        let mut r = one(upto)?;
+        let mut r = one(upto.map(|upto| Further { upto, begun: begun.elapsed() }))?;
         saved += r["saved"].as_u64().unwrap_or(0);
         aside += r["set_aside"].as_u64().unwrap_or(0);
         if r["going"] != true {
@@ -363,11 +377,12 @@ fn ask(ws: &Workspace, args: &serde_json::Map<String, Value>, wait: Duration) ->
         return client::call(ws, FLUSH, args, client::Caller::Command, wait);
     }
     let mut by = String::new();
-    let r = in_parts(|upto| {
+    let r = in_parts(|further| {
         let mut args = args.clone();
         args.insert("part".into(), json!(true));
-        if let Some(n) = upto {
-            args.insert("upto".into(), json!(n));
+        if let Some(f) = further {
+            args.insert("upto".into(), json!(f.upto));
+            args.insert("begun_ms".into(), json!(f.begun.as_millis() as u64));
         }
         match client::call(ws, FLUSH, &args, client::Caller::Command, wait) {
             Ok(Reach::Answer { is_error: false, text, version }) => match serde_json::from_str(&text) {
@@ -461,9 +476,8 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
     }
 }
 
-/// Save what waits in this process. `part_of`: at most one part ([`in_parts`]) of it,
-/// up to this write.
-pub(crate) fn flush_here(ws: &Workspace, stop: bool, part_of: Option<Option<u64>>) -> Value {
+/// Save what waits in this process. `part_of`: at most one part ([`in_parts`]) of it.
+pub(crate) fn flush_here(ws: &Workspace, stop: bool, part_of: Option<Option<Further>>) -> Value {
     if stop && ws.saver().is_none() && ws.starts_later().is_some() {
         // with the lock no try is on its way
         match writer::hold(&ws.root, txn::command_wait()) {
@@ -725,7 +739,7 @@ impl Saver {
             changed: Condvar::new(),
             calls: ws.scheduler().clone(),
             threads: Default::default(),
-            going: Arc::new(Going { at: Mutex::new(Instant::now()), files: AtomicBool::new(true) }),
+            going: Arc::new(Mutex::new(Going { write: Instant::now(), file: Instant::now() })),
         };
         let mut hands = Hands { log, inbox, to_index };
         // the files of a transaction that a kill left half way say nothing yet: it is taken back first
@@ -1051,11 +1065,7 @@ impl Saver {
 
     fn save_loop(&self, ws: &Workspace) {
         let going = self.going.clone();
-        crate::calllog::after_sync(move || {
-            if going.files.load(Ordering::Relaxed) {
-                going.on();
-            }
-        });
+        crate::calllog::after_sync(move || lock(&going).file = Instant::now());
         let mut s = self.state();
         while !s.stopping {
             match self.due(&s) {
@@ -1175,8 +1185,6 @@ impl Saver {
     /// Save what waits and may be tried now, or only what belongs to files that
     /// someone else changed (`only`). False: nothing can be saved now.
     fn save_all(&self, ws: &Workspace, only: Option<&BTreeMap<String, Outside>>) -> bool {
-        let fails = self.state().trouble.get("").is_some_and(|t| t.tries > 4);
-        self.going.files.store(!fails, Ordering::Relaxed);
         let upto = self.state().shown;
         let waiting = ws.waiting();
         let groups = {
@@ -1267,12 +1275,26 @@ impl Saver {
         let now = Instant::now();
         let mut s = self.state();
         let key = group.first().map(|w| w.op.clone()).unwrap_or_default();
-        let t =
-            s.trouble.entry(key).or_insert(Trouble { tries: 0, since: now, next: now, at: now, error: String::new(), path: String::new(), open: false, git });
+        let t = s.trouble.entry(key).or_insert(Trouble {
+            tries: 0,
+            failed: VecDeque::new(),
+            since: now,
+            next: now,
+            at: now,
+            error: String::new(),
+            path: String::new(),
+            open: false,
+            git,
+        });
         if t.git != git {
             (t.tries, t.since) = (0, now);
+            t.failed.clear();
         }
         t.tries += 1;
+        t.failed.push_back(now);
+        if t.failed.len() > FAILURES {
+            t.failed.pop_front();
+        }
         (t.at, t.error, t.git, t.path, t.open) = (now, error, git, path, open);
         t.next = now + if open { LOOK } else { Duration::from_secs(1 << (t.tries - 1).min(6)).min(MOST_PAUSE) };
         false
@@ -1333,6 +1355,7 @@ impl Saver {
     /// Which waiting writes the audit log has: they are in the files. What a kill
     /// left half done is taken back first: its entries are in the audit log too.
     fn in_place(&self, ws: &Workspace, waiting: &Waiting, save: bool) -> Result<HashSet<String>, Failed> {
+        fault::run("save_look");
         let (_held, cfg) = self.enter(ws, save)?;
         let again = self.state().again.clone();
         let ops: HashSet<&str> = waiting.writes().iter().map(|w| w.op.as_str()).filter(|o| !again.contains(*o)).collect();
@@ -1503,6 +1526,7 @@ impl Saver {
         self.to.send(Msg::Note { entry, reply }).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?.map_err(Failed::All)?;
         ws.saved(&ops);
+        lock(&self.going).write = Instant::now();
         if aside {
             ws.look_again(done.iter().flat_map(|w| &w.files).map(|f| f.path().to_string()).collect());
             tell(ws, done);
@@ -1529,7 +1553,7 @@ impl Saver {
     /// Save every write accepted until now and wait for it. Ends early when
     /// nothing got to disk for `patience`, or when only a person can help.
     pub fn flush(&self, ws: &Workspace, patience: Duration) -> Value {
-        let Ok(r) = in_parts(|upto| Ok::<_, std::convert::Infallible>(self.flush_part(ws, patience, None, Some(part()), upto)));
+        let Ok(r) = in_parts(|further| Ok::<_, std::convert::Infallible>(self.flush_part(ws, patience, None, Some(part()), further)));
         r
     }
 
@@ -1538,17 +1562,17 @@ impl Saver {
     }
 
     /// [`Saver::flush`], at most until `until`. After `most` it ends with `going`,
-    /// to be asked again with `goes_on`, the `upto` of that answer.
-    fn flush_part(&self, ws: &Workspace, patience: Duration, until: Option<Instant>, most: Option<Duration>, goes_on: Option<u64>) -> Value {
-        let begun = Instant::now();
+    /// to be asked again with `goes_on`.
+    fn flush_part(&self, ws: &Workspace, patience: Duration, until: Option<Instant>, most: Option<Duration>, goes_on: Option<Further>) -> Value {
+        let part = Instant::now();
+        let begun = goes_on.as_ref().and_then(|f| part.checked_sub(f.begun)).unwrap_or(part);
         let mut s = self.state();
-        let upto = goes_on.unwrap_or(s.given);
+        let upto = goes_on.as_ref().map_or(s.given, |f| f.upto);
         s.now = s.now.max(upto.min(s.given));
         if goes_on.is_none() {
-            // whoever asks may have removed the reason of a failure
+            // whoever asks may have removed the reason of a failure: it is tried now.
+            // What failed before does not count for this one, but still for the others
             s.trouble.values_mut().for_each(|t| (t.tries, t.next) = (0, begun));
-            self.going.files.store(true, Ordering::Relaxed);
-            self.going.on();
         }
         self.changed.notify_all();
         let left = |s: &State| s.queue.range(..=upto).count();
@@ -1556,8 +1580,15 @@ impl Saver {
         let mut now = all;
         let mut going = false;
         let before = s.aside;
-        while now > 0 && !s.stopping && !s.over && lock(&self.going.at).elapsed() < patience && until.is_none_or(|u| Instant::now() < u) {
-            if most.is_some_and(|m| begun.elapsed() >= m) {
+        let still = |s: &State| {
+            let on = *lock(&self.going);
+            // files do not count when saving fails again and again, or this would never end
+            let fails = s.trouble.get("").is_some_and(|t| t.failures(begun) >= FAILURES);
+            let last = if fails { on.write } else { on.write.max(on.file) };
+            last.max(begun).elapsed() < patience
+        };
+        while now > 0 && !s.stopping && !s.over && still(&s) && until.is_none_or(|u| Instant::now() < u) {
+            if most.is_some_and(|m| part.elapsed() >= m) {
                 going = true;
                 break;
             }
@@ -1571,17 +1602,15 @@ impl Saver {
                     t.next = soon;
                     self.changed.notify_all();
                 }
-            } else if s.tried >= upto && !s.trouble.is_empty() && s.trouble.values().all(|t| t.tries >= 4 || t.open && begun.elapsed() > Duration::from_secs(7))
+            } else if s.tried >= upto
+                && !s.trouble.is_empty()
+                && s.trouble.values().all(|t| t.failures(begun) >= 4 || t.open && begun.elapsed() > Duration::from_secs(7))
             {
                 // everything left has failed again and again, for about 7 s at least
                 break;
             }
             s = self.changed.wait_timeout(s, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
-            let n = left(&s);
-            if n < now {
-                now = n;
-                self.going.on();
-            }
+            now = left(&s);
         }
         going &= now > 0;
         let failed: Vec<Value> = s.trouble.iter().map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();

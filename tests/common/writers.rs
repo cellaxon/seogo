@@ -45,6 +45,9 @@ pub struct World {
     pub marks: AtomicUsize,
     /// Answers that said they repeat an earlier one.
     pub repeated: AtomicUsize,
+    /// The longest a server took to answer after its start, and a client waited for
+    /// one (milliseconds): the limits here are wide, so say when it gets slow.
+    pub longest: [AtomicUsize; 2],
 }
 
 /// What came of one try.
@@ -77,6 +80,7 @@ impl World {
             port: AtomicU32::new(0),
             over: AtomicBool::new(false),
             ledger: Mutex::default(),
+            longest: Default::default(),
             marks: AtomicUsize::new(0),
             repeated: AtomicUsize::new(0),
         }
@@ -235,14 +239,18 @@ impl World {
     /// The port, once a server runs.
     pub fn up(&self) -> u32 {
         // on a hard disk a command that saves first what a killed server left takes a minute or more
-        let end = Instant::now() + Duration::from_secs(600);
+        let begun = Instant::now();
+        let end = begun + Duration::from_secs(600);
         loop {
             match self.port.load(Ordering::SeqCst) {
                 0 => {
                     assert!(Instant::now() < end, "no server for ten minutes");
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                p => return p,
+                p => {
+                    self.longest[1].fetch_max(begun.elapsed().as_millis() as usize, Ordering::SeqCst);
+                    return p;
+                }
             }
         }
     }
@@ -272,13 +280,15 @@ impl World {
 
     /// Wait until it answers; false when it ended before.
     pub fn ready(&self, s: &mut Child, port: u16) -> bool {
-        let end = Instant::now() + Duration::from_secs(60);
+        let begun = Instant::now();
+        let end = begun + Duration::from_secs(60);
         while s.try_wait().unwrap().is_none() {
             assert!(Instant::now() < end, "the server does not answer");
             let r = seogo::client::get(port, &format!("/health/{}", self.token), Duration::from_millis(200), Duration::from_secs(5));
             if let Ok((200, h)) = r
                 && serde_json::from_str::<Value>(&h).is_ok_and(|h| h["pid"] == s.id() || cfg!(target_os = "linux"))
             {
+                self.longest[0].fetch_max(begun.elapsed().as_millis() as usize, Ordering::SeqCst);
                 return true;
             }
             std::thread::sleep(Duration::from_millis(10));

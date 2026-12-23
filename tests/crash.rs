@@ -133,6 +133,8 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
         for c in clients {
             c.join().unwrap();
         }
+        let [start, none] = [&w.longest[0], &w.longest[1]].map(|n| n.load(Ordering::SeqCst));
+        println!("seed {seed}: a server answered after {start} ms at most, a client waited {none} ms at most for one");
         person.join().unwrap();
         // the command, as a person runs it: it waits as long as saving gets on
         let begun = Instant::now();

@@ -103,16 +103,18 @@ pub fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
 
 /// [`phase`] for a flush to disk: a write that was slow only because the disk
 /// was busy shows in this step.
-pub fn disk_sync<T>(f: impl FnOnce() -> T) -> T {
+pub fn disk_sync<T, E>(f: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
     let r = phase("disk.sync", || {
         crate::txn::fault::slow();
         f()
     });
-    SYNCED.with(|s| s.borrow().iter().for_each(|f| f()));
+    if r.is_ok() {
+        SYNCED.with(|s| s.borrow().iter().for_each(|f| f()));
+    }
     r
 }
 
-/// Call `f` after each flush to disk on this thread, from now on.
+/// Call `f` after each flush to disk that went well on this thread, from now on.
 pub(crate) fn after_sync(f: impl Fn() + 'static) {
     SYNCED.with(|s| *s.borrow_mut() = Some(Box::new(f)));
 }
