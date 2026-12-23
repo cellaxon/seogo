@@ -289,7 +289,7 @@ enum MemCmd {
         #[arg(long)]
         all: bool,
     },
-    /// Search entries.
+    /// Search entries for all words of a text (or similar entries, marked so, when none has them all).
     Search {
         #[arg(long)]
         text: String,

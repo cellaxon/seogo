@@ -136,6 +136,17 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
   the matching passages (doc, line, snippet). Memory search uses SQLite FTS5 (trigram) when the
   SQLite backend is selected and an equivalent scan for Markdown; final matching is shared so
   both backends return the same results.
+- Similar memory entries: only when no entry holds every word as written, `memory_search` looks
+  through the same entries (owner, archived or not, answered but not saved yet) once more with
+  looser rules (`src/memory/loose.rs`): spaces and signs do not count; Korean particles and verb
+  endings do not count; in a query of three words or more, question words do not count and more than half of the words
+  are enough, rare ones counting more; a loan word matches the same word in the other script by the sound of
+  its consonants. Such an answer has `similar: true` and a `note`; order and paging are as always. An answer of the
+  exact search never changes, and nothing that decides by what it finds (such as the duplicate check of
+  `memory_add`) uses the looser one. A query of more than 50 words is not searched for this way. The
+  word tables are in `src/memory/korean.toml`. The looser search reads every entry, so a query
+  that finds nothing as written takes about 2.5 to 3.5 times as long (with 10,000 entries on one PC
+  130 ms instead of 53 with Markdown, 69 ms instead of 21 with SQLite).
 - `as_of` (planned): replay event logs only up to a date for point-in-time questions.
 
 ### 2.8 Write safety (applies to every write tool)
@@ -613,7 +624,7 @@ or writes the connection's room may not do, are not listed.
 | `memory_update` | `id, text` | new entry + archived old (append mode) | yes |
 | `memory_forget` | `id, reason` | archived entry | yes |
 | `memory_list` | `id? (owner), status?, tag?, since?, limit?, offset?, max_bytes?` | entries | |
-| `memory_search` | `text, id? (owner), include_archived?, limit?, offset?, max_bytes?` | entries | |
+| `memory_search` | `text, id? (owner), include_archived?, limit?, offset?, max_bytes?` | entries that hold every word; when there are none, similar ones with `similar: true` and a `note` | |
 | `node_create` | `type, fields, docs?` | new id, changed files | yes |
 | `node_update` | `id, type?, fields?, docs?, replace?` | changed files, resolved target | yes |
 | `node_end` | `id, type?, reason, purge?` | archived (default) or purged | yes |

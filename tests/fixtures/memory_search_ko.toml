@@ -15,12 +15,12 @@ found_per_kind = 80
 # nothing is clean, so read the two together.
 [now]
 plain = [8, 8]
-endings = [6, 18]
-spacing = [4, 12]
+endings = [18, 18]
+spacing = [12, 12]
 two_letters = [12, 12]
-mixed = [5, 12]
+mixed = [11, 12]
 look_alike = [12, 9]
-sentences = [0, 8]
+sentences = [7, 8]
 
 # key = [owner, text]
 [memories]

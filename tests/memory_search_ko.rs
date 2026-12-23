@@ -1,7 +1,8 @@
-//! How well the memory search finds Korean text, measured with made-up
-//! memories and questions (`tests/fixtures/memory_search_ko.toml`, which also
-//! holds the proposed pass mark). The test fails only when a store finds less
-//! than the numbers written there. To see the scores and every question that
+//! How well the memory search finds Korean text, measured with two sets of
+//! made-up memories and questions (`tests/fixtures/memory_search_ko.toml` and
+//! `memory_search_ko_holdout.toml`, which also hold the proposed pass mark).
+//! The test fails only when a store finds less than the numbers written there,
+//! or when the looser search changes an answer of the exact one. To see the scores and every question that
 //! went wrong:
 //!
 //! `cargo test --test memory_search_ko -- --nocapture`
@@ -33,7 +34,10 @@ struct Goal {
 /// Kind: (found, clean, questions).
 type Scores = BTreeMap<String, (usize, usize, usize)>;
 
-fn measure(set: &Set, backend: &str) -> Scores {
+/// Question: the keys of what was found, in order.
+type Answers = BTreeMap<String, Vec<String>>;
+
+fn measure(set: &Set, backend: &str) -> (Scores, Answers) {
     let fx = common::fixture();
     let from = "backend = \"markdown\"\npath = \"memories\"\n";
     let cfg = fx.read("seogo.toml");
@@ -48,15 +52,25 @@ fn measure(set: &Set, backend: &str) -> Scores {
         keys.insert(v["item"]["id"].as_str().unwrap().to_string(), key.as_str());
     }
     assert_eq!(keys.len(), set.memories.len());
-    let mut scores = Scores::new();
+    let memory = ws.memory().unwrap().unwrap();
+    let (mut scores, mut answers_of) = (Scores::new(), Answers::new());
     for (kind, questions) in &set.questions {
         let score = scores.entry(kind.clone()).or_default();
         for (ask, answers) in questions {
             let want: BTreeSet<&str> = answers.iter().map(String::as_str).collect();
             assert!(want.iter().all(|k| set.memories.contains_key(*k)), "{ask}: unknown answer");
             let v = tools::memory_search(&ws, ask, None, false).unwrap();
+            let items = v["items"].as_array().unwrap();
+            // what holds every word is the whole answer, and never marked
+            let exact = serde_json::to_value(memory.search(ask, None, false).unwrap()).unwrap();
+            let none = exact.as_array().unwrap().is_empty();
+            assert!(none || v["items"] == exact, "{ask}: {v}");
+            assert_eq!(v["similar"] == true, none && !items.is_empty(), "{ask}: {v}");
+            assert_eq!(v.get("similar").is_some(), v.get("note").is_some(), "{ask}: {v}");
+            let found = items.iter().map(|i| i["text"].as_str().unwrap().to_string()).collect();
+            answers_of.insert(ask.clone(), found);
             // the fixture's own memories never answer one of these questions
-            let got: BTreeSet<&str> = v["items"].as_array().unwrap().iter().map(|i| keys.get(i["id"].as_str().unwrap()).copied().unwrap_or("?")).collect();
+            let got: BTreeSet<&str> = items.iter().map(|i| keys.get(i["id"].as_str().unwrap()).copied().unwrap_or("?")).collect();
             let (missed, wrong): (Vec<_>, Vec<_>) = (want.difference(&got).collect(), got.difference(&want).collect());
             score.0 += usize::from(missed.is_empty());
             score.1 += usize::from(wrong.is_empty());
@@ -66,15 +80,25 @@ fn measure(set: &Set, backend: &str) -> Scores {
             }
         }
     }
-    scores
+    (scores, answers_of)
 }
 
 #[test]
 fn korean_search_is_no_worse_than_before() {
-    let set: Set = toml::from_str(include_str!("fixtures/memory_search_ko.toml")).unwrap();
-    let mut worse = Vec::new();
+    no_worse(include_str!("fixtures/memory_search_ko.toml"));
+}
+
+#[test]
+fn korean_search_is_no_worse_for_the_second_set() {
+    no_worse(include_str!("fixtures/memory_search_ko_holdout.toml"));
+}
+
+fn no_worse(set: &str) {
+    let set: Set = toml::from_str(set).unwrap();
+    let (mut worse, mut answers) = (Vec::new(), Vec::new());
     for backend in ["markdown", "sqlite"] {
-        let scores = measure(&set, backend);
+        let (scores, found) = measure(&set, backend);
+        answers.push(found);
         let percent = |n: usize, of: usize| 100 * n / of;
         let (mut found, mut clean, mut of, mut low) = (0, 0, 0, Vec::new());
         println!("\n{backend:12} found clean    of");
@@ -102,5 +126,6 @@ fn korean_search_is_no_worse_than_before() {
             low.join(", ")
         );
     }
+    assert_eq!(answers[0], answers[1], "the two stores answer the same");
     assert!(worse.is_empty(), "the search got worse (run with --nocapture for the questions):\n{}", worse.join("\n"));
 }

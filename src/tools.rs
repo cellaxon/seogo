@@ -824,7 +824,13 @@ pub fn memory_list(ws: &Workspace, owner: Option<&str>, f: &ListFilter) -> Resul
 pub fn memory_search(ws: &Workspace, text: &str, owner: Option<&str>, include_archived: bool) -> Result<Value, String> {
     let svc = memsvc(ws)?;
     let owner = owner.map(|o| memory_owner(ws, o)).transpose()?;
-    Ok(items_json(&svc.search(text, owner.as_deref(), include_archived)?))
+    let (items, similar) = svc.search_or_similar(text, owner.as_deref(), include_archived)?;
+    let mut v = items_json(&items);
+    if similar {
+        v["similar"] = json!(true);
+        v["note"] = json!("No entry holds every word of the search as written. These are similar ones: check that they answer the question.");
+    }
+    Ok(v)
 }
 
 /// Content hashes of the files that hold these existing entries, taken

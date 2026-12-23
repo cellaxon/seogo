@@ -5,6 +5,7 @@
 //! [`MemoryService`] so both backends behave the same.
 
 pub mod export;
+mod loose;
 pub mod markdown;
 pub mod sqlite;
 pub mod sqlite_mem;
@@ -52,6 +53,10 @@ impl MemoryItem {
     /// Stable content hash used by migrate verification.
     pub fn digest(&self) -> String {
         format!("{:016x}", util::fnv64(serde_json::to_string(self).unwrap_or_default().as_bytes()))
+    }
+    /// The text a search looks through.
+    fn searched(&self) -> String {
+        format!("{}\n{}", self.text, self.tags.join(" ")).to_lowercase()
     }
     /// Canonical ordering inside an owner: date, created, id.
     pub fn sort_key(&self) -> (String, String, String) {
@@ -274,7 +279,7 @@ pub fn exclusive_presence(kind: &str, path: &Path) -> Result<File, String> {
 /// Backend-independent search: every term must occur (case-insensitive)
 /// in the text or the tags.
 pub fn matches_terms(m: &MemoryItem, terms: &[String]) -> bool {
-    let hay = format!("{}\n{}", m.text, m.tags.join(" ")).to_lowercase();
+    let hay = m.searched();
     terms.iter().all(|t| hay.contains(t.as_str()))
 }
 
@@ -531,20 +536,38 @@ impl MemoryService {
         Ok(items)
     }
 
+    /// The entries that hold every word of the text as it is written. Whatever
+    /// decides something by what it finds uses this one.
     pub fn search(&self, text: &str, owner: Option<&str>, include_archived: bool) -> Result<Vec<MemoryItem>, String> {
         let terms = split_terms(text);
         if terms.is_empty() {
             return Err("empty search".into());
         }
-        let mut items: Vec<MemoryItem> = self
-            .backend
-            .candidates(&terms, owner)?
-            .into_iter()
-            .filter(|m| owner.is_none_or(|o| m.owner == o))
-            .filter(|m| include_archived || m.status == ACTIVE)
-            .filter(|m| matches_terms(m, &terms))
-            .collect();
+        let mut items = self.searchable(&terms, owner, include_archived)?;
+        items.retain(|m| matches_terms(m, &terms));
         items.sort_by_key(|m| (m.owner.clone(), m.sort_key()));
+        Ok(items)
+    }
+
+    /// For somebody who reads the answer: like [`MemoryService::search`], and
+    /// when that finds nothing, the entries that are similar ([`loose`]).
+    /// Returns whether they are only similar.
+    pub fn search_or_similar(&self, text: &str, owner: Option<&str>, include_archived: bool) -> Result<(Vec<MemoryItem>, bool), String> {
+        let items = self.search(text, owner, include_archived)?;
+        if !items.is_empty() {
+            return Ok((items, false));
+        }
+        // no terms: every entry, from both stores
+        let mut items = loose::similar(self.searchable(&[], owner, include_archived)?, text);
+        items.sort_by_key(|m| (m.owner.clone(), m.sort_key()));
+        let similar = !items.is_empty();
+        Ok((items, similar))
+    }
+
+    /// The entries a search may return.
+    fn searchable(&self, terms: &[String], owner: Option<&str>, include_archived: bool) -> Result<Vec<MemoryItem>, String> {
+        let mut items = self.backend.candidates(terms, owner)?;
+        items.retain(|m| owner.is_none_or(|o| m.owner == o) && (include_archived || m.status == ACTIVE));
         Ok(items)
     }
 }
