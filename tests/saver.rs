@@ -414,10 +414,10 @@ fn flushes_of_others_do_not_keep_one_waiting() {
         if all {
             std::fs::remove_dir(&log).unwrap();
             std::fs::rename(root.join("kept.jsonl"), &log).unwrap();
-            assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+            assert_eq!(s.flush(ws, PATIENCE)["ok"], true);
             assert_eq!(text(root, "b.md").unwrap(), "b");
         }
-        s.stop(&ws, Duration::ZERO);
+        s.stop(ws, Duration::ZERO);
     }
 }
 
