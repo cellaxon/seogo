@@ -11,6 +11,7 @@
 
 use crate::{txn, util};
 use serde_json::{Map, Value, json};
+use std::io::Write;
 use std::path::Path;
 
 const FILE: &str = ".seogo/local/runs.jsonl";
@@ -20,8 +21,24 @@ const OLDER: &str = ".seogo/local/runs.1.jsonl";
 const MAX_BYTES: u64 = 1024 * 1024;
 /// Longest error kept (characters).
 const MAX_ERROR: usize = 1000;
-/// Most left out files named per run.
-const MAX_SKIPPED: usize = 200;
+/// Most files named per run in each list, so that a line stays short. How many
+/// there were is noted beside it.
+const MAX_NAMED: usize = 20;
+
+thread_local! {
+    /// The commits of the run that is noted now, on this thread.
+    static MADE: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A commit was made. It is noted at once, because the answer of a run that
+/// fails after it (e.g. in `git fetch`) does not name it.
+pub(crate) fn made(commit: &str, files: usize) {
+    MADE.with_borrow_mut(|m| {
+        if let Some(m) = m {
+            m.push(json!({"commit": commit, "files": files}));
+        }
+    });
+}
 
 /// Do the work of a command and note when it began and how it ended. A dry run
 /// is not noted. A note that cannot be written is said on stderr and stops
@@ -35,11 +52,13 @@ pub fn noted(root: &Path, cmd: &str, dry_run: bool, work: impl FnOnce() -> Resul
     let line = |state: &str| json!({"id": id, "time": util::now_rfc3339(), "cmd": cmd, "state": state, "seogo": env!("CARGO_PKG_VERSION")});
     let began = std::time::Instant::now();
     add(root, line("start"));
+    MADE.set(Some(Vec::new()));
     let r = work();
+    let commits = MADE.take().unwrap_or_default();
     let mut end = line("end");
     end["ms"] = json!(began.elapsed().as_millis() as u64);
     if let Some(o) = end.as_object_mut() {
-        o.extend(outcome(&r));
+        o.extend(outcome(&r, commits));
     }
     add(root, end);
     r
@@ -50,45 +69,41 @@ fn add(root: &Path, line: Value) {
         txn::local_folder(root, &[], true)?;
         let file = root.join(FILE);
         if std::fs::metadata(&file).is_ok_and(|m| m.len() >= MAX_BYTES) {
-            std::fs::rename(&file, root.join(OLDER)).map_err(|e| format!("{}: {e}", util::display_path(&file)))?;
+            // when that fails, a file that is too long is better than no note
+            let _ = std::fs::rename(&file, root.join(OLDER));
         }
         // the same rules as for the audit log: a plain file, whole lines
         txn::append_audit(root, FILE, &line)
     };
     if let Err(e) = write() {
-        eprintln!("seogo: this run is not noted in {FILE}: {e}");
+        // (not eprintln!, which panics when stderr is closed)
+        let _ = writeln!(std::io::stderr(), "seogo: this run is not noted in {FILE}: {e}");
     }
 }
 
-/// What the answer of a commit or a sync says, without texts of files.
-fn outcome(r: &Result<Value, String>) -> Map<String, Value> {
+/// How a run ended, without texts of files: what its answer says, and the
+/// commits that it made. What the answer does not say is left out: not known.
+fn outcome(r: &Result<Value, String>, commits: Vec<Value>) -> Map<String, Value> {
     let v = match r {
         Ok(v) => v,
-        Err(e) => return fields(json!({"ok": false, "error": short(e)})),
+        Err(e) => return fields(json!({"ok": false, "commits": commits, "error": short(e)})),
     };
     let ok = v["ok"] != false;
+    let mut out = json!({"ok": ok, "commits": commits});
     // the answer of a sync has that of its commit in it
     let commit = if v["commit"].is_object() { &v["commit"] } else { v };
-    let again = v["committed_again"].as_array().into_iter().flatten();
-    let commits: Vec<Value> = std::iter::once(commit)
-        .chain(again)
-        .filter(|c| c["commit"].is_string())
-        .map(|c| json!({"commit": c["commit"], "files": c["files"].as_array().map_or(0, Vec::len)}))
-        .collect();
-    let skipped = commit["skipped"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let mut out = json!({"ok": ok, "commits": commits, "skipped": &skipped[..skipped.len().min(MAX_SKIPPED)]});
-    if skipped.len() > MAX_SKIPPED {
-        out["skipped_count"] = json!(skipped.len());
+    if let Some(skipped) = commit["skipped"].as_array() {
+        // first those that someone should look at
+        let (settings, others): (Vec<&Value>, Vec<&Value>) = skipped.iter().partition(|s| s["why"] == crate::commit::NOT_IN_PATHS);
+        name(&mut out, "skipped", &[others, settings].concat());
+    }
+    // the files git could not merge in the rebase of a sync, which was then taken back
+    if let Some(files) = v["conflicts"].as_array() {
+        name(&mut out, "rebase_conflicts", &files.iter().collect::<Vec<_>>());
     }
     if !ok {
         let why = [&v["push"]["error"], &v["error"], &v["message"]].into_iter().find_map(Value::as_str);
         out["error"] = json!(short(why.unwrap_or("it did not say why")));
-    }
-    // answered writes that could not be saved, and so are in no commit
-    for (name, value) in [("conflicts", &v["conflicts"]), ("waiting_left", &commit["waiting_left"])] {
-        if !value.is_null() {
-            out[name] = value.clone();
-        }
     }
     if let Some(n) = v["outgoing"].as_u64() {
         let pushed = v["push"]["pushed"] == true;
@@ -99,6 +114,12 @@ fn outcome(r: &Result<Value, String>) -> Map<String, Value> {
     fields(out)
 }
 
+/// The first of a list, and how many there are.
+fn name(out: &mut Value, list: &str, all: &[&Value]) {
+    out[list] = json!(&all[..all.len().min(MAX_NAMED)]);
+    out[format!("{list}_count")] = json!(all.len());
+}
+
 fn fields(v: Value) -> Map<String, Value> {
     match v {
         Value::Object(o) => o,
@@ -106,13 +127,16 @@ fn fields(v: Value) -> Map<String, Value> {
     }
 }
 
-/// An error without a name or password in the address of a remote, cut to
-/// [`MAX_ERROR`] characters.
+/// An error cut to [`MAX_ERROR`] characters, without what may be a password or a
+/// token: in the address of a remote (before the host, or after a `?`), or a
+/// line that looks like a secret.
 fn short(e: &str) -> String {
-    let e = match util::regex(r"://[^/\s@]+@") {
-        Ok(r) => r.replace_all(e.trim(), "://").into_owned(),
-        Err(_) => return "it cannot be shown".into(),
+    let (Ok(user), Ok(query)) = (util::regex(r"://[^/\s@]+@"), util::regex(r#"(://[^\s?'"]*)\?[^\s'"]*"#)) else {
+        return "it cannot be shown".into();
     };
+    let e = user.replace_all(e.trim(), "://");
+    let e = query.replace_all(&e, "$1").into_owned();
+    let (e, _) = crate::tools::hide_secrets(e, &Default::default());
     match e.char_indices().nth(MAX_ERROR) {
         Some((i, _)) => format!("{}...", &e[..i]),
         None => e,
@@ -153,24 +177,40 @@ mod tests {
         let e = short("git push failed: unable to access 'https://me:hidden@example.com/x.git/'\n");
         assert_eq!(e, "git push failed: unable to access 'https://example.com/x.git/'");
         assert_eq!(short("mail a@example.com"), "mail a@example.com");
+        let e = short("fatal: unable to access 'https://example.com/x.git?token=hidden': refused");
+        assert_eq!(e, "fatal: unable to access 'https://example.com/x.git': refused");
         // cut between letters, not in one
         assert_eq!(short(&"\u{e9}".repeat(MAX_ERROR + 5)), "\u{e9}".repeat(MAX_ERROR) + "...");
     }
 
     #[test]
     fn the_outcome_of_a_sync_has_that_of_its_commit() {
+        let commits = || vec![json!({"commit": "abc", "files": 2})];
+        let of = |v: Value| Value::Object(outcome(&Ok(v), commits()));
+        let skipped = json!([{"path": "c", "why": "w"}]);
         let sync = json!({
             "ok": false, "outgoing": 3, "message": "the push failed", "push": {"pushed": false, "error": "refused"},
-            "commit": {"ok": true, "commit": "abc", "files": ["a", "b"], "skipped": [{"path": "c", "why": "w"}]},
-            "committed_again": [{"commit": "def", "files": ["d"]}],
+            "commit": {"ok": true, "commit": "abc", "files": ["a", "b"], "skipped": skipped},
         });
         let want = json!({
-            "ok": false, "commits": [{"commit": "abc", "files": 2}, {"commit": "def", "files": 1}],
-            "skipped": [{"path": "c", "why": "w"}], "error": "refused", "pushed": false, "outgoing": 3,
+            "ok": false, "commits": commits(), "skipped": skipped, "skipped_count": 1, "error": "refused", "pushed": false, "outgoing": 3,
         });
-        assert_eq!(Value::Object(outcome(&Ok(sync))), want);
+        assert_eq!(of(sync), want);
         let pushed = json!({"ok": true, "outgoing": 3, "push": {"pushed": true, "commits": 3}, "commit": {"ok": true, "skipped": []}});
-        assert_eq!(Value::Object(outcome(&Ok(pushed))), json!({"ok": true, "commits": [], "skipped": [], "pushed": true, "outgoing": 0}));
+        assert_eq!(of(pushed), json!({"ok": true, "commits": commits(), "skipped": [], "skipped_count": 0, "pushed": true, "outgoing": 0}));
+        // it failed before it looked for files: which are left out is not known
+        assert_eq!(of(json!({"ok": false, "error": "busy"})), json!({"ok": false, "commits": commits(), "error": "busy"}));
+    }
+
+    #[test]
+    fn long_lists_are_counted_and_cut() {
+        let mut skipped: Vec<Value> = (0..30).map(|i| json!({"path": format!("{i}.txt"), "why": crate::commit::NOT_IN_PATHS})).collect();
+        skipped.push(json!({"path": "wiki/plan.md", "why": "w"}));
+        let files: Vec<String> = (0..25).map(|i| format!("{i}.md")).collect();
+        let v = Value::Object(outcome(&Ok(json!({"ok": false, "message": "m", "conflicts": files, "commit": {"skipped": skipped}})), Vec::new()));
+        assert_eq!((v["skipped"].as_array().unwrap().len(), &v["skipped_count"]), (MAX_NAMED, &json!(31)));
+        assert_eq!(v["skipped"][0]["path"], "wiki/plan.md");
+        assert_eq!((v["rebase_conflicts"].as_array().unwrap().len(), &v["rebase_conflicts_count"]), (MAX_NAMED, &json!(25)));
     }
 
     #[test]
