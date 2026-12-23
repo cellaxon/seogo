@@ -49,6 +49,8 @@ pub(crate) struct Later {
     pub files: Vec<crate::accept_log::FileOp>,
     /// The plan depends on what every wiki page and the log say.
     pub all: bool,
+    /// It depends on what the event logs and the resource registry say.
+    pub records: bool,
 }
 
 /// Where a plan reads what a file says: the folder itself, or a workspace, whose

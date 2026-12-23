@@ -257,6 +257,14 @@ pub fn hold_presence(kind: &str, path: &Path) -> Result<File, String> {
 /// Taken by migrate; fails if any server holds the store.
 pub fn exclusive_presence(kind: &str, path: &Path) -> Result<File, String> {
     let f = open_lock(&presence_lock_path(kind, path))?;
+    // a process that is just being started may still have a lock that was let go
+    // (Linux), so one try is not enough
+    for _ in 0..10 {
+        match f.try_lock() {
+            Ok(()) => return Ok(f),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
     match f.try_lock() {
         Ok(()) => Ok(f),
         Err(_) => Err(format!("{kind}:{} is in use by a running server; stop it first", path.display())),

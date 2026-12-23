@@ -97,7 +97,7 @@ pub fn resolve(ws: &Workspace, op: Option<&str>, keep: Option<&str>, new: Option
         Some("person") if o.dry_run => return Ok(json!({"dry_run": true, "would_keep": paths(&info)})),
         Some("person") => {
             accept::begin()?;
-            json!({"ok": true, "changed": []})
+            crate::tools::said(ws, json!({"ok": true, "changed": []}), false)
         }
         Some("seogo" | "text") => {
             let mut kept = Vec::new();
