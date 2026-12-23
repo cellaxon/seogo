@@ -27,7 +27,7 @@
 //! was accepted for it goes to `.seogo/local/conflicts/`.
 
 use crate::accept::Gate;
-use crate::accept_log::{self, Accept, Contents, Entry, FileOp, Log, Refused};
+use crate::accept_log::{self, Accept, Contents, Entry, FileOp, Log, Loss, Refused};
 use crate::accept_place::{self, Mark};
 use crate::client::{self, Reach};
 use crate::idle::Scheduler;
@@ -458,17 +458,22 @@ pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
 /// `seogo flush`. `accept_loss`: a person says that what is missing of the log is
 /// gone for good.
 pub fn flush_command(ws: &Workspace, stop: bool, accept_loss: bool) -> Result<Value, String> {
-    let mut lost = None;
+    let mut said = None;
     if accept_loss && let Some(m) = accept_place::mark(&ws.root)?.filter(|m| !accept_place::owned(m)) {
         let held = writer::hold(&ws.root, txn::command_wait())?;
-        lost = accept_log::accept_loss(&m.log)?;
-        if lost.is_some() && !m.log.join("meta.json").exists() {
-            accept_place::clear_mark(&ws.root, &held)?;
-        }
+        said = match accept_log::accept_loss(&m.log, &ws.root)? {
+            Loss::Nothing => None,
+            Loss::Meta(what) => Some(("note", what)),
+            Loss::Some(what) => Some(("accepted_loss", what)),
+            Loss::All(what) => {
+                accept_place::clear_mark(&ws.root, &held)?;
+                Some(("accepted_loss", what))
+            }
+        };
     }
     let mut r = settle_with(ws, PATIENCE, stop)?.unwrap_or_else(|| flush_here(ws, false));
-    if let Some(what) = lost {
-        r["accepted_loss"] = json!(what);
+    if let Some((name, what)) = said {
+        r[name] = json!(what);
     }
     Ok(r)
 }
@@ -1744,7 +1749,7 @@ impl<'a> Draft<'a> {
         let info = json!({"at": util::now_rfc3339(), "writes": writes, "files": files});
         util::replace_file(&dir.join("info.json"), serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes())?;
         txn::sync_file(&dir.join("info.json"))?;
-        dir.ancestors().skip(1).take(3).try_for_each(txn::sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
+        dir.parent().map_or(Ok(()), |d| txn::sync_folders(d, 3)).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
         Ok(format!(".seogo/local/conflicts/{}", last.op))
     }
 }

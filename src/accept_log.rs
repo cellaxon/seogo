@@ -28,7 +28,7 @@
 //! without one of them is not empty but lost, or on a drive that is not there
 //! ([`Contents::missing`]): nothing goes on without it.
 
-use crate::txn::{fault, sync_folder};
+use crate::txn::{fault, sync_folder, sync_folders};
 use crate::{txn, util};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -157,7 +157,7 @@ impl Contents {
         match &self.missing {
             None => Ok(self),
             Some(what) => Err(format!(
-                "{LOST}: {what} is not in {}. If that is on a drive that is not there now, connect it and try again; nothing was changed. If it is gone for good, `seogo flush --accept-loss` goes on without what was in it",
+                "{LOST}: {what} is not in {}. If that is on a drive that is not there now, connect it and try again; nothing was changed. If it is gone for good, `seogo flush --accept-loss` saves what is still there and goes on without the rest",
                 util::display_path(dir)
             )),
         }
@@ -257,12 +257,16 @@ fn read_segment(path: &Path, bytes: &[u8]) -> Result<(Vec<Entry>, usize), String
     Ok((entries, bad))
 }
 
+/// Null when it is not there, or is there and says nothing.
 fn check_meta(dir: &Path) -> Result<Value, String> {
     let p = dir.join("meta.json");
     let meta: Value = match std::fs::read(&p) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Value::Null),
-        r => serde_json::from_slice(&r.map_err(|e| err(&p, e))?).map_err(|e| err(&p, e))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Value::Null,
+        r => serde_json::from_slice(&r.map_err(|e| err(&p, e))?).unwrap_or_default(),
     };
+    if meta.is_null() {
+        return Ok(meta);
+    }
     if meta["v"] != VERSION { Err(newer(&p, &format!("version {}", meta["v"]))) } else { Ok(meta) }
 }
 
@@ -284,7 +288,7 @@ fn read_all(dir: &Path) -> std::io::Result<Result<(Contents, Segments), String>>
         Err(e) => return Ok(Err(e)),
     };
     out.missing = match meta["segments"].as_array() {
-        _ if meta.is_null() => Some("meta.json".to_string()),
+        _ if meta.is_null() => Some("a readable meta.json".to_string()),
         Some(all) => all.iter().filter_map(Value::as_u64).find(|n| !found.contains(n)).map(|n| format!("{n:010}.log")),
         None => None,
     };
@@ -389,17 +393,41 @@ pub fn damaged(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Go on without what is missing in this log. Ok(None): nothing is.
-pub(crate) fn accept_loss(dir: &Path) -> Result<Option<String>, String> {
-    if !dir.join("meta.json").exists() {
-        return Ok(Some(format!("the accept log in {}", util::display_path(dir))));
+/// What a person gave up with [`accept_loss`].
+pub(crate) enum Loss {
+    Nothing,
+    /// Only `meta.json`: it is made again from the segments that are there.
+    Meta(String),
+    /// Answered writes; what is still there can be saved.
+    Some(String),
+    /// Nothing is left of the log.
+    All(String),
+}
+
+/// Go on without what is missing in this log of `workspace`.
+pub(crate) fn accept_loss(dir: &Path, workspace: &Path) -> Result<Loss, String> {
+    let at = util::display_path(dir);
+    if check_meta(dir)?.is_null() && segments(dir)?.is_empty() {
+        return Ok(Loss::All(format!("the accept log in {at}")));
     }
     let _owner = txn::lock_file(&dir.join("owner.lock"), Duration::ZERO)?;
     let (contents, segments) = read_all(dir).map_err(|e| err(dir, e))??;
-    let Some(what) = contents.missing else { return Ok(None) };
-    let workspace = check_meta(dir)?["workspace"].as_str().unwrap_or_default().to_string();
-    put_meta(dir, &workspace, segments.keys())?;
-    Ok(Some(format!("{what} and whatever else was not in {}", util::display_path(dir))))
+    let Some(what) = contents.missing else { return Ok(Loss::Nothing) };
+    let loss = if check_meta(dir)?.is_null() {
+        // finished segments go from the front, so the others have no gap
+        let mut all = segments.keys().zip(segments.keys().skip(1));
+        match all.find(|(a, b)| *a + 1 != **b) {
+            Some((a, _)) => Loss::Some(format!("{:010}.log and whatever else was not in {at}", a + 1)),
+            None => Loss::Meta(format!(
+                "meta.json in {at} was made again from the {} part(s) of the log that are there; it cannot be told whether a later part is gone",
+                segments.len()
+            )),
+        }
+    } else {
+        Loss::Some(format!("{what} and whatever else was not in {at}"))
+    };
+    put_meta(dir, &workspace.to_string_lossy(), segments.keys())?;
+    Ok(loss)
 }
 
 /// Say, on disk when this returns, which segments have to be there.
@@ -426,7 +454,7 @@ impl Log {
     pub fn open(dir: &Path, workspace: &Path, marked: bool, wait: Duration) -> Result<(Log, Contents), String> {
         if marked && !dir.join("meta.json").exists() {
             // no new one in its place
-            Contents { missing: Some("meta.json".into()), ..Default::default() }.whole(dir)?;
+            Contents { missing: Some("a readable meta.json".into()), ..Default::default() }.whole(dir)?;
         }
         private_folder(dir)?;
         let owner = txn::lock_file(&dir.join("owner.lock"), wait)?;
@@ -450,15 +478,8 @@ impl Log {
         let workspace = workspace.to_string_lossy().to_string();
         put_meta(dir, &workspace, segments.keys())?;
         sync_folder(dir).map_err(|e| err(dir, e))?;
-        // the folders above may be new too, or were when a process was killed
-        // here: without their names a power failure takes the whole log
-        for d in dir.ancestors().skip(1).take(3) {
-            match sync_folder(d) {
-                // not ours to look into, so it was there before
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => break,
-                r => r.map_err(|e| err(d, e))?,
-            }
-        }
+        // the folders above may be new too, or were when a process was killed here
+        dir.parent().map_or(Ok(()), |d| sync_folders(d, 3)).map_err(|e| err(dir, e))?;
         let next = segments.keys().last().map_or(1, |n| n + 1);
         Ok((Log { dir: dir.into(), workspace, segments, current: None, next, finished: 0, closed: None, _owner: owner }, contents))
     }

@@ -522,6 +522,19 @@ pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// [`sync_folder`] for a folder and those above it, `levels` in all, which may be new
+/// too: without their names a power failure takes everything in them. One that
+/// may not be looked into is not seogo's and was there before, like those above it.
+pub(crate) fn sync_folders(dir: &Path, levels: usize) -> std::io::Result<()> {
+    for d in dir.ancestors().take(levels) {
+        match sync_folder(d) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => break,
+            r => r?,
+        }
+    }
+    Ok(())
+}
+
 /// Flush a file that has its content already, with its name. A scanner that looks
 /// at the new file lets it go in a moment.
 pub(crate) fn sync_file(path: &Path) -> Result<(), String> {

@@ -257,8 +257,14 @@ fn a_write_nobody_looks_after_is_not_written_past() {
     std::fs::create_dir_all(root.join("a.md/x")).unwrap();
     s.stop(&ws, Duration::from_millis(300));
     drop((s, ws));
-    let e = txn::write_lock(root).err().unwrap();
-    assert!(e.contains("seogo flush"), "{e}");
+    // on Linux a process that another test starts right now has a copy of the open
+    // log for a moment, so it still seems to have an owner
+    let mut e = None;
+    wait_for("refusal", || {
+        e = txn::write_lock(root).err();
+        e.is_some()
+    });
+    assert!(e.as_ref().unwrap().contains("seogo flush"), "{e:?}");
     std::fs::remove_dir_all(root.join("a.md")).unwrap();
     // the next process saves it without a server, then writes
     let ws = open(root);
@@ -404,6 +410,43 @@ fn damaged_lines_are_named_until_somebody_removed_the_copies() {
     std::fs::remove_dir_all(log.join("damaged")).unwrap();
     assert!(saver::doctor_items(root).iter().all(|(_, t)| !t.contains("damaged")));
     assert!(open(root).save_waiting_writes().unwrap().notes.is_empty());
+}
+
+/// Only `meta.json` is gone or cannot be read: the writes are there and are saved,
+/// and only what is really missing is called lost.
+#[test]
+fn giving_up_a_log_saves_what_is_still_there() {
+    common::isolate_state();
+    for (meta, gap) in [(None, false), (Some(""), false), (Some("{\"v\""), false), (None, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        let log = s.mark.log.clone();
+        s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+        s.stop(&ws, Duration::ZERO);
+        drop((s, ws));
+        match meta {
+            Some(t) => std::fs::write(log.join("meta.json"), t).unwrap(),
+            None => std::fs::remove_file(log.join("meta.json")).unwrap(),
+        }
+        if gap {
+            std::fs::write(log.join("0000000003.log"), "").unwrap();
+        }
+        let ws = open(root);
+        let e = saver::flush_command(&ws, false, false).unwrap_err();
+        assert!(e.contains("answered writes are missing") && e.contains("--accept-loss"), "{e}");
+        assert!(accept_place::mark(root).unwrap().is_some() && text(root, "a.md").is_none());
+        let r = saver::flush_command(&ws, false, true).unwrap();
+        assert_eq!((&r["ok"], &r["saved"], &r["left"], text(root, "a.md").as_deref()), (&json!(true), &json!(1), &json!(0), Some("a")), "{r}");
+        assert_eq!((r["accepted_loss"].as_str().is_some_and(|l| l.contains("0000000002.log")), r["note"].is_string()), (gap, !gap), "{r}");
+        assert!(accept_place::mark(root).unwrap().is_none());
+        drop(txn::write_lock(root).unwrap());
+        // a server that starts later finds nothing to save again
+        let s = Saver::start(&ws, later(), true).unwrap();
+        assert_eq!(s.status(root)["waiting"], 0);
+        s.stop(&ws, PATIENCE);
+    }
 }
 
 // ---------------------------------------------------------------- killed
