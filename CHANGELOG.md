@@ -2,7 +2,22 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.3.1 (2026-12-24)
+
+Corrects the commit of a workspace on a slow disk. **Install it soon if a workspace is committed on Windows**: a `git
+commit` that takes longer than two minutes with 0.3.0 or earlier can end in a commit without any file.
+
+### Upgrading from 0.3.0
+
+- Install it, then restart each server when no write is running
+  ([release-checklist.md](docs/release-checklist.md#2-replace-the-version-on-a-pc)). `seogo commit` and `seogo sync` on the
+  command line are corrected by the install alone; a server with `[commit.schedule]` only after its restart. Until the
+  restart, 0.3.0 servers and the new command work together.
+- **Before the next push, look at the commits that are not pushed**, if a commit ran into the limit (`stopped after 120s`):
+  `git log --diff-filter=D --shortstat @{u}..`.
+- No setting, file format, tool or argument changes; `min_seogo` stays.
+- Going back to 0.3.0: [compatibility.md](docs/compatibility.md#going-back-from-031-to-030).
+- From 0.2.1 or earlier: do what "Upgrading" says for 0.3.0 below, with 0.3.1.
 
 ### Fixed
 

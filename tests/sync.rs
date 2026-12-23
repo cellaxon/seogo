@@ -1330,6 +1330,11 @@ fn a_late_commit_that_deletes_every_file_is_never_pushed() {
             assert_eq!((code, r.get("push")), (1, None), "note: {note}: {r}");
             assert!(!r["message"].as_str().unwrap().is_empty(), "{r}");
             assert_eq!(r.get("held_commits").is_some(), note, "{r}");
+            if !note {
+                // not the name of every file
+                let lost = &r["deleted_but_there"][0];
+                assert!(lost["count"].as_u64().unwrap() > 10 && lost["files"].as_array().unwrap().len() == 10, "{r}");
+            }
             assert_eq!(on_remote(a), remote);
         }
     }
@@ -1433,7 +1438,7 @@ fn a_commit_of_seogo_without_files_that_are_still_there_is_not_pushed() {
     let (code, r) = seogo_cmd(a, &PUSH);
     let m = r["message"].as_str().unwrap();
     assert!(code == 1 && r.get("push").is_none() && m.contains("two.md") && !m.contains("one.md") && m.contains(".gitignore"), "{r}");
-    assert_eq!(r["deleted_but_there"], json!([{"commit": checked, "files": ["two.md"]}]));
+    assert_eq!(r["deleted_but_there"], json!([{"commit": checked, "count": 1, "files": ["two.md"]}]));
     assert!(sync::push(&fx.ws, &checked, "origin/main").unwrap_err().contains("two.md"));
     assert_eq!(on_remote(a), remote);
     // back in git: it goes out
