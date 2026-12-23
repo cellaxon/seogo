@@ -61,6 +61,7 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
     let before = Before { people: w.fx.read("people.jsonl").lines().count() };
     let mut rng = Rng(seed);
     let mut how = Kills::default();
+    let mut last = None;
     std::thread::scope(|t| {
         // a panic of this thread must not leave the others waiting for a server
         struct Over<'a>(&'a World);
@@ -133,20 +134,15 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
             c.join().unwrap();
         }
         person.join().unwrap();
-        // the command, as a person runs it: it waits as long as something is saved
+        // the command, as a person runs it: it waits as long as saving gets on
         let begun = Instant::now();
         let o = w.command().arg("flush").stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
         let said = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         let f: Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
-        let log = || std::fs::read_to_string(w.fx.dir.path().join("server.err")).unwrap_or_default();
-        assert!(
-            o.status.success() && f["ok"] == true && f["left"] == 0,
-            "the last flush of seed {seed}, after {:.1?}: {} {}\nthe servers said: {}",
-            begun.elapsed(),
-            said(&o.stdout),
-            said(&o.stderr),
-            log()
-        );
+        if !o.status.success() || f["ok"] != true || f["left"] != 0 {
+            let log = std::fs::read_to_string(w.fx.dir.path().join("server.err")).unwrap_or_default();
+            last = Some(format!("the last flush, after {:.1?}: {} {}\nthe servers said: {log}", begun.elapsed(), said(&o.stdout), said(&o.stderr)));
+        }
         drop(s);
         drop(over);
     });
@@ -156,7 +152,7 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
         let o = w.command().args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
         (o.status.code(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
     };
-    let mut bad = Vec::new();
+    let mut bad: Vec<String> = last.into_iter().collect();
     let (c, f) = run(&["flush"]);
     if c != Some(0) {
         bad.push(format!("flush: {f}"));

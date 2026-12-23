@@ -234,11 +234,12 @@ impl World {
 
     /// The port, once a server runs.
     pub fn up(&self) -> u32 {
-        let end = Instant::now() + Duration::from_secs(120);
+        // on a hard disk a command that saves first what a killed server left takes a minute or more
+        let end = Instant::now() + Duration::from_secs(600);
         loop {
             match self.port.load(Ordering::SeqCst) {
                 0 => {
-                    assert!(Instant::now() < end, "no server for two minutes");
+                    assert!(Instant::now() < end, "no server for ten minutes");
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 p => return p,
