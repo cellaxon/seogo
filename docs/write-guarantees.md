@@ -233,8 +233,13 @@ macOS an open file is replaced like any other.
 - **Only seogo writers take the lock.** An editor, a script or `git pull`
   can change files at any time. A change of a file the write replaces is
   caught when it lands before the comparison in step 6, right before this file
-  is replaced. No system call compares and renames in one step, so a gap stays: a save that lands
-  between the two is lost without a copy. It is the time of one rename, about 0.2 ms in a test
+  is replaced. On Windows seogo holds the file open from before this comparison until it is replaced:
+  a program that saves in that moment (about a millisecond, more on a busy slow disk) gets the usual error for a file that is in use, and can save
+  again. Reading goes on. A gap stays where a file cannot be held like that: a save that lands between the
+  comparison and the rename is then lost without a copy. That is so on Linux and macOS, where nothing keeps
+  other programs from writing; on Windows for a program that saves with a rename of the newer (POSIX) kind, for
+  one that has had the file open for writing for longer than 0.2 seconds and lets it be replaced, and on file systems
+  that do not replace an open file. The gap is the time of one rename, about 0.2 ms in a test
   on an SSD, however many files the write has. Before this comparison was added, it was the
   time to stage and flush all files: 15 to 70 ms there, and 1.5 to 2.6 seconds on a slow disk.
 - **Outside changes of other files may not be in the check yet.** The check
