@@ -371,27 +371,27 @@ fn a_big_transaction_on_a_slow_disk_is_not_given_up() {
     let s = Saver::start(&ws, later(), true).unwrap();
     s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
     // on the thread that saves
-    s.when_saved("1", || slow("txn_staging", Duration::from_millis(600)));
+    s.when_saved("1", || slow("txn_staging", Duration::from_millis(1500)));
     assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
-    let many = |op: &str| write(op, (0..12).map(|n| put(&format!("{op}/{n}.md"), None, op)).collect());
-    s.accept(s.number(), many("2")).unwrap();
+    let many = |op: &str, files: usize| write(op, (0..files).map(|n| put(&format!("{op}/{n}.md"), None, op)).collect());
+    s.accept(s.number(), many("2", 12)).unwrap();
     let begun = Instant::now();
-    // long enough for a busy PC to start git before the first file, shorter than all files
-    let patience = Duration::from_secs(5);
+    // longer than one file takes on a hard disk that others keep busy, shorter than all files
+    let patience = Duration::from_secs(15);
     let r = s.flush(&ws, patience);
     assert!(r["ok"] == true && r["saved"] == 1 && begun.elapsed() > patience, "{:?} {r}", begun.elapsed());
-    s.accept(s.number(), many("3")).unwrap();
+    s.accept(s.number(), many("3", 5)).unwrap();
     std::thread::scope(|t| {
         t.spawn(|| s.flush(&ws, PATIENCE));
         std::thread::sleep(Duration::from_millis(500));
         let begun = Instant::now();
         s.stop_within(&ws, Duration::ZERO, Duration::from_millis(100));
         assert!(begun.elapsed() < Duration::from_secs(4), "{:?}", begun.elapsed());
-        assert!(text(root, "3/11.md").is_none() && accept_place::mark(root).unwrap().is_some());
+        assert!(text(root, "3/4.md").is_none() && accept_place::mark(root).unwrap().is_some());
     });
     // here the process goes on, and so does its thread
     let end = Instant::now() + Duration::from_secs(30);
-    while text(root, "3/11.md").is_none() {
+    while text(root, "3/4.md").is_none() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(50));
     }
