@@ -28,7 +28,7 @@
 //! without one of them is not empty but lost, or on a drive that is not there
 //! ([`Contents::missing`]): nothing goes on without it.
 
-use crate::txn::{fault, sync_folder};
+use crate::txn::{fault, sync_folder, sync_folders};
 use crate::{txn, util};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -478,15 +478,8 @@ impl Log {
         let workspace = workspace.to_string_lossy().to_string();
         put_meta(dir, &workspace, segments.keys())?;
         sync_folder(dir).map_err(|e| err(dir, e))?;
-        // the folders above may be new too, or were when a process was killed
-        // here: without their names a power failure takes the whole log
-        for d in dir.ancestors().skip(1).take(3) {
-            match sync_folder(d) {
-                // not ours to look into, so it was there before
-                Err(e) if e.kind() == ErrorKind::PermissionDenied => break,
-                r => r.map_err(|e| err(d, e))?,
-            }
-        }
+        // the folders above may be new too, or were when a process was killed here
+        dir.parent().map_or(Ok(()), |d| sync_folders(d, 3)).map_err(|e| err(dir, e))?;
         let next = segments.keys().last().map_or(1, |n| n + 1);
         Ok((Log { dir: dir.into(), workspace, segments, current: None, next, finished: 0, closed: None, _owner: owner }, contents))
     }

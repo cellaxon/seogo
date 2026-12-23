@@ -379,7 +379,7 @@ impl MemSqliteStore {
             std::fs::OpenOptions::new().create(true).truncate(true).read(true).write(true).open(&jpath).map_err(|x| format!("{}: {x}", jpath.display()))?;
         hold_alive(&jf).map_err(|x| format!("{}: {x}", jpath.display()))?;
         // the names on the way too, or a power failure takes the file with all that is in it
-        dir.ancestors().take(3).try_for_each(crate::txn::sync_folder).map_err(|x| format!("{}: {x}", dir.display()))?;
+        crate::txn::sync_folders(&dir, 3).map_err(|x| format!("{}: {x}", dir.display()))?;
         let inner = Arc::new(Inner {
             path: path.to_path_buf(),
             file: Mutex::new(file),

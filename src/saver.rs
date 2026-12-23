@@ -1688,7 +1688,7 @@ impl<'a> Draft<'a> {
         let info = json!({"at": util::now_rfc3339(), "writes": writes, "files": files});
         util::replace_file(&dir.join("info.json"), serde_json::to_string_pretty(&info).unwrap_or_default().as_bytes())?;
         txn::sync_file(&dir.join("info.json"))?;
-        dir.ancestors().skip(1).take(3).try_for_each(txn::sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
+        dir.parent().map_or(Ok(()), |d| txn::sync_folders(d, 3)).map_err(|e| format!("{}: {e}", util::display_path(&dir)))?;
         Ok(format!(".seogo/local/conflicts/{}", last.op))
     }
 }

@@ -473,3 +473,24 @@ fn immediate_mode_writes_the_file_before_answering() {
     assert!(v.get("memory_sync").is_none(), "{v}");
     assert_eq!(texts_in_file(&fx), vec!["Straight to the file."]);
 }
+
+/// The database is in somebody's home, and they may not look into the folder of
+/// all homes: that one cannot be flushed and need not be.
+#[cfg(unix)]
+#[test]
+fn a_folder_above_that_may_not_be_read_is_no_obstacle() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = tempfile::tempdir().unwrap();
+    let homes = d.path().join("homes");
+    let db = homes.join("me/m.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o311);
+    // root may read everything: then this shows nothing
+    println!("may be read: {}", std::fs::read_dir(&homes).is_ok());
+    let r = MemSqliteStore::open(&db).map(|s| insert(&s, &item("a", "p", "tea", "2026-12-22T00:00:00.000Z")));
+    let kept = r.is_ok() && file(&db).get("a").is_ok_and(|m| m.is_some());
+    mode(0o755);
+    r.unwrap();
+    assert!(kept);
+}
