@@ -275,7 +275,7 @@ impl Plan {
         if self.changed().is_empty() {
             return Ok(json!({"changed": []}));
         }
-        let _lock = write_lock(ctx.root)?;
+        let _lock = lock_when_free(ctx.root, self, None, || write_lock(ctx.root))?;
         // a journal that cannot be finished blocks every write
         recover_locked(ctx.root, ctx.audit_log, ctx.protected)?;
         self.apply_locked(ctx, verify)
@@ -333,6 +333,7 @@ impl Plan {
                     backup: f.before.as_ref().map(|_| n.to_string()),
                     after: f.after.as_ref().map(|a| sha256(a)),
                     settled: false,
+                    stuck: None,
                 })
                 .collect(),
             new_dirs: new_dirs.iter().filter_map(|d| d.strip_prefix(ctx.root).ok()).map(|d| d.to_string_lossy().replace('\\', "/")).collect(),
@@ -360,13 +361,10 @@ impl Plan {
                 return abort(&journal, format!("backup of {}: {e}", f.rel));
             }
         }
-        // a file that another program has open is waited for before anything changes
-        let until = std::time::Instant::now() + BUSY;
-        for f in changed.iter().filter(|f| f.before.is_some()) {
-            let path = safe_path(ctx.root, &f.rel)?;
-            if let Err(e) = while_busy(&path, until, || if held(&path) { Err(sharing_violation()) } else { Ok(()) }) {
-                return abort(&journal, format!("{}; nothing was written", not_replaced(&f.rel, &path, &e)));
-            }
+        // opened by another program since [`lock_when_free`] looked? Rare, and the
+        // last moment to stop with nothing to take back
+        if let Err(e) = wait_free(ctx.root, self, BUSY) {
+            return abort(&journal, e);
         }
         // audit first: if the log cannot be written nothing changes
         let files: Vec<Value> = changed
@@ -434,10 +432,12 @@ impl Plan {
     }
 }
 
-/// How long a write tries again to replace files that another program has open.
+/// How long a write waits for files that another program has open: before it has
+/// the writer lock, and again for one that is opened after that.
 const BUSY: std::time::Duration = std::time::Duration::from_secs(2);
-/// The same for the files of an earlier write, which every write passes.
-const BUSY_EARLIER: std::time::Duration = std::time::Duration::from_millis(200);
+/// The same for the look right after taking the lock, which can be given back,
+/// and for the files of an earlier write: every other write waits meanwhile.
+const BUSY_LOCKED: std::time::Duration = std::time::Duration::from_millis(200);
 /// Said of a file that cannot be replaced for this reason.
 pub(crate) const HELD: &str = "is open in another program that does not let it be replaced";
 
@@ -449,10 +449,6 @@ fn changed_meanwhile(rel: &str) -> String {
 fn is_busy(e: &std::io::Error) -> bool {
     // access denied (also: being deleted), sharing violation, lock violation
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
-}
-
-fn sharing_violation() -> std::io::Error {
-    std::io::Error::from_raw_os_error(32)
 }
 
 /// Whether another program has the file open without sharing its removal, which
@@ -471,22 +467,65 @@ fn held(path: &Path) -> bool {
     }
 }
 
+/// Whether `e`, from replacing or reading `path`, is due to another program that
+/// has it open: that passes by itself. Access can also be denied for good.
+fn open_elsewhere(path: &Path, e: &std::io::Error) -> bool {
+    is_busy(e) && (e.raw_os_error() != Some(5) || held(path))
+}
+
 /// Do `f`, again and again until `until` while another program has `path` open.
 fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
-    let mut pause = 5;
+    let mut longest = 2;
+    let mut once_more = true;
     loop {
         match f() {
             Err(e) if is_busy(&e) && std::time::Instant::now() < until && !path.is_dir() => {
-                std::thread::sleep(std::time::Duration::from_millis(pause));
-                pause = (pause * 2).min(50);
+                // not at a fixed pace: a program that opens the file again and
+                // again could have it open at every single try
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_micros());
+                std::thread::sleep(std::time::Duration::from_micros(u64::from(500 + now % (longest * 1000))));
+                longest = (longest * 2).min(10);
             }
+            // closed right after the last try, or access is denied for good
+            Err(e) if once_more && is_busy(&e) && !open_elsewhere(path, &e) => once_more = false,
             r => return r,
         }
     }
 }
 
 fn not_replaced(rel: &str, path: &Path, e: &std::io::Error) -> String {
-    if held(path) { format!("{rel} {HELD}; close it there, then send the request again") } else { format!("{rel}: {e}") }
+    if open_elsewhere(path, e) { format!("{rel} {HELD}; close it there, then send the request again") } else { format!("{rel}: {e}") }
+}
+
+/// Wait at most `wait` until no other program has a file of this plan open.
+fn wait_free(root: &Path, plan: &Plan, wait: std::time::Duration) -> Result<(), String> {
+    let until = std::time::Instant::now() + wait;
+    for f in plan.changed().iter().filter(|f| f.before.is_some()) {
+        let path = safe_path(root, &f.rel)?;
+        let free = || if held(&path) { Err(std::io::Error::from_raw_os_error(32)) } else { Ok(()) };
+        while_busy(&path, until, free).map_err(|e| format!("{}; nothing was written", not_replaced(&f.rel, &path, &e)))?;
+    }
+    Ok(())
+}
+
+/// Take the writer lock (`lock`) for a plan once no other program has its files
+/// open. The wait for them is without the lock, so it holds up no other write: a
+/// file opened again meanwhile is waited for without it once more, [`BUSY`] in
+/// all and not beyond `until`.
+pub(crate) fn lock_when_free<L>(root: &Path, plan: &Plan, until: Option<std::time::Instant>, lock: impl Fn() -> Result<L, String>) -> Result<L, String> {
+    let mut left = BUSY;
+    loop {
+        let start = std::time::Instant::now();
+        left = until.map_or(left, |u| left.min(u.saturating_duration_since(start)));
+        wait_free(root, plan, left)?;
+        left = left.saturating_sub(start.elapsed());
+        let locked = lock()?;
+        match wait_free(root, plan, BUSY_LOCKED) {
+            Ok(()) => return Ok(locked),
+            Err(e) if left <= BUSY_LOCKED => return Err(e),
+            Err(_) => left -= BUSY_LOCKED,
+        }
+    }
 }
 
 /// The content of a file; None when there is none.
@@ -691,6 +730,10 @@ struct JournalFile {
     /// never replaced. What it holds from then on is somebody else's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     settled: bool,
+    /// Why the last try to put it back failed, when it was not a program that
+    /// has it open: this does not pass by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stuck: Option<String>,
 }
 
 impl Journal {
@@ -886,6 +929,7 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
             }
             Ok(true)
         });
+        f.stuck = None;
         match done {
             Ok(true) => f.settled = true,
             Ok(false) => {
@@ -893,12 +937,13 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
                 let old = f.backup.as_ref().map_or("there was no such file before".into(), |b| format!("its old content is the file {b} in that folder"));
                 failed.push(format!("{}: changed after the transaction; left in place ({old})", f.path));
             }
-            Err(_) if held(&path) => {
+            Err(e) if open_elsewhere(&path, &e) => {
                 failed.push(format!("{} {HELD}", f.path));
             }
             Err(e) => {
                 held_only = false;
                 failed.push(format!("{}: {e}", f.path));
+                f.stuck = Some(e.to_string());
             }
         }
     }
@@ -1033,7 +1078,7 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
                 discard(root, &dir, &j, true);
                 out.push(format!("{}: dropped (nothing was written)", j.txn));
             }
-            "committing" | "rollback_failed" => match roll_back(root, audit_log, &dir, &mut j, true, BUSY_EARLIER) {
+            "committing" | "rollback_failed" => match roll_back(root, audit_log, &dir, &mut j, true, BUSY_LOCKED) {
                 Ok(()) => out.push(format!("{}: rolled back", j.txn)),
                 Err(e) if e.held => out.push(format!("{}: {}", j.txn, e.why)),
                 Err(e) => bad.push(format!("{}: {}", j.txn, e.why)),
@@ -1193,7 +1238,8 @@ pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftov
                 state => {
                     let stops = j.files.iter().find_map(|f| match undo_of(root, &dir, f) {
                         Ok(Undo::Changed) => Some(format!("{} was changed after it", f.path)),
-                        Err(e) if !is_busy(&e) => Some(format!("{}: {e}", f.path)),
+                        Err(e) if !open_elsewhere(&root.join(&f.path), &e) => Some(format!("{}: {e}", f.path)),
+                        Ok(Undo::Restore(_)) => f.stuck.as_ref().map(|e| format!("{} could not be put back: {e}; the next write tries again", f.path)),
                         _ => None,
                     });
                     let what = if state == "rollback_failed" { "an earlier rollback did not finish" } else { "an interrupted write cannot be rolled back" };

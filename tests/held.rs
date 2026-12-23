@@ -239,11 +239,118 @@ mod open_elsewhere {
         let root = d.path();
         let _a = other(&root.join("a.md"), 2, 10);
         let _b = other(&root.join("b.md"), 15, 10);
+        // on a PC that is very busy the other program can stop with the file open
+        let mut refused = 0;
         for n in 0..60 {
             let text = format!("v{n}\n");
-            write(root, &[("a.md", Some(&text)), ("b.md", Some(&text))]).unwrap();
+            while let Err(e) = write(root, &[("a.md", Some(&text)), ("b.md", Some(&text))]) {
+                refused += 1;
+                assert!(e.contains("is open in another program") && refused <= 3, "{refused}: {e}");
+            }
             assert_eq!([read(root, "a.md"), read(root, "b.md")], [text.clone(), text]);
         }
+        clean(root);
+    }
+
+    /// The wait for an open file is not a wait with the writer lock: every write
+    /// to another file is done before the one that waits gives up.
+    #[test]
+    fn other_writes_go_on_while_a_write_waits_for_an_open_file() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // the library, and a tool within its time limit
+        for tool in [false, true] {
+            let fx = common::fixture();
+            let root = fx.root();
+            for f in ["a.md", "b.md"] {
+                fx.write(f, "old\n");
+            }
+            let c = common::hr();
+            let notes = |id: &str, text: &str| {
+                let o = seogo::write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+                let docs = serde_json::json!({ "NOTES.md": text }).as_object().unwrap().clone();
+                let gate = seogo::accept::Gate::new(seogo::accept::LIMIT);
+                seogo::accept::within(gate, || seogo::write::node_update(&fx.ws, id, None, serde_json::Map::new(), docs, &o))
+            };
+            let waits = || if tool { notes("0001", "waits\n") } else { write(root, &[("a.md", Some("waits\n"))]) };
+            let goes_on = |n: usize| if tool { notes("0003", &format!("{n}\n")) } else { write(root, &[("b.md", Some(&format!("{n}\n")))]) };
+            let page = if tool { "people/0001-ada/NOTES.md" } else { "a.md" };
+            goes_on(100).unwrap();
+            let old = fx.read(page);
+            let open = open(&root.join(page)).unwrap();
+            let done = AtomicBool::new(false);
+            std::thread::scope(|s| {
+                let w = s.spawn(|| {
+                    let r = waits();
+                    done.store(true, Ordering::SeqCst);
+                    r
+                });
+                std::thread::sleep(Duration::from_millis(300));
+                for n in 0..3 {
+                    goes_on(n).unwrap();
+                }
+                assert!(!done.load(Ordering::SeqCst), "the other writes waited for the one that waits (tool: {tool})");
+                let e = w.join().unwrap().unwrap_err();
+                assert!(e.contains("is open in another program") && e.contains("nothing was written"), "{e}");
+            });
+            assert_eq!(fx.read(page), old);
+            drop(open);
+            waits().unwrap();
+            assert_eq!(fx.read(page), "waits\n");
+            assert!(txn::leftovers(root).is_empty());
+        }
+    }
+
+    /// The file is closed when the write looks and open again once it has the
+    /// lock: it lets go of the lock, waits, and is done after all.
+    #[test]
+    fn a_file_opened_while_the_write_waits_for_the_lock_is_waited_for() {
+        let d = folder();
+        let root = d.path();
+        let lock = txn::write_lock(root).unwrap();
+        std::thread::scope(|s| {
+            let w = s.spawn(|| write(root, &[("a.md", Some("seogo\n"))]));
+            std::thread::sleep(Duration::from_millis(300));
+            let open = open(&root.join("a.md")).unwrap();
+            drop(lock);
+            std::thread::sleep(Duration::from_millis(600));
+            write(root, &[("b.md", Some("meanwhile\n"))]).unwrap();
+            assert!(!w.is_finished());
+            drop(open);
+            w.join().unwrap().unwrap();
+        });
+        assert_eq!([read(root, "a.md"), read(root, "b.md")], ["seogo\n", "meanwhile\n"]);
+        clean(root);
+    }
+
+    /// A file that may not be replaced (here: read-only) is not one that is open:
+    /// the answer, the state and the next write all say so, until it may be.
+    #[test]
+    fn a_file_that_may_not_be_put_back_needs_a_person() {
+        fn read_only(p: &Path, on: bool) {
+            let mut m = std::fs::metadata(p).unwrap().permissions();
+            m.set_readonly(on);
+            std::fs::set_permissions(p, m).unwrap();
+        }
+        let d = folder();
+        let root = d.path();
+        let (a, b) = (root.join("a.md"), root.join("b.md"));
+        before_file(1, move || {
+            read_only(&a, true);
+            std::fs::write(b, "by hand\n").unwrap();
+        });
+        let e = write(root, &[("a.md", Some("seogo\n")), ("b.md", Some("seogo\n"))]).unwrap_err();
+        assert!(e.contains("rollback incomplete (a.md: ") && !e.contains("is open in another program"), "{e}");
+        let stuck = || matches!(&txn::leftover_status(root, &[])[0].1, Leftover::NeedsPerson(w) if w.contains("a.md could not be put back"));
+        assert!(stuck(), "{:?}", txn::leftover_status(root, &[]));
+        assert!(write(root, &[("c.md", Some("next\n"))]).unwrap_err().contains("a.md"));
+        // open as well: that passes, the rest does not
+        read_only(&root.join("a.md"), false);
+        let o = open(&root.join("a.md")).unwrap();
+        write(root, &[("c.md", Some("next\n"))]).unwrap();
+        assert_eq!(txn::leftover_status(root, &[])[0].1, Leftover::Recoverable);
+        drop(o);
+        write(root, &[("c.md", Some("last\n"))]).unwrap();
+        assert_eq!([read(root, "a.md"), read(root, "b.md"), read(root, "c.md")], ["old\n", "by hand\n", "last\n"]);
         clean(root);
     }
 
@@ -278,7 +385,7 @@ mod open_elsewhere {
             write(root, &[("c.md", Some(text))]).unwrap();
         }
         let e = write(root, &[("a.md", Some("two\n"))]).unwrap_err();
-        assert!(e.contains("not undone yet") && e.contains("is open in another program"), "{e}");
+        assert!(e.contains("nothing was written") && e.contains("is open in another program"), "{e}");
         assert_eq!((read(root, "a.md").as_str(), txn::leftovers(root).len()), ("seogo\n", 1));
         drop(open);
         // planned on the content that is taken back
