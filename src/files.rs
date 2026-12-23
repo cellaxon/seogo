@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Most files one `file_read` takes.
@@ -29,8 +29,9 @@ const MAX_READ: u64 = 16 * 1024 * 1024;
 pub const MAX_ANSWER: usize = 1024 * 1024;
 
 /// How many files are read at the same time: a hard disk orders the requests
-/// it has, and reading one after another is many times slower. All calls
-/// together, so that several searches do not keep writes waiting for the disk.
+/// it has, and reading one after another is many times slower. For each
+/// call: with eight for all calls together, four searches at the same time took
+/// longer and memory writes next to them were not faster (hard disk).
 const READERS: usize = 8;
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -228,34 +229,12 @@ pub(crate) fn text_of(bytes: Vec<u8>) -> Result<String, &'static str> {
     Ok(util::normalize_newlines(text.strip_prefix('\u{feff}').unwrap_or(&text)))
 }
 
-/// A place among the [`READERS`] of this process, given back at its end.
-struct Place;
-
-static TAKEN: Mutex<usize> = Mutex::new(0);
-static GIVEN_BACK: Condvar = Condvar::new();
-
-impl Place {
-    fn take() -> Place {
-        let taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
-        *GIVEN_BACK.wait_while(taken, |n| *n >= READERS).unwrap_or_else(PoisonError::into_inner) += 1;
-        Place
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        *TAKEN.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        GIVEN_BACK.notify_one();
-    }
-}
-
 /// Do `f` with every item, a few at a time, and return the answers in order.
 pub(crate) fn together<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let work = || {
         let mut out = Vec::new();
         while let Some((i, x)) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).and_then(|i| Some((i, items.get(i)?))) {
-            let _place = Place::take();
             out.push((i, f(x)));
         }
         out

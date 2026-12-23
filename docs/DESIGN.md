@@ -544,8 +544,7 @@ role that may read.
 (`node_search` is the tool for a loose question), `total` counts all matching lines also when the answer
 is cut, and files that were not looked at are named with the reason. Composed and decomposed characters
 are the same. There is no index, so nothing can be missing from one: each call walks the open folders
-and reads the files, eight at a time for all calls together, so that searches do not keep writes waiting for
-the disk. A search stops after 10 seconds and says so (`incomplete`); the next call sees more files, so it starts
+and reads the files, eight at a time. A search stops after 10 seconds and says so (`incomplete`); the next call sees more files, so it starts
 again from offset 0.
 
 An answer never looks like "it is not there" when nobody looked: a `path` outside the open folders is refused with
