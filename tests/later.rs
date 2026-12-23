@@ -164,6 +164,29 @@ fn a_killed_server_loses_nothing_and_a_repeated_request_is_not_written_again() {
     assert_eq!((on_disk(&fx).len(), listed(&fx).len()), (4, 4));
 }
 
+/// What a killed server left is saved before the call begins, with a command's
+/// patience and not within the time limit of one call.
+#[test]
+fn a_command_has_time_to_save_what_a_killed_server_left() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    let tea = add(&fx, "Tea at four.");
+    drop(s);
+    let (held, is_held) = std::sync::mpsc::channel();
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            let _lock = seogo::writer::hold(fx.root(), std::time::Duration::from_secs(5)).unwrap();
+            held.send(()).unwrap();
+            // longer than a call waits for that, shorter than a command does
+            std::thread::sleep(std::time::Duration::from_millis(3300));
+        });
+        is_held.recv().unwrap();
+        let (code, u, err) = call(&fx, "memory_update", &hr(&fx, json!({"id": tea["item"]["id"], "text": "Tea at five."})), &[]);
+        assert_eq!(code, 0, "{u} {err}");
+    });
+    assert_eq!(on_disk(&fx).len(), 2);
+}
+
 #[test]
 fn an_entry_somebody_changed_meanwhile_stays_as_they_left_it() {
     let fx = early();

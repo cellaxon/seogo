@@ -20,6 +20,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   ([the table](docs/write-guarantees.md#writes-that-are-answered-first)).
 - An accept log that is not there, or not whole, is an error everywhere and not an empty one. `seogo flush --accept-loss` goes on
   without it.
+- `seogo call` without a server takes up to 30 seconds to save what a killed server left, not a part of one call's limit.
 - Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
