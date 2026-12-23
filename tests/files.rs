@@ -249,6 +249,23 @@ fn a_closed_name_is_closed_in_both_ways_to_write_it() {
 }
 
 #[test]
+fn a_file_is_read_by_either_way_to_write_its_name() {
+    let fx = docs();
+    // on disk decomposed, asked for composed, and the other way round
+    for (disk, asked) in [("docs/cafe\u{301}/re\u{301}.md", "docs/caf\u{e9}/r\u{e9}.md"), ("docs/\u{adf8}.md", "docs/\u{1100}\u{1173}.md")] {
+        fx.write(disk, disk);
+        let v = read(&fx, json!({"paths": [asked]})).unwrap();
+        // a Mac's file system may give either name back
+        assert_eq!(v["files"][0]["text"], disk, "{v}");
+    }
+    assert_eq!(code(&fx, "docs/caf\u{e9}/no.md"), "not_found");
+    // links stay links, whatever their name is written like
+    fx.write("rooms/x.md", "closed");
+    link(&fx.root().join("rooms"), &fx.root().join("docs/e\u{301}"));
+    assert_eq!((code(&fx, "docs/\u{e9}/x.md"), code(&fx, "docs/\u{e9}/no.md")), ("forbidden_path".into(), "forbidden_path".into()));
+}
+
+#[test]
 fn a_link_in_a_closed_folder_is_not_told_from_nothing() {
     let fx = opened("roots = [\"docs\"]\nexclude = [\"docs/private\"]");
     fx.write("docs/sub/x.md", "open");
@@ -270,6 +287,14 @@ fn a_setting_that_does_nothing_is_a_warning() {
     let mut got: Vec<&str> = v["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()?.strip_prefix("files.")?.split('"').nth(1)).collect();
     got.sort();
     assert_eq!((got, &v["ok"]), (vec!["docs/privat", "dosc", "in", "rooms"], &json!(true)), "{v}");
+    // the other way round it closes everything, which must not sound like nothing
+    for exclude in ["docs", "docs/open"] {
+        let fx = opened(&format!("roots = [\"docs/open\"]\nexclude = [\"{exclude}\"]"));
+        fx.write("docs/open/a.md", "x");
+        assert_eq!(code(&fx, "docs/open/a.md"), "forbidden_path");
+        let w = seogo::tools::check(&fx.ws).unwrap()["warnings"].to_string();
+        assert!(w.contains("closes all of files.roots docs/open") && !w.contains("closes nothing"), "{w}");
+    }
 }
 
 #[test]
