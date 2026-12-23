@@ -19,6 +19,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### Fixed
+
+- On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
+  next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
+  they are let go.
+
 ## 0.3.1 (2026-12-24)
 
 Corrects the commit of a workspace on a slow disk. **Install it soon if a workspace is committed on Windows**: a `git
