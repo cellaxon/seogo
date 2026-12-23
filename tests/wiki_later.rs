@@ -782,6 +782,34 @@ fn early() -> common::Fx {
     fx
 }
 
+/// A page is moved, and moved again while the first move is kept aside; or
+/// somebody deletes it before the move is saved. It is not made again elsewhere.
+#[test]
+fn a_page_that_is_not_there_is_not_moved() {
+    let c = common::hr();
+    let into = |dir: &'static str| PageMove { dir: Some(dir), ..Default::default() };
+    for deleted in [false, true] {
+        let fx = common::fixture();
+        let (ws, s) = open(fx.root(), true);
+        let s = s.unwrap();
+        wiki::page_move(&ws, "Gamma", &into("one"), &o(&c)).unwrap();
+        if deleted {
+            std::fs::remove_file(fx.root().join(GAMMA)).unwrap();
+        } else {
+            fx.write(GAMMA, &(fx.read(GAMMA) + "\nby hand\n"));
+            let (ws2, s2) = (ws.clone(), s.clone());
+            // when the next move has read everything and is about to be answered
+            fault::on("planned_later", move || assert_eq!(s2.flush(&ws2, PATIENCE)["set_aside"], 1));
+            wiki::page_move(&ws, "Gamma", &into("two"), &o(&c)).unwrap();
+        }
+        let f = s.flush(&ws, PATIENCE);
+        assert_eq!((&f["ok"], &f["set_aside"]), (&json!(true), &json!(1)), "{f}");
+        let pages: Vec<_> = files(fx.root()).into_iter().filter(|(p, t)| p.starts_with("wiki/pages/") && t.contains("# Gamma")).map(|(p, _)| p).collect();
+        assert_eq!(pages, if deleted { vec![] } else { vec![GAMMA.to_string()] });
+        assert!(!fx.root().join("wiki/log.md").exists() || !fx.read("wiki/log.md").contains("move [Gamma]"));
+    }
+}
+
 // ---------------------------------------------------------------- killed
 
 const ROOT: &str = "SEOGO_TEST_WIKI_ROOT";

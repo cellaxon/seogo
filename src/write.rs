@@ -298,7 +298,9 @@ fn accept_plan(
     });
     let w =
         crate::saver::Later { tool: o.tool, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code.map(|c| c.0), answer };
-    match crate::saver::answer_first(saver, accept::planned_after(), rest, w) {
+    let from = accept::planned_after();
+    crate::txn::fault::run("planned_later");
+    match crate::saver::answer_first(saver, from, rest, w) {
         Ok(v) => {
             if let Some((c, gate)) = code {
                 // the log says that it is used: a kill before this changes nothing

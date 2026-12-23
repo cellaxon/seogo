@@ -1503,9 +1503,11 @@ impl<'a> Draft<'a> {
         for (path, before, after) in group.iter().flat_map(|w| &w.files).filter_map(whole) {
             ends.entry(path).or_insert((before, after)).1 = after;
         }
+        let (mut gone, mut changes) = (false, false);
         for (path, (before, after)) in ends {
             let now = self.file(path)?;
             if now.as_deref() == before.map(str::as_bytes) {
+                changes |= before != after;
                 continue;
             }
             if now.as_deref() != after.map(str::as_bytes) {
@@ -1515,9 +1517,16 @@ impl<'a> Draft<'a> {
                     now = new;
                 }
                 merged.push(path.to_string());
+                changes = true;
                 continue;
             }
+            gone |= after.is_none();
             same.push(path.to_string());
+        }
+        // a page to be moved that is not there: somebody removed it, or the write
+        // that made it was kept aside. It must not come back somewhere else
+        if gone && changes {
+            return Ok(false);
         }
         self.same.extend(same);
         self.merged.extend(merged);
