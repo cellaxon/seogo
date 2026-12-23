@@ -4,7 +4,7 @@
 use crate::{util, writer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Component, Path, PathBuf};
 
@@ -629,9 +629,43 @@ fn txn_root(root: &Path) -> PathBuf {
 /// How long commands (commit, sync, server start) wait for a lock.
 pub const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// A locked file; dropping it lets the lock go. Closing the file is not enough
+/// on Linux: the lock belongs to every copy of the open file, and a child that
+/// is being started has a copy of all of them until its program runs. So a
+/// lock that was only closed can live on for a moment.
+#[derive(Debug)]
+pub struct Locked(File);
+
+impl Locked {
+    /// Take over a file this process has just locked.
+    pub(crate) fn of(file: File) -> Locked {
+        Locked(file)
+    }
+}
+
+impl std::ops::Deref for Locked {
+    type Target = File;
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Locked {
+    fn deref_mut(&mut self) -> &mut File {
+        &mut self.0
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // if this fails, closing the file lets it go
+        let _ = self.0.unlock();
+    }
+}
+
 /// Take an exclusive lock on `path`, waiting up to `timeout`. The error
 /// names the lock file so a stuck holder can be found.
-pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::File, String> {
+pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<Locked, String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", util::display_path(d)))?;
     }
@@ -639,7 +673,7 @@ pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<std::fs::F
     let start = std::time::Instant::now();
     loop {
         match f.try_lock() {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(Locked(f)),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < timeout => std::thread::sleep(std::time::Duration::from_millis(25)),
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(format!(

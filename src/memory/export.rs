@@ -27,7 +27,6 @@ use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -224,7 +223,7 @@ impl Exported {
     }
 
     /// One process at a time reads or writes the folder.
-    fn lock(&self, wait: Duration) -> Result<File, String> {
+    fn lock(&self, wait: Duration) -> Result<crate::txn::Locked, String> {
         if let Some(d) = self.state_path.parent() {
             super::lock_dir(d)?;
         }

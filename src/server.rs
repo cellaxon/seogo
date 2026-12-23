@@ -1864,6 +1864,7 @@ pub(crate) fn running(ws: &Workspace) -> Running {
         let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&lock_path) else { return Running::No };
         // shared, so that two commands that look do not take each other for a server
         if f.try_lock_shared().is_ok() {
+            drop(crate::txn::Locked::of(f));
             return Running::No;
         }
         let info: Value = std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
