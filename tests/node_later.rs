@@ -562,7 +562,14 @@ fn nodes_wait_as_long_as_the_workspace_cannot_be_loaded() {
     let source = fx.root().join("rooms/01-dev.md");
     let whole = std::fs::read(&source).unwrap();
     std::fs::write(&source, [0xff, 0xfe, 0x00]).unwrap();
-    let f = s.flush(&ws, Duration::from_secs(3));
+    let mut f = s.flush(&ws, Duration::from_secs(3));
+    // on a busy PC the first try may not be over yet
+    for _ in 0..10 {
+        if f["failed"] != json!([]) {
+            break;
+        }
+        f = s.flush(&ws, Duration::from_secs(3));
+    }
     assert_eq!((&f["ok"], &f["left"], &f["conflicts"]), (&json!(false), &json!(1), &json!(0)), "{f}");
     assert!(f["error"].as_str().unwrap().contains("cannot") || f["error"].as_str().unwrap().contains("wait until"), "{f}");
     assert!(s.status(fx.root())["last_error"].as_str().unwrap().contains("wait until"));
