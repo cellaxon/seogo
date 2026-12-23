@@ -4,10 +4,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
-### Memory and wiki writes can be answered before they are in the files (off by default)
+### Writes can be answered before they are in the files (off by default)
 
 - `[accept] mode = "async"` in the local config: the HTTP server answers `memory_add`, `memory_update`,
-  `memory_forget` and the five wiki writes when they are in a log on disk, and puts them into the files after 10 minutes without a call, at the
+  `memory_forget`, the five wiki writes and the writes of nodes and resources when they are in a log on disk, and puts them into the files after 10 minutes without a call, at the
   latest after 30 minutes. Reads see them at once. A killed server loses none and saves none twice. See
   [write-guarantees.md](docs/write-guarantees.md#writes-that-are-answered-first).
 - `seogo flush` and the tool `workspace_flush` (listed only with this setting) save what waits now. `seogo commit`, `seogo sync` and
@@ -16,6 +16,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - When someone else changed a wiki page meanwhile, changes of different lines are put together, a few seconds after the change. For the same lines their file stays,
   and seogo's text is kept aside until the new tool `write_resolve` (listed only with this setting or when there is one) settles it.
   The local config's `[hooks] on_conflict` can tell somebody.
+- Big files, files that are no text, and purges are answered when they are saved: `status` says `accepted` or `saved`
+  ([the table](docs/write-guarantees.md#writes-that-are-answered-first)).
 - Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.

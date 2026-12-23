@@ -660,7 +660,10 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
     let mut same = crate::calllog::phase("memory.owner", || svc.backend.of_owner(&owner))?;
     same.retain(|m| m.status == crate::memory::ACTIVE && m.date == day && norm(&m.text) == norm(text));
     if let Some(m) = same.into_iter().min_by_key(|m| m.sort_key()) {
-        return Ok(json!({"duplicate": true, "item": m, "target": target}));
+        let v = json!({"duplicate": true, "item": m, "target": target});
+        // a database may still have it in its own log only
+        let waits = svc.backend.kind() != "markdown" || ws.waiting().paths().any(|p| p.ends_with(&format!("/{}.md", m.id)));
+        return Ok(if dry_run { v } else { said(ws, v, waits) });
     }
     // the same checks for dry runs and real writes; one write with the expiry
     let item = svc.plan_add(&owner, text, tags, Some(&day), expires, source)?;

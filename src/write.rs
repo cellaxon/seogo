@@ -717,7 +717,9 @@ fn lifecycle_once(
     doc_plan(ws, cfg, &mut plan, &n.ty, &folder_of(n), &docs, false)?;
     if plan.changed().is_empty() {
         let r = json!({"ok": true, "changed": [], "note": "nothing to change", "target": bundle::target_json(n)});
-        return Ok(crate::tools::said(ws, r, false));
+        // what it says already may wait itself
+        let waits = ws.waiting().paths().any(|p| record_files(cfg).any(|r| r == p) || n.docs.iter().any(|d| d.path == p));
+        return Ok(crate::tools::said(ws, r, waits));
     }
     plan.says.insert("target".into(), bundle::target_json(n));
     finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], cfg.write.notices.get(&n.ty).cloned())

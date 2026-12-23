@@ -252,6 +252,91 @@ fn every_tool_sees_an_answered_node_as_if_it_were_in_its_files() {
     assert!(call(&fx, "resource_get", &json!({"id": copy["id"]}), &[]).1["note"].is_null());
 }
 
+/// docs/write-guarantees.md says of every tool that writes when it answers. Each
+/// line is tried on a server.
+#[test]
+fn every_write_tool_answers_when_the_documents_say() {
+    let source = |f: &str| std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).unwrap();
+    let docs = source("docs/write-guarantees.md").replace("\r\n", "\n");
+    let (_, table) = docs.split_once("| tool | answer |").unwrap();
+    let mut said: BTreeMap<String, String> = BTreeMap::new();
+    for l in table.lines().skip(2).take_while(|l| l.starts_with('|')) {
+        let cells: Vec<&str> = l.split('|').map(str::trim).collect();
+        for tool in cells[1].split("<br>") {
+            assert!(said.insert(tool.replace('`', ""), cells[2].replace('`', "")).is_none(), "{l}");
+        }
+    }
+    let fx = early();
+    std::fs::write(fx.root().join("inbox/image.png"), [0x89, 0xff]).unwrap();
+    fx.write("inbox/big.txt", &"x".repeat((1 << 20) + 1));
+    let cfg = fx
+        .read("seogo.toml")
+        .replace("docs = { person = [\"PROFILE.md\", \"NOTES.md\"] }", "docs = { person = [\"PROFILE.md\", \"NOTES.md\"] }\npurge = [\"room\"]");
+    let more = "groups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"]\ntypes = [\"person\"";
+    assert!(cfg.contains(more));
+    fx.write("seogo.toml", &cfg.replace(more, &format!("{more}, \"room\"")));
+    let (_s, _) = serve(&fx);
+    let mut tried: BTreeSet<String> = BTreeSet::new();
+    let mut ask = |what: &str, args: Value| {
+        let tool = what.split(' ').next().unwrap();
+        let (code, v, err) = call(&fx, tool, &hr(&fx, args), &[]);
+        let want = said.get(what).unwrap_or_else(|| panic!("{what} is not in the table"));
+        assert_eq!((code, v["status"].as_str(), v["saved"].as_bool()), (0, Some(want.as_str()), Some(want == "saved")), "{what}: {v} {err}");
+        tried.insert(what.into());
+        v
+    };
+    let m = ask("memory_add", json!({"id": "0001", "text": "Tea at four."}));
+    let m = ask("memory_update", json!({"id": m["item"]["id"], "text": "Tea at five."}));
+    ask("memory_forget", json!({"id": m["item"]["id"], "reason": "done"}));
+    ask("wiki_page_create", json!({"title": "Delta Plan", "text": "Words."}));
+    ask("wiki_page_update", json!({"id": "Delta Plan", "text": "# Delta Plan\n\nMore words.\n"}));
+    ask("wiki_page_move", json!({"id": "Delta Plan", "dir": "plans"}));
+    ask("wiki_page_archive", json!({"id": "Delta Plan", "reason": "old"}));
+    ask("wiki_ingest", json!({"title": "Market Note", "text": "raw"}));
+    ask("node_create", json!({"type": "person", "fields": person("eve", "\u{1f989}")}));
+    ask("node_update", json!({"id": "0005", "fields": {"name": "Eve"}}));
+    ask("node_suspend", json!({"id": "0005", "reason": "leave"}));
+    ask("node_resume", json!({"id": "0005"}));
+    ask("node_end", json!({"id": "0005", "reason": "moved on"}));
+    ask("node_restore", json!({"id": "0005"}));
+    ask("node_end (purge)", json!({"id": "02", "type": "room", "reason": "gone", "purge": true}));
+    ask("resource_register (a link)", json!({"id": "0001", "kind": "avatar", "path": "people/0001-ada/NOTES.md", "text": "x"}));
+    let r = ask("resource_register (a text of up to 1 MiB)", json!({"id": "0001", "kind": "file", "source": "inbox/plan.txt", "text": "x"}));
+    ask("resource_register (another file)", json!({"id": "0001", "kind": "file", "source": "inbox/image.png", "text": "x"}));
+    let big = ask("resource_register (another file)", json!({"id": "0001", "kind": "file", "source": "inbox/big.txt", "text": "x"}));
+    ask("resource_update (a text of up to 1 MiB, or only its description)", json!({"id": r["id"], "text": "y"}));
+    ask("resource_update (a text of up to 1 MiB, or only its description)", json!({"id": r["id"], "replace_with": "people/0001-ada/NOTES.md"}));
+    ask("resource_update (another file)", json!({"id": r["id"], "replace_with": "inbox/image.png"}));
+    ask("resource_delete", json!({"id": r["id"], "reason": "old"}));
+    ask("resource_delete (purge)", json!({"id": big["id"], "reason": "old", "purge": true}));
+    for (how, args) in [("write_resolve (`seogo` or `text`)", json!({"keep": "seogo"})), ("write_resolve (`person`)", json!({"keep": "person"}))] {
+        call(&fx, "wiki_page_update", &hr(&fx, json!({"id": "Gamma", "text": format!("# Gamma\n\nOurs, {how}.\n")})), &[]);
+        fx.write("wiki/pages/gamma.md", "# Gamma\n\nTheirs.\n");
+        call(&fx, "workspace_flush", &json!({}), &[]);
+        let mut args = args;
+        args["op"] = call(&fx, "write_resolve", &hr(&fx, json!({})), &[]).1["conflicts"][0]["op"].clone();
+        ask(&how.replace('`', ""), args);
+        call(&fx, "workspace_flush", &json!({}), &[]);
+    }
+    // what changes nothing waits as long as the first one does
+    ask("memory_add", json!({"id": "0002", "text": "Tea at six."}));
+    ask("node_update", json!({"id": "0002", "fields": {"name": "Bora"}}));
+    for want in ["accepted", "saved"] {
+        for (tool, args) in [("memory_add", json!({"id": "0002", "text": "Tea at six."})), ("node_update", json!({"id": "0002", "fields": {"name": "Bora"}}))] {
+            let (_, v, _) = call(&fx, tool, &hr(&fx, args), &[]);
+            assert_eq!((&v["status"], v["op"].is_null()), (&json!(want), true), "{tool}: {v}");
+        }
+        call(&fx, "workspace_flush", &json!({}), &[]);
+    }
+    assert_eq!(tried, said.keys().cloned().collect(), "a line of the table was not tried");
+    // and no tool that writes is missing
+    let server = source("src/server.rs").replace("\r\n", "\n");
+    let tools: BTreeSet<&str> = server.split("read_only_hint = false").skip(1).filter_map(|t| t.split_once("    fn ")?.1.split('(').next()).collect();
+    let mut of_table: BTreeSet<&str> = said.keys().map(|k| k.split(' ').next().unwrap()).collect();
+    of_table.insert("workspace_flush");
+    assert_eq!(tools, of_table);
+}
+
 /// The same question to the source: what these tools read goes through the
 /// workspace, except what is said to be on disk on purpose.
 #[test]
