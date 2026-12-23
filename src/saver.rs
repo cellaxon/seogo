@@ -813,14 +813,19 @@ impl Saver {
     }
 
     fn reopen(&self, ws: &Workspace) -> Option<Log> {
-        let (log, contents) = Log::open(&self.mark.log, &ws.root, true, Duration::ZERO).map_err(|e| self.state().log_error = Some(e)).ok()?;
+        let (mut log, contents) = Log::open(&self.mark.log, &ws.root, true, Duration::ZERO).map_err(|e| self.state().log_error = Some(e)).ok()?;
+        let known: HashSet<String> = self.state().queue.values().map(|i| i.write.op.clone()).collect();
+        let new: Vec<Accept> = contents.writes.into_iter().filter(|w| w.done.is_none() && !known.contains(&w.write.op)).map(|w| w.write).collect();
+        if let Err(Refused::Clean(e) | Refused::Unknown(e)) = log.again(&new) {
+            self.state().log_error = Some(e);
+            return None;
+        }
         let mut s = self.state();
-        let known: HashSet<String> = s.queue.values().map(|i| i.write.op.clone()).collect();
         // whoever sent these was told that the outcome is not known: it is now
-        for w in contents.writes.into_iter().filter(|w| w.done.is_none() && !known.contains(&w.write.op)) {
+        for w in new {
             s.given += 1;
             let n = s.given;
-            let seq = add(&mut s, n, Arc::new(w.write), ws);
+            let seq = add(&mut s, n, Arc::new(w), ws);
             let _ = self.index.send(seq);
         }
         (s.log_error, s.unsure) = (None, false);

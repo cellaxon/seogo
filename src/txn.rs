@@ -656,6 +656,16 @@ pub mod fault {
         static HOOKS: RefCell<Vec<(&'static str, Hook)>> = RefCell::new(Vec::new());
     }
     static DIES: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    static PLACES: std::sync::Mutex<Vec<(&str, std::path::PathBuf)>> = std::sync::Mutex::new(Vec::new());
+    /// [`set`] for whichever thread gets there with a file in `dir`.
+    pub fn set_in(point: &'static str, dir: &std::path::Path) {
+        PLACES.lock().unwrap().push((point, dir.into()));
+    }
+    pub(crate) fn hit_at(point: &str, path: &std::path::Path) -> bool {
+        let mut v = PLACES.lock().unwrap();
+        let found = v.iter().position(|(p, dir)| *p == point && path.starts_with(dir));
+        found.map(|i| v.remove(i)).is_some() || hit(point)
+    }
     /// End the process, as a kill does, when any thread reaches the named step.
     pub fn die_at(point: &str) {
         *DIES.lock().unwrap() = Some(point.into());
@@ -714,6 +724,10 @@ pub(crate) mod fault {
     pub(crate) fn run(_point: &str) {}
     #[inline(always)]
     pub(crate) fn hit(_point: &str) -> bool {
+        false
+    }
+    #[inline(always)]
+    pub(crate) fn hit_at(_point: &str, _path: &std::path::Path) -> bool {
         false
     }
     #[inline(always)]
