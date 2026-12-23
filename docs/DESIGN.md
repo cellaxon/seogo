@@ -1,6 +1,6 @@
 # seogo design
 
-Status: describes seogo 0.3.0. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
+Status: describes seogo 0.3.1. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
 
 ## 1. Product definition
 
@@ -455,7 +455,7 @@ the commit. seogo's commits have `seogo-<id>` in the reflog instead of `commit`,
 also when a hook changed the message; without a reflog they are found by the message.
 
 A commit of seogo that is not pushed yet and deletes files which are still in the folder is not
-pushed either (`deleted_but_there`): what seogo deletes is gone from the folder too, so git made that
+pushed either (`deleted_but_there`, with the number of files and some names): what seogo deletes is gone from the folder too, so git made that
 commit without its index. This needs no note. A person's own commits (`git rm --cached`), files git
 ignores and files a later commit has again do not count.
 
