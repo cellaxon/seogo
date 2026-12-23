@@ -22,8 +22,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Less memory for files
 
-- The text of a file is in memory once instead of twice. The copy in lower case, which only `search` needs, is made by
-  the first search and dropped after 10 minutes without one.
+- The texts of wiki pages are no longer all in memory: links, titles and hashes are, and a text is read from its file
+  when it is asked for and dropped after 10 minutes without use. Writes that are answered but not saved stay.
+- The text of any other file is in memory once instead of twice. The copy in lower case, which only `node_search`
+  needs, is made by the first search and dropped after 10 minutes too.
+- The first search after such a pause reads the pages, so it takes longer than the next ones.
 - A reload no longer looks through unchanged wiki pages for links and front matter again.
 
 ### `seogo call` without a server always leaves its line in the call log

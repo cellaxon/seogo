@@ -5,7 +5,7 @@
 use crate::accept_log::FileOp;
 use crate::config::{Config, WikiConfig};
 use crate::graph::{Doc, Graph, push_node};
-use crate::inputs::read_page;
+use crate::inputs::read_wiki_page;
 use crate::page::{Head, Link, Page};
 use crate::perms::Caller;
 use crate::store::{Snapshot, Workspace};
@@ -143,7 +143,7 @@ pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> R
             if index == Some(&r) {
                 index_at = Some(g.nodes.len());
             }
-            let page = if index == Some(&r) { Page::new("") } else { read_page(&path)? };
+            let page = if index == Some(&r) { Page::new("") } else { read_wiki_page(&path)? };
             let head = page.head();
             let id = page_id(&r);
             let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
@@ -164,7 +164,7 @@ pub fn load_pages(cfg: &Config, root: &Path, w: &WikiConfig, g: &mut Graph) -> R
         }
     }
     if let Some(index) = index {
-        let page = Page::new(index_text(index, &listed(g, w)));
+        let page = Page::new(index_text(index, &listed(g, w))).keep();
         crate::inputs::put(&root.join(index), &page);
         if let Some(n) = index_at.map(|i| &mut g.nodes[i]) {
             n.label = page.head().title.clone().unwrap_or_else(|| n.get_str("_stem"));
@@ -267,6 +267,7 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, ws: &Workspace, limit: usize) -> Value
     let mut claims: BTreeMap<String, Vec<(String, String, usize)>> = BTreeMap::new();
     let roots: HashSet<String> = w.roots.iter().cloned().chain(w.index.iter().cloned()).chain(w.log.iter().cloned()).collect();
     let mut pages = 0;
+    crate::page::warm(g.of_type(&w.node_type).flat_map(|(_, n)| &n.docs));
     for (i, n) in g.of_type(&w.node_type) {
         pages += 1;
         let Some(d) = n.doc("page") else { continue };
@@ -377,8 +378,9 @@ pub fn page_get(ws: &Workspace, key: &str) -> Result<Value, String> {
     let i = page_index(&s, &w, key)?;
     let n = &s.graph.nodes[i];
     let names = |v: Vec<usize>| v.into_iter().map(|j| s.graph.nodes[j].get_str("_path")).collect::<Vec<_>>();
-    let text = n.doc("page").map(Doc::text).unwrap_or_default();
     let path = n.get_str("_path");
+    // removed since it was loaded: as after the next load
+    let text = n.doc("page").and_then(|d| d.page.read()).ok_or_else(|| format!("no page matches {key:?}"))?;
     let rules = w.rules(&path);
     let mut out = json!({
         "path": path,
@@ -844,7 +846,7 @@ fn archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Val
         return Err("the index and log pages are maintained by seogo".into());
     }
     let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
-    let text = n.doc("page").map(Doc::text).unwrap_or_default();
+    let text = text_of(ws, &path)?;
     let new = set_frontmatter(&util::normalize_newlines(&text), &[("status", "archived".into()), ("archived_reason", yaml_str(&reason))]);
     let mut plan = Plan::default();
     plan.put(ws, &path, Some(new.into_bytes()))?;
@@ -1079,6 +1081,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
     // every other page that links to it, and the log (the index is regenerated).
     // Which pages those are is known from the loaded texts; only they are read
     let mut files: Vec<String> = Vec::new();
+    crate::page::warm(s.graph.of_type(&w.node_type).flat_map(|(_, x)| &x.docs));
     for (_, x) in s.graph.of_type(&w.node_type) {
         if let Some(d) = x.doc("page").filter(|d| d.path != old && w.index.as_ref() != Some(&d.path))
             && let text = d.text()
@@ -1270,6 +1273,6 @@ pub fn history(ws: &Workspace, key: &str) -> Result<Value, String> {
     out.reverse();
     let n = &s.graph.nodes[i];
     Ok(
-        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| txn::sha256(d.text().as_bytes())), "paths": paths, "changes_by_seogo": out, "note": "edits made outside seogo are in git history (git log --follow for a moved page)"}),
+        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| d.page.sha256()), "paths": paths, "changes_by_seogo": out, "note": "edits made outside seogo are in git history (git log --follow for a moved page)"}),
     )
 }

@@ -264,7 +264,7 @@ impl Load {
         let (From::Disk(_, changes, _) | From::Memory(_, changes)) = &self.from;
         match changes.get(path) {
             Some(Some(b)) => {
-                let text = decode(path, b.clone()).map(Page::new);
+                let text = decode(path, b.clone()).map(|t| Page::new(t).keep());
                 self.new.files.insert(path.to_path_buf(), Text { stamp: (now_nanos(), b.len() as u64), settled: false, link: false, text: text.clone() });
                 return text;
             }
@@ -389,8 +389,7 @@ impl Inputs {
         self.files.get(path).and_then(|t| t.text.as_ref().ok()).map(|p| p.text())
     }
 
-    /// Drop what was made from the texts and not used for this long. Returns
-    /// the bytes let go.
+    /// Drop the texts that are not used, see [`Page::let_go`].
     pub(crate) fn let_go(&self, idle: Duration) -> usize {
         self.files.values().filter_map(|t| t.text.as_ref().ok()).map(|p| p.let_go(idle)).sum()
     }
@@ -447,7 +446,7 @@ impl Inputs {
     pub(crate) fn same(&self, path: &Path, now: Option<&[u8]>) -> bool {
         match (self.files.get(path), now) {
             (Some(t), Some(b)) => match (&t.text, decode(path, b.to_vec())) {
-                (Ok(a), Ok(b)) => *a.text() == *b,
+                (Ok(a), Ok(b)) => a.is(&b),
                 (a, b) => a.is_err() && b.is_err(),
             },
             (Some(_), None) => false,
@@ -472,6 +471,15 @@ pub(crate) fn read_text(path: &Path) -> Result<String, String> {
 
 /// [`read_text`], shared with the load that read the same text before.
 pub(crate) fn read_page(path: &Path) -> Result<Arc<Page>, String> {
+    page(path).map(Page::keep)
+}
+
+/// A page of the wiki: its text does not stay in memory.
+pub(crate) fn read_wiki_page(path: &Path) -> Result<Arc<Page>, String> {
+    page(path).inspect(|p| p.only_index(path))
+}
+
+fn page(path: &Path) -> Result<Arc<Page>, String> {
     with(|l| l.read(path)).unwrap_or_else(|| read_now(path).map(Page::new))
 }
 

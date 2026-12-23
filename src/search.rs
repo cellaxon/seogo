@@ -1,7 +1,7 @@
 //! In-memory full-text search over node docs and string fields.
 
 use crate::filter::Filter;
-use crate::graph::Graph;
+use crate::graph::{Graph, Node};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -32,10 +32,9 @@ pub fn search(g: &Graph, text: &str, types: &[String], filter: &Filter, limit: u
         return Vec::new();
     }
     let mut hits = Vec::new();
-    for n in &g.nodes {
-        if (!types.is_empty() && !types.contains(&n.ty)) || !n.matches(filter) {
-            continue;
-        }
+    let nodes: Vec<&Node> = g.nodes.iter().filter(|n| (types.is_empty() || types.contains(&n.ty)) && n.matches(filter)).collect();
+    crate::page::warm(nodes.iter().flat_map(|n| &n.docs));
+    for n in nodes {
         let fields_text: String = n
             .fields
             .iter()

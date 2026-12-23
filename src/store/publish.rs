@@ -630,8 +630,8 @@ impl Workspace {
         }
     }
 
-    /// Drop what was made from the texts and not used for this long. Returns
-    /// the bytes let go.
+    /// Drop the texts that can be made or read again and were not used for this
+    /// long. Returns the bytes let go.
     pub fn let_go(&self, idle: Duration) -> usize {
         let last = lock(&self.inputs).clone();
         // a write made in memory may be ahead of the last load
