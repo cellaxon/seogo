@@ -63,23 +63,25 @@ pub(crate) fn git_names(root: &Path, args: &[&str]) -> Result<Vec<String>, Strin
     Ok(String::from_utf8_lossy(&git_run(root, args, &[])?).split('\0').filter(|s| !s.is_empty()).map(String::from).collect())
 }
 
-/// Whether content with this hash (None = no file) is what HEAD has for
-/// `path`. Both forms count: the blob as stored and the file as `git
+/// Whether content with one of these hashes (None = no file) is what HEAD has
+/// for `path`. Both forms count: the blob as stored and the file as `git
 /// checkout` writes it. They differ under `core.autocrlf=true` (the Git for
 /// Windows default) or other filters: a file seogo wrote with LF and
 /// committed stays LF on disk while checkout would give CRLF, and both mean
 /// "unchanged since HEAD" to git.
-pub(crate) fn matches_head(root: &Path, path: &str, before: &Option<String>) -> bool {
+pub(crate) fn matches_head(root: &Path, path: &str, contents: &[Option<String>]) -> bool {
     // `./`: relative to the workspace, also in a subfolder of the repository
     let spec = format!("HEAD:./{path}");
     let Ok(raw) = git_run(root, &["cat-file", "blob", &spec], &[]) else {
-        return before.is_none();
+        return contents.contains(&None);
     };
-    let Some(b) = before else { return false };
-    if &txn::sha256(&raw) == b {
+    if contents.iter().all(Option::is_none) {
+        return false;
+    }
+    if contents.contains(&Some(txn::sha256(&raw))) {
         return true;
     }
-    git_run(root, &["cat-file", "--filters", &spec], &[]).is_ok_and(|f| &txn::sha256(&f) == b)
+    git_run(root, &["cat-file", "--filters", &spec], &[]).is_ok_and(|f| contents.contains(&Some(txn::sha256(&f))))
 }
 
 /// Paths (workspace-relative) that `git status` reports as changed or untracked.
