@@ -94,6 +94,8 @@ fn long_and_many_files_come_in_parts_without_loss() {
         let mut args = json!({"paths": paths, "max_bytes": max});
         loop {
             let v = read(&fx, args.clone()).unwrap();
+            let size: usize = v["files"].as_array().unwrap().iter().map(|f| f["text"].as_str().unwrap().len()).sum();
+            assert!(max == 0 || size <= max.max(4), "{size} bytes for {max}");
             for f in v["files"].as_array().unwrap() {
                 got.entry(f["path"].as_str().unwrap().into()).or_default().push_str(f["text"].as_str().unwrap());
             }
@@ -177,14 +179,21 @@ fn only_open_folders_are_read() {
 fn links_are_not_followed() {
     let fx = docs();
     fx.write("people/x.md", "closed");
-    let (to, at) = (fx.root().join("people"), fx.root().join("docs/link"));
+    fx.write("docs/sub/x.md", "open");
+    // also not to a place that is open
+    for (to, name) in [("people", "docs/out"), ("docs/sub", "docs/in")] {
+        link(&fx.root().join(to), &fx.root().join(name));
+        assert!(fx.root().join(name).join("x.md").is_file(), "the link works");
+        assert_eq!(code(&fx, &format!("{name}/x.md")), "forbidden_path");
+    }
+}
+
+fn link(to: &std::path::Path, at: &std::path::Path) {
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&to, &at).unwrap();
+    std::os::unix::fs::symlink(to, at).unwrap();
     // a junction needs no rights, unlike a symbolic link
     #[cfg(windows)]
-    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(plain(&at)).arg(plain(&to)).output().unwrap().status.success());
-    assert!(at.join("x.md").is_file(), "the link works");
-    assert_eq!(code(&fx, "docs/link/x.md"), "forbidden_path");
+    assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(plain(at)).arg(plain(to)).output().unwrap().status.success());
 }
 
 #[cfg(windows)]
