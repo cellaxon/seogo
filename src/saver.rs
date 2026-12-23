@@ -199,8 +199,8 @@ struct State {
     /// A round has tried everything up to this number: what is left of it has
     /// its trouble.
     tried: u64,
-    /// Saved writes that a power failure undid: the audit log has them, the
-    /// files do not.
+    /// Saved writes that a power failure undid, or a person: the audit log has
+    /// them, the files do not. They are kept aside.
     again: HashSet<String>,
     /// Failures by the first write concerned, and those that concern all ("").
     trouble: BTreeMap<String, Trouble>,
@@ -1069,6 +1069,7 @@ impl Saver {
         let mut done: Vec<Arc<Accept>> = Vec::new();
         let mut plan = Draft::new(root, &cfg);
         let (mut fits, mut apart) = (Vec::new(), Vec::new());
+        let again = self.state().again.clone();
         for g in batch {
             let (old, new): (Vec<_>, Vec<_>) = g.iter().cloned().partition(|w| saved.contains(&w.op));
             if !old.is_empty() {
@@ -1083,7 +1084,9 @@ impl Saver {
                 }
                 done.extend(old);
             }
-            match plan.fits(&new).map_err(Failed::These)? {
+            // whether the power took it or a person put the old file back cannot
+            // be told: the file stays
+            match !new.iter().any(|w| again.contains(&w.op)) && plan.fits(&new).map_err(Failed::These)? {
                 true => fits.push(new),
                 false => apart.push(new),
             }
@@ -1685,13 +1688,14 @@ impl<'a> Draft<'a> {
     }
 }
 
-/// Writes the log calls saved whose files are what they were before, because
-/// the power failed: Windows does not promise that a renamed file stays
-/// renamed. Only when the PC started after they were saved and nobody wrote the
-/// file since: a person who brings back old content on purpose keeps it.
+/// Writes the log calls saved whose files are what they were before. Either the
+/// power failed (Windows does not promise that a renamed file stays renamed),
+/// or a person brought back an old copy, which keeps its old time: nothing tells
+/// the two apart, so they are kept aside and the files stay. Only when the PC
+/// started after they were saved and nobody wrote the file since.
 /// `booted`: when the PC started, in seconds since 1970 (None: such a thing
 /// does not happen here).
-/// They wait again, without the lines they added to lists, unless the list too
+/// They are taken up again, without the lines they added to lists, unless the list too
 /// is what it was: `audit` says what each write found and left there.
 fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>, audit: &str) -> HashSet<String> {
     let Some(booted) = booted else { return HashSet::new() };

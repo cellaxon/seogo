@@ -132,6 +132,35 @@ fn what_cannot_be_saved_stops_the_sync_before_the_pull() {
     assert!(there(&fx, "new.txt") && there(&fx, PAGE) && !marked(&fx));
 }
 
+/// Copied back by a person, a file has its old time. After a restart of the PC it
+/// looks as if the power had taken the new one.
+#[test]
+fn an_old_file_that_is_back_stays_and_the_saved_text_is_kept_aside() {
+    let fx = common::fixture();
+    fx.write(PAGE, "old\n");
+    let ws = Arc::new(seogo::store::Workspace::open(fx.root(), None).unwrap());
+    let s = Saver::start(&ws, Settings { quiet: LONG, max_delay: LONG, dir: None }, true).unwrap();
+    let accept = |path: &str, before: Option<&str>| {
+        let files = vec![FileOp::Put { path: path.into(), before: before.map(String::from), after: "new\n".into() }];
+        let w = Accept { op: seogo::util::ulid(), at: seogo::util::now_rfc3339(), tool: "test_write".into(), files, answer: json!({}), ..Default::default() };
+        s.accept(s.number(), w).unwrap();
+    };
+    accept(PAGE, Some("old\n"));
+    assert_eq!(s.flush(&ws, Duration::from_secs(20))["ok"], true);
+    accept(OTHER, None);
+    s.stop(&ws, Duration::ZERO);
+    fx.write(PAGE, "old\n");
+    let days = std::time::SystemTime::now() - Duration::from_secs(9 * 86_400);
+    std::fs::File::options().write(true).open(fx.root().join(PAGE)).unwrap().set_modified(days).unwrap();
+    let booted = seogo::util::now_secs() + 60;
+    let o = command(&fx).arg("flush").env("SEOGO_TEST_BOOTED", booted.to_string()).output().unwrap();
+    let r: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!((&r["ok"], &r["set_aside"], &r["conflicts"]), (&json!(true), &json!(1), &json!(1)), "{r}");
+    assert_eq!((fx.read(PAGE).as_str(), fx.read(OTHER).as_str()), ("old\n", "new\n"));
+    let kept = &seogo::saver::conflicts(fx.root())[0];
+    assert_eq!(std::fs::read_to_string(kept.join("0.seogo")).unwrap(), "new\n");
+}
+
 #[test]
 fn a_server_saves_what_the_last_one_left_also_when_it_accepts_nothing() {
     let fx = common::fixture();
