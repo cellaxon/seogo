@@ -144,9 +144,11 @@ fn a_failed_rollback_of_an_earlier_version_is_finished() {
 #[cfg(windows)]
 mod open_elsewhere {
     use super::*;
+    use std::cell::{Cell, RefCell};
     use std::io::BufRead as _;
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::process::{Child, Command, Stdio};
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
     /// Open a file as many programs do: others may read and write it, but not
@@ -252,76 +254,87 @@ mod open_elsewhere {
         clean(root);
     }
 
-    /// The wait for an open file is not a wait with the writer lock: writes to
-    /// other files are done before the one that waits gives up.
+    /// The wait for an open file is not a wait with the writer lock: a write to
+    /// another file is done while it lasts. That write is made in the middle of
+    /// the wait, which goes on only after it, so a slow PC changes nothing: with
+    /// the lock held it could not end at all.
     #[test]
     fn other_writes_go_on_while_a_write_waits_for_an_open_file() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        // the library, and a tool within its time limit
+        fn notes(fx: &common::Fx, id: &str, text: &str) -> Result<serde_json::Value, String> {
+            let c = common::hr();
+            let o = seogo::write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
+            let docs = serde_json::json!({ "NOTES.md": text }).as_object().unwrap().clone();
+            // not the limit of a server: this is not about how fast the PC is
+            let gate = seogo::accept::Gate::new(Duration::from_secs(60));
+            seogo::accept::within(gate, || seogo::write::node_update(&fx.ws, id, None, serde_json::Map::new(), docs, &o))
+        }
+        // the library, and a tool
         for tool in [false, true] {
-            let fx = common::fixture();
-            let root = fx.root();
+            let fx = Rc::new(common::fixture());
             for f in ["a.md", "b.md"] {
                 fx.write(f, "old\n");
             }
-            let c = common::hr();
-            let notes = |id: &str, text: &str| {
-                let o = seogo::write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
-                let docs = serde_json::json!({ "NOTES.md": text }).as_object().unwrap().clone();
-                let gate = seogo::accept::Gate::new(seogo::accept::LIMIT);
-                seogo::accept::within(gate, || seogo::write::node_update(&fx.ws, id, None, serde_json::Map::new(), docs, &o))
-            };
-            let waits = || if tool { notes("0001", "waits\n") } else { write(root, &[("a.md", Some("waits\n"))]) };
-            let goes_on = |n: usize| if tool { notes("0003", &format!("{n}\n")) } else { write(root, &[("b.md", Some(&format!("{n}\n")))]) };
+            let waits = |fx: &common::Fx| if tool { notes(fx, "0001", "waits\n") } else { write(fx.root(), &[("a.md", Some("waits\n"))]) };
+            let goes_on = move |fx: &common::Fx| if tool { notes(fx, "0003", "goes on\n") } else { write(fx.root(), &[("b.md", Some("goes on\n"))]) };
             let page = if tool { "people/0001-ada/NOTES.md" } else { "a.md" };
-            goes_on(100).unwrap();
             let old = fx.read(page);
-            let open = open(&root.join(page)).unwrap();
-            let done = AtomicBool::new(false);
-            std::thread::scope(|s| {
-                let w = s.spawn(|| {
-                    let r = waits();
-                    done.store(true, Ordering::SeqCst);
-                    r
-                });
-                std::thread::sleep(Duration::from_millis(300));
-                let mut meanwhile = 0;
-                while !done.load(Ordering::SeqCst) {
-                    goes_on(meanwhile).unwrap();
-                    meanwhile += usize::from(!done.load(Ordering::SeqCst));
-                }
-                assert!(meanwhile > 0, "the other writes waited for the one that waits (tool: {tool})");
-                let e = w.join().unwrap().unwrap_err();
-                assert!(e.contains("is open in another program") && e.contains("nothing was written"), "{e}");
+            let open = open(&fx.root().join(page)).unwrap();
+            let done = Rc::new(Cell::new(false));
+            let (also, other) = (done.clone(), fx.clone());
+            txn::fault::on("txn_waits", move || {
+                let fx: &common::Fx = &other;
+                std::thread::scope(|s| s.spawn(|| goes_on(fx)).join()).unwrap().expect("a write to another file");
+                also.set(true);
             });
+            let e = waits(&fx).unwrap_err();
+            assert!(e.contains("is open in another program") && e.contains("nothing was written"), "{e}");
+            assert!(done.get(), "the write did not wait without the lock (tool: {tool}): {e}");
             assert_eq!(fx.read(page), old);
+            if !tool {
+                assert_eq!(fx.read("b.md"), "goes on\n");
+            }
             drop(open);
-            waits().unwrap();
+            waits(&fx).unwrap();
             assert_eq!(fx.read(page), "waits\n");
-            assert!(txn::leftovers(root).is_empty());
+            assert!(txn::leftovers(fx.root()).is_empty());
         }
     }
 
     /// The file is closed when the write looks and open again once it has the
-    /// lock: it lets go of the lock, waits, and is done after all.
+    /// lock: it lets go of the lock, waits, and is done after all. The file is
+    /// closed again only after another write was done meanwhile.
     #[test]
     fn a_file_opened_while_the_write_waits_for_the_lock_is_waited_for() {
-        let d = folder();
-        let root = d.path();
-        let lock = txn::write_lock(root).unwrap();
-        std::thread::scope(|s| {
-            let w = s.spawn(|| write(root, &[("a.md", Some("seogo\n"))]));
-            std::thread::sleep(Duration::from_millis(300));
-            let open = open(&root.join("a.md")).unwrap();
-            drop(lock);
-            std::thread::sleep(Duration::from_millis(600));
-            write(root, &[("b.md", Some("meanwhile\n"))]).unwrap();
-            assert!(!w.is_finished());
-            drop(open);
-            w.join().unwrap().unwrap();
-        });
-        assert_eq!([read(root, "a.md"), read(root, "b.md")], ["seogo\n", "meanwhile\n"]);
-        clean(root);
+        // Err: the write gave up before it waited without the lock
+        fn once() -> Result<(), String> {
+            let d = folder();
+            let root = d.path();
+            let (a, dir) = (root.join("a.md"), root.to_path_buf());
+            let opened = Rc::new(RefCell::new(None));
+            let done = Rc::new(Cell::new(false));
+            let to_open = opened.clone();
+            txn::fault::on("txn_lock", move || *to_open.borrow_mut() = Some(open(&a).unwrap()));
+            let (also, to_close) = (done.clone(), opened.clone());
+            txn::fault::on("txn_waits", move || {
+                std::thread::scope(|s| s.spawn(|| write(&dir, &[("b.md", Some("meanwhile\n"))])).join()).unwrap().expect("a write to another file");
+                also.set(true);
+                drop(to_close.borrow_mut().take());
+            });
+            let r = write(root, &[("a.md", Some("seogo\n"))]);
+            if !done.get() {
+                let e = r.unwrap_err();
+                assert!(opened.borrow().is_some() && e.contains("is open in another program") && e.contains("nothing was written"), "{e}");
+                return Err(e);
+            }
+            r.unwrap();
+            assert_eq!([read(root, "a.md"), read(root, "b.md")], ["seogo\n", "meanwhile\n"]);
+            clean(root);
+            Ok(())
+        }
+        // a PC that stands still for the whole time a write waits says nothing;
+        // a thread each, for the steps of the last try that were not reached
+        let tries: Vec<_> = (0..5).map(|_| std::thread::spawn(once).join().unwrap()).take_while(Result::is_err).collect();
+        assert!(tries.len() < 5, "the write never waited without the lock: {tries:?}");
     }
 
     /// Do `f` between the last comparison of the first file and its rename (or
