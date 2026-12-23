@@ -73,6 +73,11 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     let runs = all_runs(root, &entries, &mut unknown);
     let mut git = git::within(GIT_LIMIT, || in_git(ws, &cfg, &entries, from, within, &mut unknown));
     let left = git::within(GIT_LIMIT / 4, || left_out(root, &cfg, &runs, git.uncommitted.as_ref(), within));
+    // a note of a run names only the first files
+    let cut = |r: &&Run| r.skipped_count > r.skipped.len() && r.skipped.iter().all(|s| s["why"] != commit::NOT_IN_PATHS);
+    if let Some(most) = runs.iter().filter(|r| within(r.at)).filter(cut).map(|r| r.skipped_count).max().filter(|n| *n > left.len()) {
+        unknown.add("skipped", format!("one run left out {most} files; its note names only the first of them"));
+    }
     let mut attention = failed(root, &runs, now, within);
     attention.extend(look_at(&left, &git, now));
     out["attention"] = json!(attention);
@@ -207,6 +212,8 @@ struct Run {
     ok: Option<bool>,
     error: String,
     skipped: Vec<Value>,
+    /// With those that are not named.
+    skipped_count: usize,
 }
 
 fn all_runs(root: &Path, entries: &[Value], unknown: &mut Unknown) -> Vec<Run> {
@@ -224,7 +231,8 @@ fn all_runs(root: &Path, entries: &[Value], unknown: &mut Unknown) -> Vec<Run> {
 
 fn run(v: &Value, sync: bool, time: &Value) -> Option<Run> {
     let skipped = v["skipped"].as_array().cloned().unwrap_or_default();
-    Some(Run { sync, at: util::rfc3339_secs(time.as_str()?)?, ok: v["ok"].as_bool(), error: value_str(&v["error"]), skipped })
+    let skipped_count = v["skipped_count"].as_u64().map_or(skipped.len(), |n| n as usize);
+    Some(Run { sync, at: util::rfc3339_secs(time.as_str()?)?, ok: v["ok"].as_bool(), error: value_str(&v["error"]), skipped, skipped_count })
 }
 
 /// Runs that failed or did not end: the same error is said once.
@@ -372,8 +380,6 @@ const WHY: &[(&str, &str)] = &[
     ("had uncommitted changes before seogo wrote it", "changed_before"),
     ("other content is staged for it in the index", "staged"),
 ];
-/// Not a file someone should look at: the settings leave it out.
-const BY_SETTING: &str = "not in commit.paths";
 
 /// Files that are left out now, and those the runs of this time left out.
 fn left_out(root: &Path, cfg: &Config, runs: &[Run], uncommitted: Option<&Uncommitted>, within: impl Fn(i64) -> bool) -> Vec<Value> {
@@ -382,7 +388,7 @@ fn left_out(root: &Path, cfg: &Config, runs: &[Run], uncommitted: Option<&Uncomm
     let mut files: BTreeMap<String, Value> = BTreeMap::new();
     let mut add = |path: &str, why: &Value, first: &Value, now: bool| {
         let why = value_str(why);
-        if why != BY_SETTING {
+        if why != commit::NOT_IN_PATHS {
             let code = WHY.iter().find(|(text, _)| *text == why).map_or("other", |(_, code)| code);
             files.insert(path.into(), json!({"path": path, "why": code, "text": why, "first": first, "now": now, "suspect": null}));
         }
@@ -504,6 +510,5 @@ mod tests {
         for (text, _) in WHY {
             assert!(source.contains(&format!("\"{text}\"")), "{text}");
         }
-        assert!(source.contains(&format!("\"{BY_SETTING}\"")));
     }
 }

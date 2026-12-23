@@ -129,6 +129,12 @@ fn a_failed_night_is_seen_after_a_commit_that_works() {
     assert_eq!(v["attention"][0]["worked_later"], "2026-01-06T01:41:00.000Z", "{v}");
     assert!(v["attention"][1]["worked_later"].is_null(), "{v}");
     assert_eq!(codes(&day(&fx, "2026-01-06")), Vec::<&str>::new());
+    // a note names only the first files it left out: said, not taken for all
+    let left = json!({"ok": true, "skipped": [{"path": "a.md", "why": "w"}], "skipped_count": 3});
+    run("5", "commit", "2026-01-08T01:41:00.000Z", Some(("2026-01-08T01:42:00.000Z", left)));
+    let v = day(&fx, "2026-01-08");
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 1, "{v}");
+    assert!(v["unknown"].as_array().unwrap().iter().any(|u| u["what"] == "skipped"), "{v}");
     // the daily commit of a server is in the audit log
     audit(
         fx.root(),
