@@ -300,6 +300,10 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
     let until = Instant::now() + patience;
     loop {
         let Some(mark) = accept_place::mark(&ws.root)? else { return Ok(None) };
+        if !accept_place::owned(&mark) {
+            // a log that is not there does not come back by waiting
+            accept_log::read(&mark.log)?;
+        }
         let waits = |why: &str| format!("answered writes may wait in {} ({why})", util::display_path(&mark.log));
         let why = if accept_place::owned(&mark) {
             let args = if stop { serde_json::Map::from_iter([("stop".to_string(), json!(true))]) } else { Default::default() };
@@ -341,6 +345,21 @@ pub(crate) fn flush_here(ws: &Workspace, stop: bool) -> Value {
         (r["ok"], r["error"]) = (json!(false), json!(e));
     }
     r
+}
+
+/// The state of answered writes for `/health`: of this process, or of what an
+/// earlier one left and this one could not take.
+pub(crate) fn health(ws: &Workspace) -> Option<Value> {
+    if let Some(s) = ws.saver() {
+        return Some(s.status(&ws.root));
+    }
+    let error = match accept_place::mark(&ws.root) {
+        Ok(None) => None,
+        Ok(Some(m)) if accept_place::owned(&m) => None,
+        Ok(Some(m)) => accept_log::read(&m.log).err(),
+        Err(e) => Some(e),
+    }?;
+    Some(json!({"state": "damaged", "accepting": false, "last_error": error}))
 }
 
 /// What `seogo doctor` says: (status, detail). Nothing where writes are
@@ -390,6 +409,11 @@ pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
         )),
     }
     if let Some(s) = settings {
+        let lost = out.iter().any(|(_, t)| t.contains(accept_log::LOST));
+        if lost {
+            // nothing is made where the log should be
+            return out;
+        }
         let dir = mark.map(|m| m.log).or(s.dir).unwrap_or_else(|| crate::server::state_dir().join("accepted"));
         out.push(match accept_log::time_appends(&dir) {
             Ok((middle, most)) => {
@@ -406,9 +430,22 @@ pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
     out
 }
 
-/// `seogo flush`.
-pub fn flush_command(ws: &Workspace, stop: bool) -> Result<Value, String> {
-    Ok(settle_with(ws, PATIENCE, stop)?.unwrap_or_else(|| flush_here(ws, false)))
+/// `seogo flush`. `accept_loss`: a person says that what is missing of the log is
+/// gone for good.
+pub fn flush_command(ws: &Workspace, stop: bool, accept_loss: bool) -> Result<Value, String> {
+    let mut lost = None;
+    if accept_loss && let Some(m) = accept_place::mark(&ws.root)?.filter(|m| !accept_place::owned(m)) {
+        let held = writer::hold(&ws.root, txn::command_wait())?;
+        lost = accept_log::accept_loss(&m.log)?;
+        if lost.is_some() && !m.log.join("meta.json").exists() {
+            accept_place::clear_mark(&ws.root, &held)?;
+        }
+    }
+    let mut r = settle_with(ws, PATIENCE, stop)?.unwrap_or_else(|| flush_here(ws, false));
+    if let Some(what) = lost {
+        r["accepted_loss"] = json!(what);
+    }
+    Ok(r)
 }
 
 /// A tool's write on its way to [`answer_first`].
@@ -481,11 +518,11 @@ impl Saver {
             }
             let wanted = Mark { log: settings.dir.as_ref().map_or_else(|| accept_place::default_log(&id), |d| d.join(&id)), id };
             let here = old.clone().unwrap_or_else(|| wanted.clone());
-            let (mut log, mut contents) = Log::open(&here.log, &ws.root, LOCK_WAIT)?;
+            let (mut log, mut contents) = Log::open(&here.log, &ws.root, old.is_some(), LOCK_WAIT)?;
             let mut mark = here;
             if accepting && mark != wanted && contents.writes.iter().all(|w| w.done.is_some()) {
                 drop(log);
-                (log, contents) = Log::open(&wanted.log, &ws.root, LOCK_WAIT)?;
+                (log, contents) = Log::open(&wanted.log, &ws.root, false, LOCK_WAIT)?;
                 mark = wanted;
             }
             if (accepting && old.is_none()) || old.is_some_and(|o| o != mark) {
@@ -763,7 +800,7 @@ impl Saver {
     }
 
     fn reopen(&self, ws: &Workspace) -> Option<Log> {
-        let (log, contents) = Log::open(&self.mark.log, &ws.root, Duration::ZERO).map_err(|e| self.state().log_error = Some(e)).ok()?;
+        let (log, contents) = Log::open(&self.mark.log, &ws.root, true, Duration::ZERO).map_err(|e| self.state().log_error = Some(e)).ok()?;
         let mut s = self.state();
         let known: HashSet<String> = s.queue.values().map(|i| i.write.op.clone()).collect();
         // whoever sent these was told that the outcome is not known: it is now

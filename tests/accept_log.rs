@@ -53,7 +53,7 @@ fn saved(ops: &[&str]) -> Entry {
 }
 
 fn open(dir: &Path) -> (Log, seogo::accept_log::Contents) {
-    Log::open(dir, Path::new("/ws"), SHORT).unwrap()
+    Log::open(dir, Path::new("/ws"), false, SHORT).unwrap()
 }
 
 /// (number, saved or set aside) of every write in the log.
@@ -82,7 +82,7 @@ fn edit(path: &Path, f: impl FnOnce(&mut Vec<u8>)) {
 fn what_was_appended_is_there_after_a_restart() {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("log");
-    assert!(read(&dir).unwrap().writes.is_empty(), "no log yet");
+    assert!(read(&dir).is_err());
     assert!(!dir.exists(), "reading makes nothing");
     let (mut log, c) = open(&dir);
     assert!(c.writes.is_empty());
@@ -91,7 +91,7 @@ fn what_was_appended_is_there_after_a_restart() {
     log.append(&[saved(&["1"]), Entry::Conflict { at: "t".into(), ops: vec!["3".into()], archive: "aside/3".into() }]).unwrap();
     // others can read it while its owner is running, but not take it
     assert_eq!(ops(&dir), want(&[("1", true), ("2", false), ("3", true)]));
-    assert!(Log::open(&dir, Path::new("/ws"), SHORT).err().unwrap().contains("owner.lock"));
+    assert!(Log::open(&dir, Path::new("/ws"), true, SHORT).err().unwrap().contains("owner.lock"));
     drop(log);
 
     let (_log, c) = open(&dir);
@@ -161,6 +161,42 @@ fn a_damaged_line_is_kept_aside_and_the_others_are_used() {
 }
 
 #[test]
+fn a_log_that_is_not_whole_is_not_empty() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("log");
+    let look = |what: &str| {
+        for e in [read(&dir).err(), Log::open(&dir, Path::new("/ws"), true, SHORT).err()] {
+            let e = e.unwrap();
+            assert!(e.starts_with("answered writes are missing") && e.contains(what) && e.contains("--accept-loss"), "{e}");
+        }
+    };
+    look("meta.json");
+    assert!(!dir.exists(), "no new one in its place");
+    let (mut log, _) = open(&dir);
+    for op in ["1", "2", "3"] {
+        log.append(&[accept(op)]).unwrap();
+        log.sweep().unwrap();
+    }
+    log.append(&[saved(&["1"])]).unwrap();
+    log.sweep().unwrap();
+    log.sweep().unwrap();
+    drop(log);
+    // the first one is gone because it was finished
+    assert_eq!(ops(&dir), want(&[("2", false), ("3", false)]));
+    for seg in segments(&dir) {
+        let away = d.path().join("away");
+        std::fs::rename(&seg, &away).unwrap();
+        look(seg.file_name().unwrap().to_str().unwrap());
+        std::fs::rename(&away, &seg).unwrap();
+        assert_eq!(ops(&dir).len(), 2);
+    }
+    // nothing waits for a workspace without a mark
+    std::fs::remove_file(&segments(&dir)[0]).unwrap();
+    drop(open(&dir));
+    assert_eq!(ops(&dir), want(&[("3", false)]));
+}
+
+#[test]
 fn a_newer_log_is_left_alone() {
     let d = tempfile::tempdir().unwrap();
     let (mut log, _) = open(d.path());
@@ -171,7 +207,7 @@ fn a_newer_log_is_left_alone() {
     let line = |v: u64, json: &str| format!("{v} {} {json}\n", &txn::sha256(format!("{v} {json}").as_bytes())[..16]);
     let json = String::from_utf8(good.clone()).unwrap().splitn(3, ' ').nth(2).unwrap().trim_end().to_string();
     let refused = |what: &str| {
-        for e in [read(d.path()).err(), Log::open(d.path(), Path::new("/ws"), SHORT).err()] {
+        for e in [read(d.path()).err(), Log::open(d.path(), Path::new("/ws"), true, SHORT).err()] {
             let e = e.unwrap_or_else(|| panic!("{what}: accepted"));
             assert!(e.contains("newer version"), "{what}: {e}");
         }
@@ -361,7 +397,7 @@ fn marked(root: &Path, log: &Path) -> String {
     let held = txn::write_lock(root).unwrap();
     let id = workspace_id(root, &held).unwrap();
     set_mark(root, &Mark { id: id.clone(), log: log.into() }, &held).unwrap();
-    Log::open(log, &root.canonicalize().unwrap(), SHORT).unwrap();
+    Log::open(log, &root.canonicalize().unwrap(), false, SHORT).unwrap();
     id
 }
 
@@ -396,7 +432,7 @@ fn a_moved_workspace_keeps_its_log_and_a_copy_gets_its_own() {
     std::fs::rename(&a, &b).unwrap();
     assert_eq!(id(&b).unwrap(), first, "moved");
     assert_eq!(mark(&b).unwrap().unwrap().log, log);
-    Log::open(&log, &b.canonicalize().unwrap(), SHORT).unwrap();
+    Log::open(&log, &b.canonicalize().unwrap(), true, SHORT).unwrap();
 
     // two copies of a workspace that is gone: the second must not get the log
     // the first one has taken over
@@ -404,7 +440,7 @@ fn a_moved_workspace_keeps_its_log_and_a_copy_gets_its_own() {
     copy(&b, &a);
     std::fs::remove_dir_all(&b).unwrap();
     assert_eq!(id(&c).unwrap(), first);
-    Log::open(&log, &c.canonicalize().unwrap(), SHORT).unwrap();
+    Log::open(&log, &c.canonicalize().unwrap(), true, SHORT).unwrap();
     let e = id(&a).unwrap_err();
     assert!(e.contains("moved") && e.contains("copy"), "{e}");
 }

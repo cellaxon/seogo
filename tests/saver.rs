@@ -268,6 +268,69 @@ fn a_write_nobody_looks_after_is_not_written_past() {
     drop(txn::write_lock(root).unwrap());
 }
 
+#[test]
+fn nothing_goes_on_without_a_log_that_is_not_there() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = &d.path().join("ws");
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    let log = s.mark.log.clone();
+    s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+    s.stop(&ws, Duration::ZERO);
+    drop((s, ws));
+    let away = log.with_extension("away");
+    let look = || {
+        let ws = open(root);
+        let start = Instant::now();
+        let flush = saver::flush_command(&ws, false, false).err();
+        assert!(start.elapsed() < PATIENCE / 2, "waiting does not bring it back");
+        let left = ws.save_waiting_writes().unwrap().left.unwrap()["error"].as_str().map(String::from);
+        let start = Saver::start(&ws, later(), true).err();
+        for e in [flush, left, start, txn::write_lock(root).err()] {
+            let e = e.unwrap();
+            assert!(e.contains("answered writes are missing") && e.contains(&seogo::util::display_path(&log)), "{e}");
+        }
+        let doctor = saver::doctor_items(root);
+        assert!(doctor.iter().any(|(s, t)| *s == "error" && t.contains("answered writes are missing")), "{doctor:?}");
+        assert!(accept_place::mark(root).unwrap().is_some());
+    };
+    std::fs::rename(&log, &away).unwrap();
+    look();
+    assert!(!log.exists(), "no new one in its place");
+    std::fs::rename(&away, &log).unwrap();
+    let segment = std::fs::read_dir(&log).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "log")).unwrap();
+    std::fs::rename(&segment, &away).unwrap();
+    look();
+    std::fs::rename(&away, &segment).unwrap();
+    // it is back: nothing was lost
+    let ws = open(root);
+    assert_eq!(saver::flush_command(&ws, false, true).unwrap()["saved"], 1);
+    assert_eq!(text(root, "a.md").unwrap(), "a");
+
+    // a person gives it up
+    for whole in [true, false] {
+        let ws = open(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("2", vec![put("b.md", None, "b")])).unwrap();
+        s.stop(&ws, Duration::ZERO);
+        drop((s, ws));
+        if whole {
+            std::fs::remove_dir_all(&log).unwrap();
+        } else {
+            for e in std::fs::read_dir(&log).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "log")) {
+                std::fs::remove_file(e).unwrap();
+            }
+        }
+        look();
+        let ws = open(root);
+        let r = saver::flush_command(&ws, false, true).unwrap();
+        assert!(r["ok"] == true && r["accepted_loss"].is_string(), "{r}");
+        assert!(accept_place::mark(root).unwrap().is_none() && text(root, "b.md").is_none());
+        drop(txn::write_lock(root).unwrap());
+    }
+}
+
 // ---------------------------------------------------------------- killed
 
 const ROOT: &str = "SEOGO_TEST_SAVER_ROOT";
