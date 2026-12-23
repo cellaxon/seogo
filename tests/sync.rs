@@ -385,7 +385,7 @@ fn a_log_git_wrote_with_crlf_is_committed_every_time() {
         assert!(fx.read(LOG).ends_with("\r\n"), "git did not write CRLF: this test shows nothing");
         let who = common::hr();
         let o = write::Opts { caller: &who, tool: "node_update", dry_run: false, confirm: None, date: None };
-        let mut note = |n: &str| write::node_update(&fx.ws, "0001", None, json!({"note": n}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
+        let note = |n: &str| write::node_update(&fx.ws, "0001", None, json!({"note": n}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
         for round in ["one", "two", "three"] {
             note(round);
             note(&format!("{round} again"));
