@@ -197,13 +197,17 @@ impl Plan {
         }
     }
 
+    /// The line ends as the last one of the file does: `git checkout` may have
+    /// written it with CRLF, and a file with both is like nothing git writes.
     pub fn append_line(&mut self, root: &Path, rel: &str, line: &str) -> Result<(), String> {
         let mut cur = self.content(root, rel)?.unwrap_or_default();
+        let last = cur.iter().rposition(|b| *b == b'\n');
+        let end: &[u8] = if last.is_some_and(|i| cur[..i].ends_with(b"\r")) { b"\r\n" } else { b"\n" };
         if !cur.is_empty() && !cur.ends_with(b"\n") {
-            cur.push(b'\n');
+            cur.extend_from_slice(end);
         }
         cur.extend_from_slice(line.as_bytes());
-        cur.push(b'\n');
+        cur.extend_from_slice(end);
         self.derived.insert(rel.to_string());
         self.put(root, rel, Some(cur))
     }
