@@ -26,7 +26,7 @@ seogo never rewrites this section.
 - **Workspace notes**: <WORKSPACE_DOC> (where this workspace documents its seogo setup).
 <!-- seogo:agents end id=values -->
 
-<!-- seogo:agents begin id=room-prep v=2 -->
+<!-- seogo:agents begin id=room-prep v=3 -->
 ## Preparing a room with seogo {#seogo-room-prep}
 
 seogo serves this workspace's files (people, rooms, memory, wiki) over MCP.
@@ -43,9 +43,13 @@ the ways described below.
    everything at once).
 3. When you know who will speak, call `context_bundle` again with their ids
    in `ids` to get their documents and active memories.
-4. Use the seogo tools before reading or searching files yourself. Read files
-   directly only when the tools are missing or fail (see "When the seogo
-   server fails").
+4. To look something up, use the seogo tools first (people, wiki and memory
+   with their tools, other open folders with `file_find` and `file_read`).
+   Use your own file tools for files you edit, folders that are not open and
+   source code. An error that says what to change, `not_accepted` and an
+   answer that is `incomplete`: call again as it says. When a tool does not
+   answer, or the same error comes again, do not go on trying: use your own
+   tools for reading, and follow "When the seogo server fails".
 5. Prepare again when the room's rules, people or memories change, or when
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->
@@ -55,7 +59,7 @@ the ways described below.
 
 - **Read**: `workspace_ping` (is the server up; loads nothing),
   `workspace_types` (types, relations, bundles), `node_get` (one node by
-  `id`, several by `ids`), `node_query`, `node_search`,
+  `id`, several by `ids` or by `type` and `filter`), `node_search`,
   `node_related`, `context_bundle`, `workspace_check`.
 - **Files** (only where the workspace opens folders): `file_find` (file names, or
   every line with a text), `file_read` (whole files, lines, one section or the
@@ -68,7 +72,7 @@ the ways described below.
   `node_resume`.
 - **Resources**: `resource_register`, `resource_update`, `resource_delete`,
   `resource_list` (also catalogs, e.g. of photos: `where`,
-  `pick`), `resource_get`.
+  `pick`); one resource with a hash check: `node_get`.
 - **Wiki**: `wiki_page_get`, `wiki_page_list`, `wiki_lint`, `wiki_history`,
   `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_move`,
   `wiki_page_archive`.

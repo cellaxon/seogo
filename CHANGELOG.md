@@ -19,6 +19,16 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### A shorter tool list
+
+- `node_query` and `resource_get` are not listed any more; `node_get` does both (`type` with `filter`; a resource by its
+  id, now with `absolute_path` and `hash_ok`; its fields are under `fields`, and `exists` is `present`). They still
+  answer when called, with a `deprecated` note, until 0.5.0 at least. Change to make: use `node_get`. Without `limit` it
+  gives 50 nodes, `node_query` gives 100; `next` says where to go on.
+- The description of `request_id`, repeated in every write tool, is shorter. The list is smaller than before
+  the file tools were added.
+- The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
+
 ### Fixed
 
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the

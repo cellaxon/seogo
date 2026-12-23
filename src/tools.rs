@@ -121,6 +121,9 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
             let docs = if docs.is_empty() && fields.is_empty() { default_docs(&s, &g.nodes[i]) } else { docs.to_vec() };
             let mut v = node_json(g, i, fields, &docs, true);
             presence(ws, &s, i, &mut v);
+            if v.get("present").is_some() && fields.is_empty() {
+                crate::write::verify_hash(ws, &g.nodes[i], &mut v);
+            }
             Ok(v)
         }
         Lookup::Missing => Err(format!("nothing matches {id:?}").into()),
@@ -132,8 +135,10 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
 fn presence(ws: &Workspace, s: &Snapshot, i: usize, v: &mut Value) {
     let n = &s.graph.nodes[i];
     if s.cfg.resources.as_ref().is_some_and(|r| r.node_type == n.ty) {
-        let here = ws.root.join(n.get_str("path")).is_file();
+        let path = ws.root.join(n.get_str("path"));
+        let here = path.is_file();
         v["present"] = json!(here);
+        v["absolute_path"] = json!(crate::util::display_path(&path).replace('\\', "/"));
         if !here {
             v["note"] = json!("missing on this PC");
         }
