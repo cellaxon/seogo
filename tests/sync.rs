@@ -436,16 +436,16 @@ fn a_file_seogo_writes_whole_keeps_the_line_ends_git_gave_it() {
     let o = seogo::wiki::WriteOpts { caller: &who, dry_run: false, confirm: None };
     let all_crlf = |t: &str| t.contains("\r\n") && !t.replace("\r\n", "").contains('\n');
     // the index as seogo writes it, on both PCs
-    seogo::wiki::page_create(&fx.ws, "Gamma", "One.", Some("gamma"), &o).unwrap();
+    seogo::wiki::page_create(&fx.ws, "Omega", "One.", Some("omega"), &o).unwrap();
     assert_eq!(sync::sync(&fx.ws, false).unwrap()["ok"], true);
     push(&fx.ws).unwrap();
     assert_eq!(sync::sync(&wb, false).unwrap()["ok"], true);
     let index = checked_out(a, INDEX);
     // a page changes, the index does not
-    checked_out(a, "wiki/pages/gamma.md");
-    seogo::wiki::page_update(&fx.ws, "gamma", "# Gamma\n\nTwo.\n", &o).unwrap();
+    checked_out(a, "wiki/pages/omega.md");
+    seogo::wiki::page_update(&fx.ws, "omega", "# Omega\n\nTwo.\n", &o).unwrap();
     assert_eq!(fx.read(INDEX), index);
-    assert!(all_crlf(&fx.read("wiki/pages/gamma.md")), "{:?}", fx.read("wiki/pages/gamma.md"));
+    assert!(all_crlf(&fx.read("wiki/pages/omega.md")), "{:?}", fx.read("wiki/pages/omega.md"));
     // a document is sent again as it is, then with a change
     let doc = "people/0001-ada/NOTES.md";
     let notes = checked_out(a, doc);
@@ -465,8 +465,8 @@ fn a_file_seogo_writes_whole_keeps_the_line_ends_git_gave_it() {
     assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
     // an index that changes keeps them too
     checked_out(a, INDEX);
-    seogo::wiki::page_create(&fx.ws, "Delta", "One.", Some("delta"), &o).unwrap();
-    assert!(all_crlf(&fx.read(INDEX)) && fx.read(INDEX).contains("delta.md"), "{:?}", fx.read(INDEX));
+    seogo::wiki::page_create(&fx.ws, "Psi", "One.", Some("psi"), &o).unwrap();
+    assert!(all_crlf(&fx.read(INDEX)) && fx.read(INDEX).contains("psi.md"), "{:?}", fx.read(INDEX));
 }
 
 /// What seogo 0.3.1 and older left (and some editors do): a file with other line
