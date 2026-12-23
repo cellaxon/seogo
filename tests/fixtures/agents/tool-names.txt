@@ -1,4 +1,6 @@
 context_bundle
+file_find
+file_read
 memory_add
 memory_forget
 memory_list
@@ -7,7 +9,6 @@ memory_update
 node_create
 node_end
 node_get
-node_query
 node_related
 node_restore
 node_resume
@@ -15,7 +16,6 @@ node_search
 node_suspend
 node_update
 resource_delete
-resource_get
 resource_list
 resource_register
 resource_update

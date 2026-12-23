@@ -101,7 +101,13 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         rels.push(json!({"name": m.owner_relation, "from": m.node_type, "to": m.owner_types, "builtin": true}));
     }
     let bundles: Vec<Value> = s.cfg.bundles.iter().map(|b| json!({"name": b.name, "target": b.target, "description": b.description})).collect();
-    Ok(json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64}))
+    let mut v =
+        json!({"types": types, "relations": rels, "bundles": bundles, "warnings": s.graph.warnings, "loaded_at": s.loaded_at, "load_ms": s.load_ms as u64});
+    let catalogs: Vec<Value> = s.cfg.resources.iter().flat_map(|r| &r.catalogs).map(crate::catalog::about).collect();
+    if !catalogs.is_empty() {
+        v["catalogs"] = json!(catalogs);
+    }
+    Ok(v)
 }
 
 /// One node by id, alias or partial name. Nothing, or several nodes, is an
@@ -115,6 +121,9 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
             let docs = if docs.is_empty() && fields.is_empty() { default_docs(&s, &g.nodes[i]) } else { docs.to_vec() };
             let mut v = node_json(g, i, fields, &docs, true);
             presence(ws, &s, i, &mut v);
+            if v.get("present").is_some() && fields.is_empty() {
+                crate::write::verify_hash(ws, &g.nodes[i], &mut v);
+            }
             Ok(v)
         }
         Lookup::Missing => Err(format!("nothing matches {id:?}").into()),
@@ -126,10 +135,15 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
 fn presence(ws: &Workspace, s: &Snapshot, i: usize, v: &mut Value) {
     let n = &s.graph.nodes[i];
     if s.cfg.resources.as_ref().is_some_and(|r| r.node_type == n.ty) {
-        let here = ws.is_file(&n.get_str("path"));
+        let rel = n.get_str("path");
+        let path = ws.root.join(&rel);
+        let here = ws.is_file(&rel);
         v["present"] = json!(here);
+        v["absolute_path"] = json!(crate::util::display_path(&path).replace('\\', "/"));
         if !here {
             v["note"] = json!("missing on this PC");
+        } else if ws.waiting().has(&rel) {
+            v["note"] = json!(crate::write::NOT_YET);
         }
     }
 }
@@ -538,6 +552,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(large.iter().cloned());
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(ws, w)));
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
+    warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(ws, r)));
+    warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
     let local = crate::local::path(&ws.root);
     if s.cfg.schema_version.is_none() {
         warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));
@@ -682,32 +698,81 @@ const SECRET_PATTERNS: &[(&str, &str)] = &[
 /// error names the pattern and where it matched, so the caller can fix the
 /// text.
 pub fn refuse_secrets(text: &str, settings: &crate::config::Settings) -> Result<(), String> {
-    static BUILTIN: std::sync::LazyLock<Vec<(&str, regex::Regex)>> =
-        std::sync::LazyLock::new(|| SECRET_PATTERNS.iter().map(|(n, p)| (*n, regex::Regex::new(p).unwrap())).collect());
-    static CARD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b\d{4}(?:[- ]?\d{4}){3}\b").unwrap());
     let refuse = |name: &str, at: usize| {
         Err(format!(
             "refused: the text looks like a secret ({name}, at character {}); remove it or, if it is ordinary text, see settings.secret_builtin",
             text[..at].chars().count()
         ))
     };
+    match secrets(text, settings, false).first() {
+        Some((name, at)) => refuse(name, at.start),
+        None => Ok(()),
+    }
+}
+
+/// What looks like a secret in a text: the name of the pattern and where. Only
+/// the first one unless `all`.
+fn secrets(text: &str, settings: &crate::config::Settings, all: bool) -> Vec<(String, std::ops::Range<usize>)> {
+    static BUILTIN: std::sync::LazyLock<Vec<(&str, regex::Regex)>> =
+        std::sync::LazyLock::new(|| SECRET_PATTERNS.iter().map(|(n, p)| (*n, regex::Regex::new(p).unwrap())).collect());
+    static CARD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b\d{4}(?:[- ]?\d{4}){3}\b").unwrap());
+    let mut out: Vec<(String, std::ops::Range<usize>)> = Vec::new();
+    let mut look = |name: &str, re: &regex::Regex, really: fn(&str) -> bool| {
+        if all || out.is_empty() {
+            let hits = re.find_iter(text).filter(|m| !(all && m.is_empty()) && really(m.as_str()));
+            out.extend(hits.take(if all { usize::MAX } else { 1 }).map(|m| (name.to_string(), m.range())));
+        }
+    };
     if settings.secret_builtin {
         for (name, re) in BUILTIN.iter() {
-            if let Some(m) = re.find(text) {
-                return refuse(name, m.start());
-            }
+            look(name, re, |_| true);
         }
         // a card number passes the Luhn check; an order number usually does not
-        if let Some(m) = CARD.find_iter(text).find(|m| luhn(m.as_str())) {
-            return refuse("card number", m.start());
-        }
+        look("card number", &CARD, luhn);
     }
     for (i, p) in settings.secret_patterns.iter().enumerate() {
-        if let Some(m) = crate::util::regex(p).ok().and_then(|r| r.find(text)) {
-            return refuse(&format!("settings.secret_patterns[{i}]"), m.start());
+        if let Ok(re) = crate::util::regex(p) {
+            look(&format!("settings.secret_patterns[{i}]"), &re, |_| true);
         }
     }
-    Ok(())
+    out
+}
+
+/// What a line with a secret says instead.
+pub const HIDDEN: &str = "[seogo: this line looks like a secret and is not shown]";
+
+/// The text with [`HIDDEN`] for every line that holds (a part of) a secret,
+/// and how many there are. The other lines keep their numbers.
+pub(crate) fn hide_secrets(text: String, settings: &crate::config::Settings) -> (String, usize) {
+    let mut found: Vec<std::ops::Range<usize>> = secrets(&text, settings, true)
+        .into_iter()
+        .map(|(name, at)| {
+            // the key itself is in the lines after its first one
+            let end = if name == "private key" { text[at.end..].find("-----END").map_or(text.len(), |i| at.end + i + 1) } else { at.end };
+            at.start..end
+        })
+        .collect();
+    if found.is_empty() {
+        return (text, 0);
+    }
+    found.sort_by_key(|r| r.start);
+    let (mut out, mut hidden, mut at, mut k, mut until) = (String::with_capacity(text.len()), 0, 0, 0, 0);
+    for line in text.split_inclusive('\n') {
+        let (start, end) = (at, at + line.len());
+        at = end;
+        while found.get(k).is_some_and(|r| r.start < end) {
+            until = until.max(found[k].end);
+            k += 1;
+        }
+        if until > start {
+            hidden += 1;
+            out.push_str(HIDDEN);
+            out.push_str(&line[line.trim_end_matches('\n').len()..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    (out, hidden)
 }
 
 fn luhn(s: &str) -> bool {

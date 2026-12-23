@@ -190,7 +190,7 @@ pub struct Log {
     finished: u64,
     closed: Option<String>,
     /// The lock goes last.
-    _owner: File,
+    _owner: txn::Locked,
 }
 
 fn segment_path(dir: &Path, n: u64) -> PathBuf {

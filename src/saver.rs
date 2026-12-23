@@ -69,6 +69,11 @@ const LOOK: Duration = Duration::from_secs(1);
 const INDEX_WAIT: Duration = Duration::from_secs(30);
 /// Begins the error while that lock is there.
 const INDEX_LOCKED: &str = "a git is at work or was ended before it was done";
+/// How a person puts that right. Not for the answer of a write: an agent might do
+/// it while the git of a person is at work.
+const UNLOCK: &str = "; seogo saves when that file is gone. If no git runs any more, look at `git status`. If it shows changes that nobody made: stop the seogo servers of this workspace, delete that file, put those files back, start the servers again. If not: delete that file";
+/// What an answer says instead.
+const TELL: &str = "tell a person, who finds what to do in `seogo doctor`";
 /// So many failures one after another, and files no longer count as getting on.
 const FAILURES: usize = 5;
 /// Saving that is held up for longer than this is reported.
@@ -901,7 +906,7 @@ impl Saver {
     pub fn warning(&self) -> Option<String> {
         let s = self.state();
         let old = s.trouble.values().any(|t| t.long() || !t.git && t.tries >= 3);
-        old.then(|| format!("{} answered write(s) cannot be put into the files yet: {}", s.queue.len(), s.error().unwrap_or_default()))
+        old.then(|| format!("{} answered write(s) cannot be put into the files yet: {}. They are safe; {TELL}", s.queue.len(), s.reason()))
     }
 
     /// Accept a write that was planned after [`Saver::number`] said `from`. When
@@ -978,8 +983,11 @@ impl Saver {
             return Err(No::Again);
         }
         if s.full() && !s.trouble.is_empty() {
-            let why = s.error().unwrap_or_default();
-            return Err(No::Refused(accept::not_accepted(&format!("storage_full: {} writes wait and cannot be put into the files ({why})", s.queue.len()))));
+            let why = s.reason();
+            return Err(No::Refused(accept::not_accepted(&format!(
+                "storage_full: {} writes wait and cannot be put into the files ({why}); {TELL}",
+                s.queue.len()
+            ))));
         }
         if let Some(g) = gate {
             g.accept().map_err(No::Refused)?;
@@ -1343,10 +1351,7 @@ impl Saver {
             return Err(Failed::Git(format!("a {what} is in progress in git; seogo saves when it is over")));
         }
         if let Some(lock) = there() {
-            return Err(Failed::Git(format!(
-                "{INDEX_LOCKED} ({} is there); seogo saves when that file is gone. If no git runs any more: look at `git status`; if it shows changes that nobody made, stop the seogo servers of this workspace and put those files back first; then delete that file",
-                util::display_path(lock)
-            )));
+            return Err(Failed::Git(format!("{INDEX_LOCKED} ({} is there){UNLOCK}", util::display_path(lock))));
         }
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg)).map_err(Failed::All)?;
         Ok((held, cfg))
@@ -1738,6 +1743,11 @@ impl State {
 
     fn error(&self) -> Option<String> {
         self.trouble.values().max_by_key(|t| t.at).map(|t| t.error.clone())
+    }
+
+    /// The same for the answer of a write: only what is in the way.
+    fn reason(&self) -> String {
+        self.error().unwrap_or_default().replace(UNLOCK, "").replace(txn::UNBLOCK, "")
     }
 }
 
@@ -2215,18 +2225,20 @@ mod tests {
             s.accept(s.number(), Accept { op: op.into(), at: util::now_rfc3339(), files, ..Default::default() })
         };
         accept("1").unwrap();
-        (0..5).for_each(|_| _ = s.trouble(&[], format!("{INDEX_LOCKED} (index.lock is there)"), true));
+        (0..5).for_each(|_| _ = s.trouble(&[], format!("{INDEX_LOCKED} (index.lock is there){UNLOCK}"), true));
         s.state().trouble.get_mut("").unwrap().next += long;
         assert_eq!((s.warning(), &s.status(&root)["state"], &s.status(&root)["failing_s"]), (None, &json!("waiting"), &Value::Null));
         accept("2").unwrap();
         // the limit counts at once
         let bytes = std::mem::replace(&mut s.state().bytes, MOST_BYTES + 1);
-        assert!(matches!(accept("3"), Err(No::Refused(e)) if e.contains("storage_full") && e.contains("index.lock")));
+        assert!(
+            matches!(accept("3"), Err(No::Refused(e)) if e.contains("storage_full") && e.contains("index.lock") && e.contains("tell a person") && !e.contains("delete"))
+        );
         s.state().bytes = bytes;
         s.state().trouble.get_mut("").unwrap().since -= SAID_AFTER + Duration::from_secs(1);
-        assert!(s.warning().is_some_and(|w| w.starts_with("2 answered") && w.contains("index.lock")));
+        assert!(s.warning().is_some_and(|w| w.starts_with("2 answered") && w.contains("index.lock") && w.contains("tell a person") && !w.contains("delete")));
         let h = s.status(&root);
-        assert!(h["state"] == "failing" && h["failing_s"].as_u64() > Some(60) && h["last_error"].as_str().unwrap().contains("index.lock"), "{h}");
+        assert!(h["state"] == "failing" && h["failing_s"].as_u64() > Some(60) && h["last_error"].as_str().unwrap().contains("start the servers again"), "{h}");
         accept("3").unwrap();
         s.state().trouble.clear();
         assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);

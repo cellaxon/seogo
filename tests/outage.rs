@@ -35,7 +35,7 @@ fn add(fx: &common::Fx, text: &str, extra: &[&str]) -> (i32, Value, String) {
 }
 
 /// Hold the owner's memory lock the way a stuck write would.
-fn hold_owner_lock(fx: &common::Fx, owner: &str) -> std::fs::File {
+fn hold_owner_lock(fx: &common::Fx, owner: &str) -> seogo::txn::Locked {
     let d = fx.root().join("memories/.locks");
     seogo::memory::lock_dir(&d).unwrap();
     seogo::txn::lock_file(&d.join(format!("{owner}.lock")), std::time::Duration::from_secs(10)).unwrap()

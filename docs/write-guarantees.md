@@ -160,7 +160,9 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   with those that NTFS is said to have. **It was never tried with a real power failure (not verified),** and a disk that says it
   flushed and did not is beyond it. When a saved file is what it was before after such a restart, either the power took the
   new one or a person put the old one back. seogo cannot tell, so the file stays and its text is kept aside like a conflict.
-- **Every tool sees it at once.** Programs that read
+- **Every tool sees it at once,** also `file_read`, `file_find` and the lists of `[[resources.catalogs]]`: they show the file with
+  the answered writes on top, mark it with `unsaved: true`, and say in `unsaved_note` that the file itself does not have it yet.
+  `pick` takes only files that can be opened now. Programs that read
   the files themselves see it when it is saved: call `workspace_flush` or run `seogo flush` first. The
   `on_change` hook runs when the write is saved; it does not run for a write that was kept aside or was saved after a restart.
 - **Someone else's change wins.** When a wiki page is not what the write started from any more and both changed
@@ -188,7 +190,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   stays and seogo's write is kept aside like any conflict; the others are saved. If the workspace has an error because of the two, this happens
   a few seconds after the server notices it. New numbers go on from the highest one that was ever answered on this PC, also of a write that waits or
   was kept aside. `write_resolve` can only close such a conflict (`keep: person`): make the write again if it is still wanted.
-- **A resource's file** may not be there while its write waits: `resource_get` and `resource_list` say so in `note`. Call
+- **A resource's file** may not be there while its write waits: `node_get` and `resource_list` say so in `note`. Call
   `workspace_flush` before opening it by its path.
 - **What is checked before the answer** is the same as without the setting, except that the workspace is not loaded once more
   with the new text when only wiki pages change: whatever a page says, the workspace loads. A page that is also a source of a node type is
@@ -213,7 +215,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   `.git/index.lock` is there: a git that was ended in the middle leaves it, and putting its files back (`git reset --hard`) would
   take back what is saved before. So when such files have to be put back, stop the server before you delete the lock, and start it
   again after that; it saves then. After a minute `/health` (`failing`) and `storage_warning` say what is in the way, with the
-  name of the lock and what to do; `seogo flush`, `commit` and `sync` wait about 30 seconds for the lock to go away.
+  name of the lock; what to do is in `/health` and `seogo doctor`, not in the answer to an agent. `seogo flush`, `commit` and `sync` wait about 30 seconds for the lock to go away.
 - **The limit:** while saving is held up, for whatever reason, and more than 5000 writes or 256 MB wait, new ones are refused
   (`storage_full`).
 - **While another process has the writer lock** (`seogo sync`: 30 minutes for a rebase, and up to 30 more to take it back), writes are

@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod sqlite;
 pub mod sqlite_mem;
 
+use crate::txn::Locked;
 use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -245,13 +246,13 @@ fn open_lock(path: &Path) -> Result<File, String> {
 }
 
 /// Held by a running server for its lifetime.
-pub fn hold_presence(kind: &str, path: &Path) -> Result<File, String> {
+pub fn hold_presence(kind: &str, path: &Path) -> Result<Locked, String> {
     let f = open_lock(&presence_lock_path(kind, path))?;
     let p = presence_lock_path(kind, path);
     let start = std::time::Instant::now();
     loop {
         match f.try_lock_shared() {
-            Ok(()) => return Ok(f),
+            Ok(()) => return Ok(Locked::of(f)),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < crate::txn::LOCK_TIMEOUT => std::thread::sleep(std::time::Duration::from_millis(50)),
             Err(std::fs::TryLockError::WouldBlock) => return Err(format!("timed out waiting for presence lock {} (a migration is running)", p.display())),
             Err(std::fs::TryLockError::Error(e)) => return Err(format!("presence lock {}: {e}", p.display())),
@@ -260,18 +261,10 @@ pub fn hold_presence(kind: &str, path: &Path) -> Result<File, String> {
 }
 
 /// Taken by migrate; fails if any server holds the store.
-pub fn exclusive_presence(kind: &str, path: &Path) -> Result<File, String> {
+pub fn exclusive_presence(kind: &str, path: &Path) -> Result<Locked, String> {
     let f = open_lock(&presence_lock_path(kind, path))?;
-    // a process that is just being started may still have a lock that was let go
-    // (Linux), so one try is not enough
-    for _ in 0..10 {
-        match f.try_lock() {
-            Ok(()) => return Ok(f),
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
-        }
-    }
     match f.try_lock() {
-        Ok(()) => Ok(f),
+        Ok(()) => Ok(Locked::of(f)),
         Err(_) => Err(format!("{kind}:{} is in use by a running server; stop it first", path.display())),
     }
 }
@@ -295,7 +288,7 @@ pub struct MemoryService {
     pub allowed_tags: Vec<String>,
     pub max_chars: usize,
     pub utc_offset_hours: i32,
-    _presence: Option<File>,
+    _presence: Option<Locked>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -317,7 +310,7 @@ impl MemoryService {
     }
 
     /// Like `new`, with a presence lock taken before the backend was opened.
-    pub fn with_presence(backend: Box<dyn Backend>, cfg: &crate::config::MemoryConfig, utc_offset_hours: i32, presence: Option<File>) -> Self {
+    pub fn with_presence(backend: Box<dyn Backend>, cfg: &crate::config::MemoryConfig, utc_offset_hours: i32, presence: Option<Locked>) -> Self {
         MemoryService {
             backend,
             read_only: cfg.read_only,
@@ -416,7 +409,7 @@ impl MemoryService {
     /// Held while an add looks for a duplicate and writes, so two adds of
     /// one owner (a call that timed out at the client but still runs, and
     /// its retry in another process) cannot both miss each other.
-    pub fn add_lock(&self, owner: &str) -> Result<File, String> {
+    pub fn add_lock(&self, owner: &str) -> Result<Locked, String> {
         safe_owner(owner)?;
         let at = self.backend.location();
         let dir = if self.backend.kind() == "markdown" { at.join(".locks") } else { sqlite_mem::state_dir(at) };

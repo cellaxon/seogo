@@ -1055,6 +1055,9 @@ pub fn resource_list(ws: &Workspace, owner: Option<&str>, kind: Option<&str>, st
     Ok(json!({"count": out.len(), "resources": out}))
 }
 
+/// What is said about a file that an answered write changes.
+pub(crate) const NOT_YET: &str = "answered, but not in its file yet: call workspace_flush before you open it by path";
+
 fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     let mut v = json!({"id": n.id});
     for (k, x) in &n.fields {
@@ -1069,25 +1072,35 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     let here = waiting.as_ref().map_or_else(|| abs.is_file(), Option::is_some);
     v["exists"] = json!(here);
     if here && waiting.is_some() {
-        v["note"] = json!("answered, but not in its file yet: call workspace_flush before you open it by path");
+        v["note"] = json!(NOT_YET);
     }
     if !here {
         v["note"] = json!("missing on this PC (excluded from git or not synced yet; see `seogo doctor`)");
     }
-    if verify && let Some(Some(t)) = &waiting {
-        v["hash_ok"] = json!(txn::sha256(t) == n.get_str("sha256"));
-    } else if verify {
-        let max = ws.config().ok().and_then(|c| c.resources.as_ref().map(|r| r.max_bytes)).unwrap_or(u64::MAX);
-        match txn::sha256_file(&abs, max) {
-            Ok((h, _)) => v["hash_ok"] = json!(h == n.get_str("sha256")),
-            Err(e) if abs.is_file() => {
-                v["hash_ok"] = Value::Null;
-                v["hash_skipped"] = json!(e);
-            }
-            Err(_) => v["hash_ok"] = Value::Null,
-        }
+    if verify {
+        verify_hash(ws, n, &mut v);
     }
     v
+}
+
+/// Whether the file of a registered resource is still the one registered.
+pub(crate) fn verify_hash(ws: &Workspace, n: &Node, v: &mut Value) {
+    let abs = ws.root.join(n.get_str("path"));
+    if ws.waiting().has(&n.get_str("path"))
+        && let Ok(Some(t)) = ws.read_file(&n.get_str("path"))
+    {
+        v["hash_ok"] = json!(txn::sha256(&t) == n.get_str("sha256"));
+        return;
+    }
+    let max = ws.config().ok().and_then(|c| c.resources.as_ref().map(|r| r.max_bytes)).unwrap_or(u64::MAX);
+    match txn::sha256_file(&abs, max) {
+        Ok((h, _)) => v["hash_ok"] = json!(h == n.get_str("sha256")),
+        Err(e) if abs.is_file() => {
+            v["hash_ok"] = Value::Null;
+            v["hash_skipped"] = json!(e);
+        }
+        Err(_) => v["hash_ok"] = Value::Null,
+    }
 }
 
 pub fn resource_get(ws: &Workspace, id: &str) -> Result<Value, String> {

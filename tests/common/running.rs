@@ -100,13 +100,13 @@ pub fn other_program(fx: &super::common::Fx, answer: impl Fn(String, TcpStream) 
     port
 }
 
-pub fn instance_lock(fx: &super::common::Fx) -> std::fs::File {
+pub fn instance_lock(fx: &super::common::Fx) -> seogo::txn::Locked {
     seogo::txn::lock_file(&state_file(fx, "lock"), Duration::from_secs(5)).unwrap()
 }
 
 /// A stand-in for a server: it holds the instance lock and knows the token.
 /// `answer` gets each request that comes after the proof, and the connection.
-pub fn fake(fx: &super::common::Fx, answer: impl Fn(String, TcpStream) + Send + 'static) -> std::fs::File {
+pub fn fake(fx: &super::common::Fx, answer: impl Fn(String, TcpStream) + Send + 'static) -> seogo::txn::Locked {
     let token = token(fx);
     other_program(fx, move |hello, mut s| {
         let nonce = hello.split_whitespace().nth(1).unwrap().strip_prefix("/hello?nonce=").expect("the proof comes first").to_string();

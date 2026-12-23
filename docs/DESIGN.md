@@ -113,7 +113,7 @@ and `id` together (`node_related` also gives `via_type`).
 
 ### 2.6 Filters
 
-One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundle cases). Tools also take a short form: `{"status": "active", "team": ["01", "02"]}` (all must hold; a list means `in`).
+One structure everywhere (config, `node_search`, `node_get`, bundle cases). Tools also take a short form: `{"status": "active", "team": ["01", "02"]}` (all must hold; a list means `in`).
 
 ```toml
 { field = "status", eq = "active" }
@@ -539,7 +539,43 @@ in `adapters/`).
   file that differs on both sides is listed under `differ`. The folder is per PC: local config
   `[mirror] path`.
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
-  `resource_get`/`resource_list`, `present: false` in `node_get`/`node_query`.
+  `resource_list`, `present: false` in `node_get`.
+
+### 2.13 Files by path
+
+`file_read` gives an agent a file, some lines of it, one section, its headings, or several files in one
+call. It is for looking something up; a client's own tool still has to read a file before the client
+edits it. It works only on the folders in `[files] roots`; by default none is open and the tool is not
+listed ([config.md](config.md#files)).
+
+Every call reads the disk and nothing is kept in memory: the operating system already keeps files that
+were read, and answers from memory would have to be checked against the disk anyway. Several files are
+read at the same time, which a hard disk serves many times faster than one after another.
+
+A long file comes in parts, and for each part the file is read and searched for secrets again. For a large
+file `lines` or `section` is the better way. The parts fit together only while the file does not change;
+`modified` in the answer tells.
+
+Paths are workspace-relative; links are not followed; a closed path gets the same answer whether or not
+there is such a file, a folder or a link. Upper and lower case count as the system counts them, and composed and
+decomposed characters (a name from a Mac) are the same, so neither opens a closed folder. Texts are UTF-8, or UTF-16 with a byte order mark, and come with `\n` newlines. A
+line that looks like a secret (`settings.secret_builtin`, `secret_patterns`) is replaced by a note and
+counted in `hidden_lines`. `file_find` does not match such a
+line. This prevents accidents; it is no boundary against somebody who hides
+a secret on purpose. The `types` of a role do not apply: an open folder is open to every
+role that may read.
+
+`file_find` is for finding everything: the text is taken exactly as written and not split into words
+(`node_search` is the tool for a loose question), `total` counts all matching lines also when the answer
+is cut, and files that were not looked at are named with the reason. Composed and decomposed characters
+are the same. There is no index, so nothing can be missing from one: each call walks the open folders
+and reads the files, eight at a time. A search stops after 10 seconds and says so (`incomplete`); the next call sees more files, so it starts
+again from offset 0.
+
+An answer never looks like "it is not there" when nobody looked: a `path` outside the open folders is refused with
+their names, a `path` that no open file matches gets a `note`, and a root that is missing or a link is in `skipped`.
+The words are the same for a closed place and one that does not exist. Links and closed names inside the open folders
+are not mentioned.
 
 ## 3. Context layer
 
@@ -635,10 +671,11 @@ or writes the connection's room may not do, are not listed.
 | `workspace_flush` | - | puts answered writes that wait into the files: `ok`, `saved`, `left`, `conflicts`. Listed only where the server [answers writes first](write-guarantees.md#writes-that-are-answered-first) | yes |
 | `write_resolve` | `op?, keep? (person, seogo, text), text?` | answered writes that were kept aside because someone else changed the same lines: the list, the texts of one, or how it was settled. Listed where the server answers writes first, or when there is one | yes, with `keep` |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
-| `node_query` | `type, filter?, fields?, limit?, offset?, max_bytes?` | nodes | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
 | `context_bundle` | `name, id, ids?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
+| `file_find` | `path?, text?, regex?, context?, limit?, offset?, max_bytes?` | files in the open folders (2.13) by name, or the lines with a text; `total`, `files_scanned` and what was skipped | |
+| `file_read` | `paths, lines? or section? or toc?, offset?, max_bytes?` | texts of files in the open folders (2.13); what is no text by its absolute path | |
 | `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |
 | `memory_update` | `id, text` | new entry + archived old (append mode) | yes |
 | `memory_forget` | `id, reason` | archived entry | yes |
@@ -653,8 +690,7 @@ or writes the connection's room may not do, are not listed.
 | `resource_register` | `id (owner), kind, path or source, text? (description)` | metadata | yes |
 | `resource_update` | `id, text? (description), replace_with?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
-| `resource_list` | `id? (owner), kind?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
-| `resource_get` | `id` | metadata with hash check | |
+| `resource_list` | `id? (owner), kind? (or a catalog), where?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
 | `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |
 | `wiki_page_list` | `prefix?, limit?, offset?, max_bytes?` | pages | |
 | `wiki_lint` | `limit?` | findings per category | |
