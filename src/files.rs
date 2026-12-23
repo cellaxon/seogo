@@ -181,6 +181,14 @@ impl Open {
         }
         let path = crate::txn::safe_path(&self.root, rel).map_err(|e| Refused::new("forbidden_path", e, hint))?;
         let missing = || Refused::new("not_found", format!("no file {rel:?}"), "check the path; it is relative to the workspace");
+        // a name found on a Mac's disk is often written back with composed characters
+        let path = match path.exists() || rel.is_ascii() {
+            true => path,
+            false => match on_disk(&self.root, rel) {
+                Some(name) => crate::txn::safe_path(&self.root, &name).map_err(|e| Refused::new("forbidden_path", e, hint))?,
+                None => path,
+            },
+        };
         let real = path.canonicalize().map_err(|_| missing())?;
         // another spelling of the name, or a link that came meanwhile
         let name = real.strip_prefix(&self.root).map(|p| p.to_string_lossy().replace('\\', "/")).map_err(|_| self.closed(rel))?;
@@ -515,18 +523,22 @@ fn part(cfg: &Config, f: &Found, text: Result<String, String>, r: &FileReadReq, 
     Ok(Part::Now(v, shown.len(), more))
 }
 
-/// Whether the workspace has this folder, by a name that counts as the same.
-fn has_folder(root: &Path, dir: &str) -> bool {
-    dir.split('/')
-        .try_fold(root.to_path_buf(), |at, name| {
-            let plain = at.join(name);
-            if plain.is_dir() {
-                return Some(plain);
-            }
-            let mut all = std::fs::read_dir(&at).ok()?.flatten();
-            all.find(|e| e.file_name().to_str().is_some_and(|n| fold(n) == fold(name)) && e.path().is_dir()).map(|e| e.path())
-        })
-        .is_some()
+/// The path as the disk has it, by names that count as the same ([`fold`]).
+/// Behind a link nothing is looked at; the path then goes through that link.
+fn on_disk(root: &Path, rel: &str) -> Option<String> {
+    let (mut at, mut link) = (String::new(), false);
+    for name in rel.split('/') {
+        let dir = root.join(&at);
+        link = link || dir.is_symlink();
+        let real = if link || dir.join(name).exists() {
+            name.to_string()
+        } else {
+            let mut all = std::fs::read_dir(&dir).ok()?.flatten().filter_map(|e| e.file_name().into_string().ok());
+            all.find(|n| fold(n) == fold(name))?
+        };
+        at = if at.is_empty() { real } else { format!("{at}/{real}") };
+    }
+    Some(at)
 }
 
 /// Folder settings that do not do what they seem to: for `seogo check`.
@@ -540,9 +552,15 @@ pub(crate) fn problems(root: &Path, f: &FilesConfig) -> Vec<String> {
         }
     }
     for x in &f.exclude {
-        if !f.roots.iter().any(|r| in_folder(&fold(x), &fold(r))) {
+        let closed: Vec<&str> = f.roots.iter().filter(|r| in_folder(&fold(r), &fold(x))).map(String::as_str).collect();
+        if !closed.is_empty() {
+            out.push(format!(
+                "files.exclude {x:?} closes all of files.roots {}: nothing there can be read; take out the one that is not meant",
+                closed.join(", ")
+            ));
+        } else if !f.roots.iter().any(|r| in_folder(&fold(x), &fold(r))) {
             out.push(format!("files.exclude {x:?} closes nothing: it is in none of files.roots"));
-        } else if !has_folder(root, x) {
+        } else if !on_disk(root, x).is_some_and(|d| root.join(d).is_dir()) {
             out.push(format!("files.exclude {x:?} closes nothing: there is no such folder; is its name written correctly?"));
         }
     }
