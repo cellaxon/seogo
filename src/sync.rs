@@ -117,6 +117,47 @@ fn stop(mut report: Value, message: impl Into<String>) -> Result<Value, String> 
     Ok(report)
 }
 
+/// git's lock on the index, if it is there.
+fn index_lock(root: &std::path::Path) -> Option<String> {
+    let p = root.join(git(root, &["rev-parse", "--git-path", "index.lock"]).ok()?);
+    p.exists().then(|| crate::util::display_path(&p))
+}
+
+/// git was ended while it changed the files of the workspace, or could not take
+/// that back: what is how now, and how a person puts it back to `before`.
+fn half_done(root: &std::path::Path, report: &mut Value, before: &str) -> String {
+    // (the state itself may not be readable; then the steps still hold)
+    let changed = dirty(root).unwrap_or_default();
+    let names = changed.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    let more = if changed.len() > 10 { ", ..." } else { "" };
+    let mut steps = vec!["make sure that no git is running".to_string()];
+    if let Some(l) = index_lock(root) {
+        steps.push(format!("delete {l}"));
+    }
+    let undo = if rebasing(root) {
+        report["in_progress"] = json!("rebase");
+        "git rebase --abort".to_string()
+    } else {
+        format!("git reset --hard {before}")
+    };
+    steps.push(format!("run `{undo}`"));
+    let text = format!(
+        "The files of the workspace may be partly new and partly old: {} tracked file(s) differ from git{}{names}{more}. No commit is lost, this PC's own end at {before}, and nothing was pushed. To put it back: {}. That also takes back changes made to these files meanwhile: look at `git status` and `git diff` first",
+        changed.len(),
+        if changed.is_empty() { "" } else { ": " },
+        steps.join("; then ")
+    );
+    if !changed.is_empty() {
+        report["dirty"] = json!(changed);
+    }
+    text
+}
+
+/// Commits that delete files which are still there, for the report.
+fn lost_json(lost: &[crate::held::Held]) -> Value {
+    json!(lost.iter().map(|(c, w)| json!({"commit": c, "files": w})).collect::<Vec<_>>())
+}
+
 /// Name the changes that are in no commit.
 fn name_left(report: &mut Value, left: &Left) {
     if left.is_empty() {
@@ -368,6 +409,12 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         let why = crate::held::advice(c, what);
         return stop(report, format!("nothing was pulled or pushed: {why}"));
     }
+    let lost = crate::held::lost(&root, &up, "HEAD")?;
+    if let Some((c, what)) = lost.first() {
+        report["deleted_but_there"] = lost_json(&lost);
+        let why = crate::held::lost_advice(c, what);
+        return stop(report, format!("nothing was pulled or pushed: {why}"));
+    }
     let before = git(&root, &["rev-parse", "HEAD"])?;
     // errors this PC already had are not the merge's fault
     let check_errors = |ws: &Workspace| -> (Value, Vec<String>) {
@@ -385,11 +432,19 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         && let Err(e) = git(&root, &["rebase", "--no-autostash", &up])
     {
         let conflicts = git_names(&root, &["-c", "diff.relative=false", "diff", "--name-only", "--diff-filter=U", "-z"]).unwrap_or_default();
-        let aborted = git(&root, &["rebase", "--abort"]).is_ok() || !rebasing(&root);
+        let mut aborted = git(&root, &["rebase", "--abort"]).is_ok() || !rebasing(&root);
+        if e.contains(crate::child::STOPPED) {
+            // ended before it noted that it had begun, or not taken back in full
+            aborted = aborted && index_lock(&root).is_none() && git(&root, &["rev-parse", "HEAD"])? == before && dirty(&root)?.is_empty();
+        }
         report["ok"] = json!(false);
         report["conflicts"] = json!(conflicts);
         report["rebase_aborted"] = json!(aborted);
         report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
+        if !aborted {
+            let state = half_done(&root, &mut report, &before);
+            return stop(report, format!("the rebase onto {up} did not end, and it could not be taken back ({e}). {state}"));
+        }
         let head = &before[..before.len().min(12)];
         // no conflict: git did not start. Say why, not that something conflicts
         let late = if conflicts.is_empty() { dirty(&root)? } else { Vec::new() };
@@ -422,11 +477,15 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         report["check"] = check;
         report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
         report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
-        report["message"] = json!(match reset {
+        report["message"] = json!(match &reset {
             Ok(_) => format!(
                 "the changes from {up} together with this PC's commits do not pass check (see new_errors). This PC is back at {} and nothing was pushed. For an id created on two PCs, give the one made here a new id, commit and sync again; errors that come from {up} alone are fixed on the PC that made them",
                 &before[..before.len().min(12)]
             ),
+            Err(e) if e.contains(crate::child::STOPPED) => {
+                let state = half_done(&root, &mut report, &before);
+                format!("the merged workspace does not pass check, and going back did not end ({e}). {state}")
+            }
             Err(e) => format!("the merged workspace does not pass check and going back to {before} failed ({e}); run `git reset --keep {before}` by hand"),
         });
         return Ok(report);
@@ -495,6 +554,9 @@ pub fn push(ws: &Workspace, commit: &str, up: &str) -> Result<Value, String> {
     git(&ws.root, &["merge-base", "--is-ancestor", commit, "HEAD"]).map_err(|_| format!("the checked commit {commit} is not on the branch any more"))?;
     if let Some((c, what)) = crate::held::between(&ws.root, up, commit)?.first() {
         return Err(crate::held::advice(c, what));
+    }
+    if let Some((c, what)) = crate::held::lost(&ws.root, up, commit)?.first() {
+        return Err(crate::held::lost_advice(c, what));
     }
     let n = count(&ws.root, &format!("{up}..{commit}"))?;
     if n == 0 {

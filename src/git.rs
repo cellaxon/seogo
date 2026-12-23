@@ -13,16 +13,24 @@ use std::time::Duration;
 /// are refused meanwhile, so it is not longer.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// The same for the commands that change the files of the workspace: ended in the
+/// middle they leave some files new and some old, which is worse than any wait.
+const FILES_TIMEOUT: Duration = Duration::from_secs(1800);
+
 fn timeout(args: &[&str]) -> Duration {
-    // tests of a debug build may give `git commit` less
+    // tests of a debug build may give one command less: "<command> <seconds>"
     #[cfg(debug_assertions)]
-    if args.first() == Some(&"commit")
-        && let Some(s) = std::env::var("SEOGO_TEST_COMMIT_SECS").ok().and_then(|s| s.parse().ok())
+    if let Some((command, secs)) = std::env::var("SEOGO_TEST_GIT_SECS").ok().as_deref().and_then(|s| s.split_once(' '))
+        && args.first() == Some(&command)
+        && let Ok(secs) = secs.parse()
     {
-        return Duration::from_secs(s);
+        return Duration::from_secs(secs);
     }
-    let _ = args;
-    GIT_TIMEOUT
+    match args {
+        ["rebase", ..] => FILES_TIMEOUT,
+        ["reset", rest @ ..] if rest.contains(&"--keep") => FILES_TIMEOUT,
+        _ => GIT_TIMEOUT,
+    }
 }
 
 /// Run git in the workspace with a time limit. Errors carry the exit code and stderr.
@@ -43,6 +51,9 @@ pub(crate) fn git_output(root: &Path, args: &[&str], env: &[(&str, &Path)], inpu
         _ => &[],
     };
     cmd.args(set).args(args).current_dir(root);
+    // `git status` would lock the person's index to save what it found out about
+    // the files; ended in the middle, it leaves the lock, and nobody can commit
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     for (k, v) in env {
         cmd.env(k, v);
     }
