@@ -1,6 +1,6 @@
 [package]
 name = "seogo"
-version = "0.2.1"
+version = "0.3.0"
 authors = ["CELLAXON Inc. and seogo contributors"]
 edition = "2024"
 # Oldest Rust that builds seogo; CI checks it (see docs/compatibility.md).
@@ -30,7 +30,7 @@ sha2 = "0.11.3"
 similar = { version = "3.3.0", default-features = false, features = ["std"] }
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "io-std", "io-util", "signal", "net", "time"] }
 toml = "1.2.3"
-# the same Korean or accented text written in two ways (files::find); rmcp uses it too
+# names and texts whose accents or Korean letters are written in two ways (util::nfc); rmcp uses it too
 unicode-normalization = "0.1.25"
 yaml-rust2 = "0.13.2"
 

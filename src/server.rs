@@ -1077,7 +1077,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Find workspace files by name, or every line in them with a text (to look something up). `total` counts all hits; files that were not looked at are named.",
+        description = "Find files in the open folders by name, or every line in them with a text (to look something up). `total` counts all hits; `skipped` names open files that were not looked at. Links and closed names are not mentioned.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn file_find(&self, Parameters(r): Parameters<files::FileFindReq>) -> Result<String, String> {

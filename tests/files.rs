@@ -112,6 +112,35 @@ fn long_and_many_files_come_in_parts_without_loss() {
             assert_eq!(got.into_iter().collect::<Vec<_>>(), want, "max_bytes {max}");
         }
     }
+    // the headings too, and nothing makes an answer endless
+    let toc: String = (0..500).map(|n| format!("# Heading {n}\n")).collect();
+    let big = "0123456789abcde\n".repeat(files::MAX_ANSWER / 16 * 2 + 5);
+    fx.write("docs/toc.md", &toc);
+    fx.write("docs/big.txt", &big);
+    let list = |v: &Value| -> Vec<String> {
+        let all = v["files"].as_array().unwrap().iter().flat_map(|f| f["toc"].as_array().unwrap().clone());
+        all.map(|h| h["heading"].as_str().unwrap().to_string()).collect()
+    };
+    let (mut got, mut args) = (Vec::new(), json!({"paths": ["docs/toc.md", "docs/toc.md"], "toc": true, "max_bytes": 3000}));
+    loop {
+        let v = read(&fx, args.clone()).unwrap();
+        assert!(v.to_string().len() < 4000, "{}", v.to_string().len());
+        got.extend(list(&v));
+        if v["next"].is_null() {
+            break;
+        }
+        (args["paths"], args["offset"]) = (v["next"]["paths"].clone(), v["next"]["offset"].clone());
+    }
+    assert_eq!(got, (0..1000).map(|n| format!("Heading {}", n % 500)).collect::<Vec<_>>());
+    let (mut got, mut offset) = (String::new(), json!(0));
+    while !offset.is_null() {
+        let v = read(&fx, json!({"paths": ["docs/big.txt"], "max_bytes": 0, "offset": offset})).unwrap();
+        let t = v["files"][0]["text"].as_str().unwrap();
+        assert!(t.len() <= files::MAX_ANSWER);
+        got.push_str(t);
+        offset = v["next"]["offset"].clone();
+    }
+    assert!(got == big);
     // a section reads on with the same arguments
     let whole = text(&fx, json!({"paths": ["docs/guide.md"], "section": "setup"}));
     let (mut got, mut offset) = (String::new(), json!(0));
@@ -157,6 +186,26 @@ fn only_open_folders_are_read() {
             assert_eq!(code(&fx, p), "forbidden_path", "{p}");
         }
     }
+    for p in [
+        "docs/prod.env",
+        "docs/AuthKey.p8",
+        "docs/me.asc",
+        "docs/.pgpass",
+        "docs/.docker/config.json",
+        "docs/.kube/config",
+        "docs/infra.tfstate",
+        "docs/infra.tfstate.backup",
+        "docs/server.key.bak",
+        "docs/server.key~",
+        "docs/my-service-account.json",
+    ] {
+        fx.write(p, "x");
+        assert_eq!(code(&fx, p), "forbidden_path", "{p}");
+    }
+    for p in ["docs/config.json", "docs/keys.md", "docs/environment.txt", "docs/plan.md.bak"] {
+        fx.write(p, "open");
+        assert_eq!(text(&fx, json!({"paths": [p]})), "open", "{p}");
+    }
     // the same answer when there is no such file: it does not say which exist
     let e = |p: &str| read(&fx, json!({"paths": [p]})).unwrap_err();
     assert_eq!(e("docs/.env")["message"].as_str().unwrap().replace(".env", "?"), e("docs/.env9")["message"].as_str().unwrap().replace(".env9", "?"));
@@ -168,11 +217,59 @@ fn only_open_folders_are_read() {
     let abs = fx.root().join("docs/guide.md");
     assert_eq!(code(&fx, abs.to_str().unwrap()), "invalid_argument");
     assert_eq!(code(&fx, "docs/gone.md"), "not_found");
+    // another way to write a closed place does not say it either
+    for p in ["docs/./private/a.md", "docs/./private/gone.md", "docs//private/a.md", "docs//private/gone.md"] {
+        assert_eq!(code(&fx, p), "invalid_argument", "{p}");
+    }
     if cfg!(windows) {
         assert_eq!(code(&fx, "DOCS/Private/a.md"), "forbidden_path");
         let v = read(&fx, json!({"paths": ["DOCS/GUIDE.md"]})).unwrap();
         assert_eq!(v["files"][0]["path"], "docs/guide.md", "named as on disk");
     }
+}
+
+/// A Mac may name a folder with decomposed characters; a person writes the
+/// settings with composed ones.
+#[test]
+fn a_closed_name_is_closed_in_both_ways_to_write_it() {
+    // "geu" and "jib" in Korean, and an accent
+    for (one, two) in [("\u{adf8}\u{c9d1}", "\u{1100}\u{1173}\u{110c}\u{1175}\u{11b8}"), ("caf\u{e9}", "cafe\u{301}")] {
+        for (set, disk) in [(one, two), (two, one)] {
+            let fx = opened(&format!("roots = [\"docs\"]\nexclude = [\"docs/{set}\"]"));
+            fx.write("seogo.toml", &fx.read("seogo.toml").replacen("exclude = [\".git\"", &format!("exclude = [\"x{set}\", \".git\""), 1));
+            for dir in [format!("docs/{disk}"), format!("docs/x{disk}"), format!("docs/sub/x{disk}")] {
+                fx.write(&format!("{dir}/a.md"), "closed");
+                assert_eq!(code(&fx, &format!("{dir}/a.md")), "forbidden_path", "{dir:?}");
+            }
+            assert_eq!(paths(&find(&fx, json!({}))), ["docs/guide.md"]);
+            let warnings = seogo::tools::check(&fx.ws).unwrap()["warnings"].to_string();
+            assert!(!warnings.contains("files."), "the setting does close it: {warnings}");
+        }
+    }
+}
+
+#[test]
+fn a_link_in_a_closed_folder_is_not_told_from_nothing() {
+    let fx = opened("roots = [\"docs\"]\nexclude = [\"docs/private\"]");
+    fx.write("docs/sub/x.md", "open");
+    fx.write("docs/private/a.md", "closed");
+    link(&fx.root().join("docs/sub"), &fx.root().join("docs/private/in"));
+    link(&fx.root().join("docs/sub"), &fx.root().join("rooms/in"));
+    for (there, not) in [("docs/private/in/x.md", "docs/private/no/x.md"), ("rooms/in/x.md", "rooms/no/x.md")] {
+        let e = |p: &str| read(&fx, json!({"paths": [p]})).unwrap_err().to_string().replace("/no/", "/in/");
+        assert_eq!(e(there), e(not));
+    }
+}
+
+#[test]
+fn a_setting_that_does_nothing_is_a_warning() {
+    let fx = opened("roots = [\"docs\", \"dosc\", \"in\"]\nexclude = [\"docs/private\", \"docs/privat\", \"rooms\"]");
+    fx.write("docs/private/a.md", "x");
+    link(&fx.root().join("rooms"), &fx.root().join("in"));
+    let v = seogo::tools::check(&fx.ws).unwrap();
+    let mut got: Vec<&str> = v["warnings"].as_array().unwrap().iter().filter_map(|w| w.as_str()?.strip_prefix("files.")?.split('"').nth(1)).collect();
+    got.sort();
+    assert_eq!((got, &v["ok"]), (vec!["docs/privat", "dosc", "in", "rooms"], &json!(true)), "{v}");
 }
 
 #[test]
@@ -301,17 +398,45 @@ fn names_are_found_by_glob_folder_or_name() {
         ("*.txt", &all[1..2]),
         ("**/c.md", &all[4..5]),
         ("*/sub/a.md", &all[3..4]),
-        ("people/*.md", &[]),
-        ("nothing/**", &[]),
     ] {
         assert_eq!(paths(&find(&fx, json!({"path": path}))), want, "{path}");
     }
+    // a place nobody looks at is not "nothing found", and it is not said whether it is there
+    for p in ["people/*.md", "nothing/**", "people/x.md", "people/gone.md"] {
+        let e = find_in(&fx, json!({"path": p, "text": "x"}), files::FIND_TIME).unwrap_err();
+        assert!(e["code"] == "forbidden_path" && e["hint"].as_str().unwrap().contains("docs"), "{p}: {e}");
+    }
+    let note = |p: &str| {
+        let v = find(&fx, json!({"path": p, "text": "x"}));
+        assert_eq!((&v["total"], &v["files_scanned"]), (&json!(0), &json!(0)), "{p}");
+        v["note"].as_str().unwrap().replace(p, "?")
+    };
+    for p in ["people", "docs/gone", "docs/gone/**", "docs/.env", "docs/secrets/**", "gone.md"] {
+        assert_eq!(note(p), note("docs/no.md"), "{p}");
+    }
+    assert!(note("people").contains("open folders: docs"));
+    assert!(find(&fx, json!({"path": "docs/*.md", "text": "not there"})).get("note").is_none(), "somebody did look");
     for bad in ["../x", "/docs", "c:x", "docs\\a.md", "docs/../people", ""] {
         assert_eq!(find_in(&fx, json!({"path": bad}), files::FIND_TIME).unwrap_err()["code"], "invalid_argument", "{bad}");
     }
     let v = find(&fx, json!({"limit": 4}));
     assert_eq!((paths(&v).len(), &v["total"], &v["next"]["offset"]), (4, &json!(6), &json!(4)));
     assert_eq!(paths(&find(&fx, json!({"limit": 4, "offset": 4}))), all[4..]);
+}
+
+#[test]
+fn a_root_that_cannot_be_searched_is_named() {
+    let fx = opened("roots = [\"docs\", \"wiki\", \"gone\", \"in\"]");
+    fx.write("wiki/docs", "a file with the name of a folder");
+    link(&fx.root().join("docs"), &fx.root().join("in"));
+    let v = find(&fx, json!({"text": "folder"}));
+    let skipped: Vec<&str> = v["skipped"].as_array().unwrap().iter().map(|s| s["path"].as_str().unwrap()).collect();
+    assert_eq!((skipped, v["total"].as_u64() > Some(0)), (vec!["gone", "in"], true), "{v}");
+    // the name of an open folder is only that folder
+    let v = find(&fx, json!({"path": "docs"}));
+    assert_eq!((paths(&v), v.get("skipped")), (vec!["docs/guide.md".to_string()], None), "{v}");
+    let v = find(&fx, json!({"path": "gone"}));
+    assert!(v["skipped"][0]["path"] == "gone" && v["note"].is_string(), "{v}");
 }
 
 #[test]
@@ -342,8 +467,9 @@ fn every_line_with_the_text_is_found() {
         let (mut got, mut offset) = (Vec::new(), json!(0));
         while !offset.is_null() {
             let mut a = args.clone();
-            (a["offset"], a["limit"]) = (offset, json!(37));
+            (a["offset"], a["limit"], a["max_bytes"]) = (offset, json!(37), json!(1500));
             let v = find(&fx, a);
+            assert!(v["hits"].to_string().len() <= 1500);
             assert_eq!((v["total"].as_u64(), &v["files_scanned"]), (Some(want.len() as u64), &json!(all.len())), "the total is known on every page");
             got.extend(at(&v));
             offset = v["next"]["offset"].clone();
@@ -375,6 +501,10 @@ fn composed_and_decomposed_text_are_the_same() {
         assert_eq!(paths(&v), ["docs/one.md", "docs/two.md"]);
         assert_eq!(v["hits"][1]["text"], two, "shown as it is in the file");
     }
+    // the shown piece of a long line has the hit, also when the line gets shorter with composed characters
+    fx.write("docs/long.txt", &format!("{}needle{}", two.repeat(5000), two.repeat(5000)));
+    let v = find(&fx, json!({"text": "needle"}));
+    assert!(v["hits"][0]["text"].as_str().unwrap().contains("needle"), "{v}");
 }
 
 #[test]

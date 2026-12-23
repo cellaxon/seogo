@@ -1,6 +1,6 @@
 # seogo design
 
-Status: describes seogo 0.2.1. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
+Status: describes seogo 0.3.0. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
 
 ## 1. Product definition
 
@@ -527,8 +527,13 @@ Every call reads the disk and nothing is kept in memory: the operating system al
 were read, and answers from memory would have to be checked against the disk anyway. Several files are
 read at the same time, which a hard disk serves many times faster than one after another.
 
+A long file comes in parts, and for each part the file is read and searched for secrets again. For a large
+file `lines` or `section` is the better way. The parts fit together only while the file does not change;
+`modified` in the answer tells.
+
 Paths are workspace-relative; links are not followed; a closed path gets the same answer whether or not
-there is such a file. Texts are UTF-8, or UTF-16 with a byte order mark, and come with `\n` newlines. A
+there is such a file, a folder or a link. Upper and lower case count as the system counts them, and composed and
+decomposed characters (a name from a Mac) are the same, so neither opens a closed folder. Texts are UTF-8, or UTF-16 with a byte order mark, and come with `\n` newlines. A
 line that looks like a secret (`settings.secret_builtin`, `secret_patterns`) is replaced by a note and
 counted in `hidden_lines`. `file_find` does not match such a
 line. This prevents accidents; it is no boundary against somebody who hides
@@ -539,7 +544,14 @@ role that may read.
 (`node_search` is the tool for a loose question), `total` counts all matching lines also when the answer
 is cut, and files that were not looked at are named with the reason. Composed and decomposed characters
 are the same. There is no index, so nothing can be missing from one: each call walks the open folders
-and reads the files, several at a time. A search stops after 10 seconds and says so (`incomplete`).
+and reads the files, eight at a time for all calls together, so that searches do not keep writes waiting for
+the disk. A search stops after 10 seconds and says so (`incomplete`); the next call sees more files, so it starts
+again from offset 0.
+
+An answer never looks like "it is not there" when nobody looked: a `path` outside the open folders is refused with
+their names, a `path` that no open file matches gets a `note`, and a root that is missing or a link is in `skipped`.
+The words are the same for a closed place and one that does not exist. Links and closed names inside the open folders
+are not mentioned.
 
 ## 3. Context layer
 
