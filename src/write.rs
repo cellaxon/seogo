@@ -738,7 +738,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<Value, String>
             let file = Path::new(src).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
             let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
             let rel = util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) });
-            if Plan::read(&ws.root, &rel)?.is_some() {
+            if accept::read(&ws.root, &rel)?.is_some() {
                 return Err(format!("{rel} already exists"));
             }
             let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
