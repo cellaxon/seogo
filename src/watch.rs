@@ -462,6 +462,8 @@ impl Watch {
         let r = if all { ws.refresh() } else { ws.refresh_paths(&paths, &roots, &mut all) };
         if all && r.is_ok() {
             *self.last_full.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+            // also a file the graph is not made from
+            ws.saver().into_iter().for_each(|s| s.look_outside(ws));
         }
         let steps = crate::calllog::finish();
         let ms = (start.elapsed().as_secs_f64() * 10_000.0).round() / 10.0;

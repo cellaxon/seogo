@@ -9,6 +9,8 @@
 //!   answers. It never waits for a file of the workspace.
 //! - **save** puts them into the files when nobody has called for a while, when
 //!   the oldest has waited long enough, or when somebody asks ([`Saver::flush`]).
+//!   Those of a file that someone else changed meanwhile do not wait for that
+//!   ([`Saver::look_outside`]): nobody sees the change before.
 //!
 //! The order of saving makes sure that a process killed anywhere neither loses
 //! an answered write nor saves it twice:
@@ -165,6 +167,14 @@ struct Trouble {
     git: bool,
 }
 
+/// A change someone else made to a file that waits.
+struct Outside {
+    first: Instant,
+    last: Instant,
+    /// What the file said.
+    now: Text,
+}
+
 #[derive(Default)]
 struct State {
     accepting: bool,
@@ -194,6 +204,8 @@ struct State {
     again: HashSet<String>,
     /// Failures by the first write concerned, and those that concern all ("").
     trouble: BTreeMap<String, Trouble>,
+    /// Files someone else changed: what waits for them is saved soon.
+    outside: BTreeMap<String, Outside>,
     damaged: Vec<PathBuf>,
     /// The log may have writes this process does not know, until it is read again.
     unsure: bool,
@@ -774,19 +786,86 @@ impl Saver {
         // what concerns all writes holds up all
         let pause = s.trouble.get("").map(ready).unwrap_or_default();
         let retry = s.trouble.iter().filter(|(k, _)| !k.is_empty()).map(|(_, t)| ready(t)).min();
-        let calm = self.calls.quiet_for().map_or(self.settings.quiet, |q| self.settings.quiet.saturating_sub(q));
-        let fresh = s
-            .queue
-            .range(s.tried + 1..)
-            .next()
-            .map(|(n, item)| if *n <= s.now || s.full() { Duration::ZERO } else { calm.min(self.settings.max_delay.saturating_sub(item.since.elapsed())) });
-        let wait = retry.into_iter().chain(fresh).min().unwrap_or_default().max(pause);
+        let outside = s.outside.values().map(|o| self.settling(o)).min();
+        let wait = retry.into_iter().chain(self.fresh(s)).chain(outside).min().unwrap_or_default().max(pause);
         // calls come and go without a word to this thread
         Some(if wait.is_zero() { wait } else { wait.clamp(Duration::from_millis(5), Duration::from_secs(1)) })
     }
 
-    /// Save everything that waits and may be tried now.
+    /// How long until the writes that no round has tried yet have to be saved.
+    fn fresh(&self, s: &State) -> Option<Duration> {
+        let (n, item) = s.queue.range(s.tried + 1..).next()?;
+        if *n <= s.now || s.full() {
+            return Some(Duration::ZERO);
+        }
+        let calm = self.calls.quiet_for().map_or(self.settings.quiet, |q| self.settings.quiet.saturating_sub(q));
+        Some(calm.min(self.settings.max_delay.saturating_sub(item.since.elapsed())))
+    }
+
+    /// How long until someone who changes a file is likely done with it: the
+    /// quiet time and the longest delay of outside changes.
+    fn settling(&self, o: &Outside) -> Duration {
+        let t = &self.calls.settings;
+        t.quiet.saturating_sub(o.last.elapsed()).min(t.max_delay.saturating_sub(o.first.elapsed()))
+    }
+
+    /// The files were looked at because something changed outside: what waits
+    /// for one that somebody else changed is saved as soon as they leave it alone
+    /// for a moment. Putting the two together, or keeping one aside, is left to
+    /// that.
+    pub(crate) fn look_outside(&self, ws: &Workspace) {
+        let waiting = ws.waiting();
+        let mut theirs = Vec::new();
+        for path in waiting.paths().filter(|p| waiting.base(p).is_some()) {
+            // one that cannot be read now: saving says so
+            let Ok(now) = txn::Plan::read(&ws.root, path) else { continue };
+            if waiting.is_theirs(path, now.as_deref()) {
+                theirs.push((path.to_string(), now));
+            }
+        }
+        let mut s = self.state();
+        if theirs.is_empty() && s.outside.is_empty() {
+            return;
+        }
+        let at = Instant::now();
+        let mut before = std::mem::take(&mut s.outside);
+        for (path, now) in theirs {
+            let o = match before.remove(&path) {
+                Some(o) if o.now == now => o,
+                o => Outside { first: o.map_or(at, |o| o.first), last: at, now },
+            };
+            s.outside.insert(path, o);
+        }
+        self.changed.notify_all();
+    }
+
+    /// Save what has to be saved now: everything that may be tried, or only
+    /// what someone else's changes cannot wait for.
     fn round(&self, ws: &Workspace) {
+        if !self.state().outside.is_empty() {
+            // they may have gone on, or it was seogo's own save half way
+            self.look_outside(ws);
+        }
+        let (outside, all) = {
+            let mut s = self.state();
+            let now = Instant::now();
+            let all = self.fresh(&s).is_some_and(|w| w.is_zero()) || s.trouble.iter().any(|(k, t)| !k.is_empty() && t.next <= now);
+            let (due, later) = std::mem::take(&mut s.outside).into_iter().partition(|(_, o)| all || self.settling(o).is_zero());
+            s.outside = later;
+            (due, all)
+        };
+        if !self.save_all(ws, (!all).then_some(&outside)) {
+            // tried again after the pause
+            let mut s = self.state();
+            for (path, o) in outside {
+                s.outside.entry(path).or_insert(o);
+            }
+        }
+    }
+
+    /// Save what waits and may be tried now, or only what belongs to files that
+    /// someone else changed (`only`). False: nothing can be saved now.
+    fn save_all(&self, ws: &Workspace, only: Option<&BTreeMap<String, Outside>>) -> bool {
         let upto = self.state().shown;
         let waiting = ws.waiting();
         let groups = {
@@ -794,8 +873,14 @@ impl Saver {
             let now = Instant::now();
             let mut g = groups(&waiting);
             g.retain(|g| s.trouble.get(&g[0].op).is_none_or(|t| t.next <= now));
+            if let Some(only) = only {
+                g.retain(|g| g.iter().flat_map(|w| &w.files).any(|f| whole(f).is_some() && only.contains_key(f.path())));
+            }
             g
         };
+        if only.is_some() && groups.is_empty() {
+            return true;
+        }
         // after a kill, or when the log could not take the note: these are in the files
         let saved = match self.in_place(ws, &waiting) {
             Ok(s) => s,
@@ -840,14 +925,17 @@ impl Saver {
         {
             let mut s = self.state();
             s.trouble.remove("");
-            s.tried = upto;
+            if only.is_none() {
+                s.tried = upto;
+            }
         }
         fault::run("save_noted");
         let _ = self.to.send(Msg::Sweep);
+        true
     }
 
-    /// Note a failure of these writes (none: of all).
-    fn trouble(&self, group: &[Arc<Accept>], error: String, git: bool) {
+    /// Note a failure of these writes (none: of all). Returns false.
+    fn trouble(&self, group: &[Arc<Accept>], error: String, git: bool) -> bool {
         let now = Instant::now();
         let mut s = self.state();
         let path = group.first().and_then(|w| w.files.first()).map(|f| f.path().to_string()).unwrap_or_default();
@@ -859,6 +947,7 @@ impl Saver {
         t.tries += 1;
         (t.at, t.error, t.git) = (now, error, git);
         t.next = now + Duration::from_secs(1 << (t.tries - 1).min(6)).min(MOST_PAUSE);
+        false
     }
 
     /// The writer lock, when the files are nobody's now and no transaction is
