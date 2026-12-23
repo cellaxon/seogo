@@ -202,7 +202,8 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   new log is begun. The error names the folder. Bring it back and try again. Only when it is gone for good run
   `seogo flush --accept-loss`: what is still there is saved, and it goes on without the rest, which the answer names in
   `accepted_loss`. When only `meta.json` is gone or cannot be read, it is made again and every write that is there is saved
-  (`note`).
+  (`note`). If the first or the last part of the log is gone together with `meta.json`, seogo cannot see that: the answered
+  writes in it are lost, and the `note` says that this may be so.
 - **Damaged lines:** the other lines are saved, and a copy of the file stays in `damaged/` of the log. `seogo doctor`,
   `/health` and `seogo commit` mention it until somebody has looked at the copy and removed it.
 - **When the workspace cannot be loaded** (a file is no text, for example), nodes and resources wait, because nobody can tell
