@@ -276,6 +276,17 @@ fn sync_never_commits_a_persons_gitattributes_edit() {
     assert_eq!(git(fx.root(), &["status", "--porcelain", "--untracked-files=all"]), "");
 }
 
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &to.join(e.file_name()));
+        } else {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
 /// A workspace in a subfolder of the repository: sync reports its own dirty
 /// files with workspace-relative names and ignores the rest of the repository.
 #[test]
@@ -288,17 +299,7 @@ fn sync_in_a_subfolder_workspace() {
     let copy = std::process::Command::new("git").args(["init", "-q", "-b", "main"]).current_dir(&repo).status().unwrap();
     assert!(copy.success());
     identity(&repo);
-    fn cp(from: &Path, to: &Path) {
-        std::fs::create_dir_all(to).unwrap();
-        for e in std::fs::read_dir(from).unwrap().flatten() {
-            if e.file_type().unwrap().is_dir() {
-                cp(&e.path(), &to.join(e.file_name()));
-            } else {
-                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
-            }
-        }
-    }
-    cp(fx.root(), &ws_dir);
+    copy_dir(fx.root(), &ws_dir);
     std::fs::write(repo.join("README.md"), "outside\n").unwrap();
     std::fs::write(repo.join(".gitignore"), "/team/.seogo/local/\n").unwrap();
     git(&repo, &["add", "-A"]);
@@ -738,7 +739,6 @@ fn a_commit_a_hook_added_files_to_is_never_pushed() {
         }
         assert!(git(a, &["show", "--name-only", "HEAD"]).contains("private.md"), "the commit is left as it is");
         std::fs::remove_file(h).unwrap();
-        git(a, &["reset", "-q"]);
         let refused = |when: &str| {
             let (code, r) = nightly(a);
             assert_eq!((code, &r["ok"], r.get("push")), (1, &json!(false), None), "{when}: {r}");
@@ -765,6 +765,78 @@ fn a_commit_a_hook_added_files_to_is_never_pushed() {
         assert_eq!(fx.read("rooms/02-ops.md") + &fx.read("private.md"), "# half a sentence\nmine\n");
         drop(b);
     }
+}
+
+/// git's index follows the commit also for the files a hook added: otherwise
+/// they show as staged changes that undo the commit, and the next `git commit`
+/// of a person deletes a new file. What a person staged themselves stays.
+#[test]
+fn the_index_follows_what_a_hook_added() {
+    for killed in [false, true] {
+        for folder in ["", "team"] {
+            // (the workspace is the repository, or a folder in it)
+            let fx = common::fixture();
+            let tmp = tempfile::tempdir().unwrap();
+            let repo = tmp.path().join("repo");
+            let a = repo.join(folder);
+            copy_dir(fx.root(), &a);
+            git(&repo, &["init", "-q", "-b", "main"]);
+            identity(&repo);
+            for (p, t) in [(".gitignore", ".seogo/\n"), ("gone.md", "old\n"), ("n1.md", "old\n"), ("staged.md", "old\n"), ("taken.md", "old\n")] {
+                std::fs::write(repo.join(p), t).unwrap();
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-q", "-m", "init"]);
+            let ws = Workspace::open(&a, None).unwrap();
+            remember(&ws, "0001", "Seogo's own.");
+            // the person's: a new file, one whose name is a pattern, an edit, a
+            // deletion; and staged: other content, and a file taken out of git
+            for (p, t) in [("new page.md", "new\n"), ("n[1].md", "new\n"), ("n1.md", "staged\n"), ("staged.md", "staged\n")] {
+                std::fs::write(repo.join(p), t).unwrap();
+            }
+            std::fs::remove_file(repo.join("gone.md")).unwrap();
+            git(&repo, &["add", "n1.md", "staged.md"]);
+            git(&repo, &["rm", "-q", "--cached", "taken.md"]);
+            for p in ["n1.md", "staged.md", "taken.md"] {
+                std::fs::write(repo.join(p), "in the work folder\n").unwrap();
+            }
+            let h = hook(&repo, "git add -A \"$(git rev-parse --show-toplevel)\"");
+            if killed {
+                killed_at("commit_after_commit", || drop(write::commit(&ws, false)));
+                std::fs::remove_file(h).unwrap();
+                write::commit(&ws, false).unwrap();
+            } else {
+                assert_eq!(write::commit(&ws, false).unwrap()["ok"], json!(false));
+                std::fs::remove_file(h).unwrap();
+            }
+            let in_head = git(&repo, &["show", "--name-only", "--format=", "HEAD"]);
+            for p in ["new page.md", "n[1].md", "gone.md", "n1.md", "staged.md", "taken.md", "memories/0001/"] {
+                assert!(in_head.contains(p), "{p}: {in_head}");
+            }
+            let staged = git(&repo, &["diff", "--cached", "--no-renames", "--name-status"]);
+            assert_eq!(staged, "M\tn1.md\nM\tstaged.md\nD\ttaken.md", "killed {killed}, {folder:?}");
+            assert_eq!(git(&repo, &["show", ":staged.md"]), "staged");
+            assert_eq!(git(&repo, &["show", ":n1.md"]), "staged");
+        }
+    }
+}
+
+/// git's index is in use when the commit is made: the next run does it.
+#[test]
+fn the_index_follows_a_hook_later_when_it_was_in_use() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    remember(&fx.ws, "0001", "Seogo's own.");
+    fx.write("private.md", "mine\n");
+    let h = hook(a, "git add -A; touch .git/index.lock");
+    assert_eq!(seogo_cmd(a, &["commit"]).0, 1);
+    std::fs::remove_file(h).unwrap();
+    std::fs::remove_file(a.join(".git/index.lock")).unwrap();
+    let (code, r) = nightly(a);
+    assert_eq!((code, r.get("push")), (1, None), "{r}");
+    assert!(r["held_commits"].to_string().contains("private.md"), "{r}");
+    assert_eq!(git(a, &["status", "--porcelain"]), "");
 }
 
 /// The block commit of a sync, and a hook that only formats seogo's own file.
@@ -1071,18 +1143,18 @@ fn a_commit_that_outlives_its_seogo_is_not_forgotten() {
     }
     first.kill().unwrap();
     first.wait().unwrap();
-    // one more write: the next commit has another subject
+    // one more write: the next commit has another subject. (The hook puts it in the first)
     remember(&fx.ws, "0002", "The second.");
     let (code, r) = seogo_cmd(a, &["commit"]);
     assert_eq!(code, 1, "{r}");
     assert!(git(a, &["show", "--name-only", "--format=", "HEAD"]).contains("private.md"), "the first commit was made");
     std::fs::remove_file(h).unwrap();
-    git(a, &["reset", "-q"]);
     for _ in 0..2 {
         let (code, r) = nightly(a);
         assert_eq!((code, r.get("push")), (1, None), "{r}");
         assert!(r["held_commits"].to_string().contains("private.md"), "{r}");
         assert_eq!(on_remote(a), remote);
+        assert_eq!(git(a, &["status", "--porcelain"]), "");
     }
 }
 
