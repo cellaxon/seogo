@@ -100,8 +100,10 @@ answers `invalid_argument` (unknown field).
 
 ### Going back from 0.3.1 to 0.3.0
 
-There is no setting to remove and nothing to convert: install 0.3.0 and restart the servers. Two things:
+There is no setting to remove and nothing to convert: install 0.3.0 and restart the servers. Three things:
 
+- If `seogo sync` stops with `deleted_but_there`, put that right first, as its message says: 0.3.0 does not look for it and may push
+  the commit.
 - **0.3.0 has the fault again that 0.3.1 corrects**: on Windows a `git commit` that takes longer than two minutes can end in a
   commit without any file. Turn a nightly commit off, or look at its commits before a push. Such a commit of
   0.3.0 may have no note, and 0.3.0 does not look for files it deleted by mistake.

@@ -13,8 +13,13 @@ commit` that takes longer than two minutes with 0.3.0 or earlier can end in a co
   ([release-checklist.md](docs/release-checklist.md#2-replace-the-version-on-a-pc)). `seogo commit` and `seogo sync` on the
   command line are corrected by the install alone; a server with `[commit.schedule]` only after its restart. Until the
   restart, 0.3.0 servers and the new command work together.
-- **Before the next push, look at the commits that are not pushed**, if a commit ran into the limit (`stopped after 120s`):
-  `git log --diff-filter=D --shortstat @{u}..`.
+- **If a workspace is committed on Windows, look once whether it has such a commit**, before the next push. Nobody may have
+  seen the error of a nightly commit. Not pushed yet: `git log --diff-filter=D --shortstat '@{u}..'` (with the quotes). Pushed
+  already: `git log --diff-filter=D --shortstat`. It is a commit of seogo that deletes nearly every file.
+- **Such a commit takes the files away on every other PC that pulls it.** On the PC that made it they are still there. Put it
+  right on that PC: look at `git status` (the next step also takes in changes that are not committed yet), then `git add -A`,
+  `git commit`, `git push`. The other PCs get the files back with their next pull. `git revert` does not work there, and
+  `git reset --hard` can cost changes that are in no commit.
 - No setting, file format, tool or argument changes; `min_seogo` stays.
 - Going back to 0.3.0: [compatibility.md](docs/compatibility.md#going-back-from-031-to-030).
 - From 0.2.1 or earlier: do what "Upgrading" says for 0.3.0 below, with 0.3.1.
@@ -24,8 +29,8 @@ commit` that takes longer than two minutes with 0.3.0 or earlier can end in a co
 - **A `git commit` that ran into seogo's time limit could go on and commit that every file is gone** (Windows). Git for
   Windows starts the real git from a small `git.exe`, and seogo ended only the small one and then removed the index the
   other still used. Now all processes are ended together, on every system, and a commit whose git was stopped is
-  still looked at by the next `seogo commit` or `seogo sync`. The files in the workspace were never touched. To see whether a
-  repository has such a commit, look for one that deletes (nearly) every file: `git log --diff-filter=D --shortstat`.
+  still looked at by the next `seogo commit` or `seogo sync`. The files in the workspace on that PC were not touched. How to
+  find such a commit and put it right: "Upgrading" above.
 - **A lock file left by such a git no longer stops every later commit** (`Unable to create ... commit-index.lock: File
   exists`). seogo uses a new index name for each commit and removes what was left after a day.
 - **`seogo sync` does not push a commit of seogo that deletes files which are still in the folder** (`deleted_but_there`), also when
