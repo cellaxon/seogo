@@ -20,8 +20,10 @@ def git(root, *args):
     subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
 
 
-def leakcheck(root, *args):
+def leakcheck(root, *args, deny=None):
     env = {k: v for k, v in os.environ.items() if k != "SEOGO_LEAK_DENYLIST"}
+    if deny:
+        env["SEOGO_LEAK_DENYLIST"] = str(deny)
     env["SEOGO_LEAK_ROOT"] = str(root)
     p = subprocess.run([sys.executable, str(SCRIPT), *args], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8")
     return p.returncode, p.stdout + p.stderr
@@ -107,6 +109,50 @@ class LeakcheckTest(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("README.ko.md:1: credential", out)
         self.assertNotIn("non-fixture Hangul", out)
+
+    def test_only_what_github_writes_itself_is_not_compared_with_the_deny_list(self):
+        deny = self.root / ".git" / "deny.txt"
+        deny.write_text("zorblat\nquuxly\n", encoding="utf-8")
+        github = ("GitHub", "noreply" + "@github.com")
+        account = ("Zorblat Qux", "1+zorblat@users.noreply.github.com")
+        plain = ("Someone", "1+someone@users.noreply.github.com")
+        merge = "Merge pull request #7 from someone/zorblat/topic"
+        cases = [
+            # (author, committer, message, content, what is found)
+            (account, github, merge, "x", []),
+            (account, github, "A title (#7)\n\nMore words.", "x", []),
+            # the same by hand, or by GitHub for a commit of someone with another address
+            (account, plain, "A title", "x", ["deny-list entry in commit identity"]),
+            (account, ("GitHub", "1+x@users.noreply.github.com"), "A title", "x", ["deny-list entry in commit identity"]),
+            (("Zorblat Qux", "noreply@example.com"), github, "A title", "x", ["deny-list entry in commit identity"]),
+            (plain, account, "A title", "x", ["deny-list entry in commit identity"]),
+            (plain, plain, merge, "x", ["1: deny-list entry in message"]),
+            # any other line, and more on the first one
+            (account, github, "Zorblat's change (#7)", "x", ["1: deny-list entry in message"]),
+            (account, github, merge + " for Zorblat", "x", ["1: deny-list entry in message"]),
+            # the branch may hold the name of the author, but no other one
+            (account, github, "Merge pull request #7 from zorblat/quuxly-report", "x", ["1: deny-list entry in message"]),
+            (plain, github, merge, "x", ["1: deny-list entry in message"]),
+            (account, github, merge + "\n\nBy Zorblat.", "x", ["3: deny-list entry in message"]),
+            (account, github, "A title\n\n" + merge, "x", ["3: deny-list entry in message"]),
+            # the other rules and the files
+            (account, github, "Merge pull request #7 from " + KEY, "x", ["1: credential in message"]),
+            (("Zorblat Qux", "zorblat" + "@mail.example.net"), github, "A title", "x", ["personal e-mail in commit identity", "deny-list entry in commit identity"]),
+            (account, github, merge, "by zorblat", ["deny-list entry in history"]),
+        ]
+        for n, (author, committer, message, content, want) in enumerate(cases):
+            git(self.root, "checkout", "-q", "--orphan", f"case{n}")
+            (self.root / "a.txt").write_text(content + "\n", encoding="utf-8")
+            git(self.root, "add", "-A")
+            env = {"GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1], "GIT_COMMITTER_NAME": committer[0], "GIT_COMMITTER_EMAIL": committer[1]}
+            subprocess.run(["git", "commit", "-q", "-m", message], cwd=self.root, check=True, capture_output=True, env={**os.environ, **env})
+            code, out = leakcheck(self.root, "--history", deny=deny)
+            found = out.splitlines()[:-1]
+            self.assertEqual(len(found), len(want), (n, out))
+            for line, end in zip(found, want):
+                self.assertTrue(line.endswith(end), (n, out))
+            self.assertEqual(code, 1 if want else 0, (n, out))
+            self.assertNotRegex(out, "orblat|uuxly")
 
 
 if __name__ == "__main__":

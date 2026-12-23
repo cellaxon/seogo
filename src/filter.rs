@@ -88,6 +88,16 @@ impl Filter {
         Ok(if parts.len() == 1 { parts.pop().unwrap() } else { Filter::All(parts) })
     }
 
+    /// The fields it asks for.
+    pub fn fields(&self) -> Vec<&str> {
+        match self {
+            Filter::True => Vec::new(),
+            Filter::All(v) | Filter::Any(v) => v.iter().flat_map(Filter::fields).collect(),
+            Filter::Not(f) => f.fields(),
+            Filter::Eq(k, _) | Filter::Ne(k, _) | Filter::In(k, _) | Filter::Matches(k, _) | Filter::Exists(k, _) | Filter::Contains(k, _) => vec![k],
+        }
+    }
+
     /// Evaluate against a field getter.
     pub fn eval(&self, get: &dyn Fn(&str) -> Option<Value>) -> bool {
         match self {

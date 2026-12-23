@@ -193,7 +193,7 @@ pub struct Catalog {
     /// Field with the text that belongs under the file.
     #[serde(default)]
     pub label: Option<String>,
-    /// Other fields an answer shows.
+    /// Other fields an answer shows and `where` takes.
     #[serde(default)]
     pub fields: Vec<String>,
     /// Fields whose values have a second name: field -> key of the table
@@ -1353,7 +1353,7 @@ impl Config {
                     return Err(format!("{what}: the name must be there and not be used by another catalog or a kind"));
                 }
                 check_rel_dir(&format!("{what}: file {:?}", c.file), &c.file)?;
-                if !c.items.contains("[]") || c.items.split('.').any(|s| s.trim_end_matches("[]").contains(['[', ']'])) {
+                if !c.items.contains("[]") || c.items.split('.').any(|s| s.strip_suffix("[]").unwrap_or(s).contains(['[', ']'])) {
                     return Err(format!("{what}: items {:?}: use keys and [] for each array, like \"people[].photos[]\"", c.items));
                 }
             }
