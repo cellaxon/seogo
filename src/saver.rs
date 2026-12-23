@@ -206,7 +206,6 @@ struct State {
     trouble: BTreeMap<String, Trouble>,
     /// Files someone else changed: what waits for them is saved soon.
     outside: BTreeMap<String, Outside>,
-    damaged: Vec<PathBuf>,
     /// The log may have writes this process does not know, until it is read again.
     unsure: bool,
     /// The last error of the log, until it works again.
@@ -358,8 +357,21 @@ pub(crate) fn health(ws: &Workspace) -> Option<Value> {
         Ok(Some(m)) if accept_place::owned(&m) => None,
         Ok(Some(m)) => accept_log::read(&m.log).err(),
         Err(e) => Some(e),
-    }?;
+    };
+    let error = error.or_else(|| damaged_note(&ws.root))?;
     Some(json!({"state": "damaged", "accepting": false, "last_error": error}))
+}
+
+/// Damaged lines of the accept log that nobody has looked at yet.
+pub(crate) fn damaged_note(root: &Path) -> Option<String> {
+    let dir = Settings::for_workspace(root).ok().flatten().and_then(|s| s.dir);
+    let found = accept_log::damaged(&accept_place::log_of(root, dir.as_deref())?);
+    let first = found.first()?;
+    Some(format!(
+        "{} file(s) of the accept log had damaged lines, which may have been answered writes that were not saved. Look at the copies in {} and remove them: until then seogo goes on saying this",
+        found.len(),
+        util::display_path(first.parent()?)
+    ))
 }
 
 /// What `seogo doctor` says: (status, detail). Nothing where writes are
@@ -395,12 +407,13 @@ pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
                     }
                 });
                 if let Some((p, n)) = c.damaged.first() {
-                    out.push(("error", format!("{n} damaged line(s) in the log of answered writes, kept in {}", util::display_path(p))));
+                    out.push(("error", format!("{n} damaged line(s) in {}, in the log of answered writes", util::display_path(p))));
                 }
             }
             Err(e) => out.push(("error", format!("the log of answered writes cannot be read: {e}"))),
         }
     }
+    out.extend(damaged_note(root).map(|n| ("error", n)));
     match conflicts(root).len() {
         0 => {}
         n => out.push((
@@ -536,7 +549,7 @@ impl Saver {
             mark,
             to,
             index,
-            state: Mutex::new(State { accepting, damaged: contents.damaged.iter().map(|(p, _)| p.clone()).collect(), ..Default::default() }),
+            state: Mutex::new(State { accepting, ..Default::default() }),
             changed: Condvar::new(),
             calls: ws.scheduler().clone(),
             threads: Default::default(),
@@ -1318,7 +1331,8 @@ impl Saver {
         let conflicts = conflicts(root).len();
         let failing = s.trouble.values().filter(|t| !t.git).map(|t| t.since.elapsed()).max();
         let long = |d: Option<Duration>, most: u64| d.is_some_and(|d| d > Duration::from_secs(most));
-        let state = if !s.damaged.is_empty() || s.error().is_some_and(|e| e.contains(txn::BLOCKED)) {
+        let damaged = accept_log::damaged(&self.mark.log);
+        let state = if !damaged.is_empty() || s.error().is_some_and(|e| e.contains(txn::BLOCKED)) {
             "damaged"
         } else if long(failing, 3600) || (s.full() && s.failing()) {
             "stuck"
@@ -1340,7 +1354,7 @@ impl Saver {
             "bytes": s.bytes,
             "oldest_s": oldest.map(|d| d.as_secs()),
             "failing_s": failing.map(|d| d.as_secs()),
-            "last_error": s.error().or(s.log_error.clone()),
+            "last_error": s.error().or(s.log_error.clone()).or_else(|| (!damaged.is_empty()).then(|| damaged_note(root)).flatten()),
             "conflicts": conflicts,
             "log": util::display_path(&self.mark.log),
         })

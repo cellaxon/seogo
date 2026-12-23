@@ -378,6 +378,13 @@ pub(crate) fn workspace_of(dir: &Path) -> Result<Option<String>, String> {
     Ok(check_meta(dir)?["workspace"].as_str().map(String::from))
 }
 
+/// Copies of damaged segments: until a person removes them, somebody has to look.
+pub fn damaged(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir.join("damaged")).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    v.sort();
+    v
+}
+
 /// Go on without what is missing in this log. Ok(None): nothing is.
 pub(crate) fn accept_loss(dir: &Path) -> Result<Option<String>, String> {
     if !dir.join("meta.json").exists() {

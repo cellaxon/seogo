@@ -237,6 +237,7 @@ impl Workspace {
             }
             Err(e) => out.left = Some(serde_json::json!({"ok": false, "error": e})),
         }
+        out.notes.extend(crate::saver::damaged_note(&self.root));
         self.save_waiting_memory(&mut out.notes)?;
         Ok(out)
     }

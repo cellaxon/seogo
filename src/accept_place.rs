@@ -169,6 +169,16 @@ pub fn mark(root: &Path) -> Result<Option<Mark>, String> {
     }
 }
 
+/// Where the log of this workspace is, or was as long as something waited.
+/// `dir`: the setting. None: it never had one.
+pub(crate) fn log_of(root: &Path, dir: Option<&Path>) -> Option<PathBuf> {
+    if let Ok(Some(m)) = mark(root) {
+        return Some(m.log);
+    }
+    let id = read_json::<IdFile>(&txn::local_dir(root).join(ID_FILE)).ok()??.id;
+    Some(dir.map_or_else(|| default_log(&id), |d| d.join(&id)))
+}
+
 /// Take the mark away: nothing waits any more.
 pub fn clear_mark(root: &Path, _writer: &writer::Held) -> Result<(), String> {
     unmark(root)
