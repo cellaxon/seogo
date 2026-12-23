@@ -49,7 +49,7 @@ pub(crate) fn head_of(text: &str) -> Head {
     Head { title: title_of(text), updated: front_field(text, "updated").filter(|d| util::is_date(d)), status: front_field(text, "status") }
 }
 
-fn front_field(text: &str, key: &str) -> Option<String> {
+pub(crate) fn front_field(text: &str, key: &str) -> Option<String> {
     if let Some(v) = crate::graph::frontmatter_value(text, key) {
         return Some(v);
     }
@@ -380,7 +380,7 @@ pub fn page_get(ws: &Workspace, key: &str) -> Result<Value, String> {
     let text = n.doc("page").map(Doc::text).unwrap_or_default();
     let path = n.get_str("_path");
     let rules = w.rules(&path);
-    Ok(json!({
+    let mut out = json!({
         "path": path,
         "title": n.label,
         "updated": n.get_str("updated"),
@@ -391,7 +391,11 @@ pub fn page_get(ws: &Workspace, key: &str) -> Result<Value, String> {
         "text": &*text,
         "links": names(s.graph.follow(i, "links_to")),
         "backlinks": names(s.graph.follow(i, "<-links_to")),
-    }))
+    });
+    if let Some(c) = crate::resolve::of_file(&ws.root, &path) {
+        out["conflict"] = c;
+    }
+    Ok(out)
 }
 
 pub fn page_list(ws: &Workspace, prefix: Option<&str>) -> Result<Value, String> {
@@ -613,7 +617,7 @@ fn leading_h1(body: &str) -> Option<String> {
 
 /// Set (or replace) keys in a page's frontmatter, adding one if missing.
 /// A key that is already there keeps its place.
-fn set_frontmatter(text: &str, keys: &[(&str, String)]) -> String {
+pub(crate) fn set_frontmatter(text: &str, keys: &[(&str, String)]) -> String {
     let key_of = |l: &str| l.split_once(':').map(|(k, _)| k.trim().to_string());
     if let Some(rest) = text.strip_prefix("---\n")
         && let Some(end) = rest.find("\n---")
@@ -1120,6 +1124,82 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
         plan.says.insert("links_not_updated".into(), json!(skipped));
     }
     run(ws, &s.cfg, plan, o, "wiki_page_move", vec![new, old])
+}
+
+/// One file of a write that was kept aside: what it said then, and what the
+/// write wanted (None: no file).
+pub(crate) struct Kept {
+    pub path: String,
+    pub person: Option<Vec<u8>>,
+    pub wanted: Option<Vec<u8>>,
+}
+
+/// Whether two changes of this file can be put together line by line.
+pub(crate) fn is_text(cfg: &Config, path: &str) -> bool {
+    let Some(w) = &cfg.wiki else { return false };
+    let made = [&w.index, &w.log].into_iter().flatten().any(|p| p == path);
+    let raw = w.raw_dir.as_deref().is_some_and(|d| crate::config::in_folder(path, d.trim_end_matches('/')));
+    !made && (is_page(cfg, path) || (raw && path.ends_with(".md")))
+}
+
+/// Write what was kept aside as `op`, or `text` in its place.
+pub(crate) fn put_kept(ws: &Workspace, op: &str, files: Vec<Kept>, text: Option<&str>, o: &WriteOpts) -> Result<Value, String> {
+    crate::accept::op_on_all(ws, || {
+        let s = ws.snapshot()?;
+        let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
+        let made = |p: &String| w.index.as_ref() == Some(p) || w.log.as_ref() == Some(p);
+        let files: Vec<&Kept> = files.iter().filter(|f| !made(&f.path)).collect();
+        if let Some(f) = files.iter().find(|f| !is_text(&s.cfg, &f.path)) {
+            return Err(format!("{} is no wiki page: write it with its own tool, then settle this with keep=\"person\"", f.path));
+        }
+        if text.is_some() && files.len() != 1 {
+            return Err("this write changed several files: write each with wiki_page_update, then settle this with keep=\"person\"".into());
+        }
+        let mut plan = Plan::default();
+        let (mut shown, mut hidden, mut about) = (Vec::new(), Vec::new(), None);
+        for f in &files {
+            crate::accept::current(ws, [f.path.as_str()])?;
+            writable(&w, &f.path)?;
+            let wanted = text.map(|t| util::normalize_newlines(t).into_bytes()).or(f.wanted.clone());
+            let now = ws.read_file(&f.path)?;
+            if now == wanted {
+                continue;
+            }
+            if now != f.person {
+                return Err(format!(
+                    "conflict: {} changed since this write was kept aside; put the texts together with wiki_page_update, then settle this with keep=\"person\"",
+                    f.path
+                ));
+            }
+            match &wanted {
+                Some(t) => {
+                    let t = crate::inputs::decode(Path::new(&f.path), t.clone())?;
+                    crate::tools::refuse_secrets(&t, &s.cfg.settings)?;
+                    let title = title_of(&t).unwrap_or_else(|| stem_of(&f.path));
+                    about = Some((title.clone(), f.path.clone()));
+                    let active = is_page(&s.cfg, &f.path) && front_field(&t, "status").is_none_or(|s| s == "active");
+                    if active { shown.push((f.path.clone(), title)) } else { hidden.push(f.path.clone()) }
+                }
+                None => {
+                    about = about.or_else(|| Some((stem_of(&f.path), f.path.clone())));
+                    hidden.push(f.path.clone());
+                }
+            }
+            plan.put(ws, &f.path, wanted)?;
+        }
+        let Some((title, path)) = about else {
+            let waits = ws.waiting().paths().any(|p| files.iter().any(|f| f.path == p));
+            return Ok(crate::tools::said(ws, json!({"ok": true, "changed": [], "unchanged": true}), waits));
+        };
+        regenerate_index(&s, &w, &mut plan, ws, &shown, &hidden)?;
+        log_line(&mut plan, &w, ws, &s.cfg, "resolve", (&title, &path), &format!(" (kept aside as {op})"))?;
+        let wo = crate::write::Opts { caller: o.caller, tool: crate::resolve::TOOL, dry_run: o.dry_run, confirm: o.confirm, date: None };
+        if !s.cfg.write.enabled {
+            return Err("writes are disabled ([write] enabled = false)".into());
+        }
+        // it changes a page as wiki_page_update does, so it needs the same approval
+        crate::write::finish(ws, &s.cfg, plan, &wo, "wiki_page_update", files.iter().map(|f| f.path.clone()).collect(), None)
+    })
 }
 
 /// Ingest a raw source (text) into raw_dir and create a summary page stub.

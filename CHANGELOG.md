@@ -13,6 +13,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo flush` and the tool `workspace_flush` (listed only with this setting) save what waits now. `seogo commit`, `seogo sync` and
   every command that writes do so by themselves. What cannot be saved makes `commit` and `sync` end with exit code 1;
   `sync` then stops before the pull.
+- When someone else changed a wiki page meanwhile, changes of different lines are put together. For the same lines their file stays,
+  and seogo's text is kept aside until the new tool `write_resolve` (listed only with this setting or when there is one) settles it.
+  The local config's `[hooks] on_conflict` can tell somebody.
 - Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
@@ -22,6 +25,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - The text of a file is in memory once instead of twice. The copy in lower case, which only `search` needs, is made by
   the first search and dropped after 10 minutes without one.
 - A reload no longer looks through unchanged wiki pages for links and front matter again.
+
+### `seogo call` without a server always leaves its line in the call log
+
+- The line is written after the answer, and a process that ended right then could lose it. The process now waits for
+  its last lines (2 seconds at most). A running server answers as fast as before.
+- The new step `disk.sync` in the call log is the time a write spent flushing files to disk, so a write that was slow
+  only because the disk was busy can be told apart.
 
 ### The nightly commit and push no longer gets stuck
 

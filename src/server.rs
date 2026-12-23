@@ -576,6 +576,20 @@ write_req! {
 }
 
 write_req! {
+    pub struct WriteResolveReq {
+        /// Which one: the `op` from the list or from wiki_page_get's `conflict`.
+        #[serde(default)]
+        pub op: Option<String>,
+        /// `person`, `seogo` or `text`.
+        #[serde(default)]
+        pub keep: Option<String>,
+        /// The full new text of the page, with keep=`text`.
+        #[serde(default)]
+        pub text: Option<String>,
+    }
+}
+
+write_req! {
     pub struct WikiPageMoveReq {
         /// Page path, title or file name.
         pub id: String,
@@ -792,7 +806,7 @@ fn write_group(tool: &str) -> &'static str {
     match tool.split('_').next().unwrap_or("") {
         "memory" => "memory",
         "resource" => "resource",
-        "wiki" => "wiki",
+        "wiki" | "write" => "wiki",
         _ => "persona",
     }
 }
@@ -989,13 +1003,14 @@ impl Seogo {
             "node" => !write_tool || cfg.write.enabled,
             // where every answered write is in the files there is nothing to save
             _ if name == crate::saver::FLUSH => self.ws.saver().is_some(),
+            _ if name == crate::resolve::TOOL => self.ws.saver().is_some() || !crate::saver::conflicts(&self.ws.root).is_empty(),
             _ => true,
         };
         if !configured {
             return false;
         }
         if write_tool
-            && name != crate::saver::FLUSH
+            && ![crate::saver::FLUSH, crate::resolve::TOOL].contains(&name)
             && let Some(role) = bound_role
         {
             let group = write_group(name);
@@ -1160,6 +1175,18 @@ impl Seogo {
         }
         crate::accept::begin().map_err(fail)?;
         ok(crate::saver::flush_here(&self.ws, false))
+    }
+
+    #[tool(
+        description = "Answered writes that are not in the files, because someone else changed the same lines meanwhile. Without op: the list. With op: its texts (base: what it started from, seogo: what it wanted, person: what the file said). keep settles it: person leaves the file, seogo writes the kept text, text writes `text` (both put together).",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn write_resolve(&self, Parameters(r): Parameters<WriteResolveReq>) -> Result<String, String> {
+        // whoever may only write memory can look, and leave a file as it is
+        let write = !matches!(r.keep.as_deref(), None | Some("person"));
+        let c = self.auth("wiki", None, &r.who(), true).or_else(|e| if write { Err(e) } else { self.auth("memory", None, &r.who(), true) }).map_err(fail)?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, "write_resolve", r.diff, crate::resolve::resolve(&self.ws, r.op.as_deref(), r.keep.as_deref(), r.text.as_deref(), &o))
     }
 
     #[tool(
@@ -1788,8 +1815,7 @@ impl ServerHandler for Seogo {
             r = &mut run => r,
             _ = tokio::time::sleep(std::time::Duration::from_millis(crate::calllog::SLOW_MS)) => {
                 let running = json!({"ts": ts, "event": "running", "call": call, "tool": tool, "after_ms": crate::calllog::SLOW_MS, "transport": transport, "client": self.client, "seogo": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "room": room, "args": args});
-                let l = log.clone();
-                tokio::task::spawn_blocking(move || l.write(&running));
+                log.write_later(running);
                 run.await
             }
         };
@@ -1831,7 +1857,7 @@ impl ServerHandler for Seogo {
             }
         }
         // file work stays off the async threads
-        tokio::task::spawn_blocking(move || log.write(&entry));
+        log.write_later(entry);
         r
     }
 
@@ -1949,7 +1975,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;
-    if !cfg.hooks.on_change.is_empty() || !cfg.hooks.on_commit.is_empty() {
+    if !cfg.hooks.on_change.is_empty() || !cfg.hooks.on_commit.is_empty() || !cfg.hooks.on_conflict.is_empty() {
         eprintln!("seogo: [hooks] in the workspace config is ignored; put hooks in {}", crate::util::display_path(&crate::local::path(&ws.root)));
     }
     let port = port.unwrap_or(cfg.server.port);
@@ -1997,6 +2023,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     // on every call where folders cannot be watched)
     crate::watch::start(&ws, log.clone());
     crate::page::let_go_when_idle(&ws);
+    let last_lines = log.clone();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     if !http {
         let ws_end = ws.clone();
@@ -2012,6 +2039,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
         });
         // memory changes still held in memory go to the file before exit
         ws_end.close_memory();
+        settle(&last_lines);
         return res;
     }
     let (lock_path, info_path) = instance_paths(&ws);
@@ -2169,6 +2197,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
             .map_err(|e| e.to_string())
     });
     ws_flush.close_memory();
+    settle(&last_lines);
     let _ = std::fs::remove_file(&info_path);
     drop(lock);
     res
@@ -2491,13 +2520,23 @@ pub fn init_interactive(dir: &Path) -> Result<(), String> {
     init_with(dir, &mut lock, &mut out).map(|_| ())
 }
 
+/// The process ends: wait for the last lines of the call log.
+fn settle(log: &Option<Arc<crate::calllog::CallLog>>) {
+    if let Some(l) = log {
+        l.settle();
+    }
+}
+
 /// Call one tool through the real MCP protocol in this process (`seogo call`
 /// without a server). Returns (is_error, text).
 pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String), String> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
-    let mut seogo = Seogo::new(Arc::new(ws)).with_log(crate::calllog::CallLog::open_default().map(Arc::new));
+    let log = crate::calllog::CallLog::open_default().map(Arc::new);
+    let mut seogo = Seogo::new(Arc::new(ws)).with_log(log.clone());
     (seogo.via, seogo.client) = ("call", Some("cli"));
-    rt.block_on(call_in_process(seogo, name, args))
+    let r = rt.block_on(call_in_process(seogo, name, args));
+    settle(&log);
+    r
 }
 
 async fn call_in_process(seogo: Seogo, name: &str, args: Value) -> Result<(bool, String), String> {

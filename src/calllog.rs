@@ -22,8 +22,8 @@ use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// A day file is continued in a new part at this size.
 pub const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
@@ -98,6 +98,12 @@ pub fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
         }
     });
     r
+}
+
+/// [`phase`] for a flush to disk: a write that was slow only because the disk
+/// was busy shows in this step.
+pub fn disk_sync<T>(f: impl FnOnce() -> T) -> T {
+    phase("disk.sync", f)
 }
 
 /// Start collecting steps on this thread.
@@ -249,11 +255,40 @@ pub struct CallLog {
     lock: Mutex<Option<PathBuf>>,
     /// A day file is continued in a new part at this size.
     pub max_file_bytes: u64,
+    /// Lines handed to [`CallLog::write_later`] that are not written yet.
+    unwritten: Arc<Unwritten>,
 }
+
+#[derive(Debug, Default)]
+struct Unwritten {
+    lines: Mutex<usize>,
+    done: Condvar,
+}
+
+/// One line of [`Unwritten`], counted until it is dropped: a line whose task
+/// never runs or panics must not be waited for.
+struct Line(Arc<Unwritten>);
+
+impl Line {
+    fn new(all: &Arc<Unwritten>) -> Line {
+        *all.lines.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Line(all.clone())
+    }
+}
+
+impl Drop for Line {
+    fn drop(&mut self) {
+        *self.0.lines.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        self.0.done.notify_all();
+    }
+}
+
+/// Longest wait for the last lines when a process ends.
+const SETTLE: Duration = Duration::from_secs(2);
 
 impl CallLog {
     pub fn new(dir: PathBuf) -> CallLog {
-        CallLog { dir, lock: Mutex::new(None), max_file_bytes: MAX_FILE_BYTES }
+        CallLog { dir, lock: Mutex::new(None), max_file_bytes: MAX_FILE_BYTES, unwritten: Default::default() }
     }
 
     /// The default folder ([`default_dir`]), or None when logging is off.
@@ -264,6 +299,25 @@ impl CallLog {
     /// Append one entry. Logging never fails a call: errors are dropped.
     pub fn write(&self, entry: &Value) {
         let _ = self.try_write(entry);
+    }
+
+    /// Append one entry off the async threads, without waiting for it. The
+    /// runtime drops work it has not started when it ends, so the process
+    /// calls [`CallLog::settle`] before that.
+    pub fn write_later(self: &Arc<Self>, entry: Value) {
+        let (log, line) = (self.clone(), Line::new(&self.unwritten));
+        tokio::task::spawn_blocking(move || {
+            let _line = line;
+            log.write(&entry);
+        });
+    }
+
+    /// Wait (2 seconds at most) until every line handed to
+    /// [`CallLog::write_later`] is written. For the end of a process, not for
+    /// a server that answers calls.
+    pub fn settle(&self) {
+        let lines = self.unwritten.lines.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = self.unwritten.done.wait_timeout_while(lines, SETTLE, |n| *n > 0);
     }
 
     /// Append one entry; errors are returned (for commands that report them).

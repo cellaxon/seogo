@@ -600,6 +600,7 @@ or writes the connection's room may not do, are not listed.
 | `workspace_types` | - | types, counts, fields, relations, bundles | |
 | `workspace_check` | - | errors and warnings | |
 | `workspace_flush` | - | puts answered writes that wait into the files: `ok`, `saved`, `left`, `conflicts`. Listed only where the server [answers writes first](write-guarantees.md#writes-that-are-answered-first) | yes |
+| `write_resolve` | `op?, keep? (person, seogo, text), text?` | answered writes that were kept aside because someone else changed the same lines: the list, the texts of one, or how it was settled. Listed where the server answers writes first, or when there is one | yes, with `keep` |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
 | `node_query` | `type, filter?, fields?, limit?, offset?, max_bytes?` | nodes | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |

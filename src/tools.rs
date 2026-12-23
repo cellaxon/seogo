@@ -263,7 +263,11 @@ pub fn bundle(ws: &Workspace, name: &str, target: &str, people: &[String], inclu
 
 pub fn bundle_with(ws: &Workspace, req: &bundle::Request) -> Result<String, String> {
     let s = snap(ws)?;
-    crate::calllog::phase("bundle.render", || bundle::render(&s.cfg, &s.graph, req))
+    let text = crate::calllog::phase("bundle.render", || bundle::render(&s.cfg, &s.graph, req))?;
+    Ok(match crate::resolve::warning(&ws.root) {
+        Some(w) => format!("> {w}\n\n{text}"),
+        None => text,
+    })
 }
 
 /// Bytes and characters (Korean text has 3 bytes per character).
@@ -436,7 +440,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     let kept = crate::saver::conflicts(&ws.root);
     if !kept.is_empty() {
         warnings.push(format!(
-            "{} conflict(s) of answered writes with someone else's changes wait in .seogo/local/conflicts/; they are not in the files",
+            "{} conflict(s) of answered writes with someone else's changes wait in .seogo/local/conflicts/; they are not in the files (write_resolve settles them)",
             kept.len()
         ));
     }
@@ -472,7 +476,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             Err(e) => errors.push(e),
         }
     }
-    if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() {
+    if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() || !s.cfg.hooks.on_conflict.is_empty() {
         warnings.push(format!(
             "[hooks] in the workspace config is ignored (a pulled change must not add commands); put hooks in {}",
             crate::util::display_path(&local)
