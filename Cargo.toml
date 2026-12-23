@@ -1,6 +1,6 @@
 [package]
 name = "seogo"
-version = "0.3.0"
+version = "0.3.1"
 authors = ["CELLAXON Inc. and seogo contributors"]
 edition = "2024"
 # Oldest Rust that builds seogo; CI checks it (see docs/compatibility.md).
