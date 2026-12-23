@@ -260,6 +260,17 @@ pub fn conflicts(root: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// What the writes that were kept aside changed, settled ones too.
+pub(crate) fn kept_targets(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    for d in std::fs::read_dir(conflicts_dir(root)).into_iter().flatten().flatten() {
+        let info = std::fs::read_to_string(d.path().join("info.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or_default();
+        let writes = info["writes"].as_array().into_iter().flatten();
+        out.extend(writes.flat_map(|w| w["targets"].as_array().into_iter().flatten()).map(util::value_str));
+    }
+    out
+}
+
 /// Whether what a flush left keeps `seogo sync` from pushing. A write that
 /// could not be saved does. One that was kept aside in a conflict does not: the
 /// files are whole, and the push is the backup of all the others.
@@ -494,11 +505,19 @@ impl Saver {
             threads: Default::default(),
         };
         let mut hands = Hands { log, inbox, to_index };
-        saver.state().again = lost_by_power_failure(&ws.root, &mut contents, util::booted());
+        let audit = ws.config().and_then(|c| txn::safe_path(&ws.root, &c.write.audit_log)).and_then(|p| crate::audit::text(&p)).unwrap_or_default();
+        saver.state().again = lost_by_power_failure(&ws.root, &mut contents, util::booted(), &audit);
         hands.log.unfinished(&saver.state().again);
         ws.forget_waiting();
         saver.take_in(ws, contents);
         if !saver.state().queue.is_empty() {
+            // lines that a killed process got into the files are not shown twice
+            let waiting = ws.waiting();
+            for (path, ops) in saver.in_place(ws, &waiting).map(|s| lists_of(&waiting, &s)).unwrap_or_default() {
+                if let Ok(Some(text)) = txn::Plan::read(&ws.root, &path) {
+                    ws.saving_list(&path, text, ops);
+                }
+            }
             ws.recheck();
         }
         Ok((saver, hands))
@@ -563,10 +582,10 @@ impl Saver {
     /// Take in what the log has and this process does not know.
     fn take_in(&self, ws: &Workspace, c: Contents) {
         let mut s = self.state();
+        c.writes.iter().filter_map(|w| w.write.confirm.as_ref()).for_each(|c| crate::approval::forget_used(&ws.root, c));
         for w in c.writes.into_iter().filter(|w| w.done.is_none()) {
             s.given += 1;
             let n = s.given;
-            w.write.confirm.iter().for_each(|c| crate::approval::forget_used(&ws.root, c));
             add(&mut s, n, Arc::new(w.write), ws);
         }
         // there is no reason to wait with these
@@ -812,8 +831,9 @@ impl Saver {
     /// The files were looked at because something changed outside: what waits
     /// for one that somebody else changed is saved as soon as they leave it alone
     /// for a moment. Putting the two together, or keeping one aside, is left to
-    /// that.
-    pub(crate) fn look_outside(&self, ws: &Workspace) {
+    /// that. `broken`: the workspace has an error it did not have. Then an event of
+    /// a write that waits may not go with what somebody added to its list.
+    pub(crate) fn look_outside(&self, ws: &Workspace, broken: bool) {
         let waiting = ws.waiting();
         let mut theirs = Vec::new();
         for path in waiting.paths().filter(|p| waiting.base(p).is_some()) {
@@ -823,7 +843,12 @@ impl Saver {
                 theirs.push((path.to_string(), now));
             }
         }
+        let lists: BTreeSet<&str> =
+            waiting.writes().iter().filter(|w| is_record(w)).flat_map(|w| &w.files).filter(|f| whole(f).is_none()).map(FileOp::path).collect();
         let mut s = self.state();
+        for path in lists.into_iter().filter(|p| broken || s.outside.contains_key(*p)) {
+            theirs.extend(txn::Plan::read(&ws.root, path).ok().map(|now| (path.to_string(), now)));
+        }
         if theirs.is_empty() && s.outside.is_empty() {
             return;
         }
@@ -844,7 +869,7 @@ impl Saver {
     fn round(&self, ws: &Workspace) {
         if !self.state().outside.is_empty() {
             // they may have gone on, or it was seogo's own save half way
-            self.look_outside(ws);
+            self.look_outside(ws, false);
         }
         let (outside, all) = {
             let mut s = self.state();
@@ -871,14 +896,19 @@ impl Saver {
         let groups = {
             let s = self.state();
             let now = Instant::now();
-            let mut g = groups(&waiting);
-            g.retain(|g| s.trouble.get(&g[0].op).is_none_or(|t| t.next <= now));
-            if let Some(only) = only {
-                g.retain(|g| g.iter().flat_map(|w| &w.files).any(|f| whole(f).is_some() && only.contains_key(f.path())));
-            }
-            g
+            let (records, mut others): (Vec<Group>, Vec<Group>) = groups(&waiting).into_iter().partition(|g| g.iter().any(|w| is_record(w)));
+            let due = |g: &Group| {
+                s.trouble.get(&g[0].op).is_none_or(|t| t.next <= now)
+                    && only.is_none_or(|only| g.iter().flat_map(|w| &w.files).any(|f| only.contains_key(f.path())))
+            };
+            // a rule may be about several nodes (a team has one lead): what
+            // was right with all of them need not be with some
+            let first = if records.iter().any(due) { records } else { Vec::new() };
+            others.retain(due);
+            (first, others)
         };
-        if only.is_some() && groups.is_empty() {
+        let (records, groups) = groups;
+        if only.is_some() && groups.is_empty() && records.is_empty() {
             return true;
         }
         // after a kill, or when the log could not take the note: these are in the files
@@ -887,17 +917,17 @@ impl Saver {
             Err(Failed::Git(e)) => return self.trouble(&[], e, true),
             Err(Failed::All(e) | Failed::These(e)) => return self.trouble(&[], e, false),
         };
-        let mut batch: Vec<Group> = Vec::new();
-        let mut files = 0;
-        let mut groups = groups.into_iter().peekable();
-        while let Some(g) = groups.next() {
-            files += g.iter().map(|w| w.files.len()).sum::<usize>();
-            batch.push(g);
-            if files < BATCH && groups.peek().is_some() {
-                continue;
+        let mut batches = vec![records];
+        let mut files = BATCH;
+        for g in groups {
+            if files >= BATCH {
+                batches.push(Vec::new());
+                files = 0;
             }
-            files = 0;
-            let batch = std::mem::take(&mut batch);
+            files += g.iter().map(|w| w.files.len()).sum::<usize>();
+            batches.last_mut().expect("there is one").push(g);
+        }
+        for batch in batches.into_iter().filter(|b| !b.is_empty()) {
             let r = match self.save(ws, &batch, &saved) {
                 // find out which one it is, and save the others
                 Err(Failed::These(_)) if batch.len() > 1 => batch.iter().try_for_each(|g| match self.save(ws, std::slice::from_ref(g), &saved) {
@@ -991,7 +1021,7 @@ impl Saver {
         let protected = crate::write::protected_paths(ws, &cfg);
         let mut done: Vec<Arc<Accept>> = Vec::new();
         let mut plan = Draft::new(root, &cfg);
-        let (mut fit, mut apart) = (HashSet::new(), Vec::new());
+        let (mut fits, mut apart) = (Vec::new(), Vec::new());
         for g in batch {
             let (old, new): (Vec<_>, Vec<_>) = g.iter().cloned().partition(|w| saved.contains(&w.op));
             if !old.is_empty() {
@@ -1007,12 +1037,15 @@ impl Saver {
                 done.extend(old);
             }
             match plan.fits(&new).map_err(Failed::These)? {
-                true => fit.extend(new.iter().map(|w| w.op.clone())),
+                true => fits.push(new),
                 false => apart.push(new),
             }
         }
-        // in the order they were answered: so are the lines they add to a list
-        let fit: Vec<_> = ws.waiting().writes().iter().filter(|w| fit.contains(&w.op)).cloned().collect();
+        if fits.iter().flatten().any(|w| is_record(w)) {
+            let known = batch.iter().flatten().map(|w| &w.op).chain(saved).cloned().collect();
+            apart.extend(self.unsound(ws, &cfg, &mut fits, &known)?);
+        }
+        let fit = in_order(ws, &fits);
         plan.add(&fit).map_err(Failed::These)?;
         done.extend(fit);
         if plan.index_of.is_some() {
@@ -1027,11 +1060,9 @@ impl Saver {
                 all.iter_mut().for_each(|e| e["txn"] = json!(stamp));
                 all
             };
-            for (path, (_, after)) in &plan.files {
-                let of: HashSet<String> =
-                    done.iter().filter(|w| w.files.iter().any(|f| matches!(f, FileOp::Line { path: p, .. } if p == path))).map(|w| w.op.clone()).collect();
-                if let Some(t) = after.clone().filter(|_| !of.is_empty()) {
-                    ws.saving_list(path, t, of);
+            for (path, of) in lists_of(&ws.waiting(), &done.iter().map(|w| w.op.clone()).collect()) {
+                if let Some((_, Some(t))) = plan.files.get(&path) {
+                    ws.saving_list(&path, t.clone(), of);
                 }
             }
             plan.plan().apply_noted(&ctx, true, entries, || Ok(())).map_err(Failed::These)?;
@@ -1045,6 +1076,52 @@ impl Saver {
             self.finish(ws, &g, Some(archive))?;
         }
         Ok(())
+    }
+
+    /// Take out the writes with which the workspace, as its files are now, would
+    /// have a new error: somebody added the same id, or changed what a rule is about.
+    /// `known`: the writes this round tries, and those that are in the files.
+    fn unsound(&self, ws: &Workspace, cfg: &Arc<crate::config::Config>, fits: &mut Vec<Group>, known: &HashSet<String>) -> Result<Vec<Group>, Failed> {
+        // files that do not load say nothing about what seogo adds
+        let Ok(now) = ws.as_saved(cfg) else { return Ok(Vec::new()) };
+        let sound = |groups: &[Group]| -> Result<bool, Failed> {
+            let mut d = Draft::new(&ws.root, cfg);
+            groups.iter().try_for_each(|g| d.fits(g).map(drop)).map_err(Failed::These)?;
+            d.add(&in_order(ws, groups)).map_err(Failed::These)?;
+            let files = d.files.into_iter().map(|(p, (_, after))| (p, after)).collect();
+            Ok(ws.with_files(&now, files).is_ok_and(|s| s.graph.load_errors.iter().all(|e| now.graph.load_errors.contains(e))))
+        };
+        if sound(fits)? {
+            return Ok(Vec::new());
+        }
+        if ws.waiting().writes().iter().any(|w| is_record(w) && !known.contains(&w.op)) {
+            return Err(Failed::These("it depends on other answered writes that are not in the files yet".into()));
+        }
+        // one may need another that comes later: try again as long as it helps
+        let (mut good, mut left) = (Vec::new(), std::mem::take(fits));
+        loop {
+            let before = left.len();
+            let mut parts = vec![std::mem::take(&mut left)];
+            while let Some(mut part) = parts.pop() {
+                let n = good.len();
+                good.extend(part.iter().cloned());
+                if sound(&good)? {
+                    continue;
+                }
+                good.truncate(n);
+                if part.len() == 1 {
+                    left.append(&mut part);
+                } else {
+                    let second = part.split_off(part.len() / 2);
+                    parts.extend([second, part]);
+                }
+            }
+            if left.is_empty() || left.len() == before {
+                break;
+            }
+        }
+        *fits = good;
+        Ok(left)
     }
 
     /// The wiki index as the pages are when this transaction is over: those of
@@ -1286,6 +1363,19 @@ enum Failed {
     Git(String),
 }
 
+/// A write of a node or a resource: what it may do rests on rules about all of
+/// them.
+fn is_record(w: &Accept) -> bool {
+    w.tool.starts_with("node_") || w.tool.starts_with("resource_")
+}
+
+/// These writes in the order they were answered: so are the lines they add to a
+/// list.
+fn in_order(ws: &Workspace, groups: &[Group]) -> Vec<Arc<Accept>> {
+    let ops: HashSet<&str> = groups.iter().flatten().map(|w| w.op.as_str()).collect();
+    ws.waiting().writes().iter().filter(|w| ops.contains(w.op.as_str())).cloned().collect()
+}
+
 /// Writes that change the same files, oldest first: saved together or not.
 type Group = Vec<Arc<Accept>>;
 
@@ -1331,6 +1421,17 @@ fn groups(waiting: &Waiting) -> Vec<Group> {
     let at: HashMap<&str, usize> = waiting.writes().iter().enumerate().map(|(i, w)| (w.op.as_str(), i)).collect();
     let mut out: Vec<Group> = groups.into_iter().flatten().collect();
     out.iter_mut().for_each(|g| g.sort_by_key(|w| at[w.op.as_str()]));
+    out
+}
+
+/// The lists that some of these writes add lines to: (path, those writes).
+fn lists_of(waiting: &Waiting, ops: &HashSet<String>) -> BTreeMap<String, HashSet<String>> {
+    let mut out: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+    for w in waiting.writes().iter().filter(|w| ops.contains(&w.op)) {
+        for f in w.files.iter().filter(|f| matches!(f, FileOp::Line { .. })) {
+            out.entry(f.path().into()).or_default().insert(w.op.clone());
+        }
+    }
     out
 }
 
@@ -1517,8 +1618,9 @@ impl<'a> Draft<'a> {
 /// file since: a person who brings back old content on purpose keeps it.
 /// `booted`: when the PC started, in seconds since 1970 (None: such a thing
 /// does not happen here).
-/// They wait again, without the lines they added to lists: those may be there.
-fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>) -> HashSet<String> {
+/// They wait again, without the lines they added to lists, unless the list too
+/// is what it was: `audit` says what each write found and left there.
+fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>, audit: &str) -> HashSet<String> {
     let Some(booted) = booted else { return HashSet::new() };
     let mut steps: BTreeMap<&str, Vec<Step>> = BTreeMap::new();
     for (i, w) in c.writes.iter().enumerate() {
@@ -1526,7 +1628,16 @@ fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>) -> 
             steps.entry(path).or_default().push((i, before, after));
         }
     }
+    // not since: it was put back when the power came again
+    let undone = |path: &str, saved: i64| {
+        let p = root.join(path);
+        // of a file that is not there, its folder tells
+        let changed = std::fs::metadata(&p).or_else(|_| p.parent().map_or(Err(std::io::ErrorKind::NotFound.into()), std::fs::metadata));
+        let changed = changed.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        booted > saved && changed.is_some_and(|c| c <= saved)
+    };
     let mut lost = HashSet::new();
+    let mut lines = lost_lines(root, c, audit, undone);
     for (path, steps) in steps {
         let done = |i: &usize| c.writes[*i].done.as_ref().filter(|d| d.archive.is_none()).and_then(|d| util::rfc3339_secs(&d.at));
         let Some((_, _, after)) = steps.iter().rfind(|(i, ..)| done(i).is_some()) else { continue };
@@ -1536,18 +1647,104 @@ fn lost_by_power_failure(root: &Path, c: &mut Contents, booted: Option<i64>) -> 
         }
         let Some(k) = steps.iter().rposition(|(i, before, _)| done(i).is_some() && now.as_deref() == before.map(str::as_bytes)) else { continue };
         let saved = done(&steps[k].0).unwrap_or_default();
-        // of a file that is not there, its folder tells
-        let p = root.join(path);
-        let changed = std::fs::metadata(&p).or_else(|_| p.parent().map_or(Err(std::io::ErrorKind::NotFound.into()), std::fs::metadata));
-        let changed = changed.and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
-        if booted > saved && changed.is_some_and(|c| c <= saved) {
+        if undone(path, saved) {
             lost.extend(steps[k..].iter().map(|(i, ..)| *i).filter(|i| done(i).is_some()));
         }
     }
-    let ops = lost.iter().map(|i| c.writes[*i].write.op.clone()).collect();
-    for i in lost {
-        c.writes[i].done = None;
-        c.writes[i].write.files.retain(|f| !matches!(f, FileOp::Line { .. }));
+    let mut ops = HashSet::new();
+    for i in lost.iter().copied().chain(lines.keys().copied().filter(|i| !lost.contains(i)).collect::<Vec<_>>()) {
+        let its = lines.remove(&i).unwrap_or_default();
+        let w = &mut c.writes[i];
+        w.done = None;
+        w.write.files.retain(|f| if matches!(f, FileOp::Line { .. }) { its.contains(f.path()) } else { lost.contains(&i) });
+        ops.insert(w.write.op.clone());
     }
     ops
+}
+
+/// The same for lines added to lists: (write, lists that lost its line).
+fn lost_lines(root: &Path, c: &Contents, audit: &str, undone: impl Fn(&str, i64) -> bool) -> HashMap<usize, HashSet<String>> {
+    let mut lists: BTreeMap<&str, Vec<(usize, i64)>> = BTreeMap::new();
+    for (i, w) in c.writes.iter().enumerate() {
+        let Some(at) = w.done.as_ref().filter(|d| d.archive.is_none()).and_then(|d| util::rfc3339_secs(&d.at)) else { continue };
+        for f in w.write.files.iter().filter(|f| matches!(f, FileOp::Line { .. })) {
+            lists.entry(f.path()).or_default().push((i, at));
+        }
+    }
+    let mut lost: HashMap<usize, HashSet<String>> = HashMap::new();
+    if lists.is_empty() {
+        return lost;
+    }
+    let entries: Vec<Value> = audit.lines().filter(|l| l.contains("\"op\":")).filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let of: HashMap<&str, &Value> = entries.iter().filter_map(|e| Some((e["op"].as_str()?, e))).collect();
+    for (path, writes) in lists {
+        let Ok(now) = txn::Plan::read(root, path) else { continue };
+        let now = json!(now.map(|t| txn::sha256(&t)));
+        let hash = |i: usize, when: &str| {
+            let files = of.get(c.writes[i].write.op.as_str()).and_then(|e| e["files"].as_array());
+            files.into_iter().flatten().find(|f| f["path"] == path).map(|f| f[when].clone())
+        };
+        if writes.last().and_then(|(i, _)| hash(*i, "after")).is_none_or(|h| h == now) {
+            continue;
+        }
+        if let Some(k) = writes.iter().rposition(|(i, _)| hash(*i, "before").is_some_and(|h| h == now))
+            && undone(path, writes[k].1)
+        {
+            writes[k..].iter().for_each(|(i, _)| _ = lost.entry(*i).or_default().insert(path.into()));
+        }
+    }
+    lost
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accept_log::{Done, Logged};
+
+    /// Two saved writes, each with a line for a list and a file. `path`: what
+    /// that says now; the list says what it did after `n` of them.
+    fn after(file: &str, n: usize) -> (HashSet<String>, Vec<Accept>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.md"), file).unwrap();
+        let list = |n: usize| "x\n".to_string() + &"y\n".repeat(n);
+        std::fs::write(root.join("list"), list(n)).unwrap();
+        let now = util::now_secs();
+        let at = |s: i64| util::rfc3339((now + s) * 1000);
+        let mut c = Contents::default();
+        let mut audit = String::new();
+        for i in 0..2 {
+            let files = vec![
+                FileOp::Put { path: "a.md".into(), before: Some(i.to_string()), after: (i + 1).to_string() },
+                FileOp::Line { path: "list".into(), line: "y".into(), replace: Vec::new() },
+            ];
+            let hash = |n| txn::sha256(list(n).as_bytes());
+            let entry = json!({"op": i.to_string(), "files": [{"path": "list", "before": hash(i), "after": hash(i + 1)}]});
+            audit += &format!("{entry}\n");
+            let write = Accept { op: i.to_string(), files, ..Default::default() };
+            c.writes.push(Logged { write, done: Some(Done { at: at(5), archive: None }) });
+        }
+        assert!(lost_by_power_failure(root, &mut c, Some(now + 1), &audit).is_empty(), "it did not start since");
+        let ops = lost_by_power_failure(root, &mut c, Some(now + 9), &audit);
+        (ops, c.writes.into_iter().filter(|w| w.done.is_none()).map(|w| w.write).collect())
+    }
+
+    #[test]
+    fn a_line_that_a_power_failure_took_waits_again() {
+        let paths = |w: &Accept| w.files.iter().map(|f| f.path().to_string()).collect::<Vec<_>>();
+        assert!(after("2", 2).0.is_empty());
+        // identical lines: how many there are tells nothing, what the list was does
+        let (ops, left) = after("2", 1);
+        assert_eq!((ops.len(), left.len(), paths(&left[0])), (1, 1, vec!["list".into()]));
+        assert_eq!(left[0].op, "1");
+        let (ops, left) = after("2", 0);
+        assert_eq!((ops.len(), left.len()), (2, 2));
+        // the file is gone back, the list is not: no second line
+        let (_, left) = after("1", 2);
+        assert_eq!((left.len(), paths(&left[0])), (1, vec!["a.md".into()]));
+        let (_, left) = after("0", 1);
+        assert_eq!((paths(&left[0]), paths(&left[1])), (vec!["a.md".into()], vec!["a.md".into(), "list".into()]));
+        // somebody else wrote it since
+        assert!(after("2", 7).0.is_empty());
+    }
 }

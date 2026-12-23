@@ -55,7 +55,7 @@ pub enum Entry {
 
 /// One accepted write: all that is needed to save it, to answer it again and
 /// to name it in the audit log. It never holds a room token or a confirm code.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Accept {
     /// Number seogo gives every write ([`util::ulid`]).

@@ -134,11 +134,18 @@ impl Workspace {
     }
 
     fn refresh_locked(&self, seen: Option<Seen>) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+        let before = self.saver().and_then(|_| self.loaded());
         // the check and the reload look at each file once
         let (r, looked) = inputs::look_once(|| self.refresh_looking(seen));
         self.looked.store(looked, Ordering::SeqCst);
-        if let (Ok((_, true)), Some(s)) = (&r, self.saver()) {
-            s.look_outside(self);
+        if let (Ok((now, true)), Some(s)) = (&r, self.saver()) {
+            // seogo's own writes were checked: they bring no new error
+            let broken = match (now, &before) {
+                (Ok(now), Some(Ok(before))) => now.graph.load_errors.iter().any(|e| !before.graph.load_errors.contains(e)),
+                (Ok(now), _) => !now.graph.load_errors.is_empty(),
+                (Err(_), _) => true,
+            };
+            s.look_outside(self, broken);
         }
         r
     }
@@ -499,6 +506,20 @@ impl Workspace {
     /// The transaction about to run adds the lines of these writes to a list.
     pub(crate) fn saving_list(&self, path: &str, text: Vec<u8>, ops: std::collections::HashSet<String>) {
         Arc::make_mut(&mut lock(&self.waiting)).saving(path, text, ops);
+    }
+
+    /// [`crate::util::read_text`], as everybody must see it.
+    pub(crate) fn read_text(&self, rel: &str) -> Result<String, String> {
+        let path = self.root.join(rel);
+        match self.waiting().has(rel).then(|| self.read_file(rel)).transpose()?.flatten() {
+            Some(t) => inputs::decode(&path, t),
+            None => crate::util::read_text(&path),
+        }
+    }
+
+    /// Whether there is such a file, as everybody must see it.
+    pub(crate) fn is_file(&self, rel: &str) -> bool {
+        if self.waiting().has(rel) { self.read_file(rel).is_ok_and(|t| t.is_some()) } else { self.root.join(rel).is_file() }
     }
 
     /// Whether there is such a file or folder, as everybody must see it.

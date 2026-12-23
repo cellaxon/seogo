@@ -114,9 +114,29 @@ Off unless this PC's local config says `[accept] mode = "async"`
 ([config.md](config.md#local-config)). Then the HTTP server may answer a write when it is in the
 *accept log*, on disk, and put it into the files later: after 10 minutes without a call, at the
 latest 30 minutes after it was answered, when it is asked to (`seogo flush`), and before a
-commit, a sync, a migration or its own end. So far the memory writes (`memory_add`, `memory_update`,
-`memory_forget`) and the wiki writes (`wiki_page_create`, `wiki_page_update`, `wiki_page_move`, `wiki_page_archive`,
-`wiki_ingest`) work this way; every other tool answers when its files are written.
+commit, a sync, a migration or its own end.
+
+`accepted`: the answer comes when the write is in the log. `saved`: it comes when the files are written, because the
+log takes only text, no big files, and nothing that is to be gone for good. A write that would be `accepted` is made at once and
+answered with `saved` too when the log cannot take it at the moment.
+
+| tool | answer |
+|---|---|
+| `memory_add`<br>`memory_update`<br>`memory_forget` | `accepted` |
+| `wiki_page_create`<br>`wiki_page_update`<br>`wiki_page_move`<br>`wiki_page_archive`<br>`wiki_ingest` | `accepted` |
+| `node_create`<br>`node_update`<br>`node_suspend`<br>`node_resume`<br>`node_end`<br>`node_restore` | `accepted` |
+| `node_end` (purge) | `saved` |
+| `resource_register` (a link)<br>`resource_register` (a text of up to 1 MiB) | `accepted` |
+| `resource_register` (another file) | `saved` |
+| `resource_update` (a text of up to 1 MiB, or only its description) | `accepted` |
+| `resource_update` (another file) | `saved` |
+| `resource_delete` | `accepted` |
+| `resource_delete` (purge) | `saved` |
+| `write_resolve` (`seogo` or `text`) | `accepted` |
+| `write_resolve` (`person`) | `saved` |
+
+A wiki page, a node document or a raw source over 1 MiB is `saved` like such a resource. A repeated write that changes
+nothing is `saved` when the file says so already, and `accepted` while the first one waits.
 
 - **The answer says it:** `status` is `accepted` (seogo has it for sure, the files follow), with `saved: false` and `op`,
   the name of the write in the audit log and in conflicts; or `saved`. `storage_warning` says that saving fails at the moment. Without the
@@ -150,11 +170,19 @@ commit, a sync, a migration or its own end. So far the memory writes (`memory_ad
   since. Nothing is deleted: the folder gets a `resolved.json` and is not mentioned any more.
 - **The wiki index and log** are written when the pages are saved, once for all of them: the index from the pages there are then,
   the log with one line per write in the order of the answers (more than 50 files at a time are saved in several steps, each in that
-  order). A write that is kept aside is in neither. After a kill between the files and the note that they are saved, `wiki/log` may show the lines of
-  those writes twice until the next server or command has looked, which it does first; the file has them once.
+  order). A write that is kept aside is in neither. After a kill between the files and the note that they are saved, a command
+  without the server may show those lines twice until the next server or `seogo flush` has looked; the file has them once.
+- **Nodes and resources:** an event of a node and a line of the resource registry are added to the end of the list as it is when they are
+  saved, so lines someone else added meanwhile stay. Writes of nodes and resources that wait are saved together, because a rule
+  may be about several of them (a team has one lead). When one does not go with what someone else added (the same number on two PCs, a second lead), theirs
+  stays and seogo's write is kept aside like any conflict; the others are saved. If the workspace has an error because of the two, this happens
+  a few seconds after the server notices it. New numbers go on from the highest one that was ever answered on this PC, also of a write that waits or
+  was kept aside. `write_resolve` can only close such a conflict (`keep: person`): make the write again if it is still wanted.
+- **A resource's file** may not be there while its write waits: `resource_get` and `resource_list` say so in `note`. Call
+  `workspace_flush` before opening it by its path.
 - **What is checked before the answer** is the same as without the setting, except that the workspace is not loaded once more
   with the new text when only wiki pages change: whatever a page says, the workspace loads. A page that is also a source of a node type is
-  still checked that way. A confirmation code stays valid when waiting writes are saved meanwhile, and works once, also after a kill.
+  still checked that way, and so is every write of a node or a resource. A confirmation code stays valid when waiting writes are saved meanwhile, and works once, also after a kill.
 - **What cannot be saved** (a locked file, a full disk) is tried again after 1, 2, 4 seconds and so on, at most a minute
   apart; other writes are saved meanwhile. `/health` (`writes`) and `seogo doctor` show it. `seogo commit` then
   commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo sync`
