@@ -396,15 +396,17 @@ fn flushes_of_others_do_not_keep_one_waiting() {
         s.accept(s.number(), write("2", vec![put("b.md", None, "b")])).unwrap();
         let patience = Duration::from_secs(3);
         let over = AtomicBool::new(false);
+        let (over, s, ws) = (&over, &s, &ws);
         std::thread::scope(|t| {
-            t.spawn(|| {
-                while !over.load(Ordering::SeqCst) {
-                    t.spawn(|| s.flush(&ws, patience));
+            let begun = Instant::now();
+            t.spawn(move || {
+                // not for ever: this test has to end when it fails
+                while !over.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(25) {
+                    t.spawn(move || s.flush(ws, patience));
                     std::thread::sleep(Duration::from_millis(200));
                 }
             });
-            let begun = Instant::now();
-            let r = s.flush(&ws, patience);
+            let r = s.flush(ws, patience);
             over.store(true, Ordering::SeqCst);
             assert!(r["ok"] == false && begun.elapsed() < Duration::from_secs(15), "{all} {:?} {r}", begun.elapsed());
         });
