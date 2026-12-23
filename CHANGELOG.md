@@ -2,7 +2,53 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.3.0 (2026-12-23)
+
+One writer at a time, writes that wait for less, and a nightly push that does not get stuck. The file formats of a
+workspace do not change.
+
+### Upgrading from 0.2.1
+
+- **Replace the command, the HTTP servers and the stdio servers together.** Install the new version and restart each
+  server right after it, one at a time. Until its server is restarted, `seogo call` writes end with `server_refused`,
+  `seogo memory add` queues the entry, and nothing is written. An old stdio server keeps writing by itself, without the
+  new rules: restart the agent sessions that started one. Step by step:
+  [release-checklist.md](docs/release-checklist.md#2-replace-the-version-on-a-pc).
+- Rooms reconnect once after the restart. New arguments and tools are seen only then.
+- With sqlite memory, decide **before the first `seogo commit` or `seogo sync`** whether memory may go into git
+  (see "Cannot be undone").
+- If a script or a bot runs `seogo sync`, let it report `dirty` (see "Breaking").
+- `seogo check` and `workspace_check` have new warnings: a source or a wiki that gave nothing, and a wiki folder in the
+  settings that does not exist. They do not change `ok` or the exit code; correct the setting, or create the folder.
+- New settings are optional. Add them to a shared workspace only when every PC has 0.3.0, and raise `min_seogo` to
+  `0.3.0` in the same commit: `warn_bytes`, `rules_on_demand` and `docs_on_demand` in `[[bundles]]` and
+  `[[bundles.cases]]`. `[requests]` is a setting of one PC. Without them there is nothing to change.
+- Going back to 0.2.1 has an order, and two things to look at first:
+  [compatibility.md](docs/compatibility.md#going-back-from-030-to-021).
+
+### Breaking
+
+- `seogo sync` ends with exit code 0 and `ok: true` when the only problem is that files have uncommitted changes seogo
+  did not write; before, it ended with 1 and pushed nothing. Change to make: read `dirty` to find such files.
+- `seogo commit` ends with exit code 1 when a git hook added other files to seogo's commit; before, it ended with 0.
+  Change to make: read the files the answer names, and take them out of the commit or push it yourself.
+- `seogo sync` ends with exit code 1 in three cases where it could end with 0 before: a commit of seogo holds files a
+  git hook added (it is not pushed); a merge, cherry-pick, revert or rebase is in progress (`in_progress`; `seogo commit`
+  ends with 1 too); seogo's own changes could not be committed. Change to make: read the error, and finish what git
+  has in progress.
+- A write that cannot get the writer lock ends with the code `not_accepted` after 5 seconds; before, with `busy` after
+  up to 30 seconds. Nothing was written in either case. Change to make: treat `not_accepted` like `busy` and send
+  the request again. `busy` still exists: another program has the file open.
+- `seogo call` and `seogo memory add` write through the running HTTP server. With a server of 0.2.1 or earlier a
+  `seogo call` write ends with `server_refused`. Change to make: restart the server with this version.
+- A write the workspace check refuses says `verification failed, nothing written` instead of `rolled back` and leaves
+  no audit entry. The code stays `check_failed`.
+
+### Cannot be undone
+
+- **sqlite memory only:** the first `seogo commit` or `seogo sync`, also a scheduled one, puts every memory entry,
+  archived ones too, into git as readable text. Once pushed, it stays in the history of every clone. To keep memory out of git, ignore
+  the folder (`/memory-export/`) in `.gitignore` before that.
 
 ### Files by path
 
@@ -34,7 +80,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - A file that somebody saves while seogo is about to replace it is compared once more right before it is
   replaced. The write then ends with `conflict` and is taken back completely; before, their text was lost. On
   Windows other programs cannot write into the file between this comparison and the replacement: they are told that
-  the file is in use (for about a millisecond). What gap is left is in [write-guarantees.md](docs/write-guarantees.md#what-is-not-guaranteed).
+  the file is in use (for about a millisecond). An editor that saves
+  by putting a new file in place of the old one can still slip in there. What gap is left is in [write-guarantees.md](docs/write-guarantees.md#what-is-not-guaranteed).
 
 ### `seogo call` without a server always leaves its line in the call log
 
