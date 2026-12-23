@@ -57,7 +57,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   are still uncommitted keep a page out; they are never part of seogo's commit, as before.
 - Fixed: files that a git hook added to seogo's commit were left behind in git's index. A new file showed as a
   staged deletion, and the next `git commit` of a person would have deleted it. The index now follows the commit for
-  these files too, except for what a person staged.
+  these files too, except for what a person staged, also when that is a folder where the commit has a file or
+  the other way round.
 - In the reflog seogo's commits are named `seogo-<id>: ...` instead of `commit: ...`.
 - The person's git settings (`log.showSignature`, output encoding, quoted file names) no longer change
   what seogo reads from git. With signed commits, `log.showSignature` and `color.ui = always`

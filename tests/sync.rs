@@ -795,7 +795,16 @@ fn the_index_follows_what_a_hook_added() {
                 std::fs::write(repo.join(p), t).unwrap();
             }
             std::fs::remove_file(repo.join("gone.md")).unwrap();
-            git(&repo, &["add", "n1.md", "staged.md"]);
+            // staged in a folder, or as a file, where the hook finds the other
+            std::fs::create_dir(repo.join("was-folder")).unwrap();
+            std::fs::write(repo.join("was-folder/in.md"), "staged\n").unwrap();
+            std::fs::write(repo.join("was-file"), "staged\n").unwrap();
+            git(&repo, &["add", "n1.md", "staged.md", "was-folder/in.md", "was-file"]);
+            std::fs::remove_dir_all(repo.join("was-folder")).unwrap();
+            std::fs::remove_file(repo.join("was-file")).unwrap();
+            std::fs::write(repo.join("was-folder"), "a file now\n").unwrap();
+            std::fs::create_dir_all(repo.join("was-file/sub")).unwrap();
+            std::fs::write(repo.join("was-file/sub/in.md"), "in a folder now\n").unwrap();
             git(&repo, &["rm", "-q", "--cached", "taken.md"]);
             for p in ["n1.md", "staged.md", "taken.md"] {
                 std::fs::write(repo.join(p), "in the work folder\n").unwrap();
@@ -814,7 +823,10 @@ fn the_index_follows_what_a_hook_added() {
                 assert!(in_head.contains(p), "{p}: {in_head}");
             }
             let staged = git(&repo, &["diff", "--cached", "--no-renames", "--name-status"]);
-            assert_eq!(staged, "M\tn1.md\nM\tstaged.md\nD\ttaken.md", "killed {killed}, {folder:?}");
+            assert_eq!(
+                staged, "M\tn1.md\nM\tstaged.md\nD\ttaken.md\nA\twas-file\nD\twas-file/sub/in.md\nD\twas-folder\nA\twas-folder/in.md",
+                "killed {killed}, {folder:?}"
+            );
             assert_eq!(git(&repo, &["show", ":staged.md"]), "staged");
             assert_eq!(git(&repo, &["show", ":n1.md"]), "staged");
         }
