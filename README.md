@@ -4,7 +4,7 @@
 
 **seogo is a shared library for a team of AI agents: it keeps rules, personas, memory and research as plain files and serves them, so every session starts from the same context and leaves behind what it learned.**
 
-> Status: pre-release (0.2). Interfaces may still change.
+> Status: pre-release (0.3). Interfaces may still change.
 
 ## Quick start
 
@@ -22,6 +22,9 @@ irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
 
 Or build from source: `cargo install --locked --path .`
 
+The macOS files are built for every release but **not tested**: the tests run on Windows and
+Linux only. If something fails on a Mac, please open an issue.
+
 Release files carry GitHub build attestations: `gh attestation verify <file> --repo github.com/cellaxon/seogo`.
 The installers check the binary against `SHA256SUMS`; to check the installer
 itself first, download it and verify it before running it:
@@ -31,23 +34,32 @@ curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.s
 gh attestation verify install.sh --repo github.com/cellaxon/seogo && sh install.sh
 ```
 
-**2. Describe your folder** (asks a few questions, writes `seogo.toml`; read-only by default)
+**2. Try the example team** (made-up people, two rooms, a few memories)
 
 ```sh
-cd my-notes
-seogo init
-seogo check                       # loads everything and runs the checks
+git clone --depth 1 https://github.com/cellaxon/seogo
+cp -r seogo/examples/team my-team
+cd my-team
+seogo check                       # "ok": true, 11 nodes, no warnings
+seogo search "event log"          # finds a memory of Ada
+seogo bundle session 01           # all a session in room 01 needs: rules, members, memories
 ```
 
-**3. Serve** — pick one
+The last text is what an agent gets from one call of the `context_bundle` tool
+(`name` = `session`, `id` = `01`). If `seogo check` reports an unknown setting, the
+example is newer than your seogo: clone with `--branch v<your version>`.
 
-* Shared HTTP server (one per workspace, many clients):
+**3. Serve** — in the workspace folder (`my-team`), pick one
+
+* Shared HTTP server (one per workspace, many clients), in its own terminal; Ctrl+C stops it:
 
   ```sh
   seogo serve --http              # 127.0.0.1 only
-  seogo token                     # prints http://127.0.0.1:47821/mcp/<token>
-  seogo service install           # prints the command that starts it at login
   ```
+
+  `seogo token` in another terminal prints its URL, `http://127.0.0.1:47891/mcp/<token>`
+  (47891 is the port of the example; `seogo init` proposes 47821). `seogo service install`
+  prints the command that starts the server at login.
 
 * stdio (the client starts seogo itself): `seogo --workspace <folder> serve`
 
@@ -68,15 +80,33 @@ VS Code, Claude Desktop, Orca: see [docs/clients](docs/clients/README.md) and th
 templates in [adapters/](adapters/). For example, Claude Code over HTTP:
 
 ```sh
-claude mcp add --scope project --transport http seogo "http://127.0.0.1:47821/mcp/\${SEOGO_TOKEN}"
+claude mcp add --scope project --transport http seogo "http://127.0.0.1:47891/mcp/\${SEOGO_TOKEN}"
 ```
+
+Then ask the agent to call `context_bundle` with name `session` and id `01`.
 
 Any client can also get the session context without MCP: `seogo bundle` prints
 it (from the running server, or straight from the files) — ideal for a
 session-start hook. A project's room and workspace go in
 [`.seogo/client.toml`](docs/clients/client-toml.md).
 
-**5. Tell the agents** — add `[agents]` to `.seogo/setup.toml` and run
+**5. Use your own folder** (`seogo init` asks a few questions and writes `seogo.toml`;
+read-only by default)
+
+```sh
+cd my-notes
+seogo init
+seogo check                       # loads everything and runs the checks
+```
+
+The config says which files are read. `init` writes one of three layouts: `notes` reads
+`notes/**/*.md`, `personas` reads the folders `people/*`, `wiki` reads `wiki/**/*.md`. If your
+files are elsewhere, change `pattern` (for a wiki, `pages`) in `seogo.toml`; `seogo check` warns
+about every type for which it read nothing and says where it looked. `init` defines no
+bundle: take the `[[bundles]]` of [examples/team](examples/team/seogo.toml) as a start
+([reference](docs/config.md#bundles)).
+
+**6. Tell the agents** — add `[agents]` to `.seogo/setup.toml` and run
 `seogo setup --apply`: the workspace's `AGENTS.md` gets seogo's rules for every
 agent (preparing a room, tools and write rights, approvals, server failures,
 memory), and later versions update the sections nobody edited. `seogo doctor`
@@ -88,17 +118,19 @@ agents fetch exactly the context they need in one call. The files stay the sourc
 ## What it does
 
 - **Context bundles** — one tool call returns everything a session needs: the rules of a room,
-  its active members, their persona docs and recent memories, validated against the source of
-  truth so stale context is refused instead of served.
+  its active members, their persona docs and recent memories, read from the files as they are
+  now. If files that must agree do not (a room's member table and the roster), the bundle is
+  refused instead of served.
 - **Multi-persona management** — personas with identity, voice, memory, groups, relations,
-  resources and lifecycle states (active, dormant, left, returned); roster changes as an
+  resources and lifecycle states (active, dormant, left; who left can return); roster changes as an
   append-only event log; templates for new personas; batch lookups.
-- **LLM wiki** — ingest raw sources, let the model write interlinked pages with `[[links]]`,
-  keep an index and a log automatically, and lint for broken links, orphans, stale pages,
-  unsourced claims and contradictions. Per-folder areas make a folder read-only or give it its
-  own lint rules; page edits can check a content hash so a concurrent edit is never overwritten.
-- **Memory store** — dated one-line facts owned by personas, auto-recorded and periodically
-  consolidated. Two interchangeable backends: Markdown (git-reviewable) or SQLite (FTS5), with
+- **LLM wiki** — ingest raw sources, let the model write interlinked pages with `[[links]]`;
+  the wiki tools keep an index and a log, and a lint lists broken links, orphans, stale pages,
+  numbers without a source and claims that may contradict each other. Per-folder areas make a
+  folder read-only or give it its own lint rules; page edits can check a content hash so a concurrent edit is never overwritten.
+- **Memory store** — dated one-line facts owned by personas, which agents add with a tool call.
+  `seogo memory review` lists what is new, expired or repeated; seogo never merges or rewrites
+  entries by itself. Two interchangeable backends: Markdown (git-reviewable) or SQLite (FTS5), with
   lossless migration in both directions. A SQLite store travels through git too: `seogo commit`
   and `seogo sync` export it as entry files, and a clone rebuilds the database from them. The first commit
   puts every entry into git; ignore the export folder in `.gitignore` to keep memory out.
@@ -108,10 +140,10 @@ agents fetch exactly the context they need in one call. The files stay the sourc
 - **Configuration, not code** — node types, folder layout, relations, checks, bundles and
   templates are defined in `seogo.toml`.
 - **Local and private** — one shared server per workspace on `127.0.0.1` (Streamable HTTP) or
-  stdio; no outbound network. Git runs only in `seogo commit` (by hand, from an OS scheduler,
-  or from the opt-in built-in daily schedule) and `seogo sync` (by hand; pushes only when
-  confirmed, never tags); notification hooks are opt-in commands
-  from a per-PC file outside the workspace, never from the repository.
+  stdio; the server makes no outbound connections. Commits are made only by `seogo commit` (by
+  hand, from an OS scheduler, or from the opt-in built-in daily schedule) and by `seogo sync` (by
+  hand), which also fetches, rebases and, only when confirmed, pushes (never tags); notification
+  hooks are opt-in commands from a per-PC file outside the workspace, never from the repository.
 - **Client-neutral** — the core knows no client; integrations are templates in `adapters/`.
 
 ## Commands
