@@ -458,33 +458,40 @@ fn an_entry_added_during_a_migrate_is_not_lost() {
 /// A lock that was let go must not live on in it.
 #[cfg(unix)]
 #[test]
-fn a_lock_ends_when_it_is_let_go_also_while_children_start() {
+fn a_lock_ends_when_it_is_let_go_also_while_a_child_starts() {
     use seogo::{memory, txn, writer};
+    use std::io::Read as _;
+    use std::os::unix::process::CommandExt as _;
     let d = tempfile::tempdir().unwrap();
     let (root, file) = (d.path(), d.path().join("a.lock"));
-    let until = Instant::now() + Duration::from_secs(1);
-    let late = std::thread::scope(|s| {
-        for _ in 0..4 {
-            s.spawn(|| {
-                while Instant::now() < until {
-                    let _ = Command::new("true").status();
-                }
-            });
-        }
-        // (how often the lock was not free right after it was let go)
-        let mut late = [0; 4];
-        while Instant::now() < until {
-            drop(txn::lock_file(&file, Duration::from_secs(5)).unwrap());
-            late[0] += txn::lock_file(&file, Duration::ZERO).is_err() as u32;
-            drop(writer::hold(root, Duration::from_secs(5)).unwrap());
-            late[1] += writer::hold(root, Duration::ZERO).is_err() as u32;
-            drop(memory::hold_presence("markdown", root).unwrap());
-            let mine = memory::exclusive_presence("markdown", root);
-            late[2] += mine.is_err() as u32;
-            drop(mine);
-            late[3] += memory::exclusive_presence("markdown", root).is_err() as u32;
-        }
-        late
-    });
-    assert_eq!(late, [0; 4], "file, writer, presence of a server, presence of a migrate");
+    let (server, other) = (root.join("server"), root.join("other"));
+    let long = Duration::from_secs(5);
+    let locks = (
+        txn::lock_file(&file, long).unwrap(),
+        writer::hold(root, long).unwrap(),
+        memory::hold_presence("markdown", &server).unwrap(),
+        memory::exclusive_presence("markdown", &other).unwrap(),
+    );
+    let (mut forked, tell) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut slow = Command::new("true");
+    // SAFETY: between fork and exec only a write to an open socket and a sleep
+    unsafe {
+        slow.pre_exec(move || {
+            (&tell).write_all(b"x")?;
+            std::thread::sleep(Duration::from_secs(1));
+            Ok(())
+        })
+    };
+    let child = std::thread::spawn(move || slow.status().unwrap());
+    forked.read_exact(&mut [0]).unwrap();
+    drop(locks);
+    let free = [
+        txn::lock_file(&file, Duration::ZERO).is_ok(),
+        writer::hold(root, Duration::ZERO).is_ok(),
+        memory::exclusive_presence("markdown", &server).is_ok(),
+        memory::exclusive_presence("markdown", &other).is_ok(),
+    ];
+    assert!(!child.is_finished(), "the child started too soon to show anything");
+    assert_eq!(free, [true; 4], "file, writer, presence of a server, presence of a migrate");
+    assert!(child.join().unwrap().success());
 }
