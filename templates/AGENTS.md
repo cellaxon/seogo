@@ -50,13 +50,16 @@ the ways described below.
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->
 
-<!-- seogo:agents begin id=tools v=3 -->
+<!-- seogo:agents begin id=tools v=4 -->
 ## seogo tools and write rights {#seogo-tools}
 
 - **Read**: `workspace_ping` (is the server up; loads nothing),
   `workspace_types` (types, relations, bundles), `node_get` (one node by
   `id`, several by `ids`), `node_query`, `node_search`,
   `node_related`, `context_bundle`, `workspace_check`.
+- **Files** (only where the workspace opens folders): `file_read` (whole files,
+  lines, one section or the headings, by path) to look something up. Read a
+  file you are going to edit with your own tool.
 - **Memory**: `memory_add`, `memory_update`, `memory_forget`, `memory_list`,
   `memory_search`.
 - **People and other nodes**: `node_create`, `node_update` (`replace=true`

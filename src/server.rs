@@ -9,7 +9,7 @@
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::store::Workspace;
-use crate::{tools, wiki, write};
+use crate::{files, tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -978,6 +978,7 @@ impl Seogo {
             "resource" => cfg.resources.is_some() && (!write_tool || cfg.write.enabled),
             "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (w.any_writable() && cfg.write.enabled)),
             "node" => !write_tool || cfg.write.enabled,
+            "file" => cfg.files.as_ref().is_some_and(|f| !f.roots.is_empty()),
             _ => true,
         };
         if !configured {
@@ -1073,6 +1074,15 @@ impl Seogo {
         let v = tools::get_many(&self.ws, &r.ids, r.ty.as_deref(), r.filter.as_ref(), &r.fields, &r.docs, offset.saturating_add(limit).saturating_add(1))
             .map_err(fail_lookup)?;
         ok(page_list(v, "nodes", offset, limit, max, "node_get"))
+    }
+
+    #[tool(
+        description = "Read workspace files by path (to look something up; to edit a file, read it with your own tool): whole, some lines, one section, or the headings. Long texts come in parts.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn file_read(&self, Parameters(r): Parameters<files::FileReadReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        ok(files::read(&self.ws, &r, DEFAULT_MAX_BYTES).map_err(|e| e.to_string())?)
     }
 
     #[tool(description = "Nodes of a type matching a filter.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
@@ -1623,6 +1633,8 @@ impl Seogo {
             Err(e) => return Ok(tool_error(&e)),
         };
         let read_only = self.tool_router.get(&name).and_then(|t| t.annotations.as_ref()).and_then(|a| a.read_only_hint) == Some(true);
+        // these read the files as they are now: no change waits for them
+        let on_disk = name.starts_with("file_");
         let read_bound = bound.clone();
         if let Some((room, token)) = bound
             && !read_only
@@ -1659,7 +1671,7 @@ impl Seogo {
             let who = read_bound.map(|(room, token)| Who { room: Some(room), room_token: Some(token), actor: None });
             READ_WHO.with(|w| *w.borrow_mut() = who);
             // a lookup may run again, see below
-            let again = read_only.then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
+            let again = (read_only && !on_disk).then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
             let r = match worker_gate {
                 Some(g) => crate::accept::within(g, || this.write_once(request, context, &handle)),
                 None => handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context))),
@@ -1703,7 +1715,7 @@ impl Seogo {
                 let text = res.content[0].as_text().map(|t| t.text.clone()).unwrap_or_default();
                 Ok(tool_error(&format!("invalid arguments: {}", text.trim_start_matches("failed to deserialize parameters:").trim())))
             }
-            Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if read_only || is_not_found_result(&res) => {
+            Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if !on_disk && (read_only || is_not_found_result(&res)) => {
                 Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res)))
             }
             Ok(r) => r,

@@ -10,6 +10,7 @@ pub mod calllog;
 pub mod client;
 pub mod commit;
 pub mod config;
+pub mod files;
 pub mod filter;
 mod git;
 pub mod gitfiles;

@@ -539,6 +539,20 @@ refuses read-only areas, rewrites the wiki and Markdown links that reach
 the page (and the moved page's own relative links), regenerates the index
 and logs `move ... from <old path> (by <actor>, room <room>)`.
 
+### `[files]`
+
+Folders whose files agents may read by path with `file_read`. Without it the tool is not listed.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `roots` | array of folders | `[]` | Open folders, relative to the workspace, e.g. `["docs", "wiki"]`. No glob, not the workspace itself. A root may lie in a folder that `settings.exclude` names; below a root those names stay closed. |
+| `exclude` | array of folders | `[]` | Folders inside the roots that stay closed. |
+
+Never read, whatever the settings say: links; `.git`, `.seogo`, `.ssh`, `.aws`, `.gnupg`, `secrets`,
+`.secrets` and `credentials` folders; `.env*`, key files (`*.pem`, `*.key`, `*.pfx`, `id_rsa*`, ...),
+`rooms.toml`, and files with `token`, `credential`, `secret` or `password` in their name unless they are
+documents (`.md`, `.rst`, `.adoc`, `.html`). Texts over 16 MiB are not read.
+
 ### `[server]`
 
 | key | type | default | meaning |

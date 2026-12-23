@@ -516,6 +516,24 @@ in `adapters/`).
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
   `resource_get`/`resource_list`, `present: false` in `node_get`/`node_query`.
 
+### 2.13 Files by path
+
+`file_read` gives an agent a file, some lines of it, one section, its headings, or several files in one
+call. It is for looking something up; a client's own tool still has to read a file before the client
+edits it. It works only on the folders in `[files] roots`; by default none is open and the tool is not
+listed ([config.md](config.md#files)).
+
+Every call reads the disk and nothing is kept in memory: the operating system already keeps files that
+were read, and answers from memory would have to be checked against the disk anyway. Several files are
+read at the same time, which a hard disk serves many times faster than one after another.
+
+Paths are workspace-relative; links are not followed; a closed path gets the same answer whether or not
+there is such a file. Texts are UTF-8, or UTF-16 with a byte order mark, and come with `\n` newlines. A
+line that looks like a secret (`settings.secret_builtin`, `secret_patterns`) is replaced by a note and
+counted in `hidden_lines`. This prevents accidents; it is no boundary against somebody who hides
+a secret on purpose. The `types` of a role do not apply: an open folder is open to every
+role that may read.
+
 ## 3. Context layer
 
 **bundle(name, target, people?, include?)** returns one Markdown text with everything a
@@ -612,6 +630,7 @@ or writes the connection's room may not do, are not listed.
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
 | `context_bundle` | `name, id, ids?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
+| `file_read` | `paths, lines? or section? or toc?, offset?, max_bytes?` | texts of files in the open folders (2.13); what is no text by its absolute path | |
 | `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |
 | `memory_update` | `id, text` | new entry + archived old (append mode) | yes |
 | `memory_forget` | `id, reason` | archived entry | yes |

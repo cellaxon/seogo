@@ -79,6 +79,8 @@ Added after 0.2.1 (0.2.1 refuses them):
 | `request_id` | MCP tool argument of every write tool | n/a |
 | `warn_bytes`, `rules_on_demand`, `docs_on_demand` in `[[bundles]]` / `[[bundles.cases]]` | `seogo.toml` | yes |
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
+| `[files]` | `seogo.toml` | yes |
+| `file_read` | MCP tool | n/a |
 | `[requests]` | local config (per PC, outside the workspace) | no |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their

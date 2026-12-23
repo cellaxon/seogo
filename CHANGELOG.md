@@ -4,6 +4,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### Files by path
+
+- New tool `file_read`: files of the workspace, some lines, one section, or the headings, and up to 20 files in one call.
+  It is listed only when `[files] roots` in `seogo.toml` opens folders; by default none is open. See
+  [config.md](docs/config.md#files).
+
 ### A file that is open in another program no longer stops every write
 
 - On Windows, a file that another program had open for a moment while seogo replaced it left a failed rollback,

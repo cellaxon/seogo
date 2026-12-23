@@ -38,6 +38,8 @@ pub struct Config {
     #[serde(default)]
     pub wiki: Option<WikiConfig>,
     #[serde(default)]
+    pub files: Option<FilesConfig>,
+    #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
     pub commit: CommitConfig,
@@ -333,6 +335,19 @@ fn default_stale() -> u64 {
 }
 fn default_page_type() -> String {
     "page".into()
+}
+
+/// Folders agents may read files from by path ([`crate::files`]).
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct FilesConfig {
+    /// Open folders, workspace-relative. Empty (default) = no file tool. They
+    /// go before `settings.exclude`: a root may lie in a folder named there.
+    #[serde(default)]
+    pub roots: Vec<String>,
+    /// Folders inside the roots that stay closed.
+    #[serde(default)]
+    pub exclude: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -1259,6 +1274,9 @@ impl Config {
             .collect();
         if let Some(w) = &self.wiki {
             w.validate()?;
+        }
+        if let Some(f) = &self.files {
+            crate::files::validate(f)?;
         }
         crate::perms::validate(&self.permissions, &all)?;
         crate::bundle::check_wrap(&self.bundles)?;
