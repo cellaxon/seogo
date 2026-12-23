@@ -1127,8 +1127,8 @@ impl Saver {
     /// have a new error: somebody added the same id, or changed what a rule is about.
     /// `known`: the writes this round tries, and those that are in the files.
     fn unsound(&self, ws: &Workspace, cfg: &Arc<crate::config::Config>, fits: &mut Vec<Group>, known: &HashSet<String>) -> Result<Vec<Group>, Failed> {
-        // files that do not load say nothing about what seogo adds
-        let Ok(now) = ws.as_saved(cfg) else { return Ok(Vec::new()) };
+        // files that do not load do not say whether this goes with them
+        let now = ws.as_saved(cfg).map_err(|e| Failed::These(format!("nodes and resources wait until the workspace can be loaded: {e}")))?;
         let sound = |groups: &[Group]| -> Result<bool, Failed> {
             let mut d = Draft::new(&ws.root, cfg);
             groups.iter().try_for_each(|g| d.fits(g).map(drop)).map_err(Failed::These)?;

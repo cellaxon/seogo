@@ -548,6 +548,31 @@ fn a_write_that_needs_one_that_is_held_up_waits_with_it() {
     assert_eq!((&f["ok"], &f["saved"], &f["conflicts"]), (&json!(true), &json!(2), &json!(0)), "{f}");
 }
 
+/// Nobody can tell then whether a number is taken: another PC may have used it.
+#[test]
+fn nodes_wait_as_long_as_the_workspace_cannot_be_loaded() {
+    let fx = fixture(false);
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    hire(&ws, "eve", "\u{1f989}").unwrap();
+    let theirs = json!({"date": "2026-01-05", "op": "hire", "id": "0005", "folder": "0005-ivy", "team": "02", "lead": false, "tag": "\u{1f99a} [Ops\u{b7}Eng] Ivy", "name": "Ivy"});
+    fx.write("people.jsonl", &format!("{}{theirs}\n", fx.read("people.jsonl")));
+    fx.write("people/0005-ivy/PROFILE.md", "# Ivy\n");
+    // a pull brought both, and one source is no text
+    let source = fx.root().join("rooms/01-dev.md");
+    let whole = std::fs::read(&source).unwrap();
+    std::fs::write(&source, [0xff, 0xfe, 0x00]).unwrap();
+    let f = s.flush(&ws, Duration::from_secs(3));
+    assert_eq!((&f["ok"], &f["left"], &f["conflicts"]), (&json!(false), &json!(1), &json!(0)), "{f}");
+    assert!(f["error"].as_str().unwrap().contains("cannot") || f["error"].as_str().unwrap().contains("wait until"), "{f}");
+    assert!(s.status(fx.root())["last_error"].as_str().unwrap().contains("wait until"));
+    assert_eq!(fx.read("people.jsonl").matches("\"0005\"").count(), 1);
+    std::fs::write(&source, whole).unwrap();
+    let f = s.flush(&ws, PATIENCE);
+    assert_eq!((&f["ok"], &f["conflicts"]), (&json!(true), &json!(1)), "{f}");
+    assert_eq!(fx.read("people.jsonl").matches("\"0005\"").count(), 1, "theirs stays");
+}
+
 /// While such an event waits nobody can read the workspace: it does not wait long.
 #[test]
 fn a_workspace_that_two_events_broke_is_whole_again_soon() {
