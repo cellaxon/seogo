@@ -4,7 +4,7 @@
 //! [`crate::commit`].
 
 use crate::child;
-use crate::{txn, util};
+use crate::txn;
 use std::path::Path;
 use std::time::Duration;
 
