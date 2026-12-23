@@ -432,7 +432,7 @@ impl Plan {
         // last moment to stop with nothing to take back. A write that is answered
         // already is tried again anyway
         let busy = if lasting { BUSY_LOCKED } else { BUSY };
-        if let Err(e) = wait_free(ctx.root, self, busy) {
+        if let Err(e) = wait_free(ctx.root, self, busy, "txn_waits_locked") {
             return abort(&journal, e);
         }
         // audit first: if the log cannot be written nothing changes
@@ -641,11 +641,18 @@ fn not_replaced(rel: &str, path: &Path, e: &std::io::Error) -> String {
 }
 
 /// Wait at most `wait` until no other program has a file of this plan open.
-fn wait_free(root: &Path, plan: &Plan, wait: std::time::Duration) -> Result<(), String> {
+/// `point` is where the tests step in while it waits.
+fn wait_free(root: &Path, plan: &Plan, wait: std::time::Duration, point: &str) -> Result<(), String> {
     let until = std::time::Instant::now() + wait;
     for f in plan.changed().iter().filter(|f| f.before.is_some()) {
         let path = safe_path(root, &f.rel)?;
-        let free = || if held(&path) { Err(std::io::Error::from_raw_os_error(32)) } else { Ok(()) };
+        let free = || {
+            if !held(&path) {
+                return Ok(());
+            }
+            fault::run(point);
+            Err(std::io::Error::from_raw_os_error(32))
+        };
         while_busy(&path, until, free).map_err(|e| format!("{}; nothing was written", not_replaced(&f.rel, &path, &e)))?;
     }
     Ok(())
@@ -660,10 +667,11 @@ pub(crate) fn lock_when_free<L>(root: &Path, plan: &Plan, until: Option<std::tim
     loop {
         let start = std::time::Instant::now();
         left = until.map_or(left, |u| left.min(u.saturating_duration_since(start)));
-        wait_free(root, plan, left)?;
+        wait_free(root, plan, left, "txn_waits")?;
         left = left.saturating_sub(start.elapsed());
+        fault::run("txn_lock");
         let locked = lock()?;
-        match wait_free(root, plan, BUSY_LOCKED) {
+        match wait_free(root, plan, BUSY_LOCKED, "txn_waits_locked") {
             Ok(()) => return Ok(locked),
             Err(e) if left <= BUSY_LOCKED => return Err(e),
             Err(_) => left -= BUSY_LOCKED,

@@ -91,3 +91,10 @@ pub fn age_files(dir: &Path) -> usize {
     }
     n
 }
+
+/// The indexes (without their locks) seogo has for its git commands right now.
+#[allow(dead_code)]
+pub fn own_indexes(root: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(root.join(".seogo/local")).unwrap().flatten().map(|e| e.path());
+    files.filter(|p| p.extension().is_none() && p.file_name().unwrap().to_string_lossy().starts_with("commit-index")).collect()
+}

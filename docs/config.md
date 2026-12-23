@@ -729,7 +729,7 @@ empty config; an invalid one is a `check` error.
 | `keep_days` | integer | `7` | Days a `request_id` is remembered on this PC (see [write-guarantees.md](write-guarantees.md#one-write-per-request-number)). |
 
 `[accept]` (see [write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). A seogo older than this setting refuses a
-local config that has it: before [going back](compatibility.md#going-back-from-040-to-030) run `seogo flush --stop`, settle the conflicts and remove the table.
+local config that has it: before [going back](compatibility.md#going-back-from-040-to-031) run `seogo flush --stop`, settle the conflicts and remove the table.
 
 | key | type | default | meaning |
 |---|---|---|---|

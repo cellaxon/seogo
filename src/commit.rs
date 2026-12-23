@@ -9,7 +9,7 @@ use crate::git::{
 use crate::store::Workspace;
 use crate::util::{self, value_str};
 use crate::write::protected_paths;
-use crate::{held, txn};
+use crate::{child, held, txn};
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
@@ -22,6 +22,70 @@ pub(crate) struct Committed {
     pub index_kept: Vec<String>,
     /// Why the commit must not be pushed: a hook put more in it ([`crate::held`]).
     pub held: Option<String>,
+}
+
+/// Names of the indexes seogo makes for its git commands, in `.seogo/local`.
+const OWN_INDEX: &str = "commit-index";
+/// How long one that a stopped seogo left is kept.
+const OWN_INDEX_KEPT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// An index for one commit. Its name is used once: git leaves a lock next to an
+/// index when it is ended, and that must not be in the way of the next commit;
+/// and a `git commit` that outlived its seogo (a slow hook) may still need its own
+/// (without it, it would commit that every file is gone).
+struct OwnIndex(std::path::PathBuf);
+
+impl OwnIndex {
+    fn new(local: &Path) -> OwnIndex {
+        // a full path: git reads a relative one from the top of the repository,
+        // not from the workspace (and a \\?\ path breaks git on Windows)
+        OwnIndex(std::path::PathBuf::from(util::display_path(&local.join(format!("{OWN_INDEX}-{}", util::random_hex())))))
+    }
+
+    /// Remove it after its last git command, unless that may still run.
+    fn done<T>(self, last: &Result<T, String>) {
+        if !matches!(last, Err(e) if e.contains(child::STILL_RUNS)) {
+            let _ = std::fs::remove_file(&self.0);
+            let _ = std::fs::remove_file(self.0.with_extension("lock"));
+        }
+    }
+}
+
+/// Indexes and locks of indexes that a stopped seogo left, each with its age.
+fn left_indexes(local: &Path) -> Vec<(std::path::PathBuf, std::time::Duration)> {
+    let files = std::fs::read_dir(local).into_iter().flatten().flatten();
+    files
+        .filter(|e| e.file_name().to_string_lossy().starts_with(OWN_INDEX))
+        .filter_map(|e| {
+            let m = e.metadata().ok().filter(|m| m.is_file())?;
+            Some((e.path(), m.modified().ok()?.elapsed().unwrap_or_default()))
+        })
+        .collect()
+}
+
+/// Lock files that were left when git or seogo was ended.
+pub(crate) struct LeftLocks {
+    /// In git's own folder. They stop every commit, and only a person can
+    /// tell whether they are still needed.
+    pub of_git: Vec<std::path::PathBuf>,
+    /// Files of seogo's own indexes. They stop nothing.
+    pub own: usize,
+}
+
+/// Those that are older than a git command of seogo can be.
+pub(crate) fn left_locks(root: &Path) -> Result<LeftLocks, String> {
+    let old = |t: std::time::Duration| t > 2 * crate::git::GIT_TIMEOUT;
+    let mut names: Vec<String> = ["index", "HEAD", "packed-refs", "config"].map(String::from).into();
+    names.extend(git(root, &["symbolic-ref", "-q", "HEAD"]).ok());
+    let mut of_git = Vec::new();
+    for n in names {
+        let p = root.join(git(root, &["rev-parse", "--git-path", &format!("{n}.lock")])?);
+        if std::fs::metadata(&p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(old)) {
+            of_git.push(p);
+        }
+    }
+    let own = left_indexes(&txn::local_dir(root)).into_iter().filter(|(_, t)| old(*t)).count();
+    Ok(LeftLocks { of_git, own })
 }
 
 /// Commit exactly these workspace-relative files with `msg`. Each file comes
@@ -51,12 +115,11 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     let prefix = git(root, &["rev-parse", "--show-prefix"])?;
     let expected = expected_blobs(root, &prefix, files)?;
     let before_index = index_blobs(root, &paths, &[])?;
-    let index = local.join("commit-index");
-    let _ = std::fs::remove_file(&index);
-    // a full path: git reads a relative one from the top of the repository,
-    // not from the workspace (and a \\?\ path breaks git on Windows)
-    let index_env = std::path::PathBuf::from(util::display_path(&index));
-    let env = [("GIT_INDEX_FILE", index_env.as_path())];
+    for (p, _) in left_indexes(&local).into_iter().filter(|(_, age)| *age > OWN_INDEX_KEPT) {
+        let _ = std::fs::remove_file(p);
+    }
+    let index = OwnIndex::new(&local);
+    let env = [("GIT_INDEX_FILE", index.0.as_path())];
     let result = (|| {
         git_env(root, &["read-tree", &old_head], &env)?;
         txn::fault::run("commit_before_add");
@@ -92,15 +155,22 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         let action = held::begin(root, &old_head, msg, full.into_iter().collect())?;
         let env = [env[0], ("GIT_REFLOG_ACTION", Path::new(&action))];
         txn::fault::run("commit_noted");
-        not_busy(root).and_then(|()| git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))).inspect_err(|_| {
-            if git(root, &["rev-parse", "HEAD"]).is_ok_and(|h| h == old_head) {
+        not_busy(root).and_then(|()| git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))).map_err(|e| {
+            let made = git(root, &["rev-parse", "HEAD"]).is_ok_and(|h| h != old_head);
+            // one that was stopped keeps its note: should the commit be there after
+            // all, the next run looks at what is in it ([`held::settle`])
+            if e.contains(child::STOPPED) {
+                return if made { format!("{e}; a commit was made meanwhile, the next `seogo commit` or `seogo sync` looks at it") } else { e };
+            }
+            if !made {
                 let _ = held::cancel(root);
             }
+            e
         })?;
         txn::fault::run("commit_after_commit");
         settle_own_commit(root, &old_head, &tree)
     })();
-    let _ = std::fs::remove_file(&index);
+    index.done(&result);
     let ours = result?;
     let old_tree = tree_blobs(root, &old_head, &paths)?;
     let new_tree = tree_blobs(root, &ours, &paths)?;
@@ -214,12 +284,11 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
             Err(_) => return Ok(paths.iter().map(|p| p.to_string()).collect()),
         }
     };
-    let copy = local.join("commit-index-real");
-    let copy_env = std::path::PathBuf::from(util::display_path(&copy));
-    let env = [("GIT_INDEX_FILE", copy_env.as_path()), literal()];
+    let own = OwnIndex::new(local);
+    let copy = own.0.clone();
+    let env = [("GIT_INDEX_FILE", copy.as_path()), literal()];
     // (kept paths, whether the copy was written to the lock file)
     let result = (|| -> Result<(Vec<String>, bool), String> {
-        let _ = std::fs::remove_file(&copy);
         match std::fs::copy(&real, &copy) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -242,7 +311,7 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
         Ok((kept, true))
     })();
     drop(lock);
-    let _ = std::fs::remove_file(&copy);
+    own.done(&result);
     // the lock file becomes the index (as git itself does); otherwise it goes.
     // On Windows another program reading the index can make the rename fail
     // for a moment, so it is retried (git does too). If it still fails, the
@@ -638,29 +707,68 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
 /// uncommitted edits are never swept in, and committed ones do not count).
 /// Skipped files are remembered and retried on later runs until they are
 /// committed or someone commits or reverts them. The commit is built in a
-/// temporary index: the real index is never touched on failure. Every git
-/// command has a time limit; errors carry git's exit code and stderr.
+/// temporary index: the real index is never touched on failure. Every
+/// git command has a time limit; errors carry git's exit code and
+/// stderr, and the last one is kept for `seogo doctor` ([`last_failure`]).
 pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let cfg = ws.config()?;
-    // first everything accepted is saved, then it is exported and committed
-    let waiting = if dry_run { Default::default() } else { ws.save_waiting_writes()? };
-    // not `txn::write_lock`: the files that are saved are committed also when others wait
-    let _lock = crate::writer::hold(&ws.root, txn::command_wait()).map_err(|e| format!("{e}; nothing was written"))?;
-    let mut report = commit_held(ws, &cfg, dry_run, waiting.notes)?;
-    if let Some(left) = waiting.left {
-        if report["ok"] != false {
-            report["error"] = left["error"].clone();
+    let run = || -> Result<Value, String> {
+        // first everything accepted is saved, then it is exported and committed
+        let waiting = if dry_run { Default::default() } else { ws.save_waiting_writes()? };
+        // not `txn::write_lock`: the files that are saved are committed also when others wait
+        let _lock = crate::writer::hold(&ws.root, txn::command_wait()).map_err(|e| format!("{e}; nothing was written"))?;
+        let mut report = commit_now(ws, &cfg, dry_run, waiting.notes)?;
+        if let Some(left) = waiting.left {
+            if report["ok"] != false {
+                report["error"] = left["error"].clone();
+            }
+            report["ok"] = json!(false);
+            report["waiting_left"] = left;
         }
-        report["ok"] = json!(false);
-        report["waiting_left"] = left;
+        Ok(report)
+    };
+    noted(&ws.root, dry_run, run())
+}
+
+/// Where the last commit that failed is noted, until one works.
+fn failure_path(root: &Path) -> std::path::PathBuf {
+    txn::local_dir(root).join("commit-failed.json")
+}
+
+/// The failure of the last `seogo commit`, also one that is part of a sync:
+/// {error, first, last, count}, of the failures since one worked. None = it worked.
+pub(crate) fn last_failure(root: &Path) -> Option<Value> {
+    serde_json::from_slice(&std::fs::read(failure_path(root)).ok()?).ok()
+}
+
+/// Note whether a commit failed: nobody may be there to see a nightly one.
+fn noted(root: &Path, dry_run: bool, r: Result<Value, String>) -> Result<Value, String> {
+    let error = match &r {
+        _ if dry_run => return r,
+        Ok(v) if v["ok"] == true => None,
+        Ok(v) => Some(value_str(&v["error"])),
+        Err(e) => Some(e.clone()),
+    };
+    if let Some(error) = error {
+        let (before, now) = (last_failure(root).unwrap_or_default(), util::now_rfc3339());
+        let first = before["first"].as_str().unwrap_or(&now);
+        let note = json!({"error": error, "first": first, "last": now, "count": before["count"].as_u64().unwrap_or(0) + 1});
+        // the failure itself is what is returned
+        let _ = txn::local_folder(root, &[], true).and_then(|_| util::replace_file(&failure_path(root), note.to_string().as_bytes()));
+    } else {
+        let _ = std::fs::remove_file(failure_path(root));
     }
-    Ok(report)
+    r
 }
 
 /// [`commit`] for a caller that has the writer lock. `waiting` are notes about
 /// accepted writes that are not in the files; saving those takes other locks
 /// that come before this one.
 pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>) -> Result<Value, String> {
+    noted(&ws.root, dry_run, commit_now(ws, cfg, dry_run, waiting))
+}
+
+fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>) -> Result<Value, String> {
     // a write a crash left half done is rolled back before anything is
     // committed; one that could not be rolled back needs a person
     let recovered = if dry_run { Vec::new() } else { txn::recover_locked(&ws.root, &cfg.write.audit_log, &protected_paths(ws, cfg))? };

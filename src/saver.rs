@@ -1200,6 +1200,16 @@ impl Saver {
         if let Ok(Some(what)) = git::git_busy(&ws.root) {
             return Err(Failed::Git(format!("a {what} is in progress in git; seogo saves when it is over")));
         }
+        // a git that was ended while it changed the files leaves only this: what is
+        // saved now would be gone when a person takes that back. Most are there
+        // for a moment
+        let until = Instant::now() + LOOK;
+        while let Some(lock) = crate::sync::index_lock(&ws.root) {
+            if Instant::now() >= until {
+                return Err(Failed::Git(format!("a git is at work or was ended before it was done ({lock} is there); seogo saves when that file is gone")));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg)).map_err(Failed::All)?;
         Ok((held, cfg))
     }

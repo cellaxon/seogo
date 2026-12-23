@@ -293,6 +293,50 @@ fn a_merge_of_a_person_puts_saving_off() {
     std::fs::remove_file(root.join(".git/MERGE_HEAD")).unwrap();
     assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
     assert_eq!(text(root, "a.md").unwrap(), "a");
+    // a git that was ended while it changed the files leaves only its lock. Whoever
+    // takes that back with `git reset --hard` takes back what is saved before
+    let lock = root.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    s.accept(0, write("2", vec![put("a.md", Some("a"), "b")])).unwrap();
+    let r = s.flush(&ws, PATIENCE);
+    assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("index.lock"), "{r}");
+    assert_eq!((text(root, "a.md").unwrap(), &s.status(root)["state"]), ("a".into(), &json!("waiting")));
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    assert_eq!(text(root, "a.md").unwrap(), "b");
+    // one that is there for a moment is waited for
+    std::fs::write(&lock, "").unwrap();
+    s.accept(0, write("3", vec![put("a.md", Some("b"), "c")])).unwrap();
+    std::thread::scope(|t| {
+        t.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(&lock).unwrap();
+        });
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    });
+    s.stop(&ws, PATIENCE);
+}
+
+/// Another process has the writer lock for long (a sync whose rebase takes up to
+/// 30 minutes): writes are answered meanwhile and saved soon after.
+#[test]
+fn writes_are_answered_while_another_process_holds_the_lock() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, Settings { quiet: Duration::ZERO, max_delay: Duration::ZERO, dir: None }, true).unwrap();
+    let other = txn::lock_file(&root.join(".seogo/local/write.lock"), Duration::from_secs(5)).unwrap();
+    s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+    // the saver has waited for the lock in vain
+    wait_for("try", || s.status(root)["last_error"].as_str().is_some_and(|e| e.contains("write.lock")));
+    // this one is answered while it tries again
+    s.accept(0, write("2", vec![put("b.md", None, "b")])).unwrap();
+    assert_eq!((text(root, "a.md"), text(root, "b.md")), (None, None));
+    drop(other);
+    wait_for("save", || s.status(root)["waiting"] == 0);
+    assert_eq!((text(root, "a.md").unwrap(), text(root, "b.md").unwrap()), ("a".into(), "b".into()));
+    assert_eq!(ops(root), ["1", "2"]);
     s.stop(&ws, PATIENCE);
 }
 

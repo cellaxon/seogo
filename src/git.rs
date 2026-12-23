@@ -3,11 +3,35 @@
 //! person's settings do not change what is read. Making a commit is
 //! [`crate::commit`].
 
-use crate::{txn, util};
+use crate::child;
+use crate::txn;
 use std::path::Path;
+use std::time::Duration;
 
-/// Longest a single git command may run.
-pub const GIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Longest a single git command may run. On a busy hard disk the steps of a
+/// commit take minutes. Many run with the writer lock held, and other writes
+/// are refused meanwhile, so it is not longer.
+pub const GIT_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The same for the commands that change the files of the workspace: ended in the
+/// middle they leave some files new and some old, which is worse than any wait.
+const FILES_TIMEOUT: Duration = Duration::from_secs(1800);
+
+fn timeout(args: &[&str]) -> Duration {
+    // tests of a debug build may give one command less: "<command> <seconds>"
+    #[cfg(debug_assertions)]
+    if let Some((command, secs)) = std::env::var("SEOGO_TEST_GIT_SECS").ok().as_deref().and_then(|s| s.split_once(' '))
+        && args.first() == Some(&command)
+        && let Ok(secs) = secs.parse()
+    {
+        return Duration::from_secs(secs);
+    }
+    match args {
+        ["rebase", ..] => FILES_TIMEOUT,
+        ["reset", rest @ ..] if rest.contains(&"--keep") => FILES_TIMEOUT,
+        _ => GIT_TIMEOUT,
+    }
+}
 
 /// Run git in the workspace with a time limit. Errors carry the exit code and stderr.
 pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, String> {
@@ -17,13 +41,7 @@ pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Resu
 /// One git command: its exit code and output, whatever the code is. In a stdio
 /// server stdin and stdout are the MCP channel, and a child that inherits them
 /// can hang on the pipe (Windows) or write into the protocol: git gets neither.
-pub(crate) fn git_output(
-    root: &Path,
-    args: &[&str],
-    env: &[(&str, &Path)],
-    input: Option<&[u8]>,
-    timeout: std::time::Duration,
-) -> std::io::Result<util::CmdOutput> {
+pub(crate) fn git_output(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>, timeout: Duration) -> std::io::Result<child::CmdOutput> {
     let mut cmd = std::process::Command::new("git");
     // the person's git settings must not change what seogo reads or writes
     let set: &[&str] = match args.first() {
@@ -33,15 +51,18 @@ pub(crate) fn git_output(
         _ => &[],
     };
     cmd.args(set).args(args).current_dir(root);
+    // `git status` would lock the person's index to save what it found out about
+    // the files; ended in the middle, it leaves the lock, and nobody can commit
+    cmd.env("GIT_OPTIONAL_LOCKS", "0");
     for (k, v) in env {
         cmd.env(k, v);
     }
-    util::run_command_input(cmd, timeout, input.map(<[u8]>::to_vec))
+    child::run(cmd, timeout, input.map(<[u8]>::to_vec))
 }
 
 /// [`git_run`] with `input` on git's standard input.
 pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let out = git_output(root, args, env, input, GIT_TIMEOUT).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    let out = git_output(root, args, env, input, timeout(args)).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
     if out.code != Some(0) {
         let code = out.code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
         return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
