@@ -1361,8 +1361,10 @@ fn a_rebase_that_is_stopped_is_taken_back_or_explained() {
     let a = fx.root();
     assert_eq!(nightly(a).0, 0);
     git(&b, &["pull", "-q", "--rebase"]);
-    // B changes one file and adds one that takes long to write on A
-    std::fs::write(b.join("rooms/02-ops.md"), "# from B\n").unwrap();
+    // B changes one file (the list of members stays, `check` compares it) and adds
+    // one that takes long to write on A
+    let from_b = format!("{}\nfrom B\n", std::fs::read_to_string(b.join("rooms/02-ops.md")).unwrap());
+    std::fs::write(b.join("rooms/02-ops.md"), &from_b).unwrap();
     std::fs::write(b.join("zz.slow"), "slow\n").unwrap();
     git(&b, &["add", "-A"]);
     git(&b, &["commit", "-q", "-m", "from B"]);
@@ -1400,7 +1402,7 @@ fn a_rebase_that_is_stopped_is_taken_back_or_explained() {
     git(a, &["config", "filter.slow.smudge", "cat"]);
     let (code, r) = nightly(a);
     assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
-    assert_eq!(fx.read("rooms/02-ops.md").trim_end(), "# from B");
+    assert_eq!(fx.read("rooms/02-ops.md"), from_b);
 }
 
 /// A late commit of seogo without its note that deletes only some files: they are
