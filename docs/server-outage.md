@@ -167,8 +167,8 @@ How the queue applies entries:
 
 ## 4. `seogo doctor`
 
-`seogo doctor` has five items about outages and backups. It always shows them, also
-without `.seogo/setup.toml` (the last two only in a git repository, `unpushed` only
+`seogo doctor` has seven items about outages and backups. It always shows them, also
+without `.seogo/setup.toml` (the last four only in a git repository, `unpushed` only
 when the branch has an upstream). (With a sqlite memory store, `memory export` says
 what the next `seogo commit` adds to git, and names conflicts.)
 
@@ -178,9 +178,11 @@ what the next `seogo commit` adds to git, and names conflicts.)
 | `commit skipped` | the files `seogo commit` keeps leaving out because someone changed them after seogo wrote them, why, and the day it last happened (`warn`) |
 | `incidents` | the timeouts and errors that clients reported for this workspace in the last 7 days, and the time of the last one (`info`) |
 | `uncommitted` | how many files seogo changed that are not committed, and how long the oldest waits (`info`; `warn` from 2 days on) |
+| `commit failed` | why the last commit of seogo failed, when, and how often since one worked (`warn`). Also for a commit that is part of `seogo sync` |
+| `git locks` | lock files that a git that was ended left (`warn`). They stop every commit. seogo does not touch them: delete them when no git is running. Files `commit-index*` in `.seogo/local` are seogo's own, stop nothing (`info`) and go by themselves |
 | `unpushed` | how many commits are not pushed, and how old the oldest is (`info`; `warn` from 2 days on). It compares with the remote branch as it was at the last fetch or push; the network is not used |
 
-The last two also have the numbers as `count` and `oldest_seconds`. `uncommitted` is
+`uncommitted` and `unpushed` also have the numbers as `count` and `oldest_seconds`. `uncommitted` is
 counted from the audit log; when the log is missing or was replaced, it says that
 changes made before are not counted. A `held commit` item (`warn`) appears when a git hook
 put other files in a commit of seogo; seogo does not push it
