@@ -404,7 +404,9 @@ upstream:
 
 1. update the seogo block in `.gitattributes` (append-only logs — event logs and the resource
    registry — get `merge=union`, so lines appended on two PCs both survive a merge) and commit
-   it if it changed;
+   it if it changed. The wiki log and index get it too, in a block of their own: 0.3.1 and older
+   write the first block without them and leave the other one. A person's rule for one of these
+   files (by its name, outside the blocks) counts instead;
 2. `seogo commit` (which exports a sqlite memory store first);
 3. fetch the upstream branch (no tags), take the writer lock, and commit what seogo wrote since
    step 2 (`committed_again`). Uncommitted changes that are left are a person's: they are never
@@ -418,7 +420,15 @@ upstream:
    (5 for other commands): ended in the middle it leaves some files new and some old. Should that
    happen and seogo cannot take it back (`rebase_aborted: false`), the message says what is how and
    which commands put it back;
-5. run `check` on the result (an id created on two PCs, the same event twice, broken memory
+5. if there are commits to push, put the wiki log and index right and commit that if one changed
+   (`wiki_commit`). A merge by lines can bring back the index line of a page that was moved or
+   archived, so the index is made again from the pages git has. In the log it can make one of two
+   equal lines, or two of one that a move gave another link: each line is there as often as the two
+   PCs wrote it. The same commits give the same index on every PC, and a PC that has nothing
+   to push makes no commit, so two PCs do not answer each other without end. A file is left
+   as it is when `[commit] paths` does not have it, an index also when seogo did not make it, and
+   both while a person has uncommitted changes of Markdown or TOML files;
+6. run `check` on the result (an id created on two PCs, the same event twice, broken memory
    files and so on are reported here). If the result has errors this PC did not have before
    the rebase, HEAD goes back to where it was (`git reset --keep`; the fetched remote branch
    stays), the new errors are listed under `new_errors` and nothing is pushed. Fix them on

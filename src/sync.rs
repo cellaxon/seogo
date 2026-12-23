@@ -3,7 +3,7 @@
 //! Steps: update the managed `.gitattributes` block, commit seogo's own
 //! changes (`seogo commit`), fetch and rebase onto the upstream branch (on a
 //! conflict the rebase is aborted and the conflicting files are reported), then
-//! run `check` on the result. Uncommitted changes of others stay as they are:
+//! put the wiki log and index right and run `check` on the result. Uncommitted changes of others stay as they are:
 //! they stop the sync only when the remote has new commits, because then a
 //! rebase is needed; otherwise they are named and the commits can be pushed.
 //! Only a commit that passes the check by itself, without such changes around
@@ -278,6 +278,50 @@ fn note_pull(ws: &Workspace, up: &str) -> Result<(), String> {
     crate::txn::append_audit(&ws.root, &ws.config()?.write.audit_log, &entry)
 }
 
+/// After a merge by lines the wiki log and index are not always right
+/// ([`crate::wiki::log_again`], [`crate::wiki::index_again`]): put them right and
+/// commit that. A page that `git pull` brought is not in the index either when a
+/// write came right after, so the index is looked at whenever this PC has commits
+/// to push. One that has none makes no commit, so two PCs do not go on answering
+/// each other. The error says why the files are in no commit. `ours` is HEAD
+/// before the rebase, None without one.
+fn wiki_again(ws: &Workspace, up: &str, ours: Option<&str>, left: &Left, report: &mut Value) -> Result<(), String> {
+    let (root, cfg) = (&ws.root, ws.config()?);
+    // a person's unfinished change of a page or of the settings is not for a commit
+    let unfinished = left.tracked.iter().any(|f| f.ends_with(".md") || f.ends_with(".toml"));
+    if unfinished || crate::gitfiles::wiki_files(&cfg).is_empty() || count(root, &format!("{up}..HEAD"))? == 0 {
+        return Ok(());
+    }
+    let protected = crate::write::protected_paths(ws, &cfg);
+    let in_git: std::collections::HashSet<String> = git_names(root, &["ls-files", "-z", "--", "."])?.into_iter().collect();
+    let may = |f: &&String| in_git.contains(*f) && crate::commit::takes(&cfg, f) && crate::txn::protected(f, &protected).is_none();
+    let w = cfg.wiki.as_ref();
+    let mut plan = crate::txn::Plan::default();
+    if let (Some(ours), Some(log)) = (ours, w.and_then(|w| w.log.as_ref()).filter(may)) {
+        let base = git(root, &["merge-base", ours, up])?;
+        // (no such file in that commit: no line)
+        let at = |commit: &str| git(root, &["cat-file", "blob", &format!("{commit}:./{log}")]).unwrap_or_default();
+        crate::wiki::log_again(ws, &mut plan, log, &crate::wiki::Logs { ours: at(ours), theirs: at(up), base: at(&base) })?;
+    }
+    if let Some(index) = w.and_then(|w| w.index.as_ref()).filter(may) {
+        // a workspace that does not load is for the check to report
+        let _ = crate::wiki::index_again(ws, &mut plan, index, &in_git);
+    }
+    plan.files.retain(|f| f.before != f.after);
+    if plan.files.is_empty() {
+        return Ok(());
+    }
+    let targets: Vec<String> = plan.files.iter().map(|f| f.rel.clone()).collect();
+    let ctx =
+        crate::txn::Context { root, audit_log: &cfg.write.audit_log, actor: "seogo", room: "", tool: "sync", targets: targets.clone(), protected: &protected };
+    plan.apply_locked(&ctx, || Ok(()))?;
+    ws.invalidate();
+    let files: Vec<(String, Option<Vec<u8>>)> = plan.files.into_iter().map(|f| (f.rel, f.after)).collect();
+    let done = crate::commit::commit_paths(root, &files, "seogo: put the wiki log and index right after a merge\n")?;
+    report["wiki_commit"] = json!({"commit": done.head, "files": targets});
+    done.held.map_or(Ok(()), Err)
+}
+
 /// Commit, pull with rebase and check. Never pushes.
 pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let root = ws.root.clone();
@@ -471,6 +515,8 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         });
         return Ok(report);
     }
+    ws.invalidate();
+    let wiki = wiki_again(ws, &up, (incoming > 0).then_some(before.as_str()), &left, &mut report);
     // this commit is checked, and only this one may be pushed
     let head = git(&root, &["rev-parse", "HEAD"])?;
     let (check, errs) = check_errors(ws);
@@ -501,6 +547,10 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     }
     report["outgoing"] = json!(count(&root, &format!("{up}..{head}"))?);
     report["head"] = json!(head);
+    if let Err(why) = wiki {
+        report["check"] = check;
+        return stop(report, format!("nothing was pushed: the wiki log and index were not put right after the merge: {why}"));
+    }
     crate::txn::fault::run("sync_checked");
     // the check above read the files of the workspace. They are those of the
     // commit only when nothing else is there, still now
