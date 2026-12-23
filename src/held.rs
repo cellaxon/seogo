@@ -14,7 +14,7 @@
 //! not be in it, so a rebase does not free it. It is free when the files are
 //! taken out of it, or when a person pushes it.
 
-use crate::git::{git, git_names};
+use crate::git::{git, git_input, git_names};
 use crate::{txn, util};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -309,6 +309,56 @@ pub(crate) fn between(root: &Path, up: &str, tip: &str) -> Result<Vec<Held>, Str
         }
     }
     Ok(out)
+}
+
+/// Files that commits of seogo among those from `up` to `tip` delete and that are
+/// still in the folder: (commit, files). What seogo deletes is gone from the
+/// folder too, so such a commit was made without them by mistake (by a `git
+/// commit` that lost its index). This needs no note. A person's own commits are
+/// not looked at (`git rm --cached`), nor are files git ignores.
+pub(crate) fn lost(root: &Path, up: &str, tip: &str) -> Result<Vec<Held>, String> {
+    // no common commit: git will say so
+    let Ok(base) = git(root, &["merge-base", up, tip]) else { return Ok(Vec::new()) };
+    let top = std::path::PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?);
+    let deleted = |from: &str, to: &str| git_names(&top, &["diff-tree", "-r", "--no-renames", "--diff-filter=D", "--name-only", "-z", from, to]);
+    let mut there = deleted(&base, tip)?;
+    there.retain(|p| std::fs::symlink_metadata(top.join(p)).is_ok_and(|m| !m.is_dir()));
+    if there.is_empty() {
+        return Ok(Vec::new());
+    }
+    // (an error when it ignores none)
+    let ignored = git_input(&top, &["check-ignore", "-z", "--no-index", "--stdin"], &[], Some(there.join("\0").as_bytes())).unwrap_or_default();
+    let ignored = String::from_utf8_lossy(&ignored).into_owned();
+    let ignored: std::collections::HashSet<&str> = ignored.split('\0').collect();
+    let names = git_names(&top, &["ls-tree", "-r", "--full-tree", "--name-only", "-z", tip])?;
+    // only the case of the name changed: the same file on these systems
+    let lower: std::collections::HashSet<String> =
+        if cfg!(any(windows, target_os = "macos")) { names.iter().map(|n| n.to_lowercase()).collect() } else { Default::default() };
+    let there: Vec<String> = there.iter().filter(|p| !lower.contains(&p.to_lowercase()) && !ignored.contains(p.as_str())).cloned().collect();
+    let named = named(root)?;
+    let mut out = Vec::new();
+    for c in commits(root, &[&format!("{base}..{tip}")])? {
+        let of_seogo = c.subject.starts_with("seogo: ") || named.iter().any(|(id, _)| *id == c.id);
+        if let Some(parent) = c.parents.first().filter(|_| of_seogo) {
+            let gone = deleted(parent, &c.id)?;
+            let what: Vec<String> = gone.into_iter().filter(|p| there.contains(p)).collect();
+            if !what.is_empty() {
+                out.push((c.id, what));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What a person can do about [`lost`] files.
+pub(crate) fn lost_advice(commit: &str, what: &[String]) -> String {
+    let names = what.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    let more = if what.len() > 10 { ", ..." } else { "" };
+    format!(
+        "seogo's commit {} deletes {} file(s) that are still in the folder: {names}{more}. seogo does not push that, because it was probably not meant. If they belong in git, add and commit them again (`git add`, then `git commit`). If not, delete them from the folder or add them to .gitignore. Then sync again. Or push it yourself with `git push` if it is right",
+        &commit[..commit.len().min(12)],
+        what.len()
+    )
 }
 
 /// What a person can do about it.

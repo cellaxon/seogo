@@ -423,15 +423,30 @@ fn an_entry_added_during_a_migrate_is_not_lost() {
             let (from, to) = ("backend = \"markdown\"\npath = \"memories\"\n", "backend = \"sqlite\"\npath = \"memories/m.db\"\n");
             fx.write("seogo.toml", &fx.read("seogo.toml").replacen(from, to, 1));
         }
-        let add = |fx: &common::Fx, text: &str| {
-            let to = ["memory", "add", "--owner", "0001", "--room", "R1", "--actor", "t", "--direct", "--no-queue", "--lock-wait", "0", "--text", text];
+        let add_waiting = |fx: &common::Fx, text: &str, secs: &str| {
+            let to = ["memory", "add", "--owner", "0001", "--room", "R1", "--actor", "t", "--direct", "--no-queue", "--lock-wait", secs, "--text", text];
             let (code, _, err) = run(fx, &to, "");
             (code, err)
         };
+        let add = move |fx: &common::Fx, text: &str| add_waiting(fx, text, "0");
         assert_eq!(add(&fx, "Before.").0, 0);
         let store = format!("{backend}:{}", fx.root().join(if backend == "sqlite" { "memories/m.db" } else { "memories" }).display());
         let copy = format!("markdown:{}", fx.dir.path().join("copy").display());
-        let migrate = |from: &str, to: &str, merge: bool| seogo::migrate::migrate(from, to, merge, !merge, false, &[]).unwrap();
+        // Only this process has the stores open here, but on Linux a lock that
+        // was just let go lives on for a moment in a child that another test is
+        // starting: it has a copy of every open file until its program runs.
+        // "in use" comes before anything is read, so trying again hides no loss.
+        let migrate = |from: &str, to: &str, merge: bool| {
+            let until = Instant::now() + Duration::from_secs(5);
+            loop {
+                match seogo::migrate::migrate(from, to, merge, !merge, false, &[]) {
+                    Err(e) if e.ends_with("is in use by a running server; stop it first") && Instant::now() < until => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    r => break r.unwrap(),
+                }
+            }
+        };
         // out of the workspace: only read, nobody waits
         let f = fx.clone();
         seogo::txn::fault::on("migrate_read", move || assert_eq!(add(&f, "Beside a copy.").0, 0));
@@ -447,6 +462,10 @@ fn an_entry_added_during_a_migrate_is_not_lost() {
             assert_eq!(code == 0, there.contains("Meanwhile."), "{backend}: exit {code} {err}\n{there}");
             assert!(code != 0 && err.contains("write.lock"), "{err}");
         }
-        assert_eq!(add(&fx, "Afterwards.").0, 0);
+        // the writer lock of the last migrate may live on in the same way
+        let (code, err) = add_waiting(&fx, "Afterwards.", "5");
+        assert_eq!(code, 0, "{err}");
+        let there = run(&fx, &["memory", "list", "--owner", "0001"], "").1.to_string();
+        assert!(there.contains("Before.") && there.contains("Afterwards."), "{there}");
     }
 }

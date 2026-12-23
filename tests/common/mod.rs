@@ -77,3 +77,10 @@ pub fn fixture() -> Fx {
 pub fn hr() -> Caller {
     Caller { role: "hr".into(), room: "HR".into(), actor: "tester".into() }
 }
+
+/// The indexes (without their locks) seogo has for its git commands right now.
+#[allow(dead_code)]
+pub fn own_indexes(root: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(root.join(".seogo/local")).unwrap().flatten().map(|e| e.path());
+    files.filter(|p| p.extension().is_none() && p.file_name().unwrap().to_string_lossy().starts_with("commit-index")).collect()
+}

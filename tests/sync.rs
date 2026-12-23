@@ -1202,3 +1202,250 @@ fn a_name_that_starts_with_a_space_is_read_as_it_is() {
     let r = sync::sync(&fx.ws, false).unwrap();
     assert_eq!(r["held_commits"][0]["files"], json!([" extra.md"]), "{r}");
 }
+
+/// An item of `seogo doctor`: (status, detail).
+fn doctor_item(ws: &Workspace, name: &str) -> (String, String) {
+    let d = seogo::setup::doctor(ws);
+    let i = d["items"].as_array().unwrap().iter().find(|i| i["check"] == name).unwrap_or_else(|| panic!("no {name}: {d}"));
+    (i["status"].as_str().unwrap().into(), i["detail"].as_str().unwrap().into())
+}
+
+fn make_older(p: &Path, by: std::time::Duration) {
+    std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - by).unwrap();
+}
+
+/// `git commit` runs into the time limit. The `git` seogo starts may only be a
+/// small program that starts the real one (Git for Windows), and that starts the
+/// hook: all of them end, no commit comes later, and the next commit works.
+#[test]
+fn a_git_commit_that_is_stopped_ends_with_all_it_started() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let head = git(a, &["rev-parse", "HEAD"]);
+    let h = hook(a, "i=0; while [ $i -lt 600 ]; do echo . >> .git/alive; sleep 0.1; i=$((i+1)); done");
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+        .args(["--workspace", a.to_str().unwrap(), "commit"])
+        .env("SEOGO_TEST_GIT_SECS", "commit 10")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let e = String::from_utf8_lossy(&o.stderr).to_string();
+    assert!(!o.status.success() && e.contains("stopped after 10s") && !e.contains("may still run"), "{e}");
+    let alive = || std::fs::metadata(a.join(".git/alive")).map_or(0, |m| m.len());
+    let before = alive();
+    assert!(before > 0, "the hook did not start");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(alive(), before, "the hook goes on");
+    assert_eq!(git(a, &["rev-parse", "HEAD"]), head);
+    assert_eq!(common::own_indexes(a), Vec::<PathBuf>::new());
+    let (status, detail) = doctor_item(&fx.ws, "commit failed");
+    assert!(status == "warn" && detail.contains("stopped after 10s"), "{detail}");
+    std::fs::remove_file(h).unwrap();
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+    assert_eq!(git(a, &["diff", "--name-status", "--diff-filter=D", &head, "HEAD"]), "", "nothing was deleted");
+    assert_eq!(doctor_item(&fx.ws, "commit failed").0, "ok");
+}
+
+/// A lock next to an index of seogo that was ended does not stop the next
+/// commit. It goes after a day; a fresh one may still be needed. git's own
+/// locks are only named.
+#[test]
+fn a_lock_that_was_left_does_not_stop_the_next_commit() {
+    const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let local = a.join(".seogo/local");
+    // the first two are the names of seogo 0.3.0
+    let names = ["commit-index.lock", "commit-index-real.lock", "commit-index-0123456789abcdef", "commit-index-0123456789abcdef.lock"];
+    for n in names {
+        std::fs::write(local.join(n), "").unwrap();
+    }
+    assert_eq!(doctor_item(&fx.ws, "git locks").0, "ok", "they may be in use");
+    make_older(&local.join(names[0]), 2 * HOUR);
+    make_older(&local.join(names[3]), 25 * HOUR);
+    let (status, detail) = doctor_item(&fx.ws, "git locks");
+    assert!(status == "info" && detail.starts_with("2 file(s)"), "{detail}");
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert!(r["commit"].is_string() && r.get("index_kept").is_none(), "{r}");
+    assert_eq!(git(a, &["status", "--porcelain"]), "");
+    let left: Vec<bool> = names.iter().map(|n| local.join(n).exists()).collect();
+    assert_eq!(left, [true, true, true, false]);
+    // git's own
+    let lock = a.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    make_older(&lock, HOUR);
+    let (status, detail) = doctor_item(&fx.ws, "git locks");
+    assert!(status == "warn" && detail.contains("index.lock") && detail.contains("does not touch"), "{detail}");
+    assert!(lock.exists());
+}
+
+/// A `git commit` whose seogo was ended lost its index and made a commit in
+/// which every file is gone. It does not go out: with the note of what seogo
+/// meant to commit, and without it (seogo 0.3.0 crossed it out).
+#[test]
+fn a_late_commit_that_deletes_every_file_is_never_pushed() {
+    for note in [true, false] {
+        let (fx, _b, _t) = two_pcs();
+        let a = fx.root();
+        assert_eq!(nightly(a).0, 0);
+        let remote = on_remote(a);
+        remember(&fx.ws, "0001", "Seogo's own.");
+        let book = a.join(".seogo/local/held-commits.json");
+        let h = hook(a, "touch .git/started; i=0; while [ ! -f .git/go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done");
+        let head = git(a, &["rev-parse", "HEAD"]);
+        let mut seogo = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+            .args(["--workspace", a.to_str().unwrap(), "commit"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let wait_for = |what: &str, f: &dyn Fn() -> bool| {
+            let start = std::time::Instant::now();
+            while !f() {
+                assert!(start.elapsed().as_secs() < 60, "{what}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        };
+        wait_for("the hook did not start", &|| a.join(".git/started").exists());
+        seogo.kill().unwrap();
+        seogo.wait().unwrap();
+        for i in common::own_indexes(a) {
+            std::fs::remove_file(i).unwrap();
+        }
+        if !note {
+            std::fs::remove_file(&book).unwrap();
+        }
+        std::fs::write(a.join(".git/go"), "").unwrap();
+        wait_for("no late commit", &|| git(a, &["rev-parse", "HEAD"]) != head);
+        std::fs::remove_file(h).unwrap();
+        assert_eq!(git(a, &["ls-tree", "-r", "--name-only", "HEAD"]), "", "the late commit has no file");
+        for _ in 0..2 {
+            let (code, r) = seogo_cmd(a, &PUSH);
+            assert_eq!((code, r.get("push")), (1, None), "note: {note}: {r}");
+            assert!(!r["message"].as_str().unwrap().is_empty(), "{r}");
+            assert_eq!(r.get("held_commits").is_some(), note, "{r}");
+            assert_eq!(on_remote(a), remote);
+        }
+    }
+}
+
+/// Looking at the files never locks the person's index: a `git status` that is
+/// ended would leave the lock, and nobody could commit. git takes it only to
+/// save what it found out, so without the lock the index stays as it is.
+#[test]
+fn looking_at_the_files_does_not_lock_the_index() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let index = || std::fs::read(a.join(".git/index")).unwrap();
+    let before = index();
+    // the same text with another time: `git status` reads it and wants to note that
+    make_older(&a.join("rooms/02-ops.md"), std::time::Duration::from_secs(3600));
+    assert_eq!(sync::sync(&fx.ws, true).unwrap()["ok"], true);
+    assert!(index() == before, "the index was written");
+    git(a, &["status", "--porcelain"]);
+    assert!(index() != before, "git had nothing to note: this test shows nothing");
+}
+
+/// git is ended while a rebase changes the files. Where it could not clean up
+/// (Windows), seogo says what is how and what to do, and that works.
+#[test]
+fn a_rebase_that_is_stopped_is_taken_back_or_explained() {
+    let (fx, b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    git(&b, &["pull", "-q", "--rebase"]);
+    // B changes one file (the list of members stays, `check` compares it) and adds
+    // one that takes long to write on A
+    let from_b = format!("{}\nfrom B\n", std::fs::read_to_string(b.join("rooms/02-ops.md")).unwrap());
+    std::fs::write(b.join("rooms/02-ops.md"), &from_b).unwrap();
+    std::fs::write(b.join("zz.slow"), "slow\n").unwrap();
+    git(&b, &["add", "-A"]);
+    git(&b, &["commit", "-q", "-m", "from B"]);
+    git(&b, &["push", "-q"]);
+    std::fs::create_dir_all(a.join(".git/info")).unwrap();
+    std::fs::write(a.join(".git/info/attributes"), "*.slow filter=slow\n").unwrap();
+    git(a, &["config", "filter.slow.smudge", "i=0; while [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; cat"]);
+    let ops = fx.read("rooms/02-ops.md");
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let run = || {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+        c.args(["--workspace", a.to_str().unwrap()]).args(PUSH).env("SEOGO_TEST_GIT_SECS", "rebase 10").stdin(std::process::Stdio::null());
+        serde_json::from_slice::<serde_json::Value>(&c.output().unwrap().stdout).unwrap()
+    };
+    let r = run();
+    let m = r["message"].as_str().unwrap();
+    assert!(r["ok"] == false && r.get("push").is_none() && m.contains("stopped after 10s"), "{r}");
+    let own = r["commit"]["commit"].as_str().unwrap().to_string();
+    if r["rebase_aborted"] == true {
+        assert!(m.contains("nothing was changed"), "{m}");
+    } else {
+        let lock = a.join(".git/index.lock");
+        assert!(!m.contains("nothing was changed") && m.contains("partly new and partly old"), "{m}");
+        assert_eq!(m.contains("index.lock"), lock.exists(), "{m}");
+        let _ = std::fs::remove_file(lock);
+        // the command it names
+        let undo = m.split("run `git ").nth(1).unwrap().split('`').next().unwrap();
+        git(a, &undo.split(' ').collect::<Vec<_>>());
+    }
+    assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
+    assert_eq!(fx.read("rooms/02-ops.md"), ops);
+    assert!(git(a, &["rev-parse", "HEAD"]).starts_with(&own));
+    // the next sync goes through
+    let _ = std::fs::remove_file(a.join("zz.slow"));
+    git(a, &["config", "filter.slow.smudge", "cat"]);
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+    assert_eq!(fx.read("rooms/02-ops.md"), from_b);
+}
+
+/// A late commit of seogo without its note that deletes only some files: they are
+/// still in the folder, so it is not pushed. What a person takes out of git on
+/// purpose is.
+#[test]
+fn a_commit_of_seogo_without_files_that_are_still_there_is_not_pushed() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    for f in ["one.md", "two.md", "three.md"] {
+        fx.write(f, "text\n");
+    }
+    git(a, &["add", "one.md", "two.md", "three.md"]);
+    git(a, &["commit", "-q", "-m", "three files"]);
+    assert_eq!(nightly(a).0, 0);
+    let mut remote = on_remote(a);
+    let pushed = |r: &serde_json::Value| r["push"]["pushed"] == true;
+    // a person stops tracking one; the file stays
+    git(a, &["rm", "-q", "--cached", "one.md"]);
+    git(a, &["commit", "-q", "-m", "one.md is only mine"]);
+    let (code, r) = seogo_cmd(a, &PUSH);
+    assert!(code == 0 && pushed(&r) && on_remote(a) != remote, "{r}");
+    remote = on_remote(a);
+    // seogo's commit lost another
+    git(a, &["rm", "-q", "--cached", "two.md"]);
+    git(a, &["commit", "-q", "-m", "seogo: 2026-01-01 changes (1 audit entries, 1 files)"]);
+    let checked = git(a, &["rev-parse", "HEAD"]);
+    let (code, r) = seogo_cmd(a, &PUSH);
+    let m = r["message"].as_str().unwrap();
+    assert!(code == 1 && r.get("push").is_none() && m.contains("two.md") && !m.contains("one.md") && m.contains(".gitignore"), "{r}");
+    assert_eq!(r["deleted_but_there"], json!([{"commit": checked, "files": ["two.md"]}]));
+    assert!(sync::push(&fx.ws, &checked, "origin/main").unwrap_err().contains("two.md"));
+    assert_eq!(on_remote(a), remote);
+    // back in git: it goes out
+    git(a, &["add", "two.md"]);
+    git(a, &["commit", "-q", "-m", "two.md again"]);
+    let (code, r) = seogo_cmd(a, &PUSH);
+    assert!(code == 0 && pushed(&r) && on_remote(a) != remote, "{r}");
+    // files git ignores, and files that are really gone
+    fx.write(".git/info/exclude", "/three.md\n");
+    git(a, &["rm", "-q", "--cached", "three.md"]);
+    git(a, &["rm", "-q", "two.md"]);
+    git(a, &["commit", "-q", "-m", "seogo: 2026-01-02 changes (1 audit entries, 2 files)"]);
+    let (code, r) = seogo_cmd(a, &PUSH);
+    assert!(code == 0 && pushed(&r), "{r}");
+}
