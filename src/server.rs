@@ -2535,6 +2535,11 @@ fn settle(log: &Option<Arc<crate::calllog::CallLog>>) {
 /// Call one tool through the real MCP protocol in this process (`seogo call`
 /// without a server). Returns (is_error, text).
 pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String), String> {
+    if Seogo::writes(name) == Some(true) && args["dry_run"] != true {
+        // what a killed server left: the call itself has only a part of its limit for
+        // that, and says why when something is left
+        let _ = crate::accept::settled(&ws, crate::txn::command_wait());
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     let log = crate::calllog::CallLog::open_default().map(Arc::new);
     let mut seogo = Seogo::new(Arc::new(ws)).with_log(log.clone());
