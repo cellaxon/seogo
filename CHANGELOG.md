@@ -9,11 +9,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - On Windows, a file that another program had open for a moment while seogo replaced it left a failed rollback,
   and from then on every write and `seogo commit` was refused until a person deleted a folder (also in 0.2.1).
   Now a write waits up to 2 seconds for the file. If it stays open, only this write fails (`busy`, naming the
-  file) and nothing was written.
+  file) and nothing was written. Writes to other files go on meanwhile.
 - A rollback that did not finish is tried again by the next write or server start, also one that an
   earlier version left. While a file is still open elsewhere, only writes to that file and `seogo commit` wait.
-  A person is needed only when somebody edited a file after the failed write had replaced it; the error names the
-  file and its backup.
+  A person is needed only when somebody edited a file after the failed write had replaced it, or when seogo may
+  not replace the file; the error names the file and its backup, and `seogo check` and `seogo doctor` say the same.
 - A file that somebody saves while seogo is about to replace it is compared once more right before it is
   replaced. The write then ends with `conflict` and is taken back completely; before, their text was lost. What
   gap is left is in [write-guarantees.md](docs/write-guarantees.md#what-is-not-guaranteed).
