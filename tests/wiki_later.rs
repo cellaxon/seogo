@@ -550,6 +550,113 @@ fn a_conflict_is_told() {
     assert!(!bundle().contains("write_resolve"));
 }
 
+/// As in a server: changes are watched, and looked at after `quiet` ms.
+fn watching(fx: &common::Fx, quiet: u64, full_check: Duration, watch: bool) -> (Arc<Workspace>, Arc<Saver>) {
+    let ws = Arc::new(Workspace::open(fx.root(), None).unwrap());
+    let ms = Duration::from_millis;
+    let idle = seogo::idle::Settings { quiet: ms(quiet), max_delay: ms(20 * quiet), full_check, watch };
+    assert!(ws.set_scheduler(seogo::idle::Scheduler::new(idle)));
+    let s = Saver::start(&ws, Settings { quiet: LONG, max_delay: LONG, dir: None }, true).unwrap();
+    seogo::watch::start(&ws, None);
+    (ws, s)
+}
+
+fn soon(what: &str, mut f: impl FnMut() -> bool) {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while !f() {
+        assert!(std::time::Instant::now() < end, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+const LINES: &str = "# Gamma\n\nfirst\n\nmiddle\n\nlast\n";
+const GAMMA: &str = "wiki/pages/gamma.md";
+
+fn waits(ws: &Workspace, s: &Saver) -> Value {
+    s.status(&ws.root)["waiting"].clone()
+}
+
+#[test]
+fn a_page_somebody_changes_is_put_together_soon() {
+    // reported; missed, and found by the check of everything; found by a call
+    for how in ["watch", "missed", "no watch"] {
+        let fx = common::fixture();
+        fx.write(GAMMA, LINES);
+        let full = if how == "missed" { Duration::from_secs(1) } else { LONG };
+        let (ws, s) = watching(&fx, 200, full, how != "no watch");
+        let c = common::hr();
+        wiki::page_update(&ws, "Beta", "# Beta\n\nWaits on.\n", &o(&c)).unwrap();
+        wiki::page_update(&ws, "Gamma", &LINES.replace("first", "FIRST"), &o(&c)).unwrap();
+        let busy = (how == "missed").then(|| ws.scheduler().call_guard());
+        fx.write(GAMMA, &LINES.replace("last", "LAST"));
+        if busy.is_some() {
+            soon("the change is seen", || ws.watcher().unwrap().pending() > 0);
+            ws.watcher().unwrap().forget_pending();
+        }
+        drop(busy);
+        let both = LINES.replace("first", "FIRST").replace("last", "LAST");
+        soon(how, || wiki::page_get(&ws, "Gamma").unwrap()["text"] == both);
+        assert_eq!(fx.read(GAMMA), both);
+        // what nobody touched has time
+        soon("the note", || waits(&ws, &s) == 1);
+        assert!(!fx.read("wiki/pages/beta.md").contains("Waits on.") && !fx.read("wiki/index.md").contains("Waits on."));
+        assert!(saver::conflicts(fx.root()).is_empty());
+        assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    }
+}
+
+#[test]
+fn seogos_own_writes_do_not_hurry_and_an_editor_is_waited_for() {
+    let fx = common::fixture();
+    fx.write(GAMMA, LINES);
+    let (ws, s) = watching(&fx, 600, LONG, true);
+    let c = common::hr();
+    // saved, and written again at once: the watcher tells of the first
+    for text in ["one", "two", "three"] {
+        wiki::page_update(&ws, "Gamma", &LINES.replace("first", text), &o(&c)).unwrap();
+        if text != "three" {
+            s.flush(&ws, PATIENCE);
+        }
+    }
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_eq!((waits(&ws, &s), ws.watcher().unwrap().pending()), (json!(1), 0));
+    assert!(fx.read(GAMMA).contains("two"));
+    let audit = || fx.read(".seogo/local/audit.jsonl").lines().count();
+    let before = audit();
+    for n in 0..12 {
+        fx.write(GAMMA, &LINES.replace("first", "two").replace("last", &format!("save {n}")));
+        std::thread::sleep(Duration::from_millis(250));
+        assert_eq!(audit(), before, "after {n}");
+    }
+    soon("saved once they stop", || waits(&ws, &s) == 0);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!((audit(), fx.read(GAMMA)), (before + 1, LINES.replace("first", "three").replace("last", "save 11")));
+}
+
+#[test]
+fn a_change_of_the_same_lines_is_told_soon() {
+    let fx = early();
+    let told = fx.dir.path().join("told.txt");
+    let (file, text) = local(&fx);
+    std::fs::write(&file, format!("{text}\n[idle]\nquiet_ms = 200\n\n[hooks]\non_conflict = {}\n", touch(&told))).unwrap();
+    let (_s, _) = serve(&fx);
+    call(&fx, "wiki_page_update", &hr(&fx, json!({"id": "Gamma", "text": "# Gamma\n\nOurs.\n"})), &[]);
+    fx.write(GAMMA, "# Gamma\n\nTheirs.\n");
+    wait_for(&told);
+    let bundle = call(&fx, "context_bundle", &json!({"name": "room", "id": "Dev"}), &[]).1.to_string();
+    assert!(bundle.contains("wiki/pages/gamma.md. `write_resolve`"), "{bundle}");
+    assert!(fx.read(GAMMA).contains("Theirs."));
+    // a memory entry
+    let (_, a, _) = call(&fx, "memory_add", &hr(&fx, json!({"id": "0001", "text": "Tea at four."})), &[]);
+    call(&fx, "workspace_flush", &json!({}), &[]);
+    call(&fx, "memory_update", &hr(&fx, json!({"id": a["item"]["id"], "text": "Tea at five."})), &[]);
+    let dir = fx.root().join("memories/0001");
+    let entry = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap().path();
+    std::fs::write(&entry, std::fs::read_to_string(&entry).unwrap().replace("at four", "at noon")).unwrap();
+    soon("the entry is kept aside", || saver::conflicts(fx.root()).len() == 2);
+    soon("theirs is read", || call(&fx, "memory_list", &json!({"id": "0001"}), &[]).1.to_string().contains("Tea at noon."));
+}
+
 #[test]
 fn a_page_another_process_wrote_is_in_the_index() {
     let fx = common::fixture();

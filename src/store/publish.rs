@@ -137,6 +137,9 @@ impl Workspace {
         // the check and the reload look at each file once
         let (r, looked) = inputs::look_once(|| self.refresh_looking(seen));
         self.looked.store(looked, Ordering::SeqCst);
+        if let (Ok((_, true)), Some(s)) = (&r, self.saver()) {
+            s.look_outside(self);
+        }
         r
     }
 
