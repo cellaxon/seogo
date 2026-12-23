@@ -1,5 +1,7 @@
 //! MCP protocol end to end: the real binary over stdio and HTTP.
 mod common;
+#[path = "common/running.rs"]
+mod running;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -170,18 +172,6 @@ fn wiki_writes_obey_the_global_write_switch() {
 
 // ------------------------------------------------------------------ HTTP
 
-struct Server(Child);
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
-}
-
 fn raw(port: u16, req: &str) -> (u16, String) {
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -208,29 +198,7 @@ fn post_init(port: u16, path: &str, host: &str, auth: Option<&str>) -> (u16, Str
 #[test]
 fn http_token_in_path_or_bearer_header_and_host_check() {
     let fx = common::fixture();
-    let port = free_port();
-    let srv = Server(
-        Command::new(EXE)
-            .args(["--workspace", fx.root().to_str().unwrap(), "serve", "--http", "--port", &port.to_string()])
-            .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
-            .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let cfg = fx.ws.config().unwrap();
-    let mut token = String::new();
-    for _ in 0..100 {
-        std::thread::sleep(Duration::from_millis(50));
-        if let Some(t) = seogo::client::read_token(&cfg.server.token_file)
-            && seogo::client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5)).is_ok()
-        {
-            token = t;
-            break;
-        }
-    }
-    assert!(!token.is_empty(), "server did not start");
+    let (srv, port, token) = start_http(&fx);
     let host = format!("127.0.0.1:{port}");
     let (code, body) = post_init(port, &format!("/mcp/{token}"), &host, None);
     assert_eq!(code, 200, "{body}");
@@ -485,28 +453,10 @@ impl HttpSession {
     }
 }
 
-fn start_http(fx: &common::Fx) -> (Server, u16, String) {
-    let port = free_port();
-    let srv = Server(
-        Command::new(EXE)
-            .args(["--workspace", fx.root().to_str().unwrap(), "serve", "--http", "--port", &port.to_string()])
-            .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
-            .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let cfg = fx.ws.config().unwrap();
-    for _ in 0..100 {
-        std::thread::sleep(Duration::from_millis(50));
-        if let Some(t) = seogo::client::read_token(&cfg.server.token_file)
-            && seogo::client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5)).is_ok()
-        {
-            return (srv, port, t);
-        }
-    }
-    panic!("server did not start");
+fn start_http(fx: &common::Fx) -> (running::Server, u16, String) {
+    let (srv, port) = running::serve(fx);
+    let token = seogo::client::read_token(&fx.ws.config().unwrap().server.token_file).unwrap();
+    (srv, port, token)
 }
 
 /// Q1: a connection bound to a room (headers or URL) fills in room and
