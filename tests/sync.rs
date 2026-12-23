@@ -785,10 +785,22 @@ fn the_index_follows_what_a_hook_added() {
             for (p, t) in [(".gitignore", ".seogo/\n"), ("gone.md", "old\n"), ("n1.md", "old\n"), ("staged.md", "old\n"), ("taken.md", "old\n")] {
                 std::fs::write(repo.join(p), t).unwrap();
             }
+            std::fs::create_dir_all(repo.join("to-file/sub")).unwrap();
+            for (p, t) in [("to-file/in.md", "old\n"), ("to-file/sub/in.md", "old\n"), ("to-folder", "old\n")] {
+                std::fs::write(repo.join(p), t).unwrap();
+            }
             git(&repo, &["add", "-A"]);
             git(&repo, &["commit", "-q", "-m", "init"]);
             let ws = Workspace::open(&a, None).unwrap();
             remember(&ws, "0001", "Seogo's own.");
+            // nothing staged: a folder that is a file now, and the other way round
+            std::fs::remove_dir_all(repo.join("to-file")).unwrap();
+            std::fs::write(repo.join("to-file"), "a file now\n").unwrap();
+            std::fs::remove_file(repo.join("to-folder")).unwrap();
+            std::fs::create_dir_all(repo.join("to-folder/sub")).unwrap();
+            for p in ["to-folder/in.md", "to-folder/sub/in.md"] {
+                std::fs::write(repo.join(p), "in a folder now\n").unwrap();
+            }
             // the person's: a new file, one whose name is a pattern, an edit, a
             // deletion; and staged: other content, and a file taken out of git
             for (p, t) in [("new page.md", "new\n"), ("n[1].md", "new\n"), ("n1.md", "staged\n"), ("staged.md", "staged\n")] {
@@ -819,7 +831,7 @@ fn the_index_follows_what_a_hook_added() {
                 std::fs::remove_file(h).unwrap();
             }
             let in_head = git(&repo, &["show", "--name-only", "--format=", "HEAD"]);
-            for p in ["new page.md", "n[1].md", "gone.md", "n1.md", "staged.md", "taken.md", "memories/0001/"] {
+            for p in ["new page.md", "n[1].md", "gone.md", "n1.md", "staged.md", "taken.md", "memories/0001/", "to-file\n", "to-folder/sub/in.md"] {
                 assert!(in_head.contains(p), "{p}: {in_head}");
             }
             let staged = git(&repo, &["diff", "--cached", "--no-renames", "--name-status"]);

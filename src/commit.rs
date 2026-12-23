@@ -167,15 +167,19 @@ fn literal() -> (&'static str, &'static Path) {
 /// Which of these paths cannot get an entry in an index (its entries under them
 /// are `now`) without git dropping others that a person staged: something is
 /// staged below the path as if it were a folder, or a file is staged where one of
-/// its folders would be.
+/// its folders would be. Entries of `paths` that `follow` HEAD as well are no
+/// such others: HEAD has the one or the other, so they go in the same step.
 fn taken<'a>(
     root: &Path,
     paths: &[&'a str],
     now: &std::collections::HashMap<String, Entry>,
     env: &[(&str, &Path)],
+    follow: impl Fn(&str) -> bool,
 ) -> Result<std::collections::HashSet<&'a str>, String> {
+    let going: std::collections::HashSet<&str> = paths.iter().copied().filter(|p| follow(p)).collect();
     let folders = |p: &'a str| p.match_indices('/').map(move |(i, _)| &p[..i]);
-    let below: std::collections::HashSet<&str> = now.keys().flat_map(|k| k.match_indices('/').map(|(i, _)| &k[..i])).collect();
+    let below: std::collections::HashSet<&str> =
+        now.keys().filter(|k| !going.contains(k.as_str())).flat_map(|k| k.match_indices('/').map(|(i, _)| &k[..i])).collect();
     // (a name with a line end would be two questions)
     let ask: std::collections::BTreeSet<&str> = paths.iter().flat_map(|p| folders(p)).filter(|f| !f.contains('\n')).collect();
     let mut files = std::collections::HashSet::new();
@@ -184,7 +188,7 @@ fn taken<'a>(
         let raw = git_input(root, &["cat-file", "--batch-check"], env, Some(input.as_bytes()))?;
         // a folder is no entry of an index: "missing"
         let answers = String::from_utf8_lossy(&raw);
-        files.extend(ask.into_iter().zip(answers.lines()).filter(|(_, a)| !a.ends_with(" missing")).map(|(f, _)| f));
+        files.extend(ask.into_iter().zip(answers.lines()).filter(|(f, a)| !a.ends_with(" missing") && !going.contains(f)).map(|(f, _)| f));
     }
     Ok(paths.iter().copied().filter(|p| below.contains(p) || folders(p).any(|f| files.contains(f))).collect())
 }
@@ -223,7 +227,7 @@ fn reset_index_locked(root: &Path, local: &Path, paths: &[&str], nobody_changed:
         }
         txn::fault::run("index_locked");
         let now = index_blobs(root, paths, &env)?;
-        let taken = taken(root, paths, &now, &env)?;
+        let taken = taken(root, paths, &now, &env, |p| nobody_changed(p, now.get(p)))?;
         let (reset, kept): (Vec<&str>, Vec<&str>) = paths.iter().partition(|p| !taken.contains(**p) && nobody_changed(p, now.get(**p)));
         let kept = kept.into_iter().map(String::from).collect();
         if reset.is_empty() {
@@ -281,7 +285,7 @@ pub(crate) fn index_follows(root: &Path, from: &str, commit: &str, paths: &[Stri
     let index = index_blobs(&top, &paths, &[literal()])?;
     let mut behind: Vec<&str> =
         paths.into_iter().filter(|p| index.get(*p) == old.get(*p) && index.get(*p) != head.get(*p) && head.get(*p) == new.get(*p)).collect();
-    let taken = taken(&top, &behind, &index, &[])?;
+    let taken = taken(&top, &behind, &index, &[], |_| true)?;
     behind.retain(|p| !taken.contains(p));
     if behind.is_empty() {
         return Ok(true);
