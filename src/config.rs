@@ -337,6 +337,10 @@ fn default_page_type() -> String {
     "page".into()
 }
 
+fn default_max_file_mb() -> u64 {
+    2
+}
+
 /// Folders agents may read files from by path ([`crate::files`]).
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -348,6 +352,9 @@ pub struct FilesConfig {
     /// Folders inside the roots that stay closed.
     #[serde(default)]
     pub exclude: Vec<String>,
+    /// `file_find` does not look into larger files (MiB).
+    #[serde(default = "default_max_file_mb")]
+    pub max_file_mb: u64,
 }
 
 #[derive(Debug, Deserialize, Clone)]

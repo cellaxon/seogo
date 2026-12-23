@@ -57,9 +57,10 @@ the ways described below.
   `workspace_types` (types, relations, bundles), `node_get` (one node by
   `id`, several by `ids`), `node_query`, `node_search`,
   `node_related`, `context_bundle`, `workspace_check`.
-- **Files** (only where the workspace opens folders): `file_read` (whole files,
-  lines, one section or the headings, by path) to look something up. Read a
-  file you are going to edit with your own tool.
+- **Files** (only where the workspace opens folders): `file_find` (file names, or
+  every line with a text), `file_read` (whole files, lines, one section or the
+  headings, by path) to look something up. Read a file you are going to edit
+  with your own tool.
 - **Memory**: `memory_add`, `memory_update`, `memory_forget`, `memory_list`,
   `memory_search`.
 - **People and other nodes**: `node_create`, `node_update` (`replace=true`

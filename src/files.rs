@@ -1,4 +1,5 @@
-//! Workspace files by path, for agents that look something up: `file_read`.
+//! Workspace files by path, for agents that look something up: `file_find` and
+//! `file_read`.
 //!
 //! Every call reads the disk; nothing is kept, and nothing here writes. Only
 //! the folders in `[files] roots` are open ([`Open`]): not what is outside
@@ -12,8 +13,11 @@ use crate::util;
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 /// Most files one `file_read` takes.
 pub const MAX_PATHS: usize = 20;
@@ -479,12 +483,295 @@ fn part(cfg: &Config, f: &Found, text: Result<String, String>, r: &FileReadReq, 
     Ok(Part::Now(v, more))
 }
 
+// ------------------------------------------------------------------ file_find
+
+/// Most lines before and after a hit.
+const MAX_CONTEXT: usize = 10;
+
+/// Longest piece of a line that is shown (a data file may be one line).
+const MAX_LINE: usize = 600;
+
+/// Most skipped files that are named; the others are counted.
+const MAX_SKIPPED: usize = 20;
+
+/// A search ends after this time and says that it did not look at everything.
+pub const FIND_TIME: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileFindReq {
+    /// Which files: a glob ("docs/**/*.md", or "*.md" in any folder) or a folder. Default: all open folders.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Find the lines with exactly this text (upper and lower case differ). Without it: file names only.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// `text` is a regular expression, matched line by line.
+    #[serde(default)]
+    pub regex: bool,
+    /// Lines shown before and after each hit (0 to 10).
+    #[serde(default)]
+    pub context: Option<usize>,
+    /// Hits per answer (default 100).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub max_bytes: Option<usize>,
+}
+
+/// Composed characters: the same Korean or accented text can be written in two ways.
+fn nfc(s: &str) -> Cow<'_, str> {
+    if s.is_ascii() || is_nfc_quick(s.chars()) == IsNormalized::Yes { Cow::Borrowed(s) } else { Cow::Owned(s.nfc().collect()) }
+}
+
+/// The files `path` means.
+struct Wanted {
+    /// Everything in this folder (or this file).
+    folder: String,
+    /// Folders outside this one hold no match.
+    base: String,
+    whole: Arc<regex::Regex>,
+    /// A pattern without `/` is for the file name.
+    name_only: bool,
+}
+
+impl Wanted {
+    fn of(path: &str) -> Result<Wanted, Refused> {
+        let path = fold(&nfc(path.trim_end_matches('/')));
+        if path.is_empty() || path.contains(['\\', ':']) || path.split('/').any(|p| matches!(p, "" | "." | "..")) {
+            return Err(Refused::argument(format!("path {path:?} must be relative to the workspace, with forward slashes")));
+        }
+        let whole = util::glob(&path).map_err(|e| Refused::argument(format!("path {path:?}: {e}")))?;
+        let name_only = !path.contains('/');
+        Ok(Wanted { base: if name_only { String::new() } else { util::glob_base(&path) }, folder: path, whole, name_only })
+    }
+
+    fn file(&self, rel: &str) -> bool {
+        let rel = fold(&nfc(rel));
+        let name = rel.rsplit('/').next().unwrap_or(&rel);
+        in_folder(&rel, &self.folder) || self.whole.is_match(if self.name_only { name } else { &rel })
+    }
+
+    /// Whether files in this folder can match.
+    fn below(&self, dir: &str) -> bool {
+        let dir = fold(&nfc(dir));
+        self.base.is_empty() || in_folder(&dir, &self.base) || in_folder(&self.base, &dir)
+    }
+}
+
+/// What was looked at.
+#[derive(Default)]
+struct Looked {
+    files: Vec<Found>,
+    skipped: Vec<(String, String)>,
+    /// The time was over before the end.
+    cut: bool,
+}
+
+/// One folder: its files, the folders in it, and what cannot be looked at.
+fn list(open: &Open, wanted: Option<&Wanted>, dir: &str) -> (Looked, Vec<String>) {
+    let (mut out, mut dirs) = (Looked::default(), Vec::new());
+    let mut skip = |rel: &str, why: String| out.skipped.push((rel.to_string(), why));
+    let entries = match std::fs::read_dir(open.root.join(dir)) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (out, dirs),
+        Err(e) => {
+            skip(dir, format!("cannot be listed: {e}"));
+            return (out, dirs);
+        }
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            skip(dir, "cannot be listed completely".into());
+            break;
+        };
+        let name = entry.file_name();
+        let rel = format!("{dir}/{}", name.to_string_lossy());
+        // a closed name is not even counted
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_symlink() || !open.has(&rel) {
+            continue;
+        }
+        if kind.is_dir() {
+            if wanted.is_none_or(|w| w.below(&rel)) {
+                dirs.push(rel);
+            }
+        } else if kind.is_file() && wanted.is_none_or(|w| w.file(&rel)) {
+            match entry.metadata() {
+                _ if name.to_str().is_none() => skip(&rel, "its name is not Unicode".into()),
+                Ok(meta) => out.files.push(Found { rel, path: entry.path(), meta }),
+                Err(e) => skip(&rel, format!("cannot be read: {e}")),
+            }
+        }
+    }
+    (out, dirs)
+}
+
+/// All open files that `path` means, by path.
+fn walk(open: &Open, wanted: Option<&Wanted>, end: Instant) -> Looked {
+    let mut all = Looked::default();
+    // a root that is itself a link, or behind one, is not followed
+    let mut dirs: Vec<String> = open.files.roots.clone();
+    dirs.retain(|d| open.has(d) && wanted.is_none_or(|w| w.below(d)) && crate::txn::safe_path(&open.root, d).is_ok());
+    while !dirs.is_empty() {
+        // folders that lie in each other, or are written twice
+        dirs.sort();
+        dirs.dedup();
+        let done = together(&dirs, |d| (Instant::now() < end).then(|| list(open, wanted, d)));
+        dirs = Vec::new();
+        for one in done {
+            let Some((found, more)) = one else {
+                all.cut = true;
+                continue;
+            };
+            all.files.extend(found.files);
+            all.skipped.extend(found.skipped);
+            dirs.extend(more);
+        }
+    }
+    all.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    all.files.dedup_by(|a, b| a.rel == b.rel);
+    all
+}
+
+/// The lines of a text that match.
+fn hits_in(text: &str, re: &regex::Regex) -> Vec<(usize, usize)> {
+    text.lines().enumerate().filter(|(_, l)| *l != crate::tools::HIDDEN).filter_map(|(i, l)| re.find(&nfc(l)).map(|m| (i, m.start()))).collect()
+}
+
+/// A line, or the piece of a long one that starts a little before `at`.
+fn piece(line: &str, at: usize) -> String {
+    if line.len() <= MAX_LINE {
+        return line.to_string();
+    }
+    let from = util::floor_boundary(line, if at + 100 < MAX_LINE { 0 } else { at.saturating_sub(100) });
+    let to = util::floor_boundary(line, from + MAX_LINE);
+    format!("{}{}{}", if from > 0 { "[...]" } else { "" }, &line[from..to], if to < line.len() { "[...]" } else { "" })
+}
+
+/// What a file has for the search.
+enum Scan {
+    /// Matching lines, the first of them as shown, and the lines not shown.
+    Text(usize, Vec<Value>, usize),
+    Skip(String),
+    /// No text by its name, e.g. an image.
+    Media(&'static str),
+    Late,
+}
+
+/// The answer of `file_find`.
+pub fn find(ws: &Workspace, r: &FileFindReq, default_bytes: usize, time: Duration) -> Result<Value, Refused> {
+    let end = Instant::now() + time;
+    let cfg = ws.config()?;
+    let open = Open::of(ws, &cfg)?;
+    let (offset, limit) = (r.offset.unwrap_or(0), crate::server::lim(r.limit, 100)?);
+    let context = r.context.unwrap_or(0);
+    if context > MAX_CONTEXT {
+        return Err(Refused::argument(format!("context: use 0 to {MAX_CONTEXT}")));
+    }
+    let re = match r.text.as_deref() {
+        None if r.regex || context > 0 => return Err(Refused::argument("regex and context need text")),
+        None => None,
+        Some(t) if t.is_empty() || t.contains(['\n', '\r']) => return Err(Refused::argument("text: give a part of one line")),
+        Some(t) => {
+            let t = nfc(t);
+            let pattern = if r.regex { t } else { Cow::Owned(regex::escape(&t)) };
+            Some(regex::Regex::new(&pattern).map_err(|e| Refused::argument(format!("text is no valid regular expression: {e}")))?)
+        }
+    };
+    let wanted = r.path.as_deref().map(Wanted::of).transpose()?;
+    let mut looked = walk(&open, wanted.as_ref(), end);
+    // enough for this page and to know that there is a next one
+    let keep = offset.saturating_add(limit).saturating_add(1);
+    let (mut total, mut scanned, mut hidden, mut hits) = (0, looked.files.len(), 0, Vec::new());
+    let mut media_files = std::collections::BTreeMap::new();
+    let Some(re) = re else {
+        total = looked.files.len();
+        hits.extend(looked.files.iter().take(keep).map(about));
+        return Ok(found(json!({"total": total, "files_scanned": scanned}), hits, looked, r, (offset, limit, default_bytes)));
+    };
+    let most = open.files.max_file_mb.saturating_mul(1 << 20);
+    let scan = |f: &Found| {
+        if Instant::now() >= end {
+            return Scan::Late;
+        }
+        if let Some(kind) = media(&f.rel) {
+            return Scan::Media(kind);
+        }
+        if f.meta.len() > most {
+            return Scan::Skip(format!("{} bytes, over files.max_file_mb", f.meta.len()));
+        }
+        let text = match contents(f) {
+            Ok(t) => t,
+            Err(why) => return Scan::Skip(why),
+        };
+        if hits_in(&text, &re).is_empty() {
+            return Scan::Text(0, Vec::new(), 0);
+        }
+        // only what is shown may match, or a search could guess a secret
+        let (text, hidden) = crate::tools::hide_secrets(text, &cfg.settings);
+        let lines: Vec<&str> = text.lines().collect();
+        let all = hits_in(&text, &re);
+        let show = |(i, at): &(usize, usize)| {
+            let mut v = json!({"path": f.rel, "line": i + 1, "text": piece(lines[*i], *at)});
+            if context > 0 {
+                let some = |x: &[&str]| x.iter().map(|l| piece(l, 0)).collect::<Vec<_>>();
+                v["before"] = json!(some(&lines[i.saturating_sub(context)..*i]));
+                v["after"] = json!(some(&lines[i + 1..(i + 1 + context).min(lines.len())]));
+            }
+            v
+        };
+        Scan::Text(all.len(), all.iter().take(keep).map(show).collect(), if all.is_empty() { 0 } else { hidden })
+    };
+    scanned = 0;
+    for (f, s) in looked.files.iter().zip(together(&looked.files, scan)) {
+        match s {
+            Scan::Text(n, some, not_shown) => {
+                (total, scanned, hidden) = (total + n, scanned + 1, hidden + not_shown);
+                let room = keep.saturating_sub(hits.len());
+                hits.extend(some.into_iter().take(room));
+            }
+            Scan::Skip(why) => looked.skipped.push((f.rel.clone(), why)),
+            Scan::Media(kind) => *media_files.entry(kind).or_insert(0) += 1,
+            Scan::Late => looked.cut = true,
+        }
+    }
+    let mut v = json!({"total": total, "files_scanned": scanned});
+    if hidden > 0 {
+        v["hidden_lines"] = json!(hidden);
+    }
+    if !media_files.is_empty() {
+        v["no_text"] = json!(media_files);
+    }
+    Ok(found(v, hits, looked, r, (offset, limit, default_bytes)))
+}
+
+/// The page of an answer, with what was not looked at.
+fn found(mut v: Value, hits: Vec<Value>, looked: Looked, r: &FileFindReq, (offset, limit, default_bytes): (usize, usize, usize)) -> Value {
+    if !looked.skipped.is_empty() {
+        v["skipped_files"] = json!(looked.skipped.len());
+        v["skipped"] = looked.skipped.iter().take(MAX_SKIPPED).map(|(path, why)| json!({"path": path, "why": why})).collect();
+    }
+    if looked.cut {
+        v["incomplete"] = json!("the time was over before every file was looked at; total counts only what was: narrow `path`");
+    }
+    v["hits"] = json!(hits);
+    crate::server::page_list(v, "hits", offset, limit, r.max_bytes.unwrap_or(default_bytes), "file_find")
+}
+
+// ------------------------------------------------------------------ settings
+
 /// The folder settings must name plain folders that may be opened.
 pub(crate) fn validate(f: &FilesConfig) -> Result<(), String> {
     for (key, dirs) in [("roots", &f.roots), ("exclude", &f.exclude)] {
         for d in dirs {
             crate::config::check_rel_dir(&format!("files.{key} {d:?}"), d)?;
         }
+    }
+    if f.max_file_mb == 0 || f.max_file_mb > MAX_READ >> 20 {
+        return Err(format!("files.max_file_mb: use 1 to {}", MAX_READ >> 20));
     }
     match f.roots.iter().find(|r| private(r) || Path::new(r).is_absolute()) {
         Some(r) => Err(format!("files.roots {r:?}: this folder is never opened")),
