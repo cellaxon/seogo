@@ -12,6 +12,7 @@ use seogo::txn::{self, fault};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const LONG: Duration = Duration::from_secs(3600);
@@ -371,6 +372,67 @@ fn slow(point: &'static str, by: Duration) {
         std::thread::sleep(by);
         slow(point, by);
     });
+}
+
+/// On this thread a file gets to disk before each look at what is saved.
+fn a_file_each_round() {
+    fault::on("save_look", || {
+        seogo::calllog::disk_sync(|| Ok::<_, ()>(())).unwrap();
+        a_file_each_round();
+    });
+}
+
+/// Saving fails again and again, and others keep asking for it, as a server that
+/// answers no more writes first does for each write. Whoever waits still ends.
+#[test]
+fn flushes_of_others_do_not_keep_one_waiting() {
+    common::isolate_state();
+    // what concerns all writes, and one write alone
+    for all in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+        // on the thread that saves
+        s.when_saved("1", move || {
+            a_file_each_round();
+            if !all {
+                (0..1000).for_each(|_| fault::set("keep_names"));
+            }
+        });
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        let log = root.join("audit.jsonl");
+        if all {
+            std::fs::rename(&log, root.join("kept.jsonl")).unwrap();
+            std::fs::create_dir(&log).unwrap();
+        }
+        s.accept(s.number(), write("2", vec![put("b.md", None, "b")])).unwrap();
+        let patience = Duration::from_secs(3);
+        let over = AtomicBool::new(false);
+        let (over, s, ws) = (&over, &s, &ws);
+        std::thread::scope(|t| {
+            let begun = Instant::now();
+            t.spawn(move || {
+                // not for ever: this test has to end when it fails
+                while !over.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(25) {
+                    t.spawn(move || s.flush(ws, patience));
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            });
+            let r = s.flush(ws, patience);
+            over.store(true, Ordering::SeqCst);
+            assert!(r["ok"] == false && begun.elapsed() < Duration::from_secs(15), "{all} {:?} {r}", begun.elapsed());
+        });
+        // the reason is gone: the next one does not count what failed before
+        if all {
+            std::fs::remove_dir(&log).unwrap();
+            std::fs::rename(root.join("kept.jsonl"), &log).unwrap();
+            assert_eq!(s.flush(ws, PATIENCE)["ok"], true);
+            assert_eq!(text(root, "b.md").unwrap(), "b");
+        }
+        s.stop(ws, Duration::ZERO);
+    }
 }
 
 /// A transaction of many files on a hard disk takes longer than a flush waits for

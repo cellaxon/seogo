@@ -207,9 +207,10 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   stops before it fetches, and pushes nothing. The server's daily commit tries again every 10 minutes
   within its window.
 - **On a slow disk** `seogo flush`, `commit` and `sync` have no limit as long as saving gets on: each file that is brought to disk counts.
-  They say on stderr once a minute how many writes are left, and give up when nothing got to disk for a minute. A server that ends goes
+  They say on stderr once a minute how many writes are left (the answer is on stdout alone). They give up when nothing got to disk for a
+  minute, or when saving failed five times and no write was saved for a minute. A server that ends goes
   on saving for up to 30 seconds and gives the transaction on its way up to 30 more; the rest is saved after the next start, as it is
-  when the system ends the server sooner.
+  when the system ends the server sooner. Open connections and a sqlite memory store can make the end of a server take longer.
 - During a merge, rebase, cherry-pick or revert in progress nothing is saved; it goes on when that is over. The same while
   `.git/index.lock` is there: a git that was ended in the middle leaves it, and putting its files back (`git reset --hard`) would
   take back what is saved before. So when such files have to be put back, stop the server before you delete the lock, and start it

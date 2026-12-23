@@ -206,7 +206,10 @@ fn processes_that_write_at_once_lose_nothing() {
     const EACH: usize = 6;
     let fx = common::fixture();
     // a busy disk: nothing was written, send it again
-    let first = (0..20).map(|_| call(&fx, "wiki_page_create", &page(&fx, "shared"), &[])).find(|(_, v, _)| v["error"]["code"] != "not_accepted");
+    let first = (0..5)
+        .inspect(|n| println!("the first write, try {}", n + 1))
+        .map(|_| call(&fx, "wiki_page_create", &page(&fx, "shared"), &[]))
+        .find(|(_, v, _)| v["error"]["code"] != "not_accepted");
     let (code, v, err) = first.expect("never accepted");
     assert_eq!(code, 0, "{v} {err}");
     let (_a, _) = serve(&fx);
