@@ -2083,7 +2083,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                 // file reads run off the async threads
                 let root = crate::util::display_path(&ws.root);
                 let ws_watch = ws.watcher().cloned();
-                let saver = ws.saver().map(|s| s.status(&ws.root));
+                let saver = crate::saver::health(&ws);
                 let snap = tokio::task::spawn_blocking(move || ws.snapshot().map(|s| (s.graph.nodes.len(), s.load_ms as u64, s.loaded_at.clone(), ws.memory_sync_status())))
                     .await
                     .unwrap_or_else(|e| Err(format!("health check failed: {e}")));

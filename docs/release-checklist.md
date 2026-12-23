@@ -265,7 +265,8 @@ Only where this PC's local config says `[accept] mode = "async"`
 ([write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). In sections 2 and 3, before "stop":
 
 - run `seogo flush`. It must end with exit code 0 and `left: 0`. A newer or equal version also saves by itself what
-  is left when it starts; this step shows a problem while the old version still runs;
+  is left when it starts; this step shows a problem while the old version still runs. If it says that answered writes are
+  missing, connect the drive of the accept log; `--accept-loss` is only for a log that is gone for good;
 - before going back to a version without `seogo flush`, run `seogo flush --stop` instead and remove `[accept]` from the local
   config. With another exit code than 0 do not go back: the error names the writes that are not in the files.
 

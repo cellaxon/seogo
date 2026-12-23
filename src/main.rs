@@ -178,6 +178,10 @@ enum Cmd {
         /// an older seogo or `mode = "sync"` takes over.
         #[arg(long)]
         stop: bool,
+        /// Go on without the answered writes in an accept log that is gone for
+        /// good. Not when its drive is only not connected.
+        #[arg(long)]
+        accept_loss: bool,
     },
     /// Share with other PCs: commit seogo's changes, pull with rebase, check;
     /// push only with --push after confirmation. Tags are never pushed.
@@ -627,8 +631,8 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
-        Cmd::Flush { stop } => {
-            let r = seogo::saver::flush_command(&workspace()?, stop)?;
+        Cmd::Flush { stop, accept_loss } => {
+            let r = seogo::saver::flush_command(&workspace()?, stop, accept_loss)?;
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }

@@ -274,6 +274,106 @@ fn a_write_nobody_looks_after_is_not_written_past() {
     drop(txn::write_lock(root).unwrap());
 }
 
+#[test]
+fn nothing_goes_on_without_a_log_that_is_not_there() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = &d.path().join("ws");
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    let log = s.mark.log.clone();
+    s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+    s.stop(&ws, Duration::ZERO);
+    drop((s, ws));
+    let away = log.with_extension("away");
+    let look = || {
+        let ws = open(root);
+        let start = Instant::now();
+        let flush = saver::flush_command(&ws, false, false).err();
+        assert!(start.elapsed() < PATIENCE / 2, "waiting does not bring it back");
+        let left = ws.save_waiting_writes().unwrap().left.unwrap()["error"].as_str().map(String::from);
+        let start = Saver::start(&ws, later(), true).err();
+        for e in [flush, left, start, txn::write_lock(root).err()] {
+            let e = e.unwrap();
+            assert!(e.contains("answered writes are missing") && e.contains(&seogo::util::display_path(&log)), "{e}");
+        }
+        let doctor = saver::doctor_items(root);
+        assert!(doctor.iter().any(|(s, t)| *s == "error" && t.contains("answered writes are missing")), "{doctor:?}");
+        assert!(accept_place::mark(root).unwrap().is_some());
+    };
+    std::fs::rename(&log, &away).unwrap();
+    look();
+    assert!(!log.exists(), "no new one in its place");
+    std::fs::rename(&away, &log).unwrap();
+    let segment = std::fs::read_dir(&log).unwrap().map(|e| e.unwrap().path()).find(|p| p.extension().is_some_and(|x| x == "log")).unwrap();
+    std::fs::rename(&segment, &away).unwrap();
+    look();
+    std::fs::rename(&away, &segment).unwrap();
+    // it is back: nothing was lost
+    let ws = open(root);
+    assert_eq!(saver::flush_command(&ws, false, true).unwrap()["saved"], 1);
+    assert_eq!(text(root, "a.md").unwrap(), "a");
+
+    // a person gives it up
+    for whole in [true, false] {
+        let ws = open(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        s.accept(0, write("2", vec![put("b.md", None, "b")])).unwrap();
+        s.stop(&ws, Duration::ZERO);
+        drop((s, ws));
+        if whole {
+            std::fs::remove_dir_all(&log).unwrap();
+        } else {
+            for e in std::fs::read_dir(&log).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "log")) {
+                std::fs::remove_file(e).unwrap();
+            }
+        }
+        look();
+        let ws = open(root);
+        let r = saver::flush_command(&ws, false, true).unwrap();
+        assert!(r["ok"] == true && r["accepted_loss"].is_string(), "{r}");
+        assert!(accept_place::mark(root).unwrap().is_none() && text(root, "b.md").is_none());
+        drop(txn::write_lock(root).unwrap());
+    }
+}
+
+/// Only `meta.json` is gone or cannot be read: the writes are there and are saved,
+/// and only what is really missing is called lost.
+#[test]
+fn giving_up_a_log_saves_what_is_still_there() {
+    common::isolate_state();
+    for (meta, gap) in [(None, false), (Some(""), false), (Some("{\"v\""), false), (None, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ws = workspace(root);
+        let s = Saver::start(&ws, later(), true).unwrap();
+        let log = s.mark.log.clone();
+        s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+        s.stop(&ws, Duration::ZERO);
+        drop((s, ws));
+        match meta {
+            Some(t) => std::fs::write(log.join("meta.json"), t).unwrap(),
+            None => std::fs::remove_file(log.join("meta.json")).unwrap(),
+        }
+        if gap {
+            std::fs::write(log.join("0000000003.log"), "").unwrap();
+        }
+        let ws = open(root);
+        let e = saver::flush_command(&ws, false, false).unwrap_err();
+        assert!(e.contains("answered writes are missing") && e.contains("--accept-loss"), "{e}");
+        assert!(accept_place::mark(root).unwrap().is_some() && text(root, "a.md").is_none());
+        let r = saver::flush_command(&ws, false, true).unwrap();
+        assert_eq!((&r["ok"], &r["saved"], &r["left"], text(root, "a.md").as_deref()), (&json!(true), &json!(1), &json!(0), Some("a")), "{r}");
+        assert_eq!((r["accepted_loss"].as_str().is_some_and(|l| l.contains("0000000002.log")), r["note"].is_string()), (gap, !gap), "{r}");
+        assert!(accept_place::mark(root).unwrap().is_none());
+        drop(txn::write_lock(root).unwrap());
+        // a server that starts later finds nothing to save again
+        let s = Saver::start(&ws, later(), true).unwrap();
+        assert_eq!(s.status(root)["waiting"], 0);
+        s.stop(&ws, PATIENCE);
+    }
+}
+
 // ---------------------------------------------------------------- killed
 
 const ROOT: &str = "SEOGO_TEST_SAVER_ROOT";

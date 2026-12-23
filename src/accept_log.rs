@@ -22,6 +22,11 @@
 //! Segments go away oldest first, each only when every write in it and before
 //! it is finished ([`Log::sweep`]). A finish is noted in the same or a later
 //! segment than its write, so a finished write never looks unfinished again.
+//!
+//! `meta.json` names the workspace and the segments that have to be there. While
+//! the workspace has a mark ([`crate::accept_place`]), a log without it or
+//! without one of them is not empty but lost, or on a drive that is not there
+//! ([`Contents::missing`]): nothing goes on without it.
 
 use crate::txn::{fault, sync_folder};
 use crate::{txn, util};
@@ -142,7 +147,25 @@ pub struct Contents {
     pub writes: Vec<Logged>,
     /// Segments with damaged lines, and how many.
     pub damaged: Vec<(PathBuf, usize)>,
+    /// What should be there and is not.
+    pub missing: Option<String>,
 }
+
+impl Contents {
+    /// The contents of a log that has to be there, whole.
+    fn whole(self, dir: &Path) -> Result<Contents, String> {
+        match &self.missing {
+            None => Ok(self),
+            Some(what) => Err(format!(
+                "{LOST}: {what} is not in {}. If that is on a drive that is not there now, connect it and try again; nothing was changed. If it is gone for good, `seogo flush --accept-loss` saves what is still there and goes on without the rest",
+                util::display_path(dir)
+            )),
+        }
+    }
+}
+
+/// How the error about a log that is not there begins.
+pub(crate) const LOST: &str = "answered writes are missing";
 
 /// Why nothing was appended.
 #[derive(Debug, PartialEq)]
@@ -157,6 +180,8 @@ pub enum Refused {
 /// The log of a workspace, open for writing by this process alone.
 pub struct Log {
     dir: PathBuf,
+    /// Its resolved root, for `meta.json`.
+    workspace: String,
     segments: Segments,
     /// The segment being appended to, and its length.
     current: Option<(File, PathBuf, u64)>,
@@ -232,12 +257,16 @@ fn read_segment(path: &Path, bytes: &[u8]) -> Result<(Vec<Entry>, usize), String
     Ok((entries, bad))
 }
 
+/// Null when it is not there, or is there and says nothing.
 fn check_meta(dir: &Path) -> Result<Value, String> {
     let p = dir.join("meta.json");
     let meta: Value = match std::fs::read(&p) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Value::Null),
-        r => serde_json::from_slice(&r.map_err(|e| err(&p, e))?).map_err(|e| err(&p, e))?,
+        Err(e) if e.kind() == ErrorKind::NotFound => Value::Null,
+        r => serde_json::from_slice(&r.map_err(|e| err(&p, e))?).unwrap_or_default(),
     };
+    if meta.is_null() {
+        return Ok(meta);
+    }
     if meta["v"] != VERSION { Err(newer(&p, &format!("version {}", meta["v"]))) } else { Ok(meta) }
 }
 
@@ -254,9 +283,14 @@ fn finish(segments: &mut Segments, ops: &[String]) {
 fn read_all(dir: &Path) -> std::io::Result<Result<(Contents, Segments), String>> {
     let (mut out, mut open) = (Contents::default(), Segments::new());
     let mut at = HashMap::new();
-    let found = match check_meta(dir).and_then(|_| segments(dir)) {
+    let (meta, found) = match check_meta(dir).and_then(|m| Ok((m, segments(dir)?))) {
         Ok(f) => f,
         Err(e) => return Ok(Err(e)),
+    };
+    out.missing = match meta["segments"].as_array() {
+        _ if meta.is_null() => Some("a readable meta.json".to_string()),
+        Some(all) => all.iter().filter_map(Value::as_u64).find(|n| !found.contains(n)).map(|n| format!("{n:010}.log")),
+        None => None,
     };
     for n in found {
         let path = segment_path(dir, n);
@@ -291,13 +325,18 @@ fn read_all(dir: &Path) -> std::io::Result<Result<(Contents, Segments), String>>
     Ok(Ok((out, open)))
 }
 
-/// Read the log without taking it, also while another process writes to it.
-/// Changes nothing.
+/// Read the log of a workspace with a mark without taking it, also while another
+/// process writes to it. Changes nothing.
 pub fn read(dir: &Path) -> Result<Contents, String> {
     let mut tries = 0;
     loop {
         match read_all(dir) {
-            Ok(r) => return r.map(|(c, _)| c),
+            // or its owner is in between the two
+            Ok(Ok((c, _))) if c.missing.is_some() && tries < 10 && dir.exists() => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(r) => return r.and_then(|(c, _)| c.whole(dir)),
             // its owner has just removed a finished segment: look again
             Err(e) if e.kind() == ErrorKind::NotFound && tries < 10 => tries += 1,
             Err(e) => return Err(err(dir, e)),
@@ -343,14 +382,75 @@ pub(crate) fn workspace_of(dir: &Path) -> Result<Option<String>, String> {
     Ok(check_meta(dir)?["workspace"].as_str().map(String::from))
 }
 
+/// What a person gave up with [`accept_loss`].
+pub(crate) enum Loss {
+    Nothing,
+    /// Only `meta.json`: it is made again from the segments that are there.
+    Meta(String),
+    /// Answered writes; what is still there can be saved.
+    Some(String),
+    /// Nothing is left of the log.
+    All(String),
+}
+
+/// Go on without what is missing in this log of `workspace`.
+pub(crate) fn accept_loss(dir: &Path, workspace: &Path) -> Result<Loss, String> {
+    let at = util::display_path(dir);
+    if check_meta(dir)?.is_null() && segments(dir)?.is_empty() {
+        return Ok(Loss::All(format!("the accept log in {at}")));
+    }
+    let _owner = txn::lock_file(&dir.join("owner.lock"), Duration::ZERO)?;
+    let (contents, segments) = read_all(dir).map_err(|e| err(dir, e))??;
+    let Some(what) = contents.missing else { return Ok(Loss::Nothing) };
+    let loss = if check_meta(dir)?.is_null() {
+        // finished segments go from the front, so the others have no gap
+        let mut all = segments.keys().zip(segments.keys().skip(1));
+        match all.find(|(a, b)| *a + 1 != **b) {
+            Some((a, _)) => Loss::Some(format!("{:010}.log and whatever else was not in {at}", a + 1)),
+            None => Loss::Meta(format!(
+                "meta.json in {at} was made again from the {} part(s) of the log that are there; it cannot be told whether an earlier or a later part is gone; answered writes in such a part are lost",
+                segments.len()
+            )),
+        }
+    } else {
+        Loss::Some(format!("{what} and whatever else was not in {at}"))
+    };
+    put_meta(dir, &workspace.to_string_lossy(), segments.keys())?;
+    Ok(loss)
+}
+
+/// Say, on disk when this returns, which segments have to be there.
+fn put_meta<'a>(dir: &Path, workspace: &str, segments: impl Iterator<Item = &'a u64>) -> Result<(), String> {
+    let path = dir.join("meta.json");
+    let text = json!({"v": VERSION, "workspace": workspace, "segments": segments.collect::<Vec<_>>()}).to_string();
+    let mut tries = 0;
+    // a scanner that looks at the file lets it go in a moment
+    while let Err(e) = util::replace_file(&path, text.as_bytes()) {
+        tries += 1;
+        if tries > 10 {
+            return Err(e);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    txn::sync_file(&path)
+}
+
 impl Log {
     /// Take the log and read what an earlier process left. `workspace` (its
     /// resolved root) is noted: people who find the folder see whose it is,
-    /// and a second copy of the workspace does not take it.
-    pub fn open(dir: &Path, workspace: &Path, wait: Duration) -> Result<(Log, Contents), String> {
+    /// and a second copy of the workspace does not take it. `marked`: the
+    /// workspace says that writes may wait in it, so it has to be there.
+    pub fn open(dir: &Path, workspace: &Path, marked: bool, wait: Duration) -> Result<(Log, Contents), String> {
+        if marked && !dir.join("meta.json").exists() {
+            // no new one in its place
+            Contents { missing: Some("a readable meta.json".into()), ..Default::default() }.whole(dir)?;
+        }
         private_folder(dir)?;
         let owner = txn::lock_file(&dir.join("owner.lock"), wait)?;
-        let (contents, segments) = read_all(dir).map_err(|e| err(dir, e))??;
+        let (mut contents, segments) = read_all(dir).map_err(|e| err(dir, e))??;
+        if marked {
+            contents = contents.whole(dir)?;
+        }
         for (path, _) in &contents.damaged {
             let bytes = std::fs::read(path).map_err(|e| err(path, e))?;
             let copies = dir.join("damaged");
@@ -360,10 +460,8 @@ impl Log {
             // the name holds the content: replacing it changes nothing
             util::replace_file(&copy, &bytes)?;
         }
-        let meta = json!({"v": VERSION, "workspace": workspace.to_string_lossy()});
-        if check_meta(dir)? != meta {
-            util::replace_file(&dir.join("meta.json"), meta.to_string().as_bytes())?;
-        }
+        let workspace = workspace.to_string_lossy().to_string();
+        put_meta(dir, &workspace, segments.keys())?;
         sync_folder(dir).map_err(|e| err(dir, e))?;
         // the folders above may be new too, or were when a process was killed
         // here: without their names a power failure takes the whole log
@@ -375,7 +473,7 @@ impl Log {
             }
         }
         let next = segments.keys().last().map_or(1, |n| n + 1);
-        Ok((Log { dir: dir.into(), segments, current: None, next, finished: 0, closed: None, _owner: owner }, contents))
+        Ok((Log { dir: dir.into(), workspace, segments, current: None, next, finished: 0, closed: None, _owner: owner }, contents))
     }
 
     /// Put lines on disk, all or none; one flush for all of them.
@@ -430,9 +528,10 @@ impl Log {
             // a number is used once, also when this fails half way
             self.next += 1;
             let file = o.open(&path).map_err(|e| err(&path, e))?;
-            self.segments.insert(n, HashSet::new());
             // the name must be on disk before a line in it counts
             file.sync_all().and_then(|_| sync_folder(&self.dir)).map_err(|e| err(&path, e))?;
+            self.segments.insert(n, HashSet::new());
+            put_meta(&self.dir, &self.workspace, self.segments.keys())?;
             self.current = Some((file, path, 0));
         }
         Ok(self.next - 1)
@@ -445,14 +544,16 @@ impl Log {
     /// undoes a rename the system said was on disk.
     pub fn sweep(&mut self) -> Result<(), String> {
         self.current = None;
-        while let Some(s) = self.segments.first_entry()
-            && *s.key() <= self.finished
-            && s.get().is_empty()
-        {
-            let path = segment_path(&self.dir, *s.key());
+        let gone: Vec<u64> = self.segments.iter().take_while(|(n, s)| **n <= self.finished && s.is_empty()).map(|(n, _)| *n).collect();
+        if !gone.is_empty() {
+            // nobody misses them from now on
+            put_meta(&self.dir, &self.workspace, self.segments.keys().filter(|n| !gone.contains(n)))?;
+        }
+        for n in gone {
+            let path = segment_path(&self.dir, n);
             match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != ErrorKind::NotFound => return Err(err(&path, e)),
-                _ => s.remove(),
+                _ => self.segments.remove(&n),
             };
             sync_folder(&self.dir).map_err(|e| err(&self.dir, e))?;
         }

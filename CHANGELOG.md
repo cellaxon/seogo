@@ -18,6 +18,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   The local config's `[hooks] on_conflict` can tell somebody.
 - Big files, files that are no text, and purges are answered when they are saved: `status` says `accepted` or `saved`
   ([the table](docs/write-guarantees.md#writes-that-are-answered-first)).
+- An accept log that is not there, or not whole, is an error everywhere and not an empty one. `seogo flush --accept-loss` goes on
+  without it.
 - Before going back to an older seogo run `seogo flush --stop` and remove `[accept]`.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
