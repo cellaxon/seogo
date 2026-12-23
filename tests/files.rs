@@ -186,6 +186,7 @@ fn links_are_not_followed() {
         assert!(fx.root().join(name).join("x.md").is_file(), "the link works");
         assert_eq!(code(&fx, &format!("{name}/x.md")), "forbidden_path");
     }
+    assert_eq!(paths(&find(&fx, json!({}))), ["docs/guide.md", "docs/sub/x.md"]);
 }
 
 fn link(to: &std::path::Path, at: &std::path::Path) {

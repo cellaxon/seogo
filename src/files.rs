@@ -589,9 +589,9 @@ fn list(open: &Open, wanted: Option<&Wanted>, dir: &str) -> (Looked, Vec<String>
         };
         let name = entry.file_name();
         let rel = format!("{dir}/{}", name.to_string_lossy());
-        // a closed name is not even counted
+        // a closed name is not even counted; a link is neither a folder nor a file here
         let Ok(kind) = entry.file_type() else { continue };
-        if kind.is_symlink() || !open.has(&rel) {
+        if !open.has(&rel) {
             continue;
         }
         if kind.is_dir() {
