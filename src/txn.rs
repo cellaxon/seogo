@@ -537,21 +537,69 @@ fn content_now(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
+/// A file as it is now, and on Windows held open.
+struct Now {
+    /// None: there is no such file.
+    data: Option<Vec<u8>>,
+    /// While this is open, other programs can read the file, but not write into
+    /// it, nor replace it (except with a rename of the newer, POSIX kind).
+    held: Option<std::fs::File>,
+}
+
+/// Read a file to compare and then replace it, on Windows holding it from before
+/// the comparison on ([`Now::held`]). A program that has it open for writing
+/// makes this busy (like a file that is [`held`]) until `until`; after that the
+/// file is only read.
+fn hold(path: &Path, until: std::time::Instant) -> std::io::Result<Now> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // others may read, rename and delete it
+        match OpenOptions::new().read(true).share_mode(1 | 4).open(path) {
+            Ok(mut f) => {
+                let mut data = Vec::new();
+                std::io::Read::read_to_end(&mut f, &mut data)?;
+                return Ok(Now { data: Some(data), held: Some(f) });
+            }
+            Err(e) if e.raw_os_error() == Some(32) && std::time::Instant::now() < until => return Err(e),
+            Err(_) => {}
+        }
+    }
+    let _ = until;
+    Ok(Now { data: content_now(path)?, held: None })
+}
+
+/// Rename `from` over `path` (None: remove `path`), which is what it was when it
+/// was compared; `held` is let go only after that.
+fn swap(from: Option<&Path>, path: &Path, held: Option<std::fs::File>) -> std::io::Result<()> {
+    fault::run("txn_swap");
+    let go = || match from {
+        Some(t) => std::fs::rename(t, path),
+        None => std::fs::remove_file(path),
+    };
+    match go() {
+        // some file systems replace no open file, whatever it shares
+        Err(e) if held.is_some() && is_busy(&e) => {
+            drop(held);
+            go()
+        }
+        r => r,
+    }
+}
+
 /// Put the new content of one file in place, unless someone changed the file
 /// since the plan was made: it is compared again right before the rename.
 fn replace(root: &Path, f: &FileChange, tmp: Option<&str>, until: std::time::Instant) -> Result<(), String> {
     let path = safe_path(root, &f.rel).map_err(|e| format!("{}: {e}", f.rel))?;
+    let writers = std::time::Instant::now() + BUSY_LOCKED;
     let done = while_busy(&path, until, || {
         // checked again right before use: a folder may have become a link
         safe_path(root, &f.rel).map_err(std::io::Error::other)?;
-        if content_now(&path)? != f.before {
+        let now = hold(&path, writers.min(until))?;
+        if now.data != f.before {
             return Ok(false);
         }
-        match tmp {
-            Some(t) => std::fs::rename(root.join(t), &path),
-            None => std::fs::remove_file(&path),
-        }
-        .map(|()| true)
+        swap(tmp.map(|t| root.join(t)).as_deref(), &path, now.held).map(|()| true)
     });
     match done {
         Ok(true) => Ok(()),
@@ -862,11 +910,16 @@ enum Undo {
 }
 
 fn undo_of(root: &Path, dir: &Path, f: &JournalFile) -> std::io::Result<Undo> {
+    undo_read(root, dir, f, |p| Ok(Now { data: content_now(p)?, held: None })).map(|(undo, _)| undo)
+}
+
+/// The same with the file read by `read`, and still held if that holds it.
+fn undo_read(root: &Path, dir: &Path, f: &JournalFile, read: impl Fn(&Path) -> std::io::Result<Now>) -> std::io::Result<(Undo, Option<std::fs::File>)> {
     let path = safe_path(root, &f.path).map_err(std::io::Error::other)?;
     // the staged file is still there: it never took the place of this one
     let staged = |t: &String| safe_path(root, t).is_ok_and(|p| std::fs::read(p).is_ok_and(|d| Some(sha256(&d)) == f.after));
     if f.settled || f.tmp.as_ref().is_some_and(staged) {
-        return Ok(Undo::Nothing);
+        return Ok((Undo::Nothing, None));
     }
     // the backup must be a plain file in the journal folder, not a link
     let old = match &f.backup {
@@ -874,14 +927,15 @@ fn undo_of(root: &Path, dir: &Path, f: &JournalFile) -> std::io::Result<Undo> {
         None => None,
     };
     if path.is_dir() {
-        return Ok(Undo::Changed);
+        return Ok((Undo::Changed, None));
     }
-    let now = content_now(&path)?;
-    Ok(match now {
+    let Now { data, held } = read(&path)?;
+    let undo = match data {
         now if now == old => Undo::Nothing,
         now if now.as_ref().map(|d| sha256(d)) == f.after => Undo::Restore(old),
         _ => Undo::Changed,
-    })
+    };
+    Ok((undo, held))
 }
 
 /// Why a rollback did not finish.
@@ -902,12 +956,16 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
     let txn = j.txn.clone();
     for f in j.files.iter_mut().rev() {
         let path = root.join(&f.path);
+        let writers = (std::time::Instant::now() + BUSY_LOCKED).min(until);
         // looked at again before each try: a person's edit is kept
         let done = while_busy(&path, until, || {
             match undo_of(root, dir, f)? {
                 Undo::Nothing => {}
                 Undo::Changed => return Ok(false),
-                Undo::Restore(None) => std::fs::remove_file(&path)?,
+                Undo::Restore(None) => match undo_read(root, dir, f, |p| hold(p, writers))? {
+                    (Undo::Restore(_), held) => swap(None, &path, held)?,
+                    (now, _) => return Ok(matches!(now, Undo::Nothing)),
+                },
                 // through a fresh random name next to the target: the target is
                 // replaced atomically, and an existing file (or a hard link to
                 // one elsewhere) is never opened
@@ -916,9 +974,9 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
                     util::write_new_file(&t, &old)?;
                     fault::run("txn_restore");
                     // an edit while that was written
-                    let r = match undo_of(root, dir, f) {
-                        Ok(Undo::Restore(_)) => std::fs::rename(&t, &path).map(|()| true),
-                        Ok(now) => Ok(matches!(now, Undo::Nothing)),
+                    let r = match undo_read(root, dir, f, |p| hold(p, writers)) {
+                        Ok((Undo::Restore(_), held)) => swap(Some(&t), &path, held).map(|()| true),
+                        Ok((now, _)) => Ok(matches!(now, Undo::Nothing)),
                         Err(e) => Err(e),
                     };
                     if !matches!(r, Ok(true)) || t.exists() {
