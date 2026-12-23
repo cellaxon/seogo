@@ -34,6 +34,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.
+- With `core.autocrlf=true` (Windows), a log that git had written with CRLF, e.g. in the rebase of a `seogo sync`, was committed
+  once more and then left out every time (`had uncommitted changes before seogo wrote it`): seogo added its lines with LF. It
+  now adds them with the line end of the file, and commits a log that has both. There is nothing to do.
 - On Windows, a git that seogo had only half started when seogo itself was ended stayed for ever, and a program that reads the
   output of seogo to its end waited for ever. Now such a git ends with seogo. One that is at work still finishes what it does.
 

@@ -371,6 +371,46 @@ fn commit_and_sync_work_with_autocrlf() {
     assert_eq!(git(&b, &["status", "--porcelain", "--untracked-files=no"]), "");
 }
 
+/// git wrote the event log with CRLF (a checkout or a rebase does), and seogo
+/// adds lines to it: every commit takes them, not only the first. Also when an
+/// older seogo has added lines with LF.
+#[test]
+fn a_log_git_wrote_with_crlf_is_committed_every_time() {
+    const LOG: &str = "people.jsonl";
+    for mixed in [false, true] {
+        let (fx, _b, _t) = two_pcs_crlf("true");
+        let a = fx.root();
+        std::fs::remove_file(a.join(LOG)).unwrap();
+        git(a, &["checkout", "-q", "--", LOG]);
+        assert!(fx.read(LOG).ends_with("\r\n"), "git did not write CRLF: this test shows nothing");
+        let who = common::hr();
+        let o = write::Opts { caller: &who, tool: "node_update", dry_run: false, confirm: None, date: None };
+        let mut note = |n: &str| write::node_update(&fx.ws, "0001", None, json!({"note": n}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
+        for round in ["one", "two", "three"] {
+            note(round);
+            note(&format!("{round} again"));
+            let c = write::commit(&fx.ws, false).unwrap();
+            assert_eq!(c["skipped"], json!([]), "mixed: {mixed}, {round}: {c}");
+            assert!(git(a, &["show", &format!("HEAD:{LOG}")]).contains(&format!("{round} again")));
+            assert_eq!(git(a, &["status", "--porcelain", "--", LOG]), "");
+            if mixed && round == "one" {
+                // the lines of seogo 0.3.1 and older
+                let text = fx.read(LOG);
+                let (old, new) = text.split_at(text.trim_end().rfind('\n').unwrap() + 1);
+                fx.write(LOG, &format!("{old}{}", new.replace("\r\n", "\n")));
+                assert_eq!(git(a, &["status", "--porcelain", "--", LOG]), "", "the same to git");
+            }
+        }
+        let text = fx.read(LOG);
+        assert_eq!(text.replace("\r\n", "").contains('\n'), mixed, "one kind of line end");
+        // a line of a person before seogo's is still not taken
+        fx.write(LOG, &(text.clone() + text.lines().last().unwrap() + "\n"));
+        note("four");
+        let c = write::commit(&fx.ws, false).unwrap();
+        assert_eq!(c["skipped"][0]["path"], LOG, "mixed: {mixed}: {c}");
+    }
+}
+
 /// What the nightly job runs: (exit code, answer).
 fn nightly(root: &Path) -> (i32, serde_json::Value) {
     let run = |args: &[&str]| {

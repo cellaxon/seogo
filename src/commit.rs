@@ -4,7 +4,8 @@
 
 use crate::config::Config;
 use crate::git::{
-    Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_run, index_blobs, matches_head, not_busy, tree_blobs,
+    Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_run, index_blobs, matches_head, not_busy,
+    starts_with_head, tree_blobs,
 };
 use crate::store::Workspace;
 use crate::util::{self, value_str};
@@ -671,12 +672,16 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
             Err(e) => return Err(format!("{path}: {e}")),
         };
         let now = data.as_ref().map(|d| txn::sha256(d));
+        let grown = || match (&data, staged_before.as_ref().and_then(|(_, head)| head.get(path))) {
+            (Some(d), Some((_, blob))) => starts_with_head(root, path, starts, d, blob),
+            _ => Ok(false),
+        };
         let between = Some("changed by someone else between two seogo writes");
         let why = if *gap && !in_git {
             between
         } else if &now != after {
             if *gap { between } else { Some("changed by someone else after seogo wrote it") }
-        } else if in_git && !matches_head(root, path, starts) {
+        } else if in_git && !matches_head(root, path, starts) && !grown()? {
             if *gap { between } else { Some("had uncommitted changes before seogo wrote it") }
         } else if let Some((index, head)) = &staged_before
             && index.get(path) != head.get(path)

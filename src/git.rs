@@ -105,6 +105,17 @@ pub(crate) fn matches_head(root: &Path, path: &str, contents: &[Option<String>])
     git_run(root, &["cat-file", "--filters", &spec], &[]).is_ok_and(|f| contents.contains(&Some(txn::sha256(&f))))
 }
 
+/// The same for a file that has only become longer since HEAD (a log), whatever
+/// its line ends are: whether the part of `now` that HEAD (`blob`) has is one of
+/// `contents`, and git stores that part as the same blob. A file that git wrote
+/// with CRLF and that got lines with LF after it has neither form of
+/// [`matches_head`].
+pub(crate) fn starts_with_head(root: &Path, path: &str, contents: &[Option<String>], now: &[u8], blob: &str) -> Result<bool, String> {
+    let lines = git_run(root, &["cat-file", "blob", blob], &[])?.iter().filter(|b| **b == b'\n').count();
+    let part: Vec<u8> = now.split_inclusive(|b| *b == b'\n').take(lines).flatten().copied().collect();
+    Ok(contents.contains(&Some(txn::sha256(&part))) && expected_blob(root, path, Some(&part))?.as_deref() == Some(blob))
+}
+
 /// Paths (workspace-relative) that `git status` reports as changed or untracked.
 pub(crate) fn git_changed(root: &Path, paths: &[String]) -> Result<std::collections::HashSet<String>, String> {
     if paths.is_empty() {
