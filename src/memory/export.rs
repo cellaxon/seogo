@@ -327,7 +327,7 @@ impl Exported {
                     match self.inner.get(&m.id)? {
                         None => changes.push(Change::Insert(m.clone())),
                         Some(cur) if &cur == m => {}
-                        Some(cur) => changes.push(Change::Replace { item: m.clone(), expected_updated: cur.updated }),
+                        Some(cur) => changes.push(Change::Replace { item: m.clone(), old: Box::new(cur) }),
                     }
                 }
                 self.inner.apply(&owner, &changes)?;

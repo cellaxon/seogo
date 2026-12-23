@@ -1,7 +1,7 @@
 //! Memory store: the same behaviour on both backends, migrate and import.
 mod common;
 use seogo::config::MemoryConfig;
-use seogo::memory::{self, Change, ListFilter, MemoryService};
+use seogo::memory::{self, Change, ListFilter, MemoryItem, MemoryService};
 use seogo::migrate;
 use std::path::Path;
 
@@ -50,11 +50,12 @@ fn suite(kind: &str) {
     assert_eq!(s.search("short answers", None, false).unwrap().len(), 1);
     assert_eq!(s.search("short answers", None, true).unwrap().len(), 2);
     assert_eq!(s.search("tea", Some("p2"), false).unwrap().len(), 1);
-    // conflict: a stale expected_updated is refused
+    // conflict: an entry that is not the one that was read is refused
     let cur = s.backend.get(&new.id).unwrap().unwrap();
     let mut x = cur.clone();
     x.text = "changed elsewhere".into();
-    let e = s.backend.apply("p1", &[Change::Replace { item: x, expected_updated: "1999-01-01T00:00:00Z".into() }]).unwrap_err();
+    let e =
+        s.backend.apply("p1", &[Change::Replace { item: x, old: Box::new(MemoryItem { updated: "1999-01-01T00:00:00Z".into(), ..cur.clone() }) }]).unwrap_err();
     assert!(e.contains("conflict"), "{e}");
     assert_eq!(s.backend.get(&new.id).unwrap().unwrap(), cur);
     // read-only service refuses writes
@@ -106,9 +107,50 @@ fn markdown_detects_concurrent_file_edit() {
     }));
     let mut x = a.clone();
     x.text = "Fact v2.".into();
-    let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: x, expected_updated: a.updated.clone() }]).unwrap_err();
+    let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: x, old: Box::new(a.clone()) }]).unwrap_err();
     assert!(e.contains("conflict") || e.contains("changed"), "{e}");
     assert!(std::fs::read_to_string(&path).unwrap().contains("edited by hand"));
+}
+
+/// Somebody edits an entry by hand, and leaves its `updated` alone, after seogo
+/// read it and before it is changed.
+#[test]
+fn an_edit_by_hand_without_a_new_time_is_a_conflict() {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc("markdown", d.path(), false);
+    let a = s.add("p1", "Fact.", &[], Some("2026-01-01"), "t").unwrap();
+    let path = d.path().join(format!("m/p1/{}.md", a.id));
+    let by_hand = std::fs::read_to_string(&path).unwrap().replace("Fact.", "Fact, edited by hand.");
+    std::fs::write(&path, &by_hand).unwrap();
+    let item = MemoryItem { status: "archived".into(), ..a.clone() };
+    let e = s.backend.apply("p1", &[Change::Replace { item, old: Box::new(a.clone()) }]).unwrap_err();
+    assert!(e.contains("conflict"), "{e}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), by_hand);
+    // other line ends are no change
+    std::fs::write(&path, by_hand.replace("Fact, edited by hand.", "Fact.").replace('\n', "\r\n")).unwrap();
+    s.update(&a.id, "Fact v2.").unwrap();
+}
+
+/// The same while an owner's old file is converted to one file per entry.
+#[test]
+fn an_edit_while_an_old_file_is_converted_stays() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("m");
+    let store = memory::markdown::MarkdownStore::open(&dir, "Active", "Archived").unwrap();
+    let a = svc("markdown", d.path(), false).add("p1", "Fact.", &[], Some("2026-01-01"), "t").unwrap();
+    let entry = dir.join(format!("p1/{}.md", a.id));
+    std::fs::remove_file(&entry).unwrap();
+    let old = dir.join("p1.md");
+    let by_hand = store.render("p1", std::slice::from_ref(&a)).replace("Fact.", "Fact, edited by hand.");
+    std::fs::write(&old, store.render("p1", &[a])).unwrap();
+    let (path, text) = (old.clone(), by_hand.clone());
+    seogo::txn::fault::on("memory_upgrade", move || std::fs::write(path, text).unwrap());
+    let e = store.upgrade(false).unwrap_err();
+    assert!(e.contains("conflict") || e.contains("changed"), "{e}");
+    assert_eq!(std::fs::read_to_string(&old).unwrap(), by_hand);
+    assert!(!entry.exists());
+    store.upgrade(false).unwrap();
+    assert!(std::fs::read_to_string(&entry).unwrap().contains("edited by hand") && !old.exists());
 }
 
 /// small format differences are accepted; a broken file is reported and
@@ -446,7 +488,7 @@ fn markdown_multi_file_writes_are_all_or_nothing() {
     let mut new = a.clone();
     new.id = "01NEWENTRY0000000000000000".into();
     new.text = "Fact v2.".into();
-    let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: archived, expected_updated: a.updated.clone() }, Change::Insert(new)]).unwrap_err();
+    let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: archived, old: Box::new(a.clone()) }, Change::Insert(new)]).unwrap_err();
     assert!(e.contains("restored"), "{e}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "the first file has its old content");
     let left: Vec<String> = std::fs::read_dir(d.path().join("m/p1"))

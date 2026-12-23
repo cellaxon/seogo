@@ -101,7 +101,7 @@ fn set(ws: &Workspace, id: &str, text: &str, updated: &str) {
     let b = &ws.memory().unwrap().unwrap().backend;
     let old = b.get(id).unwrap().unwrap();
     let item = MemoryItem { text: text.into(), updated: updated.into(), ..old.clone() };
-    b.apply(&old.owner, &[Change::Replace { item, expected_updated: old.updated }]).unwrap();
+    b.apply(&old.owner, &[Change::Replace { item, old: Box::new(old.clone()) }]).unwrap();
 }
 
 fn push(ws: &Workspace) -> Result<Value, String> {
@@ -293,7 +293,7 @@ fn a_row_changed_without_a_new_time_reaches_a_running_store() {
     let m: MemoryItem = serde_json::from_value(json!({"id": "a", "owner": "p", "text": "one", "created": "t", "updated": "t", "status": "active"})).unwrap();
     cli.apply("p", &[Change::Insert(m.clone())]).unwrap();
     let s = MemSqliteStore::open(&db).unwrap();
-    cli.apply("p", &[Change::Replace { item: MemoryItem { text: "two".into(), ..m }, expected_updated: "t".into() }]).unwrap();
+    cli.apply("p", &[Change::Replace { item: MemoryItem { text: "two".into(), ..m.clone() }, old: Box::new(m) }]).unwrap();
     s.signature();
     assert_eq!(s.get("a").unwrap().unwrap().text, "two");
 }

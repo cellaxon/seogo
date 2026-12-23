@@ -179,7 +179,7 @@ impl Plan {
             f.after = after;
             return Ok(());
         }
-        let before = Self::read(root, rel)?;
+        let before = crate::accept::read(root, rel)?;
         self.files.push(FileChange { rel: rel.to_string(), before, after });
         Ok(())
     }
@@ -188,7 +188,7 @@ impl Plan {
     pub fn content(&self, root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
         match self.files.iter().find(|f| f.rel == rel) {
             Some(f) => Ok(f.after.clone()),
-            None => Self::read(root, rel),
+            None => crate::accept::read(root, rel),
         }
     }
 
