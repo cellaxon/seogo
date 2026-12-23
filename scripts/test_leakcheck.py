@@ -112,7 +112,7 @@ class LeakcheckTest(unittest.TestCase):
 
     def test_only_what_github_writes_itself_is_not_compared_with_the_deny_list(self):
         deny = self.root / ".git" / "deny.txt"
-        deny.write_text("zorblat\n", encoding="utf-8")
+        deny.write_text("zorblat\nquuxly\n", encoding="utf-8")
         github = ("GitHub", "noreply" + "@github.com")
         account = ("Zorblat Qux", "1+zorblat@users.noreply.github.com")
         plain = ("Someone", "1+someone@users.noreply.github.com")
@@ -130,6 +130,9 @@ class LeakcheckTest(unittest.TestCase):
             # any other line, and more on the first one
             (account, github, "Zorblat's change (#7)", "x", ["1: deny-list entry in message"]),
             (account, github, merge + " for Zorblat", "x", ["1: deny-list entry in message"]),
+            # the branch may hold the name of the author, but no other one
+            (account, github, "Merge pull request #7 from zorblat/quuxly-report", "x", ["1: deny-list entry in message"]),
+            (plain, github, merge, "x", ["1: deny-list entry in message"]),
             (account, github, merge + "\n\nBy Zorblat.", "x", ["3: deny-list entry in message"]),
             (account, github, "A title\n\n" + merge, "x", ["3: deny-list entry in message"]),
             # the other rules and the files
@@ -149,7 +152,7 @@ class LeakcheckTest(unittest.TestCase):
             for line, end in zip(found, want):
                 self.assertTrue(line.endswith(end), (n, out))
             self.assertEqual(code, 1 if want else 0, (n, out))
-            self.assertNotIn("orblat", out)
+            self.assertNotRegex(out, "orblat|uuxly")
 
 
 if __name__ == "__main__":

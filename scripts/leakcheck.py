@@ -10,9 +10,10 @@ Usage:
 --staged and --history also check commit identities: the only e-mail allowed there
 is the organisation's public contact address (or a noreply address), so personal
 names and addresses never enter the history. Deny-list entries apply to identities too.
-Two places that GitHub writes itself when it merges a pull request are not compared with the
-deny-list: the author of such a commit (the account's public name and noreply address), and
-its first line "Merge pull request #<n> from <branch>". All other checks apply to them.
+Two exceptions for commits that GitHub makes when it merges a pull request: the author (the
+account's public name and noreply address) is not compared with the deny-list, and in the first
+line "Merge pull request #<n> from <branch>" the entries that this author has are allowed, for
+the branch starts with the account. Other entries are found there, and all other checks apply.
 
 Checks (all files except LICENSE texts and Cargo.lock):
   * absolute local paths (drive letters, /Users/<name>, /home/<name>)
@@ -120,10 +121,9 @@ def history(deny, findings):
                         findings.append((where, n, "e-mail in message"))
                 elif rule.search(line):
                     findings.append((where, n, name + " in message"))
-            if by_github and n == 1 and MERGE_LINE.fullmatch(line):
-                continue
             low = line.lower()
-            if any(w in low for w in deny):
+            merge = by_github and n == 1 and MERGE_LINE.fullmatch(line)
+            if any(w in low for w in deny if not (merge and w in author.lower())):
                 findings.append((where, n, "deny-list entry in message"))
     history_diffs(deny, findings)
 

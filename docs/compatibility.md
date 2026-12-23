@@ -102,18 +102,23 @@ answers `invalid_argument` (unknown field).
 
 The workspace files keep their formats, so there is nothing to convert. 0.3.0 adds files under `.seogo/local/` that
 0.2.1 does not read (`held-commits.json`, `writer.json`), and a folder of request numbers in the state folder; they
-can stay. Do this in order, **while 0.3.0 is still installed**:
+can stay. Ask the rooms to pause their writes, then do this in order, **while 0.3.0 is still installed**:
 
 1. Remove the 0.3.0 settings above, and put `min_seogo` back.
 2. **Look for commits that are held back.** 0.2.1 does not know `.seogo/local/held-commits.json`, and its
    `seogo sync --push` pushes a commit that 0.3.0 held back because a git hook had added other files to it. When
-   `commits` in that file is not empty, a person looks at these commits first and takes out what must not be pushed.
-3. **Finish a rollback that is not done.** While `.seogo/local/txn/` holds one, 0.2.1 refuses every write to the
-   workspace. `seogo doctor` names the file: close it in the other program and make any write, or start the server again,
-   with 0.3.0. The folder is then empty.
+   `commits` in that file is not empty, run `seogo sync` with 0.3.0, without `--push` (it takes in what is new on the
+   remote; `--dry-run` does not look at these commits). If the answer has `held_commits`, a person looks at them first
+   and takes out what must not be pushed. If it has `"ok": true` and no `held_commits`, go on: the file keeps its entry
+   for a commit that was corrected already. With `"ok": false` for another reason these commits were not looked at yet.
+3. **Finish a rollback that is not done.** While `.seogo/local/txn/` holds one, 0.2.1 refuses every node, wiki and
+   resource write and `seogo commit`, also after a restart. `seogo doctor` names the file: close it in the other program
+   and make a node or wiki write, or start the server again, with 0.3.0. The folder is then empty.
 4. Write what is queued: `seogo memory pending --apply` ends with `"left": 0`. With sqlite memory, stop the server
    cleanly so that it writes its changes to the database; the export folder is not kept up to date by 0.2.1.
-5. Stop all servers, install 0.2.1, start them. The steps with their commands:
+5. Stop all servers. **Look into `.seogo/local/txn/` once more**, because a write may have come in meanwhile: when it is
+   not empty, start the 0.3.0 server again, which finishes the rollback, and stop it.
+6. Install 0.2.1 and start the servers. The steps with their commands:
    [release-checklist.md](release-checklist.md#3-go-back).
 
 Agents must not send `request_id` to 0.2.1; it answers `unknown field`.

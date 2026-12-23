@@ -232,15 +232,20 @@ not start.
    ```
 
    `unknown field` names the key that is still there.
-3. [ ] **Finish what the new version started**, while it is still installed:
+3. [ ] **Ask the rooms to pause their writes, then finish what the new version started**, while it is still installed:
    - `seogo --workspace <workspace> memory pending --apply` ends with `"left": 0`;
-   - `.seogo/local/txn` is empty. An unfinished rollback in it makes 0.2.1 refuse every write; `seogo doctor` names the
-     file to close, and the next write or server start of the new version finishes it;
-   - `.seogo/local/held-commits.json` is missing or its `commits` are empty. 0.2.1 does not know this file and pushes the
-     commits that were held back, so a person looks at them first.
+   - `.seogo/local/txn` is empty. An unfinished rollback in it makes 0.2.1 refuse every node, wiki and resource write
+     and `seogo commit`; `seogo doctor` names the file to close, and the next node or wiki write or server start of the new
+     version finishes it;
+   - no commit is held back. 0.2.1 does not know `.seogo/local/held-commits.json` and pushes such commits. If the file is
+     there and its `commits` are not empty, run `seogo --workspace <workspace> sync` with the new version, without `--push`
+     (it takes in what is new on the remote; `--dry-run` does not look at these commits). An answer with
+     `"ok": true` and without `held_commits` is fine, also when the file keeps an entry; otherwise a person looks at the commits first.
 
    Details: [going back from 0.3.0 to 0.2.1](compatibility.md#going-back-from-030-to-021).
-4. [ ] **Stop** the HTTP server and the stdio servers, as in section 2.
+4. [ ] **Stop** the HTTP server and the stdio servers, as in section 2. Then **look into `.seogo/local/txn` once more**,
+   because a write may have come in meanwhile. If it is not empty, start the server of the new version again, which
+   finishes the rollback, and stop it.
 5. [ ] **sqlite memory store only:** a server that was ended hard may leave changes that are not in the
    database yet; `seogo --workspace <workspace> doctor` then shows a `memory sync` warning. Before you install the
    old version, start the new one once with closed input:

@@ -32,6 +32,10 @@ workspace do not change.
   did not write; before, it ended with 1 and pushed nothing. Change to make: read `dirty` to find such files.
 - `seogo commit` ends with exit code 1 when a git hook added other files to seogo's commit; before, it ended with 0.
   Change to make: read the files the answer names, and take them out of the commit or push it yourself.
+- `seogo sync` ends with exit code 1 in three cases where it could end with 0 before: a commit of seogo holds files a
+  git hook added (it is not pushed); a merge, cherry-pick, revert or rebase is in progress (`in_progress`; `seogo commit`
+  ends with 1 too); seogo's own changes could not be committed. Change to make: read the error, and finish what git
+  has in progress.
 - A write that cannot get the writer lock ends with the code `not_accepted` after 5 seconds; before, with `busy` after
   up to 30 seconds. Nothing was written in either case. Change to make: treat `not_accepted` like `busy` and send
   the request again. `busy` still exists: another program has the file open.
