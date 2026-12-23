@@ -145,6 +145,13 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
     txn::lock_file(path, g.until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
 }
 
+/// Become the writer of the workspace for a plan, once no other program has its
+/// files open. A server's request stops waiting a moment before its time limit,
+/// so that its error says which file is open.
+pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan) -> Result<writer::Held, String> {
+    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws))
+}
+
 /// Become the writer of the workspace. A server's request stops waiting a
 /// moment before its time limit, so that its error says who has the lock.
 pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {

@@ -146,7 +146,7 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
 - Atomic transaction: stage every file as a temp file next to the target, then rename one after
   the other, comparing each target again right before its rename; if anything fails, restore from
   the staged backups, with a journal that the next write rolls back after a crash. A file that
-  another program has open is waited for (2 seconds). What this
+  another program has open is waited for (2 seconds) before the write takes the writer lock. What this
   does and does not guarantee is in [write-guarantees.md](write-guarantees.md).
 - Conflict detection: a target changed since it was read -> the write is refused.
 - Audit log (JSONL): time, actor, caller tag, tool, target ids, files with before/after hash.

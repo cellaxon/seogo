@@ -80,7 +80,7 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     crate::txn::fault::run("planned");
     let first = !accept::has_lock();
     if first {
-        accept::hold(crate::calllog::phase("write.lock", || accept::writer(ws))?);
+        accept::hold(crate::calllog::phase("write.lock", || accept::writer_for(ws, plan))?);
         // a journal that cannot be finished blocks every write
         txn::recover_locked(&ws.root, audit_log, protected)?;
     }

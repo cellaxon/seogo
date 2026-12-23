@@ -15,7 +15,8 @@ does not wait for a reload of the workspace. Then it applies the plan:
    to date with those files and plan again. Old content never replaces an
    outside change this way.
 2. Become the [writer](#one-writer-at-a-time) of the workspace
-   (`.seogo/local/write.lock`), finish any
+   (`.seogo/local/write.lock`), once no other program has
+   [one of the files open](#files-that-another-program-has-open), finish any
    transaction that an earlier crash left behind (see below), and compare the
    files once more. A file that changed again stops the write with a
    `conflict`; for the wiki log and index, and for event logs, the write is
@@ -30,8 +31,8 @@ does not wait for a reload of the workspace. Then it applies the plan:
    write is accepted (see [the time limit](#at-most-5-seconds-until-a-write-starts)).
 4. Compare the files again, then write a journal to `.seogo/local/txn/<id>/journal.json`. Stage each new
    content as a temporary file next to its target, flushed to disk. Copy each
-   old content into the journal folder as a backup. Wait up to 2 seconds for a
-   file that [another program has open](#files-that-another-program-has-open);
+   old content into the journal folder as a backup. If another program has opened one of the
+   files since step 2, wait up to 2 seconds for it;
    if it stays open, stop: nothing was written.
 5. Add the audit entry. If the audit log cannot be written, stop and write
    nothing.
@@ -212,9 +213,12 @@ same owner, date and text.
 
 On Windows a file cannot be replaced while a program has it open without allowing
 that: some editors and viewers, backup and search tools, a Python script. Most of them let it go
-within milliseconds. A write tries again for up to 2 seconds. Then it ends with the
+within milliseconds. A write waits for that up to 2 seconds, within its 5 seconds. Then it ends with the
 error `busy`, which names the file: nothing was written, and the next write is
-not affected. Close the file there and send the request again. On Linux and
+not affected. Close the file there and send the request again. The wait is before the
+write takes the writer lock, so writes to other files go on meanwhile. With the lock it only looks
+again (0.2 seconds) and lets go of the lock if the file is open again. Only a file that is opened
+in the moment after that, while its write is under way, is waited for with the lock (up to 2 seconds). On Linux and
 macOS an open file is replaced like any other.
 
 ## What is not guaranteed
@@ -266,8 +270,9 @@ macOS an open file is replaced like any other.
     (`busy`), and `seogo commit` does not commit. Until then the file holds the text of the
     write that failed. Other files can be written. When the program lets the file go, the next
     write puts it back; there is nothing to do by hand.
-  - *Someone edited a file after the transaction had replaced it, or its backup cannot
-    be read:* a person has to look. Every transaction write (node, resource and
+  - *Someone edited a file after the transaction had replaced it, its backup cannot
+    be read, or seogo may not replace the file (it is read-only, access is denied):* a person has to look.
+    Once seogo may replace it, the next write puts it back. Every transaction write (node, resource and
     wiki writes, event-log changes), `seogo commit` and each server start stop with an
     error naming the folder and the file; reads keep working. Memory entries
     are not blocked: they use no journal (see below). If several
