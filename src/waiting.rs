@@ -126,6 +126,19 @@ impl Waiting {
     }
 }
 
+impl Waiting {
+    /// Whether someone else changed this file since the oldest waiting write of
+    /// it started: it says neither what that began with nor what seogo put there.
+    pub fn is_theirs(&self, path: &str, now: Option<&[u8]>) -> bool {
+        let made = |f: &FileOp| match f {
+            FileOp::Put { after, .. } => now == Some(after.as_bytes()),
+            FileOp::Remove { .. } => now.is_none(),
+            FileOp::Line { .. } | FileOp::Derive { .. } => false,
+        };
+        self.base(path).is_some_and(|base| base.map(str::as_bytes) != now) && !self.steps(path).any(|(_, f)| made(f))
+    }
+}
+
 /// Add a line to a text file, which may lack its last line break, after
 /// changing the lines in `replace`: (as they are, as they are to be).
 pub fn add_line(text: &mut Vec<u8>, line: &str, replace: &[(String, String)]) {

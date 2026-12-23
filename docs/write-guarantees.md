@@ -136,7 +136,9 @@ commit, a sync, a migration or its own end. So far the memory writes (`memory_ad
 - **Someone else's change wins.** When a wiki page is not what the write started from any more and both changed
   different lines, saving puts them together (the audit entry has `merged: true` and, as `before`, what was in the file, so
   `seogo commit` leaves the file to the person who changed it). Line ends stay as that person has them, and of two
-  `updated` days the later one counts. Until then reads show seogo's text. When both changed the same lines, when the page
+  `updated` days the later one counts. This does not wait for the 10 minutes: when the server notices a change of a file that waits
+  (a wiki page or a memory entry), it saves the writes of that file, and only those, once nobody has changed it for `[idle] quiet_ms`, at the latest `max_delay_ms` after it noticed. Until then
+  reads show seogo's text. When both changed the same lines, when the page
   was deleted, or when it is another kind of file, the file stays (no conflict marks are written into it), and the write is kept in `.seogo/local/conflicts/<op>/`: `base` (what it started
   from), `seogo` (what it wanted), `person` (what the file said), and `info.json`. Writes that
   build on each other, and all files of one write, are kept together: a page move moves nothing when one page it changes cannot be put together. `seogo check`, `seogo doctor` and `seogo sync`
