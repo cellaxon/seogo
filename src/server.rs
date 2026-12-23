@@ -2424,7 +2424,7 @@ pub fn init_with(dir: &Path, input: &mut dyn BufRead, output: &mut dyn std::io::
     if !rooms.is_empty() {
         let _ = writeln!(output, "Issue room tokens with: seogo token --room <name>");
     }
-    let _ = writeln!(output, "Next: seogo serve --http   then   seogo token   (prints the MCP URL)");
+    let _ = writeln!(output, "Next: seogo check   then   seogo serve --http   then   seogo token   (prints the MCP URL)");
     Ok(path)
 }
 
