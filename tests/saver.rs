@@ -351,6 +351,51 @@ fn a_merge_of_a_person_puts_saving_off() {
     s.stop(&ws, PATIENCE);
 }
 
+/// From now on this step takes longer on this thread, each time.
+fn slow(point: &'static str, by: Duration) {
+    fault::on(point, move || {
+        std::thread::sleep(by);
+        slow(point, by);
+    });
+}
+
+/// A transaction of many files on a hard disk takes longer than a flush waits for
+/// something to happen: each file on disk is something. A server that ends does
+/// not wait for all of it.
+#[test]
+fn a_big_transaction_on_a_slow_disk_is_not_given_up() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
+    // on the thread that saves
+    s.when_saved("1", || slow("txn_staging", Duration::from_millis(200)));
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    let many = |op: &str| write(op, (0..12).map(|n| put(&format!("{op}/{n}.md"), None, op)).collect());
+    s.accept(s.number(), many("2")).unwrap();
+    let begun = Instant::now();
+    let r = s.flush(&ws, Duration::from_millis(1500));
+    assert!(r["ok"] == true && r["saved"] == 1 && begun.elapsed() > Duration::from_millis(2300), "{r}");
+    s.accept(s.number(), many("3")).unwrap();
+    std::thread::scope(|t| {
+        t.spawn(|| s.flush(&ws, PATIENCE));
+        std::thread::sleep(Duration::from_millis(500));
+        let begun = Instant::now();
+        s.stop_within(&ws, Duration::ZERO, Duration::from_millis(100));
+        assert!(begun.elapsed() < Duration::from_millis(1500), "{:?}", begun.elapsed());
+        assert!(text(root, "3/11.md").is_none() && accept_place::mark(root).unwrap().is_some());
+    });
+    // here the process goes on, and so does its thread
+    let end = Instant::now() + Duration::from_secs(30);
+    while text(root, "3/11.md").is_none() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(ops(root), ["1", "2", "3"]);
+}
+
 /// Another process has the writer lock for long (a sync whose rebase takes up to
 /// 30 minutes): writes are answered meanwhile and saved soon after.
 #[test]

@@ -133,8 +133,20 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
             c.join().unwrap();
         }
         person.join().unwrap();
-        let f = w.by_call(port.into(), "workspace_flush", &json!({}));
-        assert!(matches!(&f, Got::Answer(v) if v["ok"] == true && v["left"] == 0), "the last flush");
+        // the command, as a person runs it: it waits as long as something is saved
+        let begun = Instant::now();
+        let o = w.command().arg("flush").stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
+        let said = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let f: Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
+        let log = || std::fs::read_to_string(w.fx.dir.path().join("server.err")).unwrap_or_default();
+        assert!(
+            o.status.success() && f["ok"] == true && f["left"] == 0,
+            "the last flush of seed {seed}, after {:.1?}: {} {}\nthe servers said: {}",
+            begun.elapsed(),
+            said(&o.stdout),
+            said(&o.stderr),
+            log()
+        );
         drop(s);
         drop(over);
     });

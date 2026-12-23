@@ -76,6 +76,7 @@ type Step = (&'static str, f64, u32);
 thread_local! {
     /// Steps of the call running on this thread.
     static PHASES: RefCell<Option<Vec<Step>>> = const { RefCell::new(None) };
+    static SYNCED: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 /// Run `f` as a named step of the current call (a no-op wrapper when no call
@@ -103,7 +104,17 @@ pub fn phase<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
 /// [`phase`] for a flush to disk: a write that was slow only because the disk
 /// was busy shows in this step.
 pub fn disk_sync<T>(f: impl FnOnce() -> T) -> T {
-    phase("disk.sync", f)
+    let r = phase("disk.sync", || {
+        crate::txn::fault::slow();
+        f()
+    });
+    SYNCED.with(|s| s.borrow().iter().for_each(|f| f()));
+    r
+}
+
+/// Call `f` after each flush to disk on this thread, from now on.
+pub(crate) fn after_sync(f: impl Fn() + 'static) {
+    SYNCED.with(|s| *s.borrow_mut() = Some(Box::new(f)));
 }
 
 /// Start collecting steps on this thread.
