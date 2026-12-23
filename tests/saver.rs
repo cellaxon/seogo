@@ -257,8 +257,14 @@ fn a_write_nobody_looks_after_is_not_written_past() {
     std::fs::create_dir_all(root.join("a.md/x")).unwrap();
     s.stop(&ws, Duration::from_millis(300));
     drop((s, ws));
-    let e = txn::write_lock(root).err().unwrap();
-    assert!(e.contains("seogo flush"), "{e}");
+    // on Linux a process that another test starts right now has a copy of the open
+    // log for a moment, so it still seems to have an owner
+    let mut e = None;
+    wait_for("refusal", || {
+        e = txn::write_lock(root).err();
+        e.is_some()
+    });
+    assert!(e.as_ref().unwrap().contains("seogo flush"), "{e:?}");
     std::fs::remove_dir_all(root.join("a.md")).unwrap();
     // the next process saves it without a server, then writes
     let ws = open(root);
