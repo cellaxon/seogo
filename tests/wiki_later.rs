@@ -1113,3 +1113,36 @@ fn after_the_conflict() {
     assert!(seogo::txn::leftovers(&root).is_empty());
     println!("\nall is well");
 }
+
+/// Saving later holds a file like any write does, from the comparison until it
+/// is replaced: a person who saves just then is told that it is in use.
+#[cfg(windows)]
+#[test]
+fn nobody_can_save_while_a_file_is_replaced_later() {
+    fn at_each_swap(root: PathBuf, tell: std::sync::mpsc::Sender<String>) {
+        fault::on("txn_swap", move || {
+            let to_write = |p: &str| std::fs::OpenOptions::new().append(true).open(root.join(p));
+            files(&root).into_keys().filter(|p| to_write(p).is_err_and(|e| e.raw_os_error() == Some(32))).for_each(|p| tell.send(p).unwrap());
+            at_each_swap(root, tell);
+        });
+    }
+    let c = common::hr();
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let edit = |id: &str, text: &str| wiki::page_update(&ws, id, text, &o(&c)).unwrap();
+    let first = edit("Beta", "# Beta\n\nOne.\n");
+    let (tell, held) = std::sync::mpsc::channel();
+    let root = fx.root().to_path_buf();
+    // this runs on the thread that saves, so the next round is watched
+    s.when_saved(first["op"].as_str().unwrap(), move || at_each_swap(root, tell));
+    assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    let before = files(fx.root());
+    edit("Gamma", "# Gamma\n\nTwo.\n");
+    assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    let changed: Vec<_> = files(fx.root()).into_iter().filter(|(p, t)| before.get(p) != Some(t)).map(|(p, _)| p).collect();
+    let mut held: Vec<_> = held.try_iter().collect();
+    held.sort();
+    assert!(changed.contains(&GAMMA.to_string()), "{changed:?}");
+    assert_eq!(held, changed);
+}
