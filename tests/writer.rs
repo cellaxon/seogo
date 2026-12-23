@@ -423,30 +423,15 @@ fn an_entry_added_during_a_migrate_is_not_lost() {
             let (from, to) = ("backend = \"markdown\"\npath = \"memories\"\n", "backend = \"sqlite\"\npath = \"memories/m.db\"\n");
             fx.write("seogo.toml", &fx.read("seogo.toml").replacen(from, to, 1));
         }
-        let add_waiting = |fx: &common::Fx, text: &str, secs: &str| {
-            let to = ["memory", "add", "--owner", "0001", "--room", "R1", "--actor", "t", "--direct", "--no-queue", "--lock-wait", secs, "--text", text];
+        let add = |fx: &common::Fx, text: &str| {
+            let to = ["memory", "add", "--owner", "0001", "--room", "R1", "--actor", "t", "--direct", "--no-queue", "--lock-wait", "0", "--text", text];
             let (code, _, err) = run(fx, &to, "");
             (code, err)
         };
-        let add = move |fx: &common::Fx, text: &str| add_waiting(fx, text, "0");
         assert_eq!(add(&fx, "Before.").0, 0);
         let store = format!("{backend}:{}", fx.root().join(if backend == "sqlite" { "memories/m.db" } else { "memories" }).display());
         let copy = format!("markdown:{}", fx.dir.path().join("copy").display());
-        // Only this process has the stores open here, but on Linux a lock that
-        // was just let go lives on for a moment in a child that another test is
-        // starting: it has a copy of every open file until its program runs.
-        // "in use" comes before anything is read, so trying again hides no loss.
-        let migrate = |from: &str, to: &str, merge: bool| {
-            let until = Instant::now() + Duration::from_secs(5);
-            loop {
-                match seogo::migrate::migrate(from, to, merge, !merge, false, &[]) {
-                    Err(e) if e.ends_with("is in use by a running server; stop it first") && Instant::now() < until => {
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    r => break r.unwrap(),
-                }
-            }
-        };
+        let migrate = |from: &str, to: &str, merge: bool| seogo::migrate::migrate(from, to, merge, !merge, false, &[]).unwrap();
         // out of the workspace: only read, nobody waits
         let f = fx.clone();
         seogo::txn::fault::on("migrate_read", move || assert_eq!(add(&f, "Beside a copy.").0, 0));
@@ -462,10 +447,51 @@ fn an_entry_added_during_a_migrate_is_not_lost() {
             assert_eq!(code == 0, there.contains("Meanwhile."), "{backend}: exit {code} {err}\n{there}");
             assert!(code != 0 && err.contains("write.lock"), "{err}");
         }
-        // the writer lock of the last migrate may live on in the same way
-        let (code, err) = add_waiting(&fx, "Afterwards.", "5");
+        let (code, err) = add(&fx, "Afterwards.");
         assert_eq!(code, 0, "{err}");
         let there = run(&fx, &["memory", "list", "--owner", "0001"], "").1.to_string();
         assert!(there.contains("Before.") && there.contains("Afterwards."), "{there}");
     }
+}
+
+/// A child has a copy of every open file from its fork until its program runs.
+/// A lock that was let go must not live on in it.
+#[cfg(unix)]
+#[test]
+fn a_lock_ends_when_it_is_let_go_also_while_a_child_starts() {
+    use seogo::{memory, txn, writer};
+    use std::io::Read as _;
+    use std::os::unix::process::CommandExt as _;
+    let d = tempfile::tempdir().unwrap();
+    let (root, file) = (d.path(), d.path().join("a.lock"));
+    let (server, other) = (root.join("server"), root.join("other"));
+    let long = Duration::from_secs(5);
+    let locks = (
+        txn::lock_file(&file, long).unwrap(),
+        writer::hold(root, long).unwrap(),
+        memory::hold_presence("markdown", &server).unwrap(),
+        memory::exclusive_presence("markdown", &other).unwrap(),
+    );
+    let (mut forked, tell) = std::os::unix::net::UnixStream::pair().unwrap();
+    let mut slow = Command::new("true");
+    // SAFETY: between fork and exec only a write to an open socket and a sleep
+    unsafe {
+        slow.pre_exec(move || {
+            (&tell).write_all(b"x")?;
+            std::thread::sleep(Duration::from_secs(1));
+            Ok(())
+        })
+    };
+    let child = std::thread::spawn(move || slow.status().unwrap());
+    forked.read_exact(&mut [0]).unwrap();
+    drop(locks);
+    let free = [
+        txn::lock_file(&file, Duration::ZERO).is_ok(),
+        writer::hold(root, Duration::ZERO).is_ok(),
+        memory::exclusive_presence("markdown", &server).is_ok(),
+        memory::exclusive_presence("markdown", &other).is_ok(),
+    ];
+    assert!(!child.is_finished(), "the child started too soon to show anything");
+    assert_eq!(free, [true; 4], "file, writer, presence of a server, presence of a migrate");
+    assert!(child.join().unwrap().success());
 }
