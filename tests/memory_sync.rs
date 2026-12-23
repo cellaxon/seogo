@@ -269,6 +269,26 @@ fn changes_of_a_killed_server_are_written_by_the_next_start() {
 }
 
 #[test]
+fn a_change_that_comes_during_a_sync_stays_in_the_pending_file() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("m.db");
+    let s = std::rc::Rc::new(MemSqliteStore::open(&db).unwrap());
+    insert(&*s, &item("a", "p1", "One.", "2026-12-22T00:00:01.000Z"));
+    let other = s.clone();
+    seogo::txn::fault::on("memory_synced", move || insert(&*other, &item("b", "p1", "Two.", "2026-12-22T00:00:02.000Z")));
+    s.sync_now().unwrap();
+    assert_eq!((s.pending(), file_text(&db, "b")), (1, None));
+    // whenever the server is killed now, the row is in the file
+    let text = std::fs::read_to_string(&pending_files(&db)[0]).unwrap();
+    assert!(text.contains("One.") && text.contains("Two."), "nothing was taken out of it meanwhile: {text}");
+    std::rc::Rc::into_inner(s).unwrap().abandon();
+    let s = MemSqliteStore::open(&db).unwrap();
+    assert_eq!((s.stats().recovered, file_text(&db, "b").as_deref()), (1, Some("Two.")));
+    s.sync_now().unwrap();
+    assert_eq!(std::fs::metadata(&pending_files(&db)[0]).unwrap().len(), 0);
+}
+
+#[test]
 fn recovery_keeps_a_later_command_line_write() {
     let d = tempfile::tempdir().unwrap();
     let db = d.path().join("m.db");
@@ -452,4 +472,25 @@ fn immediate_mode_writes_the_file_before_answering() {
     let v = s.call("memory_add", json!({"id": "0001", "text": "Straight to the file.", "room": "Dev", "actor": "a"}));
     assert!(v.get("memory_sync").is_none(), "{v}");
     assert_eq!(texts_in_file(&fx), vec!["Straight to the file."]);
+}
+
+/// The database is in somebody's home, and they may not look into the folder of
+/// all homes: that one cannot be flushed and need not be.
+#[cfg(unix)]
+#[test]
+fn a_folder_above_that_may_not_be_read_is_no_obstacle() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = tempfile::tempdir().unwrap();
+    let homes = d.path().join("homes");
+    let db = homes.join("me/m.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o311);
+    // root may read everything: then this shows nothing
+    println!("may be read: {}", std::fs::read_dir(&homes).is_ok());
+    let r = MemSqliteStore::open(&db).map(|s| insert(&s, &item("a", "p", "tea", "2026-12-22T00:00:00.000Z")));
+    let kept = r.is_ok() && file(&db).get("a").is_ok_and(|m| m.is_some());
+    mode(0o755);
+    r.unwrap();
+    assert!(kept);
 }

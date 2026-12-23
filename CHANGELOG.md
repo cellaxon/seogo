@@ -34,6 +34,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **A script that takes an empty answer to mean "not known"** should look at `similar` too.
 - A search without an exact match takes longer, about 0.1 seconds with 10,000 entries.
 
+### A killed server with a sqlite memory store loses no change
+
+- A change that was answered while the memory was being written to the database file could be lost when the server was
+  killed right then. It stays in the pending file now. The file's format is the same.
+
 ### Less memory for files
 
 - The texts of wiki pages are no longer all in memory: links, titles and hashes are, and a text is read from its file

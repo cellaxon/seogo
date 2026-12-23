@@ -15,7 +15,7 @@
 //! write is accepted, and may go only when nothing waits.
 
 use crate::accept_log;
-use crate::txn::sync_folder;
+use crate::txn::sync_folders;
 use crate::{server, txn, util, writer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -156,7 +156,7 @@ pub fn set_mark(root: &Path, m: &Mark, _writer: &writer::Held) -> Result<(), Str
     let v = json!({"txn": text, "state": "staging", "files": [], "new_dirs": [], "v": 1, "workspace_id": m.id, "accept_log": m.log.to_string_lossy()});
     put_json(&dir.join("journal.json"), &v)?;
     // the names of the folders on the way
-    dir.ancestors().skip(1).take(4).try_for_each(sync_folder).map_err(|e| format!("{}: {e}", util::display_path(&dir)))
+    dir.parent().map_or(Ok(()), |d| sync_folders(d, 4)).map_err(|e| format!("{}: {e}", util::display_path(&dir)))
 }
 
 /// The mark, if there is one.

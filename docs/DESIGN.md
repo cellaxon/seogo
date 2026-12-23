@@ -323,9 +323,10 @@ the next sync. So that a server that is killed (Task Manager, `kill -9`,
 stopping the seogow task, a crash) or loses power does not lose it, every
 change is first appended to `.locks/<db>.pending-<pid>-<n>.jsonl` and flushed
 to disk (`fsync`) before the write call returns; the file is emptied after
-each sync. The next server start writes the rows of pending files whose server
-is gone (later `updated` wins, so a newer command-line write is kept) and
-deletes them; `seogo doctor` reports them meanwhile. What remains:
+a sync that left nothing unwritten. The next server start writes the rows of
+pending files whose server is gone (later `updated` wins, so a newer
+command-line write is kept) and deletes them; `seogo doctor` reports them
+meanwhile. What remains:
 
 - Until a server starts again, other readers of the file (the command line,
   `seogo export`) do not see a killed server's last changes. `seogo commit`
