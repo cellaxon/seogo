@@ -66,6 +66,44 @@ fn step(ws: &Workspace, n: usize) -> Result<Value, String> {
     }
 }
 
+/// Texts dropped from memory after every write: the next one starts from the
+/// right text, and one that waits is still seen.
+#[test]
+fn dropping_texts_between_writes_changes_nothing() {
+    let (a, b, c) = (common::fixture(), common::fixture(), common::fixture());
+    let (keeps, _) = open(a.root(), false);
+    let (now, _) = open(b.root(), false);
+    let (later, s) = open(c.root(), true);
+    let seen = |ws: &Workspace| -> Vec<String> {
+        let list = wiki::page_list(ws, None).unwrap();
+        let of = |p: &Value| wiki::page_get(ws, p["path"].as_str().unwrap()).unwrap().to_string();
+        let mut out: Vec<String> = list["pages"].as_array().unwrap().iter().map(of).collect();
+        out.push(wiki::lint_ws(ws, 100).unwrap().to_string());
+        out.extend(["alpha", "delta", "from"].map(|t| seogo::tools::search(ws, t, None, None, 50).unwrap().to_string()));
+        out
+    };
+    let before = files(c.root());
+    for n in 1..=STEPS {
+        step(&keeps, n).unwrap();
+        for ws in [&now, &later] {
+            ws.let_go(Duration::ZERO);
+            step(ws, n).unwrap();
+            ws.let_go(Duration::ZERO);
+        }
+        assert_eq!(files(b.root()), files(a.root()), "{n}");
+        assert_eq!(seen(&now), seen(&keeps), "{n}");
+        // a raw source is a page here, and an index made later has it already
+        if n < 4 {
+            assert_eq!(seen(&later), seen(&keeps), "{n}, waiting");
+        }
+    }
+    assert_eq!(files(c.root()), before);
+    assert_eq!(s.unwrap().flush(&later, PATIENCE)["saved"], STEPS);
+    later.let_go(Duration::ZERO);
+    assert_eq!(files(c.root()), files(a.root()));
+    assert_eq!(seen(&later), seen(&keeps));
+}
+
 #[test]
 fn both_ways_of_answering_leave_the_same_wiki() {
     let (a, b, c) = (common::fixture(), common::fixture(), common::fixture());

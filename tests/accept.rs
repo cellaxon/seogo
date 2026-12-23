@@ -99,7 +99,7 @@ fn view(ws: &Workspace) -> Vec<String> {
         .nodes
         .iter()
         .map(|n| {
-            let docs: Vec<Value> = n.docs.iter().map(|d| json!([d.name, d.path, d.text])).collect();
+            let docs: Vec<Value> = n.docs.iter().map(|d| json!([d.name, d.path, &*d.text()])).collect();
             let related = tools::related(ws, &n.id, Some(&n.ty), None, 1).map(|r| r.to_string()).unwrap_or_default();
             json!([n.ty, n.id, n.label, n.fields, docs, related]).to_string()
         })
@@ -202,7 +202,7 @@ fn writes_during_a_reload(backend: &str, end: bool) {
     finish_reload(&w);
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     reader.join().unwrap();
-    let room = |ws: &Workspace| ws.snapshot().unwrap().graph.nodes.iter().any(|n| n.docs.iter().any(|d| d.text.contains("edited by hand")));
+    let room = |ws: &Workspace| ws.snapshot().unwrap().graph.nodes.iter().any(|n| n.docs.iter().any(|d| d.text().contains("edited by hand")));
     wait_for("the hand edit is loaded", || room(&ws));
     same_as_disk(&fx, &ws);
 }

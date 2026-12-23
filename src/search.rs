@@ -1,7 +1,7 @@
 //! In-memory full-text search over node docs and string fields.
 
 use crate::filter::Filter;
-use crate::graph::Graph;
+use crate::graph::{Graph, Node};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -32,10 +32,9 @@ pub fn search(g: &Graph, text: &str, types: &[String], filter: &Filter, limit: u
         return Vec::new();
     }
     let mut hits = Vec::new();
-    for n in &g.nodes {
-        if (!types.is_empty() && !types.contains(&n.ty)) || !n.matches(filter) {
-            continue;
-        }
+    let nodes: Vec<&Node> = g.nodes.iter().filter(|n| (types.is_empty() || types.contains(&n.ty)) && n.matches(filter)).collect();
+    crate::page::warm(nodes.iter().flat_map(|n| &n.docs));
+    for n in nodes {
         let fields_text: String = n
             .fields
             .iter()
@@ -47,19 +46,20 @@ pub fn search(g: &Graph, text: &str, types: &[String], filter: &Filter, limit: u
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let lower: Vec<_> = n.docs.iter().map(|d| d.lower()).collect();
         let all = terms
             .iter()
-            .all(|t| fields_text.contains(t.as_str()) || n.label.to_lowercase().contains(t.as_str()) || n.docs.iter().any(|d| d.lower.contains(t.as_str())));
+            .all(|t| fields_text.contains(t.as_str()) || n.label.to_lowercase().contains(t.as_str()) || lower.iter().any(|d| d.contains(t.as_str())));
         if !all {
             continue;
         }
         let mut passages: Vec<(usize, Passage)> = Vec::new();
-        for d in &n.docs {
-            if !terms.iter().any(|t| d.lower.contains(t.as_str())) {
+        for (d, lower) in n.docs.iter().zip(&lower) {
+            if !terms.iter().any(|t| lower.contains(t.as_str())) {
                 continue;
             }
             let mut line_no = 1;
-            for para in d.text.split("\n\n") {
+            for para in d.text().split("\n\n") {
                 let lower = para.to_lowercase();
                 let found = terms.iter().filter(|t| lower.contains(t.as_str())).count();
                 if found > 0 {

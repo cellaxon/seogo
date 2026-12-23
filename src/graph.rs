@@ -2,12 +2,15 @@
 
 use crate::config::{CheckDef, Config, EventsDef, IdRule, RelationDef, SourceDef, TableRelation, TypeDef};
 use crate::filter::Filter;
+use crate::inputs::read_page;
 use crate::memory::MemoryItem;
+use crate::page::Page;
 use crate::util::{self, norm, read_text, rel, value_str};
 use regex::Regex;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 pub type Maps = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>;
 
@@ -16,14 +19,26 @@ pub struct Doc {
     pub name: String,
     /// Workspace-relative path ("" for virtual docs such as memory text).
     pub path: String,
-    pub text: String,
-    pub lower: String,
+    pub page: Arc<Page>,
 }
 
 impl Doc {
     pub fn new(name: &str, path: String, text: String) -> Doc {
-        let lower = text.to_lowercase();
-        Doc { name: name.to_string(), path, text, lower }
+        Doc::of(name, path, Page::new(text))
+    }
+
+    /// The text of a file this load read.
+    pub fn of(name: &str, path: String, page: Arc<Page>) -> Doc {
+        Doc { name: name.to_string(), path, page }
+    }
+
+    pub fn text(&self) -> Arc<str> {
+        self.page.text()
+    }
+
+    /// The text in lower case.
+    pub fn lower(&self) -> Arc<str> {
+        self.page.lower()
     }
 }
 
@@ -432,7 +447,8 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                         let r = rel(root, &path);
                         let (name, stem) = file_name_parts(&path);
                         let Some(nid) = id_from(id, &name, &stem, &r)? else { continue };
-                        let text = read_text(&path)?;
+                        let page = read_page(&path)?;
+                        let text = page.text();
                         let mut fields = system_fields(&r, &name, &stem);
                         for (k, v) in parse_structured(&path, &text)? {
                             fields.entry(k).or_insert(v);
@@ -440,7 +456,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                         for (ex, re, all) in &extracts {
                             apply_extract(&mut fields, &ex.field, re, *all, &text);
                         }
-                        upsert(g, &t.name, nid, fields, vec![Doc::new(doc, r, text)]);
+                        upsert(g, &t.name, nid, fields, vec![Doc::of(doc, r, page)]);
                     }
                 }
             }
@@ -455,18 +471,18 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                         for d in docs {
                             let f = path.join(d);
                             if crate::inputs::is_file(&f) {
-                                list.push(Doc::new(d, rel(root, &f), read_text(&f)?));
+                                list.push(Doc::of(d, rel(root, &f), read_page(&f)?));
                             }
                         }
                         for d in detail {
                             for f in util::walk_glob(&path, d, ex, false)? {
-                                list.push(Doc::new(&rel(&path, &f), rel(root, &f), read_text(&f)?));
+                                list.push(Doc::of(&rel(&path, &f), rel(root, &f), read_page(&f)?));
                             }
                         }
                         let mut fields = system_fields(&r, &name, &name);
                         for (ex, re, all) in &extracts {
-                            let text = ex.doc.as_ref().and_then(|d| list.iter().find(|x| &x.name == d)).map(|d| d.text.as_str()).unwrap_or("");
-                            apply_extract(&mut fields, &ex.field, re, *all, text);
+                            let text = ex.doc.as_ref().and_then(|d| list.iter().find(|x| &x.name == d)).map(Doc::text).unwrap_or_default();
+                            apply_extract(&mut fields, &ex.field, re, *all, &text);
                         }
                         upsert(g, &t.name, nid, fields, list);
                     }
@@ -725,8 +741,8 @@ fn run_check(c: &CheckDef, nodes: &[Node], ty: &str, root: &Path, maps: &Maps) -
             let mut big = Vec::new();
             for n in nodes.iter().filter(|n| n.matches(&f)) {
                 if let Some(d) = n.doc(doc) {
-                    let lines = d.text.lines().count();
-                    if max_lines.is_some_and(|m| lines > m) || max_bytes.is_some_and(|m| d.text.len() > m) {
+                    let lines = d.text().lines().count();
+                    if max_lines.is_some_and(|m| lines > m) || max_bytes.is_some_and(|m| d.page.bytes() > m) {
                         big.push(n.id.clone());
                     }
                 }
@@ -1118,7 +1134,6 @@ fn build_relation(g: &mut Graph, r: &RelationDef, seen: &mut HashSet<(String, us
             }
         }
         RelationDef::Links { name, from, to, doc } => {
-            let re = util::regex(r"\[[^\]]*\]\(([^)\s]+)\)").unwrap();
             let mut by_path: HashMap<String, usize> = HashMap::new();
             for (i, n) in g.of_type(to) {
                 by_path.insert(n.get_str("_path"), i);
@@ -1131,11 +1146,7 @@ fn build_relation(g: &mut Graph, r: &RelationDef, seen: &mut HashSet<(String, us
             let mut add = Vec::new();
             for (i, n) in g.of_type(from) {
                 for d in n.docs.iter().filter(|d| doc.as_ref().is_none_or(|x| x == &d.name) && !d.path.is_empty()) {
-                    for c in re.captures_iter(&d.text) {
-                        let target = c[1].split('#').next().unwrap_or("");
-                        if target.is_empty() || target.contains("://") || target.starts_with("mailto:") {
-                            continue;
-                        }
+                    for target in d.page.targets() {
                         let base = Path::new(&d.path).parent().map(|p| p.to_path_buf()).unwrap_or_default();
                         if let Some(resolved) = join_rel(&base, target)
                             && let Some(&t) = by_path.get(&resolved)
@@ -1177,6 +1188,16 @@ fn build_relation(g: &mut Graph, r: &RelationDef, seen: &mut HashSet<(String, us
     Ok(())
 }
 
+/// The files a text links to (`[..](target)`), without web and mail links.
+pub(crate) fn link_targets(text: &str) -> Vec<String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\[[^\]]*\]\(([^)\s]+)\)").unwrap())
+        .captures_iter(text)
+        .map(|c| c[1].split('#').next().unwrap_or("").to_string())
+        .filter(|t| !t.is_empty() && !t.contains("://") && !t.starts_with("mailto:"))
+        .collect()
+}
+
 /// Join a relative link onto a workspace-relative base, refusing to leave the root.
 fn join_rel(base: &Path, link: &str) -> Option<String> {
     let mut parts: Vec<String> = base.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
@@ -1206,7 +1227,7 @@ fn build_table(g: &mut Graph, t: &TableRelation, seen: &mut HashSet<(String, usi
         let Some(doc) = g.nodes[f].doc(&t.doc) else { continue };
         let mut errs = Vec::new();
         let mut used = HashSet::new();
-        for line in doc.text.lines() {
+        for line in doc.text().lines() {
             if !line.starts_with('|') || t.skip_rows.iter().any(|p| line.starts_with(p.as_str())) {
                 continue;
             }
