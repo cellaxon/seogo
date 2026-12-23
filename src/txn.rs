@@ -633,6 +633,7 @@ pub const LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30)
 /// on Linux: the lock belongs to every copy of the open file, and a child that
 /// is being started has a copy of all of them until its program runs. So a
 /// lock that was only closed can live on for a moment.
+#[derive(Debug)]
 pub struct Locked(File);
 
 impl Locked {
