@@ -39,6 +39,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   now adds them with the line end of the file, and commits a log that has both. There is nothing to do.
 - On Windows, a git that seogo had only half started when seogo itself was ended stayed for ever, and a program that reads the
   output of seogo to its end waited for ever. Now such a git ends with seogo. One that is at work still finishes what it does.
+- A git hook that leaves a process running, with its output open, no longer holds `seogo commit` (and the write lock) until
+  that process ends. seogo goes on 5 seconds after the last output.
+- `seogo sync` says what to do when git was ended in the middle of a rebase and left its lock: `--abort` and `--continue`,
+  which it named, both fail then.
+- On Linux and macOS, a rebase finishes when `seogo sync` itself is ended, as on Windows.
 
 ## 0.3.1 (2026-12-24)
 

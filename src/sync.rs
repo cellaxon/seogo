@@ -285,7 +285,14 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let root = ws.root.clone();
     git(&root, &["rev-parse", "--git-dir"]).map_err(|_| "the workspace is not in a git repository".to_string())?;
     if rebasing(&root) {
-        return Err("a rebase is already in progress; finish or abort it first (git rebase --continue / --abort)".into());
+        // ended in the middle (the PC went off), git leaves its lock: with it --abort
+        // fails too, and --continue would commit files that are half changed
+        return Err(match index_lock(&root) {
+            Some(lock) => format!(
+                "a rebase is already in progress, and git's lock on the index is there: a git is running, or it was ended in the middle and the files may be partly new and partly old. Make sure that no git is running; then delete {lock}; then run `git rebase --abort` (not --continue). That also takes back changes made to the files meanwhile: look at `git status` and `git diff` first"
+            ),
+            None => "a rebase is already in progress; finish or abort it first (git rebase --continue / --abort)".into(),
+        });
     }
     let (remote, rbranch, up) = upstream(&root)?;
     clear_old_copy(&root);
@@ -430,7 +437,9 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     }
     crate::txn::fault::run("sync_rebase");
     if incoming > 0
-        && let Err(e) = git(&root, &["rebase", "--no-autostash", &up])
+        // (-q: should seogo be ended meanwhile, git ends too when it says something
+        // that nobody reads, and the rebase stays in the middle; not on Windows)
+        && let Err(e) = git(&root, &["rebase", "-q", "--no-autostash", &up])
     {
         let conflicts = git_names(&root, &["-c", "diff.relative=false", "diff", "--name-only", "--diff-filter=U", "-z"]).unwrap_or_default();
         let mut aborted = git(&root, &["rebase", "--abort"]).is_ok() || !rebasing(&root);

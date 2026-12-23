@@ -41,6 +41,7 @@ static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 /// never through a shell; stopped after `HOOK_TIMEOUT`. Ok(exit code).
 pub fn run_hook(root: &Path, argv: &[String], var: &str, value: &str) -> Result<i32, String> {
     let Some((cmd, args)) = argv.split_first() else { return Ok(0) };
+    crate::child::keep_own_output();
     let mut child = std::process::Command::new(cmd)
         .args(args)
         .current_dir(root)
