@@ -1,5 +1,6 @@
 //! The per-PC call log: what it keeps, what it never keeps, rotation, and the
 //! `seogo doctor` summary.
+mod common;
 use seogo::calllog::{self, CallLog};
 use serde_json::{Value, json};
 
@@ -153,4 +154,52 @@ fn errors_are_logged_as_code_length_and_hash() {
     // the same message hashes the same; another one differently
     assert_eq!(e["hash"], calllog::error_entry("not_found", "nothing matches \"Kim Minji\" (room Board Office)", &[])["hash"]);
     assert_ne!(e["hash"], calllog::error_entry("not_found", "nothing matches \"Lee\"", &[])["hash"]);
+}
+
+/// The runtime drops work it has not started when it ends.
+#[test]
+fn the_last_lines_are_written_before_the_end() {
+    let d = tempfile::tempdir().unwrap();
+    let log = std::sync::Arc::new(calllog::CallLog::new(d.path().to_path_buf()));
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).max_blocking_threads(1).build().unwrap();
+    rt.block_on(async {
+        // the only thread for file work is busy when the lines are handed over
+        tokio::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(300)));
+        (0..3).for_each(|n| log.write_later(json!({"n": n})));
+    });
+    log.settle();
+    drop(rt);
+    assert_eq!(lines(d.path()).len(), 3);
+    // nothing waits: at once
+    let t = std::time::Instant::now();
+    log.settle();
+    assert!(t.elapsed() < std::time::Duration::from_secs(1));
+}
+
+/// The line of a call is written after its answer. A process that ends right
+/// then (`seogo call` without a server) must not lose it.
+#[test]
+fn a_call_that_ends_its_process_is_logged() {
+    let fx = common::fixture();
+    let calls = 60;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        // other work for the processors: the line's turn comes later then
+        for _ in 0..4 {
+            s.spawn(|| {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::hint::spin_loop()
+                }
+            });
+        }
+        for _ in 0..calls {
+            let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+            let (error, text) = seogo::server::call_tool(ws, "wiki_page_create", json!({"title": "No", "text": "x", "room": "HR", "actor": "t"})).unwrap();
+            assert!(error, "{text}");
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    let here = seogo::util::display_path(fx.root());
+    let logged = lines(&calllog::default_dir().unwrap()).iter().filter(|l| l["workspace"] == here.as_str()).count();
+    assert_eq!(logged, calls, "lines in the log");
 }
