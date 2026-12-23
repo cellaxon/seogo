@@ -306,8 +306,22 @@ fn settle_with(ws: &Workspace, patience: Duration, stop: bool) -> Result<Option<
     if stop {
         // also a server that does not have the log yet has to hear it, or it would
         // take it when this is over
-        let deaf = |why: &str| format!("the server cannot be told to stop answering writes before they are saved ({why})");
-        match client::call(ws, FLUSH, &args, client::Caller::Command, wait)? {
+        let deaf =
+            |why: &str| format!("the server cannot be told to stop answering writes before they are saved ({why}). Stop the server, then run this again");
+        let until = Instant::now() + txn::command_wait();
+        let reach = loop {
+            match client::call(ws, FLUSH, &args, client::Caller::Command, wait)? {
+                // one that starts does not listen yet, and has to hear it too
+                Reach::NoServer if !matches!(crate::server::running(ws), crate::server::Running::No) => {
+                    if Instant::now() >= until {
+                        return Err(deaf("it is starting or stopping"));
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                r => break r,
+            }
+        };
+        match reach {
             Reach::NoServer => {}
             Reach::Answer { is_error: false, text, .. } => match serde_json::from_str::<Value>(&text).map_err(|e| deaf(&e.to_string()))? {
                 v if v["elsewhere"] == true => {}
@@ -363,8 +377,9 @@ pub(crate) fn flush_here(ws: &Workspace, stop: bool) -> Value {
         }
     }
     let Some(s) = ws.saver() else {
-        let owned = || accept_place::mark(&ws.root).is_ok_and(|m| m.is_some_and(|m| accept_place::owned(&m)));
-        if let Some(why) = ws.starts_later().or_else(|| owned().then(|| "another seogo has it".into())) {
+        // whoever asks has to look for itself: nothing is left only without the mark
+        let marked = || !matches!(accept_place::mark(&ws.root), Ok(None));
+        if let Some(why) = ws.starts_later().or_else(|| marked().then(|| "answered writes may wait in it".into())) {
             return json!({"ok": false, "elsewhere": true, "saved": 0, "error": format!("this server does not have the log of answered writes: {why}")});
         }
         return json!({"ok": true, "saved": 0, "left": 0, "conflicts": conflicts(&ws.root).len()});
@@ -669,7 +684,7 @@ impl Saver {
 
     /// After [`Saver::start`] failed (`why`): try again until it works, then call
     /// `then`. The server goes on meanwhile, and answers writes when they are in
-    /// the files. `seogo flush --stop` ends it.
+    /// the files. `seogo flush --stop` ends it, and then `then` comes too.
     pub fn start_later(ws: &Arc<Workspace>, settings: Settings, accepting: bool, why: String, then: impl FnOnce(&Workspace) + Send + 'static) {
         ws.set_starts_later(Some(why));
         let ws = ws.clone();
@@ -687,7 +702,8 @@ impl Saver {
                 let held = writer::hold(&ws.root, txn::command_wait());
                 if ws.starts_later().is_none() {
                     // `seogo flush --stop`
-                    return;
+                    drop(held);
+                    return then(&ws);
                 }
                 match held.and_then(|_held| Saver::start(&ws, settings.clone(), accepting)) {
                     Ok(s) => {

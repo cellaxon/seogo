@@ -232,6 +232,40 @@ fn a_server_that_waits_for_the_log_can_be_told_to_stop() {
     assert_eq!(on_disk(&fx).len(), 2);
 }
 
+/// The log is not whole, so the server cannot take it: being told to stop does not
+/// mean that nothing is left.
+#[test]
+fn stopping_a_server_without_its_log_does_not_hide_what_is_left() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    add(&fx, "Tea at four.");
+    drop(s);
+    let meta = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log.join("meta.json");
+    let aside = fx.dir.path().join("meta.json");
+    std::fs::rename(&meta, &aside).unwrap();
+    let (_s, _) = serve(&fx);
+    // the second time the server has stopped trying
+    for _ in 0..2 {
+        let (code, v, err) = run(&fx, &["flush", "--stop"], "");
+        assert_eq!((code, on_disk(&fx).len()), (1, 0), "{v} {err}");
+    }
+    std::fs::rename(&aside, &meta).unwrap();
+    let (code, v, err) = run(&fx, &["flush", "--stop"], "");
+    assert_eq!((code, &v["ok"], on_disk(&fx).len()), (0, &json!(true), 1), "{v} {err}");
+    assert!(seogo::accept_place::mark(fx.root()).unwrap().is_none());
+}
+
+/// A server that starts does not listen yet: it has not been told.
+#[test]
+fn a_server_that_does_not_listen_yet_was_not_told_to_stop() {
+    let fx = early();
+    let _lock = instance_lock(&fx);
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    std::fs::write(state_file(&fx, "json"), json!({"port": port}).to_string()).unwrap();
+    let (code, v, err) = run(&fx, &["flush", "--stop"], "");
+    assert!(code == 1 && format!("{v} {err}").contains("Stop the server"), "{code} {v} {err}");
+}
+
 /// A command saves what a killed server left, longer than a new server waits: that
 /// one says so, and answers first as soon as the log is free, without a restart.
 #[test]
