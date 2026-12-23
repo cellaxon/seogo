@@ -653,6 +653,16 @@ pub mod fault {
     pub fn die_at(point: &str) {
         *DIES.lock().unwrap() = Some(point.into());
     }
+    /// [`die_at`] for a seogo program: `SEOGO_TEST_DIE` is `<step>@<milliseconds>`;
+    /// it dies at the first such step after that time.
+    pub fn die_as_told() {
+        let Ok(told) = std::env::var("SEOGO_TEST_DIE") else { return };
+        let Some((point, ms)) = told.split_once('@').and_then(|(p, ms)| Some((p.to_string(), ms.parse().ok()?))) else { return };
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            die_at(&point);
+        });
+    }
     pub(crate) fn dies_at(point: &str) -> bool {
         DIES.lock().unwrap().as_deref() == Some(point)
     }
@@ -743,21 +753,31 @@ fn tmp_name(rel: &str, stamp: &str, n: usize) -> String {
     format!("{dir}.seogo-tmp-{stamp}-{n}")
 }
 
-/// Drop a transaction that changed nothing yet. With `check`, a staged file
-/// is removed only if it holds what the journal says it staged.
-fn discard(root: &Path, dir: &Path, j: &Journal, check: bool) {
-    for f in &j.files {
-        if let Some(t) = &f.tmp
-            && let Ok(p) = safe_path(root, t)
-        {
-            let ours = !check || std::fs::read(&p).is_ok_and(|d| Some(sha256(&d)) == f.after);
-            if ours {
-                let _ = std::fs::remove_file(p);
-            }
+/// Drop a transaction that changed nothing yet. `recovered`: another process
+/// made it and was stopped at any point.
+fn discard(root: &Path, dir: &Path, j: &Journal, recovered: bool) {
+    if recovered {
+        remove_staged(root, j);
+    } else {
+        for p in j.files.iter().filter_map(|f| safe_path(root, f.tmp.as_ref()?).ok()) {
+            let _ = std::fs::remove_file(p);
         }
     }
     remove_new_dirs(root, j);
     let _ = remove_txn_dir(dir);
+}
+
+/// Remove what a stopped transaction left next to its files: staged ones and
+/// copies on their way back, complete or not. Its number is in their names; what
+/// is a link, or has another name too, is not seogo's.
+fn remove_staged(root: &Path, j: &Journal) {
+    let ours = format!(".seogo-tmp-{}-", j.txn);
+    let folders: std::collections::BTreeSet<PathBuf> = j.files.iter().filter_map(|f| Some(safe_path(root, &f.path).ok()?.parent()?.to_path_buf())).collect();
+    for e in folders.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&ours) && read_regular(&e.path()).is_ok() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Remove the folders a transaction created, if they are empty.
@@ -888,6 +908,9 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
         {
             let _ = std::fs::remove_file(p);
         }
+    }
+    if recovered {
+        remove_staged(root, j);
     }
     let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": failed.is_empty(), "recovered": recovered});
     let noted = if fault::hit("rollback_note") { Err("injected failure".to_string()) } else { append_audit(root, audit_log, &note) };

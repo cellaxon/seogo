@@ -53,6 +53,31 @@ fn remove_dir_link(link: &Path) {
     std::fs::remove_dir(link).unwrap();
 }
 
+/// What a kill leaves next to a file is removed, also when it was cut in the
+/// middle and is not the text the journal speaks of. Files of others stay.
+#[test]
+fn half_written_staged_files_are_removed() {
+    for (state, name, text) in [("staging", "0", "new\n"), ("staging", "0", "ne"), ("committing", "restore-0123456789abcdef", "ol")] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.md"), "old\n").unwrap();
+        let dir = crash(root, "sub/a.md", "new\n");
+        edit_journal(&dir, |j| j["state"] = state.into());
+        if state == "staging" {
+            // nothing was replaced yet
+            std::fs::write(root.join("sub/a.md"), "old\n").unwrap();
+        }
+        let left = root.join(format!("sub/.seogo-tmp-{}-{name}", dir.file_name().unwrap().to_string_lossy()));
+        let other = root.join("sub/.seogo-tmp-9-9-9-0");
+        std::fs::write(&left, text).unwrap();
+        std::fs::write(&other, "other").unwrap();
+        txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("sub/a.md")).unwrap(), "old\n");
+        assert!(!left.exists() && other.exists(), "{state} {name} {text}");
+    }
+}
+
 /// A journal path that leaves the workspace is refused; nothing outside is
 /// touched and writes stay blocked until a person looks.
 #[test]
