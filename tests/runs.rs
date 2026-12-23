@@ -85,7 +85,9 @@ fn a_sync_notes_whether_it_pushed() {
     let remote = fx.dir.path().join("remote.git");
     let away = fx.dir.path().join("away.git");
     std::fs::rename(&remote, &away).unwrap();
+    remember(&fx, "Worth another backup.");
     assert!(!seogo(a, &["sync", "--push", "--yes"]));
+    let head = git(a, &["rev-parse", "HEAD"]);
     std::fs::rename(&away, &remote).unwrap();
     assert!(seogo(a, &["sync", "--push", "--yes"]));
     let r = runs::read(a).unwrap();
@@ -93,6 +95,25 @@ fn a_sync_notes_whether_it_pushed() {
     assert_eq!(said, [json!(["sync", true, false]), json!(["sync", false, null]), json!(["sync", true, true])], "{r:?}");
     assert!(r[0]["outgoing"].as_u64().unwrap() > 0 && r[2]["outgoing"] == 0, "{r:?}");
     assert!(r[1]["error"].as_str().unwrap().contains("git fetch"), "{}", r[1]);
+    // the commit was made before the fetch failed
+    assert!(r[1]["commits"].as_array().unwrap().iter().any(|c| c["commit"] == head.as_str()), "{} {head}", r[1]);
+    assert_eq!(r[2]["commits"], json!([]), "{}", r[2]);
+}
+
+#[test]
+fn a_sync_notes_the_files_git_could_not_merge() {
+    let fx = repository();
+    let (a, b) = (fx.root(), fx.dir.path().join("b"));
+    git(fx.dir.path(), &["clone", "-q", fx.dir.path().join("remote.git").to_str().unwrap(), b.to_str().unwrap()]);
+    for (dir, text) in [(a, "here\n"), (b.as_path(), "there\n")] {
+        std::fs::write(dir.join("both.txt"), text).unwrap();
+        git(dir, &["add", "both.txt"]);
+        git(dir, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", text]);
+    }
+    git(&b, &["push", "-q"]);
+    assert!(!seogo(a, &["sync"]));
+    let r = runs::read(a).unwrap();
+    assert_eq!((&r[0]["rebase_conflicts"], &r[0]["rebase_conflicts_count"]), (&json!(["both.txt"]), &json!(1)), "{r:?}");
 }
 
 /// The settings may be of a newer seogo: the nightly commit of this PC fails.

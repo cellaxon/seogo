@@ -198,8 +198,19 @@ the next `seogo commit` takes what seogo writes to it after that.
 
 Each `seogo commit` and `seogo sync` leaves two lines in `.seogo/local/runs.jsonl` (not with `--dry-run`): `"state": "start"`
 when it begins, and `"state": "end"` with the same `id` and its outcome. A start without an end means that the command was ended in the middle, or
-still runs. The end has `ok`, `ms`, `commits` (each with the number of its `files`), `skipped` (the files left out, and why), and `error` when it failed;
-a sync that came that far also has `pushed` and `outgoing`, the commits that are only on this PC. No texts of files are in it. At 1 MB the file becomes `runs.1.jsonl`, in place of the one before. The daily
+still runs. The end has:
+
+| Field | |
+|---|---|
+| `ok`, `ms` | whether it worked, and how long it took |
+| `commits` | the commits it made, each with its id and the number of its `files`, also when a later step failed (e.g. `git fetch`). A rebase of the same sync gives them new ids |
+| `skipped`, `skipped_count` | the first 20 files left out, with why, and how many there were |
+| `error` | when it failed, without passwords in addresses and lines that look like secrets |
+| `rebase_conflicts`, `rebase_conflicts_count` | the first 20 files that git could not merge in a sync, and how many there were. The sync took its rebase back |
+| `pushed`, `outgoing` | of a sync that came that far: the commits that are only on this PC |
+
+A field that is missing is not known, e.g. `skipped` when the run failed before it looked for files. No texts of files are in it, except
+what an error quotes. At 1 MB the file becomes `runs.1.jsonl`, in place of the one before. The daily
 commit of a server (`[commit.schedule]`) is in the audit log instead, as `scheduled_commit`.
 
 ## Locks: what can block what

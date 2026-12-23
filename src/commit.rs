@@ -25,6 +25,9 @@ pub(crate) struct Committed {
     pub held: Option<String>,
 }
 
+/// Why a file is left out that nobody has to look at: the settings say so.
+pub(crate) const NOT_IN_PATHS: &str = "not in commit.paths";
+
 /// Names of the indexes seogo makes for its git commands, in `.seogo/local`.
 const OWN_INDEX: &str = "commit-index";
 /// How long one that a stopped seogo left is kept.
@@ -173,6 +176,7 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     })();
     index.done(&result);
     let ours = result?;
+    crate::runs::made(&ours, files.len());
     let old_tree = tree_blobs(root, &old_head, &paths)?;
     let new_tree = tree_blobs(root, &ours, &paths)?;
     let index_kept = reset_index_locked(root, &local, &paths, |p, now| {
@@ -659,7 +663,7 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
     };
     for (path, Noted { starts, after, gap, .. }) in latest {
         if !candidates.contains(path) {
-            skipped.push(json!({"path": path, "why": "not in commit.paths"}));
+            skipped.push(json!({"path": path, "why": NOT_IN_PATHS}));
             continue;
         }
         if in_git && !changed.contains(path) {
