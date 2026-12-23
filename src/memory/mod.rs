@@ -63,11 +63,11 @@ impl MemoryItem {
 #[derive(Debug, Clone)]
 pub enum Change {
     Insert(MemoryItem),
-    /// Replace the entry with the same id; fails if its `updated` differs
-    /// from `expected_updated` (someone else changed it).
+    /// Replace the entry with the same id; fails if it is not `old` any more
+    /// (someone else changed it).
     Replace {
         item: MemoryItem,
-        expected_updated: String,
+        old: Box<MemoryItem>,
     },
 }
 
@@ -443,7 +443,7 @@ impl MemoryService {
             item.text = text;
             item.updated = now;
             if !dry_run {
-                self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated.clone() }])?;
+                self.backend.apply(&item.owner, &[Change::Replace { item: item.clone(), old: Box::new(old) }])?;
             }
             return Ok((item, None));
         }
@@ -462,8 +462,7 @@ impl MemoryService {
         archived.reason = format!("superseded by {}", new.id);
         archived.updated = now;
         if !dry_run {
-            self.backend
-                .apply(&old.owner, &[Change::Replace { item: archived.clone(), expected_updated: old.updated.clone() }, Change::Insert(new.clone())])?;
+            self.backend.apply(&new.owner, &[Change::Replace { item: archived.clone(), old: Box::new(old) }, Change::Insert(new.clone())])?;
         }
         Ok((new, Some(archived)))
     }
@@ -486,7 +485,7 @@ impl MemoryService {
         item.reason = reason.to_string();
         item.updated = self.now_after(&old);
         if !dry_run {
-            self.backend.apply(&old.owner, &[Change::Replace { item: item.clone(), expected_updated: old.updated }])?;
+            self.backend.apply(&item.owner, &[Change::Replace { item: item.clone(), old: Box::new(old) }])?;
         }
         Ok(item)
     }
@@ -537,9 +536,9 @@ pub fn apply_changes(items: &mut Vec<MemoryItem>, owner: &str, changes: &[Change
                 }
                 items.push(m.clone());
             }
-            Change::Replace { item, expected_updated } => {
+            Change::Replace { item, old } => {
                 let slot = items.iter_mut().find(|x| x.id == item.id).ok_or_else(|| format!("memory {} not found", item.id))?;
-                if &slot.updated != expected_updated {
+                if *slot != **old {
                     return Err(format!("conflict: memory {} was changed concurrently", item.id));
                 }
                 *slot = item.clone();

@@ -24,6 +24,16 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - The line is written after the answer, and a process that ended right then could lose it. The process now waits for
   its last lines (2 seconds at most). A running server answers as fast as before.
 
+### An edit at the moment of a write is not lost
+
+- A write read some files twice while it was prepared. What somebody saved between the two was overwritten, and the
+  write answered as done (also in 0.2.1). It happened to a wiki log that did not exist yet or is not one of the wiki's
+  `pages`, and to a page changed by `wiki_page_update` without `expect_sha`. Now each file is read once: the page
+  update ends with `conflict`, and a log line is added to what the file says now.
+- Memory in Markdown files: an entry edited by hand without a new `updated` time while seogo changed it was overwritten.
+  Now the whole entry is compared, and the change ends with `conflict`. `seogo memory upgrade` no longer removes an old
+  file that was edited while it was converted.
+
 ### The nightly commit and push no longer gets stuck
 
 - `seogo sync` goes on when files have uncommitted changes that seogo did not

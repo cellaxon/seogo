@@ -398,7 +398,7 @@ impl MarkdownStore {
         let path = self.legacy_file(owner)?;
         let before = std::fs::read(&path).ok();
         let mut items = match &before {
-            Some(b) => self.parse(owner, &strict_text(b, &path)?)?,
+            Some(b) => self.parse(owner, &crate::inputs::decode(&path, b.clone())?)?,
             None => Vec::new(),
         };
         apply_changes(&mut items, owner, changes)?;
@@ -418,13 +418,16 @@ impl MarkdownStore {
         let listing = self.listing();
         let mut problems = listing.errors;
         for (owner, path) in listing.legacy {
-            let items = match util::read_text(&path).and_then(|t| self.parse(&owner, &t)) {
+            // read once: what is converted is what the file has to say when it goes
+            let read = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
+            let (before, items) = match read.and_then(|b| Ok((b.clone(), self.parse(&owner, &crate::inputs::decode(&path, b)?)?))) {
                 Ok(v) => v,
                 Err(e) => {
                     problems.push(format!("{owner}.md: {e} (left as it is)"));
                     continue;
                 }
             };
+            crate::txn::fault::run("memory_upgrade");
             entries += items.len();
             owners.push(owner.clone());
             if dry_run {
@@ -442,8 +445,7 @@ impl MarkdownStore {
                     None => ops.push(Op { path: p, before: None, after: Some(text) }),
                 }
             }
-            let before = std::fs::read(&path).ok();
-            ops.push(Op { path: path.clone(), before, after: None });
+            ops.push(Op { path: path.clone(), before: Some(before), after: None });
             self.write_all(&ops)?;
         }
         Ok(serde_json::json!({"dry_run": dry_run, "owners": owners, "entries": entries, "problems": problems}))
@@ -744,15 +746,15 @@ impl Backend for MarkdownStore {
                     }
                     ops.push(Op { path: p, before: None, after: Some(self.render_item(m)) });
                 }
-                Change::Replace { item, expected_updated } => {
+                Change::Replace { item, old } => {
                     let p = self.item_file(owner, &item.id)?;
                     if ops.iter().any(|o| o.path == p) {
                         return Err(format!("memory {} is changed twice in one write", item.id));
                     }
                     if p.exists() {
                         let before = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                        let cur = parse_item(&strict_text(&before, &p)?)?;
-                        if &cur.updated != expected_updated {
+                        // also an edit by hand that left `updated` as it was
+                        if parse_item(&crate::inputs::decode(&p, before.clone())?)? != **old {
                             return Err(format!("conflict: memory {} was changed concurrently", item.id));
                         }
                         ops.push(Op { path: p, before: Some(before), after: Some(self.render_item(item)) });
