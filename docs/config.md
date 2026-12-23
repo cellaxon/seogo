@@ -456,7 +456,8 @@ programs running as the same OS user.
 `[[resources.catalogs]]`: a JSON file that lists files, e.g. an index of photos a script writes. `resource_list`
 with `kind` = the name of the catalog finds entries (`where`) and picks some at random (`pick`), so
 the files need no entry in the registry. The JSON file is read on every call and never written; answers
-hold paths, not contents. Picked files (no videos, 20 MiB together) are read once in the background, so
+hold paths, not contents. A catalog is separate from `[files]`: a listed file in a folder that `files.exclude`
+closes is shown with its path too. Picked files (no videos, 20 MiB together) are read once in the background, so
 the client opens them from memory.
 
 | key | type | default | meaning |

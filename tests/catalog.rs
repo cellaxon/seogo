@@ -99,6 +99,28 @@ fn entries_are_found_by_their_fields() {
 }
 
 #[test]
+fn conditions_take_either_way_to_write_a_text() {
+    let fx = photos();
+    let (one, two) = ("caf\u{e9}", "cafe\u{301}");
+    for (list, asked) in [(one, two), (two, one)] {
+        let photo = json!({"path": "a.jpg", "scene": list, "best": [list, "x"]});
+        fx.write("photos/index.json", &json!({"people": [{"id": "0001", "tag": "Ada", "photos": [photo]}]}).to_string());
+        for cond in [
+            json!({"scene": asked}),
+            json!({"scene": {"in": ["x", asked]}}),
+            json!({"scene": {"contains": asked}}),
+            json!({"scene": {"matches": format!("^{asked}$")}}),
+            json!({"best": asked}),
+            json!({"best": {"contains": asked}}),
+            json!({"best": {"matches": asked}}),
+        ] {
+            assert_eq!(count(&fx, json!({"where": cond})), 1, "{cond}");
+        }
+        assert_eq!(count(&fx, json!({"where": {"scene": {"ne": asked}}})), 0);
+    }
+}
+
+#[test]
 fn owners_take_turns_whatever_they_have() {
     let fx = photos();
     let mut first: BTreeMap<String, usize> = BTreeMap::new();
