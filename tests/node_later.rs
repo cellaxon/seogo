@@ -414,6 +414,26 @@ fn numbers_count_what_waits_was_kept_aside_or_comes_at_the_same_time() {
     assert!(ws.snapshot().unwrap().graph.load_errors.is_empty());
 }
 
+/// Another write is answered after this one looked at what there is and before
+/// it reads the list: it is planned again, and not refused for the other's number.
+#[test]
+fn a_write_that_was_overtaken_is_planned_again() {
+    let fx = fixture(true);
+    let (ws, _s) = open(fx.root(), true);
+    let id = |v: Result<Value, String>| v.unwrap()["id"].as_str().unwrap().to_string();
+    // the second one also wants the same name of the folder
+    for (n, slugs) in [(5, ["ann", "ben"]), (7, ["cat", "cat"])] {
+        let (other, seen) = (ws.clone(), std::rc::Rc::new(std::cell::Cell::new(None)));
+        let (set, slug) = (seen.clone(), slugs[0]);
+        seogo::txn::fault::on("looked", move || {
+            let e = char::from_u32(0x1f400 + n).unwrap().to_string();
+            set.set(Some(std::thread::spawn(move || hire(&other, slug, &e)).join().unwrap()));
+        });
+        let mine = id(hire(&ws, slugs[1], &char::from_u32(0x1f410 + n).unwrap().to_string()));
+        assert_eq!((id(seen.take().unwrap()), mine), (format!("{n:04}"), format!("{:04}", n + 1)));
+    }
+}
+
 /// Lines go from the layer into the file while others are answered and somebody
 /// else adds theirs: each is there once, at any moment.
 #[test]

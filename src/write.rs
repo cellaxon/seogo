@@ -272,7 +272,7 @@ fn accept_plan(
     if !only_wiki(cfg, plan)? {
         let base = accept::base().ok_or("a write runs inside accept::op")?;
         crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
-            .map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
+            .map_err(|e| accept::unless_newer(ws, accept::or_catch_up(format!("verification failed, nothing written: {e}"))))?;
     }
     if let Some((c, gate)) = code {
         crate::approval::given(&ws.root, c, gate)?;
@@ -549,6 +549,7 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
     let cfg = &s.cfg;
     writable(cfg)?;
     current_records(ws, cfg)?;
+    txn::fault::run("looked");
     no_secrets(cfg, &fields, &docs)?;
     let t = type_def(cfg, ty)?;
     let ev = events_of(t).ok_or_else(|| format!("type {ty} has no event log; create is not supported"))?;
@@ -601,7 +602,7 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
             None => name,
         };
         if ws.exists(&folder) {
-            return Err(format!("{folder} already exists"));
+            return Err(accept::unless_newer(ws, format!("{folder} already exists")));
         }
     }
     let mut plan = records_plan();
