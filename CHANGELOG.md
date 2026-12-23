@@ -10,8 +10,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.
 - On Windows, a git that seogo had only half started when seogo itself was ended stayed for ever, and a program that reads the
-  output of seogo to its end waited for ever. Now git, and what it started, ends when seogo is ended. When seogo ends by
-  itself, what git left running on purpose goes on, as before.
+  output of seogo to its end waited for ever. Now such a git ends with seogo. One that is at work still finishes what it does.
 
 ## 0.3.1 (2026-12-24)
 

@@ -1134,8 +1134,7 @@ fn a_hook_that_changes_the_subject_does_not_hide_the_commit() {
 }
 
 /// Only seogo is killed; its `git commit` waits in a slow hook and makes the
-/// commit while the next seogo makes its own. (On Windows git ends with seogo
-/// now; an older seogo leaves it.)
+/// commit while the next seogo makes its own.
 #[test]
 fn a_commit_that_outlives_its_seogo_is_not_forgotten() {
     let (fx, _b, _t) = two_pcs();
@@ -1156,7 +1155,6 @@ fn a_commit_that_outlives_its_seogo_is_not_forgotten() {
     fx.write("private.md", "mine\n");
     let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
         .args(["--workspace", a.to_str().unwrap(), "commit"])
-        .env("SEOGO_TEST_CHILD_GOES_ON", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1313,33 +1311,6 @@ fn a_git_that_was_only_half_started_ends_with_seogo() {
     assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
 }
 
-/// The same while git and a hook are at work: they end, and no commit comes later.
-#[cfg(windows)]
-#[test]
-fn a_git_at_work_ends_with_seogo() {
-    let (fx, _b, _t) = two_pcs();
-    let a = fx.root();
-    assert_eq!(nightly(a).0, 0);
-    let head = git(a, &["rev-parse", "HEAD"]);
-    let h = hook(a, "i=0; while [ $i -lt 600 ]; do echo . >> .git/alive; sleep 0.1; i=$((i+1)); done");
-    remember(&fx.ws, "0001", "Seogo's own.");
-    let alive = || std::fs::metadata(a.join(".git/alive")).map_or(0, |m| m.len());
-    let (mut seogo, read) = seogo_read(a, &[]);
-    let started = soon(|| alive() > 0);
-    seogo.kill().unwrap();
-    seogo.wait().unwrap();
-    assert!(started, "the hook did not start");
-    assert!(read.recv_timeout(std::time::Duration::from_secs(10)).is_ok(), "the output of seogo is still open");
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    let before = alive();
-    std::thread::sleep(std::time::Duration::from_secs(3));
-    assert_eq!(alive(), before, "the hook goes on");
-    assert_eq!(git(a, &["rev-parse", "HEAD"]), head);
-    std::fs::remove_file(h).unwrap();
-    let (code, r) = nightly(a);
-    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
-}
-
 /// What a hook leaves running on purpose goes on after seogo is done.
 #[test]
 fn what_a_hook_leaves_running_goes_on() {
@@ -1411,7 +1382,6 @@ fn a_late_commit_that_deletes_every_file_is_never_pushed() {
         let head = git(a, &["rev-parse", "HEAD"]);
         let mut seogo = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
             .args(["--workspace", a.to_str().unwrap(), "commit"])
-            .env("SEOGO_TEST_CHILD_GOES_ON", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -1468,6 +1438,50 @@ fn looking_at_the_files_does_not_lock_the_index() {
     assert!(index() == before, "the index was written");
     git(a, &["status", "--porcelain"]);
     assert!(index() != before, "git had nothing to note: this test shows nothing");
+}
+
+/// seogo is ended while its rebase changes the files: git goes on to the end, and
+/// the next sync finds nothing to put right. (Elsewhere git ends when it says
+/// something and nobody reads it.)
+#[cfg(windows)]
+#[test]
+fn a_rebase_goes_on_when_seogo_is_ended() {
+    let (fx, b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    git(&b, &["pull", "-q", "--rebase"]);
+    let from_b = format!("{}\nfrom B\n", std::fs::read_to_string(b.join("rooms/02-ops.md")).unwrap());
+    std::fs::write(b.join("rooms/02-ops.md"), &from_b).unwrap();
+    std::fs::write(b.join("zz.slow"), "slow\n").unwrap();
+    git(&b, &["add", "-A"]);
+    git(&b, &["commit", "-q", "-m", "from B"]);
+    git(&b, &["push", "-q"]);
+    // writing the second file waits until seogo is gone
+    std::fs::create_dir_all(a.join(".git/info")).unwrap();
+    std::fs::write(a.join(".git/info/attributes"), "*.slow filter=slow\n").unwrap();
+    git(a, &["config", "filter.slow.smudge", "touch .git/writing; i=0; while [ ! -f .git/go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; cat"]);
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let mut seogo = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+        .args(["--workspace", a.to_str().unwrap()])
+        .args(PUSH)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = soon(|| a.join(".git/writing").exists());
+    seogo.kill().unwrap();
+    seogo.wait().unwrap();
+    assert!(started, "the rebase did not start");
+    let under_way = || a.join(".git/rebase-merge").exists() || a.join(".git/rebase-apply").exists() || a.join(".git/index.lock").exists();
+    assert!(under_way(), "the rebase was over: this test shows nothing");
+    std::fs::write(a.join(".git/go"), "").unwrap();
+    assert!(soon(|| !under_way()), "the rebase was left in the middle");
+    assert_eq!(git(a, &["status", "--porcelain"]), "");
+    assert_eq!(git(a, &["log", "-1", "--format=%s", "HEAD~1"]), "from B", "seogo's commit is on top");
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+    assert_eq!((fx.read("rooms/02-ops.md"), fx.read("zz.slow")), (from_b, "slow\n".into()));
 }
 
 /// git is ended while a rebase changes the files. Where it could not clean up

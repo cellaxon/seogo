@@ -7,9 +7,9 @@
 //! ended: on Windows they are in one job object, elsewhere they are found by
 //! their parents (one whose parent has ended before is not found).
 //!
-//! On Windows they also end when seogo itself is ended, from the moment they
-//! exist: a program that is only half started would stay for ever, and with it
-//! whoever reads the output of seogo to its end.
+//! When seogo itself is ended, nothing ends them: a rebase left in the middle is
+//! worse. Only a program that seogo has not let run yet ends with it (Windows):
+//! it would stay for ever.
 
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -90,7 +90,7 @@ mod os {
     use super::*;
     use std::os::windows::io::AsRawHandle as _;
     use std::os::windows::process::CommandExt as _;
-    use std::sync::{Mutex, OnceLock, PoisonError};
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, NTSTATUS, SetHandleInformation};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
@@ -107,10 +107,7 @@ mod os {
 
     /// A job object with the program and everything it starts. Closing it ends
     /// nothing: what git leaves running on purpose goes on.
-    pub struct Tree {
-        job: Option<Job>,
-        _with_seogo: EndsWithSeogo,
-    }
+    pub struct Tree(Option<Job>);
 
     struct Job(HANDLE);
 
@@ -119,30 +116,27 @@ mod os {
     // SAFETY: as above
     unsafe impl Sync for Job {}
 
-    /// While one of these is there, all that seogo has started ends when seogo ends,
-    /// however that happens. seogo is itself in a job, so what it starts is
-    /// in it from the first moment. Only seogo has the handle.
-    struct EndsWithSeogo;
+    /// While a program is being started, it ends when seogo ends, however that
+    /// happens. seogo is itself in a job (only seogo has the handle), so the
+    /// program is in it from the first moment, also before std knows of it.
+    ///
+    /// The job holds all that seogo has started. So a git that another thread
+    /// runs ends too when seogo is ended in just this moment: about 3 ms, the time
+    /// it takes to make a process (0.1 s was the longest of 7000 in the
+    /// tests). That git cannot be left out: a process never leaves its job.
+    struct Starting {
+        _one_at_a_time: MutexGuard<'static, ()>,
+    }
 
-    /// How many [`EndsWithSeogo`] there are.
-    static HELD: Mutex<usize> = Mutex::new(0);
-
-    impl EndsWithSeogo {
-        fn new() -> EndsWithSeogo {
-            let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-            *held += 1;
-            if *held == 1 {
-                Self::set(true);
-            }
-            EndsWithSeogo
+    impl Starting {
+        fn new() -> Starting {
+            static STARTING: Mutex<()> = Mutex::new(());
+            let one = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+            Self::all_end_with_seogo(true);
+            Starting { _one_at_a_time: one }
         }
 
-        fn set(on: bool) {
-            // tests of a debug build: git goes on, as with seogo 0.3.1 and older
-            #[cfg(debug_assertions)]
-            if std::env::var_os("SEOGO_TEST_CHILD_GOES_ON").is_some() {
-                return;
-            }
+        fn all_end_with_seogo(on: bool) {
             static OWN: OnceLock<Option<Job>> = OnceLock::new();
             let own = OWN.get_or_init(|| {
                 // SAFETY: plain Win32 calls; the handle is checked and owned by Job
@@ -160,13 +154,9 @@ mod os {
         }
     }
 
-    impl Drop for EndsWithSeogo {
+    impl Drop for Starting {
         fn drop(&mut self) {
-            let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-            *held -= 1;
-            if *held == 0 {
-                Self::set(false);
-            }
+            Self::all_end_with_seogo(false);
         }
     }
 
@@ -201,7 +191,7 @@ mod os {
     /// Start it in a job of its own, before it can start anything itself.
     pub fn start(mut cmd: Command) -> std::io::Result<(Child, Tree)> {
         keep_own_output();
-        let with_seogo = EndsWithSeogo::new();
+        let _starting = Starting::new();
         let mut child = cmd.creation_flags(CREATE_SUSPENDED).spawn()?;
         // tests of a debug build end seogo here: it says so in this file
         #[cfg(debug_assertions)]
@@ -221,13 +211,13 @@ mod os {
             let _ = child.kill();
             return Err(std::io::Error::other(format!("the program could not be started (status {resumed:#x})")));
         }
-        Ok((child, Tree { job, _with_seogo: with_seogo }))
+        Ok((child, Tree(job)))
     }
 
     impl Tree {
         /// End them all. False when some may still run.
         pub fn end(&self, child: &mut Child) -> bool {
-            let Some(job) = &self.job else {
+            let Some(job) = &self.0 else {
                 let _ = child.kill();
                 return false;
             };
