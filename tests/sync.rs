@@ -398,6 +398,8 @@ fn a_log_git_wrote_with_crlf_is_committed_every_time() {
                 let text = fx.read(LOG);
                 let (old, new) = text.split_at(text.trim_end().rfind('\n').unwrap() + 1);
                 fx.write(LOG, &format!("{old}{}", new.replace("\r\n", "\n")));
+                // git calls a file of another size changed until it has looked at it
+                git(a, &["add", LOG]);
                 assert_eq!(git(a, &["status", "--porcelain", "--", LOG]), "", "the same to git");
             }
         }
