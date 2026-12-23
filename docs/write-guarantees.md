@@ -198,7 +198,9 @@ nothing is `saved` when the file says so already, and `accepted` while the first
 - **When the log is not there,** or a part of it (its drive is not connected, somebody cleaned up), it does not count as empty:
   `seogo flush`, `commit` and `sync` end with exit code 1, every write is refused, `seogo doctor` and `/health` say it, and no
   new log is begun. The error names the folder. Bring it back and try again. Only when it is gone for good run
-  `seogo flush --accept-loss`: it goes on without what was in it, and what is still there is saved.
+  `seogo flush --accept-loss`: what is still there is saved, and it goes on without the rest, which the answer names in
+  `accepted_loss`. When only `meta.json` is gone or cannot be read, it is made again and every write that is there is saved
+  (`note`).
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
   `.seogo/local/txn/accept-log/`. Versions up to 0.2.1 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.
