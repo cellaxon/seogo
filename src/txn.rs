@@ -496,7 +496,7 @@ impl Plan {
 /// such call for a folder; there it is done by flushing the renamed file.
 pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    std::fs::File::open(_dir)?.sync_all()?;
+    crate::calllog::disk_sync(|| std::fs::File::open(_dir)?.sync_all())?;
     Ok(())
 }
 
@@ -504,7 +504,8 @@ pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
 pub(crate) fn sync_file(path: &Path) -> Result<(), String> {
     let flush = || {
         // Windows flushes only what is open for writing
-        OpenOptions::new().read(true).write(cfg!(windows)).open(path)?.sync_all()?;
+        let f = OpenOptions::new().read(true).write(cfg!(windows)).open(path)?;
+        crate::calllog::disk_sync(|| f.sync_all())?;
         path.parent().map_or(Ok(()), sync_folder)
     };
     let mut tries = 0;
@@ -1225,7 +1226,7 @@ fn append_audits(root: &Path, audit_log: &str, entries: &[Value], lasting: bool)
     // in one piece: other processes append too
     f.write_all(format!("{start}{text}").as_bytes()).map_err(|e| format!("audit: {e}"))?;
     if lasting {
-        f.sync_all().and_then(|()| path.parent().map_or(Ok(()), sync_folder)).map_err(|e| format!("audit: {e}"))?;
+        crate::calllog::disk_sync(|| f.sync_all()).and_then(|()| path.parent().map_or(Ok(()), sync_folder)).map_err(|e| format!("audit: {e}"))?;
     }
     Ok(())
 }
