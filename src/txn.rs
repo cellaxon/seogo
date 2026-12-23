@@ -454,7 +454,8 @@ impl Plan {
         }
         fault::run("txn_audited");
         journal.state = "committing".into();
-        if let Err(e) = journal.save(&dir).and_then(|()| if lasting { names(&dir) } else { Ok(()) }) {
+        let named = || if lasting { sync_name(&dir.join("journal.json")) } else { Ok(()) };
+        if let Err(e) = journal.save(&dir).and_then(|()| named()) {
             // the audit entry is already written: mark it as never applied
             let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": true, "recovered": false});
             return match append_audit(ctx.root, ctx.audit_log, &note) {
@@ -478,7 +479,7 @@ impl Plan {
         }
         if lasting
             && failure.is_none()
-            && let Err(e) = keep_names(ctx.root, changed.iter().map(|f| f.rel.as_str()), &new_dirs)
+            && let Err(e) = keep_names(ctx.root, changed.iter().map(|f| f.rel.as_str()), &new_dirs, true)
         {
             failure = Some(format!("the new files could not be brought to disk, rolled back: {e}"));
         }
@@ -500,7 +501,7 @@ impl Plan {
         // on disk before anybody hears of it: what a power failure leaves as
         // `committing` is rolled back
         let file = dir.join("journal.json");
-        let flush = || if lasting { sync_file(&file) } else { Ok(()) };
+        let flush = || if lasting { sync_name(&file) } else { Ok(()) };
         let failed = |point: &str| if fault::hit_at(point, &file) { Err("injected failure".to_string()) } else { Ok(()) };
         let says_so = marked.is_ok();
         if let Err(e) = marked.and_then(|()| failed("flush_committed")).and_then(|()| flush()) {
@@ -564,20 +565,33 @@ pub(crate) fn sync_file(path: &Path) -> Result<(), String> {
     while_busy(path, until, flush).map_err(|e| format!("{}: {e}", util::display_path(path)))
 }
 
-/// Bring what a transaction renamed, made and removed to disk.
-fn keep_names<'a>(root: &Path, changed: impl Iterator<Item = &'a str>, new_dirs: &[PathBuf]) -> Result<(), String> {
+/// Bring the new name of a file to disk whose content was flushed before it was
+/// renamed, here and now. Not for one that another process left: its content may
+/// be in memory alone ([`sync_file`]).
+pub(crate) fn sync_name(path: &Path) -> Result<(), String> {
+    if cfg!(windows) {
+        // there is no other way
+        return sync_file(path);
+    }
+    path.parent().map_or(Ok(()), sync_folder).map_err(|e| format!("{}: {e}", util::display_path(path)))
+}
+
+/// Bring what a transaction renamed, made and removed to disk: each folder once.
+/// `flushed`: the contents were, here and now, before they got their names.
+fn keep_names<'a>(root: &Path, changed: impl Iterator<Item = &'a str>, new_dirs: &[PathBuf], flushed: bool) -> Result<(), String> {
     if fault::hit("keep_names") {
         return Err("injected failure".into());
     }
+    let mut folders: std::collections::BTreeSet<PathBuf> = new_dirs.iter().filter_map(|d| d.parent()).map(PathBuf::from).collect();
     for rel in changed {
         let path = safe_path(root, rel)?;
-        match path.parent() {
-            _ if path.exists() => sync_file(&path)?,
-            Some(d) if d.exists() => sync_folder(d).map_err(|e| format!("{rel}: {e}"))?,
-            _ => {}
+        if (cfg!(windows) || !flushed) && path.exists() {
+            sync_file(&path)?;
+        } else {
+            folders.extend(path.parent().filter(|d| d.exists()).map(PathBuf::from));
         }
     }
-    new_dirs.iter().filter_map(|d| d.parent()).try_for_each(sync_folder).map_err(|e| format!("new folders: {e}"))
+    folders.iter().try_for_each(|d| sync_folder(d).map_err(|e| format!("{}: {e}", util::display_path(d))))
 }
 
 /// How long a write waits for files that another program has open: before it has
@@ -1273,8 +1287,9 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
     let noted = if fault::hit("rollback_note") {
         Err("injected failure".to_string())
     } else if done {
-        // the old files are on disk before the note says so
-        keep_names(root, j.files.iter().map(|f| f.path.as_str()), &[]).and_then(|()| append_audit(root, audit_log, &note))
+        // the old files are on disk before the note says so; some may be what
+        // another process or a person put back
+        keep_names(root, j.files.iter().map(|f| f.path.as_str()), &[], false).and_then(|()| append_audit(root, audit_log, &note))
     } else if again {
         // the note may have failed the first time, or a kill came before it
         unaudit(root, audit_log, &j.txn, &note)
