@@ -240,7 +240,7 @@ fn a_command_that_cannot_look_says_nothing_about_an_earlier_try() {
     let again = || call(&fx, "memory_add", &args, &["--request-id", "tea-request-1"]);
     assert_eq!(again().0, 0);
     drop(s);
-    let (code, v, _) = while_taken(&fx, &again);
+    let (code, v, _) = while_taken(&fx, again);
     let e = &v["error"];
     assert_eq!((code, &e["code"]), (1, &json!("not_accepted")), "{v}");
     let said = format!("{} {}", e["message"], e["hint"]);
@@ -254,10 +254,13 @@ fn a_command_that_cannot_look_says_nothing_about_an_earlier_try() {
 fn kept_writes_are_listed_while_nothing_can_be_saved() {
     let fx = early();
     let (s, _) = serve(&fx);
+    ok(&fx, "wiki_page_update", hr(&fx, json!({"id": "Gamma", "text": "# Gamma\n\nOurs.\n"})));
+    fx.write("wiki/pages/gamma.md", "# Gamma\n\nTheirs.\n");
+    ok(&fx, "workspace_flush", json!({}));
     add(&fx, "Tea at four.");
     drop(s);
     let (code, v, err) = while_taken(&fx, || call(&fx, "write_resolve", &hr(&fx, json!({})), &[]));
-    assert_eq!((code, &v["count"]), (0, &json!(0)), "{v} {err}");
+    assert_eq!((code, &v["count"]), (0, &json!(1)), "{v} {err}");
     assert_eq!(on_disk(&fx).len(), 0);
 }
 
