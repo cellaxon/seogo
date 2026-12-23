@@ -413,7 +413,10 @@ upstream:
    here (`ok: false`), because a rebase needs a clean tree; if not, it goes on and the commits
    can be pushed;
 4. rebase onto the upstream branch if it has new commits; on a conflict the rebase is aborted,
-   HEAD is left as it was and the conflicting files are listed;
+   HEAD is left as it was and the conflicting files are listed. git gets 30 minutes for this
+   (5 for other commands): ended in the middle it leaves some files new and some old. Should that
+   happen and seogo cannot take it back (`rebase_aborted: false`), the message says what is how and
+   which commands put it back;
 5. run `check` on the result (an id created on two PCs, the same event twice, broken memory
    files and so on are reported here). If the result has errors this PC did not have before
    the rebase, HEAD goes back to where it was (`git reset --keep`; the fetched remote branch
@@ -450,6 +453,11 @@ above and git's index follows it, except for entries a person staged. If not, th
 as HEAD has moved: until then a `git commit` with a slow hook that outlived its seogo can still make
 the commit. seogo's commits have `seogo-<id>` in the reflog instead of `commit`, so that they are found
 also when a hook changed the message; without a reflog they are found by the message.
+
+A commit of seogo that is not pushed yet and deletes files which are still in the folder is not
+pushed either (`deleted_but_there`): what seogo deletes is gone from the folder too, so git made that
+commit without its index. This needs no note. A person's own commits (`git rm --cached`), files git
+ignores and files a later commit has again do not count.
 
 A line of an event log or the resource registry that cannot be applied (bad JSON, an id
 created twice, an op not allowed in the current state) is skipped and reported by `check`;

@@ -1130,6 +1130,31 @@ fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
         }
         Err(e) => items.push(item("uncommitted", "warn", format!("could not be found out: {e}"))),
     }
+    items.push(match crate::commit::last_failure(&ws.root) {
+        None => item("commit failed", "ok", "the last commit of seogo did not fail"),
+        Some(f) => {
+            let text = |k: &str| crate::util::value_str(&f[k]);
+            let times = if f["count"].as_u64().unwrap_or(1) > 1 { format!(", {} times since {}", text("count"), text("first")) } else { String::new() };
+            item("commit failed", "warn", format!("the last commit of seogo failed ({}{times}): {}", text("last"), text("error")))
+        }
+    });
+    items.push(match crate::commit::left_locks(&ws.root) {
+        Ok(l) if !l.of_git.is_empty() => {
+            let names = l.of_git.iter().map(|p| crate::util::display_path(p)).collect::<Vec<_>>().join(", ");
+            item(
+                "git locks",
+                "warn",
+                format!("left by a git that was ended? Nobody can commit while they are there: {names}. seogo does not touch them; when no git is running, delete them"),
+            )
+        }
+        Ok(l) if l.own > 0 => item(
+            "git locks",
+            "info",
+            format!("{} file(s) commit-index* of a commit that was ended are in .seogo/local; they stop nothing, and a commit removes them after a day", l.own),
+        ),
+        Ok(_) => item("git locks", "ok", "no lock of git was left"),
+        Err(e) => item("git locks", "warn", format!("could not be found out: {e}")),
+    });
     let Ok(up) = git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) else { return };
     let seen = format!("as {up} was at the last fetch or push; the remote was not asked");
     // the author's date: a rebase makes every commit new
