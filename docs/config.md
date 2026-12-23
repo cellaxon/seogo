@@ -855,7 +855,7 @@ clone.
   milliseconds and count per named step inside the server (`wait.thread`,
   `snapshot.signature`, the change check before every call; `snapshot.wait`, waiting for
   another call's reload; `write.lock`, `write.check` (the check before a write),
-  `snapshot.in_memory`, `write.catch_up`, `publish.wait` and `write.files` in a write;
+  `snapshot.in_memory`, `write.catch_up`, `publish.wait`, `write.files` and `disk.sync` (flushing files to disk) in a write;
   `snapshot.reload`, `load.memory`, `load.graph`, `graph.sources`,
   `graph.relations`, `bundle.render`, `check.*` for each part of `workspace_check`, including its git
   questions). A call still running after 10 s also writes an `"event": "running"` line, so a

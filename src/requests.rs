@@ -255,7 +255,7 @@ fn clear(f: &mut std::fs::File) -> std::io::Result<()> {
 fn append(f: &mut std::fs::File, v: &Value) -> std::io::Result<()> {
     f.seek(std::io::SeekFrom::End(0))?;
     f.write_all(format!("{v}\n").as_bytes())?;
-    f.sync_data()
+    crate::calllog::disk_sync(|| f.sync_data())
 }
 
 /// The audit entry is of this request. Entries of 0.2.1 and earlier have no

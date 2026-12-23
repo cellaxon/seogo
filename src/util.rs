@@ -491,7 +491,7 @@ pub fn random_hex() -> String {
 pub fn write_new_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    let r = f.write_all(data).and_then(|_| f.sync_all());
+    let r = f.write_all(data).and_then(|_| crate::calllog::disk_sync(|| f.sync_all()));
     if r.is_err() {
         drop(f);
         let _ = std::fs::remove_file(path);
