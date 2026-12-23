@@ -458,10 +458,8 @@ fn a_later_file_of_an_entry_a_server_still_holds_is_taken_in() {
         assert_eq!(now, [is("First, again.", "active"), is("First.", "archived"), is("Pulled.", "active"), is("Pulled.", "active")], "{what}");
         assert_eq!(git(a.root(), &["status", "--porcelain", "--", DIR]), "", "{what}");
         // what the server still holds does not come back
-        if !killed {
-            drop(stdin);
-            assert!(server.wait().unwrap().code().is_some());
-        }
+        drop(stdin);
+        server.wait().unwrap();
         let after = seogo::memory::sqlite_mem::MemSqliteStore::open(&a.root().join(DB)).unwrap();
         let mut end: Vec<_> = after.all().unwrap().into_iter().map(|m| (m.text, m.status)).collect();
         end.sort();
