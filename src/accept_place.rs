@@ -7,7 +7,7 @@
 //! writes of the original in the wrong place.
 //!
 //! **The mark.** `.seogo/local/txn/accept-log/journal.json` looks like an
-//! interrupted write nobody can finish. Versions up to 0.2.1 then refuse file
+//! interrupted write nobody can finish. Versions up to 0.3.0 then refuse file
 //! writes and `seogo commit`, and print the text in its `txn` field (tried
 //! with 0.2.1; without `files` and `new_dirs` they print something else).
 //! Memory writes they do not refuse. The mark also says where the log is, for

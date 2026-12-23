@@ -88,7 +88,7 @@ how to set the copy apart (no git remote, its own port, token files and `SEOGO_*
 ### Why everything changes together
 
 The command line and stdio servers hand their writes to the HTTP server, and they do that only
-with a server that can prove itself (after 0.2.1). While the versions are mixed:
+with a server that can prove itself (0.3.0 and later). While the versions are mixed:
 
 | Mix | What happens |
 |---|---|
@@ -113,7 +113,7 @@ Copy-Item "$bin\seogo.exe", "$bin\seogow.exe" $keep
 & "$keep\seogo.exe" --version                      # seogo <old>
 ```
 
-macOS and Linux:
+macOS and Linux (the macOS files are built, not tested: try the new one on a copy of the workspace first):
 
 ```sh
 cp ~/.local/bin/seogo ~/.local/bin/seogo-old
@@ -232,8 +232,21 @@ not start.
    ```
 
    `unknown field` names the key that is still there.
-3. [ ] **Write what waits**: `seogo --workspace <workspace> memory pending --apply` ends with `"left": 0`.
-4. [ ] **Stop** the HTTP server and the stdio servers, as in section 2.
+3. [ ] **Ask the rooms to pause their writes, then finish what the new version started**, while it is still installed:
+   - `seogo --workspace <workspace> memory pending --apply` ends with `"left": 0`;
+   - `.seogo/local/txn` is empty. An unfinished rollback in it makes 0.2.1 refuse every node, wiki and resource write
+     and `seogo commit`; `seogo doctor` names the file to close, and the next node or wiki write or server start of the new
+     version finishes it;
+   - no commit is held back. 0.2.1 does not know `.seogo/local/held-commits.json` and pushes such commits. If the file is
+     there and its `commits` are not empty, run `seogo --workspace <workspace> sync` with the new version, without `--push`
+     (it takes in what is new on the remote; `--dry-run` does not look at these commits). An answer with
+     `"ok": true` and without `held_commits` is fine, also when the file keeps an entry; otherwise a person looks at the commits first.
+
+   Details: [going back from 0.3.0 to 0.2.1](compatibility.md#going-back-from-030-to-021). From 0.4.0 with `[accept]`, do
+   [section 4](#4-writes-that-are-saved-later) before this step; until then `.seogo/local/txn` holds the folder `accept-log`.
+4. [ ] **Stop** the HTTP server and the stdio servers, as in section 2. Then **look into `.seogo/local/txn` once more**,
+   because a write may have come in meanwhile. If it is not empty, start the server of the new version again, which
+   finishes the rollback, and stop it.
 5. [ ] **sqlite memory store only:** a server that was ended hard may leave changes that are not in the
    database yet; `seogo --workspace <workspace> doctor` then shows a `memory sync` warning. Before you install the
    old version, start the new one once with closed input:
@@ -267,7 +280,7 @@ Only where this PC's local config says `[accept] mode = "async"`
 - run `seogo flush`. It must end with exit code 0 and `left: 0`. A newer or equal version also saves by itself what
   is left when it starts; this step shows a problem while the old version still runs. If it says that answered writes are
   missing, connect the drive of the accept log; `--accept-loss` is only for a log that is gone for good;
-- before going back to a version without `seogo flush`, run `seogo flush --stop` instead and remove `[accept]` from the local
+- before going back to a version without `seogo flush` (0.3.0 and earlier), run `seogo flush --stop` instead and remove `[accept]` from the local
   config. With another exit code than 0 do not go back: the error names the writes that are not in the files.
 
 If `--stop` was forgotten, an older version refuses to change files and to commit and names the folder of the waiting writes; it
