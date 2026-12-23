@@ -527,8 +527,13 @@ Every call reads the disk and nothing is kept in memory: the operating system al
 were read, and answers from memory would have to be checked against the disk anyway. Several files are
 read at the same time, which a hard disk serves many times faster than one after another.
 
+A long file comes in parts, and for each part the file is read and searched for secrets again. For a large
+file `lines` or `section` is the better way. The parts fit together only while the file does not change;
+`modified` in the answer tells.
+
 Paths are workspace-relative; links are not followed; a closed path gets the same answer whether or not
-there is such a file. Texts are UTF-8, or UTF-16 with a byte order mark, and come with `\n` newlines. A
+there is such a file, a folder or a link. Upper and lower case count as the system counts them, and composed and
+decomposed characters (a name from a Mac) are the same, so neither opens a closed folder. Texts are UTF-8, or UTF-16 with a byte order mark, and come with `\n` newlines. A
 line that looks like a secret (`settings.secret_builtin`, `secret_patterns`) is replaced by a note and
 counted in `hidden_lines`. This prevents accidents; it is no boundary against somebody who hides
 a secret on purpose. The `types` of a role do not apply: an open folder is open to every

@@ -2,10 +2,12 @@
 
 use regex::Regex;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 /// Universal newlines, like Python's text mode: CRLF and lone CR become LF.
 pub fn normalize_newlines(s: &str) -> String {
@@ -350,6 +352,11 @@ pub fn render_template(tpl: &str, get: impl Fn(&str) -> Option<String>) -> Strin
 }
 
 /// Lowercase and drop whitespace, for alias lookup.
+/// Composed characters: the same Korean or accented text can be written in two ways.
+pub(crate) fn nfc(s: &str) -> Cow<'_, str> {
+    if s.is_ascii() || is_nfc_quick(s.chars()) == IsNormalized::Yes { Cow::Borrowed(s) } else { Cow::Owned(s.nfc().collect()) }
+}
+
 pub fn norm(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect()
 }

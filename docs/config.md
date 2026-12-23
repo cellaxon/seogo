@@ -553,10 +553,21 @@ Folders whose files agents may read by path with `file_read`. Without it the too
 | `roots` | array of folders | `[]` | Open folders, relative to the workspace, e.g. `["docs", "wiki"]`. No glob, not the workspace itself. A root may lie in a folder that `settings.exclude` names; below a root those names stay closed. |
 | `exclude` | array of folders | `[]` | Folders inside the roots that stay closed. |
 
-Never read, whatever the settings say: links; `.git`, `.seogo`, `.ssh`, `.aws`, `.gnupg`, `secrets`,
-`.secrets` and `credentials` folders; `.env*`, key files (`*.pem`, `*.key`, `*.pfx`, `id_rsa*`, ...),
-`rooms.toml`, and files with `token`, `credential`, `secret` or `password` in their name unless they are
-documents (`.md`, `.rst`, `.adoc`, `.html`). Texts over 16 MiB are not read.
+`seogo check` warns about a root that does not exist or is a link, and about an `exclude` that closes nothing, e.g.
+because its name is not written correctly.
+
+Never read, whatever the settings say, because of their name (upper and lower case are the same; a copy like
+`server.key.bak` counts as the file):
+
+- links; folders and files named `.git`, `.seogo`, `.ssh`, `.aws`, `.gnupg`, `.kube`, `secrets`, `.secrets` or `credentials`;
+- `.env*`, `*.env`, `*.tfstate`, `rooms.toml`, `.docker/config.json`, and what holds logins: `.npmrc`, `.pypirc`, `.netrc`,
+  `.pgpass`, `.htpasswd`, `.git-credentials`;
+- key files: `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.p8`, `*.ppk`, `*.jks`, `*.keystore`, `*.kdbx`, `*.asc`, `id_rsa*` and the like;
+- files with `token`, `credential`, `secret`, `password` or `service-account` anywhere in their name, unless they are
+  documents (`.md`, `.rst`, `.adoc`, `.html`). This also closes a harmless `tokenizer.json`; give it another name to open it.
+
+A name is no proof: a key in a file with another name is open, so do not open a folder that holds keys. Texts over
+16 MiB are not read. One answer holds at most 1 MiB, also with `max_bytes: 0`; the rest comes with `next`.
 
 ### `[server]`
 

@@ -21,6 +21,10 @@ pub const MAX_PATHS: usize = 20;
 /// Largest text file that is read. Of a larger one nobody wants everything.
 const MAX_READ: u64 = 16 * 1024 * 1024;
 
+/// Most bytes of text or headings in one answer, also with `max_bytes` 0: the
+/// answer is made in memory, and nobody can use more at once.
+pub const MAX_ANSWER: usize = 1024 * 1024;
+
 /// How many files are read at the same time: a hard disk orders the requests
 /// it has, and reading one after another is many times slower.
 const READERS: usize = 8;
@@ -78,31 +82,42 @@ impl From<String> for Refused {
 
 // ------------------------------------------------------------------ which files
 
-/// Names compare as the usual file system of this system does.
+/// Names compare as the usual file system of this system does, and accents and
+/// Korean letters are the same in both ways to write them: a Mac may have
+/// written the name on disk in the one, a person the settings in the other.
 fn fold(s: &str) -> String {
-    if cfg!(any(windows, target_os = "macos")) { s.to_lowercase() } else { s.to_string() }
+    let s = util::nfc(s);
+    if cfg!(any(windows, target_os = "macos")) { s.to_lowercase() } else { s.into_owned() }
 }
 
 /// Folders and files that are never read, whatever the settings say.
 pub(crate) fn private(rel: &str) -> bool {
     let rel = rel.to_lowercase();
     let mut parts: Vec<&str> = rel.split('/').collect();
-    let file = parts.pop().unwrap_or("");
-    let folder = |p: &str| matches!(p, ".git" | ".seogo" | ".ssh" | ".gnupg" | ".aws" | "secrets" | ".secrets" | "credentials");
+    let mut file = parts.pop().unwrap_or("");
+    let folder = |p: &str| matches!(p, ".git" | ".seogo" | ".ssh" | ".gnupg" | ".aws" | ".kube" | "secrets" | ".secrets" | "credentials");
     if parts.iter().any(|p| folder(p)) || folder(file) {
         return true;
     }
+    // a copy holds what the file holds
+    while let Some((name, "bak" | "backup" | "old" | "orig" | "save" | "tmp")) = file.rsplit_once('.') {
+        file = name;
+    }
+    file = file.trim_end_matches('~');
     let ext = file.rsplit_once('.').map_or("", |(_, e)| e);
-    if matches!(ext, "pem" | "key" | "pfx" | "p12" | "ppk" | "jks" | "keystore" | "kdbx") {
+    if matches!(ext, "pem" | "key" | "pfx" | "p12" | "p8" | "ppk" | "jks" | "keystore" | "kdbx" | "asc" | "env" | "tfstate") {
         return true;
     }
     let keys = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".env", ".git-credentials", ".htpasswd"];
-    if keys.iter().any(|k| file.starts_with(k)) || matches!(file, "rooms.toml" | ".npmrc" | ".pypirc" | ".netrc" | "_netrc") {
+    if keys.iter().any(|k| file.starts_with(k)) || matches!(file, "rooms.toml" | ".npmrc" | ".pypirc" | ".netrc" | "_netrc" | ".pgpass" | "pgpass.conf") {
+        return true;
+    }
+    if file == "config.json" && parts.last() == Some(&".docker") {
         return true;
     }
     // a document may be about tokens; a data file with that name holds them
     let document = matches!(ext, "md" | "markdown" | "rst" | "adoc" | "html" | "htm");
-    !document && ["token", "credential", "secret", "password"].iter().any(|w| file.contains(w))
+    !document && ["token", "credential", "secret", "password", "service-account", "service_account"].iter().any(|w| file.contains(w))
 }
 
 /// The files that are open to agents.
@@ -152,12 +167,14 @@ impl Open {
     }
 
     pub fn file(&self, rel: &str) -> Result<Found, Refused> {
-        // before anything is looked at: whether a closed file exists is not said
-        let plain = crate::txn::safe_path(&self.root, rel);
+        let hint = "give the path of the file itself, relative to the workspace, or read it with your own tool";
+        // before anything is looked at: what is in a closed place is not said
+        let plain = if rel.split('/').any(|p| matches!(p, "" | ".")) { Err(format!("path {rel:?} is not allowed")) } else { crate::txn::plain_path(rel) };
+        plain.map_err(|e| Refused::new("invalid_argument", e, hint))?;
         if !self.has(rel) {
-            return Err(plain.err().map_or_else(|| self.closed(rel), Refused::argument));
+            return Err(self.closed(rel));
         }
-        let path = plain.map_err(|e| Refused::new("forbidden_path", e, "give the path of the file itself, relative to the workspace"))?;
+        let path = crate::txn::safe_path(&self.root, rel).map_err(|e| Refused::new("forbidden_path", e, hint))?;
         let missing = || Refused::new("not_found", format!("no file {rel:?}"), "check the path; it is relative to the workspace");
         let real = path.canonicalize().map_err(|_| missing())?;
         // another spelling of the name, or a link that came meanwhile
@@ -358,6 +375,7 @@ pub fn read(ws: &Workspace, r: &FileReadReq, default_bytes: usize) -> Result<Val
     let cfg = ws.config()?;
     let open = Open::of(ws, &cfg)?;
     let (offset, max) = (r.offset.unwrap_or(0), r.max_bytes.unwrap_or(default_bytes));
+    let max = if max == 0 { MAX_ANSWER } else { max.min(MAX_ANSWER) };
     if r.paths.is_empty() || r.paths.len() > MAX_PATHS {
         return Err(Refused::argument(format!("give 1 to {MAX_PATHS} paths")));
     }
@@ -368,16 +386,14 @@ pub fn read(ws: &Workspace, r: &FileReadReq, default_bytes: usize) -> Result<Val
     if r.paths.len() > 1 && (r.lines.is_some() || r.section.is_some()) {
         return Err(Refused::argument("lines and section need a single path"));
     }
-    if r.toc && offset > 0 {
-        return Err(Refused::argument("toc has no offset"));
-    }
     let found: Vec<_> = r.paths.iter().map(|p| open.file(p)).collect();
-    // what cannot be in this answer is not read
+    // what cannot be in this answer is not read; of headings the text is read
+    let room = if r.toc { MAX_READ } else { max as u64 };
     let mut size = 0;
     let fits = found
         .iter()
         .take_while(|f| {
-            let fits = max == 0 || r.toc || size < max as u64 || size == 0;
+            let fits = size < room || size == 0;
             size += f.as_ref().map_or(0, |f| if media(&f.rel).is_some() { 0 } else { f.meta.len() });
             fits
         })
@@ -386,7 +402,7 @@ pub fn read(ws: &Workspace, r: &FileReadReq, default_bytes: usize) -> Result<Val
     let (mut files, mut left, mut next) = (Vec::new(), max, None);
     let rest = |i: usize, offset: usize| Some(json!({"paths": r.paths[i..], "offset": offset}));
     for (i, (f, text)) in found.into_iter().zip(texts).enumerate() {
-        let one = f.and_then(|f| part(&cfg, &f, text.expect("read"), r, if i == 0 { offset } else { 0 }, (i, left, max)));
+        let one = f.and_then(|f| part(&cfg, &f, text.expect("read"), r, if i == 0 { offset } else { 0 }, (i, left)));
         match one {
             Err(e) if r.paths.len() == 1 => return Err(e),
             Err(e) => files.push(json!({"path": r.paths[i], "error": e.0})),
@@ -394,8 +410,8 @@ pub fn read(ws: &Workspace, r: &FileReadReq, default_bytes: usize) -> Result<Val
                 next = rest(i, 0);
                 break;
             }
-            Ok(Part::Now(v, more)) => {
-                left = left.saturating_sub(v["text"].as_str().map_or(0, str::len));
+            Ok(Part::Now(v, used, more)) => {
+                left = left.saturating_sub(used);
                 files.push(v);
                 if let Some(at) = more {
                     next = rest(i, at);
@@ -409,7 +425,9 @@ pub fn read(ws: &Workspace, r: &FileReadReq, default_bytes: usize) -> Result<Val
     }
     let mut out = json!({"files": files});
     if let Some(mut n) = next {
-        n["hint"] = json!("call file_read again with these paths and this offset (and the same lines or section)");
+        n["hint"] = json!(
+            "call file_read again with these paths and this offset (and the same lines, section or toc); if `modified` of a file is not the same then, read it from offset 0"
+        );
         out["truncated"] = json!(true);
         out["next"] = n;
     }
@@ -417,8 +435,8 @@ pub fn read(ws: &Workspace, r: &FileReadReq, default_bytes: usize) -> Result<Val
 }
 
 enum Part {
-    /// The entry of a file, and where to read on in it.
-    Now(Value, Option<usize>),
+    /// The entry of a file, the bytes of its text or headings, and where to read on in it.
+    Now(Value, usize, Option<usize>),
     /// It does not fit any more.
     Later,
 }
@@ -438,9 +456,8 @@ fn about(f: &Found) -> Value {
     json!({"path": f.rel, "bytes": f.meta.len(), "modified": f.meta.modified().ok().map(util::rfc3339_of)})
 }
 
-/// One file of the answer. `place`: which file it is, the bytes that are left
-/// and the bytes of the whole answer.
-fn part(cfg: &Config, f: &Found, text: Result<String, String>, r: &FileReadReq, offset: usize, place: (usize, usize, usize)) -> Result<Part, Refused> {
+/// One file of the answer. `place`: which file it is and the bytes that are left.
+fn part(cfg: &Config, f: &Found, text: Result<String, String>, r: &FileReadReq, offset: usize, place: (usize, usize)) -> Result<Part, Refused> {
     let mut v = about(f);
     let text = match text {
         Ok(t) => t,
@@ -448,35 +465,83 @@ fn part(cfg: &Config, f: &Found, text: Result<String, String>, r: &FileReadReq, 
         Err(why) => {
             v["no_text"] = json!(why);
             v["absolute_path"] = json!(util::display_path(&f.path).replace('\\', "/"));
-            return Ok(Part::Now(v, None));
+            return Ok(Part::Now(v, 0, None));
         }
     };
+    let (i, left) = place;
     let (text, hidden) = crate::tools::hide_secrets(text, &cfg.settings);
     v["lines"] = json!(text.lines().count());
     if hidden > 0 {
         v["hidden_lines"] = json!(hidden);
     }
     if r.toc {
-        v["toc"] = headings(&text).iter().map(entry).collect();
-        return Ok(Part::Now(v, None));
+        // `offset` counts headings here
+        let all: Vec<Value> = headings(&text).iter().skip(offset).map(entry).collect();
+        let (mut used, mut n) = (0, 0);
+        for h in &all {
+            let size = h.to_string().len() + 1;
+            if n > 0 && used + size > left {
+                break;
+            }
+            (used, n) = (used + size, n + 1);
+        }
+        if i > 0 && (n < all.len() || used > left) {
+            return Ok(Part::Later);
+        }
+        let more = (n < all.len()).then_some(offset + n);
+        v["toc"] = all.into_iter().take(n).collect();
+        return Ok(Part::Now(v, used, more));
     }
     let (start, end) = match (&r.lines, &r.section) {
         (Some(l), _) => line_range(&text, l)?,
         (_, Some(s)) => section(&text, s).map(|h| (h.start, h.end))?,
         _ => (0, text.len()),
     };
-    let (i, left, max) = place;
-    if max > 0 && i > 0 && end - start > left {
+    if i > 0 && end - start > left {
         return Ok(Part::Later);
     }
     if offset > 0 && offset >= end - start {
         return Err(Refused::argument(format!("offset {offset} is after the end ({} bytes)", end - start)));
     }
-    let (shown, more) = crate::server::text_part(&text[start..end], offset, max);
+    let (shown, more) = crate::server::text_part(&text[start..end], offset, left);
     let at = start + util::floor_boundary(&text[start..end], offset);
     v["first_line"] = json!(text[..at].matches('\n').count() + 1);
     v["text"] = json!(shown);
-    Ok(Part::Now(v, more))
+    Ok(Part::Now(v, shown.len(), more))
+}
+
+/// Whether the workspace has this folder, by a name that counts as the same.
+fn has_folder(root: &Path, dir: &str) -> bool {
+    dir.split('/')
+        .try_fold(root.to_path_buf(), |at, name| {
+            let plain = at.join(name);
+            if plain.is_dir() {
+                return Some(plain);
+            }
+            let mut all = std::fs::read_dir(&at).ok()?.flatten();
+            all.find(|e| e.file_name().to_str().is_some_and(|n| fold(n) == fold(name)) && e.path().is_dir()).map(|e| e.path())
+        })
+        .is_some()
+}
+
+/// Folder settings that do not do what they seem to: for `seogo check`.
+pub(crate) fn problems(root: &Path, f: &FilesConfig) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in &f.roots {
+        if let Err(e) = crate::txn::safe_path(root, r) {
+            out.push(format!("files.roots {r:?} opens nothing: {e}"));
+        } else if !root.join(r).is_dir() {
+            out.push(format!("files.roots {r:?} opens nothing: there is no such folder; correct the setting, or create the folder"));
+        }
+    }
+    for x in &f.exclude {
+        if !f.roots.iter().any(|r| in_folder(&fold(x), &fold(r))) {
+            out.push(format!("files.exclude {x:?} closes nothing: it is in none of files.roots"));
+        } else if !has_folder(root, x) {
+            out.push(format!("files.exclude {x:?} closes nothing: there is no such folder; is its name written correctly?"));
+        }
+    }
+    out
 }
 
 /// The folder settings must name plain folders that may be opened.

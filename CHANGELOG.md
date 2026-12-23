@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+### Files by path
+
+- New tool `file_read`: files of the workspace, some lines, one section, or the headings, and up to 20 files in one call.
+  It is listed only when `[files] roots` in `seogo.toml` opens folders; by default none is open. See
+  [config.md](docs/config.md#files).
+
 ## 0.3.0 (2026-12-23)
 
 One writer at a time, writes that wait for less, and a nightly push that does not get stuck. The file formats of a
@@ -49,12 +57,6 @@ workspace do not change.
 - **sqlite memory only:** the first `seogo commit` or `seogo sync`, also a scheduled one, puts every memory entry,
   archived ones too, into git as readable text. Once pushed, it stays in the history of every clone. To keep memory out of git, ignore
   the folder (`/memory-export/`) in `.gitignore` before that.
-
-### Files by path
-
-- New tool `file_read`: files of the workspace, some lines, one section, or the headings, and up to 20 files in one call.
-  It is listed only when `[files] roots` in `seogo.toml` opens folders; by default none is open. See
-  [config.md](docs/config.md#files).
 
 ### The first steps say what is missing
 
