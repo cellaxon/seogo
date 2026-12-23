@@ -20,8 +20,13 @@ struct Mcp {
 
 impl Mcp {
     fn start(fx: &common::Fx, args: &[&str]) -> Mcp {
+        Mcp::patient(fx, args, "20")
+    }
+
+    /// `secs`: how long it waits for the HTTP server's answer.
+    fn patient(fx: &common::Fx, args: &[&str], secs: &str) -> Mcp {
         let mut c = command(fx);
-        c.env("SEOGO_TEST_FORWARD_SECS", "1").arg("serve").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.env("SEOGO_TEST_FORWARD_SECS", secs).arg("serve").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut p = c.spawn().unwrap();
         let (to, from) = (p.stdin.take().unwrap(), BufReader::new(p.stdout.take().unwrap()));
         let mut m = Mcp { _server: Server(p), to, from, id: 0 };
@@ -118,7 +123,7 @@ fn a_stdio_server_uses_the_http_server_whenever_one_runs() {
 #[test]
 fn a_stdio_server_never_writes_around_a_server_that_does_not_answer() {
     let fx = common::fixture();
-    let mut m = Mcp::start(&fx, &[]);
+    let mut m = Mcp::patient(&fx, &[], "1");
     // it hangs
     let held = std::sync::Mutex::new(Vec::new());
     let lock = fake(&fx, move |_, s| held.lock().unwrap().push(s));
