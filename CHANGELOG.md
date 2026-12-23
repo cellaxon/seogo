@@ -4,6 +4,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### Files by path
+
+- New tool `file_read`: files of the workspace, some lines, one section, or the headings, and up to 20 files in one call.
+  It is listed only when `[files] roots` in `seogo.toml` opens folders; by default none is open. See
+  [config.md](docs/config.md#files).
+
 ### Fixed
 
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the

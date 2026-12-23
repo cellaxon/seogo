@@ -52,27 +52,32 @@ pub struct Context<'a> {
 
 /// Refuse absolute paths, `..`, and symlinks anywhere on the way.
 pub fn safe_path(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    plain_path(rel)?;
+    let mut cur = root.to_path_buf();
+    for c in Path::new(rel).components() {
+        cur.push(c);
+        if std::fs::symlink_metadata(&cur).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+            return Err(format!("path {rel:?} goes through a symlink"));
+        }
+    }
+    Ok(cur)
+}
+
+/// The part of [`safe_path`] that is about the path as it is written; nothing
+/// is looked at on the disk.
+pub(crate) fn plain_path(rel: &str) -> Result<(), String> {
     let p = Path::new(rel);
     if p.is_absolute() || rel.contains('\\') || rel.contains(':') {
         return Err(format!("path {rel:?} must be workspace-relative with forward slashes"));
     }
-    let mut cur = root.to_path_buf();
     for c in p.components() {
-        match c {
-            Component::Normal(x) => {
-                portable_name(&x.to_string_lossy()).map_err(|e| format!("path {rel:?}: {e}"))?;
-                if let Some(why) = alias_name(&x.to_string_lossy()) {
-                    return Err(format!("path {rel:?} is not allowed: {why}"));
-                }
-                cur.push(x);
-                if std::fs::symlink_metadata(&cur).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-                    return Err(format!("path {rel:?} goes through a symlink"));
-                }
-            }
-            _ => return Err(format!("path {rel:?} is not allowed")),
+        let Component::Normal(x) = c else { return Err(format!("path {rel:?} is not allowed")) };
+        portable_name(&x.to_string_lossy()).map_err(|e| format!("path {rel:?}: {e}"))?;
+        if let Some(why) = alias_name(&x.to_string_lossy()) {
+            return Err(format!("path {rel:?} is not allowed: {why}"));
         }
     }
-    Ok(cur)
+    Ok(())
 }
 
 /// A file or folder name every OS can create and delete: no Windows device

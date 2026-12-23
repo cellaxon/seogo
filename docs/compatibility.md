@@ -81,6 +81,13 @@ Added in 0.3.0 (0.2.1 refuses them):
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
 | `[requests]` | local config (per PC, outside the workspace) | no |
 
+Added after 0.3.1 (0.3.1 refuses them):
+
+| setting or argument | where | shared |
+|---|---|---|
+| `[files]` | `seogo.toml` | yes |
+| `file_read` | MCP tool | n/a |
+
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
 end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
