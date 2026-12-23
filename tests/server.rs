@@ -460,10 +460,15 @@ fn commit_skips_files_a_person_changed_between_two_seogo_writes() {
 #[test]
 fn a_page_is_committed_again_after_the_person_committed_it() {
     let page = "people/0001-ada/NOTES.md";
-    let old_notes = |fx: &common::Fx| {
+    // they had only the content before seogo's first write, also when somebody
+    // else changed the file after that
+    let old_notes = |fx: &common::Fx, first: &str| {
         let mut st: serde_json::Value = serde_json::from_str(&fx.read(".seogo/local/commit-state.json")).unwrap();
         for v in st["pending"].as_object_mut().unwrap().values_mut() {
             v.as_object_mut().unwrap().remove("starts");
+            if v["gap"] == true {
+                v["before"] = first.into();
+            }
         }
         fx.write(".seogo/local/commit-state.json", &st.to_string());
     };
@@ -472,6 +477,7 @@ fn a_page_is_committed_again_after_the_person_committed_it() {
         for older in [false, true] {
             let fx = common::fixture();
             git_repo(&fx);
+            let first = seogo::txn::sha256(fx.read(page).as_bytes());
             let run = || write::commit(&fx.ws, false).unwrap();
             let skipped = |why: &str| {
                 let r = run();
@@ -485,9 +491,9 @@ fn a_page_is_committed_again_after_the_person_committed_it() {
             skipped("the person's edit is not committed");
             if older {
                 // what they say about the time before the person's edit is not enough
-                old_notes(&fx);
+                old_notes(&fx, &first);
                 skipped("still not committed");
-                old_notes(&fx);
+                old_notes(&fx, &first);
             }
             git(fx.root(), &["commit", "-q", "-m", "by hand", "--", page]);
             notes(&fx, "0001", "one\nmine\ntwo\nthree\n");
