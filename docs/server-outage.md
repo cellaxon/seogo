@@ -189,7 +189,8 @@ put other files in a commit of seogo; seogo does not push it
 `seogo commit` records the files it leaves out in
 `.seogo/local/commit-state.json` under `skipped`, with the time each was
 first and last left out. A file leaves the list once seogo commits it, or
-once the other change is committed or reverted.
+once the other change is committed or reverted. Commit your change to the file, and
+the next `seogo commit` takes what seogo writes to it after that.
 
 ## Locks: what can block what
 

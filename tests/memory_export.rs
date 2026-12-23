@@ -101,7 +101,7 @@ fn set(ws: &Workspace, id: &str, text: &str, updated: &str) {
     let b = &ws.memory().unwrap().unwrap().backend;
     let old = b.get(id).unwrap().unwrap();
     let item = MemoryItem { text: text.into(), updated: updated.into(), ..old.clone() };
-    b.apply(&old.owner, &[Change::Replace { item, expected_updated: old.updated }]).unwrap();
+    b.apply(&old.owner, &[Change::Replace { item, old: Box::new(old.clone()) }]).unwrap();
 }
 
 fn push(ws: &Workspace) -> Result<Value, String> {
@@ -293,7 +293,7 @@ fn a_row_changed_without_a_new_time_reaches_a_running_store() {
     let m: MemoryItem = serde_json::from_value(json!({"id": "a", "owner": "p", "text": "one", "created": "t", "updated": "t", "status": "active"})).unwrap();
     cli.apply("p", &[Change::Insert(m.clone())]).unwrap();
     let s = MemSqliteStore::open(&db).unwrap();
-    cli.apply("p", &[Change::Replace { item: MemoryItem { text: "two".into(), ..m }, expected_updated: "t".into() }]).unwrap();
+    cli.apply("p", &[Change::Replace { item: MemoryItem { text: "two".into(), ..m.clone() }, old: Box::new(m) }]).unwrap();
     s.signature();
     assert_eq!(s.get("a").unwrap().unwrap().text, "two");
 }
@@ -334,6 +334,137 @@ fn a_change_on_both_sides_keeps_both_and_says_so() {
     git(&b.root, &["pull", "-q", "--rebase"]);
     assert_eq!(all(&b), all(a.ws()));
     assert!(tools::check(&b).unwrap().get("memory_conflicts").is_none());
+}
+
+/// A file changed (`git pull`), and while it is taken in the same entry is
+/// changed by a call that gets its answer: the later one stays, the other one is
+/// kept as well. Entries of another owner that were settled before are named once.
+#[test]
+fn a_change_while_a_file_is_taken_in_is_not_overwritten() {
+    use seogo::memory::{export::Exported, sqlite::SqliteStore};
+    for server in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("memory.db");
+        let inner: Box<dyn Backend> = if server { Box::new(MemSqliteStore::open(&db).unwrap()) } else { Box::new(SqliteStore::open(&db).unwrap()) };
+        let store = std::rc::Rc::new(Exported::open(inner, &db, None, true).unwrap());
+        let item = |id: &str, owner: &str, text: &str, updated: &str| MemoryItem {
+            id: id.into(),
+            owner: owner.into(),
+            text: text.into(),
+            tags: vec![],
+            date: "2026-01-01".into(),
+            created: "2026-01-01T00:00:00Z".into(),
+            updated: updated.into(),
+            status: "active".into(),
+            source: String::new(),
+            reason: String::new(),
+            expires: String::new(),
+        };
+        let change = |store: &Exported, new: MemoryItem| {
+            let old = Box::new(store.get(&new.id).unwrap().unwrap());
+            store.apply(&new.owner.clone(), &[Change::Replace { item: new, old }]).unwrap();
+        };
+        for (id, owner) in [("a", "0001"), ("b", "0002")] {
+            store.apply(owner, &[Change::Insert(item(id, owner, "first", "2026-01-01T00:00:01Z"))]).unwrap();
+        }
+        store.export(false).unwrap();
+        // "a" was changed here already, "b" is changed at the worst moment
+        change(&store, item("a", "0001", "by a call", "2026-01-01T00:00:02Z"));
+        for (id, owner) in [("a", "0001"), ("b", "0002")] {
+            let p = d.path().join(format!("memory-export/{owner}/{id}.md"));
+            let t = std::fs::read_to_string(&p).unwrap().replace("first", "pulled").replace("00:00:01Z", "00:00:03Z");
+            std::fs::write(&p, t).unwrap();
+        }
+        let s = store.clone();
+        seogo::txn::fault::on("memory_import", move || change(&s, item("b", "0002", "by a call", "2026-01-01T00:00:04Z")));
+        store.signature();
+        let mut now: Vec<_> = store.all().unwrap().into_iter().map(|m| (m.owner, m.text, m.status)).collect();
+        now.sort();
+        let is = |o: &str, t: &str, s: &str| (o.to_string(), t.to_string(), s.to_string());
+        let want = [is("0001", "by a call", "archived"), is("0001", "pulled", "active"), is("0002", "by a call", "active"), is("0002", "pulled", "archived")];
+        assert_eq!(now, want, "server {server}");
+        let st = store.export_status().unwrap();
+        assert_eq!(st.problems, Vec::<String>::new());
+        assert_eq!(st.conflicts.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    }
+}
+
+/// A server answered a change and has not written it to the database yet, and the
+/// file of the same entry is changed by a later version (`git pull`). Another
+/// process takes the file in and commits, also after that server was killed.
+#[test]
+fn a_later_file_of_an_entry_a_server_still_holds_is_taken_in() {
+    for (killed, start) in [(false, "commit"), (true, "look")] {
+        let what = format!("killed {killed}, {start}");
+        let a = Pc::new();
+        let mut server = seogo(a.root(), a.fx.dir.path()).arg("serve").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut stdin = server.stdin.take().unwrap();
+        let mut stdout = BufReader::new(server.stdout.take().unwrap());
+        let mut call = |id: u64, method: &str, params: Value| -> Value {
+            writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).unwrap();
+            stdin.flush().unwrap();
+            loop {
+                let mut line = String::new();
+                assert!(stdout.read_line(&mut line).unwrap() > 0, "server ended");
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v["id"] == id {
+                    return v;
+                }
+            }
+        };
+        call(1, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}));
+        for (n, text) in [(2, "First."), (3, "Second, by the server.")] {
+            let args = json!({"id": "0001", "text": text, "room": "Dev", "actor": "a"});
+            let v = call(n, "tools/call", json!({"name": "memory_add", "arguments": args}));
+            assert_ne!(v["result"]["isError"], true, "{v}");
+        }
+        let run = |step: &str| {
+            let o = seogo(a.root(), a.fx.dir.path()).arg("commit").output().unwrap();
+            let v: Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{what}, {step}: {}", String::from_utf8_lossy(&o.stderr)));
+            assert_eq!(v["ok"], true, "{what}, {step}: {v}");
+            assert!(v["memory_export"].get("problems").is_none(), "{what}, {step}: {v}");
+            v
+        };
+        run("before the pull");
+        let db = seogo::memory::sqlite::SqliteStore::open(&a.root().join(DB)).unwrap();
+        assert!(db.all().unwrap().is_empty(), "{what}: not in the database file yet");
+        // the first entry is in the database as it was before; of the second one only the server knows
+        let (held, _) = db.accepted().unwrap();
+        assert_eq!(held.len(), 2, "{what}");
+        let first = held.iter().find(|m| m.text == "First.").unwrap();
+        db.apply("0001", &[Change::Insert(MemoryItem { text: "Older.".into(), updated: "2026-01-01T00:00:00Z".into(), ..first.clone() })]).unwrap();
+        // replaced by a new entry after the commit: that the first one was archived is
+        // nowhere else, so this version of it is kept as an entry of its own
+        let v = call(4, "tools/call", json!({"name": "memory_update", "arguments": {"id": first.id, "text": "First, again.", "room": "Dev", "actor": "a"}}));
+        assert_ne!(v["result"]["isError"], true, "{v}");
+        for m in &held {
+            let p = file_of(a.ws(), "0001", &m.id);
+            let t = std::fs::read_to_string(&p).unwrap().replace(&m.text, "Pulled.").replace(&m.updated, "2099-01-01T00:00:00Z");
+            std::fs::write(&p, t).unwrap();
+        }
+        if killed {
+            server.kill().unwrap();
+            server.wait().unwrap();
+        }
+        if start == "look" {
+            let o = seogo(a.root(), a.fx.dir.path()).arg("check").output().unwrap();
+            let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+            assert!(!v.to_string().contains("could not read"), "{what}: {v}");
+        }
+        run("after the pull");
+        let mut now: Vec<_> = db.accepted().unwrap().0.into_iter().map(|m| (m.text, m.status)).collect();
+        now.sort();
+        let is = |t: &str, s: &str| (t.to_string(), s.to_string());
+        assert_eq!(now, [is("First, again.", "active"), is("First.", "archived"), is("Pulled.", "active"), is("Pulled.", "active")], "{what}");
+        assert_eq!(git(a.root(), &["status", "--porcelain", "--", DIR]), "", "{what}");
+        // what the server still holds does not come back
+        drop(stdin);
+        server.wait().unwrap();
+        let after = seogo::memory::sqlite_mem::MemSqliteStore::open(&a.root().join(DB)).unwrap();
+        let mut end: Vec<_> = after.all().unwrap().into_iter().map(|m| (m.text, m.status)).collect();
+        end.sort();
+        assert_eq!(end, now, "{what}, at the end");
+    }
 }
 
 #[test]

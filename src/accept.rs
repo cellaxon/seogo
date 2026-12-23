@@ -17,6 +17,7 @@
 use crate::store::{Snapshot, Workspace};
 use crate::{saver, txn, writer};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -105,6 +106,8 @@ struct Op {
     others: Option<Files>,
     /// The workspace write lock, kept while the write is planned again.
     lock: Option<writer::Held>,
+    /// The files this write has read ([`read`]).
+    read: HashMap<String, Option<Vec<u8>>>,
 }
 
 thread_local! {
@@ -157,6 +160,13 @@ pub(crate) fn lock_file(path: &Path) -> Result<std::fs::File, String> {
     txn::lock_file(path, g.until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
 }
 
+/// Become the writer of the workspace for a plan, once no other program has its
+/// files open. A server's request stops waiting a moment before its time limit,
+/// so that its error says which file is open.
+pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan) -> Result<writer::Held, String> {
+    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws))
+}
+
 /// Become the writer of the workspace. A server's request stops waiting a
 /// moment before its time limit, so that its error says who has the lock.
 pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {
@@ -182,9 +192,28 @@ pub fn settled(ws: &Workspace, wait: Duration) -> Result<(), String> {
     }
 }
 
+/// What a file says to the write that is planned on this thread. It is read once:
+/// a plan says what its new text was made from, and that has to be the text it was
+/// made from, not what somebody left there a moment later.
+pub(crate) fn read(ws: &Workspace, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    if let Some(text) = with_op(|o| o.read.get(rel).cloned()).flatten() {
+        return Ok(text);
+    }
+    let text = ws.read_file(rel)?;
+    with_op(|o| o.read.insert(rel.into(), text.clone()));
+    txn::fault::run("read_once");
+    Ok(text)
+}
+
+/// The write is made: what comes next on this thread reads again.
+pub(crate) fn made() {
+    with_op(|o| o.read.clear());
+}
+
 /// Accept the request: called with every lock held and every check passed,
 /// right before the first file changes.
 pub(crate) fn begin() -> Result<(), String> {
+    made();
     txn::fault::run("accept");
     gate().map_or(Ok(()), |g| g.accept())
 }
@@ -270,7 +299,7 @@ pub(crate) fn unless_newer(ws: &Workspace, error: String) -> String {
 pub(crate) fn current<'a>(ws: &Workspace, files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let mut read = Vec::new();
     for rel in files {
-        read.push((rel.to_string(), ws.read_file(rel)?));
+        read.push((rel.to_string(), self::read(ws, rel)?));
     }
     current_as(ws, read)
 }
@@ -326,7 +355,10 @@ fn run<T>(ws: &Workspace, all: bool, f: impl Fn() -> Result<T, String>) -> Resul
     // a write that is answered first keeps nobody out while it is planned again;
     // each round is short, and the time limit ends them too
     for _ in 0..if all { 4 * ROUNDS } else { ROUNDS } {
-        OP.with(|o| *o.borrow_mut() = Some(Op { loaded: loaded.clone(), base: base.clone(), from, again: None, others: others.take(), lock: lock.take() }));
+        OP.with(|o| {
+            *o.borrow_mut() =
+                Some(Op { loaded: loaded.clone(), base: base.clone(), from, again: None, others: others.take(), lock: lock.take(), read: HashMap::new() })
+        });
         let end = End;
         let r = f();
         let op = OP.with(|o| o.borrow_mut().take());

@@ -124,7 +124,7 @@ fn join_rel(base_dir: &str, target: &str) -> String {
 /// A file as everybody must see it: the text of a page comes from here, never
 /// from the file itself, which may not have an answered write yet.
 fn text_of(ws: &Workspace, path: &str) -> Result<String, String> {
-    let bytes = ws.read_file(path)?.ok_or_else(|| format!("{path}: no such file"))?;
+    let bytes = crate::accept::read(ws, path)?.ok_or_else(|| format!("{path}: no such file"))?;
     crate::inputs::decode(Path::new(path), bytes)
 }
 
@@ -701,7 +701,7 @@ fn create(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
         None => Vec::new(),
     };
     crate::tools::refuse_secrets(&format!("{title}\n{}\n{}", extra.join("\n"), p.body), &s.cfg.settings)?;
-    if ws.read_file(&path)?.is_some() {
+    if crate::accept::read(ws, &path)?.is_some() {
         return Err(format!("{path} already exists"));
     }
     let today = util::today(s.cfg.settings.utc_offset_hours);
@@ -1060,7 +1060,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
     if new.to_lowercase() == old.to_lowercase() {
         return Err(format!("{new} differs from {old} only in letter case; move it elsewhere first"));
     }
-    if ws.read_file(&new)?.is_some() {
+    if crate::accept::read(ws, &new)?.is_some() {
         return Err(format!("{new} already exists"));
     }
     let r = resolver(&s.graph, &w);
@@ -1096,7 +1096,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
         files.push(log.clone());
     }
     for p in files {
-        let Some(bytes) = ws.read_file(&p)? else { continue };
+        let Some(bytes) = crate::accept::read(ws, &p)? else { continue };
         let text = String::from_utf8_lossy(&bytes).to_string();
         let fixed = rewrite_links(&text, &p, &p, &r, &m);
         if fixed == text {
@@ -1164,7 +1164,7 @@ pub(crate) fn put_kept(ws: &Workspace, op: &str, files: Vec<Kept>, text: Option<
             crate::accept::current(ws, [f.path.as_str()])?;
             writable(&w, &f.path)?;
             let wanted = text.map(|t| util::normalize_newlines(t).into_bytes()).or(f.wanted.clone());
-            let now = ws.read_file(&f.path)?;
+            let now = crate::accept::read(ws, &f.path)?;
             if now == wanted {
                 continue;
             }
@@ -1223,7 +1223,7 @@ fn ingest_source(ws: &Workspace, title: &str, content: &str, source_url: Option<
     let today = util::today(s.cfg.settings.utc_offset_hours);
     let raw_path = format!("{}/{today}-{slug}.md", raw.trim_end_matches('/'));
     writable(&w, &raw_path)?;
-    if ws.read_file(&raw_path)?.is_some() {
+    if crate::accept::read(ws, &raw_path)?.is_some() {
         return Err(format!("{raw_path} already exists"));
     }
     let mut plan = Plan::default();

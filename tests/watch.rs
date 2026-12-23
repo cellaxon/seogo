@@ -413,7 +413,9 @@ fn a_missed_report_is_made_good_by_the_next_full_check() {
         missed |= full_checks(&w) == checks && w.status()["reloads"].as_u64().unwrap() > 0;
         assert!(start.elapsed() < Duration::from_secs(30), "{}", w.status());
     }
-    assert!(missed && full_checks(&w) > checks, "{}", w.status());
+    assert!(missed, "{}", w.status());
+    // it is counted a moment after its result can be read
+    wait_for("the full check", Duration::from_secs(5), || full_checks(&w) > checks);
 }
 
 /// Writes that are accepted and not saved stay on top of what the paths say.

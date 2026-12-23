@@ -303,7 +303,8 @@ fn a_page_that_was_put_together_is_not_committed() {
     }
     git(&["add", "-A"]);
     git(&["commit", "-q", "-m", "init"]);
-    let (ws, _s) = open(fx.root(), true);
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
     let c = common::hr();
     wiki::page_update(&ws, "Alpha", "# Alpha\n\nFIRST\n\nmiddle\n\nlast\n", &o(&c)).unwrap();
     wiki::page_create(&ws, "Delta Plan", "x", None, &o(&c)).unwrap();
@@ -314,6 +315,24 @@ fn a_page_that_was_put_together_is_not_committed() {
     let said = git(&["show", "--stat", "--format=", "HEAD"]);
     assert!(said.contains("delta-plan.md") && !said.contains("alpha.md"), "{r} {said}");
     assert!(r["skipped"].as_array().unwrap().iter().any(|s| s["path"] == ALPHA), "{r}");
+    // the person commits it, seogo saves it again: what is new is seogo's alone
+    let again = |text: &str| {
+        git(&["commit", "-q", "-m", "mine", "--", ALPHA]);
+        wiki::page_update(&ws, "Alpha", text, &o(&c)).unwrap();
+        let r = seogo::write::commit(&ws, false).unwrap();
+        assert!(git(&["show", "--format=", "HEAD"]).contains(&format!("+{}", text.lines().nth(2).unwrap())), "{r}");
+        assert_eq!((git(&["show", &format!("HEAD:{ALPHA}")]), git(&["status", "--porcelain"])), (text.to_string(), String::new()), "{r}");
+    };
+    again("# Alpha\n\nOne\n\nmiddle\n\nprivate\n");
+    // the same when no commit was tried after the texts were put together, and
+    // seogo saves the page once more after that
+    wiki::page_update(&ws, "Alpha", "# Alpha\n\nTwo\n\nmiddle\n\nprivate\n", &o(&c)).unwrap();
+    fx.write(ALPHA, "# Alpha\n\nOne\n\nmiddle\n\nmore\n");
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    assert_eq!(fx.read(ALPHA), "# Alpha\n\nTwo\n\nmiddle\n\nmore\n");
+    wiki::page_update(&ws, "Alpha", "# Alpha\n\nThree\n\nmiddle\n\nmore\n", &o(&c)).unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    again("# Alpha\n\nFour\n\nmiddle\n\nmore\n");
 }
 
 #[test]
@@ -810,6 +829,90 @@ fn a_page_that_is_not_there_is_not_moved() {
     }
 }
 
+/// A write is made from what the ones before it left, though the files do not have
+/// it yet: what it reads once is the answered text, not the file.
+#[test]
+fn a_write_starts_from_answered_ones_that_are_not_saved() {
+    let c = common::hr();
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let old = fx.read(GAMMA);
+    wiki::page_update(&ws, "Gamma", "# Gamma\n\nfirst\n", &o(&c)).unwrap();
+    // the heading comes from the page as it is
+    wiki::page_update(&ws, "Gamma", "# Gamma Two\n\nsecond\n", &o(&c)).unwrap();
+    wiki::page_update_with(&ws, "Gamma", &PageEdit { body_only: true, ..PageEdit::new("third\n") }, &o(&c)).unwrap();
+    wiki::page_move(&ws, "Gamma", &PageMove { dir: Some("later"), ..Default::default() }, &o(&c)).unwrap();
+    assert_eq!((fx.read(GAMMA), fx.root().join("wiki/log.md").exists()), (old, false));
+    let f = s.flush(&ws, PATIENCE);
+    assert_eq!((&f["ok"], &f["saved"], &f["set_aside"]), (&json!(true), &json!(4), &Value::Null), "{f}");
+    assert!(!fx.root().join(GAMMA).exists());
+    assert_eq!(fx.read("wiki/pages/later/gamma.md"), "# Gamma Two\n\nthird\n");
+    let log = fx.read("wiki/log.md");
+    let verbs: Vec<_> = log.lines().filter(|l| l.starts_with("- ")).map(|l| l.split(' ').nth(2).unwrap()).collect();
+    assert_eq!(verbs, ["update", "update", "update", "move"], "{log}");
+}
+
+/// Do `f` when a write planned on this thread has read its file number `n` (from 0).
+fn after_read(n: usize, f: Box<dyn FnOnce()>) {
+    fault::on("read_once", move || if n == 0 { f() } else { after_read(n - 1, f) });
+}
+
+/// Something is saved or kept aside while a write is planned, after any of its
+/// reads: the plan says what it was made from, so nothing is made twice and no
+/// line of the log becomes another one.
+#[test]
+fn what_is_saved_while_a_write_is_planned_does_not_mix_with_it() {
+    // each on its own thread: a step that is not reached is left there
+    for moves in [false, true] {
+        let steps = std::thread::spawn(move || (0..12).take_while(|n| saved_while_planned(moves, *n)).count()).join().unwrap();
+        assert!((3..12).contains(&steps), "{steps}");
+    }
+}
+
+/// False: the write reads fewer files.
+fn saved_while_planned(moves: bool, n: usize) -> bool {
+    let c = common::hr();
+    let into = |dir: &'static str| PageMove { dir: Some(dir), ..Default::default() };
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let text = |p: &str| wiki::page_get(&ws, p).unwrap()["text"].as_str().unwrap().to_string();
+    wiki::page_update(&ws, "Beta", &(text("Beta") + "\none\n"), &o(&c)).unwrap();
+    // this one is kept aside, and so is what the next write starts from
+    wiki::page_move(&ws, "Gamma", &into("away"), &o(&c)).unwrap();
+    wiki::page_update(&ws, "Alpha", &(text("Alpha") + "\ntwo\n"), &o(&c)).unwrap();
+    let gamma = text("Gamma");
+    let done = std::rc::Rc::new(std::cell::Cell::new(false));
+    let (ws2, s2, path, flag) = (ws.clone(), s.clone(), fx.root().join(GAMMA), done.clone());
+    let by_hand = std::fs::read_to_string(&path).unwrap() + "\nby hand\n";
+    let theirs = by_hand.clone();
+    after_read(
+        n,
+        Box::new(move || {
+            std::fs::write(path, theirs).unwrap();
+            assert_eq!(s2.flush(&ws2, PATIENCE)["set_aside"], 1);
+            flag.set(true);
+        }),
+    );
+    let r = match moves {
+        true => wiki::page_move(&ws, "Beta", &into("later"), &o(&c)),
+        false => wiki::page_update(&ws, "Gamma", &(gamma + "\nthree\n"), &o(&c)),
+    };
+    if !done.get() {
+        return false;
+    }
+    s.flush(&ws, PATIENCE);
+    let all = files(fx.root());
+    let with = |t: &str| all.iter().filter(|(p, x)| p.starts_with("wiki/pages/") && x.contains(t)).map(|(p, _)| p.as_str()).collect::<Vec<_>>();
+    assert_eq!((with("# Gamma"), fx.read(GAMMA)), (vec![GAMMA], by_hand), "after read {n}: {r:?}");
+    let log = fx.read("wiki/log.md");
+    let lines = |t: &str| log.lines().filter(|l| l.contains(t)).count();
+    let moved = usize::from(moves && r.is_ok());
+    assert_eq!([lines("update [Beta]"), lines("update [Alpha]"), lines("move [Gamma]"), lines("move [Beta]")], [1, 1, 0, moved], "after read {n}: {log}");
+    true
+}
+
 // ---------------------------------------------------------------- killed
 
 const ROOT: &str = "SEOGO_TEST_WIKI_ROOT";
@@ -1009,4 +1112,37 @@ fn after_the_conflict() {
     assert_eq!((log.matches(" resolve [Beta]").count(), log.matches(" update [Beta]").count()), (1, 0), "{log}");
     assert!(seogo::txn::leftovers(&root).is_empty());
     println!("\nall is well");
+}
+
+/// Saving later holds a file like any write does, from the comparison until it
+/// is replaced: a person who saves just then is told that it is in use.
+#[cfg(windows)]
+#[test]
+fn nobody_can_save_while_a_file_is_replaced_later() {
+    fn at_each_swap(root: PathBuf, tell: std::sync::mpsc::Sender<String>) {
+        fault::on("txn_swap", move || {
+            let to_write = |p: &str| std::fs::OpenOptions::new().append(true).open(root.join(p));
+            files(&root).into_keys().filter(|p| to_write(p).is_err_and(|e| e.raw_os_error() == Some(32))).for_each(|p| tell.send(p).unwrap());
+            at_each_swap(root, tell);
+        });
+    }
+    let c = common::hr();
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let edit = |id: &str, text: &str| wiki::page_update(&ws, id, text, &o(&c)).unwrap();
+    let first = edit("Beta", "# Beta\n\nOne.\n");
+    let (tell, held) = std::sync::mpsc::channel();
+    let root = fx.root().to_path_buf();
+    // this runs on the thread that saves, so the next round is watched
+    s.when_saved(first["op"].as_str().unwrap(), move || at_each_swap(root, tell));
+    assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    let before = files(fx.root());
+    edit("Gamma", "# Gamma\n\nTwo.\n");
+    assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    let changed: Vec<_> = files(fx.root()).into_iter().filter(|(p, t)| before.get(p) != Some(t)).map(|(p, _)| p).collect();
+    let mut held: Vec<_> = held.try_iter().collect();
+    held.sort();
+    assert!(changed.contains(&GAMMA.to_string()), "{changed:?}");
+    assert_eq!(held, changed);
 }

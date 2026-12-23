@@ -155,9 +155,10 @@ One structure everywhere (config, `node_query`, `node_search`, `node_get`, bundl
 - `dry_run`: returns the list of files, each with its number of added and removed lines and a
   line diff (one hunk per place that changes); nothing is written. A long diff is cut short, the
   numbers are always those of the whole change.
-- Atomic transaction: stage every file as a temp file next to the target, re-check each
-  target's mtime and hash right before commit, then rename all; if anything fails, restore from
-  the staged backups, with a journal that the next write rolls back after a crash. What this
+- Atomic transaction: stage every file as a temp file next to the target, then rename one after
+  the other, comparing each target again right before its rename; if anything fails, restore from
+  the staged backups, with a journal that the next write rolls back after a crash. A file that
+  another program has open is waited for (2 seconds) before the write takes the writer lock. What this
   does and does not guarantee is in [write-guarantees.md](write-guarantees.md).
 - Conflict detection: a target changed since it was read -> the write is refused.
 - Audit log (JSONL): time, actor, caller tag, tool, target ids, files with before/after hash.
@@ -400,7 +401,9 @@ database file while the server runs.
 commit point (from the audit log), built in a temporary index. It skips a file that was edited
 by someone else afterwards (hash differs from the audit log), that had uncommitted changes before
 seogo first wrote it, that someone changed between two seogo writes (one write's `before` is not
-the previous write's `after`), or that has other content staged in the real index. The commit is
+the previous write's `after`), or that has other content staged in the real index. What a person has
+committed no longer counts: if HEAD has the content one of seogo's writes started from, and only
+seogo wrote the file since, the file is committed, whatever was in it before. The commit is
 made only if every blob `git add` produced is the blob of the content that was checked (with the
 path's git filters) and nothing else in the whole repository differs from the HEAD it started
 from (also outside a workspace that is a subfolder of the repository). The new commit must have
@@ -450,6 +453,12 @@ command ends with exit code 1 and names the files; the commit is left as it is, 
 could look. `.seogo/local/held-commits.json` has the notes for this. The commit is free once these files
 are taken out of it, or once a person has pushed it with `git push`. Without that file seogo
 no longer knows about it: look at the seogo commits that are not pushed before you delete it.
+git's index follows such a commit for the added files too, as after any `git commit`, except for
+entries a person staged. Otherwise a new file would show as a staged deletion, and the person's next
+`git commit` would delete it. Limit: when seogo was stopped right after the commit and a person
+then took a file out of git's index again (`git rm --cached`, `git reset HEAD~1 -- <file>`) before the
+next `seogo commit` or `seogo sync`, that looks the same as an index that did not follow, and the file
+is put back in. Nothing is lost or pushed: the commit stays held and names the file.
 
 When seogo was stopped around a `git commit`, the next `seogo commit` or `seogo sync` settles its
 note with the writer lock held. If the commit exists (on any branch or in the reflog), it is compared as

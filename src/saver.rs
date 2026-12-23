@@ -60,6 +60,9 @@ const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// Failures are tried again after 1, 2, 4 ... seconds, at most this.
 const MOST_PAUSE: Duration = Duration::from_secs(60);
 
+/// How often a file that another program has open is looked at.
+const LOOK: Duration = Duration::from_secs(1);
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// Save after this long without a call.
@@ -161,8 +164,10 @@ struct Trouble {
     next: Instant,
     at: Instant,
     error: String,
-    /// The first file concerned.
+    /// The first file concerned, or the one that is open.
     path: String,
+    /// Another program has `path` open: tried again as soon as it is closed.
+    open: bool,
     /// Git is in the middle of something: this is waiting, not failing.
     git: bool,
 }
@@ -406,6 +411,13 @@ pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
                         }
                     }
                 });
+                let mut open: BTreeMap<String, usize> = BTreeMap::new();
+                for w in c.writes.iter().filter(|w| w.done.is_none()) {
+                    if let Some(p) = open_file(root, w.write.files.iter()) {
+                        *open.entry(p).or_default() += 1;
+                    }
+                }
+                out.extend(open.iter().map(|(p, n)| ("warn", format!("{n} answered write(s) wait for {p}: it {}. Close it there", txn::HELD))));
                 if let Some((p, n)) = c.damaged.first() {
                     out.push(("error", format!("{n} damaged line(s) in {}, in the log of answered writes", util::display_path(p))));
                 }
@@ -933,6 +945,7 @@ impl Saver {
             // they may have gone on, or it was seogo's own save half way
             self.look_outside(ws, false);
         }
+        self.look_at_open(&ws.root);
         let (outside, all) = {
             let mut s = self.state();
             let now = Instant::now();
@@ -941,6 +954,9 @@ impl Saver {
             s.outside = later;
             (due, all)
         };
+        if !all && outside.is_empty() {
+            return;
+        }
         if !self.save_all(ws, (!all).then_some(&outside)) {
             // tried again after the pause
             let mut s = self.state();
@@ -969,7 +985,9 @@ impl Saver {
             others.retain(due);
             (first, others)
         };
-        let (records, groups) = groups;
+        let (mut records, mut groups) = groups;
+        self.without_open(ws, &mut records);
+        self.without_open(ws, &mut groups);
         if only.is_some() && groups.is_empty() && records.is_empty() {
             return true;
         }
@@ -1028,18 +1046,46 @@ impl Saver {
 
     /// Note a failure of these writes (none: of all). Returns false.
     fn trouble(&self, group: &[Arc<Accept>], error: String, git: bool) -> bool {
+        let path = group.first().and_then(|w| w.files.first()).map(|f| f.path().to_string()).unwrap_or_default();
+        self.troubled(group, path, error, git, false)
+    }
+
+    fn troubled(&self, group: &[Arc<Accept>], path: String, error: String, git: bool, open: bool) -> bool {
         let now = Instant::now();
         let mut s = self.state();
-        let path = group.first().and_then(|w| w.files.first()).map(|f| f.path().to_string()).unwrap_or_default();
         let key = group.first().map(|w| w.op.clone()).unwrap_or_default();
-        let t = s.trouble.entry(key).or_insert(Trouble { tries: 0, since: now, next: now, at: now, error: String::new(), path, git });
+        let t =
+            s.trouble.entry(key).or_insert(Trouble { tries: 0, since: now, next: now, at: now, error: String::new(), path: String::new(), open: false, git });
         if t.git != git {
             (t.tries, t.since) = (0, now);
         }
         t.tries += 1;
-        (t.at, t.error, t.git) = (now, error, git);
-        t.next = now + Duration::from_secs(1 << (t.tries - 1).min(6)).min(MOST_PAUSE);
+        (t.at, t.error, t.git, t.path, t.open) = (now, error, git, path, open);
+        t.next = now + if open { LOOK } else { Duration::from_secs(1 << (t.tries - 1).min(6)).min(MOST_PAUSE) };
         false
+    }
+
+    /// Leave out the writes whose files another program has open, before anything
+    /// is locked: nobody else waits for them.
+    fn without_open(&self, ws: &Workspace, groups: &mut Vec<Group>) {
+        groups.retain(|g| {
+            let Some(path) = open_file(&ws.root, g.iter().flat_map(|w| &w.files)) else { return true };
+            let error = format!("{path} {}; it is saved within seconds after it is closed", txn::HELD);
+            self.troubled(g, path, error, false, true)
+        });
+    }
+
+    /// Look at the files that were open: that takes no lock and no try. The ones
+    /// that are closed can be saved now.
+    fn look_at_open(&self, root: &Path) {
+        let now = Instant::now();
+        let open: Vec<(String, String)> =
+            self.state().trouble.iter().filter(|(_, t)| t.open && t.next <= now).map(|(k, t)| (k.clone(), t.path.clone())).collect();
+        for (key, path) in open.into_iter().filter(|(_, p)| is_open(root, p)) {
+            if let Some(t) = self.state().trouble.get_mut(&key).filter(|t| t.path == path) {
+                t.next = now + LOOK;
+            }
+        }
     }
 
     /// The writer lock, when the files are nobody's now and no transaction is
@@ -1070,6 +1116,11 @@ impl Saver {
         let root = &ws.root;
         fault::run("save_begin");
         let (_held, cfg) = self.enter(ws)?;
+        // its text is that of a write that was not finished
+        let back = txn::not_undone(root);
+        if let Some(p) = batch.iter().flatten().flat_map(|w| &w.files).map(FileOp::path).find(|p| back.iter().any(|b| b == p)) {
+            return Err(Failed::These(format!("{p} {}, so an earlier write to it is not undone yet", txn::HELD)));
+        }
         let protected = crate::write::protected_paths(ws, &cfg);
         let mut done: Vec<Arc<Accept>> = Vec::new();
         let mut plan = Draft::new(root, &cfg);
@@ -1269,7 +1320,7 @@ impl Saver {
                 break;
             }
             // everything left has failed again and again, for about 7 s at least
-            if s.tried >= upto && !s.trouble.is_empty() && s.trouble.values().all(|t| t.tries >= 4) {
+            if s.tried >= upto && !s.trouble.is_empty() && s.trouble.values().all(|t| t.tries >= 4 || t.open && begun.elapsed() > Duration::from_secs(7)) {
                 break;
             }
             s = self.changed.wait_timeout(s, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
@@ -1432,6 +1483,16 @@ enum Failed {
     /// Nothing can be saved now.
     All(String),
     Git(String),
+}
+
+fn is_open(root: &Path, rel: &str) -> bool {
+    txn::safe_path(root, rel).is_ok_and(|p| txn::held(&p))
+}
+
+/// The first of these files that another program has open so that it cannot be
+/// replaced.
+fn open_file<'a>(root: &Path, files: impl Iterator<Item = &'a FileOp>) -> Option<String> {
+    files.map(FileOp::path).find(|p| is_open(root, p)).map(String::from)
 }
 
 /// A write of a node or a resource: what it may do rests on rules about all of

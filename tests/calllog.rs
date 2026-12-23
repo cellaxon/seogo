@@ -156,7 +156,8 @@ fn errors_are_logged_as_code_length_and_hash() {
     assert_ne!(e["hash"], calllog::error_entry("not_found", "nothing matches \"Lee\"", &[])["hash"]);
 }
 
-/// The runtime drops work it has not started when it ends.
+/// The runtime drops work it has not started when it ends: also work for a
+/// thread that was idle and is just waking up.
 #[test]
 fn the_last_lines_are_written_before_the_end() {
     let d = tempfile::tempdir().unwrap();
@@ -170,6 +171,17 @@ fn the_last_lines_are_written_before_the_end() {
     log.settle();
     drop(rt);
     assert_eq!(lines(d.path()).len(), 3);
+    let rounds = 300;
+    for n in 0..rounds {
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        rt.block_on(async {
+            tokio::task::spawn_blocking(|| ()).await.unwrap();
+            log.write_later(json!({"n": n}));
+        });
+        log.settle();
+        drop(rt);
+    }
+    assert_eq!(lines(d.path()).len(), 3 + rounds);
     // nothing waits: at once
     let t = std::time::Instant::now();
     log.settle();

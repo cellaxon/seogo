@@ -196,7 +196,9 @@ pub(crate) fn begin(root: &Path, from: &str, message: &str, paths: Vec<String>) 
     Ok(action)
 }
 
-/// After it: what the commit holds beyond that. Empty = as meant.
+/// After it: what the commit holds beyond that. Empty = as meant. git's index
+/// follows the commit for those files too, as it does after a `git commit`
+/// without seogo; otherwise they would show as staged changes that undo it.
 pub(crate) fn finish(root: &Path, commit: &str) -> Result<Vec<String>, String> {
     let mut book = load(root)?;
     let Some(mut e) = book.commits.pop() else { return Err("the note of what seogo meant to commit is gone".into()) };
@@ -208,6 +210,11 @@ pub(crate) fn finish(root: &Path, commit: &str) -> Result<Vec<String>, String> {
     // HEAD: git does not let a `git commit` that is still running make it now
     book.commits.retain(|o| o.held.is_some() || o.from != e.from);
     let what = found.as_ref().map(describe).unwrap_or_default();
+    if let Some(f) = &found
+        && !crate::commit::index_follows(root, &e.from, &f.commit, &f.extra)?
+    {
+        return Ok(what); // git's index is in use: the note stays, [`settle`] does the rest
+    }
     if found.is_some() {
         e.held = found;
         book.commits.push(e);
@@ -247,7 +254,13 @@ pub(crate) fn settle(root: &Path, up: Option<&str>) -> Result<(), String> {
             match made(root, &e, up, "HEAD")? {
                 Some(m) => {
                     // stopped before git's index followed the commit
-                    if m.original && !crate::commit::index_follows(root, &e.from, &m.commit, &e.paths)? {
+                    let mut behind = vec![(&m.commit, &e.paths)];
+                    behind.extend(m.beyond.as_ref().map(|f| (&f.commit, &f.extra)));
+                    let mut follows = true;
+                    for (commit, paths) in behind.into_iter().filter(|_| m.original) {
+                        follows &= crate::commit::index_follows(root, &e.from, commit, paths)?;
+                    }
+                    if !follows {
                         keep.push(e); // git's index is in use: next time
                         continue;
                     }

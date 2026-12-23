@@ -49,9 +49,10 @@ fn insert(b: &dyn Backend, m: &MemoryItem) {
 /// Replace the text of `id`, as of `expected`, with a new `updated`.
 fn replace(b: &dyn Backend, id: &str, text: &str, expected: &str, updated: &str) {
     let mut m = b.get(id).unwrap().unwrap();
+    let old = MemoryItem { updated: expected.into(), ..m.clone() };
     m.text = text.into();
     m.updated = updated.into();
-    b.apply(&m.owner.clone(), &[Change::Replace { item: m, expected_updated: expected.into() }]).unwrap();
+    b.apply(&m.owner.clone(), &[Change::Replace { item: m, old: Box::new(old) }]).unwrap();
 }
 
 /// What the database file holds, read like the command line does.

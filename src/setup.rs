@@ -995,7 +995,11 @@ pub fn doctor(ws: &Workspace) -> Value {
         use crate::txn::Leftover;
         items.push(match status {
             Leftover::CleanupPending => item("writes", "info", format!("{d}: a finished write left its journal folder; the next write removes it")),
-            Leftover::Recoverable => item("writes", "warn", format!("{d}: an interrupted write; the next write or server start rolls it back by itself")),
+            Leftover::Recoverable => item(
+                "writes",
+                "warn",
+                format!("{d}: an interrupted write; the next write or server start rolls it back by itself, once no other program has its files open"),
+            ),
             Leftover::NeedsPerson(why) => item(
                 "writes",
                 "error",
