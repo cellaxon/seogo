@@ -241,9 +241,8 @@ fn accept_plan(
     cfg: &Config,
     plan: &Plan,
     o: &Opts,
-    gate: &str,
     targets: &[String],
-    code: Option<&str>,
+    code: Option<(&str, &str)>, // and what it confirms
     notice: Option<&str>,
 ) -> Result<Option<Value>, String> {
     use crate::accept_log::FileOp;
@@ -275,7 +274,7 @@ fn accept_plan(
         crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
             .map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
     }
-    if let Some(c) = code {
+    if let Some((c, gate)) = code {
         crate::approval::given(&ws.root, c, gate)?;
     }
     let hash = |t: &Option<Vec<u8>>| t.as_ref().map(|t| txn::sha256(t));
@@ -297,10 +296,11 @@ fn accept_plan(
             all && wiki() || records && record_files(&cfg).any(|r| r == p)
         })
     });
-    let w = crate::saver::Later { tool: o.tool, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code, answer };
+    let w =
+        crate::saver::Later { tool: o.tool, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code.map(|c| c.0), answer };
     match crate::saver::answer_first(saver, accept::planned_after(), rest, w) {
         Ok(v) => {
-            if let Some(c) = code {
+            if let Some((c, gate)) = code {
                 // the log says that it is used: a kill before this changes nothing
                 let _ = crate::approval::take(&ws.root, c, gate);
             }
@@ -349,7 +349,7 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
         Go::Answer(preview) => return Ok(preview),
         Go::Write { approval } => approval,
     };
-    if let Some(answer) = accept_plan(ws, cfg, &plan, o, gate, &targets, code.as_deref(), notice.as_deref())? {
+    if let Some(answer) = accept_plan(ws, cfg, &plan, o, &targets, code.as_deref().map(|c| (c, gate)), notice.as_deref())? {
         return Ok(answer);
     }
     // tests compare the check before the write with the one it replaced
