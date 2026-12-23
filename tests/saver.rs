@@ -298,22 +298,56 @@ fn a_merge_of_a_person_puts_saving_off() {
     let lock = root.join(".git/index.lock");
     std::fs::write(&lock, "").unwrap();
     s.accept(s.number(), write("2", vec![put("a.md", Some("a"), "b")])).unwrap();
-    let r = s.flush(&ws, PATIENCE);
+    let r = s.flush(&ws, Duration::from_secs(4));
     assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("index.lock"), "{r}");
     assert_eq!((text(root, "a.md").unwrap(), &s.status(root)["state"]), ("a".into(), &json!("waiting")));
     std::fs::remove_file(&lock).unwrap();
     assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
     assert_eq!(text(root, "a.md").unwrap(), "b");
-    // one that is there for a moment is waited for
-    std::fs::write(&lock, "").unwrap();
-    s.accept(s.number(), write("3", vec![put("a.md", Some("b"), "c")])).unwrap();
-    std::thread::scope(|t| {
-        t.spawn(|| {
-            std::thread::sleep(Duration::from_millis(300));
+    // one that is there for a moment is waited for, also longer than one look
+    for (n, after) in [("2a", 300), ("3", 3000)] {
+        std::fs::write(&lock, "").unwrap();
+        s.accept(s.number(), write(n, vec![put("a.md", text(root, "a.md").as_deref(), n)])).unwrap();
+        std::thread::scope(|t| {
+            let f = t.spawn(|| s.flush(&ws, PATIENCE));
+            std::thread::sleep(Duration::from_millis(after));
             std::fs::remove_file(&lock).unwrap();
+            assert_eq!(f.join().unwrap()["ok"], true);
         });
-        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        assert_eq!(text(root, "a.md").unwrap(), n);
+    }
+    s.accept(s.number(), write("4", vec![put("a.md", Some("3"), "4")])).unwrap();
+    // a rebase takes the lock before it says that it is one: its files are not touched
+    let (git, held) = (root.join(".git"), lock.clone());
+    // on the thread that saves, when it has looked once and begins
+    s.when_saved("4", move || {
+        fault::on("save_begin", move || {
+            std::fs::write(&held, "").unwrap();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                std::fs::create_dir(git.join("rebase-merge")).unwrap();
+                std::fs::remove_file(held).unwrap();
+            });
+        })
     });
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    s.accept(s.number(), write("5", vec![put("a.md", Some("4"), "5")])).unwrap();
+    let r = s.flush(&ws, PATIENCE);
+    assert!(r["ok"] == false && r["error"].as_str().unwrap().contains("a rebase is in progress"), "{r}");
+    assert_eq!(text(root, "a.md").unwrap(), "4");
+    std::fs::remove_dir(root.join(".git/rebase-merge")).unwrap();
+    // what the message of a sync says: the server ends before the lock is deleted,
+    // and saves when it starts again
+    std::fs::write(&lock, "").unwrap();
+    let begun = Instant::now();
+    s.stop(&ws, PATIENCE);
+    assert!(begun.elapsed() < Duration::from_secs(20) && accept_place::mark(root).unwrap().is_some());
+    std::fs::remove_file(&lock).unwrap();
+    assert_eq!(text(root, "a.md").unwrap(), "4");
+    let ws = open(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    assert_eq!((text(root, "a.md").unwrap(), ops(root)), ("5".into(), ["1", "2", "2a", "3", "4", "5"].map(String::from).to_vec()));
     s.stop(&ws, PATIENCE);
 }
 

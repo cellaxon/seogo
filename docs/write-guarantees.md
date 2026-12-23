@@ -206,9 +206,15 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   within its window.
 - During a merge, rebase, cherry-pick or revert in progress nothing is saved; it goes on when that is over. The same while
   `.git/index.lock` is there: a git that was ended in the middle leaves it, and putting its files back (`git reset --hard`) would
-  take back what is saved before. `seogo doctor` names such a file.
-- **While another process has the writer lock** (`seogo sync`: up to 30 minutes for a rebase), writes are answered as usual and saved
-  at most about a minute after it is over. Meanwhile `/health` and `storage_warning` say after a minute that saving fails, and who has the lock.
+  take back what is saved before. So when such files have to be put back, stop the server before you delete the lock, and start it
+  again after that; it saves then. After a minute `/health` (`failing`) and `storage_warning` say what is in the way, with the
+  name of the lock and what to do; `seogo flush`, `commit` and `sync` wait about 30 seconds for the lock to go away.
+- **The limit:** while saving is held up, for whatever reason, and more than 5000 writes or 256 MB wait, new ones are refused
+  (`storage_full`).
+- **While another process has the writer lock** (`seogo sync`: 30 minutes for a rebase, and up to 30 more to take it back), writes are
+  answered as usual and saved at most about a minute after it is over. Meanwhile `/health` and `storage_warning` say after a minute that
+  saving fails, and who has the lock; after an hour the state is `stuck`. **Do not restart the server then:** a new one cannot take
+  over the log until the lock is free (`starting`), and refuses writes until then.
 - **Where it is:** `accepted/<workspace number>/` in the state folder (`%LOCALAPPDATA%/seogo`), or `[accept] dir`. The
   number is in `.seogo/local/workspace-id.json`. The log holds the content of the writes.
 - **When the log is not there,** or a part of it (its drive is not connected, somebody cleaned up), it does not count as empty:

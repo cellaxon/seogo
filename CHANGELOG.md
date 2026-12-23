@@ -30,6 +30,7 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - A server that starts while a command saves those writes begins to answer first when the command is done, not only after a restart.
   Until then `/health` and `seogo doctor` say `starting`.
 - `seogo call write_resolve` without `keep` only looks, so it saves nothing first.
+- While a git works or left its `index.lock`, nothing is saved; after a minute the answers (`storage_warning`) and `/health` say so.
 - Before going back to an older seogo run `seogo flush --stop`, settle the conflicts it names, and remove `[accept]`.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
@@ -43,6 +44,12 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   answer as before, in the same order and without these fields.
 - **A script that takes an empty answer to mean "not known"** should look at `similar` too.
 - A search without an exact match takes longer, about 0.1 seconds with 10,000 entries.
+
+### `seogo sync --push` does not stop for a page that is made again
+
+- When a page was moved and another one was made with its old name just before the push, the push stopped with
+  `deleted_but_there` advice that did not fit. seogo now looks for such files only while nobody else can write.
+- When a sync that was ended leaves files that only `git reset --hard` puts back, its message says to stop the server first.
 
 ### A killed server with a sqlite memory store loses no change
 

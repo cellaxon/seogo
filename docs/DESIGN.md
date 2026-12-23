@@ -432,7 +432,8 @@ upstream:
    HEAD is left as it was and the conflicting files are listed. git gets 30 minutes for this
    (5 for other commands): ended in the middle it leaves some files new and some old. Should that
    happen and seogo cannot take it back (`rebase_aborted: false`), the message says what is how and
-   which commands put it back;
+   which steps put it back (when only a reset can do it, the servers of the workspace are stopped
+   first, because they would save answered writes into these files);
 5. run `check` on the result (an id created on two PCs, the same event twice, broken memory
    files and so on are reported here). If the result has errors this PC did not have before
    the rebase, HEAD goes back to where it was (`git reset --keep`; the fetched remote branch

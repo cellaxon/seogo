@@ -1439,7 +1439,6 @@ fn a_commit_of_seogo_without_files_that_are_still_there_is_not_pushed() {
     let m = r["message"].as_str().unwrap();
     assert!(code == 1 && r.get("push").is_none() && m.contains("two.md") && !m.contains("one.md") && m.contains(".gitignore"), "{r}");
     assert_eq!(r["deleted_but_there"], json!([{"commit": checked, "count": 1, "files": ["two.md"]}]));
-    assert!(sync::push(&fx.ws, &checked, "origin/main").unwrap_err().contains("two.md"));
     assert_eq!(on_remote(a), remote);
     // back in git: it goes out
     git(a, &["add", "two.md"]);
@@ -1453,4 +1452,43 @@ fn a_commit_of_seogo_without_files_that_are_still_there_is_not_pushed() {
     git(a, &["commit", "-q", "-m", "seogo: 2026-01-02 changes (1 audit entries, 2 files)"]);
     let (code, r) = seogo_cmd(a, &PUSH);
     assert!(code == 0 && pushed(&r), "{r}");
+}
+
+/// One that comes when the sync has looked already is seen before the lock is
+/// free: what is pushed was looked at whole.
+#[test]
+fn such_a_commit_that_comes_during_the_sync_is_not_pushed() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root().to_path_buf();
+    fx.write("two.md", "text\n");
+    git(&a, &["add", "two.md"]);
+    git(&a, &["commit", "-q", "-m", "a file"]);
+    assert_eq!(nightly(&a).0, 0);
+    let remote = on_remote(&a);
+    let root = a.clone();
+    seogo::txn::fault::on("sync_rebase", move || {
+        git(&root, &["rm", "-q", "--cached", "two.md"]);
+        git(&root, &["commit", "-q", "-m", "seogo: 2026-01-01 changes (1 audit entries, 1 files)"]);
+    });
+    let mut r = sync::sync(&fx.ws, false).unwrap();
+    sync::push_into(&fx.ws, &mut r);
+    assert_eq!((&r["ok"], &r["deleted_but_there"][0]["files"], &r["push"]["pushed"]), (&json!(false), &json!(["two.md"]), &json!(false)), "{r}");
+    assert_eq!(on_remote(&a), remote);
+}
+
+/// A page that was moved, and one that is made with its old name while the sync
+/// is about to push: the deletion was meant, so it goes out.
+#[test]
+fn a_file_that_is_made_again_after_the_sync_does_not_stop_the_push() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    let c = common::hr();
+    let o = seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None };
+    seogo::wiki::page_move(&fx.ws, "Gamma", &seogo::wiki::PageMove { dir: Some("later"), ..Default::default() }, &o).unwrap();
+    let mut r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && git(a, &["ls-files"]).contains("wiki/pages/later/gamma.md"), "{r}");
+    fx.write("wiki/pages/gamma.md", "# Another\n");
+    sync::push_into(&fx.ws, &mut r);
+    assert_eq!((&r["ok"], &r["push"]["pushed"]), (&json!(true), &json!(true)), "{r}");
+    assert_eq!(on_remote(a), r["head"].as_str().unwrap());
 }

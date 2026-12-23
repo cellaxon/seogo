@@ -132,6 +132,49 @@ fn what_cannot_be_saved_stops_the_sync_before_the_pull() {
     assert!(there(&fx, "new.txt") && there(&fx, PAGE) && !marked(&fx));
 }
 
+/// A power failure while a git worked leaves its lock too: what the disk lost is
+/// found all the same when the server starts.
+#[test]
+fn a_lock_of_git_does_not_hide_what_the_power_took() {
+    let (fx, _far) = repository();
+    fx.write(PAGE, "old\n");
+    let ws = Arc::new(seogo::store::Workspace::open(fx.root(), None).unwrap());
+    let s = Saver::start(&ws, Settings { quiet: LONG, max_delay: LONG, dir: None }, true).unwrap();
+    let accept = |path: &str, before: Option<&str>| {
+        let files = vec![FileOp::Put { path: path.into(), before: before.map(String::from), after: "new\n".into() }];
+        let w = Accept { op: seogo::util::ulid(), at: seogo::util::now_rfc3339(), tool: "test_write".into(), files, answer: json!({}), ..Default::default() };
+        s.accept(s.number(), w).unwrap();
+    };
+    accept(PAGE, Some("old\n"));
+    assert_eq!(s.flush(&ws, Duration::from_secs(20))["ok"], true);
+    accept(OTHER, None);
+    s.stop(&ws, Duration::ZERO);
+    // as it was, with its old time
+    fx.write(PAGE, "old\n");
+    let days = std::time::SystemTime::now() - Duration::from_secs(9 * 86_400);
+    std::fs::File::options().write(true).open(fx.root().join(PAGE)).unwrap().set_modified(days).unwrap();
+    let lock = fx.root().join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let booted = (seogo::util::now_secs() + 60).to_string();
+    let (_s, port) = serve_as(&fx, "state", |c| c.env("SEOGO_TEST_BOOTED", &booted).spawn().unwrap());
+    let mut w = json!(null);
+    for _ in 0..400 {
+        w = health(&fx, port)["writes"].clone();
+        if w["waiting"] == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(w["waiting"], 2, "{w}");
+    assert!(!there(&fx, OTHER));
+    std::fs::remove_file(&lock).unwrap();
+    let (code, r, err) = run(&fx, &["flush"], "");
+    assert_eq!((code, &r["ok"], &r["left"], &r["conflicts"]), (0, &json!(true), &json!(0), &json!(1)), "{r} {err}");
+    assert_eq!((fx.read(PAGE).as_str(), fx.read(OTHER).as_str()), ("old\n", "new\n"));
+    let kept = &seogo::saver::conflicts(fx.root())[0];
+    assert_eq!(std::fs::read_to_string(kept.join("0.seogo")).unwrap(), "new\n");
+}
+
 /// Copied back by a person, a file has its old time. After a restart of the PC it
 /// looks as if the power had taken the new one.
 #[test]
