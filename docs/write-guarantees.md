@@ -204,7 +204,17 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo sync`
   stops before it fetches, and pushes nothing. The server's daily commit tries again every 10 minutes
   within its window.
-- During a merge, rebase, cherry-pick or revert in progress nothing is saved; it goes on when that is over.
+- During a merge, rebase, cherry-pick or revert in progress nothing is saved; it goes on when that is over. The same while
+  `.git/index.lock` is there: a git that was ended in the middle leaves it, and putting its files back (`git reset --hard`) would
+  take back what is saved before. So when such files have to be put back, stop the server before you delete the lock, and start it
+  again after that; it saves then. After a minute `/health` (`failing`) and `storage_warning` say what is in the way, with the
+  name of the lock and what to do; `seogo flush`, `commit` and `sync` wait about 30 seconds for the lock to go away.
+- **The limit:** while saving is held up, for whatever reason, and more than 5000 writes or 256 MB wait, new ones are refused
+  (`storage_full`).
+- **While another process has the writer lock** (`seogo sync`: 30 minutes for a rebase, and up to 30 more to take it back), writes are
+  answered as usual and saved at most about a minute after it is over. Meanwhile `/health` and `storage_warning` say after a minute that
+  saving fails, and who has the lock; after an hour the state is `stuck`. **Do not restart the server then:** a new one cannot take
+  over the log until the lock is free (`starting`), and refuses writes until then.
 - **Where it is:** `accepted/<workspace number>/` in the state folder (`%LOCALAPPDATA%/seogo`), or `[accept] dir`. The
   number is in `.seogo/local/workspace-id.json`. The log holds the content of the writes.
 - **When the log is not there,** or a part of it (its drive is not connected, somebody cleaned up), it does not count as empty:
@@ -224,7 +234,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   second while another process has the log, after other errors at most a minute apart, and answers first from then on, without a restart.
   `seogo flush --stop` ends that too.
 - **The mark:** as long as a server accepts writes this way or any wait, there is a folder
-  `.seogo/local/txn/accept-log/`. Versions up to 0.3.0 take it for an interrupted write and refuse to
+  `.seogo/local/txn/accept-log/`. Versions up to 0.3.1 take it for an interrupted write and refuse to
   change files and to commit. Do not delete it by hand; `seogo flush --stop` takes it away.
 - **When the outcome is unknown** (the log cannot be written and cannot be read back), the caller gets no
   success: the error says that it is not known whether the write counts. The same request number

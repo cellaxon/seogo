@@ -4,8 +4,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased (0.4.0)
 
-In development; it reports itself as `0.4.0-dev`. Going back to 0.3.0:
-[compatibility.md](docs/compatibility.md#going-back-from-040-to-030).
+In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
+[compatibility.md](docs/compatibility.md#going-back-from-040-to-031).
 
 ### Writes can be answered before they are in the files (off by default)
 
@@ -30,6 +30,7 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.0:
 - A server that starts while a command saves those writes begins to answer first when the command is done, not only after a restart.
   Until then `/health` and `seogo doctor` say `starting`.
 - `seogo call write_resolve` without `keep` only looks, so it saves nothing first.
+- While a git works or left its `index.lock`, nothing is saved; after a minute the answers (`storage_warning`) and `/health` say so.
 - Before going back to an older seogo run `seogo flush --stop`, settle the conflicts it names, and remove `[accept]`.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
@@ -43,6 +44,12 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.0:
   answer as before, in the same order and without these fields.
 - **A script that takes an empty answer to mean "not known"** should look at `similar` too.
 - A search without an exact match takes longer, about 0.1 seconds with 10,000 entries.
+
+### `seogo sync --push` does not stop for a page that is made again
+
+- When a page was moved and another one was made with its old name just before the push, the push stopped with
+  `deleted_but_there` advice that did not fit. seogo now looks for such files only while nobody else can write.
+- When a sync that was ended leaves files that only `git reset --hard` puts back, its message says to stop the server first.
 
 ### A killed server with a sqlite memory store loses no change
 
@@ -71,6 +78,51 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.0:
   and `paths_looked_at` for every apply. Details: [config.md](docs/config.md#background-work-and-the-file-watcher).
 - The new step `disk.sync` in the call log is the time a write spent flushing files to disk, so a write that was slow
   only because the disk was busy can be told apart.
+
+## 0.3.1 (2026-12-24)
+
+Corrects the commit of a workspace on a slow disk. **Install it soon if a workspace is committed on Windows**: a `git
+commit` that takes longer than two minutes with 0.3.0 or earlier can end in a commit without any file.
+
+### Upgrading from 0.3.0
+
+- Install it, then restart each server when no write is running
+  ([release-checklist.md](docs/release-checklist.md#2-replace-the-version-on-a-pc)). `seogo commit` and `seogo sync` on the
+  command line are corrected by the install alone; a server with `[commit.schedule]` only after its restart. Until the
+  restart, 0.3.0 servers and the new command work together.
+- **If a workspace is committed on Windows, look once whether it has such a commit**, before the next push. Nobody may have
+  seen the error of a nightly commit. Not pushed yet: `git log --diff-filter=D --shortstat '@{u}..'` (with the quotes). Pushed
+  already: `git log --diff-filter=D --shortstat`. It is a commit of seogo that deletes nearly every file.
+- **Such a commit takes the files away on every other PC that pulls it.** On the PC that made it they are still there. Put it
+  right on that PC: look at `git status` (the next step also takes in changes that are not committed yet), then `git add -A`,
+  `git commit`, `git push`. The other PCs get the files back with their next pull. `git revert` does not work there, and
+  `git reset --hard` can cost changes that are in no commit.
+- No setting, file format, tool or argument changes; `min_seogo` stays.
+- Going back to 0.3.0: [compatibility.md](docs/compatibility.md#going-back-from-031-to-030).
+- From 0.2.1 or earlier: do what "Upgrading" says for 0.3.0 below, with 0.3.1.
+
+### Fixed
+
+- **A `git commit` that ran into seogo's time limit could go on and commit that every file is gone** (Windows). Git for
+  Windows starts the real git from a small `git.exe`, and seogo ended only the small one and then removed the index the
+  other still used. Now all processes are ended together, on every system, and a commit whose git was stopped is
+  still looked at by the next `seogo commit` or `seogo sync`. The files in the workspace on that PC were not touched. How to
+  find such a commit and put it right: "Upgrading" above.
+- **A lock file left by such a git no longer stops every later commit** (`Unable to create ... commit-index.lock: File
+  exists`). seogo uses a new index name for each commit and removes what was left after a day.
+- **`seogo sync` does not push a commit of seogo that deletes files which are still in the folder** (`deleted_but_there`), also when
+  there is no note about that commit. It says which files, and what to do. Files a person took out of git in a commit of
+  their own, and files git ignores, do not count.
+- A git command may take 5 minutes, not 2: on a busy hard disk the nightly commit ran into the limit. A rebase, and going
+  back after one, may take 30: ended in the middle, they leave some files new and some old. If that happens all the
+  same, the message no longer says that nothing was changed, but what to do.
+- seogo's `git status` no longer locks `.git/index` for a moment, so it is not in the way of a person's git and leaves
+  no lock when it is ended.
+
+### Added
+
+- `seogo doctor` says when the last commit failed, and why (`commit failed`), and names lock files that were left
+  (`git locks`). It never removes a lock of git itself.
 
 ## 0.3.0 (2026-12-23)
 

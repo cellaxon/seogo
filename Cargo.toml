@@ -33,8 +33,9 @@ toml = "1.2.3"
 yaml-rust2 = "0.13.2"
 
 [target.'cfg(windows)'.dependencies]
-# the link count of an open file (util::link_count), the job object that ends
-# the server with seogow (src/bin/seogow.rs), the priority of a server
+# the link count of an open file (util::link_count), the job objects that end
+# the server with seogow (src/bin/seogow.rs) and git with all it started
+# (src/child.rs), the priority of a server
 # (src/priority.rs), the time since the start (util::booted) and a lock that leaves a file readable
 # (memory::sqlite_mem); std has no API for them
 windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading"] }

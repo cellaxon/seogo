@@ -427,60 +427,9 @@ pub fn floor_boundary(s: &str, i: usize) -> usize {
     i
 }
 
-/// Outcome of [`run_command`].
-pub struct CmdOutput {
-    /// Exit code (None when ended by a signal).
-    pub code: Option<i32>,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-}
-
-/// Run a command with a time limit. Both output pipes are drained by reader
-/// threads while it runs, so a chatty command never blocks on a full pipe.
-/// Errors: the program could not start (`io::ErrorKind::NotFound` when it is
-/// not installed) or it was stopped at the time limit.
-pub fn run_command(cmd: std::process::Command, timeout: std::time::Duration) -> std::io::Result<CmdOutput> {
-    run_command_input(cmd, timeout, None)
-}
-
-/// [`run_command`] with `input` written to the command's standard input
-/// (by a thread, so a command that writes before it reads never blocks).
-pub fn run_command_input(mut cmd: std::process::Command, timeout: std::time::Duration, input: Option<Vec<u8>>) -> std::io::Result<CmdOutput> {
-    use std::io::Read as _;
-    use std::process::Stdio;
-    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn()?;
-    if let (Some(data), Some(mut si)) = (input, child.stdin.take()) {
-        std::thread::spawn(move || {
-            use std::io::Write as _;
-            let _ = si.write_all(&data);
-        });
-    }
-    let mut so = child.stdout.take().expect("piped stdout");
-    let mut se = child.stderr.take().expect("piped stderr");
-    let out_t = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = so.read_to_end(&mut b);
-        b
-    });
-    let err_t = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
-    let start = std::time::Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if start.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("stopped after {}s", timeout.as_secs())));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    };
-    Ok(CmdOutput { code: status.code(), stdout: out_t.join().unwrap_or_default(), stderr: err_t.join().unwrap_or_default() })
+/// Run a command with a time limit ([`crate::child::run`]).
+pub fn run_command(cmd: std::process::Command, timeout: std::time::Duration) -> std::io::Result<crate::child::CmdOutput> {
+    crate::child::run(cmd, timeout, None)
 }
 
 /// 16 random hex digits, for temporary names nobody can place in advance.

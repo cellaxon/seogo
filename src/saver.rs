@@ -62,6 +62,12 @@ const MOST_PAUSE: Duration = Duration::from_secs(60);
 
 /// How often a file that another program has open is looked at.
 const LOOK: Duration = Duration::from_secs(1);
+/// How long a flush without a limit of its own waits for git's lock to go away.
+const INDEX_WAIT: Duration = Duration::from_secs(30);
+/// Begins the error while that lock is there.
+const INDEX_LOCKED: &str = "a git is at work or was ended before it was done";
+/// Saving that is held up for longer than this is reported.
+const SAID_AFTER: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -168,8 +174,19 @@ struct Trouble {
     path: String,
     /// Another program has `path` open: tried again as soon as it is closed.
     open: bool,
-    /// Git is in the middle of something: this is waiting, not failing.
+    /// Git is in the middle of something: this is waiting, not failing, until it
+    /// takes too long.
     git: bool,
+}
+
+impl Trouble {
+    fn long(&self) -> bool {
+        self.since.elapsed() > SAID_AFTER
+    }
+
+    fn failing(&self) -> bool {
+        !self.git || self.long()
+    }
 }
 
 /// A change someone else made to a file that waits.
@@ -627,7 +644,7 @@ impl Saver {
         };
         let mut hands = Hands { log, inbox, to_index };
         // the files of a transaction that a kill left half way say nothing yet: it is taken back first
-        let whole = contents.writes.iter().all(|w| w.done.is_none()) || saver.enter(ws).is_ok();
+        let whole = contents.writes.iter().all(|w| w.done.is_none()) || saver.enter(ws, false).is_ok();
         let audit = ws.config().and_then(|c| txn::safe_path(&ws.root, &c.write.audit_log)).and_then(|p| crate::audit::text(&p)).unwrap_or_default();
         saver.state().again = lost_by_power_failure(&ws.root, &mut contents, util::booted().filter(|_| whole), &audit);
         hands.log.unfinished(&saver.state().again);
@@ -636,7 +653,7 @@ impl Saver {
         if !saver.state().queue.is_empty() {
             // lines that a killed process got into the files are not shown twice
             let waiting = ws.waiting();
-            for (path, ops) in saver.in_place(ws, &waiting).map(|s| lists_of(&waiting, &s)).unwrap_or_default() {
+            for (path, ops) in saver.in_place(ws, &waiting, false).map(|s| lists_of(&waiting, &s)).unwrap_or_default() {
                 if let Ok(Some(text)) = txn::Plan::read(&ws.root, &path) {
                     ws.saving_list(&path, text, ops);
                 }
@@ -784,7 +801,7 @@ impl Saver {
     /// Whether saving fails, for the answer of a write.
     pub fn warning(&self) -> Option<String> {
         let s = self.state();
-        let old = s.trouble.values().filter(|t| !t.git).any(|t| t.tries >= 3 || t.since.elapsed() > Duration::from_secs(60));
+        let old = s.trouble.values().any(|t| t.long() || !t.git && t.tries >= 3);
         old.then(|| format!("{} answered write(s) cannot be put into the files yet: {}", s.queue.len(), s.error().unwrap_or_default()))
     }
 
@@ -861,7 +878,7 @@ impl Saver {
         if rest.is_some_and(|rest| s.last.iter().any(|(p, n)| *n > from && rest(p))) {
             return Err(No::Again);
         }
-        if s.full() && s.failing() {
+        if s.full() && !s.trouble.is_empty() {
             let why = s.error().unwrap_or_default();
             return Err(No::Refused(accept::not_accepted(&format!("storage_full: {} writes wait and cannot be put into the files ({why})", s.queue.len()))));
         }
@@ -1090,7 +1107,7 @@ impl Saver {
             return true;
         }
         // after a kill, or when the log could not take the note: these are in the files
-        let saved = match self.in_place(ws, &waiting) {
+        let saved = match self.in_place(ws, &waiting, true) {
             Ok(s) => s,
             Err(Failed::Git(e)) => return self.trouble(&[], e, true),
             Err(Failed::All(e) | Failed::These(e)) => return self.trouble(&[], e, false),
@@ -1109,7 +1126,7 @@ impl Saver {
             let r = match self.save(ws, &batch, &saved) {
                 // find out which one it is, and save the others. Some may be in
                 // the files by now: they are not looked at again
-                Err(Failed::These(_)) if batch.len() > 1 => self.in_place(ws, &waiting).and_then(|saved| {
+                Err(Failed::These(_)) if batch.len() > 1 => self.in_place(ws, &waiting, true).and_then(|saved| {
                     let left: HashSet<String> = self.state().queue.values().map(|i| i.write.op.clone()).collect();
                     let groups = batch.iter().map(|g| g.iter().filter(|w| left.contains(&w.op)).cloned().collect::<Group>());
                     groups.filter(|g| !g.is_empty()).try_for_each(|g| match self.save(ws, std::slice::from_ref(&g), &saved) {
@@ -1192,13 +1209,29 @@ impl Saver {
     }
 
     /// The writer lock, when the files are nobody's now and no transaction is
-    /// left half done.
-    fn enter(&self, ws: &Workspace) -> Result<(writer::Held, Arc<crate::config::Config>), Failed> {
+    /// left half done. `save`: to put writes into the files, not only to look.
+    fn enter(&self, ws: &Workspace, save: bool) -> Result<(writer::Held, Arc<crate::config::Config>), Failed> {
         let cfg = ws.config().map_err(Failed::All)?;
         let held = writer::hold(&ws.root, LOCK_WAIT).map_err(Failed::All)?;
-        // files belong to git until this is over (no repository: no matter)
+        // a git that was ended while it changed the files leaves only this: what is
+        // saved now would be gone when a person takes that back. Most are there
+        // for a moment
+        let lock = if save { crate::sync::index_lock_path(&ws.root) } else { None };
+        let there = || lock.as_ref().filter(|p| p.exists());
+        let until = Instant::now() + LOOK;
+        while there().is_some() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // files belong to git until this is over (no repository: no matter). Looked
+        // at after the lock, which a rebase takes before it says that it is one
         if let Ok(Some(what)) = git::git_busy(&ws.root) {
             return Err(Failed::Git(format!("a {what} is in progress in git; seogo saves when it is over")));
+        }
+        if let Some(lock) = there() {
+            return Err(Failed::Git(format!(
+                "{INDEX_LOCKED} ({} is there); seogo saves when that file is gone. If no git runs any more: look at `git status`; if it shows changes that nobody made, stop the seogo servers of this workspace and put those files back first; then delete that file",
+                util::display_path(lock)
+            )));
         }
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg)).map_err(Failed::All)?;
         Ok((held, cfg))
@@ -1206,8 +1239,8 @@ impl Saver {
 
     /// Which waiting writes the audit log has: they are in the files. What a kill
     /// left half done is taken back first: its entries are in the audit log too.
-    fn in_place(&self, ws: &Workspace, waiting: &Waiting) -> Result<HashSet<String>, Failed> {
-        let (_held, cfg) = self.enter(ws)?;
+    fn in_place(&self, ws: &Workspace, waiting: &Waiting, save: bool) -> Result<HashSet<String>, Failed> {
+        let (_held, cfg) = self.enter(ws, save)?;
         let again = self.state().again.clone();
         let ops: HashSet<&str> = waiting.writes().iter().map(|w| w.op.as_str()).filter(|o| !again.contains(*o)).collect();
         let text = txn::safe_path(&ws.root, &cfg.write.audit_log).and_then(|p| crate::audit::text(&p)).map_err(Failed::All)?;
@@ -1218,7 +1251,7 @@ impl Saver {
     fn save(&self, ws: &Workspace, batch: &[Group], saved: &HashSet<String>) -> Result<(), Failed> {
         let root = &ws.root;
         fault::run("save_begin");
-        let (_held, cfg) = self.enter(ws)?;
+        let (_held, cfg) = self.enter(ws, true)?;
         // its text is that of a write that was not finished
         let back = txn::not_undone(root);
         if let Some(p) = batch.iter().flatten().flat_map(|w| &w.files).map(FileOp::path).find(|p| back.iter().any(|b| b == p)) {
@@ -1419,11 +1452,19 @@ impl Saver {
         let (mut now, mut moved) = (all, begun);
         let before = s.aside;
         while now > 0 && !s.stopping && !s.over && moved.elapsed() < patience && until.is_none_or(|u| Instant::now() < u) {
-            if s.trouble.get("").is_some_and(|t| t.at >= begun && (t.git || t.error.contains(txn::BLOCKED))) {
-                break;
-            }
-            // everything left has failed again and again, for about 7 s at least
-            if s.tried >= upto && !s.trouble.is_empty() && s.trouble.values().all(|t| t.tries >= 4 || t.open && begun.elapsed() > Duration::from_secs(7)) {
+            if let Some(t) = s.trouble.get_mut("").filter(|t| t.at >= begun && (t.git || t.error.contains(txn::BLOCKED))) {
+                if until.is_some() || !t.error.starts_with(INDEX_LOCKED) || begun.elapsed() > INDEX_WAIT {
+                    break;
+                }
+                // most of these are gone soon
+                let soon = Instant::now() + LOOK;
+                if t.next > soon {
+                    t.next = soon;
+                    self.changed.notify_all();
+                }
+            } else if s.tried >= upto && !s.trouble.is_empty() && s.trouble.values().all(|t| t.tries >= 4 || t.open && begun.elapsed() > Duration::from_secs(7))
+            {
+                // everything left has failed again and again, for about 7 s at least
                 break;
             }
             s = self.changed.wait_timeout(s, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
@@ -1496,12 +1537,12 @@ impl Saver {
         let s = self.state();
         let oldest = s.queue.first_key_value().map(|(_, i)| i.since.elapsed());
         let conflicts = conflicts(root).len();
-        let failing = s.trouble.values().filter(|t| !t.git).map(|t| t.since.elapsed()).max();
+        let failing = s.trouble.values().filter(|t| t.failing()).map(|t| t.since.elapsed()).max();
         let long = |d: Option<Duration>, most: u64| d.is_some_and(|d| d > Duration::from_secs(most));
         let damaged = accept_log::damaged(&self.mark.log);
         let state = if !damaged.is_empty() || s.error().is_some_and(|e| e.contains(txn::BLOCKED)) {
             "damaged"
-        } else if long(failing, 3600) || (s.full() && s.failing()) {
+        } else if long(failing, 3600) || (s.full() && !s.trouble.is_empty()) {
             "stuck"
         } else if long(failing, 60) || s.trouble.values().any(|t| !t.git && t.tries >= 3) || s.log_error.is_some() {
             "failing"
@@ -1531,10 +1572,6 @@ impl Saver {
 impl State {
     fn full(&self) -> bool {
         self.queue.len() > MOST_WRITES || self.bytes > MOST_BYTES
-    }
-
-    fn failing(&self) -> bool {
-        self.trouble.values().any(|t| !t.git)
     }
 
     fn error(&self) -> Option<String> {
@@ -1998,5 +2035,39 @@ mod tests {
         assert_eq!((paths(&left[0]), paths(&left[1])), (vec!["a.md".into()], vec!["a.md".into(), "list".into()]));
         // somebody else wrote it since
         assert!(after("2", 7).0.is_empty());
+    }
+
+    /// Git holds saving up. That is waiting for a minute; then the answers and
+    /// `/health` say why, and what waits does not grow without end.
+    #[test]
+    fn waiting_for_git_is_said_after_a_minute_and_has_a_limit() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("w");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("seogo.toml"), "schema_version = 1\n").unwrap();
+        let ws = Arc::new(Workspace::open(&root, None).unwrap());
+        let long = Duration::from_secs(3600);
+        let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: Some(d.path().join("log")) }, true).unwrap();
+        let accept = |op: &str| {
+            let files = vec![FileOp::Put { path: format!("{op}.md"), before: None, after: op.into() }];
+            s.accept(s.number(), Accept { op: op.into(), at: util::now_rfc3339(), files, ..Default::default() })
+        };
+        accept("1").unwrap();
+        (0..5).for_each(|_| _ = s.trouble(&[], format!("{INDEX_LOCKED} (index.lock is there)"), true));
+        s.state().trouble.get_mut("").unwrap().next += long;
+        assert_eq!((s.warning(), &s.status(&root)["state"], &s.status(&root)["failing_s"]), (None, &json!("waiting"), &Value::Null));
+        accept("2").unwrap();
+        // the limit counts at once
+        let bytes = std::mem::replace(&mut s.state().bytes, MOST_BYTES + 1);
+        assert!(matches!(accept("3"), Err(No::Refused(e)) if e.contains("storage_full") && e.contains("index.lock")));
+        s.state().bytes = bytes;
+        s.state().trouble.get_mut("").unwrap().since -= SAID_AFTER + Duration::from_secs(1);
+        assert!(s.warning().is_some_and(|w| w.starts_with("2 answered") && w.contains("index.lock")));
+        let h = s.status(&root);
+        assert!(h["state"] == "failing" && h["failing_s"].as_u64() > Some(60) && h["last_error"].as_str().unwrap().contains("index.lock"), "{h}");
+        accept("3").unwrap();
+        s.state().trouble.clear();
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        s.stop(&ws, PATIENCE);
     }
 }

@@ -117,6 +117,66 @@ fn stop(mut report: Value, message: impl Into<String>) -> Result<Value, String> 
     Ok(report)
 }
 
+/// Where git's lock on the index is, when there is one.
+pub(crate) fn index_lock_path(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    Some(root.join(git(root, &["rev-parse", "--git-path", "index.lock"]).ok()?))
+}
+
+/// git's lock on the index, if it is there.
+pub(crate) fn index_lock(root: &std::path::Path) -> Option<String> {
+    index_lock_path(root).filter(|p| p.exists()).map(|p| crate::util::display_path(&p))
+}
+
+/// git was ended while it changed the files of the workspace, or could not take
+/// that back: what is how now, and how a person puts it back to `before`.
+fn half_done(root: &std::path::Path, report: &mut Value, before: &str) -> String {
+    // (the state itself may not be readable; then the steps still hold)
+    let changed = dirty(root).unwrap_or_default();
+    let names = changed.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    let more = if changed.len() > 10 { ", ..." } else { "" };
+    let rebase = rebasing(root);
+    let mut steps = vec!["make sure that no git is running".to_string()];
+    if !rebase {
+        // nothing else keeps seogo from saving answered writes into these files,
+        // and the reset would take those back
+        steps.insert(0, "stop the seogo servers of this workspace, and run no `seogo commit`, `seogo flush` or `seogo sync` until this is done".into());
+    }
+    if let Some(l) = index_lock(root) {
+        steps.push(format!("delete {l}"));
+    }
+    let undo = if rebase {
+        report["in_progress"] = json!("rebase");
+        "git rebase --abort".to_string()
+    } else {
+        format!("git reset --hard {before}")
+    };
+    steps.push(format!("run `{undo}`"));
+    if !rebase {
+        steps.push("start the servers again".into());
+    }
+    let text = format!(
+        "The files of the workspace may be partly new and partly old: {} tracked file(s) differ from git{}{names}{more}. No commit is lost, this PC's own end at {before}, and nothing was pushed. To put it back: {}. That also takes back changes made to these files meanwhile: look at `git status` and `git diff` first",
+        changed.len(),
+        if changed.is_empty() { "" } else { ": " },
+        steps.join("; then ")
+    );
+    if !changed.is_empty() {
+        report["dirty"] = json!(changed);
+    }
+    text
+}
+
+/// Why the commits up to `tip` cannot be pushed, when one of them deletes files
+/// that are still there. Asked with the writer lock held.
+fn lost(root: &std::path::Path, up: &str, tip: &str, report: &mut Value) -> Result<Option<String>, String> {
+    let lost = crate::held::lost(root, up, tip)?;
+    let Some((c, what)) = lost.first() else { return Ok(None) };
+    // a commit without any file would name them all
+    let short = |(c, w): &crate::held::Held| json!({"commit": c, "count": w.len(), "files": w.iter().take(10).collect::<Vec<_>>()});
+    report["deleted_but_there"] = json!(lost.iter().map(short).collect::<Vec<_>>());
+    Ok(Some(crate::held::lost_advice(c, what)))
+}
+
 /// Name the changes that are in no commit.
 fn name_left(report: &mut Value, left: &Left) {
     if left.is_empty() {
@@ -374,6 +434,9 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         let why = crate::held::advice(c, what);
         return stop(report, format!("nothing was pulled or pushed: {why}"));
     }
+    if let Some(why) = lost(&root, &up, "HEAD", &mut report)? {
+        return stop(report, format!("nothing was pulled or pushed: {why}"));
+    }
     let before = git(&root, &["rev-parse", "HEAD"])?;
     // errors this PC already had are not the merge's fault
     let check_errors = |ws: &Workspace| -> (Value, Vec<String>) {
@@ -391,11 +454,19 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         && let Err(e) = git(&root, &["rebase", "--no-autostash", &up])
     {
         let conflicts = git_names(&root, &["-c", "diff.relative=false", "diff", "--name-only", "--diff-filter=U", "-z"]).unwrap_or_default();
-        let aborted = git(&root, &["rebase", "--abort"]).is_ok() || !rebasing(&root);
+        let mut aborted = git(&root, &["rebase", "--abort"]).is_ok() || !rebasing(&root);
+        if e.contains(crate::child::STOPPED) {
+            // ended before it noted that it had begun, or not taken back in full
+            aborted = aborted && index_lock(&root).is_none() && git(&root, &["rev-parse", "HEAD"])? == before && dirty(&root)?.is_empty();
+        }
         report["ok"] = json!(false);
         report["conflicts"] = json!(conflicts);
         report["rebase_aborted"] = json!(aborted);
         report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
+        if !aborted {
+            let state = half_done(&root, &mut report, &before);
+            return stop(report, format!("the rebase onto {up} did not end, and it could not be taken back ({e}). {state}"));
+        }
         let head = &before[..before.len().min(12)];
         // no conflict: git did not start. Say why, not that something conflicts
         let late = if conflicts.is_empty() { dirty(&root)? } else { Vec::new() };
@@ -428,17 +499,26 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         report["check"] = check;
         report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
         report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
-        report["message"] = json!(match reset {
+        report["message"] = json!(match &reset {
             Ok(_) => format!(
                 "the changes from {up} together with this PC's commits do not pass check (see new_errors). This PC is back at {} and nothing was pushed. For an id created on two PCs, give the one made here a new id, commit and sync again; errors that come from {up} alone are fixed on the PC that made them",
                 &before[..before.len().min(12)]
             ),
+            Err(e) if e.contains(crate::child::STOPPED) => {
+                let state = half_done(&root, &mut report, &before);
+                format!("the merged workspace does not pass check, and going back did not end ({e}). {state}")
+            }
             Err(e) => format!("the merged workspace does not pass check and going back to {before} failed ({e}); run `git reset --keep {before}` by hand"),
         });
         return Ok(report);
     }
     report["outgoing"] = json!(count(&root, &format!("{up}..{head}"))?);
     report["head"] = json!(head);
+    // one that came after the first look. Later the lock is free, and a file that
+    // was deleted on purpose may be made again
+    if let Some(why) = lost(&root, &up, &head, &mut report)? {
+        return stop(report, format!("nothing was pushed: {why}"));
+    }
     crate::txn::fault::run("sync_checked");
     // the check above read the files of the workspace. They are those of the
     // commit only when nothing else is there, still now
@@ -491,8 +571,8 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     Ok(report)
 }
 
-/// Push `commit`, which a sync has checked, to `up`, the upstream it was
-/// checked for (no tags, no force). Commits made since stay on this PC.
+/// Push `commit`, which a sync has checked with the writer lock held, to `up`,
+/// the upstream it was checked for (no tags, no force). Commits made since stay on this PC.
 pub fn push(ws: &Workspace, commit: &str, up: &str) -> Result<Value, String> {
     let (remote, rbranch, now) = upstream(&ws.root)?;
     if now != up {
@@ -524,5 +604,31 @@ pub fn push_into(ws: &Workspace, report: &mut Value) {
             report["push"] = json!({"pushed": false, "error": e});
             report["message"] = json!("the push failed (see push.error); the commits stay on this PC. When the remote has new commits, sync again");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server saves as soon as git's lock is gone, and `git reset --hard` would
+    /// take that back: it is stopped before the lock is deleted.
+    #[test]
+    fn the_servers_stop_before_the_lock_is_deleted() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        git(root, &["init", "-q"]).unwrap();
+        std::fs::write(root.join(".git/index.lock"), "").unwrap();
+        let in_order = |text: &str, steps: &[&str]| {
+            let at: Vec<usize> = steps.iter().map(|s| text.find(s).unwrap_or_else(|| panic!("{s}: {text}"))).collect();
+            assert!(at.is_sorted(), "{text}");
+        };
+        let text = half_done(root, &mut json!({}), "abc");
+        in_order(&text, &["stop the seogo servers", "no git is running", "delete ", "index.lock", "run `git reset --hard abc`", "start the servers again"]);
+        // git itself says that this one is not over, so nothing is saved
+        std::fs::create_dir(root.join(".git/rebase-merge")).unwrap();
+        let text = half_done(root, &mut json!({}), "abc");
+        in_order(&text, &["no git is running", "index.lock", "run `git rebase --abort`"]);
+        assert!(!text.contains("servers"), "{text}");
     }
 }

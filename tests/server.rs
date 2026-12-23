@@ -739,7 +739,7 @@ fn commit_in_a_subfolder_checks_the_whole_repository() {
     seogo::txn::fault::on("commit_before_add", move || {
         let o = Command::new("git")
             .args(["update-index", "--force-remove", "--", "../README.md"])
-            .env("GIT_INDEX_FILE", seogo::util::display_path(&root.join(".seogo/local/commit-index")))
+            .env("GIT_INDEX_FILE", seogo::util::display_path(&common::own_indexes(&root)[0]))
             .current_dir(&root)
             .output()
             .unwrap();
@@ -921,7 +921,7 @@ fn the_real_index_is_reset_under_the_index_lock() {
     let r = write::commit(&fx.ws, false).unwrap();
     assert_eq!(r["files"], serde_json::json!(["people/0001-ada/NOTES.md"]), "{r}");
     assert!(!fx.root().join(".git/index.lock").exists(), "the lock is released");
-    assert!(!fx.root().join(".seogo/local/commit-index-real").exists());
+    assert_eq!(common::own_indexes(fx.root()), Vec::<std::path::PathBuf>::new());
     // the index follows the new HEAD for that path; the person's edit stays in the working tree
     assert_eq!(git(fx.root(), &["diff", "--cached", "--name-only"]), "");
     assert_eq!(fx.read("people/0001-ada/NOTES.md"), "a person\n");
