@@ -42,8 +42,10 @@ Use an Orca automation instead of the built-in scheduler (keep
 ```
 command: seogo --workspace <workspace> commit
 schedule: daily 23:30
-report: post the JSON result (commit, files, skipped) to the owner's chat
+report: run `seogo --workspace <workspace> summary` and post its text to the owner's chat
 ```
+
+[`seogo summary`](scheduling.md#what-a-person-reads-the-next-day-seogo-summary) also tells of a commit that failed.
 
 ## Limits and fallbacks
 

@@ -70,3 +70,37 @@ ignored with a warning: a `git pull` must never add a command this PC runs.
 To record the choice for every PC, put it in `.seogo/setup.toml`
 (`[schedule] commit_at`, `runner = "server" | "os" | "command"`); `seogo doctor`
 checks it and `seogo setup --apply` registers it.
+
+## What a person reads the next day: `seogo summary`
+
+```sh
+seogo --workspace /path/to/workspace summary               # the last 24 hours
+seogo --workspace /path/to/workspace summary --days 7      # a week
+seogo --workspace /path/to/workspace summary --date 2026-01-05 --lang ko
+```
+
+Run it as the last step of the nightly job, **also when the commit or the sync failed**, and post its text as it is. It
+begins with what someone should look at:
+
+| `code` | When |
+|---|---|
+| `commit_failed`, `sync_failed` | a run failed, with the error, how often, and when it worked again |
+| `commit_unfinished`, `sync_unfinished` | a run began more than an hour ago and did not end |
+| `skipped_suspect` | a file is left out of the commits, probably by mistake: seogo writes it itself (the wiki index and log), or only its line ends differ from what seogo wrote |
+| `skipped` | files left out because someone changed them |
+| `not_committed` | files that wait for a commit for more than a day |
+| `not_pushed` | commits that are only on this PC |
+
+Then come the writes of each room, new and changed pages, memory entries, commits, what is not committed and not pushed **now**
+(also with `--date`), and writes that failed or took 10 seconds or longer.
+
+- `--format json` gives the same as codes and numbers. `waiting` and `kept_aside` are always `null` in this version. The exit
+  code is 0 whenever there is a summary; look at `attention` for problems.
+- What cannot be read is under "Not known" (`unknown`), never shown as 0.
+- It counts what was written on this PC, by its audit log. Failed commits are known from the
+  [notes of their runs](../server-outage.md#the-runs-of-commit-and-sync), failed writes from the
+  [call log](../config.md#call-log-per-pc), which has the calls of servers in the last 14 days.
+- It changes nothing, takes no lock and needs no server. Usually it takes a second or two. All git commands together get at most 2 and
+  a half minutes on a disk that is busy; what is missing then is under "Not known".
+- **Language:** `--lang en` or `ko`, else the environment variable `SEOGO_LANG`, else English. The sentences are in `locales/`; a new
+  language is one more file. Errors of git stay as they are.

@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use seogo::store::Workspace;
-use seogo::{migrate, runs, server, tools, util, write};
+use seogo::{migrate, runs, server, summary, tools, util, write};
 use std::path::PathBuf;
 
 mod cli;
@@ -183,6 +183,21 @@ enum Cmd {
         /// Confirm the push without asking.
         #[arg(long, requires = "push")]
         yes: bool,
+    },
+    /// What was written, by room, and whether it is committed and pushed: for a
+    /// person to read. The last 24 hours, one day or some days. Only reads.
+    Summary {
+        /// One day (YYYY-MM-DD), by the clock of the workspace.
+        #[arg(long, conflicts_with = "days")]
+        date: Option<String>,
+        /// The last N days (default 1, at most 31).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=31))]
+        days: Option<u32>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::summary::text::languages()))]
+        lang: Option<String>,
+        #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
+        format: String,
     },
     /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
@@ -634,6 +649,18 @@ fn run(cli: Cli) -> Result<i32, String> {
             })?;
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
+        }
+        Cmd::Summary { date, days, lang, format } => {
+            let ws = workspace()?;
+            let offset = ws.config()?.settings.utc_offset_hours;
+            let v = summary::collect(&ws, summary::period(date.as_deref(), days, offset, util::now_secs())?)?;
+            if format == "json" {
+                print(&v);
+            } else {
+                let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
+                print!("{}", summary::text::markdown(&v, summary::text::language(lang.as_deref())));
+            }
+            Ok(0)
         }
         Cmd::Setup { apply, yes, recheck } => {
             let ws = workspace()?;

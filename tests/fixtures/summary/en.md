@@ -1,0 +1,35 @@
+**seogo summary: 2026-01-05**
+
+Times are UTC+9. Only what was written on this PC is counted.
+
+**To look at: 5**
+
+- 01-05 23:30: the commit failed: `git read-tree 1a2b3c: stopped after 120s`. 2 times, the last at 01-05 23:50. It has not worked since.
+- Left out of the commits, probably by mistake: `wiki/log.md`. seogo writes this file itself. Look at its changes.
+- Files left out of the commits, because someone changed them: 1.
+- Files waiting for a commit for more than a day: 21, the oldest since 01-04 12:00.
+- Commits that are only on this PC: 7.
+
+**Writes: 47**
+
+| Room | Writes | What |
+|---|---:|---|
+| Dev | 40 | memory added 38, nodes changed 2 |
+| Ops | 6 | page edits 5, new pages 1 |
+| (no room) | 1 | a_later_tool 1 |
+
+- **New pages: 6, changed pages: 1**
+  - New: `wiki/a.md`, `wiki/b.md`, `wiki/c.md`, `wiki/d.md`, `wiki/e.md`, and 1 more
+  - Changed: `wiki/plan.md` (4)
+  - Moved: `wiki/old.md` → `wiki/new.md`
+- Memory: owners 12, entries added 38, changed 0, archived 1
+- Commits by seogo: 2 (01-05 13:21, 01-05 15:44)
+- Not committed now: files 21, writes 40
+- Not pushed now: commits 7, last push 01-03 23:34
+- **Left out of the commits: 2**
+  - 01-05 02:21 `wiki/log.md`: it had uncommitted changes before seogo wrote it
+  - 01-05 13:21 `wiki/plan.md`: a reason of a later version (committed since, or not changed any more)
+- Writes that failed: 4 (changed meanwhile 2, wrong argument 1, strange 1)
+- Slow writes: 49 of 67 took 10 seconds or longer, the longest 145 seconds
+- **Not known**
+  - memory: `the disk is full`

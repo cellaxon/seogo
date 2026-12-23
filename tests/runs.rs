@@ -2,33 +2,13 @@
 //! at night can still be seen after the next run that works.
 
 mod common;
+#[path = "common/repository.rs"]
+mod repository;
 
+use repository::{git, repository};
 use seogo::{runs, tools};
 use serde_json::{Value, json};
 use std::path::Path;
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
-    String::from_utf8_lossy(&o.stdout).trim().to_string()
-}
-
-/// The fixture workspace in a repository whose remote is a folder.
-fn repository() -> common::Fx {
-    let fx = common::fixture();
-    let (a, remote) = (fx.root(), fx.dir.path().join("remote.git"));
-    git(fx.dir.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
-    git(a, &["init", "-q", "-b", "main"]);
-    for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
-        git(a, &["config", k, v]);
-    }
-    fx.write(".gitignore", "/.seogo/local/\n");
-    git(a, &["add", "-A"]);
-    git(a, &["commit", "-q", "-m", "init"]);
-    git(a, &["remote", "add", "origin", remote.to_str().unwrap()]);
-    git(a, &["push", "-q", "-u", "origin", "main"]);
-    fx
-}
 
 fn remember(fx: &common::Fx, text: &str) {
     let v = tools::memory_add(&fx.ws, tools::NewMemory { owner: "0001", text, source: "t", ..Default::default() }).unwrap();
