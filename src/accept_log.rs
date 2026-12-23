@@ -415,7 +415,7 @@ pub(crate) fn accept_loss(dir: &Path, workspace: &Path) -> Result<Loss, String> 
         match all.find(|(a, b)| *a + 1 != **b) {
             Some((a, _)) => Loss::Some(format!("{:010}.log and whatever else was not in {at}", a + 1)),
             None => Loss::Meta(format!(
-                "meta.json in {at} was made again from the {} part(s) of the log that are there; it cannot be told whether a later part is gone",
+                "meta.json in {at} was made again from the {} part(s) of the log that are there; it cannot be told whether an earlier or a later part is gone; answered writes in such a part are lost",
                 segments.len()
             )),
         }
