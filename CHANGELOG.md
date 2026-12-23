@@ -27,6 +27,17 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
 
+### The first steps say what is missing
+
+- `seogo check` (also `workspace_check`) warns when a source of a type, or the wiki, gave nothing, and says where it
+  looked. Before, `seogo init` in a folder whose files are not under `notes/` ended with `"ok": true, "nodes": 0`. It is
+  a warning: `ok` and the exit code stay as they were. A folder or file that is there and empty is not
+  reported, unless nothing at all was read.
+- Without a `seogo.toml` the error says to run `seogo init`, or names the folder above or below that has one.
+- The README starts with a copy of `examples/team`, so that search and a context bundle work before any
+  configuration. It no longer says that memory is consolidated periodically; seogo never did that.
+- The README and `install.sh` say that the macOS files are built but not tested.
+
 ### A file that is open in another program no longer stops every write
 
 - On Windows, a file that another program had open for a moment while seogo replaced it left a failed rollback,

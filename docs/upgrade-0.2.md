@@ -9,7 +9,8 @@ notice, how to check the result and how to go back. What changed is in
 The commands are for Windows, where `seogo setup --apply` (or `seogo service
 install`) registered one Task Scheduler task per workspace that starts
 `seogow.exe ... serve --http` at logon. On macOS and Linux install with
-`install.sh` and restart the server the way you started it.
+`install.sh` and restart the server the way you started it. The macOS files are
+built without running the tests there.
 
 ## From 0.2.0 to 0.2.1
 
