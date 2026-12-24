@@ -239,6 +239,7 @@ fn untouched_old_sections_are_replaced_and_edited_ones_only_shown() {
     let p = agents::plan_text(Some(&text)).unwrap();
     let st = |id: &str| p.sections.iter().find(|s| s.id == id).unwrap().clone();
     assert_eq!(st("tools").status, Status::Outdated);
+    assert!(st("tools").diff.as_ref().is_some_and(|d| !d.is_empty()), "the plan shows what will change");
     assert_eq!(st("memory").status, Status::Modified);
     assert!(st("memory").diff.unwrap().contains("+- Never delete. A wrong entry"));
     assert_eq!(st("values").status, Status::Values);
