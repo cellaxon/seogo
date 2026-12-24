@@ -773,8 +773,9 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Mirror { compare, dry_run } => {
             let ws = workspace()?;
             let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
-            print(&seogo::setup::mirror(&ws, dry_run, compare)?);
-            Ok(0)
+            let v = seogo::setup::mirror(&ws, dry_run, compare)?;
+            print(&v);
+            Ok(if v["error"].is_null() { 0 } else { 1 })
         }
         Cmd::LogIncident { tool, room, kind, note } => {
             // works even when the workspace config cannot be read

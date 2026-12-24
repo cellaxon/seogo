@@ -20,6 +20,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
 - `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
 
+### Memories without an owner
+
+- `seogo check`, `workspace_check` and `seogo doctor` warn about active memories whose owner is not there any more, e.g. because
+  its id was changed, and say how to get them back. Before, they were missing from every bundle and nothing said so.
+
 ### Push what was shown
 
 - `seogo sync` says under `push_plan` what a push would send where, with a code. `seogo sync --push --plan <code>` pushes exactly
@@ -46,8 +51,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `fields` (e.g. the scene), and `where` and `pick` of `resource_list` work for registered files too, not only for catalogs.
 - `single = true` for a kind of which a person has one, e.g. the portrait: a new one archives the one before in the same write.
   `resource_update` with `status = "active"` brings an archived file back.
-- `resource_register` takes a folder or a pattern as `path`, and with `from` the files of a catalog: up to 500 files in one
+- `resource_register` takes a folder or a pattern as `path`, and with `catalog` the files of a catalog: up to 500 files in one
   write. `resource_update` takes `ids` for the same change of many files.
+- The message of `seogo commit` names the first five things a write changed and the number of the others. The audit log has them all.
 - **`node_get` says how many files a node has** (`resources`: a number for each kind) and does not list their ids under
   `relations` any more: with 5,000 photos the answer had 200 KB. Change to make: where the ids are needed, call `resource_list`
   with `id`.
@@ -64,6 +70,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `local_only = false`.
 - `seogo mirror`, and with it `seogo sync`, no longer reads every file on both sides each time: the same size and time, or a pair
   that was compared before, is enough. `seogo mirror --compare` reads all of them. A copy keeps the time of its file.
+- One file that `seogo mirror` cannot read, or that changes while it is copied, no longer stops it: it is named in `left`, the
+  answer has an `error` (exit code 1), and the next run tries it again. What a copy left behind that was cut off is not copied.
 
 ### Lists in the fields of a node
 

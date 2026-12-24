@@ -107,6 +107,8 @@ fn outcome(r: &Result<Value, String>, commits: Vec<Value>) -> Map<String, Value>
         // first those that someone should look at
         let (settings, others): (Vec<&Value>, Vec<&Value>) = skipped.iter().partition(|s| s["why"] == crate::commit::NOT_IN_PATHS);
         name(&mut out, "skipped", &[others, settings].concat());
+        // the answer has only a few of those that stay out of git
+        out["skipped_count"] = json!(skipped.len() as u64 + commit["more_kept_out"].as_u64().unwrap_or(0));
     }
     // the files git could not merge in the rebase of a sync, which was then taken back
     if let Some(files) = v["conflicts"].as_array() {

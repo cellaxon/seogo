@@ -302,13 +302,18 @@ fn files(root: &Path, skip: &[String]) -> Vec<String> {
             }
             if ft.is_dir() {
                 stack.push(e.path());
-            } else if ft.is_file() {
+            } else if ft.is_file() && !is_half(&e.file_name().to_string_lossy()) {
                 out.push(rel);
             }
         }
     }
     out.sort();
     out
+}
+
+/// A file seogo was still writing when it was stopped (see [`copy_new`]).
+fn is_half(name: &str) -> bool {
+    name.starts_with('.') && name.ends_with(".seogo-tmp")
 }
 
 struct Rules<'a> {
@@ -370,6 +375,15 @@ impl<'a> Rules<'a> {
             (None, true) => None,
         }
     }
+}
+
+/// The files that a rule excludes, and the others. `kinds`: registered path -> kind.
+pub(crate) fn have_a_rule<'a>(root: &Path, kinds: std::collections::HashMap<String, String>, files: Vec<&'a str>) -> (Vec<&'a str>, Vec<&'a str>) {
+    // a setup.toml that cannot be read is told by `seogo setup` and `doctor`
+    let Ok(Some(setup)) = load(root) else { return (Vec::new(), files) };
+    let rules = Rules::new(&setup.resources.tracking, kinds);
+    let size = |rel: &str| std::fs::metadata(root.join(rel)).map_or(0, |m| m.len());
+    files.into_iter().partition(|f| rules.store_of(f, size(f)).0 == "exclude")
 }
 
 fn registered_kinds(ws: &Workspace) -> std::collections::HashMap<String, String> {
@@ -582,45 +596,70 @@ pub fn mirror(ws: &Workspace, dry_run: bool, compare: bool) -> Result<Value, Str
     if !dir.is_dir() {
         return Err(format!("mirror folder {} is not reachable", crate::util::display_path(&dir)));
     }
+    mirror_in(ws, &setup, &dir, dry_run, compare)
+}
+
+/// [`mirror`] with this folder.
+pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compare: bool) -> Result<Value, String> {
     let rules = Rules::new(&setup.resources.tracking, registered_kinds(ws));
     let mut up = Vec::new();
     let mut down = Vec::new();
     let mut differ = Vec::new();
-    let local: Vec<(String, String, Option<usize>)> = classify(ws, &setup).into_iter().filter(|(_, st, _)| st == "exclude").collect();
-    let mut seen = Seen::load(&ws.root, &dir);
+    let local: Vec<(String, String, Option<usize>)> = classify(ws, setup).into_iter().filter(|(_, st, _)| st == "exclude").collect();
+    let mut seen = Seen::load(&ws.root, dir);
     let mut compared = 0;
+    // files that could not be read or copied, e.g. open in another program:
+    // the others go on
+    let mut left: Vec<Value> = Vec::new();
+    let mut leave = |rel: &str, e: String, seen: &mut Seen| {
+        left.push(json!({"path": rel, "why": e}));
+        seen.keep(rel);
+        // nothing works any more when the drive is gone
+        if dir.is_dir() { Ok(()) } else { Err(format!("mirror folder {} is not reachable any more", crate::util::display_path(dir))) }
+    };
+    let mut gone = None;
     for (rel, _, _) in &local {
         let src = ws.root.join(rel);
         let dst = dir.join(rel);
-        if !dst.exists() {
-            up.push(rel.clone());
-            if !dry_run {
-                copy_new(&src, &dst)?;
-                seen.note(rel, stamps(&src, &dst));
+        let one = || -> Result<Pair, String> {
+            if !dst.exists() {
+                return if dry_run { Ok(Pair::Missing(None)) } else { copy_new(&src, &dst).map(|s| Pair::Missing(Some(s))) };
             }
-            continue;
-        }
-        let now = stamps(&src, &dst);
-        if !compare && now.is_some_and(|n| seen.same(rel, n)) {
-            seen.note(rel, now);
-            continue;
-        }
-        // another size is another content
-        let same = now.is_none_or(|(a, b)| a.0 == b.0) && {
-            compared += 1;
+            let now = stamps(&src, &dst).ok_or("its size and time cannot be read")?;
+            if !compare && let Some(same) = seen.known(rel, now) {
+                return Ok(Pair::Both { same, read: false, stamps: Some(now) });
+            }
+            // another size is another content
+            let read = now.0.0 == now.1.0;
             let hash = |p: &Path| crate::txn::sha256_file(p, u64::MAX).map(|(h, _)| h);
-            hash(&src)? == hash(&dst)?
-        };
-        if same {
+            let same = read && hash(&src)? == hash(&dst)?;
             // (not when one of them was changed while it was read)
-            seen.note(rel, now.filter(|_| stamps(&src, &dst) == now));
-        } else {
-            differ.push(rel.clone());
+            Ok(Pair::Both { same, read, stamps: (stamps(&src, &dst) == Some(now)).then_some(now) })
+        };
+        match one() {
+            Ok(Pair::Missing(s)) => {
+                up.push(rel.clone());
+                seen.note(rel, true, s);
+            }
+            Ok(Pair::Both { same, read, stamps }) => {
+                compared += usize::from(read);
+                seen.note(rel, same, stamps);
+                if !same {
+                    differ.push(rel.clone());
+                }
+            }
+            Err(e) => {
+                if let Err(e) = leave(rel, e, &mut seen) {
+                    gone = Some(e);
+                    break;
+                }
+            }
         }
     }
     let cfg = ws.config()?;
     let protected = crate::write::protected_paths(ws, &cfg);
-    for rel in files(&dir, &[]) {
+    let there = if gone.is_none() { files(dir, &[]) } else { Vec::new() };
+    for rel in there {
         let size = std::fs::metadata(dir.join(&rel)).map(|m| m.len()).unwrap_or(0);
         if rules.store_of(&rel, size).0 != "exclude" || ws.root.join(&rel).exists() {
             continue;
@@ -628,42 +667,83 @@ pub fn mirror(ws: &Workspace, dry_run: bool, compare: bool) -> Result<Value, Str
         if crate::txn::protected(&rel, &protected).is_some() {
             continue;
         }
-        let dst = crate::txn::safe_path(&ws.root, &rel)?;
-        down.push(rel.clone());
-        if !dry_run {
-            copy_new(&dir.join(&rel), &dst)?;
-            seen.note(&rel, stamps(&dst, &dir.join(&rel)));
+        let copied = crate::txn::safe_path(&ws.root, &rel).and_then(|dst| if dry_run { Ok(None) } else { copy_new(&dir.join(&rel), &dst).map(Some) });
+        match copied {
+            Ok(s) => {
+                seen.note(&rel, true, s.map(|(there, here)| (here, there)));
+                down.push(rel);
+            }
+            Err(e) => {
+                if let Err(e) = leave(&rel, e, &mut seen) {
+                    gone = Some(e);
+                    break;
+                }
+            }
         }
     }
-    if !dry_run {
-        seen.save(&ws.root)?;
+    let n = left.len();
+    let mut errors: Vec<String> = Vec::new();
+    if n > 0 {
+        errors.push(format!("{n} file(s) could not be copied or compared; the next run tries them again"));
+        left.truncate(MOST_LEFT);
     }
-    Ok(json!({"enabled": true, "dry_run": dry_run, "to_mirror": up, "from_mirror": down, "differ": differ, "compared": compared}))
+    if let Some(e) = gone {
+        seen.keep_all();
+        errors.push(e);
+    }
+    if !dry_run && let Err(e) = seen.save(&ws.root) {
+        errors.push(format!("what was compared could not be noted, so the next run reads it again: {e}"));
+    }
+    let mut v = json!({"enabled": true, "dry_run": dry_run, "to_mirror": up, "from_mirror": down, "differ": differ, "compared": compared});
+    if n > 0 {
+        v["left"] = json!(left);
+        v["left_count"] = json!(n);
+    }
+    if !errors.is_empty() {
+        v["error"] = json!(errors.join("; "));
+    }
+    Ok(v)
+}
+
+/// Most files that [`mirror`] names with why they were left.
+const MOST_LEFT: usize = 20;
+
+/// What a file is on both sides, by [`mirror`].
+enum Pair {
+    /// Only here; copied, with the size and time of both.
+    Missing(Option<(Stamp, Stamp)>),
+    /// `read`: both were read. `stamps`: None when one changed meanwhile.
+    Both { same: bool, read: bool, stamps: Option<(Stamp, Stamp)> },
 }
 
 /// Size and time (ms since 1970) of a file.
 type Stamp = (u64, i64);
 
+fn stamp(m: &std::fs::Metadata) -> Option<Stamp> {
+    let ms = |d: Duration| d.as_millis() as i64;
+    Some((m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map(ms).unwrap_or_else(|e| -ms(e.duration()))))
+}
+
 fn stamps(a: &Path, b: &Path) -> Option<(Stamp, Stamp)> {
-    let of = |p: &Path| {
-        let m = std::fs::metadata(p).ok()?;
-        let t = m.modified().ok()?;
-        let ms = |d: Duration| d.as_millis() as i64;
-        Some((m.len(), t.duration_since(std::time::UNIX_EPOCH).map(ms).unwrap_or_else(|e| -ms(e.duration()))))
-    };
+    let of = |p: &Path| std::fs::metadata(p).ok().as_ref().and_then(stamp);
     Some((of(a)?, of(b)?))
 }
 
 /// Network drives and FAT keep times in steps of up to two seconds.
 const SAME_TIME_MS: i64 = 2000;
 
-/// Pairs of files that had the same content when they were last read or copied,
+/// What was found out about pairs of files when they were last read or copied,
 /// with the size and time of both: thousands of photos are not read again in
 /// every sync, also where the mirror gives its files times of its own.
+#[derive(Default)]
 struct Seen {
     mirror: String,
     before: std::collections::HashMap<String, (Stamp, Stamp)>,
     now: std::collections::BTreeMap<String, (Stamp, Stamp)>,
+    /// The same for pairs with different content: they are named in every run
+    /// until somebody changes one of them.
+    differed: std::collections::HashMap<String, (Stamp, Stamp)>,
+    differ: std::collections::BTreeMap<String, (Stamp, Stamp)>,
 }
 
 impl Seen {
@@ -673,44 +753,103 @@ impl Seen {
         let mirror = crate::util::display_path(mirror);
         let path = crate::txn::local_folder(root, &[], false).map(|d| d.join(Self::FILE));
         let v: Value = path.ok().and_then(|p| std::fs::read(p).ok()).and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-        let before = if v["mirror"] == mirror.as_str() { serde_json::from_value(v["files"].clone()).unwrap_or_default() } else { Default::default() };
-        Seen { mirror, before, now: Default::default() }
+        let list = |name: &str| if v["mirror"] == mirror.as_str() { serde_json::from_value(v[name].clone()).unwrap_or_default() } else { Default::default() };
+        Seen { before: list("files"), differed: list("differ"), mirror, ..Default::default() }
     }
 
-    fn same(&self, rel: &str, now: (Stamp, Stamp)) -> bool {
-        let (a, b) = now;
-        self.before.get(rel) == Some(&now) || (a.0 == b.0 && (a.1 - b.1).abs() <= SAME_TIME_MS)
+    /// Whether the two have the same content, if that is known without reading.
+    fn known(&self, rel: &str, now: (Stamp, Stamp)) -> Option<bool> {
+        match (self.before.get(rel), self.differed.get(rel)) {
+            (Some(s), _) => (*s == now).then_some(true),
+            (_, Some(s)) => (*s == now).then_some(false),
+            // never seen: the time is what a copy keeps
+            (None, None) => (now.0.0 == now.1.0 && (now.0.1 - now.1.1).abs() <= SAME_TIME_MS).then_some(true),
+        }
     }
 
-    fn note(&mut self, rel: &str, stamps: Option<(Stamp, Stamp)>) {
-        self.now.extend(stamps.map(|s| (rel.to_string(), s)));
+    fn note(&mut self, rel: &str, same: bool, stamps: Option<(Stamp, Stamp)>) {
+        let list = if same { &mut self.now } else { &mut self.differ };
+        list.extend(stamps.map(|s| (rel.to_string(), s)));
+    }
+
+    /// Not looked at this time: what was known stays known.
+    fn keep(&mut self, rel: &str) {
+        self.now.extend(self.before.get(rel).map(|s| (rel.to_string(), *s)));
+        self.differ.extend(self.differed.get(rel).map(|s| (rel.to_string(), *s)));
+    }
+
+    /// The same for all that were not looked at.
+    fn keep_all(&mut self) {
+        let all: Vec<String> = self.before.keys().chain(self.differed.keys()).cloned().collect();
+        for rel in all.iter().filter(|r| !self.now.contains_key(*r) && !self.differ.contains_key(*r)).collect::<Vec<_>>() {
+            self.keep(rel);
+        }
     }
 
     fn save(self, root: &Path) -> Result<(), String> {
-        let text = json!({"mirror": self.mirror, "files": self.now}).to_string();
+        let text = json!({"mirror": self.mirror, "files": self.now, "differ": self.differ}).to_string();
         crate::util::replace_file(&crate::txn::local_folder(root, &[], true)?.join(Self::FILE), text.as_bytes())
     }
 }
 
-fn copy_new(src: &Path, dst: &Path) -> Result<(), String> {
+/// Copy `src` to `dst`, where nothing is yet, with its time. For a file that is
+/// not in git the copy may be the only one there is, so it gets its name only
+/// when it is whole, on the disk, and of a file that nobody changed meanwhile.
+/// Gives the size and time of both.
+fn copy_new(src: &Path, dst: &Path) -> Result<(Stamp, Stamp), String> {
+    let at = |p: &Path, e: std::io::Error| format!("{}: {e}", crate::util::display_path(p));
     if let Some(d) = dst.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        std::fs::create_dir_all(d).map_err(|e| at(d, e))?;
     }
-    // the whole name goes into the temporary name: a.mp4 and a.mov never share one
-    let tmp = dst.with_file_name(format!(".{}.seogo-tmp", dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
-    // the time of the copy is only a help for the next comparison
-    let keep_time = || {
-        if let Ok(t) = std::fs::metadata(src).and_then(|m| m.modified()) {
-            let _ = std::fs::File::options().write(true).open(&tmp).and_then(|f| f.set_modified(t));
+    // a name of its own: two PCs may copy the same file to one mirror
+    let name = dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = dst.with_file_name(format!(".{name}.{}.seogo-tmp", &crate::util::random_hex()[..8]));
+    let copy = || {
+        let of = || std::fs::metadata(src).and_then(|m| Ok((m.len(), m.modified()?, stamp(&m)))).map_err(|e| at(src, e));
+        let before = of()?;
+        let bytes = std::fs::copy(src, &tmp).map_err(|e| at(src, e))?;
+        crate::txn::fault::run("mirror_copied");
+        if of()? != before || bytes != before.0 {
+            return Err("it was changed while it was copied".to_string());
         }
+        // (a read-only file has a read-only copy, which cannot be opened to write)
+        let mode = std::fs::metadata(&tmp).map_err(|e| at(&tmp, e))?.permissions();
+        let read_only = mode.readonly();
+        if read_only {
+            writable(&tmp, &mode).map_err(|e| at(&tmp, e))?;
+        }
+        let f = std::fs::File::options().write(true).open(&tmp).map_err(|e| at(&tmp, e))?;
+        // the time is only a help for the next comparison
+        let _ = f.set_modified(before.1);
+        f.sync_all().map_err(|e| at(&tmp, e))?;
+        drop(f);
+        if read_only {
+            let _ = std::fs::set_permissions(&tmp, mode);
+        }
+        if std::fs::symlink_metadata(dst).is_ok() {
+            return Err("somebody else put it there meanwhile".to_string());
+        }
+        std::fs::rename(&tmp, dst).map_err(|e| at(dst, e))?;
+        let there = std::fs::metadata(dst).ok().as_ref().and_then(stamp);
+        before.2.zip(there).ok_or_else(|| "its size and time cannot be read".to_string())
     };
-    std::fs::copy(src, &tmp)
-        .map(|_| keep_time())
-        .map_err(|e| format!("{}: {e}", src.display()))
-        .and_then(|_| std::fs::rename(&tmp, dst).map_err(|e| format!("{}: {e}", dst.display())))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
+    copy().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+/// Let the owner write to a copy.
+fn writable(p: &Path, mode: &std::fs::Permissions) -> std::io::Result<()> {
+    let mut mode = mode.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        mode.set_mode(mode.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    mode.set_readonly(false);
+    std::fs::set_permissions(p, mode)
 }
 
 // ------------------------------------------------------------------ commands
@@ -1129,6 +1268,9 @@ pub fn doctor(ws: &Workspace) -> Value {
             for w in c["unlisted_rules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("unlisted rules", "warn", w));
             }
+            if let Some(w) = c["lost_memories"].as_str() {
+                items.push(item("memory owners", "warn", w));
+            }
             if let Some(w) = c["long_instructions"].as_str() {
                 items.push(item("instructions", "warn", w));
             }
@@ -1280,7 +1422,7 @@ fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
             }
             items.push(i);
         }
-        Ok(crate::commit::Uncommitted { files, note }) => {
+        Ok(crate::commit::Uncommitted { files, note, .. }) => {
             let oldest = files.values().flatten().filter_map(|t| crate::util::rfc3339_secs(t)).min();
             let names = files.keys().take(5).cloned().collect::<Vec<_>>().join(", ");
             let more = if files.len() > 5 { ", ..." } else { "" };
@@ -1383,7 +1525,22 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
             ),
         });
     }
-    let skipped = crate::commit::commit_skipped(&ws.root);
+    let mut skipped = crate::commit::commit_skipped(&ws.root);
+    let all = skipped.len();
+    skipped.retain(|_, v| v["why"] != crate::commit::KEPT_OUT);
+    // left out on purpose: nobody has to commit or revert anything
+    if skipped.len() < all
+        && let Ok(s) = ws.snapshot()
+    {
+        let texts = crate::ingit::problems(&s, &ws.root);
+        if !texts.is_empty() {
+            items.push(item(
+                "kept out of git",
+                "warn",
+                format!("{}. If they belong in git, set `local_only = false` for their kind in seogo.toml", texts.join(". ")),
+            ));
+        }
+    }
     if skipped.is_empty() {
         items.push(item("commit skipped", "ok", "the last commit left no file out"));
     } else {

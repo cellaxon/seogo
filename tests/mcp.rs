@@ -1094,7 +1094,10 @@ fn a_folder_of_pictures_is_registered_through_mcp() {
     fx.write("media/1.png", "1");
     fx.write("media/2.png", "2");
     let kinds = "kinds = [\n  { name = \"photo\", mode = \"link\", owner_types = [\"person\"], fields = [\"scene\"] },\n";
-    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", kinds, 1));
+    let catalog = "\n[[resources.catalogs]]\nname = \"old\"\nfile = \"old/index.json\"\nitems = \"photos[]\"\nowner = \"who\"\n\n[wiki]\n";
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", kinds, 1).replacen("\n[wiki]\n", catalog, 1));
+    fx.write("old/3.png", "3");
+    fx.write("old/index.json", &json!({"photos": [{"path": "old/3.png", "who": "0002"}]}).to_string());
     let token = seogo::perms::issue_room_token(&fx.ws.config().unwrap(), "HR").unwrap();
     let mut s = Stdio1::start_env(&fx, &[("SEOGO_TEST_READ_MS", "3000")]);
     let who = json!({"kind": "photo", "room": "HR", "actor": "tester", "room_token": token});
@@ -1115,4 +1118,8 @@ fn a_folder_of_pictures_is_registered_through_mcp() {
     change.as_object_mut().unwrap().remove("kind");
     assert_eq!(s.call("resource_update", change).unwrap()["ok"], true);
     assert!(s.call("resource_register", with(json!({"path": "media"}))).unwrap_err().contains("give the owner as `id`"));
+    // the owners are in the catalog
+    let v = s.call("resource_register", with(json!({"catalog": "old"}))).unwrap();
+    assert_eq!((&v["registered"], &v["first"]), (&json!(1), &json!(["old/3.png"])), "{v}");
+    assert!(s.call("resource_register", with(json!({"catalog": "old", "path": "media"}))).unwrap_err().contains("give no path"));
 }

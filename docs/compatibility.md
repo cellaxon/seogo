@@ -90,7 +90,7 @@ Added after 0.3.1 (0.3.1 refuses them):
 | `[[resources.catalogs]]` | `seogo.toml` | yes |
 | `where`, `pick` in `resource_list` | MCP tool arguments | n/a |
 | `single`, `fields`, `owner_fields` in `[[resources.kinds]]` | `seogo.toml` | yes |
-| `fields`, `from` in `resource_register`; `ids`, `fields`, `status` in `resource_update` | MCP tool arguments | n/a |
+| `fields`, `catalog` in `resource_register`; `ids`, `fields`, `status` in `resource_update` | MCP tool arguments | n/a |
 | `not_in_bundles` in a `sections` source | `seogo.toml` | yes |
 | `[persona]` | `seogo.toml` | yes |
 | `layout` in `[[bundles]]`, `people`, `max_basics` and `lead_where` in `[[bundles.cases]]` | `seogo.toml` | yes |
