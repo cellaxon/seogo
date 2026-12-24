@@ -1034,7 +1034,12 @@ fn accept_memory(
     if let Some(n) = crate::undo::keep_memory(ws, tool, caller, owner, changes) {
         answer["undo_note"] = json!(n);
     }
-    match crate::saver::answer_first(saver, from, None, crate::saver::Later { tool, caller, targets: vec![owner.into()], files, date, confirm: None, answer }) {
+    match crate::saver::answer_first(
+        saver,
+        from,
+        None,
+        crate::saver::Later { tool, records: false, caller, targets: vec![owner.into()], files, date, confirm: None, answer },
+    ) {
         Ok(answer) => Ok(Some(answer)),
         Err(No::Again | No::Closed(_)) => Ok(None),
         Err(no) => {

@@ -65,6 +65,9 @@ pub enum Entry {
 pub struct Accept {
     /// Number seogo gives every write ([`util::ulid`]).
     pub op: String,
+    /// It is about nodes or resources, whatever its tool is called.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub records: bool,
     pub at: String,
     /// The day the write counts for.
     pub date: String,

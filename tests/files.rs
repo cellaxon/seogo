@@ -631,6 +631,7 @@ fn what_is_answered_and_not_saved_is_shown_and_named() {
     let gone = |path: &str, before: &str| FileOp::Remove { path: path.into(), before: before.into() };
     let write = Accept {
         op: "1".into(),
+        records: false,
         at: seogo::util::now_rfc3339(),
         date: "2026-01-05".into(),
         request: None,

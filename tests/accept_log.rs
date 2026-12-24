@@ -19,6 +19,7 @@ const SHORT: Duration = Duration::from_millis(50);
 fn write(op: &str, files: Vec<FileOp>) -> Accept {
     Accept {
         op: op.into(),
+        records: false,
         at: "2026-01-05T01:02:03.456Z".into(),
         date: "2026-01-05".into(),
         request: Some(Request { id: format!("req-{op}"), hash: "h".into() }),

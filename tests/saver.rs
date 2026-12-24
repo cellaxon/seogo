@@ -40,6 +40,7 @@ fn write(op: &str, files: Vec<FileOp>) -> Accept {
     let r = request(op);
     Accept {
         op: op.into(),
+        records: false,
         // the number is remembered for days from here on
         at: seogo::util::now_rfc3339(),
         date: "2026-01-05".into(),

@@ -688,6 +688,8 @@ pub fn flush_command(ws: &Workspace, stop: bool, accept_loss: bool) -> Result<Va
 /// A tool's write on its way to [`answer_first`].
 pub(crate) struct Later<'a> {
     pub tool: &'a str,
+    /// It is about nodes or resources.
+    pub records: bool,
     pub caller: Option<&'a crate::perms::Caller>,
     pub targets: Vec<String>,
     pub files: Vec<FileOp>,
@@ -710,6 +712,7 @@ pub(crate) fn answer_first(saver: &Saver, from: u64, rest: Option<Rest>, w: Late
     }
     let write = Accept {
         op,
+        records: w.records,
         at: util::now_rfc3339(),
         date: w.date,
         request,
@@ -1859,9 +1862,9 @@ fn open_file<'a>(root: &Path, files: impl Iterator<Item = &'a FileOp>) -> Option
 }
 
 /// A write of a node or a resource: what it may do rests on rules about all of
-/// them.
+/// them. An undo is one when what it undoes was.
 fn is_record(w: &Accept) -> bool {
-    w.tool.starts_with("node_") || w.tool.starts_with("resource_")
+    w.records || w.tool.starts_with("node_") || w.tool.starts_with("resource_")
 }
 
 /// These writes in the order they were answered: so are the lines they add to a
@@ -2046,7 +2049,9 @@ impl<'a> Draft<'a> {
             let mut e = json!({"time": util::now_rfc3339(), "txn": null, "op": w.op, "accepted_at": w.at, "actor": w.actor, "room": w.room, "tool": w.tool, "targets": w.targets, "files": []});
             if let Some(r) = &w.request {
                 e["request_id"] = json!(r.id);
-                e["request_hash"] = json!(r.hash);
+                if !r.hash.is_empty() {
+                    e["request_hash"] = json!(r.hash);
+                }
             }
             let entry = self.entries.len();
             self.entries.push(e);

@@ -432,6 +432,7 @@ fn waiting_writes_stay_on_top_of_reported_changes() {
     let page = |p: &str| ws.snapshot().unwrap().graph.nodes.iter().flat_map(|n| &n.docs).find(|d| d.path == p).map(|d| d.text().to_string());
     let write = |op: &str, path: &str, after: &str| Accept {
         op: op.into(),
+        records: false,
         files: vec![FileOp::Put { path: path.into(), before: std::fs::read_to_string(fx.root().join(path)).ok(), after: after.into() }],
         at: "2026-01-05T01:02:03.456Z".into(),
         date: "2026-01-05".into(),
@@ -505,6 +506,7 @@ fn a_waiting_memory_stays_when_something_else_is_reported() {
     let after = std::fs::read_to_string(&entry).unwrap().replace(&id, new).replace("chess", "go");
     let write = Accept {
         op: "1".into(),
+        records: false,
         at: "2026-01-05T01:02:03.456Z".into(),
         date: "2026-01-05".into(),
         request: None,

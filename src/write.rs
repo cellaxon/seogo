@@ -304,7 +304,7 @@ fn accept_plan(
             all && wiki() || records && record_files(&cfg).any(|r| r == p)
         })
     });
-    let w = crate::saver::Later { tool: o.tool, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code, answer };
+    let w = crate::saver::Later { tool: o.tool, records, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code, answer };
     let from = accept::planned_after();
     accept::made();
     crate::txn::fault::run("planned_later");
@@ -572,12 +572,12 @@ fn record_files(cfg: &Config) -> impl Iterator<Item = &str> {
 
 /// The plan of a node or resource write: it may be answered before it is saved,
 /// and rests on what the event logs and the registry say.
-fn records_plan() -> Plan {
+pub(crate) fn records_plan() -> Plan {
     Plan { later: Some(txn::Later { records: true, ..Default::default() }), ..Default::default() }
 }
 
 /// Add an event. A write that waits adds it to what the file says by then.
-fn add_event(ws: &Workspace, plan: &mut Plan, rel: &str, line: &str) -> Result<(), String> {
+pub(crate) fn add_event(ws: &Workspace, plan: &mut Plan, rel: &str, line: &str) -> Result<(), String> {
     plan.append_line(ws, rel, line)?;
     if let Some(l) = &mut plan.later {
         l.files.push(crate::accept_log::FileOp::Line { path: rel.into(), line: line.into(), replace: Vec::new() });
@@ -901,21 +901,22 @@ pub(crate) fn put_back(ws: &Workspace, plan: &mut Plan, f: &crate::undo::FileRec
 }
 
 /// What undoes a write of nodes or resources, and the gate of that.
-pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, texts: &crate::undo::Texts) -> Result<(Plan, &'static str), String> {
+pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, texts: &crate::undo::Texts) -> Result<(Plan, Vec<&'static str>), String> {
     let cfg = &s.cfg;
     let mut plan = records_plan();
-    let made = r.makes_node();
-    if made {
+    let any_made = r.makes_node();
+    if any_made {
         plan.says.insert("note".into(), json!("what the write made is archived, not deleted; its files stay"));
-    } else {
-        for f in &r.files {
-            put_back(ws, &mut plan, f, texts)?;
-        }
+    }
+    for f in r.files.iter().filter(|f| f.had || !any_made) {
+        put_back(ws, &mut plan, f, texts)?;
     }
     let reason = format!("undo of {}", r.id);
-    let mut gate = if r.group == "resource" { "resource_update" } else { "node_update" };
+    let mut gates = Vec::new();
     let mut wanted = Vec::new();
     for n in &r.nodes {
+        let made = n.before.is_none();
+        let mut gate = if r.group == "resource" { "resource_update" } else { "node_update" };
         // later than the line it undoes, whatever the clock says
         let mut last = n.recorded.clone();
         let mut recorded = || {
@@ -941,7 +942,7 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
             } else {
                 if status != n.after.status {
                     if status == "active" {
-                        free_path(s, &rc.node_type, &n.id)?;
+                        free_path(s, &rc.node_type, n, r)?;
                     }
                     // 0.3.1 and earlier read it the same way
                     e.insert("status".into(), json!(status));
@@ -989,6 +990,7 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
                 add_event(ws, &mut plan, &ev.path, &event_line(&e))?;
             }
         }
+        gates.push(gate);
         wanted.push((n, status, back));
     }
     // the logs are read in the order of their dates and times, and another PC
@@ -1001,7 +1003,11 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
             return Err(format!("cannot undo: {} {} would not be as it was, because of other lines in its log", n.ty, n.id));
         }
     }
-    Ok((plan, gate))
+    if gates.is_empty() {
+        // only documents
+        gates.push("node_update");
+    }
+    Ok((plan, gates))
 }
 
 fn obj_of(v: Value) -> Map<String, Value> {
@@ -1009,10 +1015,14 @@ fn obj_of(v: Value) -> Map<String, Value> {
 }
 
 /// No other resource took the path of this one meanwhile.
-fn free_path(s: &Snapshot, ty: &str, id: &str) -> Result<(), String> {
-    let Some(i) = s.graph.node(ty, id) else { return Ok(()) };
+fn free_path(s: &Snapshot, ty: &str, n: &crate::undo::NodeRec, r: &crate::undo::Record) -> Result<(), String> {
+    let Some(i) = s.graph.node(ty, &n.id) else { return Ok(()) };
     let path = s.graph.nodes[i].get_str("path");
-    match s.graph.of_type(ty).find(|(_, x)| x.id != id && x.get_str("path") == path && x.get_str("status") == "active") {
+    match s.graph.of_type(ty).find(|(_, x)| {
+        // what this undo archives makes room
+        let goes = r.nodes.iter().any(|m| m.id == x.id && m.before.is_none());
+        x.id != n.id && !goes && x.get_str("path") == path && x.get_str("status") == "active"
+    }) {
         Some((_, x)) => Err(format!("cannot undo: {path} is registered again as {}", x.id)),
         None => Ok(()),
     }

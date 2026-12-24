@@ -50,7 +50,8 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   [write-guarantees.md](docs/write-guarantees.md#undoing-a-write).
 - To make that possible seogo keeps the old texts of its writes on this PC, outside the workspace: at most 7 days and 64 MiB. An answer has
   `undo_note` when its write cannot be undone (a purge, a file that is no text or too big, a text that looks like a secret).
-- The answer of every write now has a `request_id`, also when the caller gave none. Before, only `seogo call` and stdio servers added one.
+- The answer of every write now has a `request_id`, also when the caller gave none. Before, only `seogo call` and stdio servers added one. A number that
+  seogo made up is for the undo only: sent as the `request_id` of a request it is refused.
 
 ### The memory search finds similar entries when nothing matches exactly
 

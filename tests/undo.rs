@@ -379,6 +379,29 @@ fn what_was_changed_since_stays() {
     }
 }
 
+/// A log without times is read in the order of its lines: writes and undos have
+/// to be saved in the order they were answered, all of them in one go.
+#[test]
+fn an_undo_that_waits_keeps_its_place_among_the_writes() {
+    let r = room_with(Waits, false, |c| c);
+    let phone = || {
+        let s = r.ws.snapshot().unwrap();
+        s.graph.nodes[s.graph.node("person", "0002").unwrap()].get_str("phone").to_string()
+    };
+    for n in ["1", "2"] {
+        let v = r.once(|ws| person(ws, "node_update", "0002", json!({"phone": n}), json!({})));
+        r.undo(&v["request_id"]);
+    }
+    r.once(|ws| person(ws, "node_update", "0002", json!({"phone": "3"}), json!({})));
+    assert_eq!(phone(), "3");
+    r.flush();
+    let lines = r.fx.read("people.jsonl");
+    let said: Vec<Value> =
+        lines.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|v| v.get("phone").is_some()).map(|v| v["phone"].clone()).collect();
+    assert_eq!(said, [json!("1"), json!(null), json!("2"), json!(null), json!("3")], "{lines}");
+    assert_eq!(phone(), "3");
+}
+
 fn tools_filter() -> seogo::memory::ListFilter {
     seogo::memory::ListFilter { status: Some("all".into()), ..Default::default() }
 }
@@ -424,10 +447,13 @@ impl Room {
         self.saver.as_ref().unwrap().flush(&self.ws, PATIENCE);
     }
 
+    fn state(&self, of: &str) -> std::path::PathBuf {
+        common::isolate_state().join("state").join(of).join(seogo::server::instance_key(self.fx.root()))
+    }
+
     /// What the records of this workspace hold.
     fn kept(&self) -> String {
-        let d = common::isolate_state().join("state/undo").join(seogo::server::instance_key(self.fx.root()));
-        let all = std::fs::read_dir(&d).into_iter().flatten().map(|e| std::fs::read(e.unwrap().path()).unwrap());
+        let all = std::fs::read_dir(self.state("undo")).into_iter().flatten().map(|e| std::fs::read(e.unwrap().path()).unwrap());
         all.map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
     }
 }
@@ -485,6 +511,27 @@ fn a_purge_takes_the_kept_texts_with_it() {
     }
     refused(&r, &p["request_id"], "for good");
     r.undo(&page["request_id"]);
+}
+
+/// Also when nobody has removed its record yet.
+#[test]
+fn a_write_older_than_a_week_is_not_undone() {
+    let r = room(AtOnce);
+    let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&common::hr())));
+    let aged = |days: u64| {
+        for e in std::fs::read_dir(r.state("undo")).unwrap() {
+            let f = std::fs::File::options().write(true).open(e.unwrap().path()).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 86_400 + 60)).unwrap();
+        }
+    };
+    aged(7);
+    let e = r.try_undo(&v["request_id"]).unwrap_err();
+    assert!(e.contains("older than 7 days") && e.contains("nothing was changed"), "{e}");
+    assert!(undo::needs(&r.ws, v["request_id"].as_str().unwrap()).is_err());
+    assert_eq!(r.recent(), Vec::<Value>::new());
+    aged(6);
+    assert_eq!(r.recent().len(), 1);
+    r.undo(&v["request_id"]);
 }
 
 #[test]
@@ -623,6 +670,59 @@ fn every_answer_to_a_write_has_its_number() {
     let (_, look) = call("wiki_page_update", json!({"id": "Beta", "text": "# Beta\n\nNew.\n", "dry_run": true}));
     let (bad, e) = call("wiki_page_update", json!({"id": "Nobody", "text": "New."}));
     assert!(look["request_id"].is_null() && bad && e["request_id"].is_null(), "{look} {e}");
+}
+
+/// Nobody can send a request again with a number that comes with the answer: it
+/// costs no file, and is no number for another request.
+#[test]
+fn a_number_made_by_seogo_is_only_for_the_undo() {
+    let r = room(AtOnce);
+    let call = |tool: &str, args: Value| {
+        let (bad, text) = seogo::server::call_tool(Workspace::open(r.fx.root(), None).unwrap(), tool, hr(&r.fx, args)).unwrap();
+        (bad, serde_json::from_str::<Value>(&text).unwrap())
+    };
+    let numbers = || std::fs::read_dir(r.state("requests")).into_iter().flatten().count();
+    let (_, v) = call("wiki_page_update", json!({"id": "Beta", "text": "# Beta\n\nNew.\n"}));
+    assert!(v["ok"] == true && numbers() == 0, "{v}");
+    let audit = r.fx.read(&r.ws.config().unwrap().write.audit_log);
+    let last: Value = serde_json::from_str(audit.lines().last().unwrap()).unwrap();
+    assert!(last["request_id"] == v["request_id"] && last.get("request_hash").is_none(), "{last}");
+    // sent as the number of a request, the same one or another
+    for text in ["New.", "Newer."] {
+        let (bad, e) = call("wiki_page_update", json!({"id": "Beta", "text": format!("# Beta\n\n{text}\n"), "request_id": v["request_id"]}));
+        assert!(bad && e["error"]["code"] == "request_id_reused", "{e}");
+    }
+    let (bad, u) = call("workspace_undo", json!({"id": v["request_id"]}));
+    assert!(!bad && u["ok"] == true, "{u}");
+    let (_, v) = call("wiki_page_update", json!({"id": "Beta", "text": "# Beta\n\nNew.\n", "request_id": "chosen-by-me"}));
+    assert!(v["request_id"] == "chosen-by-me" && numbers() > 0, "{v}");
+}
+
+/// The code tells whether to read, to list or to give up.
+#[test]
+fn a_refused_undo_has_a_code_and_the_way_out() {
+    let fx = common::fixture();
+    let list = ok(&fx, "workspace_undo", hr(&fx, json!({})));
+    assert!(list["count"] == 0 && list["note"].as_str().unwrap().contains("last 7 days"), "{list}");
+    let page = |text: &str| ok(&fx, "wiki_page_update", hr(&fx, json!({"id": "Beta", "text": format!("# Beta\n\n{text}\n")})));
+    let undo = |v: &Value| no(&fx, "workspace_undo", hr(&fx, json!({"id": v["request_id"]})));
+    let first = page("One.");
+    let second = page("Two.");
+    let list = ok(&fx, "workspace_undo", hr(&fx, json!({})));
+    assert!(list["note"].as_str().unwrap().contains("ask the user before"), "{list}");
+    let e = undo(&first);
+    assert!(e["code"] == "conflict" && e["hint"].as_str().unwrap().contains("ask the user before"), "{e}");
+    let u = ok(&fx, "workspace_undo", hr(&fx, json!({"id": second["request_id"]})));
+    assert_eq!(u["ok"], true, "{u}");
+    let e = undo(&second);
+    assert!(e["code"] == "unavailable" || e["code"] == "conflict", "{e}");
+    let e = undo(&json!({"request_id": "01JAAAAAAAAAAAAAAAAAAAAAAA"}));
+    assert!(e["code"] == "not_found" && e["hint"].as_str().unwrap().contains("without id lists"), "{e}");
+    // a move has a tool of its own to go back with
+    let m = ok(&fx, "wiki_page_move", hr(&fx, json!({"id": "Beta", "slug": "bee"})));
+    fx.write("wiki/pages/bee.md", &format!("{}By hand.\n", fx.read("wiki/pages/bee.md")));
+    let e = undo(&m);
+    assert!(e["code"] == "conflict" && e["message"].as_str().unwrap().contains("wiki_page_move can move the page back"), "{e}");
 }
 
 /// The write needed no approval, but what undoes it does; and the other way round.

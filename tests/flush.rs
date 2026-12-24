@@ -49,6 +49,7 @@ fn answered(fx: &common::Fx, paths: &[&str]) -> Arc<Saver> {
     for p in paths {
         let w = Accept {
             op: seogo::util::ulid(),
+            records: false,
             at: seogo::util::now_rfc3339(),
             date: "2026-01-05".into(),
             request: None,

@@ -27,9 +27,11 @@ pub fn call(ws: Workspace, tool: &str, mut args: Map<String, Value>, id: Option<
             return Err("--request-id differs from request_id in --json".into());
         }
     }
+    let mut made = false;
     let looks = args.get("dry_run") == Some(&json!(true)) || server::only_shows(tool, &args);
     if writes && Seogo::writes(tool).is_some() && !looks && args.get("request_id").is_none_or(Value::is_null) {
         args.insert("request_id".into(), json!(requests::new_id()));
+        made = true;
     }
     if !direct {
         match client::call(&ws, tool, &args, Caller::Command, wait)? {
@@ -47,6 +49,10 @@ pub fn call(ws: Workspace, tool: &str, mut args: Map<String, Value>, id: Option<
             }
             Reach::Refused { why, .. } | Reach::Silent { why, .. } => eprintln!("seogo: no answer from the server ({why}); reading the files directly"),
         }
+    }
+    // only the error of a server that does not answer names a number made here
+    if made {
+        args.remove("request_id");
     }
     server::call_tool(ws, tool, Value::Object(args))
 }

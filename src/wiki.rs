@@ -1322,7 +1322,7 @@ pub(crate) fn undo_plan(
     rec: &crate::undo::Record,
     texts: &crate::undo::Texts,
     by: &Caller,
-) -> Result<(Plan, &'static str), String> {
+) -> Result<(Plan, Vec<&'static str>), String> {
     let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
     let moved = rec.moved();
     let gone = rec.files.iter().any(|f| f.after.is_none());
@@ -1371,7 +1371,7 @@ pub(crate) fn undo_plan(
     regenerate_index(s, &w, &mut plan, ws, &shown, &hidden)?;
     log_line(&mut plan, ws, &s.cfg, by, "undo", (&title, &path), &format!(" ({} {})", rec.tool, rec.id))?;
     plan.later.get_or_insert_default().all |= moved.is_some();
-    Ok((plan, gate))
+    Ok((plan, vec![gate]))
 }
 
 /// Ingest a raw source (text) into raw_dir and create a summary page stub.
@@ -1442,6 +1442,6 @@ pub fn history(ws: &Workspace, key: &str) -> Result<Value, String> {
     out.reverse();
     let n = &s.graph.nodes[i];
     Ok(
-        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| d.page.sha256()), "paths": paths, "changes_by_seogo": out, "note": "edits made outside seogo are in git history (git log --follow for a moved page)"}),
+        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| d.page.sha256()), "paths": paths, "changes_by_seogo": out, "note": "no texts are here. workspace_undo takes a write of the last 7 days back; edits made outside seogo are in git history (git log --follow for a moved page)"}),
     )
 }

@@ -668,6 +668,14 @@ pub fn error_json(message: &str) -> String {
     let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
     let (code, hint) = if message.starts_with(crate::accept::NOT_ACCEPTED) {
         ("not_accepted", "this try writes nothing, now or later: send the same request again, with the same request_id")
+    } else if message.starts_with("cannot undo") {
+        if message.contains(crate::undo::AGAIN) {
+            ("conflict", crate::undo::LATER)
+        } else if message.contains("not found among") {
+            ("not_found", "workspace_undo without id lists the last writes of this room with their numbers")
+        } else {
+            ("unavailable", "the message says why; write the right content with the usual tool. The same undo is refused again")
+        }
     } else if message.starts_with(crate::requests::REUSED) {
         ("request_id_reused", "use a new request_id for a new write; to repeat a write, send exactly the same arguments")
     } else if has(&["not approved yet", "approval "]) {
@@ -1326,7 +1334,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Undo one write of any tool with a new write: texts and values go back, what it made is archived. Refused, and nothing changed, when somebody changed the same thing since. Without id: the last writes of this room and whether each can be undone. An undo can be undone too.",
+        description = "Undo one write of any tool with a new write: texts and values go back, what it made is archived. Refused, and nothing changed, when somebody changed the same thing since. Without id (room, room_token and actor are needed): the last writes of this room and whether each can be undone. An undo can be undone too.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     fn workspace_undo(&self, Parameters(r): Parameters<UndoReq>) -> Result<String, String> {
@@ -1783,11 +1791,22 @@ impl Seogo {
         if only_shows(&request.name, args) || args.get("dry_run") == Some(&Value::Bool(true)) || request.name == crate::saver::FLUSH {
             return run(request);
         }
-        // every answer has a number: it is the one to undo the write with
-        if args.get("request_id").is_none_or(Value::is_null) {
-            args.insert("request_id".into(), json!(crate::requests::new_id()));
-        }
-        let Some(id) = args.get("request_id").and_then(Value::as_str) else { return run(request) };
+        let Some(id) = args.get("request_id").and_then(Value::as_str) else {
+            // every answer has a number: it is the one to undo the write with
+            let own = crate::requests::Own::new();
+            let mut r = run(request);
+            if let Ok(CallToolResponse::Complete(res)) = &mut r
+                && res.is_error != Some(true)
+                && let Some(Ok(mut v)) = res.content.first().and_then(|c| c.as_text()).map(|t| serde_json::from_str::<Value>(&t.text))
+                && v.is_object()
+                // nothing was written yet
+                && v.get("confirmation_required").is_none()
+            {
+                v["request_id"] = json!(own.0);
+                res.content = vec![ContentBlock::text(v.to_string())];
+            }
+            return r;
+        };
         match Request::new(id, &request.name, args).and_then(|r| start(&self.ws, &r)) {
             Err(e) if request.name == crate::undo::TOOL && e.starts_with(crate::requests::REUSED) => {
                 Ok(tool_error(&format!("{e}. The number of the write to undo goes in `id`; request_id is a new number for the undo")))
@@ -2214,6 +2233,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     // outside changes are applied in the background (falls back to a check
     // on every call where folders cannot be watched)
     crate::watch::start(&ws, log.clone());
+    crate::undo::sweep_from_now_on();
     crate::page::let_go_when_idle(&ws);
     let last_lines = log.clone();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;

@@ -28,7 +28,6 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// The tool.
@@ -43,6 +42,8 @@ pub fn only_shows(tool: &str, id: Option<&Value>) -> bool {
 const KEEP_DAYS: u64 = 7;
 /// Most bytes of all records of a workspace; the oldest go first.
 const MOST: u64 = 64 << 20;
+/// After so many new bytes the folder is looked through, and so much room is made.
+const BATCH: u64 = MOST / 8;
 /// Longest text that is kept, and most bytes of all texts of one write.
 const MOST_TEXT: usize = 1 << 20;
 const MOST_TEXTS: usize = 4 << 20;
@@ -73,6 +74,9 @@ pub(crate) struct Record {
     pub files: Vec<FileRec>,
     pub nodes: Vec<NodeRec>,
     pub memory: Vec<MemRec>,
+    /// seogo made the number up: the caller did not know it before the answer.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    own: bool,
     /// The write this one undid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undoes: Option<String>,
@@ -144,8 +148,10 @@ fn put(root: &Path, r: &Record, texts: &Texts) -> Result<(), String> {
     b.create(&d).map_err(|e| format!("{}: {e}", util::display_path(&d)))?;
     let line = |v: serde_json::Result<String>| v.map_err(|e| e.to_string());
     let data = format!("{}\n{}\n", line(serde_json::to_string(r))?, line(serde_json::to_string(texts))?);
-    prune(&d, data.len() as u64);
-    perms::write_private(&file_of(root, &r.id), data.as_bytes())
+    perms::write_private(&file_of(root, &r.id), data.as_bytes())?;
+    written(&d, data.len() as u64);
+    sweep();
+    Ok(())
 }
 
 fn head(line: &str) -> Option<Record> {
@@ -164,57 +170,158 @@ fn read_head(p: &Path) -> Option<Record> {
 
 fn no_record(id: &str) -> String {
     format!(
-        "cannot undo {id}: not found among the writes of this PC. Either it changed nothing, or it is older than {KEEP_DAYS} days, or it was made on another PC, or its record was removed to save space; nothing was changed. {TOOL} without `id` lists the writes of this room"
+        "cannot undo {id}: not found among the writes of this PC. Either it changed nothing, or it is older than {KEEP_DAYS} days, or it was made on another PC or by hand, or its record was removed to save space or lost in a power failure; nothing was changed. {TOOL} without `id` lists the writes of this room"
     )
 }
 
+fn damaged(id: &str) -> String {
+    format!("cannot undo {id}: its record is damaged; nothing was changed")
+}
+
+/// The record of a write, unless it is too old: nobody may have removed it yet.
+fn record_of(root: &Path, id: &str) -> Result<PathBuf, String> {
+    let p = file_of(root, id);
+    std::fs::metadata(&p).ok().filter(|m| !old(m)).map(|_| p).ok_or_else(|| no_record(id))
+}
+
+/// This number was made up by seogo for a write that has a record: whoever sends
+/// it has the answer of that write.
+pub(crate) fn is_own_number(root: &Path, id: &str) -> bool {
+    record_of(root, id).ok().and_then(|p| read_head(&p)).is_some_and(|r| r.id == id && r.own)
+}
+
 fn load(root: &Path, id: &str) -> Result<(Record, Texts), String> {
-    let text = std::fs::read_to_string(file_of(root, id)).map_err(|_| no_record(id))?;
+    let text = std::fs::read_to_string(record_of(root, id)?).map_err(|_| damaged(id))?;
     let mut lines = text.lines();
     let r = lines.next().and_then(head).filter(|r| r.id == id);
     let texts = lines.next().and_then(|l| serde_json::from_str(l).ok());
     match (r, texts) {
         (Some(r), Some(t)) => Ok((r, t)),
-        _ => Err(format!("cannot undo {id}: its record is damaged; nothing was changed")),
+        _ => Err(damaged(id)),
     }
 }
 
-/// The files of the records, the newest first: (path, age, bytes).
-fn all(dir: &Path) -> Vec<(PathBuf, Duration, u64)> {
-    let mut out: Vec<_> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let m = e.metadata().ok().filter(|m| m.is_file())?;
-            // the mark of prune is no record; what a killed process left is old one day
-            (e.file_name() != "pruned").then(|| (e.path(), m.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default(), m.len()))
-        })
-        .collect();
-    out.sort_by_key(|(_, age, _)| *age);
-    out
+/// What a file in the folder is, by its name. Nothing else is ever read or removed.
+#[derive(PartialEq)]
+enum Kind {
+    Record,
+    /// What a process that was killed while it wrote a record left.
+    Rest,
 }
 
-/// Remove old records and those over the limit in size: once an hour, and after
-/// every few megabytes.
-fn prune(dir: &Path, more: u64) {
-    static SINCE: AtomicU64 = AtomicU64::new(0);
-    let mark = dir.join("pruned");
-    let fresh = std::fs::metadata(&mark).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a < Duration::from_secs(3600));
-    if SINCE.fetch_add(more, Ordering::Relaxed) + more < MOST / 8 && fresh {
+fn is_hex(s: &str, n: usize) -> bool {
+    s.len() == n && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn kind(name: &str) -> Option<Kind> {
+    if name.strip_suffix(".json").is_some_and(|n| is_hex(n, 32)) {
+        return Some(Kind::Record);
+    }
+    // perms::write_private
+    let (n, random) = name.strip_prefix('.')?.strip_suffix(".seogo-tmp")?.split_once(".json.")?;
+    (is_hex(n, 32) && is_hex(random, 16)).then_some(Kind::Rest)
+}
+
+fn age(m: &std::fs::Metadata) -> Duration {
+    m.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default()
+}
+
+fn old(m: &std::fs::Metadata) -> bool {
+    age(m) > Duration::from_secs(KEEP_DAYS * 86_400)
+}
+
+/// The plain files of one kind: (path, its data).
+fn files(dir: &Path, of: Kind) -> impl Iterator<Item = (PathBuf, std::fs::Metadata)> {
+    let all = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    all.filter(move |e| e.file_name().to_str().and_then(kind).as_ref() == Some(&of))
+        // of the entry itself: a link is no file
+        .filter_map(|e| Some((e.path(), e.metadata().ok().filter(|m| m.is_file())?)))
+}
+
+/// The records, the newest first: (path, too old, bytes).
+fn all(dir: &Path) -> Vec<(PathBuf, bool, u64)> {
+    let mut out: Vec<_> = files(dir, Kind::Record).collect();
+    out.sort_by_key(|(_, m)| std::cmp::Reverse(m.modified().ok()));
+    out.into_iter().map(|(p, m)| (p, old(&m), m.len())).collect()
+}
+
+/// How much was written since the folder was looked through: the length of this
+/// file in KiB. Commands are processes of their own, so none of them can count.
+const SINCE: &str = "since";
+
+/// A record was written. Keeps the folder within its limits.
+fn written(dir: &Path, bytes: u64) {
+    use std::io::Write as _;
+    let since = dir.join(SINCE);
+    let add = || -> std::io::Result<u64> {
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&since)?;
+        f.write_all(&vec![b'.'; (bytes / 1024 + 1) as usize])?;
+        Ok(f.metadata()?.len())
+    };
+    // where it cannot be counted, look every time
+    if add().is_ok_and(|kib| kib * 1024 < BATCH) {
         return;
     }
-    SINCE.store(0, Ordering::Relaxed);
-    let _ = std::fs::write(&mark, b"");
-    prune_to(dir, MOST - MOST / 8);
+    let _ = std::fs::write(&since, b"");
+    clean(dir, MOST - 2 * BATCH);
 }
 
-fn prune_to(dir: &Path, most: u64) {
-    let mut bytes = 0;
-    for (p, age, len) in all(dir) {
-        bytes += len;
-        if bytes > most || age > Duration::from_secs(KEEP_DAYS * 86_400) {
+/// Remove the records that are too old, the oldest over `most` bytes, and what
+/// killed processes left.
+fn clean(dir: &Path, most: u64) {
+    let mut sum = 0;
+    for (p, old, len) in all(dir) {
+        sum += len;
+        if old || sum > most {
             let _ = std::fs::remove_file(p);
+        }
+    }
+    for (p, m) in files(dir, Kind::Rest) {
+        if age(&m) > Duration::from_secs(86_400) {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Its time is that of the last [`sweep`] on this PC.
+const SWEPT: &str = "swept";
+
+/// Once a day: [`clean`] for every workspace, also one that is not there any
+/// more. Every new record asks for it, and a server does without any write.
+fn sweep() {
+    sweep_in(&crate::server::state_dir().join("undo"));
+}
+
+/// A server starts: old records go also when nobody writes.
+pub(crate) fn sweep_from_now_on() {
+    static ONE: std::sync::Once = std::sync::Once::new();
+    ONE.call_once(|| {
+        let forever = || loop {
+            sweep();
+            std::thread::sleep(Duration::from_secs(3600));
+        };
+        let _ = std::thread::Builder::new().name("undo-sweep".into()).spawn(forever);
+    });
+}
+
+fn sweep_in(undo: &Path) {
+    let folder = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+    let mark = undo.join(SWEPT);
+    let last = std::fs::metadata(&mark).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    if !folder(undo) || last.is_some_and(|t| t < Duration::from_secs(86_400)) {
+        return;
+    }
+    let _ = std::fs::write(&mark, b"");
+    for e in std::fs::read_dir(undo).into_iter().flatten().flatten() {
+        let d = e.path();
+        if !e.file_name().to_str().is_some_and(|n| is_hex(n, 16)) || !folder(&d) {
+            continue;
+        }
+        clean(&d, MOST - 2 * BATCH);
+        // nothing is left but the count
+        if std::fs::read_dir(&d).is_ok_and(|mut r| r.all(|e| e.is_ok_and(|e| e.file_name() == SINCE))) {
+            let _ = std::fs::remove_file(d.join(SINCE));
+            let _ = std::fs::remove_dir(&d);
         }
     }
 }
@@ -261,8 +368,9 @@ fn group_of(gate: &str) -> &'static str {
 }
 
 fn start(tool: &str, caller: Option<&Caller>, group: &str) -> Option<Record> {
-    let (id, _) = requests::current()?;
+    let (id, hash) = requests::current()?;
     Some(Record {
+        own: hash.is_empty(),
         v: 1,
         id,
         at: util::now_rfc3339(),
@@ -296,7 +404,8 @@ fn end(ws: &Workspace, mut r: Record, texts: &Texts) -> Option<String> {
 }
 
 /// The nodes and resources whose logs get a line, and which keys it names.
-fn lines<'a>(cfg: &'a Config, plan: &Plan) -> Vec<(&'a str, String, Option<String>, Vec<String>)> {
+#[allow(clippy::type_complexity)]
+fn lines<'a>(cfg: &'a Config, plan: &Plan) -> Result<Vec<(&'a str, String, Option<String>, Vec<String>)>, String> {
     let mut out: Vec<(&str, String, Option<String>, Vec<String>)> = Vec::new();
     // one write may add two lines for the same node: the later one counts
     let mut add = |ty: &'a str, id: String, recorded: Option<String>, keys: Vec<String>| match out.iter_mut().find(|n| n.0 == ty && n.1 == id) {
@@ -309,18 +418,25 @@ fn lines<'a>(cfg: &'a Config, plan: &Plan) -> Vec<(&'a str, String, Option<Strin
     };
     for f in plan.later.iter().flat_map(|l| &l.files) {
         let FileOp::Line { path, line, .. } = f else { continue };
-        let Ok(Value::Object(o)) = serde_json::from_str::<Value>(line) else { continue };
-        let keys = |not: &dyn Fn(&str) -> bool| o.keys().filter(|k| !not(k)).cloned().collect::<Vec<_>>();
-        if let Some(rc) = cfg.resources.as_ref().filter(|r| r.registry == *path) {
-            let own = |k: &str| ["date", "recorded", "op", "id", "status"].contains(&k);
-            add(rc.node_type.as_str(), value_str(&o["id"]), o.get("recorded").map(value_str), keys(&own));
+        let registry = cfg.resources.as_ref().filter(|r| r.registry == *path);
+        let logs = || {
+            let events =
+                |t: &'a crate::config::TypeDef| t.sources.iter().filter_map(move |s| if let SourceDef::Events(e) = s { Some((t, &**e)) } else { None });
+            cfg.types.iter().flat_map(events).filter(|(_, e)| e.path == *path)
+        };
+        // the log of the wiki
+        if registry.is_none() && logs().next().is_none() {
+            continue;
         }
-        for t in &cfg.types {
-            for s in &t.sources {
-                let SourceDef::Events(ev) = s else { continue };
-                if ev.path != *path {
-                    continue;
-                }
+        for l in line.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(Value::Object(o)) = serde_json::from_str::<Value>(l) else { return Err(format!("a line it added to {path} cannot be read")) };
+            let keys = |not: &dyn Fn(&str) -> bool| o.keys().filter(|k| !not(k)).cloned().collect::<Vec<_>>();
+            let id = |k: &str| o.get(k).map(value_str).filter(|s| !s.is_empty()).ok_or_else(|| format!("a line it added to {path} names nobody"));
+            if let Some(rc) = registry {
+                let own = |k: &str| ["date", "recorded", "op", "id", "status"].contains(&k);
+                add(rc.node_type.as_str(), id("id")?, o.get("recorded").map(value_str), keys(&own));
+            }
+            for (t, ev) in logs() {
                 let own = |k: &str| {
                     k == ev.op
                         || k == ev.key
@@ -328,11 +444,11 @@ fn lines<'a>(cfg: &'a Config, plan: &Plan) -> Vec<(&'a str, String, Option<Strin
                         || [&ev.order, &ev.event_id, &ev.recorded].into_iter().flatten().any(|x| x == k)
                 };
                 let recorded = ev.recorded.as_ref().and_then(|f| o.get(f)).map(value_str);
-                add(t.name.as_str(), o.get(&ev.key).map(value_str).unwrap_or_default(), recorded, keys(&own));
+                add(t.name.as_str(), id(&ev.key)?, recorded, keys(&own));
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// The field with the status of a type.
@@ -393,7 +509,7 @@ pub(crate) fn keep(
 
 fn tell(r: &mut Record, texts: &mut Texts, cfg: &Config, plan: &Plan, after: Option<&Snapshot>) -> Result<(), String> {
     let base = accept::base();
-    for (ty, id, recorded, mut keys) in lines(cfg, plan) {
+    for (ty, id, recorded, mut keys) in lines(cfg, plan)? {
         let (Some(b), Some(a)) = (&base, after) else { return Err("the state before it is not known".into()) };
         cleared_with(b, ty, &id, &mut keys);
         let Some(after) = state(a, ty, &id, &keys) else { return Err(format!("{ty} {id} is not there after it")) };
@@ -406,10 +522,8 @@ fn tell(r: &mut Record, texts: &mut Texts, cfg: &Config, plan: &Plan, after: Opt
         return Err("it only wrote the wiki's index or log again".into());
     }
     // what a new node or resource has in its folder stays there
-    if r.group != "wiki" && r.makes_node() {
-        return Ok(());
-    }
-    for f in plan.changed().into_iter().filter(|f| !plan.derived.contains(&f.rel)) {
+    let stays = |f: &&txn::FileChange| r.makes_node() && f.before.is_none();
+    for f in plan.changed().into_iter().filter(|f| !plan.derived.contains(&f.rel) && !stays(f)) {
         for (t, before) in [(&f.before, true), (&f.after, false)] {
             let Some(t) = t else { continue };
             let t = std::str::from_utf8(t).map_err(|_| format!("{} is no text file", f.rel))?;
@@ -460,7 +574,8 @@ pub(crate) fn keep_memory(ws: &Workspace, tool: &str, caller: Option<&Caller>, o
 /// What a write did, in one line and without the texts.
 fn what(r: &Record) -> String {
     let mut out = Vec::new();
-    for n in &r.nodes {
+    let more = |all: usize, what: &str| (all > 3).then(|| format!("{} more {what}", all - 3));
+    for n in r.nodes.iter().take(3) {
         let name = format!("{} {}", n.ty, n.id);
         let Some(b) = &n.before else {
             out.push(format!("new {name}"));
@@ -473,6 +588,7 @@ fn what(r: &Record) -> String {
         said.extend(b.fields.iter().filter(|(k, v)| n.after.fields.get(*k) != Some(*v)).map(|(k, _)| k.clone()));
         out.push(format!("{name}: {}", if said.is_empty() { "a new line in its log".into() } else { said.join(", ") }));
     }
+    out.extend(more(r.nodes.len(), "node(s)"));
     match r.moved() {
         Some((from, to)) => {
             out.push(format!("moved {from} to {to}"));
@@ -492,9 +608,7 @@ fn what(r: &Record) -> String {
                 }
             };
             out.extend(r.files.iter().take(3).map(|f| format!("{} {}", verb(f), f.path)));
-            if r.files.len() > 3 {
-                out.push(format!("{} more file(s)", r.files.len() - 3));
-            }
+            out.extend(more(r.files.len(), "file(s)"));
         }
     }
     for m in &r.memory {
@@ -512,7 +626,7 @@ fn what(r: &Record) -> String {
 }
 
 impl Record {
-    /// It made the node or the resource.
+    /// It made a node or a resource, maybe besides others it changed.
     pub fn makes_node(&self) -> bool {
         self.nodes.iter().any(|n| n.before.is_none())
     }
@@ -529,6 +643,13 @@ impl Record {
 }
 
 // ------------------------------------------------------------------ undoing
+
+/// Something is not as the write left it. Its record is older than the write
+/// itself: a kill in between leaves a record of nothing.
+pub(crate) const AGAIN: &str = "was changed again after it, or it was never finished";
+
+/// What to do about it, for the list and the error.
+pub(crate) const LATER: &str = "a write that was changed again can go back only after the later changes are undone, the newest first. Those may be somebody else's work: ask the user before you undo them or write over them";
 
 /// The write is not in the files: someone else changed the same lines first.
 fn kept_aside(root: &Path, id: &str) -> bool {
@@ -557,14 +678,16 @@ fn blocked(ws: &Workspace, r: &Record) -> Result<Option<String>, String> {
     }
     let instead = if r.makes_node() {
         if r.group == "resource" { "; resource_delete archives it" } else { "; node_end archives it" }
-    } else if r.group == "wiki" && r.moved().is_none() && r.files.iter().any(|f| !f.had) {
+    } else if r.moved().is_some() {
+        "; wiki_page_move can move the page back"
+    } else if r.group == "wiki" && r.files.iter().any(|f| !f.had) {
         "; wiki_page_archive archives it"
     } else {
         ""
     };
     for f in &r.files {
         if accept::read(ws, &f.path)?.as_deref().map(hash) != f.after {
-            return Ok(Some(format!("{} was changed again after it{instead}", f.path)));
+            return Ok(Some(format!("{} {AGAIN}{instead}", f.path)));
         }
     }
     let s = ws.snapshot()?;
@@ -573,14 +696,14 @@ fn blocked(ws: &Workspace, r: &Record) -> Result<Option<String>, String> {
         let Some(now) = state(&s, &n.ty, &n.id, &keys) else { return Ok(Some(format!("{} {} is not there any more", n.ty, n.id))) };
         let field = keys.iter().find(|k| now.fields[*k] != n.after.fields[*k]);
         if let Some(k) = field.map(String::as_str).or((now.status != n.after.status).then_some("status")) {
-            return Ok(Some(format!("{k} of {} {} was changed again after it{instead}", n.ty, n.id)));
+            return Ok(Some(format!("{k} of {} {} {AGAIN}{instead}", n.ty, n.id)));
         }
     }
     if !r.memory.is_empty() {
         let svc = ws.memory()?.ok_or("no [memory] store configured")?;
         for m in &r.memory {
             if !svc.backend.get(&m.after.id)?.is_some_and(|now| same_entry(&now, &m.after)) {
-                return Ok(Some(format!("memory {} was changed again after it", m.after.id)));
+                return Ok(Some(format!("memory {} {AGAIN}", m.after.id)));
             }
         }
     }
@@ -589,7 +712,7 @@ fn blocked(ws: &Workspace, r: &Record) -> Result<Option<String>, String> {
 
 /// What a caller has to be allowed to write to undo this: (group, type).
 pub fn needs(ws: &Workspace, id: &str) -> Result<Vec<(String, Option<String>)>, String> {
-    let r = read_head(&file_of(&ws.root, id)).filter(|r| r.id == id).ok_or_else(|| no_record(id))?;
+    let r = read_head(&record_of(&ws.root, id)?).filter(|r| r.id == id).ok_or_else(|| damaged(id))?;
     Ok(r.needs())
 }
 
@@ -607,14 +730,18 @@ pub fn recent(ws: &Workspace, room: &str, may: impl Fn(&str, Option<&str>) -> bo
     let mut known: HashMap<(String, Option<String>), bool> = HashMap::new();
     let mut undone: HashMap<String, String> = HashMap::new();
     let mut found = Vec::new();
-    for (p, age, _) in all(&folder(&ws.root)).into_iter().take(LOOKED) {
-        let Some(r) = read_head(&p).filter(|_| age <= Duration::from_secs(KEEP_DAYS * 86_400)) else { continue };
+    for (p, _, _) in all(&folder(&ws.root)).into_iter().take_while(|(_, old, _)| !old).take(LOOKED) {
+        let Some(r) = read_head(&p) else { continue };
         if let Some(u) = &r.undoes {
             // whoever did it
             undone.entry(u.clone()).or_insert_with(|| r.id.clone());
         }
         if r.room == room && r.needs().into_iter().all(|(g, t)| *known.entry((g.clone(), t.clone())).or_insert_with(|| may(&g, t.as_deref()))) {
             found.push(r);
+            // the undo of a write is newer than it
+            if found.len() > SHOWN {
+                break;
+            }
         }
     }
     let more = found.len() > SHOWN;
@@ -622,7 +749,7 @@ pub fn recent(ws: &Workspace, room: &str, may: impl Fn(&str, Option<&str>) -> bo
     found.sort_by(|a, b| b.at.cmp(&a.at));
     found.truncate(SHOWN);
     accept::op_on_all(ws, || {
-        let mut writes = Vec::new();
+        let (mut writes, mut again) = (Vec::new(), false);
         for r in &found {
             let mut v = json!({"id": r.id, "at": r.at, "actor": r.actor, "tool": r.tool, "what": r.what});
             let why = blocked(ws, r)?;
@@ -630,12 +757,23 @@ pub fn recent(ws: &Workspace, room: &str, may: impl Fn(&str, Option<&str>) -> bo
             if let Some(why) = why {
                 v["why_not"] = match undone.get(&r.id) {
                     Some(by) => json!(format!("it is undone already; to do it again, undo {by}")),
-                    None => json!(why),
+                    None => {
+                        again |= why.contains(AGAIN);
+                        json!(why)
+                    }
                 };
             }
             writes.push(v);
         }
+        let writes_none = writes.is_empty();
         let mut v = json!({"count": writes.len(), "writes": writes, "next": format!("nothing was changed. {TOOL} with `id` undoes one of them; each number is the request_id of that write")});
+        if writes_none {
+            v["note"] = json!(format!(
+                "no write of this room is on record on this PC for the last {KEEP_DAYS} days. seogo has no older texts: tell the user, and ask for the right text"
+            ));
+        } else if again {
+            v["note"] = json!(LATER);
+        }
         if more {
             v["more"] = json!(format!("only the last {SHOWN}; an older one can be undone by its number"));
         }
@@ -683,7 +821,8 @@ pub fn undo(ws: &Workspace, id: &str, o: &WriteOpts) -> Result<Value, String> {
         };
         plan.says.insert("undone".into(), json!({"id": id, "tool": r.tool, "what": r.what}));
         // the approval the write needed, or else that of what is done now
-        let gate = if perms::needs_confirm(cfg, &r.gate) { r.gate.as_str() } else { back };
+        let gates = || std::iter::once(r.gate.as_str()).chain(back.iter().copied());
+        let gate = gates().find(|g| perms::needs_confirm(cfg, g)).unwrap_or(back[0]);
         let targets: Vec<String> = r.targets.iter().rev().cloned().collect();
         let wo = crate::write::Opts { caller: o.caller, tool: TOOL, dry_run: o.dry_run, confirm: o.confirm, date: None };
         crate::write::finish(ws, cfg, plan, &wo, gate, targets, None)
@@ -694,24 +833,181 @@ pub fn undo(ws: &Workspace, id: &str, o: &WriteOpts) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    const RECORD: &str = "0123456789abcdef0123456789abcdef.json";
+
+    /// A file of so many bytes that was written so many days ago.
+    fn aged(p: &Path, len: usize, days: u64) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, vec![b'x'; len]).unwrap();
+        let t = std::time::SystemTime::now() - Duration::from_secs(days * 86_400 + 60);
+        std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    fn names(d: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(d).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    }
+
     #[test]
     fn old_and_too_many_records_go_and_nothing_else() {
         let d = tempfile::tempdir().unwrap();
-        let file = |name: &str, len: usize, days: u64| {
-            let p = d.path().join(name);
-            std::fs::write(&p, vec![b'x'; len]).unwrap();
-            let t = std::time::SystemTime::now() - Duration::from_secs(days * 86_400 + 60);
-            std::fs::File::options().write(true).open(&p).unwrap().set_modified(t).unwrap();
+        let of = |c: char| format!("{}.json", c.to_string().repeat(32));
+        for (n, len, days) in [(of('a'), 100, 0), (of('b'), 100, 2), (of('c'), 100, 6), (of('d'), 1, 8)] {
+            aged(&d.path().join(n), len, days);
+        }
+        let rest = |r: &str| format!(".{}.{r}.seogo-tmp", of('a'));
+        let others = ["notes.json", "README.md", ".x.json.0123456789abcdef.seogo-tmp", "since"];
+        for n in others {
+            aged(&d.path().join(n), 1000, 30);
+        }
+        aged(&d.path().join(rest("0123456789abcdef")), 10, 2);
+        aged(&d.path().join(rest("fedcba9876543210")), 10, 0);
+        clean(d.path(), 250);
+        let mut want: Vec<String> = others.iter().map(|s| s.to_string()).chain([of('a'), of('b'), rest("fedcba9876543210")]).collect();
+        want.sort();
+        assert_eq!(names(d.path()), want);
+        assert_eq!(all(d.path()).len(), 2, "a rest is no record");
+    }
+
+    /// The folders of all workspaces, also of one that is gone; nothing beside them.
+    #[test]
+    fn a_sweep_empties_the_folders_of_every_workspace() {
+        let d = tempfile::tempdir().unwrap();
+        let undo = d.path().join("undo");
+        let put = |folder: &str, name: &str, days: u64| aged(&undo.join(folder).join(name), 10, days);
+        put("0000000000000001", RECORD, 8);
+        put("0000000000000001", SINCE, 8);
+        put("0000000000000002", RECORD, 8);
+        put("0000000000000002", "mine.txt", 8);
+        put("0000000000000003", RECORD, 1);
+        put("somebody", RECORD, 8);
+        aged(&undo.join(RECORD), 10, 8);
+        aged(&d.path().join("requests/0000000000000001").join(RECORD), 10, 8);
+        aged(&d.path().join("away").join(RECORD), 10, 8);
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(d.path().join("away"), undo.join("0000000000000004")).unwrap();
+        sweep_in(&undo);
+        assert!(!undo.join("0000000000000001").exists());
+        assert_eq!(names(&undo.join("0000000000000002")), ["mine.txt"]);
+        for p in [undo.join("0000000000000003"), undo.join("somebody"), undo.clone(), d.path().join("requests/0000000000000001"), d.path().join("away")] {
+            assert!(p.join(RECORD).is_file(), "{p:?}");
+        }
+        sweep_in(&d.path().join("nothing"));
+        // once a day
+        put("0000000000000003", RECORD, 8);
+        sweep_in(&undo);
+        assert!(undo.join("0000000000000003").exists());
+        aged(&undo.join(SWEPT), 0, 1);
+        sweep_in(&undo);
+        assert!(!undo.join("0000000000000003").exists());
+    }
+
+    /// Every record is written by a process of its own, as `seogo call` does.
+    #[test]
+    fn the_limit_holds_for_many_processes() {
+        let d = tempfile::tempdir().unwrap();
+        let mut most = 0;
+        for i in 0..90u32 {
+            let p = d.path().join(format!("{i:032x}.json"));
+            std::fs::File::create(&p).unwrap().set_len(1 << 20).unwrap();
+            written(d.path(), 1 << 20);
+            most = most.max(all(d.path()).iter().map(|f| f.2).sum::<u64>());
+        }
+        assert!((40 << 20..=MOST).contains(&most), "{most}");
+    }
+
+    /// A write as the photos of a person make it: new resources and the old one
+    /// archived, in one plan, and all lines in one piece or one by one.
+    #[test]
+    fn a_write_that_makes_some_and_changes_others_goes_back_whole() {
+        use crate::write::{Opts, RegisterArgs, add_event, finish, records_plan, resource_register};
+        for (later, one_piece) in [(false, false), (true, false), (true, true)] {
+            let d = tempfile::tempdir().unwrap();
+            crate::local::isolate_state(d.path().join("pc"));
+            let root = d.path().join("ws");
+            std::fs::create_dir_all(root.join("photos")).unwrap();
+            for n in 0..9 {
+                std::fs::write(root.join(format!("photos/{n}.png")), [0x89, 0xff, n]).unwrap();
+            }
+            std::fs::write(root.join("notes.txt"), "Old.\n").unwrap();
+            let cfg = r#"schema_version = 1
+[[types]]
+name = "person"
+label = "{id}"
+[[types.sources]]
+kind = "inline"
+records = [{ id = "ada" }]
+[resources]
+registry = "resources.jsonl"
+kinds = [{ name = "avatar", mode = "link", owner_types = ["person"] }]
+[write]
+enabled = true
+"#;
+            std::fs::write(root.join("seogo.toml"), cfg).unwrap();
+            let ws = std::sync::Arc::new(Workspace::open(&root, None).unwrap());
+            let hour = Duration::from_secs(3600);
+            let saver = later.then(|| saver::Saver::start(&ws, saver::Settings { quiet: hour, max_delay: hour, dir: None }, true).unwrap());
+            let c = Caller { role: "member".into(), room: "r".into(), actor: "t".into() };
+            let o = |tool| Opts { caller: &c, tool, dry_run: false, confirm: None, date: None };
+            let first = RegisterArgs { owner: "ada", kind: "avatar", path: Some("photos/0.png"), source: None, description: "0" };
+            let old = resource_register(&ws, &first, &o("resource_register")).unwrap()["id"].as_str().unwrap().to_string();
+            let active = || -> Vec<String> {
+                let v = crate::write::resource_list(&ws, None, None, None).unwrap();
+                let mut v: Vec<String> = v["resources"].as_array().unwrap().iter().map(|r| value_str(&r["path"])).collect();
+                v.sort();
+                v
+            };
+            let own = requests::Own::new();
+            let id = own.0.clone();
+            accept::op_on_all(&ws, || {
+                let s = ws.snapshot()?;
+                crate::write::current_records(&ws, &s.cfg)?;
+                let mut plan = records_plan();
+                let mut lines = Vec::new();
+                for n in 1..6 {
+                    lines.push(json!({"date": util::today(0), "recorded": util::now_rfc3339(), "op": "register", "id": format!("r-{n}"), "owner": "ada", "owner_type": "person", "kind": "avatar", "path": format!("photos/{n}.png"), "mode": "link"}).to_string());
+                }
+                lines.push(json!({"date": util::today(0), "recorded": util::now_rfc3339(), "op": "archive", "id": old, "reason": "a new one"}).to_string());
+                let lines = if one_piece { vec![lines.join("\n")] } else { lines };
+                for l in &lines {
+                    add_event(&ws, &mut plan, "resources.jsonl", l)?;
+                }
+                plan.put(&*ws, "notes.txt", Some(b"New.\n".to_vec()))?;
+                finish(&ws, &s.cfg, plan, &o("resource_register"), "resource_register", vec![old.clone()], None)
+            })
+            .unwrap();
+            drop(own);
+            let after: Vec<String> = (1..6).map(|n| format!("photos/{n}.png")).collect();
+            assert_eq!(active(), after);
+            let notes = || String::from_utf8(accept::read(&ws, "notes.txt").unwrap().unwrap()).unwrap();
+            assert_eq!(notes(), "New.\n");
+            let w = WriteOpts { caller: &c, dry_run: false, confirm: None };
+            for (want, id) in [(vec!["photos/0.png".to_string()], id.clone()), (after.clone(), String::new())] {
+                let id = if id.is_empty() { recent(&ws, "r", |_, _| true).unwrap()["writes"][0]["id"].as_str().unwrap().to_string() } else { id };
+                let own = requests::Own::new();
+                let v = undo(&ws, &id, &w).unwrap();
+                assert!(v["undone"]["what"].as_str().unwrap().contains("3 more node(s)"), "{v}");
+                drop(own);
+                assert_eq!(active(), want);
+                assert_eq!(notes(), if want.len() == 1 { "Old.\n" } else { "New.\n" });
+                if let Some(s) = &saver {
+                    assert_eq!(s.flush(&ws, saver::PATIENCE)["ok"], true);
+                    assert_eq!(active(), want);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_read_is_said() {
+        let cfg: Config = toml::from_str("schema_version = 1\n[resources]\nregistry = \"r.jsonl\"\nkinds = []\n").unwrap();
+        let plan = |line: &str| Plan {
+            later: Some(txn::Later { files: vec![FileOp::Line { path: "r.jsonl".into(), line: line.into(), replace: vec![] }], ..Default::default() }),
+            ..Default::default()
         };
-        file("new.json", 100, 0);
-        file("two.json", 100, 2);
-        file("six.json", 100, 6);
-        file("old.json", 1, 8);
-        file("pruned", 1000, 30);
-        prune_to(d.path(), 250);
-        let mut left: Vec<String> = std::fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        left.sort();
-        assert_eq!(left, ["new.json", "pruned", "two.json"]);
+        assert_eq!(lines(&cfg, &plan("{\"id\": \"a\"}\n{\"id\": \"b\"}")).unwrap().len(), 2);
+        assert!(lines(&cfg, &plan("{\"id\": \"a\"}\nnonsense")).is_err() && lines(&cfg, &plan("{\"op\": \"x\"}")).is_err());
     }
 
     #[test]

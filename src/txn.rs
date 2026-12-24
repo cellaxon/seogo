@@ -1696,7 +1696,9 @@ fn append_audits(root: &Path, audit_log: &str, entries: &[Value], lasting: bool)
             && entry["rolled_back"] != true
         {
             entry["request_id"] = json!(id);
-            entry["request_hash"] = json!(hash);
+            if !hash.is_empty() {
+                entry["request_hash"] = json!(hash);
+            }
         }
         text.push_str(&format!("{entry}\n"));
     }

@@ -281,9 +281,17 @@ finished even when that request ends with `not_accepted`.
 ## One write per request number
 
 Every write tool takes an optional `request_id`: 8 to 128 letters, digits,
-`-`, `_`, `.` or `:`, chosen by the caller. When none is given seogo makes one
-up (`seogo call` and `seogo memory add` too, `--request-id`). The answer of
-every write shows it; `workspace_undo` takes it ([below](#undoing-a-write)).
+`-`, `_`, `.` or `:`, chosen by the caller (`--request-id` of `seogo call` and
+`seogo memory add`). The answer of every write shows it; `workspace_undo` takes
+it ([below](#undoing-a-write)).
+
+When none is given seogo makes one up. The caller learns it from the answer, so
+there is nothing to send again: such a number is only for `workspace_undo`, is
+not remembered as below, and as a `request_id` it is refused
+(`request_id_reused`). Where the answer of a server can get lost on the way
+(`seogo call`, a stdio server that hands the write on), the number is sent along
+and remembered, and the error `no_answer` names it. `seogo memory add` does the
+same: an entry it queues keeps its number.
 
 - **Same number, same request:** written once. Later tries get the first
   answer with `"repeated": true`. This holds across restarts, for a server
@@ -326,7 +334,8 @@ same owner, date and text.
 
 `workspace_undo` with `id` (the `request_id` in the answer of a write) undoes that write with a new one. The new write goes
 the same way as any other: dry run, approval, checks, audit log, and the answer before or after saving. It has a number of its own, so it can be undone too.
-Without `id` the tool changes nothing and lists the last 20 writes of the room: what each changed, in one line without the texts, and whether it can be undone.
+Without `id` the tool changes nothing and lists the last 20 writes of the room: what each changed, in one line, and whether it can be undone.
+The line has no texts, except the first 50 characters of a memory entry.
 
 | the write | undoing it |
 |---|---|
@@ -341,6 +350,8 @@ Without `id` the tool changes nothing and lists the last 20 writes of the room: 
 - **Nothing that was changed since is overwritten.** Each file must have the text and each field the value that the write gave
   it, whoever changed it, in the answered writes or in the files. Else the undo is refused with the reason. Another field of
   the same node does not matter. A write that changed several files is undone as a whole or not at all.
+- **The error says what to do:** `conflict` when something was changed since (the later changes can be undone first, the newest first, when the user wants that), `not_found` when there is no
+  record of the write, else `unavailable` with the reason. The same undo is refused again. `wiki_page_move` can move a page back whose move cannot be undone.
 - **Permission:** the caller needs what the write itself needed (group and node type), also for a write of another room. An approval is
   needed when the write needed one, or when what undoes it does (`node_end` for a new node).
 - **A write that waits** stays in the accept log; the undo is answered after it, and both are saved in that order. A write that was **kept
@@ -350,10 +361,12 @@ Without `id` the tool changes nothing and lists the last 20 writes of the room: 
   old or new text looks like a secret. The answer of such a write says so at once in `undo_note`; the write itself counts.
   Later the undo is refused for a write that is older than 7 days, was made on another PC or by hand, or was made before the update to 0.4.0.
 - **Where the old texts are:** in `undo/<workspace>/` of the state folder (like the request numbers), only on the PC that made the write, readable only by this
-  user on Linux and macOS, never in the workspace, in git or in a mirror. They are removed after 7 days, and the oldest first
-  when all of them take more than 64 MiB. That touches neither the accept log nor the request numbers. A purge removes the kept texts of
-  its files. When a text cannot be kept (a full disk), the write counts all the same and `undo_note` says it.
-- A power failure or a kill right after the answer can lose the record, not the write. Then the undo says that it does not know the write.
+  user on Linux and macOS, never in the workspace, in git or in a mirror. The oldest are removed when all of them take more
+  than 64 MiB. After 7 days an undo is refused, and the record is removed within a day while a server runs or writes are made on this PC, also when the
+  workspace itself is gone. seogo removes only files with the names it gives, and only there. That touches neither the accept log nor the request numbers. A purge removes the kept texts of
+  its files; a purge by 0.3.1 or on another PC does not, so the text can stay in a record for up to 7 days. When a text cannot be kept (a full disk), the write counts all the same and `undo_note` says it.
+- A power failure right after the answer can lose or damage the record, not the write. Then the undo says so and changes nothing. A kill
+  loses no record of an answered write. A memory write that was killed before its answer may be made and have no record.
 
 ## What you can rely on
 
