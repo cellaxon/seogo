@@ -259,9 +259,22 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     if let Some(root) = workspace_of(&sp) {
         crate::accept_place::none_wait(&root)?;
     }
+    // changes that a server answered and did not write before it was ended are
+    // entries as well
+    let left = |f: fn(&Path) -> Result<(), String>| -> Result<(), String> {
+        for (_, path) in [(&fk, &fp), (&tk, &tp)].into_iter().filter(|(kind, _)| *kind == "sqlite") {
+            f(path).map_err(|e| format!("changes of a server that ended early: {e}; nothing changed"))?;
+        }
+        Ok(())
+    };
+    left(memory::sqlite_mem::check_left)?;
+    if !dry_run {
+        left(memory::sqlite_mem::write_left)?;
+    }
+    let read = |b: &dyn memory::Backend| if dry_run && b.kind() == "sqlite" { b.accepted() } else { b.all_checked() };
     // every entry of both stores must read: a file that does not parse would
     // otherwise be left out and, on the target, deleted
-    let (items, bad) = src.all_checked()?;
+    let (items, bad) = read(&*src)?;
     if !bad.is_empty() {
         return Err(format!("source {from} has entries that could not be read ({}); nothing changed", bad.join("; ")));
     }
@@ -269,7 +282,7 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     if let Some(m) = items.iter().find(|m| !ids.insert(m.id.as_str())) {
         return Err(format!("source {from} has the id {} more than once; nothing changed", m.id));
     }
-    let (current, bad) = dst.all_checked()?;
+    let (current, bad) = read(&*dst)?;
     if !bad.is_empty() {
         return Err(format!("target {to} has entries that could not be read ({}); nothing changed", bad.join("; ")));
     }

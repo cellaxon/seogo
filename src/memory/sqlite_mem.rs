@@ -346,6 +346,33 @@ fn recover_pending(path: &Path, file: &mut Connection) -> Result<u64, String> {
     Ok(n)
 }
 
+/// Whether the pending files of a store that no server holds can be written to
+/// it as they are. An error names the first that cannot.
+pub(crate) fn check_left(path: &Path) -> Result<(), String> {
+    for (p, _) in pending_files(path) {
+        let bytes = std::fs::read(&p).map_err(|x| format!("{}: {x}", p.display()))?;
+        let text = String::from_utf8_lossy(&bytes);
+        // a last line that was cut short belongs to a write that was not answered
+        let whole = text.rfind('\n').map_or("", |i| &text[..i]);
+        if let Some(i) = whole.lines().position(|l| !l.trim().is_empty() && serde_json::from_str::<MemoryItem>(l).is_err()) {
+            return Err(format!("{}: line {} could not be read", p.display(), i + 1));
+        }
+    }
+    Ok(())
+}
+
+/// Write what an ended server left into the file ([`check_left`] first).
+pub(crate) fn write_left(path: &Path) -> Result<(), String> {
+    if pending_files(path).is_empty() {
+        return Ok(());
+    }
+    recover_pending(path, &mut sq::open_file(path)?)?;
+    match pending_files(path).first() {
+        Some((p, _)) => Err(format!("{} could not be written to the store", p.display())),
+        None => Ok(()),
+    }
+}
+
 static INSTANCE: AtomicU64 = AtomicU64::new(0);
 
 impl MemSqliteStore {

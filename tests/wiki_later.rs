@@ -731,6 +731,47 @@ fn a_page_somebody_deleted_or_made_first_is_theirs() {
     assert_eq!(fx.read("wiki/pages/beta.md"), "# Beta\n\nNew.\n");
 }
 
+/// The index is a page somebody may have written: before seogo came, or while a
+/// write waits. Saving does not replace it either.
+#[test]
+fn an_index_that_a_person_wrote_stays_when_writes_are_saved() {
+    for before in [true, false] {
+        let fx = common::fixture();
+        let mine = "# Welcome\n\nRead [Alpha](pages/alpha.md) first.\n";
+        if before {
+            fx.write("wiki/index.md", mine);
+        }
+        let (ws, s) = open(fx.root(), true);
+        let s = s.unwrap();
+        let c = common::hr();
+        let page = |title: &str| wiki::page_create(&ws, title, "Text.", None, &o(&c)).unwrap();
+        let told = |r: &Value| r["notice"].as_str().is_some_and(|n| n.contains("wiki/index.md was not made by seogo"));
+        let r = page("Zeta");
+        assert!(r["status"] == "accepted" && told(&r) == before, "{before} {r}");
+        if !before {
+            ws.snapshot().unwrap();
+            assert!(ws.read_file("wiki/index.md").unwrap().is_some_and(|t| String::from_utf8(t).unwrap().contains("zeta.md")));
+            fx.write("wiki/index.md", mine);
+        }
+        let f = s.flush(&ws, PATIENCE);
+        assert_eq!((&f["ok"], &f["saved"], &f["conflicts"]), (&json!(true), &json!(1), &json!(0)), "{f}");
+        assert!(fx.read("wiki/index.md") == mine && fx.read("wiki/pages/zeta.md").contains("Text."), "{before}");
+        assert_eq!(ws.read_file("wiki/index.md").unwrap().unwrap(), mine.as_bytes(), "{before}");
+
+        // its links follow a page that moves, as in any other page
+        let v = wiki::page_move(&ws, "Alpha", &PageMove { slug: Some("first"), ..Default::default() }, &o(&c)).unwrap();
+        assert!(told(&v), "{v}");
+        assert_eq!(s.flush(&ws, PATIENCE)["conflicts"], 0);
+        assert_eq!(fx.read("wiki/index.md"), mine.replace("alpha.md", "first.md"), "{before}");
+        // without the file seogo makes it again
+        std::fs::remove_file(fx.root().join("wiki/index.md")).unwrap();
+        ws.invalidate();
+        assert!(!told(&page("Eta")));
+        s.flush(&ws, PATIENCE);
+        assert!(fx.read("wiki/index.md").contains("(pages/eta.md)") && fx.read("wiki/index.md").contains("(pages/zeta.md)"));
+    }
+}
+
 /// Everybody who should know of a conflict is told.
 #[test]
 fn a_conflict_is_told() {

@@ -1561,8 +1561,11 @@ impl Saver {
         }
         pages.extend(plan.files.iter().map(|(p, (_, after))| (p.clone(), after.clone())));
         let Some((index, text)) = crate::wiki::index_with(&s, w, &pages)? else { return Ok(()) };
-        let text = txn::as_text(plan.file(&index)?.clone(), &text);
-        plan.change(of, &index, Some(text))?;
+        let now = plan.file(&index)?.clone();
+        // a person may have put a page there since the write was answered
+        if !crate::wiki::not_made(&index, now.clone()) {
+            plan.change(of, &index, Some(txn::as_text(now, &text)))?;
+        }
         if !others.is_empty() {
             // the graph has them from now on, and need not be told again
             ws.note_write(crate::store::Written { files: others, ..Default::default() });

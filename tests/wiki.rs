@@ -694,3 +694,35 @@ fn log_lines_say_when_and_who() {
     assert!(!lint["contradiction_candidates"].to_string().contains("log.md"), "{lint}");
     assert!(!lint["broken_links"].to_string().contains("log.md"), "{lint}");
 }
+
+/// The index is a page somebody may have written before seogo came. It is not
+/// replaced by a list; the answer and `check` say so.
+#[test]
+fn an_index_that_a_person_wrote_stays() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let o = wiki::WriteOpts { caller: &c, dry_run: false, confirm: None };
+    let mine = "# Welcome\n\nRead [Alpha](pages/alpha.md) first.\n";
+    fx.write("wiki/index.md", mine);
+    let warned = || seogo::tools::check(&fx.ws).unwrap()["warnings"].to_string().contains("wiki/index.md was not made by seogo");
+    let r = wiki::page_create(&fx.ws, "Zeta", "# Another\n\nText.", None, &o).unwrap();
+    assert_eq!(fx.read("wiki/index.md"), mine);
+    let n = r["notice"].as_str().unwrap();
+    assert!(n.contains("wiki/index.md was not made by seogo") && n.contains("its own H1"), "{r}");
+    assert!(warned());
+    // its links follow a page that moves, as in any other page
+    wiki::page_move(&fx.ws, "Alpha", &wiki::PageMove { slug: Some("first"), ..Default::default() }, &o).unwrap();
+    assert_eq!(fx.read("wiki/index.md"), mine.replace("alpha.md", "first.md"));
+    // without a file, or with an empty one, seogo makes it
+    for empty in [true, false] {
+        if empty {
+            fx.write("wiki/index.md", "\n")
+        } else {
+            std::fs::remove_file(fx.root().join("wiki/index.md")).unwrap()
+        }
+        fx.ws.invalidate();
+        let r = wiki::page_create(&fx.ws, if empty { "Delta" } else { "Epsilon" }, "Text.", None, &o).unwrap();
+        assert!(r["notice"].is_null() && fx.read("wiki/index.md").contains("(pages/gamma.md)"), "{r}");
+    }
+    assert!(!warned());
+}

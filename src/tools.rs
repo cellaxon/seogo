@@ -761,6 +761,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(members.iter().cloned());
     warnings.extend(omits);
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(ws, w)));
+    let index = s.cfg.wiki.as_ref().and_then(|w| w.index.as_ref());
+    warnings.extend(index.filter(|i| crate::wiki::by_hand(ws, i)).map(|i| crate::wiki::by_hand_note(i)));
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
     let unlisted = unlisted_rules(&ws.root, &s.cfg, g);
     warnings.extend(unlisted.iter().cloned());
