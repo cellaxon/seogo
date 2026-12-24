@@ -2743,9 +2743,6 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
     let exe = exe.to_string_lossy();
     let root = ws.root.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let name = crate::util::task_name(&ws.root);
-    // plist values are XML text; systemd needs quoted arguments and `%%` for `%`
-    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let unit_arg = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let install = sub == "install";
     if !install && sub != "uninstall" {
         return Err("service install|uninstall".into());
@@ -2764,29 +2761,9 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
         } else {
             println!("Stop-ScheduledTask -TaskName '{name}' -ErrorAction SilentlyContinue\nUnregister-ScheduledTask -TaskName '{name}' -Confirm:$false");
         }
-    } else if cfg!(target_os = "macos") {
-        let plist = format!("~/Library/LaunchAgents/dev.seogo.{name}.plist");
-        if install {
-            println!(
-                "cat > {plist} <<'EOF'\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>dev.seogo.{name}</string>\n  <key>ProgramArguments</key><array><string>{}</string><string>--workspace</string><string>{}</string><string>serve</string><string>--http</string></array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n</dict></plist>\nEOF\nlaunchctl load {plist}",
-                xml(&exe),
-                xml(&root)
-            );
-        } else {
-            println!("launchctl unload {plist} && rm {plist}");
-        }
     } else {
-        let unit = format!("~/.config/systemd/user/{name}.service");
-        if install {
-            println!(
-                "mkdir -p ~/.config/systemd/user && cat > {unit} <<'EOF'\n[Unit]\nDescription=seogo MCP server ({})\n\n[Service]\nExecStart={} --workspace {} serve --http\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\nEOF\nsystemctl --user daemon-reload && systemctl --user enable --now {name}",
-                root.replace('%', "%%"),
-                unit_arg(&exe),
-                unit_arg(&root)
-            );
-        } else {
-            println!("systemctl --user disable --now {name} && rm {unit}");
-        }
+        let unit = crate::service::Unit { name, exe: exe.to_string(), workspace: root, env: crate::service::folders() };
+        println!("{}", crate::service::by_hand(&unit, install)?);
     }
     Ok(())
 }

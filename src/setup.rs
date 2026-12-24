@@ -1022,18 +1022,63 @@ fn autostart(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     }
 }
 
-/// Start the server now: the logon task runs only at the next login.
-fn server_action(ws: &Workspace, cfg: &Config, v: &Vars, apply: bool, actions: &mut Vec<Value>) {
-    if autostart(v).is_none() {
-        return;
-    }
+/// Start the server now: at the next login it starts by itself.
+fn server_action(ws: &Workspace, cfg: &Config, start: &[String], apply: bool, actions: &mut Vec<Value>) {
     let on = match crate::server::running(ws) {
         crate::server::Running::No => crate::service::seen(&ws.root).filter(|s| s.reading()).map(|_| "it is starting: it reads the folder"),
         _ => Some("running"),
     };
-    let start: Vec<String> = ["schtasks", "/Run", "/TN", &v.task].iter().map(|a| a.to_string()).collect();
     let detail = on.map_or_else(|| format!("start it now: {}", start.join(" ")), String::from);
-    act(actions, apply, "server", on.is_none(), detail, &mut || start_server(ws, cfg, &start, Default::default()));
+    act(actions, apply, "server", on.is_none(), detail, &mut || start_server(ws, cfg, start, Default::default()));
+}
+
+/// Why the server cannot start here: another program has its port. Looked at
+/// before anything is registered, or it would fail again at every login.
+fn port_problem(ws: &Workspace, cfg: &Config) -> Option<String> {
+    let ours = !matches!(crate::server::running(ws), crate::server::Running::No) || answers(cfg).is_some();
+    if ours { None } else { crate::service::port_taken(ws, cfg.server.port) }
+}
+
+/// Linux and macOS: the file that starts the server at login. Gives the command
+/// that starts it now; None: that is for the person to do.
+fn unit_action(ws: &Workspace, v: &Vars, apply: bool, actions: &mut Vec<Value>) -> Option<Vec<String>> {
+    use crate::service::There;
+    let unit = crate::service::Unit { name: v.task.clone(), exe: v.exe.clone(), workspace: v.workspace.clone(), env: crate::service::folders() };
+    let look = |argv: &[String]| match run(&ws.root, argv, &[])? {
+        (0, out) => Ok(out),
+        (code, out) => Err(format!("{} exited {code}: {out}", argv[0])),
+    };
+    let r = match crate::service::registration(&unit, &look) {
+        Ok(r) => r,
+        Err(why) => {
+            let how =
+                "run `seogo serve --http` in another window of this folder and leave it open; `seogo service install` prints what would start it at login";
+            actions.push(json!({"step": "autostart", "status": "manual", "detail": format!("{why}: {how}")}));
+            return None;
+        }
+    };
+    let file = crate::util::display_path(&r.file);
+    let commands: Vec<String> = r.commands.iter().map(|c| c.join(" ")).collect();
+    let mut a = match r.there() {
+        There::All => json!({"step": "autostart", "status": "ok", "detail": format!("registered: {file}")}),
+        There::Other(diff) => {
+            json!({"step": "autostart", "status": "ok", "detail": format!("{file} is not what seogo would write; it is kept as it is"), "diff": diff})
+        }
+        there if !apply => {
+            let write = if there == There::Nothing { format!("write {file} and run the commands") } else { format!("{file} is there; run the commands") };
+            json!({"step": "autostart", "status": "would", "detail": format!("{write}; {}", r.note), "file": file, "text": r.text, "commands": commands})
+        }
+        _ => match r.write().and_then(|()| run_all(&ws.root, &r.commands, &[])) {
+            Ok(_) => json!({"step": "autostart", "status": "done", "detail": format!("registered: {file}; {}", r.note), "commands": commands}),
+            Err(e) => json!({"step": "autostart", "status": "failed", "detail": e, "commands": commands}),
+        },
+    };
+    let failed = a["status"] == "failed";
+    if failed {
+        a["file"] = json!(file);
+    }
+    actions.push(a);
+    (!failed).then_some(r.start)
 }
 
 /// The server of this workspace, when it answers.
@@ -1484,7 +1529,10 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     }
     let v = Vars::of(ws, &cfg, &setup);
     if setup.server.autostart && autostart(&v).is_none() {
-        items.push(item("autostart", "info", "see `seogo service install` for this OS"));
+        items.push(match crate::service::registered(&v.task) {
+            Some(f) => item("autostart", "ok", format!("registered: {}", crate::util::display_path(&f))),
+            None => item("autostart", "info", "not registered on this PC; `seogo setup` shows what it would do, `seogo setup --apply` does it"),
+        });
     }
     let state = load_state(&ws.root);
     match all_cmd_steps(&setup, &v) {
@@ -2093,15 +2141,18 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
             &mut || crate::perms::issue_room_token(cfg, r).map(|_| "created (value not shown)".into()),
         );
     }
-    if setup.server.autostart && autostart(&v).is_none() {
-        actions.push(
-            json!({"step": "autostart", "status": "manual", "detail": "run the commands that `seogo service install` prints; they also start the server now"}),
-        );
+    let taken = if setup.server.autostart { port_problem(ws, cfg) } else { None };
+    // what starts the server now, once it is registered
+    let mut start = None;
+    if let Some(why) = &taken {
+        actions.push(json!({"step": "server port", "status": "failed", "detail": format!("{why}. Until then nothing is registered")}));
+    } else if setup.server.autostart {
+        start = if cfg!(windows) { Some(["schtasks", "/Run", "/TN", &v.task].map(String::from).to_vec()) } else { unit_action(ws, &v, apply, &mut actions) };
     }
     // commands: shown in the plan, run only with --apply
     let mut state = load_state(&ws.root);
     let mut state_changed = false;
-    for mut s in all_cmd_steps(setup, &v)? {
+    for mut s in all_cmd_steps(setup, &v)?.into_iter().filter(|s| taken.is_none() || s.step != "autostart") {
         let rec = if recheck { None } else { s.recorded(&state) };
         match rec {
             Some((st, at)) if st == "ok" || st == "done" => {
@@ -2132,8 +2183,8 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
         save_state(&ws.root, &state)?;
     }
     // after the step that registers its task
-    if setup.server.autostart {
-        server_action(ws, cfg, &v, apply, &mut actions);
+    if let Some(start) = &start {
+        server_action(ws, cfg, start, apply, &mut actions);
     }
     // after the server: its address is what the client gets
     if let Some(c) = conn {

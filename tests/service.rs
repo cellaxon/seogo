@@ -162,3 +162,102 @@ fn a_server_ends_while_a_client_listens() {
     let seen = service::seen(fx.root()).unwrap();
     assert!(!seen.alive && seen.says["state"] == "stopped" && seen.says["error"] == serde_json::Value::Null, "{seen:?}");
 }
+
+fn unit() -> service::Unit {
+    service::Unit {
+        name: "seogo-team-abc123".into(),
+        exe: "/opt/my tools/seogo".into(),
+        workspace: "/srv/teams/50% $HOME \"team\" <a&b>".into(),
+        env: vec![("SEOGO_STATE_DIR".into(), "/var/$x 100%".into())],
+    }
+}
+
+/// What systemd and launchd get, letter for letter: a path is never read as
+/// something else than a path. (`$` is a variable only in the command line.)
+#[test]
+fn the_files_that_start_the_server_at_login() {
+    let u = unit();
+    assert_eq!(
+        u.systemd().unwrap(),
+        r#"[Unit]
+Description=seogo MCP server (/srv/teams/50%% $HOME "team" <a&b>)
+
+[Service]
+Environment="SEOGO_STATE_DIR=/var/$x 100%%"
+ExecStart="/opt/my tools/seogo" --workspace "/srv/teams/50%% $$HOME \"team\" <a&b>" serve --http
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+"#
+    );
+    assert_eq!(
+        u.launchd().unwrap(),
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>dev.seogo.seogo-team-abc123</string>
+  <key>ProgramArguments</key><array><string>/opt/my tools/seogo</string><string>--workspace</string><string>/srv/teams/50% $HOME "team" &lt;a&amp;b&gt;</string><string>serve</string><string>--http</string></array>
+  <key>EnvironmentVariables</key><dict><key>SEOGO_STATE_DIR</key><string>/var/$x 100%</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+</dict></plist>
+"#
+    );
+    // a line break in a path would be a line of its own
+    for bad in [
+        service::Unit { workspace: "/a\nExecStartPre=/bin/false".into(), ..unit() },
+        service::Unit { env: vec![("XDG_CONFIG_HOME".into(), "/a\nb".into())], ..unit() },
+    ] {
+        assert!(bad.systemd().is_err() && bad.launchd().is_err());
+    }
+}
+
+/// A file somebody wrote or changed is kept; the commands are those for this user only.
+#[test]
+fn a_unit_that_is_there_is_kept() {
+    use service::{Registration, There};
+    let d = tempfile::tempdir().unwrap();
+    let r = Registration::systemd(&unit(), &d.path().join("user")).unwrap();
+    assert!(r.commands.iter().chain([&r.start]).all(|c| c[..2] == ["systemctl", "--user"]), "{r:?}");
+    assert_eq!(r.there(), There::Nothing);
+    r.write().unwrap();
+    assert_eq!((std::fs::read_to_string(&r.file).unwrap(), r.there()), (r.text.clone(), There::NotEnabled));
+    // the link systemd makes
+    let link = d.path().join("user/default.target.wants/seogo-team-abc123.service");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::fs::write(link, "").unwrap();
+    assert_eq!(r.there(), There::All);
+    let changed = r.text.replace("on-failure", "always");
+    std::fs::write(&r.file, &changed).unwrap();
+    assert!(matches!(r.there(), There::Other(d) if d.contains("-Restart=always") && d.contains("+Restart=on-failure")), "{:?}", r.there());
+    assert!(r.write().is_err());
+    assert_eq!(std::fs::read_to_string(&r.file).unwrap(), changed);
+
+    let mac = Registration::launchd(&unit(), d.path(), "501").unwrap();
+    assert_eq!(mac.start, ["launchctl", "kickstart", "gui/501/dev.seogo.seogo-team-abc123"]);
+    assert_eq!(mac.commands.len(), 1);
+    assert_eq!(mac.commands[0][..3], ["launchctl", "bootstrap", "gui/501"]);
+    assert!(mac.commands[0][3].ends_with("dev.seogo.seogo-team-abc123.plist") && mac.note.contains("not tested"));
+    mac.write().unwrap();
+    assert_eq!(mac.there(), There::All);
+}
+
+/// When the port is taken nothing is registered: it would fail at every login.
+#[test]
+fn a_taken_port_is_found_before_anything_is_registered() {
+    let fx = common::fixture();
+    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = other.local_addr().unwrap().port();
+    let cfg = std::fs::read_to_string(fx.root().join("seogo.toml")).unwrap();
+    fx.write("seogo.toml", &cfg.replace("\nport = 47821\n", &format!("\nport = {port}\n")));
+    fx.write(".seogo/setup.toml", &format!("schema_version = 1\n[server]\nport = {port}\nautostart = true\n"));
+    let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    for apply in [false, true] {
+        let v = seogo::setup::setup(&ws, apply).unwrap();
+        let steps: Vec<&str> = v["actions"].as_array().unwrap().iter().filter_map(|a| a["step"].as_str()).collect();
+        assert!(v["ok"] == false && steps.contains(&"server port") && !steps.contains(&"autostart") && !steps.contains(&"server"), "{v}");
+        let why = v["actions"].as_array().unwrap().iter().find(|a| a["step"] == "server port").unwrap()["detail"].as_str().unwrap();
+        assert!(why.contains(&port.to_string()) && why.contains("another program") && why.contains("setup.toml"), "{why}");
+    }
+}

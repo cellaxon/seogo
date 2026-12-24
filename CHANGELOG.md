@@ -8,12 +8,18 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - **The HTTP server ends within seconds after it has saved.** An MCP client keeps a stream open for as long as it runs, and a server that was asked to end
   (`systemctl --user stop`, Ctrl+C) waited for it without a limit. Now it saves what it answered, gives calls that run 3 seconds, and ends.
+- The unit that `seogo service install` prints keeps a `$` in a path, and has the folder settings of the terminal. The launch agent is started again only
+  after a failure.
 
 ### Added
 
 - **A server that does not start says why.** `seogo serve --http` keeps `<key>.start.json` next to its lock in the state folder: whether it still reads the
   folder, serves, or why it ended. `seogo setup --apply`, `seogo status` (`starting`, `last_start`) and `seogo doctor` (`server start`) read it, so a slow start
   is no longer taken for a failed one. A second server of a folder ends at once, also while the first one still reads.
+- **`seogo setup --apply` starts the server on Linux and macOS too, now and at every login** (when `autostart` is on): a systemd unit or a launch agent of
+  your user. The plan shows the file and the commands first, and a file that is there is kept. The macOS part is **not tested**.
+  [config.md](docs/config.md#the-server-at-login).
+- `seogo setup` looks whether another program has the port before it registers anything, and names the folder when it is another seogo server.
 
 ## 0.4.0 (2026-12-25)
 

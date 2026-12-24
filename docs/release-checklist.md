@@ -51,6 +51,7 @@ Run these in a clean checkout of `main`.
 | `gh pr checks <number>` for the last pull request | every check `pass` |
 | `cargo fmt --all --check` | no output |
 | `cargo clippy --locked --all-targets -- -D warnings` | ends without a warning |
+| `sh scripts/test-systemd.sh <seogo for Linux>` on a Linux with systemd for the user (WSL has it) | `all ok`; only what it made is removed |
 | `cargo test --locked` on Windows | every `test result: ok`, 0 failed |
 | `./scripts/test-linux.ps1` (or `cargo test --locked` on Linux) | the same, then `linux container tests ok` |
 | `python scripts/leakcheck.py` and `python scripts/leakcheck.py --history` | `0 finding(s)` |
@@ -166,7 +167,7 @@ Do not count on the `*.old` files the Windows installer leaves: the next install
 - [ ] **Stop the old HTTP server and start the new one.**
   - Windows with the logon task: the commands are in
     [restart the servers](upgrade-0.2.md#3-restart-the-servers-one-at-a-time).
-  - Linux with the systemd unit of `seogo service install`:
+  - Linux with the systemd unit of `seogo setup` or `seogo service install`:
     `systemctl --user restart <unit>`.
   - By hand: Ctrl+C (or `kill -TERM <pid>`) in place of the old one, then
     `seogo --workspace <workspace> serve --http`.

@@ -1099,7 +1099,20 @@ recorded steps again.
 | key | type | default | meaning |
 |---|---|---|---|
 | `port` | integer | none | Must equal `[server] port` of `seogo.toml` when set. |
-| `autostart` | bool | `false` | Start the HTTP server at login, and with `seogo setup --apply` at once when none runs (Windows Task Scheduler, a task for the current user that needs no administrator rights and opens no console window; an existing task with the name is kept, so a task registered by 0.1.0 has to be removed and registered again to drop its console window; elsewhere `seogo service install` prints the command). |
+| `autostart` | bool | `false` | Start the HTTP server at login, and with `seogo setup --apply` at once when none runs. Always for the current user, without administrator rights, and what is there with the name is kept ([how](#the-server-at-login)). |
+
+<a id="the-server-at-login"></a>With `autostart`, `seogo setup --apply` registers one entry for this folder (`seogo-<folder>-<hash>`), after the plan showed it:
+
+- **Windows**: a task of the Task Scheduler, without a console window. (A task registered by 0.1.0 opens one; remove it and run setup again.)
+- **Linux**: a systemd unit of this user in `~/.config/systemd/user/`, with the folder settings the terminal has (`SEOGO_CONFIG_DIR`,
+  `SEOGO_STATE_DIR`, `SEOGO_LOG_DIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`). It runs while you are logged in; `loginctl enable-linger` keeps it
+  running without a login, and is for you to decide. Where systemd does not answer for the user (a container, some WSL), setup says so: run
+  `seogo serve --http` in a window of its own.
+- **macOS**: a launch agent in `~/Library/LaunchAgents/`. **Not tested.**
+
+Before it registers anything, setup looks whether another program has the port. The port is the same on every PC of the folder, so seogo does
+not change it by itself. A large folder may need minutes until its server answers; setup then says that it still reads, and `seogo status` says
+when it is done. If it ended, setup and `seogo doctor` say why. `seogo service install` and `uninstall` print the same as commands to run by hand.
 
 `[[clients]]`: seogo knows no client by name; everything is argv lists (see `adapters/`).
 
