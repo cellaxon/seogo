@@ -57,8 +57,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### A rule that no room gets is named
 
-- `seogo check`, `workspace_check` and `seogo doctor` warn about a section with an anchor (`{#id}`) in a file of rules when no
-  bundle shows it. Before, a new rule that nobody added to a bundle never reached a room prepared with seogo, and nothing
+- `seogo check`, `workspace_check` and `seogo doctor` warn about a section with an anchor (`{#id}`) of a type of rules when no
+  bundle has it. Before, a new rule that nobody added to a bundle never reached a room prepared with seogo, and nothing
   said so. `not_in_bundles` of the `sections` source names the ones left out on purpose. See
   [config.md](docs/config.md#typessources).
 

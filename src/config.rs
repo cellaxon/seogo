@@ -1089,7 +1089,7 @@ pub struct CaseDef {
     /// Filter applied to members.
     #[serde(default)]
     pub member_where: Option<Value>,
-    /// Members must be named by the caller (`people`); otherwise only the
+    /// Members must be named by the caller (`ids`); otherwise only the
     /// target doc and `pick_docs` are returned.
     #[serde(default)]
     pub pick: bool,

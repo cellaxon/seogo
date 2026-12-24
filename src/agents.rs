@@ -165,6 +165,22 @@ impl Doc {
     }
 }
 
+/// The lines (from 1) between the markers of a text, markers included.
+pub fn marked_lines(text: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut open = None;
+    for (n, line) in text.lines().enumerate() {
+        if BEGIN.is_match(line) {
+            open = Some(n + 1);
+        } else if END.is_match(line)
+            && let Some(from) = open.take()
+        {
+            out.push((from, n + 1));
+        }
+    }
+    out
+}
+
 /// The hash seogo records for a section body: 12 hex digits of SHA-256 over
 /// the body with '\n' newlines and no trailing whitespace on its lines.
 pub fn sha(body: &str) -> String {

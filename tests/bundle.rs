@@ -235,8 +235,31 @@ fn a_rule_with_an_anchor_that_no_bundle_shows_is_named() {
     // a list that is out of date says so
     let w = unlisted(&fx_with(|c| skip(only_photos(c), "\"talk\", \"Photos\", \"gone\"")));
     assert!(w.len() == 2 && w[0].contains("\"Photos\", but a bundle shows it") && w[1].contains("\"gone\", but RULES.md has no such section"), "{w:?}");
-    // no bundle shows any section of the file: it is not a file of bundle rules
+    // no bundle shows any section of the type: these are not rules of bundles
     assert_eq!(unlisted(&fx_with(|c| c.replace("rules = [\"talk\", \"Photos\"]", "rules = []"))), Vec::<String>::new());
+}
+
+#[test]
+fn a_new_file_of_rules_is_named_and_the_sections_of_seogo_are_not() {
+    // a second file of the type "rule", from which no bundle takes anything yet
+    let fx = common::fixture();
+    fx.write("RULES.md", include_str!("fixtures/RULES.md"));
+    fx.write(
+        "AGENTS.md",
+        &format!("{}\n## Our words {{#words}}\n\nPlain ones.\n\n## Our dates {{#dates}}\n\nWith the year.\n", seogo::agents::render_template()),
+    );
+    let source = "path = \"RULES.md\"\n[[types.sources]]\nkind = \"sections\"\npath = \"AGENTS.md\"";
+    let base = fx.read("seogo.toml") + &include_str!("fixtures/bundles.toml").replace("path = \"RULES.md\"", source);
+    let open = |rules: &str| {
+        fx.write("seogo.toml", &base.replace("rules = [\"talk\", \"Photos\"]", rules));
+        let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+        let v = tools::check(&ws).unwrap();
+        v["unlisted_rules"].as_array().into_iter().flatten().map(|w| w.as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let w = open("rules = [\"talk\", \"Photos\"]");
+    assert!(w.len() == 1 && w[0].contains("\"words\"") && w[0].contains("\"dates\"") && !w[0].contains("seogo-"), "{w:?}");
+    let w = open("rules = [\"talk\", \"Photos\", \"words\"]");
+    assert!(w.len() == 1 && w[0].starts_with("AGENTS.md: ") && w[0].contains("\"dates\"") && !w[0].contains("words") && !w[0].contains("seogo-"), "{w:?}");
 }
 
 #[test]
