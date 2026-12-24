@@ -240,6 +240,9 @@ More: [seogo with Orca](docs/clients/orca.md) (daily commit, disconnecting, by h
   lossless migration in both directions. A SQLite store travels through git too: `seogo commit`
   and `seogo sync` export it as entry files, and a clone rebuilds the database from them. The first commit
   puts every entry into git; ignore the export folder in `.gitignore` to keep memory out.
+- **Pictures of your people** — one portrait each, references for new pictures, and all other photos with a
+  scene and a description. Ask your agent to sort the pictures; it goes one question at a time and goes on where you
+  stopped. seogo keeps the list, finds photos by person or scene, and picks one at random. Your files are not moved or deleted.
 - **Search and relations** — full-text search, aliases, `node_related` traversal, structured filters.
 - **Safe writes** — read-only unless the configuration allows more; dry runs with diffs, allow-lists, atomic multi-file
   transactions, conflict detection, audit log, archive instead of delete.

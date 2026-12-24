@@ -6,7 +6,7 @@
 - 한 번에 하나만 묻고, 다음 할 일도 하나만 권한다.
 - 무엇이든 바꾸기 전에 무엇이 바뀌는지 쉬운 말로 알린다. 그 일에 분명히 좋다고 한 뒤에만 한다.
 - 토큰, 비밀번호, 키를 묻지도 보여 주지도 않는다. 채팅에서 `seogo token`을 실행하지 않는다. 토큰이 든 주소가 나온다.
-- 채팅에서는 `seogo setup --apply`를 `--plan`과 함께만 실행한다. `--yes`는 쓰지 않는다.
+- `seogo setup`은 이 PC에서 바뀔 것과 코드를 보여 주기만 하고 아무것도 바꾸지 않는다. 채팅에서는 그것을 먼저 보여 주고, 좋다고 하면 `seogo setup --apply --plan <코드>`를 실행한다. `--yes`는 쓰지 않는다.
 <!-- now -->
 ## 지금 상태
 
@@ -67,6 +67,7 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 - `rules`: 규칙과 말투
 - `memory`: 기억
 - `personal`: 인물에게 기록에 없는 개인적인 것을 물었을 때
+- `photos`: 인물의 대표 사진, 레퍼런스, 추가 사진
 - `keeper`: 서고 관리자와 넘기기
 - `care`: 커밋, 푸시, 되돌리기, 새 버전
 - `nightly`: 매일 커밋과 요약
@@ -101,11 +102,15 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 {replace}
 {steps}
 
-끝났다고 말하기 전에 요약의 항목마다 적혔는지 확인한다. 빠진 것은 적거나, 적히지 않았다고 말한다. 그다음 무엇을 적었는지 두세 줄로 말하고, 새로 온 사람을 불러 보라고 권한다. 새 사람과 규칙은 방을 다시 준비한 뒤에 보인다. 중간에 멈추면 무엇이 적혔고 무엇이 남았는지 말한다.
+끝났다고 말하기 전에 요약의 항목마다 적혔는지 확인한다. 빠진 것은 적거나, 적히지 않았다고 말한다. 그다음 무엇을 적었는지 두세 줄로 말하고, 새로 온 사람을 불러 보라고 권한다. 새 사람과 규칙은 방을 다시 준비한 뒤에 보인다. 중간에 멈추면 무엇이 적혔고 무엇이 남았는지 말한다.{pictures}
 
 ### 샘플
 
 {samples}
+<!-- interview.pictures -->
+이 인물들의 그림이나 사진이 있다고 사용자가 말했을 때만, 이어서 정리해 줄 수 있다고 한 줄 덧붙인다. 사람마다 대표 사진을 하나 고르는 것부터 한다(주제 `photos`). 권하는 말이지 질문이 아니다. 사진이 없으면 말하지 않는다.
+<!-- interview.pictures-there -->
+`photos/` 폴더에 사진이 있다. 이어서 정리해 줄 수 있다고 한 줄 덧붙인다. 사람마다 대표 사진을 하나 고르는 것부터 한다(주제 `photos`). 권하는 말이지 질문이 아니다.
 <!-- interview.facts -->
 이 세계와 사용자에 관해 이미 적힌 것: {facts}. 여기에 답이 있는 질문(여기를 무엇에 쓸지, 세계, 사용자의 역할, 부르는 말)은 빼고, 정해진 것을 한 줄로 말한다.
 <!-- interview.no-facts -->
@@ -368,6 +373,103 @@ git 저장소여야 한다. seogo는 자기가 쓴 파일만 커밋한다.
 - **되돌리기**: 어느 변경인지 말하고 보여 준다(그 파일의 `git diff`나 `git log -p`). 좋다고 하면 처음과 같은 도구로 전의 글이나 값을 다시 적는다. 그래야 그 뒤에 바뀐 것이 남는다.
 - **괜찮은가**: `workspace_check`는 파일을, `seogo doctor`는 이 PC를 살핀다.
 - **새 버전**: 지금은 {version}이다. 릴리스는 https://github.com/cellaxon/seogo/releases 에 있다. seogo가 스스로 새 버전을 찾지는 않는다. 설치와 서버 다시 켜기는 사용자가 자기 터미널에서 한다.
+<!-- photos -->
+## 인물 사진
+
+{now}
+
+**다음 할 일:** {next}
+
+한 번에 하나씩 묻는다. "건너뛰기"라고 하면 다음 단계나 다음 사람으로 가고, 이 채팅에서는 다시 묻지 않는다. 언제든 그만두어도 되고, 다른 단계를 먼저 해도 된다. 한 단계가 끝날 때마다 이 주제를 다시 읽는다. 무엇이 되어 있고 무엇이 남았는지를 폴더를 보고 알려 준다. 쓰는 도구를 부를 때는 `dry_run`이라도 언제나 `actor`=자기 이름을 넣는다.
+
+**파일.** 사용자가 이 작업 폴더의 `{place}/`에 사람마다 폴더를 하나씩 두고 넣는다. seogo는 그림을 만들지도, 형식을 바꾸지도 않는다.
+- 지어낸 인물: 사용자가 쓰는 그림 프로그램에 넣을 설명문을 카드를 보고 써 주겠다고 하고, 레퍼런스의 경로를 알려 준다. 나온 그림은 사용자가 폴더에 넣는다.
+- 실제 사람: 이미 가진 사진만 등록한다. 만들자고 권하지 않는다.
+- 미성년자로 보이는 인물의 노출 있는 그림은 돕지 않는다.
+
+**대표 사진**은 그 사람을 보여 주는 한 장이다. 파일에 번호를 붙여 보여 주고 번호 하나를 묻는다. 그 번호가 좋다는 답이다. `resource_register`를 그 사람의 `id`, `kind="{portrait}"`, `{portraitarg}`=그 파일로 부른다. 바꿀 때도 똑같이 한다. 전의 것은 보관되고, `resource_update`에 그 `id`와 `status="active"`를 넣으면 돌아온다.{face}
+
+**레퍼런스**는 그림 프로그램으로 새 그림을 만들 때 그 프로그램에 보여 주는 그림이다. 얼굴, 전신, 옷 같은 것이다. 새 그림을 만들 사람에게만 필요하니 새 그림을 만들 생각이 있는지(사진을 찍는 일이 아니다) 먼저, 모두에 대해 한 번만 묻는다. 그다음 번호를 하나나 여럿 묻는다. 하나마다 `resource_register`를 `kind="{reference}"`, `{referencearg}`=그 파일로 부르고 `text`에 무엇이 보이는지 적는다.
+
+**추가 사진**은 나머지 모두다. 파일은 있던 자리에 그대로 있다.
+1. `resource_register`를 `id`, `kind="{photo}"`, `path`=그 사람의 폴더, `dry_run=true`로 부른다. 몇 장인지(`would_register`)와 크기(`size`)를 알리고 묻는다. 대표 사진과 레퍼런스가 그 안에 있어도 된다.
+2. {git}
+3. 좋다고 하면 `dry_run` 없이 똑같이 부른다. `left`가 0이 될 때까지 되풀이한다.
+4. 장면으로 찾고 싶어 하면 `resource_update`에 `ids`와 `fields`를 넣는다. 또는 1에서 `{place}/*카페*` 같은 모양과 `fields`를 함께 쓴다.{lists}
+
+**언제든**: 한 장 보여 주기는 `resource_list`(`id`, `kind="{photo}"`, `pick=1`, 장면은 `where`). 목록에서 빼기는 `resource_delete`(`reason`도 넣는다)이고 파일은 남는다.
+<!-- photos.settings -->
+## 인물 사진
+
+`seogo.toml`에 사진을 적을 곳이 아직 다 있지 않다. 지금 있는 것: {there}. {off}
+
+먼저 이 폴더를 쓰는 PC가 모두 seogo 0.4.0 이상인지 묻는다. 옛 버전은 이 설정이 든 `seogo.toml`을 읽지 못한다. 옛 버전이 있으면 그 PC부터 올린다. `.seogo/setup.toml`에 `min_seogo = "0.4.0"`도 함께 적는다.
+
+무엇이 더해지는지 한 문장으로 알린다: 사람마다 대표 사진 하나, 새 그림을 만들 때 보는 레퍼런스, 추가 사진. 좋다고 하면 `[resources]`의 `kinds`에 이미 있는 것과 같은 모양으로 넣는다(`[resources]`가 없으면 `registry = "resources.jsonl"`도 함께).
+
+```toml
+{kinds}
+```
+
+이미 같은 일을 하는 종류가 있으면 새로 더하지 않고 이름도 그대로 둔다. 그 종류에 `use = "portrait"`(`single = true`와 함께), `use = "reference"`, `use = "photo"`(`mode = "link"`와 함께) 가운데 맞는 것을 넣는다. 위에 나온 이름의 종류가 이미 있을 때도 그것을 고친다. 같은 이름의 목록(`[[resources.catalogs]]`)이 있으면 그 이름을 먼저 바꾼다. 그다음 `workspace_check`를 부르고 이 주제를 다시 읽는다.
+<!-- photos.git-apply -->
+{n}장을 git에 넣지 않는 규칙이 `.seogo/setup.toml`에 있지만 아직 적용되지 않았다. `seogo commit`은 지금도 이 파일들을 넣지 않는다. 규칙은 `seogo setup`으로 적용한다(맨 앞의 설명대로). 한 줄로 권하고 다음 할 일로 간다.
+<!-- photos.portraits -->
+- 대표 사진: {value}
+<!-- photos.references -->
+- 레퍼런스: {value}
+<!-- photos.extra -->
+- 추가 사진: {value}
+<!-- photos.gone -->
+- 등록했지만 이 PC에 없음: {value}
+<!-- photos.waiting -->
+- 아직 등록하지 않음: {value}
+<!-- photos.git-wrong -->
+- git: {value}
+<!-- photos.all -->
+모두 있음
+<!-- photos.without -->
+{of}명 가운데 {n}명 있음. 없는 사람: {names}
+<!-- photos.more -->
+{names} 외 {n}
+<!-- photos.count -->
+{n}장({people}명)
+<!-- photos.folder -->
+`{folder}`: {n}장, {size} ({names})
+<!-- photos.folders -->
+그 밖의 폴더 {folders}개에 {n}장
+<!-- photos.place -->
+<이름>
+<!-- photos.place-own -->
+<그 사람의 폴더>
+<!-- photos.portrait-git -->
+복사본이 다음 `seogo commit`에 git으로 들어간다. 첫 장을 등록하기 전에 알린다. 실제 사람이면 꼭 알린다.
+<!-- photos.off-too -->
+여기서는 쓰기도 꺼져 있다(`seogo.toml`의 `[write] enabled`). 켜지 않으면 등록할 수 없다.
+<!-- photos.off -->
+여기서는 쓰기가 꺼져 있어(`seogo.toml`의 `[write] enabled`) 등록할 수 없다.
+<!-- photos.next-git -->
+git이 `seogo.toml`에 적힌 것과 다르게 하고 있다. 위의 내용을 쉽게 설명하고 고치겠느냐고 묻는다.
+<!-- photos.next-portrait -->
+{name}의 대표 사진.
+<!-- photos.next-reference -->
+{name}의 레퍼런스. 새 그림을 만들 생각이 있을 때만 필요하다. 아니라고 하면 모두 건너뛴다.
+<!-- photos.next-extra -->
+아직 등록하지 않은 추가 사진.
+<!-- photos.next-done -->
+빠진 것이 없다. 더하거나 바꿀 것이 있는지 묻는다.
+<!-- photos.no-git -->
+이 폴더는 git 저장소가 아니다. 파일은 이 PC에만 있으니 백업을 해 두라고 알린다.
+<!-- photos.git-ask -->
+처음 등록하기 전에 git에 넣을지 한 번만 묻는다. 넣지 않기를 권한다. git은 지운 것까지 모두 영원히 갖고 있기 때문이다. 넣지 않으면 다른 PC로 가지 않고 백업도 따로 해야 한다고 한 줄로 알린다(`[resources.mirror]`로 다른 드라이브에 복사할 수 있다). 답은 `seogo.toml`의 종류 `{photo}`에 적는다. 넣지 않으면 `local_only = true`, 넣으면 `local_only = false`. 넣을 때도 `seogo commit`은 이 파일들을 넣지 않고(seogo가 쓴 파일만 넣는다) 사용자가 `git add`로 넣어야 한다. 물을 때 함께 알린다. 넣지 않을 때는 `.seogo/setup.toml`의 `[[resources.tracking]]`에도 이미 있는 것과 같은 모양으로 규칙을 더한다. 규칙은 {rules}마다 하나씩이고 `store = "exclude"`를 함께 적는다.{again} 그때부터 `seogo commit`은 넣지 않는다. `git add`도 넣지 않게 하려면 `seogo setup`으로 규칙을 적용한다(맨 앞의 설명대로).
+<!-- photos.git-kind -->
+ 다른 파일이 섞여 있어 등록한 사진에만 적용되는 규칙이다. 새 사진을 등록하면 다시 적용한다.
+<!-- photos.git-out -->
+git에 넣지 않는다. 다른 PC로 가지 않고 백업도 따로 해야 한다.
+<!-- photos.git-in -->
+git에 넣기로 했지만 `seogo commit`은 이 파일들을 넣지 않는다. seogo가 쓴 파일만 넣기 때문이다. 등록한 뒤 사용자가 터미널에서 `git add -- "{dir}"`와 `git commit`을 실행해야 한다. 그 전에는 이 PC에만 있다. 그 전에 git에 들어갔다고 말하지 않는다.
+<!-- photos.import -->
+5. 다른 프로그램이 만드는 목록({lists}): `resource_register`에 `catalog`=그 이름, `kind="{photo}"`를 넣고 `id` 없이 부르면 거기 적힌 것을 등록한다. 파일과 목록은 그대로다.
 <!-- keeper -->
 ## 서고 관리자
 

@@ -192,12 +192,18 @@ fn registered(ws: &Workspace, rc: &ResourcesConfig, k: &ResourceKind, r: &Resour
     let s = ws.snapshot()?;
     let owner = r.id.as_deref().map(|id| crate::bundle::resolve(&s.graph, id, &[]).map(|i| &s.graph.nodes[i])).transpose()?;
     let status = r.status.as_deref().unwrap_or("active");
+    // a picture at random is of somebody who is here, unless one is asked for
+    let there = |n: &crate::graph::Node| {
+        let of = || s.graph.node(&n.get_str("owner_type"), &n.get_str("owner"));
+        r.pick.is_none() || owner.is_some() || of().is_none_or(|i| crate::persona::working(&s.cfg, &s.graph.nodes[i]))
+    };
     let nodes: Vec<_> = s
         .graph
         .of_type(&rc.node_type)
         .map(|(_, n)| n)
         .filter(|n| n.get_str("kind") == k.name && (status == "all" || n.get_str("status") == status))
         .filter(|n| owner.is_none_or(|o| n.get_str("owner") == o.id && n.get_str("owner_type") == o.ty))
+        .filter(|n| there(n))
         .collect();
     // what the registry does not say of a file itself: its id and values of the owner
     let around: Vec<Map<String, Value>> = nodes

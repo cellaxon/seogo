@@ -815,14 +815,16 @@ names = { scene = "scenes" }
 | `mode` | string | `"link"` | `link` (register an existing workspace file) or `copy` (copy into `store`). |
 | `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
-| `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. Without it nothing is looked at. It makes no rule: see below. |
+| `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. It takes only files that seogo wrote: with `mode = "link"` a person adds the files (`git add`), and `seogo check` names those that are missing in git. Without it nothing is looked at. It makes no rule: see below. |
 | `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
+| `use` | string | by the name; for `portrait` also the first kind with `single` | What the [guide](#resources) for pictures uses the kind for: `portrait` (needs `single = true`), `reference`, or `photo` (needs `mode = "link"`). For kinds with names of your own, such as `face`. One kind for each. |
 | `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. A name cannot begin with `_`, and none that seogo writes itself (`id`, `path`, `kind`, `status` ...); what seogo adds later begins with `_`. |
 | `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
 
 `resource_list` with `kind` and `where` or `pick` finds files of that kind, or some at random, as it does in a catalog. `where`
 takes `path`, `owner`, `id`, `description`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
-that the fields do have. So the registry is the list of photos, and no script has to keep one.
+that the fields do have. So the registry is the list of photos, and no script has to keep one. With `pick` and without
+`id` the files of those who left or rest are not drawn.
 
 **Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
 (`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog
@@ -833,7 +835,8 @@ file with the same content, links, hidden files and protected paths. `dry_run` s
 
 **In git or not.** A few portraits and references are small and belong in git (`local_only = false`). Thousands of photos do not
 (`local_only = true`): git keeps every version for ever, and every clone gets them all. What keeps them out is a rule for their folder in
-`.seogo/setup.toml`; a rule on the folder is one line in `.gitignore`, a rule on the `kind` is one for each photo.
+`.seogo/setup.toml`; a rule on the folder is one line in `.gitignore`, a rule on the `kind` is one for each photo
+and has to be applied again after new ones. Give a rule only for a folder that holds nothing else: everything in it stays out of git.
 
 ```toml
 [[resources.tracking]]
@@ -844,6 +847,9 @@ store = "exclude"
 Files that are not in git do not come to other PCs and are in no backup of the repository: use the [mirror](#seogosetuptoml)
 or a backup of your own. The mirror folder can be on another drive or a network share. A file that git has already stays there until
 a person takes it out with `git rm --cached`, and older commits keep it.
+
+An agent takes you through all of this one question at a time: ask it to sort the pictures, or read the steps with
+`seogo guide photos`.
 
 When two PCs each chose a file of a `single` kind and are then merged, the one chosen last counts, and at the same time the
 one with the greater id. The others count as archived; `seogo check` names them until `resource_delete` writes it down.

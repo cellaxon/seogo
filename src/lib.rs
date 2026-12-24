@@ -32,6 +32,7 @@ pub mod pc;
 pub mod pending;
 pub mod perms;
 pub mod persona;
+mod places;
 pub mod priority;
 pub mod requests;
 pub mod resources;
