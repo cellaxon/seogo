@@ -475,7 +475,7 @@ Before the first ones ask once whether they should go into git. Recommend no: gi
 <!-- photos.git-out -->
 They stay out of git: they do not come to other PCs and need a backup of their own.
 <!-- photos.git-in -->
-They belong in git. The next `seogo commit` takes them after they are registered (its answer: `registered`); until then they are on this PC only. Never say that they are in git before that.
+They belong in git. The next `seogo commit` takes them after they are registered (its answer: `registered`); until then they are on this PC only. Never say that they are in git before that. To take one out again, archive its registration (`resource_delete`) or list it in `.gitignore`: with `git rm --cached` alone a later `seogo commit` takes it again.
 <!-- photos.import -->
 5. A list that something else keeps ({lists}): `resource_register` with `catalog` = its name and `kind="{photo}"`, without `id`, registers what it names. Files and list stay as they are.
 <!-- keeper -->

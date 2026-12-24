@@ -957,6 +957,69 @@ fn a_registered_file_that_belongs_in_git_is_committed() {
     assert_eq!(write::commit(&fx.ws, false).unwrap()["registered"]["files"], 1);
 }
 
+/// Somebody takes a picture out of git: it is not put in again while that waits
+/// to be committed, and not counted.
+#[test]
+fn a_registered_file_that_somebody_takes_out_stays_out() {
+    let fx = photos_in_git();
+    for name in ["a", "b"] {
+        fx.write(&format!("media/ada/{name}.png"), name);
+        photo(&fx, "0001", &format!("media/ada/{name}.png"), json!({})).unwrap();
+    }
+    assert_eq!(write::commit(&fx.ws, false).unwrap()["registered"]["files"], 2);
+    git(&fx, &["rm", "-q", "--cached", "media/ada/a.png"]);
+    fx.write("media/ada/c.png", "c");
+    photo(&fx, "0001", "media/ada/c.png", json!({})).unwrap();
+    assert!(!git_warnings(&fx).iter().any(|w| w.contains("a.png")), "{:?}", git_warnings(&fx));
+    for dry_run in [true, false] {
+        let c = write::commit(&fx.ws, dry_run).unwrap();
+        let r = &c["registered"];
+        assert!(c["ok"] == true && r["files"] == 1 && r["first"] == json!(["media/ada/c.png"]), "{c}");
+        let s = &r["skipped"][0];
+        assert!(s["count"] == 1 && s["first"] == "media/ada/a.png" && s["why"].as_str().unwrap().contains("archive its registration"), "{c}");
+    }
+    assert!(in_head(&fx, "media/ada/a.png") && in_head(&fx, "media/ada/c.png"));
+    assert_eq!(git(&fx, &["diff", "--cached", "--name-status"]).trim(), "D\tmedia/ada/a.png");
+    // the way that is told keeps it out for good
+    let id = write::resource_list(&fx.ws, Some("0001"), Some("photo"), None).unwrap()["resources"][0]["id"].as_str().unwrap().to_string();
+    let who = common::hr();
+    write::resource_delete(&fx.ws, &id, "private", false, &write::Opts { caller: &who, tool: "resource_delete", dry_run: false, confirm: None, date: None })
+        .unwrap();
+    git(&fx, &["commit", "-qm", "out"]);
+    assert_eq!(write::commit(&fx.ws, false).unwrap()["ok"], true);
+    assert!(!in_head(&fx, "media/ada/a.png"));
+}
+
+/// A file with the name of one that holds secrets goes to no other place,
+/// registered or not.
+#[test]
+fn a_file_with_the_name_of_a_secret_is_not_committed() {
+    let fx = photos_in_git();
+    for name in [".env", "deploy.key", "a.png"] {
+        fx.write(&format!("media/ada/{name}"), name);
+        let r = photo(&fx, "0001", &format!("media/ada/{name}"), json!({})).unwrap();
+        let says = r["git"].as_str().unwrap();
+        assert_eq!(says.contains("The next `seogo commit` takes"), name == "a.png", "{r}");
+        assert_eq!(says.contains("files with secrets"), name != "a.png", "{r}");
+    }
+    for dry_run in [true, false] {
+        let c = write::commit(&fx.ws, dry_run).unwrap();
+        let r = &c["registered"];
+        assert!(c["ok"] == true && r["files"] == 1 && r["first"] == json!(["media/ada/a.png"]), "{c}");
+        assert!(r["skipped"][0]["count"] == 2 && r["skipped"][0]["why"].as_str().unwrap().contains("files with secrets"), "{c}");
+    }
+    // a copied one, which seogo itself wrote
+    fx.write("inbox/token.png", "t");
+    let id = portrait(&fx, "0001", "inbox/token.png")["path"].as_str().unwrap().to_string();
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert!(
+        c["skipped"].as_array().unwrap().iter().any(|s| s["path"] == id.as_str() && s["why"].as_str().unwrap().contains("files with secrets")),
+        "{id}: {c}"
+    );
+    assert!(!in_head(&fx, &id));
+    assert_eq!([".env", "deploy.key", "a.png"].map(|n| in_head(&fx, &format!("media/ada/{n}"))), [false, false, true]);
+}
+
 /// Many of them: commits of a bounded size, and an answer that stays short.
 #[test]
 fn many_registered_files_are_committed_in_parts() {

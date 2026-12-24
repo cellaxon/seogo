@@ -23,6 +23,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `git add`. It takes the file as it was registered and nothing that lies next to it, in commits of their own, and `registered` in its answer says how
   many, how big and the first names. Change to make: when such files should not go into git, set `local_only = true` or leave it out. See
   [config.md](docs/config.md#resources).
+- It leaves out what somebody is taking out of git (`git rm --cached`), and every registered file with the name of one that holds secrets (`.env`, `*.key`), and says why.
 - What `resource_register` says of git (`git`) is in the answer to a repeated request (`request_id`) too.
 
 ### Fixed

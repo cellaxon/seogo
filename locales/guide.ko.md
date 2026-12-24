@@ -475,7 +475,7 @@ git이 `seogo.toml`에 적힌 것과 다르게 하고 있다. 위의 내용을 �
 <!-- photos.git-out -->
 git에 넣지 않는다. 다른 PC로 가지 않고 백업도 따로 해야 한다.
 <!-- photos.git-in -->
-git에 넣기로 했다. 등록하면 다음 `seogo commit`이 넣는다(답의 `registered`). 그 전에는 이 PC에만 있다. 그 전에 git에 들어갔다고 말하지 않는다.
+git에 넣기로 했다. 등록하면 다음 `seogo commit`이 넣는다(답의 `registered`). 그 전에는 이 PC에만 있다. 그 전에 git에 들어갔다고 말하지 않는다. 다시 빼려면 등록을 보관하거나(`resource_delete`) `.gitignore`에 적는다. `git rm --cached`만 하면 다음에 `seogo commit`이 다시 넣는다.
 <!-- photos.import -->
 5. 다른 프로그램이 만드는 목록({lists}): `resource_register`에 `catalog`=그 이름, `kind="{photo}"`를 넣고 `id` 없이 부르면 거기 적힌 것을 등록한다. 파일과 목록은 그대로다.
 <!-- keeper -->

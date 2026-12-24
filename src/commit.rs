@@ -759,7 +759,9 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
     } else {
         None
     };
-    let kept_out = if in_git && !changed.is_empty() { crate::ingit::kept_out(ws)? } else { Default::default() };
+    let look = in_git && !changed.is_empty();
+    let kept_out = if look { crate::ingit::kept_out(ws)? } else { Default::default() };
+    let secret = if look { crate::ingit::secret(ws)? } else { Default::default() };
     for (path, Noted { starts, after, gap, .. }) in latest {
         if !candidates.contains(path) {
             skipped.push(json!({"path": path, "why": NOT_IN_PATHS}));
@@ -775,8 +777,9 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
         };
         let hold = json!({"starts": starts, "before": starts.first(), "after": after, "gap": gap});
         // (before it is read: they stay in the list as long as no rule excludes them)
-        if kept_out.contains(path) && !staged_before.as_ref().is_some_and(in_index) {
-            skipped.push(json!({"path": path, "why": KEPT_OUT}));
+        let kept = if kept_out.contains(path) { Some(KEPT_OUT) } else { secret.contains(path).then_some(crate::ingit::SECRET) };
+        if let Some(why) = kept.filter(|_| !staged_before.as_ref().is_some_and(in_index)) {
+            skipped.push(json!({"path": path, "why": why}));
             pending.insert(path.clone(), hold);
             continue;
         }
@@ -1105,6 +1108,12 @@ fn registered(ws: &Workspace, cfg: &Config, dry_run: bool) -> Result<Option<(Val
         if !takes(cfg, &f.path) {
             return Err(NOT_IN_PATHS.into());
         }
+        if f.taken_out {
+            return Err(TAKEN_OUT.into());
+        }
+        if crate::files::private(&f.path) {
+            return Err(crate::ingit::SECRET.into());
+        }
         let p = txn::safe_path(root, &f.path)?;
         match txn::protected(&f.path, &protected).or_else(|| crate::write::protected_on_disk(ws, &p, &protected)) {
             Some(_) => Err("in a protected path".into()),
@@ -1185,6 +1194,7 @@ fn registered(ws: &Workspace, cfg: &Config, dry_run: bool) -> Result<Option<(Val
 }
 
 /// Why a registered file is left out: seogo knows what somebody chose, not what became of it.
+const TAKEN_OUT: &str = "somebody took it out of git's index; to keep it out after that is committed, archive its registration or list it in .gitignore";
 const OTHER_FILE: &str = "it is not the file that was registered any more; a person adds it with `git add`, or takes it out of the list and registers it again";
 
 /// "3 photo, 1 sketch"

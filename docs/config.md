@@ -872,8 +872,12 @@ store = "exclude"
 
 With `local_only = false` the next `seogo commit` takes registered files that git does not have yet, in commits of their own: at most 500 files and
 256 MB each, and none is begun after five minutes (`left`; the next run goes on). `registered` in its answer has their number, kinds, size and the first
-five names. It leaves out a file that is not the one that was registered any more, one that somebody staged, one that is excluded from git, and one that `[commit] paths` does not list.
+five names. It leaves out a file that is not the one that was registered any more, one that somebody staged, one that is excluded from git, and one that `[commit] paths` does not list. The name of a file with secrets (`.env`, `*.key`, `*token*` and the
+others that `file_read` refuses) keeps any registered file out, also a copied one, until a person adds it with `git add`.
 `--dry-run` tells what would be taken by the size of the files, without reading them.
+
+To take one out of git again, archive its registration (`resource_delete`) or list it in `.gitignore`. After `git rm --cached` alone it is left out only until
+that is committed; then it is a registered file that git does not have.
 
 Files that are not in git do not come to other PCs and are in no backup of the repository: use the [mirror](#seogosetuptoml)
 or a backup of your own. The mirror folder can be on another drive or a network share. A file that git has already stays there until
