@@ -84,7 +84,7 @@ Set this folder up together with the user, in a conversation. Ask in your own vo
 
 {limit}- Before the first question call `{look}` and look at the people and rooms that are there. An interview may have stopped halfway: do not ask what is settled already, go on with the next question.
 - One question at a time, always with one suggestion, and say that it may be skipped. Six questions at most.
-- Write nothing while you ask, not even with `dry_run`. What is written later is only what the user said or chose.
+- Write nothing before the yes to the summary, not even with `dry_run`; "write it down at once" of the rule about the world waits for it here. What is written later is only what the user said or chose.
 - "You decide": ask no more and fill what is left with your suggestions. This answer has only the summary and the question whether it is right. Leaving it to you is not yet a yes to writing: write in the next answer, after the user saw the summary and agreed.
 - When the user asks for something else in between, do that first, then ask whether to go on with the question where you stopped.
 - When the user wants to stop, sum up what there is and ask whether to write just that. After a yes write all of it that was settled, in the order below (with a world also the text of the rule `world`), and do step 5 too.
@@ -277,7 +277,9 @@ change the card of that person, `node_update` with `docs`. Send the whole text w
 <!-- rules.person-file -->
 change only that line of the card in the person's files ({where}).
 <!-- rules.new -->
-no tool makes one. Where the rules are ({where}), add one in the same form as the others. Then attach it: to one room as above, or to every room in `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`.
+no tool makes one. Where the rules are ({where}), add one in the same form as the others.{anchor} Then attach it: to one room as above, or to every room in `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`.
+<!-- rules.anchor -->
+Rules are sections of a file here: put `{id}` at the end of the heading, or it is not found by that name.
 <!-- rules.common -->
 the rules {names}. {how}
 <!-- rules.common-none -->
@@ -329,7 +331,7 @@ This folder has no such rule yet.
 <!-- personal.change -->
 Replace the text of the rule `{name}`. {how}
 <!-- personal.add -->
-Where the rules are ({where}), add a rule `personal` in the same form as the others, and put `personal` into `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`. Show it first, save it after a yes, and call `workspace_check`.
+Where the rules are ({where}), add a rule `personal` in the same form as the others, and put `personal` into `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`.{anchor} Show it first, save it after a yes, and call `workspace_check`.
 <!-- personal.no-rules -->
 The rooms of this folder have no rules attached. Put it into the text that agents always read (e.g. `AGENTS.md`). Show it first and save it after a yes.
 <!-- care -->
@@ -379,16 +381,24 @@ The tools cannot do it here. Show the change in the files ({where}) first, save 
 - Another text: change it in its file. {renamed}
 - {how}
 <!-- change.log -->
-Everything else is a new line at the end of `{file}`, in the form of the lines that are there: today's date, the same `id`, and as `{field}` {ops}. Old lines stay as they are.
+Everything else is a new line at the end of `{file}`, in the form of the lines that are there: today's date, the same `id`, and as `{field}` {ops}. Old lines stay as they are.{recorded}
 <!-- change.log-update -->
 {op} with only the fields that change
 <!-- change.log-suspend -->
 {op} for a pause
+<!-- change.log-resume -->
+{op} to wake somebody again
 <!-- change.log-end -->
 {op} with a `reason` for leaving or closing
+<!-- change.log-reopen -->
+{op} to bring back who left or what was closed
+<!-- change.log-recorded -->
+Put the time of now into `{field}`, in the form of the other lines: without it the line comes before all others of the same day.
 <!-- change.files -->
 Another name or role, a pause or leaving: do it as the files that are there show it.
 <!-- change.person -->
 With a new name, also change it in the heading of the card and of the details, and in `aliases` when there are some. A person's memories stay with them.
+<!-- change.room-rights -->
+The right to write and the token go by the name of the room, too: also change it in `[[permissions.rooms]]` of `seogo.toml` and in `rooms` of `.seogo/setup.toml`, and run `seogo setup --apply` again on each PC.
 <!-- change.room -->
-After a new name the title of its chat has to be changed, too: the user does that in the agent's program. Until then `seogo doctor` names it only when both are nearly the same. Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.
+After a new name the title of its chat has to be changed, too: the user does that in the agent's program. Until then `seogo doctor` names it only when both are nearly the same.{rights} Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.

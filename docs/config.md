@@ -566,7 +566,9 @@ agent reads them when it needs them, so a new fact counts in every room at once 
 
 2. The rule. Copy the section `## World {#world}` of [examples/team/RULES.md](../examples/team/RULES.md) and put the name of your
    world where the example has its own. The name matters: without it an agent does not see that "Where is our
-   company?" is about the world. Then add `"world"` to `rules` of the bundle with `wrap`.
+   company?" is about the world. Then add `"world"` to `rules` of the bundle with `wrap` (to each of its `cases`, when it has some).
+   Where each rule is a file of its own, as in a folder that `seogo init` made, put the section into `rules/world/RULE.md`, with
+   the heading `## World`.
 3. The first facts: tell them to an agent, or `seogo memory add --owner world --text "..." --room <room> --actor <who>`.
 
 In a workspace that is in use, do the same in this order: the type and `owner_types`, the first facts, then the rule and its name in

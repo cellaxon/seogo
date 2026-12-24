@@ -74,8 +74,10 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
     }
     let body = match topic {
         "person" | "room" => {
-            let renamed = say(l, &format!("change.{topic}"), &[]);
             let cfg = ws.config()?;
+            // the rights and the tokens of rooms go by the name
+            let rights = if topic == "room" && !cfg.permissions.rooms.is_empty() { format!(" {}", say(l, "change.room-rights", &[])) } else { String::new() };
+            let renamed = say(l, &format!("change.{topic}"), &[("rights", &rights)]);
             format!("{}\n\n{}", create(&cfg, l, topic), change(&cfg, l, topic, &renamed))
         }
         "where" => places(ws, l)?,
@@ -310,6 +312,13 @@ fn rule_type<'a>(cfg: &'a Config, cases: &[&CaseDef], l: &str) -> (Option<&'a Ty
     (ty, how)
 }
 
+/// Where rules are the sections of a file, a heading needs an id of its own to
+/// be found by the name that `rules` has for it.
+fn anchor(l: &str, t: &TypeDef, name: &str) -> String {
+    let sections = t.sources.iter().any(|s| matches!(s, SourceDef::Sections { .. }));
+    if sections { format!(" {}", say(l, "rules.anchor", &[("id", &format!("{{#{name}}}"))])) } else { String::new() }
+}
+
 /// What people do when they are asked something about themselves that is not
 /// written down: the rule of this folder, and the texts `seogo init` has for it.
 fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
@@ -320,7 +329,7 @@ fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
     let now = say(l, if there { "personal.there" } else { "personal.missing" }, &[("name", NAME)]);
     let how = match ty {
         Some(_) if there => say(l, "personal.change", &[("name", NAME), ("how", &how)]),
-        Some(t) => say(l, "personal.add", &[("where", &files_of(t))]),
+        Some(t) => say(l, "personal.add", &[("where", &files_of(t)), ("anchor", &anchor(l, t, NAME))]),
         None => say(l, "personal.no-rules", &[]),
     };
     let kept = remembers(&s.cfg);
@@ -400,7 +409,7 @@ fn rules(ws: &Workspace, l: &str) -> Result<String, String> {
     let tool = person.is_some_and(|t| cfg.write.enabled && cfg.write.docs.get(&t.name).is_some_and(|d| !d.is_empty()));
     let person = say(l, if tool { "rules.person" } else { "rules.person-file" }, &[("where", &person.map(files_of).unwrap_or_default())]);
     let new = match ty {
-        Some(t) => say(l, "rules.new", &[("where", &files_of(t))]),
+        Some(t) => say(l, "rules.new", &[("where", &files_of(t)), ("anchor", &anchor(l, t, "<id>"))]),
         None => say(l, "personal.no-rules", &[]),
     };
     Ok(say(l, "rules", &[("person", &person), ("common", &common), ("attached", &attached), ("new", &new)]))
@@ -475,12 +484,19 @@ fn change(cfg: &Config, l: &str, topic: &str, renamed: &str) -> String {
     let how = match log {
         Some(e) => {
             let ops = |list: &[String]| quoted(list.iter().take(1).cloned());
-            let words: Vec<String> = [("change.log-update", &e.update), ("change.log-suspend", &e.suspend), ("change.log-end", &e.end)]
-                .into_iter()
-                .filter(|(_, list)| !list.is_empty())
-                .map(|(part, list)| say(l, part, &[("op", &ops(list))]))
-                .collect();
-            say(l, "change.log", &[("file", &e.path), ("field", &e.op), ("ops", &words.join(", "))])
+            let words: Vec<String> = [
+                ("change.log-update", &e.update),
+                ("change.log-suspend", &e.suspend),
+                ("change.log-resume", &e.resume),
+                ("change.log-end", &e.end),
+                ("change.log-reopen", &e.reopen),
+            ]
+            .into_iter()
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(part, list)| say(l, part, &[("op", &ops(list))]))
+            .collect();
+            let now = e.recorded.as_ref().map(|f| format!(" {}", say(l, "change.log-recorded", &[("field", f)]))).unwrap_or_default();
+            say(l, "change.log", &[("file", &e.path), ("field", &e.op), ("ops", &words.join(", ")), ("recorded", &now)])
         }
         None => say(l, "change.files", &[]),
     };

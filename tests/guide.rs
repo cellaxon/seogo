@@ -8,6 +8,10 @@ fn en(fx: &common::Fx, topic: Option<&str>) -> String {
     guide(&fx.ws, topic, Some("en")).unwrap()
 }
 
+fn en_of(ws: &seogo::store::Workspace, topic: &str) -> String {
+    guide(ws, Some(topic), Some("en")).unwrap()
+}
+
 /// The `{names}` of each part of a text.
 fn placeholders(text: &str) -> Vec<BTreeSet<String>> {
     let re = regex::Regex::new(r"\{([a-z]+)\}").unwrap();
@@ -231,16 +235,43 @@ fn the_topics_fit_what_may_be_written() {
                 assert!(!memory || access == "read-only" || text.contains("memory_add"), "{what}: {text}");
                 assert!(!text.contains('{') || memory, "{what}: a place that was not filled in: {text}");
             }
+            // rights and tokens go by the name of a room
+            assert_eq!(text("room").contains("`[[permissions.rooms]]`"), rooms.is_some(), "{}", text("room"));
             if access == "read-only" {
                 for (topic, part) in
                     [("person", "`leave`"), ("person", "`people.jsonl`"), ("room", "`close`"), ("rules", "`rooms.jsonl`"), ("rules", "`rules/*`")]
                 {
                     assert!(text(topic).contains(part), "{lang} {topic} {part}: {}", text(topic));
                 }
+                // the way back, and the time that puts a line after those of the same day
+                for (topic, part) in [("person", "`resume`"), ("person", "`return`"), ("person", "`recorded`"), ("room", "`reopen`"), ("room", "`recorded`")] {
+                    assert!(text(topic).contains(part), "{lang} {topic} {part}: {}", text(topic));
+                }
                 assert!(!text("personal").contains("`invent`:") && text("personal").contains("`unknown`:"));
             }
         }
     }
+}
+
+/// Where rules are sections of a file, a new one is found only by an id in its heading.
+#[test]
+fn a_rule_that_is_a_section_gets_an_id() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let kept = include_str!("../examples/team/RULES.md");
+    std::fs::write(d.path().join("seogo.toml"), include_str!("../examples/team/seogo.toml")).unwrap();
+    std::fs::write(d.path().join("RULES.md"), kept).unwrap();
+    std::fs::write(d.path().join("people.jsonl"), include_str!("../examples/team/people.jsonl")).unwrap();
+    std::fs::write(d.path().join("resources.jsonl"), "").unwrap();
+    let ws = seogo::store::Workspace::open(d.path(), None).unwrap();
+    for lang in guide::languages() {
+        let text = |topic: &str| guide(&ws, Some(topic), Some(lang)).unwrap();
+        assert!(text("personal").contains("`{#personal}`"), "{}", text("personal"));
+        assert!(text("rules").contains("`{#<id>}`"), "{}", text("rules"));
+    }
+    std::fs::write(d.path().join("RULES.md"), format!("{kept}\n## Personal details {{#personal}}\n\nAsk.\n")).unwrap();
+    let ws = seogo::store::Workspace::open(d.path(), None).unwrap();
+    assert!(!en_of(&ws, "personal").contains("no such rule yet"), "{}", en_of(&ws, "personal"));
 }
 
 /// A folder that was there before: the samples are shown, and where a world
