@@ -45,6 +45,22 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### Photos of people, kept by seogo
+
+- The registry of files can be the list of photos; no script has to keep one. A kind in `[[resources.kinds]]` can have
+  `fields` (e.g. the scene), and `where` and `pick` of `resource_list` work for registered files too, not only for catalogs.
+- `single = true` for a kind of which a person has one, e.g. the portrait: a new one archives the one before in the same write.
+  `resource_update` with `status = "active"` brings an archived file back.
+- `resource_register` takes a folder or a pattern as `path`, and with `catalog` the files of a catalog: up to 500 files in one
+  write. `resource_update` takes `ids` for the same change of many files.
+- The message of `seogo commit` names the first five things a write changed and the number of the others. The audit log has them all.
+- **`node_get` says how many files a node has** (`resources`: a number for each kind) and does not list their ids under
+  `relations` any more: with 5,000 photos the answer had 200 KB. Change to make: where the ids are needed, call `resource_list`
+  with `id`.
+- `resource_list` looks on the disk only for the files it shows.
+- Nothing changes without the new settings, except the answer of `node_get`. Older versions read the registry as before, but
+  refuse a `seogo.toml` with the new settings; see [config.md](docs/config.md#resources).
+
 ### Lists in the fields of a node
 
 - `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in

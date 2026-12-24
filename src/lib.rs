@@ -32,6 +32,7 @@ pub mod perms;
 pub mod persona;
 pub mod priority;
 pub mod requests;
+pub mod resources;
 pub mod runs;
 pub mod schedule;
 pub mod search;
