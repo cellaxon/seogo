@@ -428,9 +428,10 @@ upstream:
    to push makes no commit, so two PCs do not answer each other without end. A file is left
    as it is when `[commit] paths` does not have it, an index also when seogo did not make it, and
    both while a person has uncommitted changes of Markdown or TOML files. The log is also left alone
-   when the folder has it otherwise than git does (a filter). When git cannot read one of the logs,
-   nothing is pushed. Known limits: two equal log lines of two PCs (one person, page and minute) become one. A sync that ended right
-   after the rebase, or that could not read a log, leaves the log as git merged it (the next one makes
+   when the folder has it otherwise than git does (a filter), or when one of the two PCs does not have
+   a file of that name (it was renamed). When git cannot read one of the logs, nothing is pushed.
+   Known limits: two equal log lines of two PCs (one person, page and minute) become one. A sync that
+   ended right after the rebase, or that could not read a log, leaves the log as git merged it (the next one makes
    the index again, but does not look at the log). A page that is not in git is in the index after a
    wiki write and not after a sync: while there is one, each day with a wiki write can have one commit
    more, for the index;

@@ -774,6 +774,38 @@ fn a_log_line_that_a_person_deletes_stays_deleted() {
     assert_eq!((logged("[Alpha]"), logged("create [x-a]"), logged("create [x-b]")), (1, 1, 1));
 }
 
+/// One PC gives the log another name while the other writes in it. git puts the
+/// lines into the file with the new name; they stay, whoever syncs last.
+#[test]
+fn a_log_with_a_new_name_keeps_the_lines_of_both() {
+    std::thread::scope(|s| {
+        s.spawn(|| log_renamed(true));
+        s.spawn(|| log_renamed(false));
+    });
+}
+
+fn log_renamed(renamer_last: bool) {
+    let (fx, _b, wb, _t) = two_wikis("false");
+    let a = &fx.ws;
+    let line = "- 2026-01-05 update [Alpha](pages/alpha.md)\n";
+    log_by_hand(a, &(text_at(a, WIKI_LOG) + line));
+    round(a, &wb);
+    git(&a.root, &["mv", WIKI_LOG, "wiki/journal.md"]);
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace(WIKI_LOG, "wiki/journal.md"));
+    git(&a.root, &["commit", "-q", "-am", "another name for the log"]);
+    // one of the new lines is equal to one that is there
+    log_by_hand(&wb, &(text_at(&wb, WIKI_LOG) + line));
+    wiki_new(&wb, "meanwhile");
+    if renamer_last {
+        round(&wb, a)
+    } else {
+        round(a, &wb)
+    }
+    let log = text_at(a, "wiki/journal.md");
+    assert_eq!((log.matches(line).count(), log.matches("create [").count(), log.matches("create [meanwhile]").count()), (2, 5, 1), "{log}");
+    assert!(!a.root.join(WIKI_LOG).exists() && a.config().unwrap().wiki.as_ref().unwrap().log.as_deref() == Some("wiki/journal.md"));
+}
+
 /// git cannot read the logs of the two PCs: no line is taken for deleted, and
 /// nothing is pushed.
 #[cfg(debug_assertions)]

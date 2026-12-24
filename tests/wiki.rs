@@ -663,6 +663,21 @@ fn log_lines_say_when_and_who() {
     // who moves a page is in the code, as before
     assert_ne!(code(h, "tester", "move"), code(h, "other", "move"));
     assert_eq!(code(h, "tester", "old"), code(h, "other", "old"));
+    let room = |room: &str| {
+        let who = seogo::perms::Caller { room: room.into(), ..by("tester") };
+        let o = wiki::WriteOpts { caller: &who, dry_run: true, confirm: None };
+        wiki::page_move(&fx.ws, "gamma", &wiki::PageMove { dir: Some("moved"), ..Default::default() }, &o).unwrap()["confirm"].clone()
+    };
+    assert_ne!(room("HR"), room("DEV"));
+    // which page it is, also when its text stays as it is
+    let as_it_is = |slug: &str| {
+        let text = fx.read(&format!("wiki/pages/{slug}.md"));
+        let who = by("tester");
+        let r = wiki::page_update(&fx.ws, slug, &text, &wiki::WriteOpts { caller: &who, dry_run: true, confirm: None }).unwrap();
+        assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
+        r["confirm"].clone()
+    };
+    assert_ne!(as_it_is("beta"), as_it_is("gamma"));
     assert_eq!(fx.read("wiki/log.md"), before);
     wiki::page_archive(&fx.ws, "gamma", "old", &opts(&by("tester"))).unwrap();
     assert_eq!(last().1, "archive [Gamma](pages/gamma.md) (tester): old");

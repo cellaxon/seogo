@@ -304,11 +304,13 @@ fn wiki_again(ws: &Workspace, up: &str, ours: Option<&str>, left: &Left, report:
     let w = cfg.wiki.as_ref();
     let mut plan = crate::txn::Plan::default();
     if let (Some(ours), Some(log)) = (ours, w.and_then(|w| w.log.as_ref()).filter(may)) {
-        // a commit without the file has no line; a log that cannot be read is an
-        // error, or its lines would be taken for deleted. None: it is not text
-        let at = |commit: &str| file_in(root, commit, log).map(|b| String::from_utf8(b.unwrap_or_default()).ok());
-        let base = merge_base(root, ours, up)?.map_or(Ok(Some(String::new())), |b| at(&b))?;
-        if let (Some(ours), Some(theirs), Some(base), Some(merged)) = (at(ours)?, at(up)?, base, at("HEAD")?) {
+        // A log that cannot be read is an error, or its lines would be taken for
+        // deleted. So would they when a PC does not have the file: it has another
+        // name there, and git merged the lines all the same. Then, and when it is
+        // not text, the log is left alone. The common commit may be without.
+        let at = |commit: &str| file_in(root, commit, log).map(|b| b.map(String::from_utf8));
+        let base = merge_base(root, ours, up)?.map_or(Ok(None), |b| at(&b))?.unwrap_or(Ok(String::new()));
+        if let (Some(Ok(ours)), Some(Ok(theirs)), Ok(base), Some(Ok(merged))) = (at(ours)?, at(up)?, base, at("HEAD")?) {
             crate::wiki::log_again(ws, &mut plan, log, &crate::wiki::Logs { ours, theirs, base, merged })?;
         }
     }
