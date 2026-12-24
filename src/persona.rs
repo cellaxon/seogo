@@ -305,6 +305,12 @@ pub fn keeper(cfg: &Config, g: &Graph) -> Option<Result<usize, String>> {
     })
 }
 
+/// Whether `[persona] keeper` names this node, working or not.
+pub fn keeps(cfg: &Config, g: &Graph, i: usize) -> bool {
+    let Some(id) = cfg.persona.keeper.as_deref() else { return false };
+    types(cfg).iter().find_map(|t| g.node(t, id)) == Some(i)
+}
+
 /// The line of a card about the keeper, in the rooms whose case asks for it.
 /// While nobody keeps the workspace, the one who leads the room does.
 fn keeper_line(cfg: &Config, g: &Graph, bundle: &str, target: &Node, all: &[usize]) -> Option<String> {
@@ -345,7 +351,7 @@ pub fn keeper_problem(cfg: &Config, g: &Graph) -> Option<(&'static str, String)>
         None => Some((
             "info",
             format!(
-                "nobody is chosen to answer questions about this workspace and to change it for the user; put `keeper = \"<id>\"` in `[persona]`{}",
+                "nobody is chosen to answer questions about this workspace and to change it for the user; put `keeper = \"<id>\"` in `[persona]`, or let an agent with the right to do so call workspace_keeper{}",
                 if shown { String::new() } else { format!(" and {case}") }
             ),
         )),

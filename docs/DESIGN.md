@@ -684,6 +684,7 @@ or writes the connection's room may not do, are not listed.
 | `node_update` | `id, type?, fields?, docs?, replace?` | changed files, resolved target | yes |
 | `node_end` | `id, type?, reason, purge?` | archived (default) or purged | yes |
 | `node_restore` | `id, type?, fields?` | reopened | yes |
+| `workspace_keeper` | `id` | another keeper (`[persona] keeper`) | yes |
 | `node_suspend` | `id, type?, reason?` | dormant | yes |
 | `node_resume` | `id, type?, reason?` | active again | yes |
 | `resource_register` | `id (owner), kind, path or source, text? (description)` | metadata | yes |

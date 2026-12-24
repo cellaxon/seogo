@@ -591,7 +591,7 @@ fn look_at(left: &[Value], git: &InGit, now: i64) -> Vec<Value> {
 /// does its work without a log when no server runs, and the audit log has it as
 /// `memory_add`, like that of a server; every other write is a logged call.
 fn is_logged(tool: &str) -> bool {
-    ["wiki_", "node_", "resource_"].iter().any(|p| tool.starts_with(p)) || matches!(tool, "memory_update" | "memory_forget")
+    ["wiki_", "node_", "resource_", "workspace_"].iter().any(|p| tool.starts_with(p)) || matches!(tool, "memory_update" | "memory_forget")
 }
 
 struct Calls {
