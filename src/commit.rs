@@ -30,6 +30,9 @@ pub(crate) struct Committed {
 /// Why a file is left out that nobody has to look at: the settings say so.
 pub(crate) const NOT_IN_PATHS: &str = "not in commit.paths";
 
+/// Why a file of a kind with `local_only = true` is left out.
+pub(crate) const KEPT_OUT: &str = "its kind stays out of git (local_only), and no rule excludes it";
+
 /// Names of the indexes seogo makes for its git commands, in `.seogo/local`.
 const OWN_INDEX: &str = "commit-index";
 /// How long one that a stopped seogo left is kept.
@@ -738,6 +741,7 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
     } else {
         None
     };
+    let kept_out = if in_git && !changed.is_empty() { crate::ingit::kept_out(ws)? } else { Default::default() };
     for (path, Noted { starts, after, gap, .. }) in latest {
         if !candidates.contains(path) {
             skipped.push(json!({"path": path, "why": NOT_IN_PATHS}));
@@ -758,7 +762,13 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
             _ => Ok(false),
         };
         let between = Some("changed by someone else between two seogo writes");
-        let why = if *gap && !in_git {
+        let in_index = |(index, head): &(_, _)| -> bool {
+            let has = |m: &std::collections::HashMap<String, Entry>| m.contains_key(path);
+            has(index) || has(head)
+        };
+        let why = if kept_out.contains(path) && !staged_before.as_ref().is_some_and(in_index) {
+            Some(KEPT_OUT)
+        } else if *gap && !in_git {
             between
         } else if &now != after {
             if *gap { between } else { Some("changed by someone else after seogo wrote it") }

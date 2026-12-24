@@ -798,7 +798,14 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 
 /// [`resource_register`] with values for the `fields` of the kind.
 pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    accept::op(ws, || register(ws, a, fields, o))
+    let mut v = accept::op(ws, || register(ws, a, fields, o))?;
+    // without the lock: git may be busy
+    let cfg = ws.config()?;
+    let kind = cfg.resources.iter().flat_map(|r| &r.kinds).find(|k| k.name == a.kind);
+    if let Some(note) = v["path"].as_str().zip(kind).and_then(|(rel, k)| crate::ingit::note(&ws.root, k, &[rel])) {
+        v["git"] = json!(note);
+    }
+    Ok(v)
 }
 
 fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
@@ -870,7 +877,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
     let mut r = finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)?;
     r["id"] = json!(id);
     r["owner"] = bundle::target_json(owner);
-    if !fields.is_empty() || kind.single {
+    if !fields.is_empty() || kind.single || kind.local_only.is_some() {
         r["path"] = json!(rel);
     }
     if !before.is_empty() {

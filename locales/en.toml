@@ -87,6 +87,7 @@ changed_between = "someone else changed it between two writes of seogo"
 changed_after = "someone else changed it after seogo wrote it"
 changed_before = "it had uncommitted changes before seogo wrote it"
 staged = "other content is staged for it"
+kept_out = "its kind stays out of git, but .gitignore has no rule for it"
 
 [code]
 conflict = "changed meanwhile"

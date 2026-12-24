@@ -315,6 +315,70 @@ fn mirror_copies_excluded_files_both_ways_and_never_overwrites() {
     assert!(!mirror.join("media/keep/c.jpg").exists() && !mirror.join("media/notes.md").exists(), "only excluded files");
 }
 
+/// `seogo mirror` with a config folder of its own, which names this mirror.
+fn mirrored(fx: &common::Fx, mirror: &Path, args: &[&str]) -> serde_json::Value {
+    let cfgdir = fx.dir.path().join("cfg");
+    let seogo = |args: &[&str]| {
+        let mut all = vec!["--workspace", fx.root().to_str().unwrap()];
+        all.extend_from_slice(args);
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&all).env("SEOGO_CONFIG_DIR", &cfgdir).output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))
+    };
+    let local = std::path::PathBuf::from(seogo(&["check"])["local_config"].as_str().unwrap());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", mirror.to_string_lossy().replace('\\', "/"))).unwrap();
+    seogo(&[&["mirror"], args].concat())
+}
+
+/// Thousands of photos are not read in every sync: the same size and time are
+/// enough, and what was compared once is remembered.
+#[test]
+fn mirror_reads_only_what_may_have_changed() {
+    use std::time::{Duration, SystemTime};
+    let fx = common::fixture();
+    with_setup(&fx, "[resources.mirror]\nenabled = true\n");
+    let mirror = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&mirror).unwrap();
+    let run = |compare: bool| {
+        let v = mirrored(&fx, &mirror, if compare { &["--compare"][..] } else { &[] });
+        (v["to_mirror"].as_array().unwrap().len(), v["compared"].as_u64().unwrap(), v["differ"].clone())
+    };
+    let none = serde_json::json!([]);
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_001);
+    let time = |p: &Path, t: SystemTime| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+    let (here, there) = (fx.root().join("media/a.jpg"), mirror.join("media/a.jpg"));
+    time(&here, base);
+    assert_eq!(run(false), (4, 0, none.clone()));
+    let kept = std::fs::metadata(&there).unwrap().modified().unwrap();
+    assert_eq!(kept, base, "a copy has the time of its file");
+    assert_eq!(run(false), (0, 0, none.clone()));
+    // a place with times in steps of two seconds
+    time(&there, base + Duration::from_secs(1));
+    assert_eq!(run(false), (0, 0, none.clone()));
+    // one that gives files a time of its own: compared once, then remembered
+    time(&there, base + Duration::from_secs(5_000_000));
+    assert_eq!(run(false), (0, 1, none.clone()));
+    assert_eq!(run(false), (0, 0, none.clone()));
+    // touched here again: compared again
+    time(&here, base + Duration::from_secs(60));
+    assert_eq!(run(false), (0, 1, none.clone()));
+    // other content of the same size: read, named every time, never overwritten
+    std::fs::write(&there, "other").unwrap();
+    time(&there, base + Duration::from_secs(7_000_000));
+    let differ = serde_json::json!(["media/a.jpg"]);
+    assert_eq!(run(false), (0, 1, differ.clone()));
+    assert_eq!(run(false), (0, 1, differ.clone()));
+    // of another size: known without reading
+    std::fs::write(&there, "longer than before").unwrap();
+    assert_eq!(run(false), (0, 0, differ.clone()));
+    // the same size and time with other content is found only by reading all
+    std::fs::write(&there, "other").unwrap();
+    time(&there, base + Duration::from_secs(60));
+    assert_eq!(run(false), (0, 0, none));
+    assert_eq!(run(true), (0, 4, differ));
+    assert_eq!((fx.read("media/a.jpg"), std::fs::read_to_string(&there).unwrap()), ("photo".into(), "other".into()));
+}
+
 /// `--plan`: an agent shows the plan in a chat and carries out exactly that one.
 #[test]
 fn a_plan_is_carried_out_by_its_code_only_while_it_is_the_same() {

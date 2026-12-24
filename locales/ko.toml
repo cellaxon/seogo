@@ -87,6 +87,7 @@ changed_between = "seogo가 두 번 쓰는 사이에 seogo 밖에서 바뀜"
 changed_after = "seogo가 쓴 뒤에 seogo 밖에서 바뀜"
 changed_before = "seogo가 쓰기 전에 커밋되지 않은 변경이 있었음"
 staged = "커밋하려고 따로 담아 둔 다른 내용이 있음"
+kept_out = "git에 넣지 않는 종류인데 .gitignore에 규칙이 없음"
 
 [code]
 conflict = "그 사이에 바뀜"

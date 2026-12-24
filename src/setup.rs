@@ -567,8 +567,9 @@ pub fn mirror_dir(root: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 /// Copy excluded files to the mirror and missing ones back. Never deletes or
-/// overwrites: a file that differs on both sides is reported.
-pub fn mirror(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
+/// overwrites: a file that differs on both sides is reported. Files with the
+/// same size and time count as the same ([`Seen`]) unless `compare` is set.
+pub fn mirror(ws: &Workspace, dry_run: bool, compare: bool) -> Result<Value, String> {
     let setup = load(&ws.root)?.ok_or(format!("no {SETUP_FILE}"))?;
     if !setup.resources.mirror.as_ref().is_some_and(|m| m.enabled) {
         return Ok(json!({"enabled": false}));
@@ -586,7 +587,8 @@ pub fn mirror(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let mut down = Vec::new();
     let mut differ = Vec::new();
     let local: Vec<(String, String, Option<usize>)> = classify(ws, &setup).into_iter().filter(|(_, st, _)| st == "exclude").collect();
-    let max = u64::MAX;
+    let mut seen = Seen::load(&ws.root, &dir);
+    let mut compared = 0;
     for (rel, _, _) in &local {
         let src = ws.root.join(rel);
         let dst = dir.join(rel);
@@ -594,8 +596,25 @@ pub fn mirror(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             up.push(rel.clone());
             if !dry_run {
                 copy_new(&src, &dst)?;
+                seen.note(rel, stamps(&src, &dst));
             }
-        } else if crate::txn::sha256_file(&src, max)?.0 != crate::txn::sha256_file(&dst, max)?.0 {
+            continue;
+        }
+        let now = stamps(&src, &dst);
+        if !compare && now.is_some_and(|n| seen.same(rel, n)) {
+            seen.note(rel, now);
+            continue;
+        }
+        // another size is another content
+        let same = now.is_none_or(|(a, b)| a.0 == b.0) && {
+            compared += 1;
+            let hash = |p: &Path| crate::txn::sha256_file(p, u64::MAX).map(|(h, _)| h);
+            hash(&src)? == hash(&dst)?
+        };
+        if same {
+            // (not when one of them was changed while it was read)
+            seen.note(rel, now.filter(|_| stamps(&src, &dst) == now));
+        } else {
             differ.push(rel.clone());
         }
     }
@@ -613,9 +632,64 @@ pub fn mirror(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         down.push(rel.clone());
         if !dry_run {
             copy_new(&dir.join(&rel), &dst)?;
+            seen.note(&rel, stamps(&dst, &dir.join(&rel)));
         }
     }
-    Ok(json!({"enabled": true, "dry_run": dry_run, "to_mirror": up, "from_mirror": down, "differ": differ}))
+    if !dry_run {
+        seen.save(&ws.root)?;
+    }
+    Ok(json!({"enabled": true, "dry_run": dry_run, "to_mirror": up, "from_mirror": down, "differ": differ, "compared": compared}))
+}
+
+/// Size and time (ms since 1970) of a file.
+type Stamp = (u64, i64);
+
+fn stamps(a: &Path, b: &Path) -> Option<(Stamp, Stamp)> {
+    let of = |p: &Path| {
+        let m = std::fs::metadata(p).ok()?;
+        let t = m.modified().ok()?;
+        let ms = |d: Duration| d.as_millis() as i64;
+        Some((m.len(), t.duration_since(std::time::UNIX_EPOCH).map(ms).unwrap_or_else(|e| -ms(e.duration()))))
+    };
+    Some((of(a)?, of(b)?))
+}
+
+/// Network drives and FAT keep times in steps of up to two seconds.
+const SAME_TIME_MS: i64 = 2000;
+
+/// Pairs of files that had the same content when they were last read or copied,
+/// with the size and time of both: thousands of photos are not read again in
+/// every sync, also where the mirror gives its files times of its own.
+struct Seen {
+    mirror: String,
+    before: std::collections::HashMap<String, (Stamp, Stamp)>,
+    now: std::collections::BTreeMap<String, (Stamp, Stamp)>,
+}
+
+impl Seen {
+    const FILE: &str = "mirror-seen.json";
+
+    fn load(root: &Path, mirror: &Path) -> Seen {
+        let mirror = crate::util::display_path(mirror);
+        let path = crate::txn::local_folder(root, &[], false).map(|d| d.join(Self::FILE));
+        let v: Value = path.ok().and_then(|p| std::fs::read(p).ok()).and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let before = if v["mirror"] == mirror.as_str() { serde_json::from_value(v["files"].clone()).unwrap_or_default() } else { Default::default() };
+        Seen { mirror, before, now: Default::default() }
+    }
+
+    fn same(&self, rel: &str, now: (Stamp, Stamp)) -> bool {
+        let (a, b) = now;
+        self.before.get(rel) == Some(&now) || (a.0 == b.0 && (a.1 - b.1).abs() <= SAME_TIME_MS)
+    }
+
+    fn note(&mut self, rel: &str, stamps: Option<(Stamp, Stamp)>) {
+        self.now.extend(stamps.map(|s| (rel.to_string(), s)));
+    }
+
+    fn save(self, root: &Path) -> Result<(), String> {
+        let text = json!({"mirror": self.mirror, "files": self.now}).to_string();
+        crate::util::replace_file(&crate::txn::local_folder(root, &[], true)?.join(Self::FILE), text.as_bytes())
+    }
 }
 
 fn copy_new(src: &Path, dst: &Path) -> Result<(), String> {
@@ -624,7 +698,14 @@ fn copy_new(src: &Path, dst: &Path) -> Result<(), String> {
     }
     // the whole name goes into the temporary name: a.mp4 and a.mov never share one
     let tmp = dst.with_file_name(format!(".{}.seogo-tmp", dst.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
+    // the time of the copy is only a help for the next comparison
+    let keep_time = || {
+        if let Ok(t) = std::fs::metadata(src).and_then(|m| m.modified()) {
+            let _ = std::fs::File::options().write(true).open(&tmp).and_then(|f| f.set_modified(t));
+        }
+    };
     std::fs::copy(src, &tmp)
+        .map(|_| keep_time())
         .map_err(|e| format!("{}: {e}", src.display()))
         .and_then(|_| std::fs::rename(&tmp, dst).map_err(|e| format!("{}: {e}", dst.display())))
         .inspect_err(|_| {

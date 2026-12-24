@@ -611,7 +611,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if let Ok(Some(setup)) = crate::setup::load(&root)
         && setup.resources.mirror.as_ref().is_some_and(|m| m.enabled)
     {
-        let mirror = take_over(&root, &report["commit"]).and_then(|_lock| crate::setup::mirror(ws, false));
+        let mirror = take_over(&root, &report["commit"]).and_then(|_lock| crate::setup::mirror(ws, false, false));
         report["mirror"] = mirror.unwrap_or_else(|e| json!({"error": e}));
     }
     add_plan(ws, &mut report, &head, &up);

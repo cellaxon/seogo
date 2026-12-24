@@ -497,6 +497,7 @@ const WHY: &[(&str, &str)] = &[
     ("changed by someone else after seogo wrote it", "changed_after"),
     ("had uncommitted changes before seogo wrote it", "changed_before"),
     ("other content is staged for it in the index", "staged"),
+    (commit::KEPT_OUT, "kept_out"),
 ];
 
 /// A file of `.seogo/local`; null when there is none.

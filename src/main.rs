@@ -239,6 +239,9 @@ enum Cmd {
     Doctor,
     /// Copy excluded files to and from the per-PC mirror folder (never deletes).
     Mirror {
+        /// Read every file that both sides have. Without it a file with the same size and time counts as the same.
+        #[arg(long)]
+        compare: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -767,10 +770,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&v);
             Ok(if v["ok"] == true { 0 } else { 1 })
         }
-        Cmd::Mirror { dry_run } => {
+        Cmd::Mirror { compare, dry_run } => {
             let ws = workspace()?;
             let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
-            print(&seogo::setup::mirror(&ws, dry_run)?);
+            print(&seogo::setup::mirror(&ws, dry_run, compare)?);
             Ok(0)
         }
         Cmd::LogIncident { tool, room, kind, note } => {

@@ -503,3 +503,120 @@ fn kinds_are_described_when_there_is_something_to_know() {
     assert_eq!((&kinds[0]["single"], &kinds[1]["fields"]), (&json!(true), &json!(["scene", "best"])));
     assert!(kinds[1]["where"].as_array().unwrap().contains(&json!("team")));
 }
+
+// ------------------------------------------------------------------ in git or not
+
+fn git(fx: &Fx, args: &[&str]) -> String {
+    let o = std::process::Command::new("git").arg("-C").arg(fx.root()).args(args).output().unwrap();
+    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// A repository where `extra` (copied, so seogo writes the file) and `photo`
+/// stay out of git, and `portrait` belongs in it.
+fn in_git() -> Fx {
+    let fx = photos();
+    let extra = "  { name = \"extra\", mode = \"copy\", store = \"{_path}/extra/{file}\", owner_types = [\"person\"], local_only = true },\n";
+    let text =
+        fx.read("seogo.toml").replacen("kinds = [\n", &format!("kinds = [\n{extra}"), 1).replacen("single = true }", "single = true, local_only = false }", 1);
+    fx.write("seogo.toml", &text);
+    fx.write(".gitignore", "/.seogo/local/\n/inbox/\n");
+    git(&fx, &["init", "-q", "-b", "main"]);
+    for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+        git(&fx, &["config", k, v]);
+    }
+    git(&fx, &["add", "-A"]);
+    git(&fx, &["commit", "-qm", "start"]);
+    fx
+}
+
+fn extra(fx: &Fx, source: &str) -> Value {
+    let a = RegisterArgs { owner: "0001", kind: "extra", path: None, source: Some(source), description: "" };
+    write::resource_register(&fx.ws, &a, &o(&hr(), "resource_register")).unwrap()
+}
+
+fn git_warnings(fx: &Fx) -> Vec<String> {
+    let v = tools::check(&fx.ws).unwrap();
+    v["warnings"].as_array().unwrap().iter().map(|w| w.as_str().unwrap().to_string()).filter(|w| w.contains("local_only")).collect()
+}
+
+/// A file that stays out of git is not committed even when nobody excluded it,
+/// and the answer, the summary and `check` say so.
+#[test]
+fn a_commit_leaves_out_what_stays_out_of_git() {
+    let fx = in_git();
+    fx.write("inbox/one.png", "one");
+    fx.write("inbox/face.png", "face");
+    let r = extra(&fx, "inbox/one.png");
+    assert!(r["git"].as_str().unwrap().contains("path = \"people/0001-ada/extra/**\", store = \"exclude\""), "{r}");
+    assert!(portrait(&fx, "0001", "inbox/face.png")["git"].is_null());
+    for dry_run in [true, false] {
+        let c = write::commit(&fx.ws, dry_run).unwrap();
+        assert_eq!(c["files"], json!(["people/0001-ada/portrait/face.png", REGISTRY]), "{c}");
+        assert!(c["skipped"][0]["path"] == "people/0001-ada/extra/one.png" && c["skipped"][0]["why"].as_str().unwrap().contains("local_only"), "{c}");
+    }
+    let period = seogo::summary::period(None, None, 0, seogo::util::now_secs()).unwrap();
+    let v = seogo::summary::collect(&fx.ws, period).unwrap();
+    assert!(v["skipped"][0]["why"] == "kept_out" && v["skipped"][0]["now"] == true, "{}", v["skipped"]);
+    let w = git_warnings(&fx);
+    assert!(w.len() == 1 && w[0].contains("1 file(s) with local_only = true are not excluded from git: people/0001-ada/extra/one.png"), "{w:?}");
+
+    // the rule ends it
+    fx.write(".gitignore", "/.seogo/local/\n/inbox/\n/people/0001-ada/extra/**\n");
+    assert_eq!(git_warnings(&fx), [""; 0]);
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert_eq!((&c["files"], &c["skipped"]), (&json!([]), &json!([])), "{c}");
+    assert!(write::commit_skipped(fx.root()).is_empty());
+    fx.write("inbox/two.png", "two");
+    assert!(extra(&fx, "inbox/two.png")["git"].is_null());
+    assert!(!git(&fx, &["ls-files"]).contains("/extra/"));
+}
+
+/// Someone who changes their mind gets the file into the next commit.
+#[test]
+fn a_file_left_out_is_committed_once_its_kind_belongs_in_git() {
+    let fx = in_git();
+    fx.write("inbox/one.png", "one");
+    extra(&fx, "inbox/one.png");
+    write::commit(&fx.ws, false).unwrap();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace("local_only = true", "local_only = false"));
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(c["files"], json!(["people/0001-ada/extra/one.png"]), "{c}");
+}
+
+#[test]
+fn files_that_git_treats_otherwise_are_named() {
+    let fx = in_git();
+    fx.write("media/new/a.png", "a");
+    fx.write("media/new/b [1].png", "b");
+    fx.write("media/old.png", "old");
+    git(&fx, &["add", "media/old.png"]);
+    git(&fx, &["commit", "-qm", "old"]);
+    // git has it already
+    let r = photo(&fx, "0001", "media/old.png", json!({})).unwrap();
+    assert!(r["git"].as_str().unwrap().contains("in git already: media/old.png"), "{r}");
+    // many: one text for all, also in the preview
+    for dry_run in [true, false] {
+        let r = many(&fx, Some("0001"), From::Files("media/new"), json!({}), LONG, dry_run).unwrap();
+        assert!(r["git"].as_str().unwrap().contains("2 file(s) with local_only = true are not excluded"), "{r}");
+    }
+    // belongs in git, but a rule catches it
+    fx.write(".gitignore", "/.seogo/local/\n/inbox/\n/media/new/**\nportrait/\n");
+    fx.write("inbox/face.png", "face");
+    let r = portrait(&fx, "0001", "inbox/face.png");
+    assert!(r["git"].as_str().unwrap().contains("local_only = false are excluded from git"), "{r}");
+    let w = git_warnings(&fx);
+    assert!(w.len() == 2 && w[0].contains("media/old.png") && w[1].contains("portrait/face.png"), "{w:?}");
+    // a kind that says nothing is not looked at
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace(", local_only = false", "").replace(", local_only = true", ""));
+    assert_eq!(git_warnings(&fx), [""; 0]);
+    assert!(!git(&fx, &["status", "--porcelain"]).contains("old.png"), "nothing is changed in git");
+}
+
+#[test]
+fn without_a_repository_nothing_is_said_of_git() {
+    let fx = photos();
+    fx.write("media/a.png", "a");
+    assert!(photo(&fx, "0001", "media/a.png", json!({})).unwrap()["git"].is_null());
+    assert_eq!(git_warnings(&fx), [""; 0]);
+}

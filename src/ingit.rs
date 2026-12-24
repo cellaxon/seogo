@@ -1,0 +1,137 @@
+//! Whether git has the registered files that it should have. `local_only` of a
+//! kind says what is wanted: true = not in git, false = in git, left out = no
+//! wish. How that is done are the rules of `.seogo/setup.toml` and
+//! `.gitignore`; this only looks and tells, it changes nothing in git.
+
+use crate::config::{ResourceKind, ResourcesConfig};
+use crate::git;
+use crate::store::{Snapshot, Workspace};
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::Duration;
+
+/// A write is not held up longer than this by a busy git.
+const LIMIT: Duration = Duration::from_secs(5);
+
+/// How many files a text names.
+const NAMED: usize = 3;
+
+/// Files that git treats in another way than their kind wants.
+#[derive(Default)]
+struct Wrong<'a> {
+    /// Kept out, but nothing excludes them.
+    open: Vec<&'a str>,
+    /// Kept out, but git has them.
+    tracked: Vec<&'a str>,
+    /// Wanted in git, but excluded.
+    ignored: Vec<&'a str>,
+}
+
+/// `files`: the paths, with what `local_only` says.
+fn look<'a>(root: &Path, files: &[(&'a str, bool)]) -> Result<Wrong<'a>, String> {
+    let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
+    let mut tracked = HashSet::new();
+    // many: the whole list is one command, and the paths would be dozens
+    if paths.len() > 500 {
+        tracked.extend(git::git_names(root, &["ls-files", "-z"])?);
+    } else {
+        for b in git::batches(&paths) {
+            tracked.extend(git::git_names(root, &[&["--literal-pathspecs", "ls-files", "-z", "--"], &b[..]].concat())?);
+        }
+    }
+    // (a file that git has is never excluded)
+    let args = ["check-ignore", "-z", "--stdin"];
+    let out = git::git_output(root, &args, &[], Some(paths.join("\0").as_bytes()), LIMIT).map_err(|e| format!("git check-ignore: {e}"))?;
+    // 1: none of them
+    if !matches!(out.code, Some(0 | 1)) {
+        return Err(format!("git check-ignore: {}", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let ignored: HashSet<&str> = text.split('\0').collect();
+    let mut w = Wrong::default();
+    for (p, local_only) in files {
+        match (local_only, tracked.contains(*p), ignored.contains(p)) {
+            (true, true, _) => w.tracked.push(p),
+            (true, false, false) => w.open.push(p),
+            (false, false, true) => w.ignored.push(p),
+            _ => {}
+        }
+    }
+    Ok(w)
+}
+
+fn some(files: &[&str]) -> String {
+    let more = if files.len() > NAMED { format!(" and {} more", files.len() - NAMED) } else { String::new() };
+    format!("{}{more}", files[..files.len().min(NAMED)].join(", "))
+}
+
+impl Wrong<'_> {
+    fn texts(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(first) = self.open.first() {
+            let folder = first.rsplit_once('/').map_or("<folder>", |(dir, _)| dir);
+            out.push(format!(
+                "{} file(s) with local_only = true are not excluded from git: {}. `seogo commit` leaves them out, `git add` would not. Add a rule to .seogo/setup.toml for their folder (or one above it that holds nothing else): [[resources.tracking]] path = \"{folder}/**\", store = \"exclude\"; then `seogo setup --apply`",
+                self.open.len(),
+                some(&self.open)
+            ));
+        }
+        if !self.tracked.is_empty() {
+            out.push(format!(
+                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this PC (other PCs lose theirs with the next pull); older commits still have it. That is for a person to decide",
+                self.tracked.len(),
+                some(&self.tracked)
+            ));
+        }
+        if !self.ignored.is_empty() {
+            out.push(format!(
+                "{} file(s) with local_only = false are excluded from git, so other PCs do not get them: {}. Look at the rules in .seogo/setup.toml and .gitignore (`git check-ignore -v <file>` names the line)",
+                self.ignored.len(),
+                some(&self.ignored)
+            ));
+        }
+        out
+    }
+}
+
+/// For `check`: all registered files in use. In a git repository only.
+pub(crate) fn problems(s: &Snapshot, root: &Path) -> Vec<String> {
+    let Some(rc) = &s.cfg.resources else { return Vec::new() };
+    let files: Vec<(String, bool)> = s
+        .graph
+        .of_type(&rc.node_type)
+        .filter(|(_, n)| n.get_str("status") == "active")
+        .filter_map(|(_, n)| Some((n.get_str("path"), wanted(rc, &n.get_str("kind"))?)))
+        .collect();
+    let files: Vec<(&str, bool)> = files.iter().map(|(p, l)| (p.as_str(), *l)).filter(|(p, _)| crate::txn::plain_path(p).is_ok()).collect();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    match look(root, &files) {
+        Ok(w) => w.texts(),
+        Err(e) => vec![format!("could not ask git about the registered files: {e}")],
+    }
+}
+
+fn wanted(rc: &ResourcesConfig, kind: &str) -> Option<bool> {
+    rc.kinds.iter().find(|k| k.name == kind)?.local_only
+}
+
+/// For the answer of a registration; None also when git cannot say it.
+pub(crate) fn note(root: &Path, kind: &ResourceKind, files: &[&str]) -> Option<String> {
+    let local_only = kind.local_only?;
+    let files: Vec<(&str, bool)> = files.iter().map(|p| (*p, local_only)).collect();
+    if files.is_empty() {
+        return None;
+    }
+    let texts = git::within(LIMIT, || look(root, &files)).ok()?.texts();
+    (!texts.is_empty()).then(|| texts.join(". "))
+}
+
+/// The registered files that stay out of git, used or archived.
+pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
+    let cfg = ws.config()?;
+    let Some(rc) = cfg.resources.as_ref().filter(|r| r.kinds.iter().any(|k| k.local_only == Some(true))) else { return Ok(HashSet::new()) };
+    let s = ws.snapshot()?;
+    Ok(s.graph.of_type(&rc.node_type).filter(|(_, n)| wanted(rc, &n.get_str("kind")) == Some(true)).map(|(_, n)| n.get_str("path")).collect())
+}
