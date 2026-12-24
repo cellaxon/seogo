@@ -136,6 +136,15 @@ pub struct Empty {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GuideReq {
+    /// check, connect, person, room, nightly or other-pc; none: what is there and what to do next.
+    pub topic: Option<String>,
+    /// Language the user speaks (en, ko).
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NodeGetReq {
     /// One node: id or alias (partial names are matched; several matches are an error with candidates:
     /// give `type` or one candidate's id).
@@ -1086,6 +1095,15 @@ impl Seogo {
         let mut v = tools::check(&self.ws).map_err(fail)?;
         self.add_prepare(&mut v);
         ok(v)
+    }
+
+    #[tool(
+        description = "How to set this workspace up with the user, step by step: what comes next, or how to add a person or a room, connect agents, commit every day. Call it when the user asks for help with setup. Changes nothing.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        crate::guide::guide(&self.ws, r.topic.as_deref(), r.lang.as_deref()).map_err(fail)
     }
 
     #[tool(
@@ -2224,9 +2242,10 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                     }
                 }
             }));
-        if cfg.commit.schedule.as_ref().is_some_and(|s| s.enabled) {
-            crate::schedule::start(ws.clone(), hooks.clone());
-            eprintln!("seogo: daily commit scheduled at {}", cfg.commit.schedule.as_ref().unwrap().at);
+        // always: each tick reads the config, so a schedule turned on later runs too
+        crate::schedule::start(ws.clone(), hooks.clone());
+        if let Some(s) = cfg.commit.schedule.as_ref().filter(|s| s.enabled) {
+            eprintln!("seogo: daily commit scheduled at {}", s.at);
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
         eprintln!("seogo serving {} on http://127.0.0.1:{port}/mcp/<token> (token in {})", crate::util::display_path(&ws.root), perms::expand(&cfg.server.token_file));

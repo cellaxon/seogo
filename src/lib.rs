@@ -17,6 +17,7 @@ pub mod filter;
 mod git;
 pub mod gitfiles;
 pub mod graph;
+pub mod guide;
 mod held;
 pub mod idle;
 pub mod incident;

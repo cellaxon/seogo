@@ -564,7 +564,7 @@ fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> 
                 longest = (longest * 2).min(10);
             }
             // closed right after the last try, or access is denied for good
-            Err(e) if once_more && is_busy(&e) && !open_elsewhere(path, &e) => once_more = false,
+            Err(e) if once_more && is_busy(&e) && !held(path) => once_more = false,
             r => return r,
         }
     }

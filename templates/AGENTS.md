@@ -57,13 +57,14 @@ the ways described below.
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->
 
-<!-- seogo:agents begin id=tools v=4 -->
+<!-- seogo:agents begin id=tools v=6 -->
 ## seogo tools and write rights {#seogo-tools}
 
 - **Read**: `workspace_ping` (is the server up; loads nothing),
   `workspace_types` (types, relations, bundles), `node_get` (one node by
   `id`, several by `ids` or by `type` and `filter`), `node_search`,
-  `node_related`, `context_bundle`, `workspace_check`.
+  `node_related`, `context_bundle`, `workspace_check`, `workspace_guide` (how
+  to set the workspace up with the user, step by step).
 - **Files** (only where the workspace opens folders): `file_find` (file names, or
   every line with a text), `file_read` (whole files, lines, one section or the
   headings, by path) to look something up. Read a file you are going to edit
@@ -79,6 +80,8 @@ the ways described below.
 - **Wiki**: `wiki_page_get`, `wiki_page_list`, `wiki_lint`, `wiki_history`,
   `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_move`,
   `wiki_page_archive`.
+- **Workspace**: `workspace_keeper` (another person keeps the workspace), only
+  when the user asks for it.
 
 Arguments: the target is always `id` (several: `ids`), a body is `text`.
 Names and labels are for reading and finding only: write targets must be

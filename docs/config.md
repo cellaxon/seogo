@@ -210,6 +210,15 @@ Written values are always one line, without control characters or `|`. A list ha
 gives all of them: it replaces the list that was there, and `[]` empties it. A relation of the kind `field` follows each
 item, and a filter with `eq` or `in` matches when one item does. A list cannot be part of `folder`.
 
+- The answer of `node_update` and `node_restore`, and of their dry run, says under `lists` what is `added` and `removed` and what was there `before`,
+  also when `null` takes the whole list away.
+  `workspace_types` names the list fields of a type under `lists`.
+- Two PCs that both change the same list before a sync: the list of the later line in the log counts, and what the other PC
+  added is gone without a conflict. Look at the list after the sync and write it again.
+- `clear_value` does not work for a list. `[]` empties it, but the field stays, so `exists = true` still matches.
+- `same_field` relations, the checks `unique` and `count_per_group`, `{map.name[field]}`, labels and templates take a list as
+  one text (`["01","02"]`), not item by item.
+
 #### Id rule (`id = { ... }`)
 
 | key | type | default | meaning |
@@ -357,7 +366,8 @@ texts of a person come when that person is going to speak. The answer starts wit
 
 Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
 files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
-active (for a type with an event log: `active_value`) are not in the card or the basics.
+active (for a type with an event log: `active_value`) are not in the basics and do not speak. Their texts come
+when `ids` names them, and the card says that they are only for reading.
 
 - **Basics** are one line for each member: label, id and the fields of `[persona] basics`, cut at 300 bytes. Only for choosing who
   speaks. A field can be read from a document:
@@ -851,7 +861,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | Turn the daily commit on. |
+| `enabled` | bool | `false` | Turn the daily commit on. A running server notices the change within a minute (0.3.1 and older: after a restart). |
 | `at` | string | required | Local time `HH:MM`. |
 | `utc_offset_hours` | integer | `settings.utc_offset_hours` | Time zone of `at`. |
 | `window_minutes` | integer | `120` | A run missed by more than this (server was down) is skipped. |
@@ -1162,7 +1172,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
-| `SEOGO_LANG` | `seogo summary` | Language of its text, e.g. `ko` or `ko_KR.UTF-8` (default: English). |
+| `SEOGO_LANG` | `seogo summary`, `seogo guide` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |
