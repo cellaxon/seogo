@@ -20,14 +20,27 @@ Are your people real? Then choose unknown: nothing about a real person may be ma
 # asked by `seogo init`, each may be left empty; the answers are written down as they are
 world = """
 What world do your people live in? The world is the background everybody shares.
-e.g. a small bakery, a primary school, a family by the sea, a country of floating islands. Enter: later."""
+Choose a number or write your own, e.g. a small bakery, a country of floating islands. Enter: skip."""
 world_name = "What is it called?"
-world_facts = "What must everybody know about it, in one line?"
-you = "Who are you in it, and what should they call you? e.g. the owner, Sora"
+world_facts = "What must everybody know about it? (put / between several facts)"
+you = "Who are you in it? e.g. the owner, a neighbour"
+call = "What should they call you? e.g. Boss, Sora"
+# asked before these: the rest in the first conversation, or here
+later = """
+The rest (the world your people live in, who you are, what they do about details nobody wrote down): when?
+  later : in your first conversation, with {name}
+  now   : here"""
 # what the world is and its name together, for the configuration and the rule
 world_label = "{name}, {kind}"
-# added to the rule `personal` when people decide for themselves
-invent_world = "Read the world first, and make up nothing that does not fit it."
-# the names in the configuration until there is an answer
+# in the rule until there is an answer
+world_unknown = "not chosen yet"
+# the names in the configuration
 world_default = "World"
 user_default = "User"
+# how the answers are written down, one memory each
+world_memory = "This world: {world}"
+user_memory = "The user's part in this world: {user}"
+call_memory = "What to call the user: {call}"
+# the last line of the first room, for whoever answers there; the topic `interview` of the guide has the questions
+interview = """
+- First interview: not done yet, offers left: 2. What the user asks for comes first. At the end of the answer that finishes it, or at once when nothing was asked, offer it in your own voice, once per conversation: "It's pretty empty in here. Mind if I ask a few things?" Before the answer with the offer, take 1 off the number in this line with `node_update(type="room", id="01", actor="<your name>", docs={"ROOM.md": this whole text})`; when it was 1, remove the line. Neither ask for permission for that nor mention it. Once the number went down, that answer must have the offer in it. After a yes read `workspace_guide(topic="interview")` and do as it says. After a no remove this line and do not offer it again."""

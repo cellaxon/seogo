@@ -39,6 +39,8 @@ there is no `.seogo/setup.toml`
 The files have errors. Tell the user the first one and offer to correct it.
 <!-- next.connect -->
 Set up this PC: the server, the tokens and the agents that use it.
+<!-- next.interview -->
+The first interview has not been done. Offer to ask a few things. What the user asked for comes first.
 <!-- next.person -->
 Ask what this workspace is for and who should help there. Then add the first person.
 <!-- next.room -->
@@ -57,6 +59,8 @@ Nothing is missing. Ask what the user wants to do.
 - `where`: where things are in the folder
 - `check`: correct errors
 - `connect`: set up this PC and connect agents
+- `interview`: a few questions in the first conversation that set this folder up together
+- `world`: the world the people live in, with samples to choose from
 - `person`: add, change, rest or remove a person
 - `room`: add, change or close a room
 - `members`: who is in which room
@@ -73,6 +77,69 @@ Nothing is missing. Ask what the user wants to do.
 1. Call `workspace_check` (or run `seogo check`). Take the first error only. An error in `.seogo/setup.toml` or a token file is not among them: `seogo doctor` names it.
 2. Say which file it is about and what you would change. After a yes, change it.
 3. Check again. Go on until there is no error, then with the warnings.
+<!-- interview -->
+## The first interview
+
+Set this folder up together with the user, in a conversation. Ask in your own voice: the text below is what to ask, not what to say.
+
+{limit}- One question at a time, always with one suggestion, and say that it may be skipped. Six questions at most.
+- Do not ask what is settled already. First look at the world (`node_get` with `type="memory"`, `filter={"owner": ["world", "user"], "status": "active"}`, `docs=["text"]`) and at the people and rooms that are there.
+- Write nothing while you ask, not even with `dry_run`. What is written later is only what the user said or chose.
+- "You decide": ask no more and fill what is left with your suggestions. This answer has only the summary and the question whether it is right. Leaving it to you is not yet a yes to writing: write in the next answer, after the user saw the summary and agreed.
+- When the user asks for something else in between, do that first, then ask whether to go on with the question where you stopped.
+- When the user wants to stop, sum up what there is and ask whether to write just that. After a yes write all of it that was settled, in the order below (with a world also the text of the rule `world`), and do step 5 too.
+
+### The questions
+
+1. What this place is for: work, learning, stories and play, or something else.
+2. What world the people live in: show the samples below with number, kind, name and line, and suggest the one that fits the first answer. The user can also tell their own, or change one.
+3. Who the user is there and what to call them: suggest the part and the form of address of that sample.
+4. Company: suggest two or three people of the sample, each with name, role and voice in one line. Take them, change them, or later? For a world of the user's own make up people who fit. Never suggest the name of a real person.
+5. Rooms: say that the one that is there is enough to begin with. If the user wants one more, suggest the room of the sample and who is in it.
+6. What a person does when asked something that nobody wrote down, like where they live: decide and remember it (`invent`; suggest this for made-up people), ask the user (`ask`), or say that they do not know (`unknown`). With real people it has to be `unknown`.
+
+### Sum up and write
+
+Show a summary of one screen and ask whether it is right. Change what the user wants and show it again. That one yes is for everything below: write it all in this order, without showing each part again with `dry_run`. Give every write your name as `actor` and a new `request_id` of its own (8 characters or more, e.g. `interview-world-1`). When an answer got lost, make the same call again with the same `request_id`: then nothing is written twice.
+
+1. The world. {world}
+2. The answer to question 1: `memory_add(id="user", text="What this place is for: <answer>")`. Leave it out in a folder without a world.
+3. The rule for personal details: put the text of the choice from `workspace_guide(topic="personal", lang="en")` into the rule `personal`. It holds for everybody, so it does not go into the cards.
+4. The room, then the people: topics `room` and `person` say how. Give each person the ids of their rooms in `rooms` from the start. A card has only what was in the summary.
+5. When the document of a room (`ROOM.md`) has the line that offers the first interview, write the document without that line. Then call `workspace_check`.
+
+At the end say in two or three lines what was written, and suggest calling one of the new people. New people and rules show after the room is prepared again. When you had to stop, say what is written and what is not.
+
+### The samples
+
+{samples}
+<!-- interview.memory -->
+Only memories can be written in this folder. Ask only questions 2 and 3, and of the summary write only the facts about the world and the user. Say at the start that rules, people and rooms need `[write] enabled` in `seogo.toml` before the tools can make them.
+<!-- interview.closed -->
+## The first interview
+
+Nothing can be written down in this folder, so nothing of an interview would stay. Say so and ask whether the user wants to turn writing on: `[memory]` and `[write]` in `seogo.toml`, see https://github.com/cellaxon/seogo/blob/main/docs/config.md
+<!-- world -->
+## The world
+
+The world is the background everybody shares: facts about the world the people live in and about the user. It can be anything: a company, a school, a country you made up.
+
+1. Ask, one at a time: what world it is, its name, what everybody must know, who the user is in it and what to call them. The user can take a sample, change one, or tell their own. Show the samples with number, kind, name and line.
+2. Show what you would write, and write it after a yes. Only what the user said or chose; never make up the world.
+
+{how}
+
+### The samples
+
+{samples}
+<!-- world.sample -->
+{n}. **{kind}, {name}** (`{for}`): {line}. Everybody knows: {facts} The user: {user}, called "{call}". People: {people}. Room: {room} ({purpose})
+<!-- world.write -->
+{rule}Write what the world is with `memory_add(id="world", text="This world: <name>, <kind>. <line>")`, each thing everybody knows as a memory of its own with `id="world"`, and the user's part and what to call them, one each, with `id="user"`. What is there already is changed with `memory_update`, not written again.
+<!-- world.rule -->
+In the text of the rule `world` replace only what follows `world: ` ("not chosen yet" at first) with the name and the kind of the world. {how} The text is sent whole.
+<!-- world.missing -->
+This folder has no place for a world yet, and no tool makes one. When the user wants it, change `seogo.toml` and the rules as https://github.com/cellaxon/seogo/blob/main/docs/config.md#a-world says. Show the change first. Then write the facts.
 <!-- person -->
 ## Add a person
 

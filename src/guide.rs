@@ -13,8 +13,25 @@ use crate::{persona, setup, tools, util};
 const TEXTS: &[(&str, &str)] = &[("en", include_str!("../locales/guide.en.md")), ("ko", include_str!("../locales/guide.ko.md"))];
 
 /// What can be asked for.
-pub const TOPICS: &[&str] =
-    &["about", "daily", "where", "check", "connect", "person", "room", "members", "rules", "memory", "personal", "keeper", "care", "nightly", "other-pc"];
+pub const TOPICS: &[&str] = &[
+    "about",
+    "daily",
+    "where",
+    "check",
+    "connect",
+    "interview",
+    "world",
+    "person",
+    "room",
+    "members",
+    "rules",
+    "memory",
+    "personal",
+    "keeper",
+    "care",
+    "nightly",
+    "other-pc",
+];
 
 /// Longest text of the workspace (an error) shown, in characters.
 const MAX_CHARS: usize = 300;
@@ -66,6 +83,8 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "rules" => rules(ws, l)?,
         "memory" if !remembers(&*ws.config()?) => say(l, "memory.none", &[]),
         "personal" => personal(ws, l)?,
+        "interview" => interview(ws, l)?,
+        "world" => world(ws, l)?,
         "keeper" => keeper(ws, l)?,
         "care" => say(l, "care", &[("version", env!("CARGO_PKG_VERSION"))]),
         t => say(l, t, &[]),
@@ -84,7 +103,7 @@ fn with_room(cfg: &Config, topic: &str) -> bool {
     let writes = match topic {
         "person" | "room" | "members" | "rules" | "keeper" => cfg.write.enabled,
         "memory" => remembers(cfg),
-        "personal" => cfg.write.enabled || remembers(cfg),
+        "personal" | "interview" | "world" => cfg.write.enabled || remembers(cfg),
         _ => false,
     };
     writes && (cfg.permissions.require_room || !cfg.permissions.rooms.is_empty())
@@ -141,7 +160,7 @@ fn overview(ws: &Workspace, l: &str) -> Result<String, String> {
     );
     let now = say(l, "now", &[("check", &checked), ("people", &number(people)), ("rooms", &number(rooms)), ("pc", &pc), ("keeper", &kept)]);
     let nightly = cfg.commit.schedule.as_ref().is_some_and(|c| c.enabled) || set.as_ref().is_some_and(|s| s.schedule.is_some()) || commits_daily(ws);
-    Ok(format!("{now}\n\n{}", next_text(l, next(!errors.is_empty(), undone, people, rooms, nightly))))
+    Ok(format!("{now}\n\n{}", next_text(l, next(!errors.is_empty(), undone, offers_interview(cfg, g), people, rooms, nightly))))
 }
 
 fn errors_text(l: &str, n: usize, first: &str) -> String {
@@ -169,13 +188,23 @@ fn commits_daily(ws: &Workspace) -> bool {
     days.len() >= 2
 }
 
+/// Whether a room still offers the first interview: its document names the
+/// topic. Whoever did it or did not want it removed that line.
+fn offers_interview(cfg: &Config, g: &Graph) -> bool {
+    const CALL: &str = "workspace_guide(topic=\"interview\")";
+    cfg.write.enabled
+        && room_type(cfg).is_some_and(|t| g.of_type(&t.name).any(|(_, n)| persona::working(cfg, n) && n.docs.iter().any(|d| d.text.contains(CALL))))
+}
+
 /// The topic that comes next. One person is the one seogo came with; one room
 /// is enough to begin with, and more are the user's wish.
-pub fn next(errors: bool, undone: bool, people: Option<usize>, rooms: Option<usize>, nightly: bool) -> Option<&'static str> {
+pub fn next(errors: bool, undone: bool, interview: bool, people: Option<usize>, rooms: Option<usize>, nightly: bool) -> Option<&'static str> {
     if errors {
         Some("check")
     } else if undone {
         Some("connect")
+    } else if interview {
+        Some("interview")
     } else if people.is_some_and(|n| n <= 1) {
         Some("person")
     } else if rooms == Some(0) {
@@ -296,6 +325,50 @@ fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
         crate::starter::personal_rules(l, kept).iter().map(|(answer, text)| format!("`{answer}`:\n\n```markdown\n{}\n```", text.trim_end())).collect();
     let memories = say(l, if kept { "personal.kept" } else { "personal.not-kept" }, &[]);
     Ok(say(l, "personal", &[("now", &now), ("how", &how), ("memories", &memories), ("texts", &texts.join("\n\n"))]))
+}
+
+/// The worlds of the list, for a conversation that suggests one.
+fn samples(l: &str) -> Result<String, String> {
+    let line = |(i, w): (usize, crate::starter::Sample)| {
+        let people: Vec<String> = w.people.iter().map(|p| format!("{} [{}] {} ({})", p.emoji, p.role, p.name, p.voice)).collect();
+        let (n, facts, people) = ((i + 1).to_string(), w.facts.join(crate::starter::FACTS), people.join("; "));
+        let values = [("n", n.as_str()), ("for", &w.suits), ("kind", &w.kind), ("name", &w.name), ("line", &w.line), ("facts", &facts), ("user", &w.user)];
+        let more = [("call", w.call.as_str()), ("people", &people), ("room", &w.room.name), ("purpose", &w.room.purpose)];
+        say(l, "world.sample", &[&values[..], &more[..]].concat())
+    };
+    Ok(crate::starter::worlds(l)?.into_iter().enumerate().map(line).collect::<Vec<_>>().join("\n"))
+}
+
+/// How the world is written down here: the rule with its name and the memories.
+fn world_steps(ws: &Workspace, l: &str) -> Result<String, String> {
+    const NAME: &str = "world";
+    let s = ws.snapshot()?;
+    let (cfg, g) = (&s.cfg, &s.graph);
+    let owned = remembers(cfg) && cfg.memory.as_ref().is_some_and(|m| m.owner_types.iter().any(|t| t == NAME));
+    if !owned || g.node(NAME, NAME).is_none() {
+        return Ok(say(l, "world.missing", &[]));
+    }
+    let (ty, how) = rule_type(cfg, &room_cases(cfg), l);
+    let rule = match ty.filter(|t| g.node(&t.name, NAME).is_some()) {
+        Some(_) => format!("{} ", say(l, "world.rule", &[("how", &how)])),
+        None => String::new(),
+    };
+    Ok(say(l, "world.write", &[("rule", &rule)]).trim_end().to_string())
+}
+
+fn world(ws: &Workspace, l: &str) -> Result<String, String> {
+    Ok(say(l, "world", &[("how", &world_steps(ws, l)?), ("samples", &samples(l)?)]))
+}
+
+/// The questions of the first conversation, and in which order the answers are
+/// written down. Where the tools may not write everything it says what is left.
+fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
+    let cfg = ws.config()?;
+    if !remembers(&cfg) {
+        return Ok(say(l, "interview.closed", &[]));
+    }
+    let limit = if cfg.write.enabled { String::new() } else { format!("{}\n\n", say(l, "interview.memory", &[])) };
+    Ok(say(l, "interview", &[("limit", &limit), ("world", &world_steps(ws, l)?), ("samples", &samples(l)?)]))
 }
 
 /// How to change what one person, one room or every room goes by.

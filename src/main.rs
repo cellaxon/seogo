@@ -260,18 +260,22 @@ enum Cmd {
         /// not know. For real people: unknown.
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::PERSONAL))]
         personal: Option<String>,
-        /// What world the people live in, e.g. "a small bakery": the background everybody shares ("" = later).
+        /// What world the people live in, the background everybody shares: company, school, village, kingdom or
+        /// ship from the list, or your own, e.g. "a small bakery" ("" = none).
         #[arg(long)]
         world: Option<String>,
         /// The name of that world.
         #[arg(long)]
         world_name: Option<String>,
-        /// What everybody must know about that world.
+        /// What everybody must know about that world; " / " between several facts.
         #[arg(long)]
         world_facts: Option<String>,
-        /// Who you are in that world and what people call you.
+        /// Who you are in that world.
         #[arg(long)]
         user: Option<String>,
+        /// What people call you.
+        #[arg(long)]
+        call: Option<String>,
         /// Rooms that may write, comma-separated ("" = none); each needs its token.
         #[arg(long)]
         rooms: Option<String>,
@@ -386,7 +390,24 @@ enum MemCmd {
     },
 }
 
+/// The main thread of Windows has 1 MB of stack, and a build without
+/// optimization needs more than that to read the options.
+const STACK: usize = 8 * 1024 * 1024;
+
 fn main() {
+    let ended = std::thread::Builder::new().name("main".into()).stack_size(STACK).spawn(command).map(std::thread::JoinHandle::join);
+    match ended {
+        // it panicked, and has said so
+        Ok(_) => std::process::exit(101),
+        Err(e) => {
+            eprintln!("error: no thread to run in: {e}");
+            std::process::exit(1)
+        }
+    }
+}
+
+/// Carry out the command and end the process.
+fn command() {
     let cli = Cli::parse();
     let code = match run(cli) {
         Ok(c) => c,
@@ -793,11 +814,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
-        Cmd::Init { preset, starter, lang, access, personal, world, world_name, world_facts, user, rooms, confirm, memory, port } => {
+        Cmd::Init { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port } => {
             let port = port.map(|p| p.to_string());
             server::init_interactive(
                 &root_of(&ws_arg),
-                &server::InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, rooms, confirm, memory, port },
+                &server::InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port },
             )?;
             Ok(0)
         }

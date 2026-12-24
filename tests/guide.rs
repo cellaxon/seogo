@@ -27,15 +27,18 @@ fn every_language_has_the_same_parts() {
 
 #[test]
 fn one_thing_comes_next() {
-    assert_eq!(next(true, true, Some(0), Some(0), false), Some("check"));
-    assert_eq!(next(false, true, Some(0), Some(0), false), Some("connect"));
+    assert_eq!(next(true, true, false, Some(0), Some(0), false), Some("check"));
+    assert_eq!(next(false, true, false, Some(0), Some(0), false), Some("connect"));
+    // then what a room still offers, whoever is there already
+    assert_eq!(next(false, true, true, Some(1), Some(1), false), Some("connect"));
+    assert_eq!(next(false, false, true, Some(3), Some(1), true), Some("interview"));
     // the one person is the one seogo came with
-    assert_eq!(next(false, false, Some(1), Some(1), false), Some("person"));
-    assert_eq!(next(false, false, Some(2), Some(0), false), Some("room"));
-    assert_eq!(next(false, false, Some(2), Some(1), false), Some("nightly"));
-    assert_eq!(next(false, false, Some(2), Some(1), true), None);
+    assert_eq!(next(false, false, false, Some(1), Some(1), false), Some("person"));
+    assert_eq!(next(false, false, false, Some(2), Some(0), false), Some("room"));
+    assert_eq!(next(false, false, false, Some(2), Some(1), false), Some("nightly"));
+    assert_eq!(next(false, false, false, Some(2), Some(1), true), None);
     // a workspace of notes has neither people nor rooms
-    assert_eq!(next(false, false, None, None, true), None);
+    assert_eq!(next(false, false, false, None, None, true), None);
 }
 
 #[test]
@@ -162,6 +165,8 @@ fn the_topics_fit_a_new_folder() {
             ("members", vec!["`rooms`", "`lists`", "`first`"]),
             ("rules", vec!["`common`", "`records`, `talk`, `work`", "`RULE.md`", "`rules`"]),
             ("memory", vec!["`memory_add`", "docs/config.md#a-world"]),
+            ("interview", vec!["`request_id`", "`node_update`", "`invent`", "`ROOM.md`", "\n5. **"]),
+            ("world", vec!["`node_update`", "`RULE.md`", "(id=\"world\"", "id=\"user\"", "\n5. **"]),
             ("personal", vec!["`personal`", "`invent`", "`ask`", "`unknown`", "tag=\"personal\"", "`RULE.md`", "\n## "]),
             ("care", vec!["`push_plan`"]),
             ("keeper", vec![name.as_str(), "`workspace_keeper`"]),
@@ -200,9 +205,9 @@ fn the_topics_fit_what_may_be_written() {
             seogo::server::init_options(&root, &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
             let ws = seogo::store::Workspace::open(&root, None).unwrap();
             let text = |topic: &str| guide(&ws, Some(topic), Some(lang)).unwrap();
-            for topic in ["person", "room", "members", "rules", "keeper", "memory", "personal"] {
+            for topic in ["person", "room", "members", "rules", "keeper", "memory", "personal", "interview", "world"] {
                 let (text, what) = (text(topic), format!("{lang} {access} {rooms:?} {topic}"));
-                let memory = matches!(topic, "memory" | "personal");
+                let memory = matches!(topic, "memory" | "personal" | "interview" | "world");
                 for tool in ["`node_update`", "`node_suspend`", "`node_end`", "`node_restore`"] {
                     assert!(access == "full" || !text.contains(tool), "{what} {tool}: {text}");
                 }
@@ -220,6 +225,20 @@ fn the_topics_fit_what_may_be_written() {
                 assert!(!text("personal").contains("`invent`:") && text("personal").contains("`unknown`:"));
             }
         }
+    }
+}
+
+/// A folder that was there before: the samples are shown, and where a world
+/// has no place yet the topics send to the document and not to a tool.
+#[test]
+fn a_folder_without_a_world_gets_the_samples() {
+    let fx = common::fixture();
+    for topic in ["world", "interview"] {
+        let text = en(&fx, Some(topic));
+        for w in seogo::starter::worlds("en").unwrap() {
+            assert!(text.contains(&w.name) && w.people.iter().all(|p| text.contains(&p.name)), "{topic} {}: {text}", w.id);
+        }
+        assert!(text.contains("docs/config.md#a-world") && !text.contains("(id=\"world\""), "{topic}: {text}");
     }
 }
 

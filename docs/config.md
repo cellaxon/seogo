@@ -584,9 +584,17 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 - In a folder where nothing can be written down (`--access read-only`) `rules/personal` and `rules/records` say so instead. When you
   turn writing on later, replace both texts: `seogo guide personal` has those of the first, and for the second write what is worth
   keeping.
-- `init` also asks what world the people live in: the background everybody shares, whatever it is (`--world`, `--world-name`,
-  `--world-facts`), and who you are in it (`--user`). The answers become the type `world`, the rule `rules/world` and memories
-  ([a world](#a-world) says how it works and how to change it). Without an answer the folder has none of these.
+- `init` leaves the rest to the first conversation, unless you answer `now`: the world the people live in (the background everybody
+  shares, whatever it is), who you are in it, and `personal`. As options: `--world` takes one of the samples (`company`, `school`,
+  `village`, `kingdom`, `ship`; another option replaces that part of it) or your own words, with `--world-name`, `--world-facts`
+  (` / ` between several), `--user` and `--call`. With any of these, or `--personal`, nothing of this is asked, and what you left
+  out stays open. The answers are memories, and the rule `rules/world` names the world ([a world](#a-world) says how it works and how
+  to change it). The type `world` and the rule are there in every new folder where memories can be written.
+- The first interview: with `--access full` the last line of the first room's `ROOM.md` lets whoever answers there offer it, once
+  in a conversation and at most twice. What you ask for comes first. After a no, after the second offer or when it is done, the
+  line is removed. Say "let's do the interview" at any time, or run `seogo guide interview`: at most six questions (what the folder
+  is for, the world, you, people, rooms, personal details), each of which may be skipped, then a summary, and only after your yes
+  is anything written. `seogo guide world` shows the samples for a folder that is in use already.
 - The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
   you close the first room, set it for another one (`node_update`).
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.
