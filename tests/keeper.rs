@@ -71,3 +71,31 @@ fn without_a_keeper_the_lead_does_it() {
         assert!(status == "warn" && text.contains(why), "{status}: {text}");
     }
 }
+
+/// A room can keep somebody who rests as a member: they are not named again as the one who leads it.
+#[test]
+fn a_resting_keeper_who_leads_the_room_is_not_named() {
+    let fx = fx(Some("0001"), true);
+    let c = fx.read("seogo.toml");
+    let (all, both) = ("from_where = { field = \"status\", matches = \"\" }", "lead_where = { field = \"id\", matches = \"^000[12]$\" }");
+    let c = c.replacen("from_where = { field = \"status\", eq = \"active\" }", all, 1).replacen("lead_where = { field = \"lead\", eq = true }", both, 1);
+    assert!(c.contains(all) && c.contains(both), "{c}");
+    fx.write("seogo.toml", &c);
+    assert!(line(&fx).unwrap().contains("(0001)"));
+    // the team needs a lead who works
+    let rest =
+        "{\"date\": \"2026-01-04\", \"op\": \"pause\", \"id\": \"0001\"}\n{\"date\": \"2026-01-04\", \"op\": \"change\", \"id\": \"0002\", \"lead\": true}\n";
+    fx.write("people.jsonl", &format!("{}\n{rest}", fx.read("people.jsonl").trim_end()));
+    let l = line(&fx).unwrap();
+    assert!(l.contains("(0002)") && !l.contains("0001"), "{l}");
+}
+
+/// `doctor` looks at the case a room really gets.
+#[test]
+fn a_case_no_room_gets_does_not_count() {
+    let fx = fx(Some("0002"), true);
+    let c = fx.read("seogo.toml").replacen("keeper = true", "keeper = true\nwhen = { field = \"id\", eq = \"99\" }", 1);
+    fx.write("seogo.toml", &(c + "\n"));
+    let (status, text) = doctor(&fx).unwrap();
+    assert!(status == "info" && text.contains("no room says"), "{status}: {text}");
+}

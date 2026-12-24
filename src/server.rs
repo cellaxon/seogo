@@ -249,9 +249,9 @@ pub struct ContextBundleReq {
     /// This many members at random: besides `ids`, or when `for` calls nobody.
     #[serde(default)]
     pub pick: Option<usize>,
-    /// Leave out what you still see in this conversation: "room" (its document, the
-    /// rules, the lines about people) and ids of people. Only when its Room card is
-    /// there in full, not in a summary.
+    /// Leave out what you still see in this conversation: "room:<code>" from its Room
+    /// card (the room's document, the rules, the lines about people; they come again
+    /// when they changed) and ids of people. Not after a summary.
     #[serde(default)]
     pub have: Vec<String>,
     /// Optional extra docs to include.
@@ -936,6 +936,20 @@ impl Seogo {
         self.auth("read", node_type, &who, false).map(|_| ())
     }
 
+    /// Say in the answer of a call that often comes first how a room is
+    /// prepared. Reads the config at most: before the files are loaded it
+    /// decides alone, as for the server instructions.
+    fn add_prepare(&self, v: &mut Value) {
+        let room = READ_WHO.with(|w| w.borrow().clone()).and_then(|w| w.room);
+        let text = match self.ws.loaded() {
+            Some(Ok(s)) => crate::persona::prepare(&s.cfg, Some(&s.graph), room.as_deref()),
+            _ => self.ws.config().ok().and_then(|cfg| crate::persona::prepare(&cfg, None, room.as_deref())),
+        };
+        if let Some(p) = text {
+            v["prepare"] = json!(p);
+        }
+    }
+
     fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
         let cfg = self.ws.config()?;
         perms::authorize(
@@ -1049,13 +1063,7 @@ impl Seogo {
     )]
     fn workspace_ping(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         let mut v = json!({"ok": true, "seogo": env!("CARGO_PKG_VERSION"), "time": crate::util::now_rfc3339()});
-        // only from what is loaded already: this answers without reading a file
-        if let Some(Ok(s)) = self.ws.loaded() {
-            let room = READ_WHO.with(|w| w.borrow().clone()).and_then(|w| w.room);
-            if let Some(p) = crate::persona::prepare(&s.cfg, &s.graph, room.as_deref()) {
-                v["prepare"] = json!(p);
-            }
-        }
+        self.add_prepare(&mut v);
         ok(v)
     }
 
@@ -1065,7 +1073,9 @@ impl Seogo {
     )]
     fn workspace_check(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        ok(tools::check(&self.ws).map_err(fail)?)
+        let mut v = tools::check(&self.ws).map_err(fail)?;
+        self.add_prepare(&mut v);
+        ok(v)
     }
 
     #[tool(
@@ -1167,7 +1177,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Everything a room or session needs, as one text (call once per session instead of reading files). Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
+        description = "Everything a room or session needs, as one text instead of reading files: call it to prepare the room, and again with ids before you write as someone whose texts you do not have. Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn context_bundle(&self, Parameters(r): Parameters<ContextBundleReq>) -> Result<String, String> {

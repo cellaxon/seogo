@@ -677,18 +677,27 @@ impl Vars {
 }
 
 /// Run argv in the workspace with a time limit. Err("not installed") when the program is missing.
-fn run(root: &Path, argv: &[String]) -> Result<(i32, String), String> {
+/// A command may print its arguments, and `{url}` holds the server token: the
+/// output is masked, and masked before it is cut.
+fn run(root: &Path, argv: &[String], secrets: &[String]) -> Result<(i32, String), String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
     let mut cmd = std::process::Command::new(prog);
     cmd.args(args).current_dir(root);
     match crate::util::run_command(cmd, CMD_TIMEOUT) {
         Ok(out) => {
             let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-            Ok((out.code.unwrap_or(-1), text.trim().chars().take(400).collect()))
+            Ok((out.code.unwrap_or(-1), crate::calllog::scrub(text.trim(), secrets)))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!("{prog}: not installed on this PC")),
         Err(e) => Err(format!("{prog}: {e}")),
     }
+}
+
+/// The server token and the room tokens of this PC, never to be shown.
+fn secrets(cfg: &Config) -> Vec<String> {
+    let mut all: Vec<String> = crate::perms::room_tokens(cfg).unwrap_or_default().into_keys().collect();
+    all.extend(crate::client::read_token(&cfg.server.token_file));
+    all
 }
 
 /// Autostart commands for this OS: (check argv, install argvs). The task name
@@ -731,7 +740,7 @@ pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], wait: Durati
             "port {port} is used by another program (or by seogo for another folder); stop it, or change `port` in seogo.toml and {SETUP_FILE}"
         ));
     }
-    run_all(&ws.root, &[start.to_vec()])?;
+    run_all(&ws.root, &[start.to_vec()], &secrets(cfg))?;
     let until = std::time::Instant::now() + wait;
     loop {
         if let Some(ok) = answers() {
@@ -989,12 +998,12 @@ fn all_cmd_steps(setup: &Setup, v: &Vars) -> Result<Vec<CmdStep>, String> {
 }
 
 /// Run one step (only from `--apply`). Returns (status, detail).
-fn run_step(root: &Path, s: &CmdStep) -> (&'static str, String) {
-    match run(root, &s.check) {
+fn run_step(root: &Path, s: &CmdStep, secrets: &[String]) -> (&'static str, String) {
+    match run(root, &s.check, secrets) {
         Ok((0, _)) => ("ok", "already set up (check passed)".into()),
         Err(e) if e.contains("not installed") => (if s.optional { "skipped" } else { "failed" }, e),
         Err(e) if s.install.is_empty() => ("failed", e),
-        _ => match run_all(root, &s.install_secret) {
+        _ => match run_all(root, &s.install_secret, secrets) {
             Ok(_) => ("done", s.install.iter().map(|a| a.join(" ")).collect::<Vec<_>>().join(" && ")),
             Err(e) => ("failed", e),
         },
@@ -1053,6 +1062,9 @@ pub fn doctor(ws: &Workspace) -> Value {
         && let Some((status, w)) = crate::persona::keeper_problem(&s.cfg, &s.graph)
     {
         items.push(item("keeper", status, w));
+    }
+    if let Some(w) = crate::persona::guessed(&cfg) {
+        items.push(item("persona", "info", w));
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
     items.push(watch_item(&cfg));
@@ -1567,8 +1579,16 @@ pub fn setup(ws: &Workspace, apply: bool) -> Result<Value, String> {
 }
 
 pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, String> {
-    let cfg = ws.config()?;
-    let setup = load(&ws.root)?.ok_or(format!("no {SETUP_FILE}; see docs/config.md"))?;
+    let (cfg, setup) = read(ws)?;
+    setup_as(ws, &cfg, &setup, apply, recheck)
+}
+
+fn read(ws: &Workspace) -> Result<(std::sync::Arc<Config>, Setup), String> {
+    Ok((ws.config()?, load(&ws.root)?.ok_or(format!("no {SETUP_FILE}; see docs/config.md"))?))
+}
+
+/// [`setup_with`] for a config and a setup.toml that were read already.
+fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: bool) -> Result<Value, String> {
     if let Some(why) = setup.min_seogo.as_deref().and_then(older_than) {
         return Err(why);
     }
@@ -1577,10 +1597,11 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     {
         return Err(format!("{SETUP_FILE} port {p} differs from [server] port {}", cfg.server.port));
     }
-    let v = Vars::of(ws, &cfg, &setup);
+    let v = Vars::of(ws, cfg, setup);
     let mut actions: Vec<Value> = Vec::new();
     // managed blocks
-    let ch = ensure_blocks(ws, true)?;
+    let text = ensure_some(ws, true, None)?;
+    let ch: Vec<&str> = text.iter().map(|(f, _)| f.as_str()).collect();
     act(
         &mut actions,
         apply,
@@ -1592,6 +1613,9 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
             ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", ")))
         },
     );
+    if let Some(a) = actions.last_mut().filter(|a| a["status"] == "would") {
+        a["result"] = json!(result_of(&text.iter().map(|(f, t)| format!("{f}\0{t}\0")).collect::<String>()));
+    }
     if let Some(a) = &setup.agents {
         agents_action(ws, &a.file, apply, &mut actions);
     }
@@ -1601,7 +1625,8 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     act(&mut actions, apply, "server token", !has, if has { "present".into() } else { format!("create {}", tok) }, &mut || {
         crate::server::load_or_create_token(&cfg.server.token_file).map(|_| "created (value not shown)".into())
     });
-    let have_rooms = crate::perms::room_tokens(&cfg)?;
+    let have_rooms = crate::perms::room_tokens(cfg)?;
+    let rooms_file = crate::perms::expand(cfg.permissions.room_tokens_file.as_deref().unwrap_or(""));
     for r in &setup.rooms {
         if !cfg.permissions.rooms.iter().any(|g| &g.room == r) {
             actions.push(json!({"step": format!("room {r}"), "status": "failed", "detail": "not in [[permissions.rooms]]"}));
@@ -1613,8 +1638,8 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
             apply,
             &format!("room {r}"),
             !has,
-            if has { "token present".into() } else { "create a room token on this PC (`seogo token --room` shows it)".into() },
-            &mut || crate::perms::issue_room_token(&cfg, r).map(|_| "created (value not shown)".into()),
+            if has { "token present".into() } else { format!("create a room token in {rooms_file} (`seogo token --room` shows it)") },
+            &mut || crate::perms::issue_room_token(cfg, r).map(|_| "created (value not shown)".into()),
         );
     }
     if setup.server.autostart && autostart(&v).is_none() {
@@ -1625,7 +1650,7 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     // commands: shown in the plan, run only with --apply
     let mut state = load_state(&ws.root);
     let mut state_changed = false;
-    for mut s in all_cmd_steps(&setup, &v)? {
+    for mut s in all_cmd_steps(setup, &v)? {
         let rec = if recheck { None } else { s.recorded(&state) };
         match rec {
             Some((st, at)) if st == "ok" || st == "done" => {
@@ -1642,8 +1667,8 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
                 actions.push(json!({"step": s.step, "status": "would", "detail": "runs these commands (nothing has run yet)", "commands": s.shown()}));
             }
             _ => {
-                fill_secret(&mut s, &setup, &v)?;
-                let (status, detail) = run_step(&ws.root, &s);
+                fill_secret(&mut s, setup, &v)?;
+                let (status, detail) = run_step(&ws.root, &s, &secrets(cfg));
                 if matches!(status, "ok" | "done" | "skipped") {
                     state.insert(s.step.clone(), json!({"key": s.key(), "status": status, "at": crate::util::now_rfc3339()}));
                     state_changed = true;
@@ -1657,12 +1682,12 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     }
     // after the step that registers its task
     if setup.server.autostart {
-        server_action(ws, &cfg, &v, apply, &mut actions);
+        server_action(ws, cfg, &v, apply, &mut actions);
     }
     if let Some(sc) = &setup.schedule {
         match sc.runner.as_str() {
             "server" => {
-                let st = server_schedule(&cfg, sc);
+                let st = server_schedule(cfg, sc);
                 actions.push(json!({"step": "schedule", "status": if st["status"] == "ok" { "ok" } else { "manual" }, "detail": st["detail"]}));
             }
             "os" if os_schedule(&v).is_none() => {
@@ -1678,7 +1703,46 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
         });
     }
     let failed = actions.iter().any(|a| a["status"] == "failed");
-    Ok(json!({"ok": !failed, "applied": apply, "actions": actions}))
+    let mut out = json!({"ok": !failed, "applied": apply, "actions": actions});
+    if !apply && let Some(code) = plan_code(&ws.root, &out) {
+        let again = if recheck { " --recheck" } else { "" };
+        out["plan"] = json!(code);
+        out["next"] = json!(format!(
+            "nothing has run yet; show the actions marked \"would\" to the person who owns this PC, and only after they agreed run `seogo setup --apply{again} --plan {code}`"
+        ));
+    }
+    Ok(out)
+}
+
+/// What a file will hold, for [`plan_code`].
+fn result_of(text: &str) -> String {
+    crate::txn::sha256(text.as_bytes())[..32].to_string()
+}
+
+/// The code of a plan: everything `--apply` would do in this folder, with the
+/// commands and the new contents of the files. None when there is nothing to do.
+fn plan_code(root: &Path, plan: &Value) -> Option<String> {
+    let would: Vec<&Value> = plan["actions"].as_array()?.iter().filter(|a| a["status"] == "would").collect();
+    (!would.is_empty()).then(|| result_of(&json!([crate::util::display_path(root), would]).to_string()))
+}
+
+/// `seogo setup --apply --plan <code>`: carry out exactly the plan that was
+/// shown. When it is another one by now, nothing runs and the new plan comes
+/// back. The code says that both are the same, not that a person agreed.
+/// The config and setup.toml are read once: the commands that run are the
+/// compared ones, even when a file changes in between.
+pub fn apply_plan(ws: &Workspace, recheck: bool, code: &str) -> Result<Value, String> {
+    let (cfg, setup) = read(ws)?;
+    let mut plan = setup_as(ws, &cfg, &setup, false, recheck)?;
+    match plan["plan"].as_str() {
+        None => Ok(plan),
+        Some(now) if now == code => setup_as(ws, &cfg, &setup, true, recheck),
+        Some(_) => {
+            plan["ok"] = json!(false);
+            plan["error"] = json!("this is not the plan of that code: something changed since, or the code is wrong. Nothing has run; show the new plan");
+            Ok(plan)
+        }
+    }
 }
 
 /// The seogo sections of the agent instructions file: missing and untouched
@@ -1700,6 +1764,9 @@ fn agents_action(ws: &Workspace, file: &str, apply: bool, actions: &mut Vec<Valu
         },
     };
     actions.push(json!({"step": file, "status": status, "detail": detail, "sections": plan.to_json()["sections"]}));
+    if let (Some(text), false, Some(a)) = (&plan.new_text, apply, actions.last_mut()) {
+        a["result"] = json!(result_of(text));
+    }
     if plan.count(crate::agents::Status::Modified) > 0 {
         actions.push(json!({
             "step": format!("{file} edited sections"),
@@ -1723,9 +1790,9 @@ fn act(actions: &mut Vec<Value>, apply: bool, step: &str, needed: bool, detail: 
     actions.push(json!({"step": step, "status": status, "detail": detail}));
 }
 
-fn run_all(root: &Path, cmds: &[Vec<String>]) -> Result<String, String> {
+fn run_all(root: &Path, cmds: &[Vec<String>], secrets: &[String]) -> Result<String, String> {
     for c in cmds {
-        match run(root, c)? {
+        match run(root, c, secrets)? {
             (0, _) => {}
             (code, out) => return Err(format!("{} exited {code}: {out}", c.first().cloned().unwrap_or_default())),
         }

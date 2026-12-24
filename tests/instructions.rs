@@ -24,7 +24,7 @@ fn instructions(fx: &Fx) -> String {
 
 fn prepare(fx: &Fx, room: Option<&str>) -> Option<String> {
     let s = fx.ws.snapshot().unwrap();
-    persona::prepare(&s.cfg, &s.graph, room)
+    persona::prepare(&s.cfg, Some(&s.graph), room)
 }
 
 /// The detail of the doctor item with this name.
@@ -34,6 +34,9 @@ fn doctor(fx: &Fx, check: &str) -> Option<String> {
 }
 
 const RULE: &str = "This workspace has people (personas).";
+/// Whom neither the rule nor `prepare` is for.
+const NOT_FOR: &str = "Not for texts to other agents, nor for agents given only a coding task.";
+
 /// The fixture with other instructions of its own.
 fn own(c: String, text: &str) -> String {
     let old = "instructions = \"fixture\"";
@@ -50,8 +53,8 @@ fn the_rule_comes_first_and_is_short() {
     let fx = fx_with(with_own_text);
     let t = instructions(&fx);
     let (rule, rest) = t.split_once('\n').unwrap();
-    assert!(rule.starts_with(RULE) && rule.contains("context_bundle(name=\"room\", id=<this room's name>, for=<the message>)"), "{t}");
-    assert!(rule.contains("other agents") && rule.contains("coding task"), "{t}");
+    assert!(rule.starts_with(RULE) && rule.contains("context_bundle(name=\"room\", id=<this room's name>, for=<the whole message>)"), "{t}");
+    assert!(rule.ends_with(NOT_FOR) && rule.contains("The room's rules win"), "{t}");
     // a client may read only the first 512 characters
     assert!(rule.chars().count() <= 500, "{} characters", rule.chars().count());
     assert!(rest.starts_with("Own text.\nseogo: "), "{t}");
@@ -88,7 +91,9 @@ fn without_people_nothing_is_said() {
     let d = doctor(&fx_with(not_owners), "persona").unwrap();
     assert!(d.contains("types = [\"person\"]") && d.contains("enabled = false"), "{d}");
     assert_eq!(doctor(&fx_with(|c| not_owners(c) + off), "persona"), None);
-    assert_eq!(doctor(&common::fixture(), "persona"), None);
+    // types it took by itself are named, not asked for
+    let d = doctor(&common::fixture(), "persona").unwrap();
+    assert!(d.contains("answer as one of the people: person;") && d.contains("enabled = false"), "{d}");
 }
 
 #[test]
@@ -112,14 +117,23 @@ fn a_bundle_that_wraps_is_the_one_to_call() {
 fn the_first_calls_say_how_to_prepare() {
     let fx = common::fixture();
     let p = prepare(&fx, None).unwrap();
-    assert!(p.contains("context_bundle(name=\"room\", id=<this room's name>, for=<the message>)"), "{p}");
+    assert!(p.contains("context_bundle(name=\"room\", id=<this room's name>, for=<the whole message>)"), "{p}");
+    assert!(p.contains(NOT_FOR) && p.contains("The room's rules win"), "{p}");
     // the room the connection is bound to, when it can be prepared
     assert!(prepare(&fx, Some("Dev")).unwrap().contains("id=\"Dev\", for="));
-    assert!(prepare(&fx, Some("HR")).unwrap().contains("id=<this room's name>, for=<the message>)"));
+    assert!(prepare(&fx, Some("HR")).unwrap().contains("id=<this room's name>, for=<the whole message>)"));
     let v = tools::list_types(&fx.ws).unwrap();
     assert_eq!(v["prepare"], p.as_str(), "{v}");
     let rooms: Vec<&str> = v["rooms"].as_array().unwrap().iter().map(|r| r["label"].as_str().unwrap()).collect();
     assert!(rooms.contains(&"Dev") && rooms.contains(&"Ops"), "{v}");
+    // rooms that are not named are counted
+    assert!(v["rooms_more"].is_null());
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace("^0[1-9]$", "^[0-9]+$"));
+    for i in 10..60 {
+        fx.write(&format!("rooms/{i}-more.md"), &fx.read("rooms/02-ops.md").replace("Ops", &format!("More {i}")));
+    }
+    let v = tools::list_types(&Workspace::open(fx.root(), None).unwrap()).unwrap();
+    assert_eq!((v["rooms"].as_array().unwrap().len(), v["rooms_more"].as_u64()), (50, Some(3)), "{v}");
 }
 
 #[test]
