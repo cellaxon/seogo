@@ -73,8 +73,8 @@ pick them by id.
    - `retired` (a section this seogo no longer ships): left alone; delete it
      when you no longer need it.
 
-   The file keeps its newline style (CRLF stays CRLF) and its other text byte
-   for byte. Commit the change like any other edit.
+   Everything outside the sections it adds or replaces stays byte for byte,
+   line ends included. Commit the change like any other edit.
 4. Fill in the `<...>` placeholders of the `values` section.
 
 Markers seogo cannot read (a begin without an end, a section twice, nested
