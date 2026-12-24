@@ -53,6 +53,15 @@ enum Cmd {
         room: Option<String>,
         #[arg(long, value_delimiter = ',')]
         people: Vec<String>,
+        /// The message to answer: whom it calls speaks. Reads the files directly, like --pick and --have.
+        #[arg(long = "for", conflicts_with = "size")]
+        message: Option<String>,
+        /// Take this many members at random: besides --people, or when --for calls nobody.
+        #[arg(long, conflicts_with = "size")]
+        pick: Option<usize>,
+        /// Leave out what the conversation has: "room" and people.
+        #[arg(long, value_delimiter = ',')]
+        have: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         include: Vec<String>,
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
@@ -230,8 +239,37 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Interactive seogo.toml generator.
-    Init,
+    /// Write seogo.toml for this folder. Asks what the options do not answer.
+    Init {
+        /// What this folder is.
+        #[arg(long, value_parser = ["notes", "personas", "wiki"])]
+        preset: Option<String>,
+        /// With personas: put in a first person and a first room.
+        #[arg(long, value_parser = ["yes", "no"])]
+        starter: Option<String>,
+        /// Language of the first person.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::languages()))]
+        lang: Option<String>,
+        /// Who may write: nobody, agents memories only, or everything.
+        #[arg(long, value_parser = ["read-only", "memory", "full"])]
+        access: Option<String>,
+        /// Asked something about themselves that is not written down, people decide and remember it, ask you, or say that they do
+        /// not know. For real people: unknown.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::PERSONAL))]
+        personal: Option<String>,
+        /// Rooms that may write, comma-separated ("" = none); each needs its token.
+        #[arg(long)]
+        rooms: Option<String>,
+        /// Ask the owner before deletes and full replaces.
+        #[arg(long, value_parser = ["yes", "no"])]
+        confirm: Option<String>,
+        /// Where memories are kept.
+        #[arg(long, value_parser = ["markdown", "sqlite"])]
+        memory: Option<String>,
+        /// Port of the HTTP server.
+        #[arg(long, value_parser = clap::value_parser!(u16))]
+        port: Option<u16>,
+    },
     /// Print the OS command for autostart at login.
     Service {
         #[arg(value_parser = ["install", "uninstall"])]
@@ -440,7 +478,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&v);
             Ok(if v["ok"].as_bool() == Some(true) { 0 } else { 1 })
         }
-        Cmd::Bundle { name, target, room, people, include, format, direct, size, time, with_room_token } => {
+        Cmd::Bundle { name, target, room, people, message, pick, have, include, format, direct, size, time, with_room_token } => {
             // project client settings (.seogo/client.toml), found from the current folder upwards
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             let client = seogo::client::find(&cwd)?;
@@ -457,7 +495,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             ws.hold_memory = false;
             if size {
                 let name = name.or(cc.bundle.clone()).unwrap_or_else(|| "room".into());
-                let req = seogo::bundle::Request { name: &name, target: "", people: &people, include: &include, recent_memories: None };
+                let req = seogo::bundle::Request { name: &name, people: &people, include: &include, have: &have, ..Default::default() };
                 print(&tools::bundle_sizes(&ws, &name, target.as_deref().or(room.as_deref()), &req)?);
                 return Ok(0);
             }
@@ -471,7 +509,8 @@ fn run(cli: Cli) -> Result<i32, String> {
             let t = std::time::Instant::now();
             let mut source = "files";
             let mut text = None;
-            if !direct {
+            // an older server would not know these and send something else
+            if !direct && message.is_none() && pick.is_none() && have.is_empty() {
                 let port = cc.port.unwrap_or(cfg.server.port);
                 let token_file = cc.token_file.clone().unwrap_or_else(|| cfg.server.token_file.clone());
                 if let Some(token) = seogo::client::read_token(&token_file) {
@@ -484,7 +523,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             let mut text = match text {
                 Some(t) => t,
-                None => tools::bundle(&ws, &name, &target, &people, &include)?,
+                None => {
+                    let req = seogo::bundle::Request { name: &name, target: &target, people: &people, include: &include, have: &have, ..Default::default() };
+                    let ask = seogo::speaker::Ask { message: message.as_deref(), pick };
+                    tools::bundle_chosen(&ws, &req, &ask)?.text
+                }
             };
             if time {
                 eprintln!("{source}: {} ms, {} bytes", t.elapsed().as_millis(), text.len());
@@ -729,8 +772,9 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
-        Cmd::Init => {
-            server::init_interactive(&root_of(&ws_arg))?;
+        Cmd::Init { preset, starter, lang, access, personal, rooms, confirm, memory, port } => {
+            let port = port.map(|p| p.to_string());
+            server::init_interactive(&root_of(&ws_arg), &server::InitOptions { preset, starter, lang, access, personal, rooms, confirm, memory, port })?;
             Ok(0)
         }
         Cmd::Service { action } => {

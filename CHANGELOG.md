@@ -4,6 +4,19 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### A first person
+
+- `seogo init` puts a first person (Seorangi, a librarian cat), a first room and a few rules into a folder that has no people,
+  in English or Korean, when you want them. New people and rooms can then be made with the write tools. In an empty folder
+  `personas` is now the proposed answer to "What is this folder?".
+- The questions of `seogo init` can be answered with options (`--preset`, `--starter`, `--lang`, `--access`, `--personal`, `--rooms`,
+  `--confirm`, `--memory`, `--port`). A script that pipes answers into `seogo init` for `personas` meets new questions, the
+  language, the first person and personal details: use the options instead. An unknown layout or memory backend is now an error.
+- `seogo init` asks what people do when they are asked something about themselves that is not written down: decide and remember
+  it, ask you, or say that they do not know. The answer is a rule for every room (`rules/personal`). See
+  [config.md](docs/config.md#persona).
+- `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
+
 ### Files by path
 
 - New tool `file_find`: file names by pattern, or every line with a text (exactly as written, or a regular
@@ -18,6 +31,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `seogo.toml`): `where` finds entries, `pick` takes some at random. Owners take turns, and the last 60 picks do
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
+
+### Lists in the fields of a node
+
+- `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in
+  `[types.sources.write.fields]`, e.g. the rooms of a person. Before, they took only single values, so somebody in two rooms
+  had to be written by hand. The answer says what a write adds to the list and takes from it. See [config.md](docs/config.md#typessources).
 
 ### A shorter tool list
 
@@ -40,12 +59,58 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
   prepare the room with `context_bundle` first. Before, an agent whose first message was a question or a check often did only
   that. `workspace_ping`, `workspace_check` and `workspace_types` say the same under `prepare`. No setting is needed:
-  people are the bundle members that own memories. `[persona]` in `seogo.toml` names other types, replaces the rule or turns it off. See
+  people are the bundle members that own memories. **It is on after the upgrade**; `enabled = false` in `[persona]` turns it
+  off, and `seogo doctor` names the types it took for people. The table can also name other types or replace the rule. See
   [config.md](docs/config.md#persona).
 - `seogo doctor` asks for `[persona]` when bundles have members and it cannot tell whether they are people. `seogo check` and
   `seogo doctor` warn when the server instructions are longer than some clients show.
 - **seogo 0.3.1 and earlier refuse a config with `[persona]`.** Add it only when every PC that uses the workspace is upgraded.
   `seogo init` writes it for a workspace of personas.
+
+### A room is prepared with a card and the basics of its people
+
+- **The text of a bundle changes in a workspace with people.** It no longer has the texts of all members. It starts with a card
+  (who speaks, what to call next, how to write the name labels), then the room's document, the rules, and one line about each person
+  (label, id, `role`, `language`, `voice`). The texts of a person come with `ids`, before the agent writes as that person. A room
+  with more than 12 people shows only those who lead it (`lead_where`). Before, a large room took several parts, and its own
+  document could be missing from the first.
+- `people = "full"` in the case of a bundle sends everybody's texts as before, with the card. `layout = "plain"` keeps the text of a
+  bundle as it was, byte for byte. Workspaces without people are not affected.
+- `<!-- seogo:omit begin -->` and `<!-- seogo:omit end -->` leave a stretch of the room's document out of the answer, e.g. a list of
+  everybody. A file of `pick_docs` over 8,000 bytes is left out too. The card names both and says how to read them.
+- See [config.md](docs/config.md#the-card-of-a-room). **seogo 0.3.1 and earlier refuse a config with the new settings** (`layout`,
+  `people`, `max_basics`, `lead_where`). Add them only when every PC is upgraded. The markers are comments, which every version reads.
+
+### A keeper of the workspace
+
+- `[persona] keeper` names the person who answers questions about the workspace and changes it for the user. The card of the
+  rooms with `keeper = true` in their case says who it is. `seogo doctor` says when the person is missing, resting or gone;
+  the one who leads the room does it until then. See [config.md](docs/config.md#the-keeper).
+- New tool `workspace_keeper` hands the job over. It is the only tool that writes `seogo.toml`, and only this value. It needs a
+  role with the new group `workspace`; without one it is not listed. The keeper cannot be ended before somebody took over.
+
+### A room says who leads it and which rules it follows
+
+- `lead_from` and `rules_from` in `[[bundles.cases]]` name a field of the room, so that each room has its own values without a
+  case of its own. `seogo check` warns about names that are not there. See
+  [config.md](docs/config.md#what-a-room-says-itself).
+- A closed room is not in the `rooms` of `workspace_types` any more, and `seogo check` does not render the bundles of what was
+  ended.
+
+### seogo finds who speaks
+
+- `context_bundle` takes the message as `for`: the person it calls speaks, and their texts come with the room in one call. When it
+  calls nobody, `pick_random` of the case picks somebody, else those of `lead_where` speak. A name that may be an ordinary word is
+  only suggested in the card. `pick=N` takes N members at random.
+- `have=["room:<code>"]` and `have=["<person>"]` leave out what the conversation has already. The code is on the card; when the
+  room has changed since, it comes again.
+- The card says how to look up more about a speaker. `recent_memories` can be set for a case, with tags of memories that
+  are always shown (`memories_always`) or only counted (`memories_on_demand`).
+- `warn_member_bytes`: `seogo check` and `seogo doctor` name the people whose texts are longer. The advice is one short file with what
+  speaking needs, and another file for the rest; `seogo init` and the example are written like that.
+- `seogo bundle` has `--for`, `--pick` and `--have`.
+- See [config.md](docs/config.md#who-speaks). **seogo 0.3.1 and earlier refuse a config with the new settings** (`pick_random`,
+  `recent_memories`, `memories_always`, `memories_on_demand`, `warn_member_bytes`). Add them only when every PC is upgraded.
 
 ### A rule that no room gets is named
 
@@ -97,12 +162,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
+  arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while
   `seogo doctor` said that it commits daily. It now notices within a minute.
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
-- `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
-  arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
   the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
   when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files

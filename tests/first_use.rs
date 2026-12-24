@@ -19,8 +19,14 @@ fn unread(root: &Path) -> (serde_json::Value, Vec<String>) {
 }
 
 fn init(root: &Path, answers: &str) {
+    init_with_options(root, &server::InitOptions::default(), answers).unwrap();
+}
+
+fn init_with_options(root: &Path, o: &server::InitOptions, answers: &str) -> Result<String, String> {
     common::isolate_state();
-    server::init_with(root, &mut std::io::Cursor::new(answers.as_bytes().to_vec()), &mut Vec::new()).unwrap();
+    let mut out = Vec::new();
+    server::init_options(root, o, &mut std::io::Cursor::new(answers.as_bytes().to_vec()), &mut out)?;
+    Ok(String::from_utf8(out).unwrap())
 }
 
 /// `seogo init` in a folder whose notes are not under `notes/`: `check` says
@@ -162,4 +168,175 @@ fn the_example_of_the_quick_start_works() {
     let bundle = run(&["bundle", "session", "01"]);
     assert!(bundle.contains("Ada Example") && bundle.contains("room ready"), "{bundle}");
     assert_eq!(run(&["call", "context_bundle", "--json", r#"{"name": "session", "id": "01", "max_bytes": 0}"#]), bundle);
+}
+
+/// What the options of `seogo init` say for a folder with a first person.
+fn starter(lang: &str) -> server::InitOptions {
+    let some = |s: &str| Some(s.to_string());
+    server::InitOptions {
+        preset: some("personas"),
+        starter: some("yes"),
+        lang: some(lang),
+        access: some("full"),
+        personal: some("invent"),
+        port: some("47999"),
+        ..Default::default()
+    }
+}
+
+fn files(root: &Path) -> Vec<String> {
+    let all = seogo::util::walk_glob(root, "**/*", &[], false).unwrap();
+    all.iter().map(|p| p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect()
+}
+
+/// `seogo init` gives a team that answers at once, and that can grow: in every
+/// language the check is clean, the room is prepared with the first person, and
+/// the write tools add a person and a room and move people.
+#[test]
+fn init_puts_in_a_first_person() {
+    use serde_json::{Map, Value, json};
+    let obj = |v: Value| v.as_object().unwrap().clone();
+    for lang in seogo::starter::languages() {
+        let name = seogo::starter::Starter::new(lang).unwrap().name().to_string();
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let out = init_with_options(root, &starter(lang), "").unwrap();
+        assert!(out.contains(&name) && !out.contains("[yes]"), "nothing is asked: {out}");
+        let ws = Workspace::open(root, None).unwrap();
+        let clean = || {
+            let v = tools::check(&ws).unwrap();
+            assert_eq!((&v["ok"], &v["errors"], &v["warnings"]), (&true.into(), &json!([]), &json!([])), "{lang}: {v}");
+        };
+        clean();
+        let room = |id: &str| {
+            let req = seogo::bundle::Request { name: "session", target: id, ..Default::default() };
+            tools::bundle_chosen(&ws, &req, &seogo::speaker::Ask { message: Some("How is the weather?"), pick: None }).unwrap()
+        };
+        let home = room("01");
+        assert!(home.text.contains("Speakers: \u{1F431} ["), "the first person answers when nobody is called: {}", home.text);
+        let card = std::fs::read_to_string(root.join("people/0001-guide/PROFILE.md")).unwrap();
+        for part in [card.trim_end(), &format!("] {name}")] {
+            assert!(home.text.contains(part), "{lang}: {part}\n{}", home.text);
+        }
+        let rule = |id: &str| std::fs::read_to_string(root.join(format!("rules/{id}/RULE.md"))).unwrap().trim_end().to_string();
+        assert!(home.text.contains(&rule("common")) && home.text.contains(&rule("records")) && !home.text.contains(&rule("talk")), "{}", home.text);
+
+        let cfg = ws.config().unwrap();
+        let ask = |write| seogo::perms::Request { group: "persona", node_type: None, room: None, room_token: None, actor: Some("me"), write };
+        let c = seogo::perms::authorize(&cfg, &ask(true)).unwrap();
+        let o = |tool| seogo::write::Opts { caller: &c, tool, dry_run: false, confirm: None, date: None };
+        let made = seogo::write::node_create(
+            &ws,
+            "room",
+            obj(json!({"name": "Design", "purpose": "the look of things", "slug": "design", "rules": ["work", "records"]})),
+            Map::new(),
+            &o("node_create"),
+        );
+        assert_eq!(made.unwrap()["id"], "02");
+        clean();
+        let made = seogo::write::node_create(
+            &ws,
+            "person",
+            obj(json!({"name": "Sora", "emoji": "\u{1F3A8}", "role": "Designer", "slug": "sora", "rooms": ["01"]})),
+            Map::new(),
+            &o("node_create"),
+        );
+        assert_eq!(made.unwrap()["id"], "0002");
+        assert!(root.join("people/0002-sora/NOTES.md").exists() && root.join("rooms/02-design/ROOM.md").exists());
+        assert_eq!(room("01").ids.unwrap(), ["0001"], "of two people the one whom the room names first");
+        seogo::write::node_update(&ws, "0002", Some("person"), obj(json!({"rooms": ["02"]})), Map::new(), &o("node_update")).unwrap();
+        seogo::write::node_update(&ws, "02", Some("room"), obj(json!({"first": ["0002"]})), Map::new(), &o("node_update")).unwrap();
+        // a rule can be changed too: it is a text in a folder of its own
+        seogo::write::node_update(&ws, "talk", Some("rule"), Map::new(), obj(json!({"RULE.md": "## Talk\n\n- Short.\n"})), &o("node_update")).unwrap();
+        clean();
+        let design = room("02");
+        assert!(design.text.contains("# \u{1F3A8} [Designer] Sora") && design.text.contains(&rule("work")), "{}", design.text);
+        assert!(!room("01").text.contains("[Designer]"), "moved, not copied");
+        // the first person keeps the folder; another one can take over, and nothing else changes
+        let keeps = |id: &str| room(id).text.lines().find(|l| l.contains("Questions about this workspace")).map(String::from);
+        assert!(keeps("01").unwrap().contains(&format!("{name} (0001)")) && keeps("02").is_none());
+        let before = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
+        let c = seogo::perms::authorize(&cfg, &seogo::perms::Request { group: "workspace", ..ask(true) }).unwrap();
+        let o = seogo::write::Opts { caller: &c, tool: "workspace_keeper", dry_run: false, confirm: None, date: None };
+        seogo::keeper::set(&ws, "Sora", &o).unwrap();
+        assert!(keeps("01").unwrap().contains("Sora (0002)"));
+        assert_eq!(std::fs::read_to_string(root.join("seogo.toml")).unwrap(), before.replace("keeper = \"0001\"", "keeper = \"0002\""));
+        clean();
+    }
+}
+
+/// How people answer what is not written down about themselves: one rule for
+/// every room. Nothing is made up where it could not be remembered, nor when
+/// nobody answered the question.
+#[test]
+fn init_asks_about_personal_details() {
+    let some = |s: &str| Some(s.to_string());
+    let rule = |root: &Path| std::fs::read_to_string(root.join("rules/personal/RULE.md")).unwrap();
+    let bundle = |root: &Path| {
+        let ws = Workspace::open(root, None).unwrap();
+        let v = tools::check(&ws).unwrap();
+        assert_eq!((&v["ok"], &v["warnings"]), (&true.into(), &serde_json::json!([])), "{v}");
+        tools::bundle_with(&ws, &seogo::bundle::Request { name: "session", target: "01", ..Default::default() }).unwrap()
+    };
+    for lang in seogo::starter::languages() {
+        for (answer, access) in [("invent", "full"), ("invent", "memory"), ("ask", "full"), ("unknown", "full"), ("unknown", "read-only")] {
+            let d = tempfile::tempdir().unwrap();
+            init_with_options(d.path(), &server::InitOptions { personal: some(answer), access: some(access), ..starter(lang) }, "").unwrap();
+            let text = rule(d.path());
+            assert!(bundle(d.path()).contains(text.trim_end()), "{lang} {answer}");
+            // all tell to look first and to keep what is new apart
+            assert!(text.contains("memory_search") && text.contains("tags=[\"personal\"]"), "{lang} {answer}: {text}");
+        }
+    }
+    // asked in the language of the first person; Enter takes the proposal, no answer makes nothing up
+    let open = server::InitOptions { personal: None, ..starter("en") };
+    for (typed, heading) in [("\n", "do not say that you do not know"), ("ask\n", "ask the user what it should be"), ("", "Make nothing up")] {
+        let d = tempfile::tempdir().unwrap();
+        let out = init_with_options(d.path(), &open, typed).unwrap();
+        assert!(out.contains("made-up people") && rule(d.path()).contains(heading), "{typed:?}: {out}");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let closed = server::InitOptions { access: some("read-only"), personal: None, ..starter("en") };
+    let e = init_with_options(d.path(), &server::InitOptions { personal: some("invent"), ..closed.clone() }, "").unwrap_err();
+    assert!(e.contains("another one next time") && files(d.path()).is_empty(), "{e}");
+    let out = init_with_options(d.path(), &closed, "").unwrap();
+    assert!(!out.contains("made-up people") && rule(d.path()).contains("Make nothing up"), "{out}");
+}
+
+/// A folder with people of its own gets nobody, and says why; an option that
+/// asks for somebody is refused there, and nothing is written.
+#[test]
+fn init_leaves_people_alone_who_are_there() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "people/ada/PROFILE.md", "# Ada\n");
+    let e = init_with_options(d.path(), &starter("en"), "").unwrap_err();
+    assert!(e.contains("without people"), "{e}");
+    assert_eq!(files(d.path()), ["people/ada/PROFILE.md"]);
+    let out = init_with_options(d.path(), &server::InitOptions::default(), "personas\nread-only\n47999\n").unwrap();
+    assert!(out.contains("No first person is put in") && !d.path().join("people.jsonl").exists(), "{out}");
+}
+
+/// Writing is on only when somebody said so, not because the input was over.
+#[test]
+fn init_without_answers_does_not_turn_writing_on() {
+    let d = tempfile::tempdir().unwrap();
+    init(d.path(), "");
+    let cfg = Workspace::open(d.path(), None).unwrap().config().unwrap();
+    assert!(d.path().join("people/0001-guide").exists() && !cfg.write.enabled && cfg.memory.is_none());
+    let d = tempfile::tempdir().unwrap();
+    init(d.path(), "personas\nen\nyes\n\n\n47999\n");
+    assert!(Workspace::open(d.path(), None).unwrap().config().unwrap().write.enabled, "full is what Enter chooses here");
+}
+
+/// `seogo.toml` comes last: after a failure the folder is as it was, and `init` can be run again.
+#[test]
+fn init_takes_back_what_it_wrote_when_it_fails() {
+    let d = tempfile::tempdir().unwrap();
+    // a folder where a file has to be: .gitignore cannot be written
+    std::fs::create_dir(d.path().join(".gitignore")).unwrap();
+    assert!(init_with_options(d.path(), &starter("en"), "").is_err());
+    let left: Vec<_> = std::fs::read_dir(d.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, [".gitignore"]);
+    std::fs::remove_dir(d.path().join(".gitignore")).unwrap();
+    init_with_options(d.path(), &starter("en"), "").unwrap();
 }

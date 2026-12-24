@@ -201,11 +201,23 @@ Each entry of `fields` (`[types.sources.write.fields] team = { values = ["01", "
 | key | type | default | meaning |
 |---|---|---|---|
 | `type` | string | `"string"` | `string`, `bool`, `integer` or `date` (`YYYY-MM-DD`). |
+| `list` | bool | `false` | The value is a list, e.g. `rooms = ["01", "02"]`. The other keys hold for each item. |
 | `values` | array of strings | `[]` | Allowed values (compared as written). |
 | `pattern` | regex | none | A string value must match. |
 | `max_len` | integer | `500` | Maximum length in characters. |
 
-Written values are always one line, without control characters or `|`.
+Written values are always one line, without control characters or `|`. A list has at most 200 different items, and a write
+gives all of them: it replaces the list that was there, and `[]` empties it. A relation of the kind `field` follows each
+item, and a filter with `eq` or `in` matches when one item does. A list cannot be part of `folder`.
+
+- The answer of `node_update` and `node_restore`, and of their dry run, says under `lists` what is `added` and `removed` and what was there `before`,
+  also when `null` takes the whole list away.
+  `workspace_types` names the list fields of a type under `lists`.
+- Two PCs that both change the same list before a sync: the list of the later line in the log counts, and what the other PC
+  added is gone without a conflict. Look at the list after the sync and write it again.
+- `clear_value` does not work for a list. `[]` empties it, but the field stays, so `exists = true` still matches.
+- `same_field` relations, the checks `unique` and `count_per_group`, `{map.name[field]}`, labels and templates take a list as
+  one text (`["01","02"]`), not item by item.
 
 #### Id rule (`id = { ... }`)
 
@@ -290,7 +302,9 @@ docs and memories.
 | `description` | string | `""` | Shown to clients. |
 | `target` | string | required | Type of the target node. |
 | `wrap` | string | none | Another bundle rendered after this bundle's `rules`. Only a bundle with `wrap` renders `rules`. |
+| `layout` | string | `"card"` | `card`: with [people](#persona) as members the text starts with a [card](#the-card-of-a-room), then the target's doc, the rules, the members and `pick_docs`. `plain`: rules, target, members, without a card. Without people it is always `plain`. The bundle that is asked for decides, not the ones it wraps. |
 | `warn_bytes` | integer | none | `seogo check`, `workspace_check` and `seogo doctor` warn about each target whose text is larger than this many bytes ([sizes](#bundle-sizes)). It is never an error and never shortens the text. Without it there is no warning. |
+| `warn_member_bytes` | integer | none | The same for one member: `check` and `doctor` count the members whose docs and memories are larger, and name the three largest. 4000 is a good start for people. |
 | `cases` | array of tables | required | The first case whose `when` matches the target is used. |
 
 `[[bundles.cases]]`:
@@ -305,10 +319,11 @@ docs and memories.
 | `self_member` | bool | `false` | The target itself is a member. |
 | `member_where` | filter | none | Filter applied to members. |
 | `pick` | bool | `false` | Members must be named by the caller (`ids`; `--people` on the command line); otherwise only the target doc and `pick_docs` are returned. |
-| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode (e.g. a generated index). |
+| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode while nobody is named (e.g. a generated index); with a card `include` gets one at any time. |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
 | `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
-| `rule_type` | string | `"rule"` | Node type of `rules` and `rules_on_demand`. |
+| `rules_from` | string | none | Field of the target that names more rules, shown after `rules` ([what a room says itself](#what-a-room-says-itself)). |
+| `rule_type` | string | `"rule"` | Node type of `rules`, `rules_on_demand` and the names in `rules_from`. |
 | `target_doc` | string | `"body"` | Doc of the target shown first. |
 | `docs` | array of strings | `[]` | Member docs, in order. |
 | `docs_on_demand` | array of strings or tables | `[]` | Member docs that are only named in each member's part, the same way. `include` loads them in full. |
@@ -323,7 +338,118 @@ docs and memories.
 | `count_pattern` | string | none | Text that must appear in the target doc; `{n}` is the member count (e.g. `"Members: {n}"`). |
 | `consistent_with` | array of strings | `[]` | The member set must equal the set reached through these relations; otherwise the bundle fails ("regenerate needed"). |
 | `memories` | bool | `false` | Append each member's active memories. |
-| `warn_bytes` | integer | the bundle's | Replaces the bundle's `warn_bytes` for the targets of this case. |
+| `recent_memories` | integer | none | Only the latest N of them ([which memories](#which-memories)). Needs `memories_always`. The argument of the same name wins. |
+| `memories_always` | array of strings | none | Memories with one of these tags are always shown and do not count for `recent_memories`. |
+| `memories_on_demand` | array of strings | `[]` | Memories with one of these tags are only counted. |
+| `people` | string | `"basic"` | With a card and nobody named: `basic` gives a line about each member ([basics](#the-card-of-a-room)), `full` the texts of all of them. |
+| `max_basics` | integer | `12` | With more members than this only those of `lead_where` get a line. |
+| `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. They speak when a message calls nobody. |
+| `lead_from` | string | none | Field of the target that names who leads it, in this order. It wins over `lead_where` ([what a room says itself](#what-a-room-says-itself)). |
+| `keeper` | bool | `false` | The card says who [keeps the workspace](#the-keeper). |
+| `pick_random` | integer | none | When a message calls nobody, this many members at random speak instead (1 to 20). |
+| `warn_bytes`, `warn_member_bytes` | integer | the bundle's | Replace those of the bundle for the targets of this case. |
+
+#### The card of a room
+
+In a workspace with [people](#persona) a bundle does not send everybody's texts. It gives what is needed to prepare the room; the
+texts of a person come when that person is going to speak. The answer starts with a short card:
+
+```text
+# Room card: Dev
+
+- Speakers: not chosen yet; 2 people are in this room (node_related(id="01", type="room", relation="<-in_room", related_type="person") lists them)
+- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"], have=["room:1f2e3d4c"]), or for="<the whole message>" instead of ids ...
+- Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
+- If this text ends with a "truncated" note, read every remaining part before you answer.
+- Not for texts to other agents, nor for agents given only a coding task.
+```
+
+Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
+files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
+active (for a type with an event log: `active_value`) are not in the basics and do not speak. Their texts come
+when `ids` names them, and the card says that they are only for reading.
+
+- **Basics** are one line for each member: label, id and the fields of `[persona] basics`, cut at 300 bytes. Only for choosing who
+  speaks. A field can be read from a document:
+  `extract = [{ field = "voice", doc = "PROFILE.md", pattern = '^- Voice:\s*(.+)$' }]`. A field that a person lacks is left out;
+  `seogo doctor` says when nobody has any of them.
+- **Large rooms** (more than `max_basics` members) show only those of `lead_where`. Without it the card says how many people there
+  are and how to look for one.
+- **One member**, or `people = "full"`: the texts come at once, for there is nobody to choose.
+- **A list inside the room's document** can be left out: put `<!-- seogo:omit begin -->` on the line before it and
+  `<!-- seogo:omit end -->` on the line after it. The card says how much is missing and how to read it. The check of members against
+  the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
+- **`pick_docs`** come while nobody is named in `ids` or chosen for `for`, a file over 8,000 bytes not even then: the card names it.
+  `include=["<file>"]` gets one at any time.
+- **`require_docs`** looks at the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
+- `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
+  told to look for it, and so do the lines about whom the card is not for and what was left out.
+- `layout = "plain"` gives the text of earlier versions.
+
+#### Who speaks
+
+An agent passes the message it is about to answer: `context_bundle(name="session", id="01", for="<the whole message>")`. Then one call
+prepares the room and brings the texts of the person who answers. The first that fits decides, and the card says why:
+
+1. `ids`: the people the caller names. `pick=N` adds N members at random.
+2. The people the message calls.
+3. `pick=N`, or `pick_random` of the case: members at random who work now.
+4. The members whom the room itself names (`lead_from`), else those of `lead_where`.
+5. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
+
+Without `ids`, `for` and `pick` there are only basics.
+
+- **A name is a call only when that is certain.** First come the people who are spoken to: `@name`, a name with a comma at the start
+  of a sentence, a greeting before it, in Korean also a calling ending. When there are none: the one person whose full name is in
+  the message, or whose name has a Korean title. Of several who are only spoken about none is certain. Anything else may be an
+  ordinary word ("Will you check this?"), also a piece of a label (`alias_split`: a team, a role) and a nickname; the card then
+  says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members or all of
+  them share is not looked at.
+- In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
+  mention what the message is about.
+- An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
+- `have=["room:<code>"]` leaves out what the conversation has already: the room's document, the rules and the basics. The card
+  writes the call with the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
+  they come again and the card says so. `have=["0002"]` leaves out the texts of that person; those have no code. A text without the
+  room starts with `# Speaker card`, not `# Room card`, so it does not pass for a prepared room. seogo remembers nothing: do not
+  use `have` after a summary.
+- **A bundle without a card** (`layout = "plain"`, or members who are not people) gives everybody's texts, whatever `for` says:
+  nothing would tell who is missing. It has no `have` either.
+- The message is not written to the call log, only its length.
+
+On the command line: `seogo bundle session 01 --for "<the whole message>"`, `--pick N`, `--have room:<code>`. These read the files directly,
+because an older server would not know them.
+
+#### What to write in the files of a person
+
+The texts of a speaker are read before every first answer. Write **what speaking needs into one short file**: voice, character, what
+never to say or do. Everything else (background, interests, past work) goes into another file, which an agent opens when an answer
+needs it. The card of a speaker says how (`node_get`, `memory_search`).
+
+```toml
+[[bundles]]
+name = "room"
+target = "room"
+warn_member_bytes = 4000
+[[bundles.cases]]
+members = ["<-in_room"]
+docs = ["PROFILE.md"]
+docs_on_demand = [{ name = "NOTES.md", about = "Background, interests and past work." }]
+```
+
+#### Which memories
+
+A number alone can drop the decision that counts, e.g. the one that changed how somebody speaks. So `recent_memories` in a case asks
+for `memories_always`, also when it is empty:
+
+```toml
+memories = true
+recent_memories = 10
+memories_always = ["decisions"]      # all of them, however old
+memories_on_demand = ["history"]     # none of them
+```
+
+A memory with a tag of both lists is shown. The heading says how many are missing and why, and that `memory_search` finds them.
 
 #### Bundle sizes
 
@@ -341,6 +467,8 @@ one 1. The `parts` always add up to the whole text:
 
 | part | what |
 |---|---|
+| `card` | The [card](#the-card-of-a-room). |
+| `people` | The [basics](#the-card-of-a-room) of the people. |
 | `rules` | Rule sections. |
 | `target` | The target's own doc. |
 | `pick_docs` | Files shown in pick mode. |
@@ -351,6 +479,36 @@ one 1. The `parts` always add up to the whole text:
 
 `members` is another cut of the same text: how much of it belongs to each member. For a `pick`
 bundle the size is that of the text without chosen members; give `--people` to measure with them.
+
+#### What a room says itself
+
+Rooms that differ only in who answers first and which rules they follow need no case of their own. Two settings name a field of
+the target, and each room has its own value there: a list or one name.
+
+```toml
+[[bundles.cases]]            # of the bundle "room"
+members = ["<-in_room"]
+lead_from = "first"
+
+[[bundles.cases]]            # of the bundle "session", which wraps "room"
+rules = ["common"]           # every room
+rules_from = "rules"         # and what this room asks for
+```
+
+```json
+{"date": "2026-01-05", "op": "open", "id": "02", "name": "Design", "first": ["0003"], "rules": ["work", "records"]}
+```
+
+- `lead_from`: ids or aliases of members, in the case that has the `members`. When none of them is in the room and works now, `lead_where` counts.
+- `rules_from`: ids, or whole titles or aliases, of rules; a part of a title is no name here. A rule that is in `rules` too is shown once. One that is also in `rules_on_demand` is shown in full. `rules_from`
+  needs `wrap`, like `rules`.
+- A name that is no rule does not keep the room from being prepared: the text says which one is missing. `seogo check` warns
+  about it, and about somebody in `lead_from` who is not in the room.
+- List the rules that only some rooms take in `not_in_bundles` of their source: a rule that no room asks for at the moment is then
+  no warning.
+- A target that was ended through its event log (a closed room) is not in the `rooms` of `workspace_types`, and `seogo check`
+  does not render its bundles. `context_bundle` still gives it to somebody who names it, and the card says that it is closed. A name
+  that an open room has too means the open one.
 
 #### Read when needed
 
@@ -386,26 +544,82 @@ rules_on_demand = [
 ### `[persona]`
 
 In a workspace with people (personas) an agent should answer as one of them, always: also a short question, a check or a
-report from another agent. seogo tells it so without any setting, in two places:
+report from another agent. seogo tells it so without any setting, in three places:
 
 - a rule at the start of the server instructions, which names the bundle to prepare a room with;
 - `prepare` in the answers of `workspace_ping`, `workspace_check` and `workspace_types`, for an agent that calls these
-  first. `workspace_types` also names the `rooms`.
+  first. `workspace_types` also names the `rooms` (the first 50; `rooms_more` counts the others). Without a bundle that
+  has people there is nothing to call, and no `prepare`;
+- the [card](#the-card-of-a-room) at the start of a bundle.
 
-The rule leaves out texts an agent writes to other agents, and agents that were given only a coding task.
+The rule, `prepare` and the card leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
+rules say comes first, e.g. that nobody speaks as a person there; then the workspace's `instructions`, then this rule.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `true` | `false`: agents are told nothing about people. |
+| `enabled` | bool | `true` | `false`: agents are told nothing about people, and bundles have no card. |
 | `types` | array of strings | `[]` | The node types that are people. Empty: the types that are members of a bundle **and** own memories. |
-| `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. |
+| `basics` | array of strings | `["role", "language", "voice"]` | Fields that say in a few words who somebody is ([basics](#the-card-of-a-room)). |
+| `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. `prepare` stays as it is. |
+| `card` | string | seogo's own | Replaces the lines of the [card](#the-card-of-a-room). |
+| `keeper` | string | none | The id of the person who answers questions about the workspace and changes it for the user ([keeper](#the-keeper)). |
 
 - Nothing is said while no person is active (for a type with an event log: `active_value`).
 - When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),
   `seogo doctor` asks for `types`, or for `enabled = false`.
-- `seogo init` writes `types` for a workspace of personas.
+- When seogo found the types by itself, `seogo doctor` names them. Are they not people you want to hear from (staff records,
+  products with memories)? Set `enabled = false`.
+- `seogo init` writes `types` for a workspace of personas. In a folder without people it also puts in a first person (Seorangi,
+  a librarian cat), a first room and its rules, as plain files that are yours to change or delete: `people.jsonl` and `people/`,
+  `rooms.jsonl` and `rooms/`, `rules/` (`common` and `personal` for every room; `work`, `records` and `talk` for the rooms that name them),
+  `templates/` for new people and rooms, and `resources.jsonl` with the picture. This person is the first
+  [keeper](#the-keeper). No later version writes these files again.
+- `rules/personal` is the answer to one question of `seogo init` (`--personal`): what people do when they are asked something about
+  themselves that is not written down. `invent`: they decide on something that fits their profile, answer, and keep it as a memory
+  with the tag `personal`, without saying so. `ask`: they ask you first. `unknown`: they say that they do not know. `invent` is for
+  made-up people and needs memories that can be written; for real people take `unknown`. Change the text of the rule to change it;
+  for single rooms only, take it out of `rules` of the bundle "session" and name it in `rules` of these rooms. With
+  `[memory] allowed_tags`, put `personal` in that list. A folder that had people before gets the rule by hand: a rule like the others,
+  named in `rules` of the bundle for a room.
+- Every question of `seogo init` has an option (`seogo init --help`), e.g.
+  `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
+  proposed answer, but writing stays off unless `--access` turns it on.
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
-  version ([compatibility.md](compatibility.md#mixed-versions)). Without the table nothing changes for them.
+  version ([compatibility.md](compatibility.md#mixed-versions)), and raise `min_seogo` with it. Without the table nothing
+  changes for them.
+
+#### The keeper
+
+One of the people can keep the workspace: they answer questions about it, and add people, rooms and rules when the user asks.
+The value is an id, so a new name changes nothing.
+
+```toml
+[persona]
+keeper = "0001"
+
+[[bundles.cases]]                        # of the bundle that is asked for, or of the one it wraps
+when = { field = "id", eq = "01" }       # the room where the user asks for changes
+keeper = true
+members = ["<-in_room"]                  # and all else this room needs: see below
+docs = ["PROFILE.md"]
+
+[[bundles.cases]]                        # the other rooms
+members = ["<-in_room"]
+docs = ["PROFILE.md"]
+```
+
+- A room gets the first case that fits and nothing of the others. So when the room has a case already, add the one line
+  `keeper = true` to it; a new case repeats everything of the one the room had before (`members`, `docs`, `rules`, ...).
+- The card of that room then says who it is, also when they are not in the room, and how to load their texts.
+- While nobody is chosen, or the person has left or is resting, the card names the one who leads the room (`lead_from`,
+  `lead_where`). `seogo doctor` says so.
+- It gives no right to write: that is a matter of [roles](#permissions).
+- The tool `workspace_keeper` hands the job over. It changes only this value in `seogo.toml` and keeps comments and order; when it
+  cannot be sure of that, it writes nothing and says which line to change by hand. The new keeper must work now.
+- The tool needs a role with the group `workspace`, and is not listed when no role has it. In a workspace with
+  `[[permissions.rooms]]` it always needs the token of such a room, whatever `default_role` may do.
+- The keeper cannot be ended (`node_end`) before somebody else took over. `node_suspend` works, and its answer says that nobody
+  keeps the workspace then.
 
 ### `[memory]`
 
@@ -445,7 +659,7 @@ The rule leaves out texts an agent writes to other agents, and agents that were 
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries (under a lock next to the file). A path inside the workspace is refused when the config loads, and a file that does not parse or holds a value that is not a token is never rewritten. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:
@@ -453,7 +667,7 @@ The rule leaves out texts an agent writes to other agents, and agents that were 
 | key | type | default | meaning |
 |---|---|---|---|
 | `name` | string | required | Role name. |
-| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`. |
+| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`, `workspace` (only [`workspace_keeper`](#the-keeper)). |
 | `types` | array of strings | `[]` (all) | Node types this role may write with persona tools. |
 
 `[[permissions.rooms]]`:

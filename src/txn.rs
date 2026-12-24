@@ -293,6 +293,34 @@ impl Plan {
         text.into_bytes()
     }
 
+    /// Replace the config file with this plan's only change, while the caller
+    /// holds the write lock ([`crate::keeper`]). One rename, so it needs no
+    /// journal. The audit entry comes first, as in [`Plan::apply_locked`].
+    pub(crate) fn replace_config(&self, ws: &crate::store::Workspace, audit_log: &str, o: &crate::write::Opts, targets: &[String]) -> Result<(), String> {
+        let [FileChange { rel, before: Some(before), after: Some(after) }] = self.files.as_slice() else {
+            return Err("a change of the config is one file".into());
+        };
+        let path = safe_path(&ws.root, rel)?;
+        if path != ws.config_path {
+            return Err(format!("{rel} is not the config"));
+        }
+        let stamp = unique_stamp();
+        let files = json!([{"path": rel, "before": sha256(before), "after": sha256(after)}]);
+        let c = o.caller;
+        append_audit(
+            &ws.root,
+            audit_log,
+            &json!({"time": util::now_rfc3339(), "txn": stamp, "actor": c.actor, "room": c.room, "tool": o.tool, "targets": targets, "files": files}),
+        )?;
+        util::replace_file(&path, after).map_err(|e| {
+            let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": true, "recovered": false});
+            match append_audit(&ws.root, audit_log, &note) {
+                Ok(()) => e,
+                Err(a) => format!("{e}; {a}"),
+            }
+        })
+    }
+
     pub fn preview(&self) -> Value {
         let files: Vec<Value> = self
             .changed()
@@ -536,7 +564,7 @@ fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> 
                 longest = (longest * 2).min(10);
             }
             // closed right after the last try, or access is denied for good
-            Err(e) if once_more && is_busy(&e) && !open_elsewhere(path, &e) => once_more = false,
+            Err(e) if once_more && is_busy(&e) && !held(path) => once_more = false,
             r => return r,
         }
     }

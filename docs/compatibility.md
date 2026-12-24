@@ -91,6 +91,14 @@ Added after 0.3.1 (0.3.1 refuses them):
 | `where`, `pick` in `resource_list` | MCP tool arguments | n/a |
 | `not_in_bundles` in a `sections` source | `seogo.toml` | yes |
 | `[persona]` | `seogo.toml` | yes |
+| `layout` in `[[bundles]]`, `people`, `max_basics` and `lead_where` in `[[bundles.cases]]` | `seogo.toml` | yes |
+| `warn_member_bytes` in `[[bundles]]` and `[[bundles.cases]]`; `pick_random`, `recent_memories`, `memories_always` and `memories_on_demand` in `[[bundles.cases]]` | `seogo.toml` | yes |
+| `lead_from` and `rules_from` in `[[bundles.cases]]` | `seogo.toml` | yes |
+| `keeper` in `[persona]` and in `[[bundles.cases]]` | `seogo.toml` | yes |
+| `workspace_keeper` | MCP tool | n/a |
+| The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
+| `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
+| `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
 | `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their

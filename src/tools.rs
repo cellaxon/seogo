@@ -6,6 +6,7 @@ use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
 use crate::memory::{ListFilter, MemoryItem};
 use crate::search;
+use crate::speaker::Ask;
 use crate::store::{Snapshot, Workspace};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -86,7 +87,16 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         fields.sort();
         fields.dedup();
         let desc = s.cfg.types.iter().find(|t| t.name == name).map(|t| t.description.clone()).unwrap_or_default();
-        types.push(json!({"name": name, "description": desc, "count": nodes.len(), "fields": fields}));
+        let mut about = json!({"name": name, "description": desc, "count": nodes.len(), "fields": fields});
+        let writes = s.cfg.types.iter().filter(|t| t.name == name).flat_map(|t| &t.sources).filter_map(|s| match s {
+            crate::config::SourceDef::Events(e) => e.write.as_ref(),
+            _ => None,
+        });
+        let lists: Vec<&String> = writes.flat_map(|w| w.fields.iter().filter(|(_, f)| f.list).map(|(k, _)| k)).collect();
+        if !lists.is_empty() {
+            about["lists"] = json!(lists);
+        }
+        types.push(about);
     }
     let mut rels: Vec<Value> = s.cfg.relations.iter().map(|r| json!({"name": r.name(), "from": r.ends().0, "to": r.ends().1})).collect();
     // relations seogo adds by itself
@@ -109,7 +119,12 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     }
     if let Some(p) = crate::persona::prepare(&s.cfg, Some(&s.graph), None) {
         v["prepare"] = json!(p);
-        v["rooms"] = json!(crate::persona::rooms(&s.cfg, &s.graph));
+        let mut rooms = crate::persona::rooms(&s.cfg, &s.graph);
+        if rooms.len() > crate::persona::MAX_ROOMS {
+            v["rooms_more"] = json!(rooms.len() - crate::persona::MAX_ROOMS);
+            rooms.truncate(crate::persona::MAX_ROOMS);
+        }
+        v["rooms"] = json!(rooms);
     }
     Ok(v)
 }
@@ -273,12 +288,46 @@ pub fn related_of_type(
 }
 
 pub fn bundle(ws: &Workspace, name: &str, target: &str, people: &[String], include: &[String]) -> Result<String, String> {
-    bundle_with(ws, &bundle::Request { name, target, people, include, recent_memories: None })
+    bundle_with(ws, &bundle::Request { name, target, people, include, ..Default::default() })
 }
 
 pub fn bundle_with(ws: &Workspace, req: &bundle::Request) -> Result<String, String> {
+    bundle_chosen(ws, req, &Ask::default()).map(|c| c.text)
+}
+
+/// A bundle's text, with the speakers seogo chose.
+pub struct Chosen {
+    pub text: String,
+    /// The ids of the speakers, when seogo chose them.
+    pub ids: Option<Vec<String>>,
+    /// The bytes of the card in `text`.
+    pub card: usize,
+    /// The text that a call with `ids` gives. It differs only in the card, which
+    /// does not say how they were chosen.
+    pub steady: String,
+}
+
+impl Chosen {
+    /// The place in `steady` of a place in `text` behind the card.
+    pub fn steady_offset(&self, at: usize) -> usize {
+        (at + self.steady.len()).saturating_sub(self.text.len())
+    }
+}
+
+/// Render a bundle; [`crate::speaker::choose`] says who speaks.
+pub fn bundle_chosen(ws: &Workspace, req: &bundle::Request, ask: &Ask) -> Result<Chosen, String> {
     let s = snap(ws)?;
-    crate::calllog::phase("bundle.render", || bundle::render(&s.cfg, &s.graph, req))
+    crate::calllog::phase("bundle.render", || {
+        let Some(choice) = crate::speaker::choose(&s.cfg, &s.graph, req, ask)? else {
+            let text = bundle::render(&s.cfg, &s.graph, req)?;
+            return Ok(Chosen { steady: text.clone(), text, ids: None, card: 0 });
+        };
+        let req = bundle::Request { people: &choice.ids, ..*req };
+        let steady = bundle::render(&s.cfg, &s.graph, &req)?;
+        let r = bundle::render_marked(&s.cfg, &s.graph, &bundle::Request { choice: Some(&choice), ..req })?;
+        let card = r.stretches().filter(|(m, _)| m.part == bundle::Part::Card).map(|(_, t)| t.len()).sum();
+        Ok(Chosen { text: r.text, ids: Some(choice.ids), card, steady })
+    })
 }
 
 /// Bytes and characters (Korean text has 3 bytes per character).
@@ -376,6 +425,21 @@ fn large_bundle(name: &str, n: &crate::graph::Node, r: &bundle::Rendered, warn: 
         top.join(", "),
         n.id
     )
+}
+
+/// The warning for members over `warn_member_bytes`, one line for a bundle.
+fn large_members(g: &Graph, name: &str, warn: usize, sizes: &std::collections::BTreeMap<usize, usize>) -> Option<String> {
+    let mut over: Vec<(usize, usize)> = sizes.iter().map(|(i, n)| (*i, *n)).filter(|(_, n)| *n > warn).collect();
+    over.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let top: Vec<String> = over.iter().take(3).map(|(i, n)| format!("{} ({}) {n}", g.nodes[*i].label, g.nodes[*i].id)).collect();
+    (!over.is_empty()).then(|| {
+        format!(
+            "bundle {name}: the texts of {} of {} members have more than warn_member_bytes = {warn}; the largest: {}. Keep in `docs` what every answer needs and move the rest to files in `docs_on_demand` or `optional_docs`",
+            over.len(),
+            sizes.len(),
+            top.join(", ")
+        )
+    })
 }
 
 /// Longest a git question in `check` may take (git normally answers in milliseconds).
@@ -508,7 +572,10 @@ fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
 /// `not_in_bundles` of the source names the ones left out on purpose.
 fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<String> {
     use crate::config::SourceDef;
-    let shown = bundle::shown_rules(cfg, g);
+    let by_config = bundle::shown_rules(cfg, g);
+    // a rule that only a room asks for may be in `not_in_bundles`: rooms come and go
+    let mut shown = bundle::attached_rules(cfg, g);
+    shown.extend(&by_config);
     let mut out = Vec::new();
     for t in &cfg.types {
         // a type no bundle takes rules from holds something else
@@ -535,6 +602,9 @@ fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
                 all.push((id, anchored && !repeated, line, line + body.lines().count() - 1, is_shown));
             }
             let covered = |s: &(String, bool, usize, usize, bool)| all.iter().any(|o| o.4 && o.2 <= s.2 && s.3 <= o.3);
+            let by_bundle = |s: &(String, bool, usize, usize, bool)| {
+                all.iter().any(|o| o.2 <= s.2 && s.3 <= o.3 && g.node(&t.name, &o.0).is_some_and(|i| by_config.contains(&i)))
+            };
             let missing: Vec<String> = all
                 .iter()
                 .filter(|s| s.1 && !by_seogo(s.2) && !covered(s) && !not_in_bundles.contains(&s.0))
@@ -553,7 +623,9 @@ fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
             for id in not_in_bundles {
                 match all.iter().find(|s| &s.0 == id) {
                     None => out.push(format!("type {:?}: not_in_bundles names {id:?}, but {path} has no such section; correct or remove it", t.name)),
-                    Some(s) if covered(s) => out.push(format!("type {:?}: not_in_bundles names {id:?}, but a bundle shows it; remove it there", t.name)),
+                    Some(s) if covered(s) && by_bundle(s) => {
+                        out.push(format!("type {:?}: not_in_bundles names {id:?}, but a bundle shows it; remove it there", t.name))
+                    }
                     Some(_) => {}
                 }
             }
@@ -575,12 +647,27 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     // every bundle on every target must render; a text over its `warn_bytes` is a warning
     let mut large: Vec<String> = Vec::new();
+    let mut omits = std::collections::BTreeSet::new();
+    let mut members: Vec<String> = Vec::new();
     crate::calllog::phase("check.bundles", || {
         for b in &s.cfg.bundles {
-            for (i, n) in g.of_type(&b.target) {
-                let req = bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[], recent_memories: None };
+            // by limit: a case may have its own
+            let mut sizes: std::collections::BTreeMap<usize, std::collections::BTreeMap<usize, usize>> = Default::default();
+            for (i, n) in g.of_type(&b.target).filter(|(_, n)| !crate::persona::ended(&s.cfg, n)) {
+                if let Ok(Some((warn, list))) = bundle::member_sizes(&s.cfg, g, &b.name, i) {
+                    // somebody in several rooms: where their texts are largest
+                    let sizes = sizes.entry(warn).or_default();
+                    for (m, n) in list {
+                        let largest = sizes.entry(m).or_default();
+                        *largest = n.max(*largest);
+                    }
+                }
+                let req = bundle::Request { name: &b.name, target: &n.id, ..Default::default() };
                 match bundle::render_marked(&s.cfg, g, &req) {
                     Ok(r) => {
+                        for d in &n.docs {
+                            omits.extend(bundle::omit_problem(&d.text).map(|p| format!("{} {} ({}): {p}; nothing is left out", n.ty, n.id, d.name)));
+                        }
                         if let Ok(Some(warn)) = bundle::warn_bytes(&s.cfg, g, &b.name, i)
                             && r.text.len() > warn
                         {
@@ -591,6 +678,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
                     Err(e) => errors.push(format!("bundle {} {}: {e}", b.name, n.id)),
                 }
             }
+            members.extend(sizes.iter().filter_map(|(warn, list)| large_members(g, &b.name, *warn, list)));
         }
     });
     let mut wiki_total = 0;
@@ -601,10 +689,13 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     errors.sort();
     let mut warnings = g.warnings.clone();
     warnings.extend(large.iter().cloned());
+    warnings.extend(members.iter().cloned());
+    warnings.extend(omits);
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
     let unlisted = unlisted_rules(&ws.root, &s.cfg, g);
     warnings.extend(unlisted.iter().cloned());
+    warnings.extend(bundle::target_problems(&s.cfg, g));
     warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(&ws.root, r)));
     warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
     let long = crate::persona::long_instructions(&crate::server::instructions(&s.cfg, Some(g)));
@@ -678,6 +769,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     if !large.is_empty() {
         out["large_bundles"] = json!(large);
+    }
+    if !members.is_empty() {
+        out["large_members"] = json!(members);
     }
     if let Some(w) = long {
         out["long_instructions"] = json!(w);

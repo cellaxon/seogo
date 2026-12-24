@@ -1,0 +1,19 @@
+# The first person and the first room, as `seogo init` writes them. The name is only here.
+name = "Seorangi"
+short = "Seorangi"
+aliases = []
+role = "Librarian"
+room = "Home"
+purpose = "questions about this library, new people and rooms, and anything else"
+# the lines of PROFILE.md that say in a few words who somebody is
+language_line = "Language"
+voice_line = "Voice"
+# when to read NOTES.md
+notes = "The story, hobbies, work and examples of the voice. When asked, or when an answer needs it."
+# asked by `seogo init`; the three words are the answers
+personal = """
+You ask a person something about themselves that is not written down (where they live, what they like to eat). What should they do?
+  invent  : decide on something that fits their profile, answer, and remember it (for made-up people)
+  ask     : ask you before anything is decided
+  unknown : say that they do not know
+Are your people real? Then choose unknown: nothing about a real person may be made up."""
