@@ -44,7 +44,7 @@ cp -r seogo/examples/team my-team
 cd my-team
 seogo check                       # "ok": true, 11 nodes, no warnings
 seogo search "event log"          # finds a memory of Ada
-seogo bundle session 01           # all a session in room 01 needs: rules, members, memories
+seogo bundle session 01           # all a session in room 01 needs: the room, its rules, who is in it
 ```
 
 The last text is what an agent gets from one call of the `context_bundle` tool
@@ -221,8 +221,8 @@ commit), [all settings](docs/config.md), [your own folder](#quick-start) (step 5
 ## What it does
 
 - **Context bundles** — one tool call returns everything a session needs: the rules of a room,
-  its active members, their persona docs and recent memories, read from the files as they are
-  now. If files that must agree do not (a room's member table and the roster), the bundle is
+  who its active members are, and the persona docs and recent memories of those who speak, read
+  from the files as they are now. If files that must agree do not (a room's member table and the roster), the bundle is
   refused instead of served.
 - **Multi-persona management** — personas with identity, voice, memory, groups, relations,
   resources and lifecycle states (active, dormant, left; who left can return); roster changes as an

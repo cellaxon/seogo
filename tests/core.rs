@@ -33,7 +33,7 @@ fn search_finds_passages() {
 fn room_bundle_has_active_members_only() {
     let fx = common::fixture();
     let out = tools::bundle(&fx.ws, "room", "Dev", &[], &[]).unwrap();
-    assert!(out.starts_with("# Dev room"));
+    assert!(out.starts_with("# Room card: Dev\n") && out.contains("\n\n# Dev room\n"), "{out}");
     assert!(out.contains("# 🦊 [Dev·Lead] Ada Lovelace (0001-ada)"));
     assert!(out.contains("Likes tea."));
     assert!(out.trim_end().ends_with("room ready"));

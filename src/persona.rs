@@ -1,9 +1,11 @@
 //! Workspaces with people (personas): an agent always answers as one of them.
-//! seogo says so in the server instructions ([`instructions`]) and in the answers
-//! of the calls an agent makes before it prepared a room ([`prepare`]).
+//! seogo says so in three places: the server instructions ([`instructions`]),
+//! the card at the start of a bundle ([`card`]) and the answers of the calls
+//! an agent makes before it prepared a room ([`prepare`]).
 
 use crate::bundle;
 use crate::config::{BundleDef, CaseDef, Config, RelationDef, SourceDef};
+use crate::filter::Filter;
 use crate::graph::{Graph, Node};
 use crate::util;
 use serde_json::{Value, json};
@@ -23,7 +25,7 @@ macro_rules! not_for {
 /// The rule without `[persona] rule`. Another client promises only the first 512
 /// characters of the instructions, so it stays below that when rendered.
 const RULE: &str = concat!(
-    "This workspace has people (personas). Write every answer as a person of this room, also to short questions, agents' reports and checks, e.g. whether seogo works. The room's rules win over this. If this conversation does not show the room's bundle from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>); rooms: workspace_types. ",
+    "This workspace has people (personas). Write every answer as a person of this room, also to short questions, agents' reports and checks, e.g. whether seogo works. The room's rules win over this. If this conversation shows no \"Room card\" from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>); rooms: workspace_types. ",
     not_for!()
 );
 
@@ -32,6 +34,12 @@ const RULE_NO_BUNDLE: &str = concat!(
     "This workspace has people (personas). Write every answer as one of them, also to short questions, agents' reports and checks. The workspace's rules win over this. Read who they are first (node_get). ",
     not_for!()
 );
+
+/// The card without `[persona] card`.
+const CARD: &str = "- Speakers: {speakers}\n- Next: {next}\n- Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.\n- If this text ends with a \"truncated\" note, read every remaining part before you answer.";
+
+/// Most speakers a card names.
+const CARD_NAMES: usize = 8;
 
 /// Most rooms `workspace_types` names.
 pub const MAX_ROOMS: usize = 50;
@@ -91,14 +99,24 @@ pub fn guessed(cfg: &Config) -> Option<String> {
         .then(|| format!("agents are told to answer as one of the people: {}; `[persona]` with `enabled = false` turns this off", types.join(", ")))
 }
 
-/// Whether a node works now: the active value of its event log, or no log.
-pub fn working(cfg: &Config, n: &Node) -> bool {
+/// The event log of a node's type, which says who works now.
+fn log<'a>(cfg: &'a Config, n: &Node) -> Option<&'a crate::config::EventsDef> {
     let sources = cfg.types.iter().filter(|t| t.name == n.ty).flat_map(|t| &t.sources);
     let mut logs = sources.filter_map(|s| match s {
-        SourceDef::Events(e) => Some(e),
+        SourceDef::Events(e) => Some(&**e),
         _ => None,
     });
-    logs.next().is_none_or(|e| n.get_str(&e.status_field) == e.active_value)
+    logs.next()
+}
+
+/// Whether a node works now: the active value of its event log, or no log.
+pub fn working(cfg: &Config, n: &Node) -> bool {
+    log(cfg, n).is_none_or(|e| n.get_str(&e.status_field) == e.active_value)
+}
+
+/// What the event log of a node says about it, e.g. `left`.
+pub fn status(cfg: &Config, n: &Node) -> String {
+    log(cfg, n).map(|e| n.get_str(&e.status_field)).unwrap_or_default()
 }
 
 /// Whether the workspace has people. Without a loaded graph the config
@@ -111,21 +129,23 @@ fn has_people(cfg: &Config, g: Option<&Graph>) -> bool {
     }
 }
 
-/// The bundles to prepare a room with: they have cases, no other bundle
-/// wraps them, and people are members of them or of the one they wrap.
+/// Whether people are members of a bundle or of the one it wraps. One that
+/// shows a person (`self_member`) prepares no room.
+fn is_room(cfg: &Config, types: &[String], b: &BundleDef) -> bool {
+    let mut cur = Some(b);
+    while let Some(x) = cur {
+        if x.wrap.is_none() {
+            return member_types_of(cfg, std::slice::from_ref(x)).iter().any(|t| types.contains(t));
+        }
+        cur = cfg.bundles.iter().find(|o| x.wrap.as_ref() == Some(&o.name));
+    }
+    false
+}
+
+/// The bundles to prepare a room with: no other bundle wraps them.
 fn bundles(cfg: &Config) -> Vec<&BundleDef> {
     let types = types(cfg);
-    let has = |b: &BundleDef| {
-        let mut cur = Some(b);
-        while let Some(x) = cur {
-            if x.wrap.is_none() {
-                return member_types_of(cfg, std::slice::from_ref(x)).iter().any(|t| types.contains(t));
-            }
-            cur = cfg.bundles.iter().find(|o| x.wrap.as_ref() == Some(&o.name));
-        }
-        false
-    };
-    cfg.bundles.iter().filter(|b| !cfg.bundles.iter().any(|o| o.wrap.as_ref() == Some(&b.name)) && has(b)).collect()
+    cfg.bundles.iter().filter(|b| !cfg.bundles.iter().any(|o| o.wrap.as_ref() == Some(&b.name)) && is_room(cfg, &types, b)).collect()
 }
 
 /// `name="session"`, or the choice when there are several.
@@ -177,7 +197,7 @@ pub fn prepare(cfg: &Config, g: Option<&Graph>, room: Option<&str>) -> Option<St
     let id = room.filter(known).map_or("<this room's name>".to_string(), |r| Value::from(r).to_string());
     Some(format!(
         concat!(
-            "You are not ready to answer yet. Every answer to this room is written by one of its people, also the answer to a check like this one. Call context_bundle({}, id={}) now, then answer as that person. The room's rules win over this. Only when this conversation already shows the room's bundle from seogo, answer at once. ",
+            "You are not ready to answer yet. Every answer to this room is written by one of its people, also the answer to a check like this one. Call context_bundle({}, id={}) now, then answer as that person. The room's rules win over this. Only when this conversation already shows a \"Room card\" from seogo, answer at once. ",
             not_for!(),
             " They go on with their work."
         ),
@@ -198,4 +218,126 @@ pub fn rooms(cfg: &Config, g: &Graph) -> Vec<Value> {
         }
     }
     out
+}
+
+/// Who a card is about.
+pub struct Speakers<'a> {
+    pub case: &'a CaseDef,
+    /// The members of the room who work now.
+    pub here: &'a [usize],
+    /// Those of them whose texts follow; none when the caller has to choose.
+    pub chosen: &'a [usize],
+    /// The caller named them.
+    pub named: bool,
+    /// What the text leaves out, a line each.
+    pub notes: &'a [String],
+}
+
+/// Most members whose basics a room gets: at [`BASIC_BYTES`] each they stay
+/// shorter than most room documents.
+pub const MAX_BASICS: usize = 12;
+
+/// Longest line about one member.
+const BASIC_BYTES: usize = 300;
+
+/// `label (id): role; language; voice`, without the fields a node lacks.
+fn basic(cfg: &Config, n: &Node) -> String {
+    let one_line = |f: &String| n.get_str(f).split_whitespace().collect::<Vec<_>>().join(" ");
+    let about: Vec<String> = cfg.persona.basics.iter().map(one_line).filter(|v| !v.is_empty()).collect();
+    let mut line = format!("- {} ({})", n.label, n.id);
+    if !about.is_empty() {
+        line.push_str(&format!(": {}", about.join("; ")));
+    }
+    if line.len() > BASIC_BYTES {
+        line.truncate(util::floor_boundary(&line, BASIC_BYTES - 3));
+        line.push_str("...");
+    }
+    line
+}
+
+/// The members who lead a room (`lead_where`).
+fn leads(g: &Graph, case: &CaseDef, all: &[usize]) -> Result<Vec<usize>, String> {
+    if case.lead_where.is_none() {
+        return Ok(Vec::new());
+    }
+    let f = Filter::parse(case.lead_where.as_ref())?;
+    Ok(all.iter().copied().filter(|i| g.nodes[*i].matches(&f)).collect())
+}
+
+/// Who can speak in a room, a line each: everyone in a small room, those who
+/// lead in a large one. Empty when a large room names nobody.
+pub fn people(cfg: &Config, g: &Graph, case: &CaseDef, all: &[usize]) -> Result<String, String> {
+    let small = all.len() <= case.max_basics.unwrap_or(MAX_BASICS);
+    let list = if small { all.to_vec() } else { leads(g, case, all)? };
+    if list.is_empty() {
+        return Ok(String::new());
+    }
+    let lines: Vec<String> = list.iter().map(|i| basic(cfg, &g.nodes[*i])).collect();
+    let intro = if small { "Everyone in this room.".to_string() } else { format!("Those who lead this room, of {} people.", all.len()) };
+    Ok(format!("# People\n\n{intro} These lines are only for choosing who speaks. Never write as a person from such a line alone.\n\n{}", lines.join("\n")))
+}
+
+/// What `doctor` says when no person has any of the basics: names alone are
+/// little to choose by.
+pub fn no_basics(cfg: &Config, g: &Graph) -> Option<String> {
+    if bundles(cfg).is_empty() || !has_people(cfg, Some(g)) || cfg.persona.basics.is_empty() {
+        return None;
+    }
+    let types = types(cfg);
+    let has = |n: &Node| cfg.persona.basics.iter().any(|f| !n.get_str(f).trim().is_empty());
+    let some = types.iter().flat_map(|t| g.of_type(t)).any(|(_, n)| working(cfg, n) && has(n));
+    (!some).then(|| {
+        format!(
+            "no person has a field {}, so a prepared room shows only names to choose by; name the fields that say who somebody is in `[persona] basics`, e.g. one read from a document with `extract`",
+            cfg.persona.basics.join(", ")
+        )
+    })
+}
+
+/// Whether a bundle text about these members starts with a card.
+pub fn has_card(cfg: &Config, g: &Graph, b: &BundleDef, members: &[usize]) -> bool {
+    let types = types(cfg);
+    b.layout.as_deref() != Some("plain") && is_room(cfg, &types, b) && members.iter().any(|i| types.contains(&g.nodes[*i].ty) && working(cfg, &g.nodes[*i]))
+}
+
+/// The card a bundle text starts with. The heading is fixed: agents are told
+/// to look for it. Whom it is not for and what was left out is always said, also with a card
+/// of the workspace's own. The text does not depend on how the answer is cut into
+/// parts, or the offsets of the parts would move.
+pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) -> String {
+    let q = |s: &str| Value::from(s).to_string();
+    let call = |ids: &str| format!("context_bundle(name={}, id={}, {ids})", q(bundle), q(&target.id));
+    let names = |list: &[usize]| list.iter().map(|i| format!("{} ({})", g.nodes[*i].label, g.nodes[*i].id)).collect::<Vec<_>>().join(", ");
+    let n = s.here.len();
+    let speakers = match s.chosen {
+        [] => {
+            let ty = q(s.here.first().map_or("", |i| g.nodes[*i].ty.as_str()));
+            let list = match s.case.members.as_slice() {
+                [rel] if s.case.members_all.is_none() && s.case.members_ids.is_empty() => {
+                    format!("node_related(id={}, type={}, relation={}, related_type={ty}) lists them", q(&target.id), q(&target.ty), q(rel))
+                }
+                _ => format!("node_get(type={ty}, fields=[\"status\"]) lists everybody in this workspace"),
+            };
+            format!("not chosen yet; {n} people are in this room ({list})")
+        }
+        c if c.len() > CARD_NAMES => format!("{} people, all described below", c.len()),
+        c if s.named => format!("{}, as asked for with ids", names(c)),
+        c => format!("{}, everyone in this room", names(c)),
+    };
+    let other = call("ids=[\"<id or name>\"]");
+    let next = match s.chosen {
+        [] => {
+            format!("before you write as someone, load their texts: {other}. Take the person the message names, or else the one this room's document asks for.")
+        }
+        c if c.len() < n => format!("answer. Before you write as someone else, load their texts: {other}."),
+        _ => "answer as the one the message is for, or as this room's document says.".to_string(),
+    };
+    let text = util::render_template(cfg.persona.card.as_deref().unwrap_or(CARD), |k| match k {
+        "room" => Some(target.label.clone()),
+        "speakers" => Some(speakers.clone()),
+        "next" => Some(next.clone()),
+        _ => None,
+    });
+    let notes: String = s.notes.iter().map(|n| format!("\n- {n}")).collect();
+    format!("# Room card: {}\n\n{}\n- {}{notes}", target.label, text.trim_end(), not_for!())
 }

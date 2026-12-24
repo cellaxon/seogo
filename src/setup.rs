@@ -1050,6 +1050,11 @@ pub fn doctor(ws: &Workspace) -> Value {
     if let Some(w) = crate::persona::undecided(&cfg) {
         items.push(item("persona", "warn", w));
     }
+    if let Ok(s) = ws.snapshot()
+        && let Some(w) = crate::persona::no_basics(&s.cfg, &s.graph)
+    {
+        items.push(item("persona basics", "info", w));
+    }
     if let Some(w) = crate::persona::guessed(&cfg) {
         items.push(item("persona", "info", w));
     }

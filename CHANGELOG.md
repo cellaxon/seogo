@@ -53,6 +53,20 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **seogo 0.3.1 and earlier refuse a config with `[persona]`.** Add it only when every PC that uses the workspace is upgraded.
   `seogo init` writes it for a workspace of personas.
 
+### A room is prepared with a card and the basics of its people
+
+- **The text of a bundle changes in a workspace with people.** It no longer has the texts of all members. It starts with a card
+  (who speaks, what to call next, how to write the name labels), then the room's document, the rules, and one line about each person
+  (label, id, `role`, `language`, `voice`). The texts of a person come with `ids`, before the agent writes as that person. A room
+  with more than 12 people shows only those who lead it (`lead_where`). Before, a large room took several parts, and its own
+  document could be missing from the first.
+- `people = "full"` in the case of a bundle sends everybody's texts as before, with the card. `layout = "plain"` keeps the text of a
+  bundle as it was, byte for byte. Workspaces without people are not affected.
+- `<!-- seogo:omit begin -->` and `<!-- seogo:omit end -->` leave a stretch of the room's document out of the answer, e.g. a list of
+  everybody. A file of `pick_docs` over 8,000 bytes is left out too. The card names both and says how to read them.
+- See [config.md](docs/config.md#the-card-of-a-room). **seogo 0.3.1 and earlier refuse a config with the new settings** (`layout`,
+  `people`, `max_basics`, `lead_where`). Add them only when every PC is upgraded. The markers are comments, which every version reads.
+
 ### A rule that no room gets is named
 
 - `seogo check`, `workspace_check` and `seogo doctor` warn about a section with an anchor (`{#id}`) of a type of rules when no
