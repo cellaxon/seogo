@@ -79,6 +79,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `daily`, `where`, `check`, `connect`, `person`, `room`, `members`, `rules`, `memory`, `personal`, `keeper`, `care`, `nightly`
   and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
 
+### A world that everybody shares
+
+- [config.md](docs/config.md#a-world) shows how the people of a workspace share a background: a company, a school or a village you
+  made up, and who the user is there. Its facts are memories, and a rule says when to read and write them, so an agent that makes
+  up where somebody lives looks first. No new setting and no new tool; `examples/team` has one.
+
 ### Agents answer as the people of the workspace
 
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
@@ -187,6 +193,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- `seogo commit`, also the nightly one, reads the files it commits and no longer every file of the repository. In a
+  repository with many or large files on a busy hard disk that took longer than the 300 seconds a git command may run,
+  so nothing was committed.
 - `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
   arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while
