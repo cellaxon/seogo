@@ -248,8 +248,9 @@ enum Cmd {
         /// Its instructions say it in the user's own words; write no section.
         #[arg(long)]
         own_text: bool,
-        /// A daily job of the connected program that commits what seogo wrote, or also
-        /// pushes it, and posts the summary.
+        /// A daily job of the connected program that commits what seogo wrote and posts the
+        /// summary; `push` also sends every commit of the branch that is not on the remote
+        /// yet, also those people made.
         #[arg(long, value_parser = ["commit", "push", "off"])]
         nightly: Option<String>,
         /// When the daily job runs (default 23:30).

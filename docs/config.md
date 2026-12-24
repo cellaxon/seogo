@@ -1180,7 +1180,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--lang en\|ko` | The language of the section. Default: `SEOGO_LANG`, else `en`. |
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
 | `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
-| `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. Refused while `[commit.schedule]` or `[schedule]` commits the folder already. A job that somebody edited is neither changed nor removed. |
+| `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 
 With one connection the other options work without `--connect`.
@@ -1199,6 +1199,9 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
 - **What could not be looked at is not called done.** When the client does not answer, `--connect none` takes nothing back, says so
   and keeps the choice: run it again when the client is there. A command that lists something may take 5 seconds; after one that
   took longer the client is not asked again in this run.
+- **The daily job** is noted with a checksum of its text, so seogo knows its own job again also in another version. The record says
+  what is so: when a job could not be made, changed or removed, the step is `failed` and the old choice stays noted. A job of the same
+  target for a folder that is not there any more (moved, renamed) is removed when nobody edited it.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
