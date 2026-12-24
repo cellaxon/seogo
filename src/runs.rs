@@ -133,16 +133,19 @@ fn fields(v: Value) -> Map<String, Value> {
     }
 }
 
-/// An error cut to [`MAX_ERROR`] characters, without what may be a password or a
-/// token: in the address of a remote (before the host, or after a `?`), or a
-/// line that looks like a secret.
-fn short(e: &str) -> String {
-    let (Ok(user), Ok(query)) = (util::regex(r"://[^/\s@]+@"), util::regex(r#"(://[^\s?'"]*)\?[^\s'"]*"#)) else {
+/// A text without what may be a password or a token in the address of a remote:
+/// what is before the host, and what is after a `?`.
+pub(crate) fn plain_addresses(text: &str) -> String {
+    let (Ok(user), Ok(query)) = (util::regex(r"://[^/\s]*@"), util::regex(r#"(://[^\s?'"]*)\?[^\s'"]*"#)) else {
         return "it cannot be shown".into();
     };
-    let e = user.replace_all(e.trim(), "://");
-    let e = query.replace_all(&e, "$1").into_owned();
-    let (e, _) = crate::tools::hide_secrets(e, &Default::default());
+    query.replace_all(&user.replace_all(text, "://"), "$1").into_owned()
+}
+
+/// An error cut to [`MAX_ERROR`] characters, without [the secrets of an
+/// address](plain_addresses) and lines that look like a secret.
+fn short(e: &str) -> String {
+    let (e, _) = crate::tools::hide_secrets(plain_addresses(e.trim()), &Default::default());
     match e.char_indices().nth(MAX_ERROR) {
         Some((i, _)) => format!("{}...", &e[..i]),
         None => e,
@@ -185,6 +188,9 @@ mod tests {
         assert_eq!(short("mail a@example.com"), "mail a@example.com");
         let e = short("fatal: unable to access 'https://example.com/x.git?token=hidden': refused");
         assert_eq!(e, "fatal: unable to access 'https://example.com/x.git': refused");
+        // all before the last @ is the name and the password
+        assert_eq!(plain_addresses("https://me:hid@den@example.com/x.git"), "https://example.com/x.git");
+        assert_eq!(plain_addresses("git@example.com:x.git"), "git@example.com:x.git");
         // cut between letters, not in one
         assert_eq!(short(&"\u{e9}".repeat(MAX_ERROR + 5)), "\u{e9}".repeat(MAX_ERROR) + "...");
     }

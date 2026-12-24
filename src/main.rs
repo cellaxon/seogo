@@ -183,6 +183,9 @@ enum Cmd {
         /// Confirm the push without asking.
         #[arg(long, requires = "push")]
         yes: bool,
+        /// Push only what `push_plan` in the answer of `seogo sync` showed, by its code.
+        #[arg(long, requires = "push", conflicts_with_all = ["yes", "dry_run"], value_name = "CODE")]
+        plan: Option<String>,
     },
     /// What was written, by room, and whether it is committed and pushed: for a
     /// person to read. The last 24 hours, one day or some days. Only reads.
@@ -636,14 +639,20 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
-        Cmd::Sync { dry_run, push, yes } => {
+        Cmd::Sync { dry_run, push, yes, plan } => {
             let r = runs::noted(&root_of(&ws_arg), "sync", dry_run, Some(push), || {
                 let ws = workspace()?;
                 let mut r = seogo::sync::sync(&ws, dry_run)?;
                 let ok = r["ok"] == true;
-                if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
-                    let go = yes
-                        || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")), "pass --yes to confirm")?;
+                if ok
+                    && push
+                    && !dry_run
+                    && let Some(code) = &plan
+                {
+                    seogo::sync::push_shown(&ws, &mut r, code);
+                } else if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
+                    let how = "a scheduled job passes --yes; in a chat show `push_plan`, then pass --plan with its code";
+                    let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")), how)?;
                     if go {
                         seogo::sync::push_into(&ws, &mut r);
                     } else {
