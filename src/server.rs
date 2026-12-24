@@ -1216,10 +1216,10 @@ impl Seogo {
         let may = |g: &str| self.auth(g, None, &r.who(), !r.dry_run);
         ["resource", "wiki", "persona"].into_iter().find_map(|g| may(g).ok()).map_or_else(|| may("memory"), Ok).map_err(fail)?;
         if r.dry_run {
-            return ok(self.ws.saver().map_or(Value::Null, |s| s.status(&self.ws.root)));
+            return ok(crate::saver::for_agent(self.ws.saver().map_or(Value::Null, |s| s.status(&self.ws.root))));
         }
         crate::accept::begin().map_err(fail)?;
-        ok(crate::saver::flush_here(&self.ws, false, None))
+        ok(crate::saver::for_agent(crate::saver::flush_here(&self.ws, false, None)))
     }
 
     #[tool(

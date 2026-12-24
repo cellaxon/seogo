@@ -73,7 +73,7 @@ const INDEX_LOCKED: &str = "a git is at work or was ended before it was done";
 /// it while the git of a person is at work.
 const UNLOCK: &str = "; seogo saves when that file is gone. If no git runs any more, look at `git status`. If it shows changes that nobody made: stop the seogo servers of this workspace, delete that file, put those files back, start the servers again. If not: delete that file";
 /// What an answer says instead.
-const TELL: &str = "tell a person, who finds what to do in `seogo doctor`";
+const TELL: &str = "tell a person: `seogo flush` says what to do";
 /// So many failures one after another, and files no longer count as getting on.
 const FAILURES: usize = 5;
 /// Saving that is held up for longer than this is reported.
@@ -533,6 +533,23 @@ pub(crate) fn flush_here(ws: &Workspace, stop: bool, part_of: Option<Option<Furt
         (r["ok"], r["error"]) = (json!(false), json!(e));
     }
     r
+}
+
+/// An answer for an agent: what is in the way, but not how to remove it, which it
+/// might do while a person's git is at work.
+pub(crate) fn for_agent(mut v: Value) -> Value {
+    fn plain(v: &mut Value) {
+        match v {
+            Value::String(s) if s.contains(UNLOCK) || s.contains(txn::UNBLOCK) => {
+                *s = [UNLOCK, txn::UNBLOCK].iter().fold(s.clone(), |s, long| s.replace(long, &format!("; {TELL}")));
+            }
+            Value::Array(a) => a.iter_mut().for_each(plain),
+            Value::Object(o) => o.values_mut().for_each(plain),
+            _ => {}
+        }
+    }
+    plain(&mut v);
+    v
 }
 
 /// The state of answered writes for `/health`: of this process, or of what an
@@ -2254,6 +2271,12 @@ mod tests {
             matches!(accept("3"), Err(No::Refused(e)) if e.contains("storage_full") && e.contains("index.lock") && e.contains("tell a person") && !e.contains("delete"))
         );
         s.state().bytes = bytes;
+        // a person hears how to remove it, an agent does not
+        let flushed = s.flush_part(&ws, PATIENCE, Some(Instant::now()), None, Some(Further { upto: 1, begun: Duration::ZERO, wrote: Duration::ZERO }));
+        assert!(flushed["error"].as_str().unwrap().contains("delete that file"), "{flushed}");
+        let said = for_agent(flushed);
+        assert!(said["error"].as_str().unwrap().contains("index.lock") && said["failed"][0]["error"].as_str().unwrap().ends_with(TELL), "{said}");
+        assert!(!said.to_string().contains("delete") && !for_agent(s.status(&root)).to_string().contains("delete"), "{said}");
         s.state().trouble.get_mut("").unwrap().since -= SAID_AFTER + Duration::from_secs(1);
         assert!(s.warning().is_some_and(|w| w.starts_with("2 answered") && w.contains("index.lock") && w.contains("tell a person") && !w.contains("delete")));
         let h = s.status(&root);

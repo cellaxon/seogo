@@ -1056,7 +1056,8 @@ pub fn resource_list(ws: &Workspace, owner: Option<&str>, kind: Option<&str>, st
 }
 
 /// What is said about a file that an answered write changes.
-pub(crate) const NOT_YET: &str = "answered, but not in its file yet: call workspace_flush before you open it by path";
+pub(crate) const NOT_YET: &str = "answered, but not in its file yet. It is safe: do not write it again. Before you open or edit the file by its path, \
+                                  call workspace_flush (`seogo flush` where there is no such tool)";
 
 fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     let mut v = json!({"id": n.id});

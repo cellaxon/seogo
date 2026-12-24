@@ -217,7 +217,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   `.git/index.lock` is there: a git that was ended in the middle leaves it, and putting its files back (`git reset --hard`) would
   take back what is saved before. So when such files have to be put back, stop the server before you delete the lock, and start it
   again after that; it saves then. After a minute `/health` (`failing`) and `storage_warning` say what is in the way, with the
-  name of the lock; what to do is in `/health` and `seogo doctor`, not in the answer to an agent. `seogo flush`, `commit` and `sync` wait about 30 seconds from when they meet the lock for it to go away.
+  name of the lock; what to do is in `seogo flush`, `/health` and (a lock older than 10 minutes) `seogo doctor`, not in the answer to an agent, also not in that of `workspace_flush`. `seogo flush`, `commit` and `sync` wait about 30 seconds from when they meet the lock for it to go away.
 - **The limit:** while saving is held up, for whatever reason, and more than 5000 writes or 256 MB wait, new ones are refused
   (`storage_full`).
 - **While another process has the writer lock** (`seogo sync`: 30 minutes for a rebase, and up to 30 more to take it back), writes are
