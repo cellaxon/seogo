@@ -356,6 +356,8 @@ fn a_plan_is_carried_out_by_its_code_only_while_it_is_the_same() {
     let run = |args: &[&str]| {
         let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
             .args([&["--workspace", fx.root().to_str().unwrap(), "setup"], args].concat())
+            .env("HOME", fx.dir.path())
+            .env("USERPROFILE", fx.dir.path())
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap();
@@ -431,7 +433,13 @@ fn doctor_and_plan_never_run_setup_toml_commands() {
     for args in [vec!["setup"], vec!["setup", "--apply"], vec!["doctor"]] {
         let mut all = vec!["--workspace", fx.root().to_str().unwrap()];
         all.extend(args.iter().copied());
-        std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&all).stdin(std::process::Stdio::null()).output().unwrap();
+        std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+            .args(&all)
+            .env("HOME", fx.dir.path())
+            .env("USERPROFILE", fx.dir.path())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
         assert_eq!(ran(&fx), 0, "{args:?} ran a setup.toml command");
     }
     // --apply runs the checks (each passes here, so nothing is registered)

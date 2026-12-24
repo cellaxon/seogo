@@ -111,8 +111,9 @@ This workspace has no such kind of node. `seogo.toml` says what it holds; see ht
 2. Tell the user in plain words what each action marked "would" does, one line each. The commands of `clients` and `schedule` come from the folder: look at them well when somebody else made it.
 3. After a yes, run the command that `next` in the answer names (`seogo setup --apply --plan <code>`). When it says that the plan is another one now, show the new one and ask again.
 4. Run `seogo doctor` and tell the user what still needs attention.
-5. To connect another agent, take the example for its program from https://github.com/cellaxon/seogo/tree/main/adapters. A step that needs a token, or an address that holds one, is for the user in a terminal of their own: say which command to run there and where its output goes. It never comes into the chat.
-6. An agent that was just connected may show the new tools only in a new chat.
+5. An action marked "choose" means that no agent program is connected yet. Ask the user which of the `targets` should answer from this folder, and in which language its instructions should be. Then run `seogo setup --connect "<client>=<name>" --lang <en or ko>`, show that plan and go on with step 3. When there are several `rooms`, ask which one the main chat is and add `--home-room "<room>"`. When the user wants none, use `--connect none`: then nobody asks again.
+6. To connect another agent, take the example for its program from https://github.com/cellaxon/seogo/tree/main/adapters. A step that needs a token, or an address that holds one, is for the user in a terminal of their own: say which command to run there and where its output goes. It never comes into the chat.
+7. An agent that was just connected may show the new tools only in a new chat.
 <!-- nightly -->
 ## Commit every day
 

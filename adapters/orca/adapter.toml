@@ -6,6 +6,8 @@ client = "orca"
 title = "Orca"
 # what a target of this program is called
 target = "bot"
+# the name of its command on Linux, where `orca` can be the screen reader; `orca` when this one is missing
+linux = "orca-ide"
 # without this folder the program is not here, whatever else is called `orca`
 present = "~/.orca/bots"
 # the instructions of a target; the first paragraph says what the bot is for

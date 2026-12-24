@@ -42,6 +42,8 @@ pub struct Adapter {
     pub title: String,
     /// What a target is called ("bot").
     pub target: String,
+    /// The name of its command on Linux, when that is there.
+    linux: Option<String>,
     /// A folder that is there only when the client is used on this PC.
     present: String,
     /// The instructions of a target.
@@ -74,7 +76,15 @@ struct Tools {
 }
 
 pub fn adapters() -> Vec<Adapter> {
-    let read = |e: &embedded::Embedded| Adapter { sections: e.sections, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
+    let read = |e: &embedded::Embedded| {
+        let mut a = Adapter { sections: e.sections, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
+        if let Some(name) = a.linux.clone().filter(|n| cfg!(target_os = "linux") && find_program(None, n).is_some()) {
+            for c in [&mut a.targets.command, &mut a.tools.command, &mut a.tools.add, &mut a.tools.remove] {
+                c[0] = name.clone();
+            }
+        }
+        a
+    };
     embedded::ADAPTERS.iter().map(read).collect()
 }
 
@@ -99,7 +109,7 @@ pub fn home() -> PathBuf {
 /// taken for the client. The answer is its standard output.
 pub fn run(workspace: &Path, argv: &[String]) -> Result<String, String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    let exe = find_program(workspace, prog).ok_or_else(|| format!("{prog}: not installed on this PC"))?;
+    let exe = find_program(Some(workspace), prog).ok_or_else(|| format!("{prog}: not installed on this PC"))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).current_dir(home());
     let out = util::run_command(cmd, TIMEOUT).map_err(|e| format!("{prog}: {e}"))?;
@@ -112,10 +122,10 @@ pub fn run(workspace: &Path, argv: &[String]) -> Result<String, String> {
 }
 
 /// The program in the `PATH`, without its relative folders and those inside the workspace.
-fn find_program(workspace: &Path, prog: &str) -> Option<PathBuf> {
+fn find_program(workspace: Option<&Path>, prog: &str) -> Option<PathBuf> {
     let names = if cfg!(windows) { vec![format!("{prog}.exe"), format!("{prog}.cmd")] } else { vec![prog.to_string()] };
     let path = std::env::var_os("PATH")?;
-    let dirs = std::env::split_paths(&path).filter(|d| d.is_absolute() && !util::is_inside(workspace, d));
+    let dirs = std::env::split_paths(&path).filter(|d| d.is_absolute() && !workspace.is_some_and(|w| util::is_inside(w, d)));
     dirs.flat_map(|d| names.iter().map(move |n| d.join(n)).collect::<Vec<_>>()).find(|p| p.is_file())
 }
 
@@ -388,9 +398,7 @@ fn offer(out: &mut Plan, a: &Adapter, host: &Host) {
     let step = format!("connect {}", a.client);
     match targets(a, host) {
         Err(e) => out.say(step, "skipped", format!("{} is here but did not answer: {e}", a.title)),
-        Ok(names) if names.is_empty() => {
-            out.say(step, "info", format!("{} has no {} yet; create one there, then run `seogo setup` again", a.title, a.target))
-        }
+        Ok(names) if names.is_empty() => out.say(step, "info", format!("{} has no {} yet; create one there, then run `seogo setup` again", a.title, a.target)),
         Ok(names) => {
             let how = format!(
                 "which {} should answer from this folder? Ask the user, then run `seogo setup --connect \"{}=<{}>\"`; `--connect none` means none, and seogo does not ask again",
@@ -429,7 +437,8 @@ fn safe_target(name: &str) -> bool {
 
 /// A value of the workspace that goes into the section: a name, not a text.
 fn plain_value(what: &str, value: &str, max: usize) -> Result<(), String> {
-    let bad = |c: char| c.is_control() || matches!(c, '`' | '"' | '<' | '>' | '$' | '\u{2028}' | '\u{2029}') || crate::txn::alias_name(&c.to_string()).is_some();
+    let bad =
+        |c: char| c.is_control() || matches!(c, '`' | '"' | '<' | '>' | '$' | '\u{2028}' | '\u{2029}') || crate::txn::alias_name(&c.to_string()).is_some();
     if value.trim().is_empty() || value.contains(bad) || value.chars().count() > max {
         return Err(format!("the {what} {value:?} cannot be part of the instructions: it must be one line of at most {max} characters without ` \" < > $"));
     }
@@ -476,7 +485,10 @@ fn section(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection) -> Result<
             let s = ws.snapshot()?;
             let rooms = persona::rooms(cfg, &s.graph);
             let room = rooms.iter().find(|r| r["id"] == id.as_str()).ok_or_else(|| {
-                format!("the room {id:?} of the main chat is not there any more; choose another with --connect \"{}={}\" --home-room \"<room>\"", c.client, c.target)
+                format!(
+                    "the room {id:?} of the main chat is not there any more; choose another with --connect \"{}={}\" --home-room \"<room>\"",
+                    c.client, c.target
+                )
             })?;
             let label = util::value_str(&room["label"]);
             let bundle = persona::bundles(cfg).first().map(|b| b.name.clone()).ok_or("no bundle prepares a room")?;
@@ -553,17 +565,22 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
             out.say(step, "manual", why);
             let last = &mut out.steps.last_mut().expect("just added").shown;
             for (k, v) in more.as_object().into_iter().flatten() {
-                last[k] = json!(crate::calllog::scrub(&util::value_str(v), &crate::setup::secrets(cfg)));
+                last[k] = json!(shown_text(cfg, &util::value_str(v)));
             }
         }
         Place::Write(why, new) => {
-            let diff = crate::txn::line_diff(Some(text.as_bytes()), Some(new.as_bytes())).text;
+            let diff = shown_text(cfg, &crate::txn::line_diff(Some(text.as_bytes()), Some(new.as_bytes())).text);
             let more = json!({"file": util::display_path(&path), "diff": diff, "result": crate::setup::result_of(&new)});
             let backup = backup_path(&ws.root, c);
             out.would(step, why, more, Act::Write { home: host.home.clone(), path, seen: text, new, backup });
         }
     }
     Ok(())
+}
+
+/// A part of the instructions to show: whole, but without a token somebody wrote there.
+fn shown_text(cfg: &Config, text: &str) -> String {
+    crate::calllog::redact(text, &crate::setup::secrets(cfg))
 }
 
 fn backup_path(root: &Path, c: &Connection) -> PathBuf {
@@ -589,7 +606,7 @@ fn disconnect(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
     let step = step(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
     match agents::without_section(&text, &id) {
         Ok(new) if untouched(&s) => {
-            let diff = crate::txn::line_diff(Some(text.as_bytes()), Some(new.as_bytes())).text;
+            let diff = shown_text(cfg, &crate::txn::line_diff(Some(text.as_bytes()), Some(new.as_bytes())).text);
             let more = json!({"file": util::display_path(&path), "diff": diff, "result": crate::setup::result_of(&new)});
             out.would(step, "remove the section", more, Act::Write { home: host.home.clone(), path, seen: text, new, backup: backup_path(&ws.root, c) });
         }
