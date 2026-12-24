@@ -6,7 +6,7 @@
 use crate::child;
 use crate::txn;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longest a single git command may run. On a busy hard disk the steps of a
 /// commit take minutes. Many run with the writer lock held, and other writes
@@ -17,7 +17,25 @@ pub const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 /// middle they leave some files new and some old, which is worse than any wait.
 const FILES_TIMEOUT: Duration = Duration::from_secs(1800);
 
+thread_local! {
+    static UNTIL: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Do `work`, whose git commands on this thread may take `limit` together. One
+/// that would take longer is stopped (an error). Only for work that reads.
+pub(crate) fn within<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
+    let before = UNTIL.replace(Some(Instant::now() + limit));
+    let r = work();
+    UNTIL.set(before);
+    r
+}
+
 fn timeout(args: &[&str]) -> Duration {
+    let left = UNTIL.get().map(|t| t.saturating_duration_since(Instant::now()));
+    left.map_or(longest(args), |l| l.min(longest(args)))
+}
+
+fn longest(args: &[&str]) -> Duration {
     // tests of a debug build may give one command less: "<command> <seconds>"
     #[cfg(debug_assertions)]
     if let Some((command, secs)) = std::env::var("SEOGO_TEST_GIT_SECS").ok().as_deref().and_then(|s| s.split_once(' '))

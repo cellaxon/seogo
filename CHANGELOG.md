@@ -36,6 +36,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   said so. `not_in_bundles` of the `sections` source names the ones left out on purpose. See
   [config.md](docs/config.md#typessources).
 
+### A summary for people
+
+- New command `seogo summary`: what each room wrote in the last 24 hours (`--days`, `--date`), new and changed pages, memory
+  entries, commits, files left out and why, failed and slow writes, and whether everything is pushed. It begins with what someone
+  should look at, in English or Korean (`--lang ko`), or as JSON. See
+  [scheduling.md](docs/clients/scheduling.md#what-a-person-reads-the-next-day-seogo-summary).
+
 ### A failed nightly commit stays noted
 
 - `seogo commit` and `seogo sync` note on this PC when each run began and how it ended (`.seogo/local/runs.jsonl`): the
