@@ -78,6 +78,21 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Nothing changes without the new settings, except the answer of `node_get`. Older versions read the registry as before, but
   refuse a `seogo.toml` with the new settings; see [config.md](docs/config.md#resources).
 
+### Photos in git or not
+
+- `local_only` of a kind now has a meaning: `true` = its files stay out of git, `false` = they belong in it. When git does something
+  else, `resource_register` (under `git`) and `seogo check` say which files and which rule is missing.
+- **`seogo commit` leaves out files of a kind with `local_only = true` that git does not have yet**, also when no rule excludes
+  them. The answer and `seogo summary` say why. Before, it committed them. Change to make: when they should be in git, set
+  `local_only = false`.
+- `seogo mirror`, and with it `seogo sync`, no longer reads every file on both sides each time: the same size and time, or a pair
+  that was compared before, is enough. `seogo mirror --compare` reads all of them. A copy keeps the time of its file.
+- One file that `seogo mirror` cannot read, or that changes while it is copied, no longer stops it: it is named in `left`, the
+  answer has an `error` (exit code 1), and the next run tries it again. What a copy left behind that was cut off is not copied, and is
+  deleted a day after this PC first saw it.
+- **`seogo sync` ends with exit code 1 when its mirror is not complete**, although `ok` stays `true` for the commits and the push:
+  look at `mirror.error` or `warnings`. `runs.jsonl`, `seogo summary` and `seogo doctor` say it too. Before, only the answer did.
+
 ### Lists in the fields of a node
 
 - `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in

@@ -134,7 +134,7 @@ There is no setting to remove and nothing to convert: install 0.3.0 and restart 
 
 `.seogo/local/commit-failed.json` and files `commit-index-*` there can stay; 0.3.0 does not read them.
 
-The version after 0.3.1 also adds `runs.jsonl` and `runs.1.jsonl` there (the runs of commit and sync). Older versions do not read them; they can stay.
+The version after 0.3.1 also adds `runs.jsonl` and `runs.1.jsonl` there (the runs of commit and sync), and `mirror-seen.json` and `mirror-last.json` (what the mirror compared, and how its last run ended). Older versions do not read them; they can stay.
 
 ### Going back from 0.3.0 to 0.2.1
 

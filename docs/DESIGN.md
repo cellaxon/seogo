@@ -539,8 +539,15 @@ chooses what such an adapter writes or where: the choice is kept per PC in the c
   append-only logs). Lines outside the blocks are never touched.
 - `seogo mirror [--dry-run]` (and `seogo sync` when enabled) copies excluded files that the
   mirror lacks to it and files that only the mirror has back. It never deletes or overwrites; a
-  file that differs on both sides is listed under `differ`. The folder is per PC: local config
-  `[mirror] path`.
+  file that differs on both sides is listed under `differ`. Files with the same size and time, and pairs
+  that were compared before (`.seogo/local/mirror-seen.json`), are not read; `--compare` reads all. The folder is per PC: local config
+  `[mirror] path`. The one thing it deletes are half copies of its own (`.<name>.<8 hex digits>.seogo-tmp`),
+  a day after this PC first saw them and only when they have not grown: another PC may be writing one. How the
+  last run ended is in `.seogo/local/mirror-last.json`, for `seogo doctor` and `seogo summary`; a sync whose
+  mirror has an `error` ends with exit code 1, with `ok` still about the commits and the push.
+- `local_only` of a resource kind says whether its files belong in git; the storage rules decide it. Where the
+  two differ, `resource_register` and `seogo check` say so and `seogo commit` leaves the new file out. Nothing
+  changes git's index for it.
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 

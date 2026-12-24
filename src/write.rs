@@ -798,7 +798,12 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 
 /// [`resource_register`] with values for the `fields` of the kind.
 pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    accept::op(ws, || register(ws, a, fields, o))
+    let mut v = accept::op(ws, || register(ws, a, fields, o))?;
+    // without the lock: git may be busy
+    if let Some(note) = v["path"].as_str().and_then(|rel| crate::ingit::note(ws, a.kind, &[rel])) {
+        v["git"] = json!(note);
+    }
+    Ok(v)
 }
 
 fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
@@ -870,7 +875,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
     let mut r = finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)?;
     r["id"] = json!(id);
     r["owner"] = bundle::target_json(owner);
-    if !fields.is_empty() || kind.single {
+    if !fields.is_empty() || kind.single || kind.local_only.is_some() {
         r["path"] = json!(rel);
     }
     if !before.is_empty() {
@@ -897,18 +902,16 @@ fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<V
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let nodes = resources::to_change(&s, rc, c)?;
     let ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
+    // of each file: the ones it takes the place of
+    let others = |n: &Node| -> Vec<String> {
+        let kind = rc.kinds.iter().find(|k| k.name == n.get_str("kind"));
+        let owner = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")).map(|i| &s.graph.nodes[i]);
+        let (Some(kind), Some(owner), true) = (kind, owner, c.status.is_some()) else { return Vec::new() };
+        resources::archive_others(&s, rc, kind, owner, &ids)
+    };
     let mut before = Vec::new();
-    if c.status.is_some() {
-        for n in &nodes {
-            let kind = rc.kinds.iter().find(|k| k.name == n.get_str("kind"));
-            let owner = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")).map(|i| &s.graph.nodes[i]);
-            let (Some(kind), Some(owner)) = (kind, owner) else { continue };
-            before.extend(resources::archive_others(&s, rc, kind, owner, &ids));
-        }
-    }
     let mut plan = Plan::default();
-    let (date, recorded) = resources::after(&s, ids.iter().chain(&before));
-    let mut ev = json!({"date": date, "recorded": recorded, "op": "update", "id": ""});
+    let mut ev = json!({"date": "", "recorded": "", "op": "update", "id": ""});
     if let Some(d) = c.description {
         ev["description"] = json!(d);
     }
@@ -930,12 +933,16 @@ fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<V
         ev["bytes"] = json!(data.len());
     }
     let mut events: Vec<Value> = Vec::new();
-    for id in &ids {
-        ev["id"] = json!(id);
+    for n in &nodes {
+        let old = others(n);
+        // a time of its own: one file with a time far ahead does not move the others there
+        let (date, recorded) = resources::after(&s, old.iter().chain([&n.id]));
+        (ev["date"], ev["recorded"], ev["id"]) = (json!(date), json!(recorded), json!(n.id));
         events.push(ev.clone());
-    }
-    for old in &before {
-        events.push(json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{} was chosen", ids.join(", "))}));
+        for old in &old {
+            events.push(json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{} was chosen", n.id)}));
+        }
+        before.extend(old);
     }
     let lines = |events: &[Value]| events.iter().map(|e| event_line(e.as_object().unwrap())).collect::<Vec<_>>();
     let text = lines(&events);

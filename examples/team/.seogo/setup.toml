@@ -33,7 +33,6 @@ store = "exclude"
 
 [[resources.tracking]]
 path = "media/photos/**"
-ext = ["jpg", "png"]
 store = "exclude"
 
 [resources.mirror]

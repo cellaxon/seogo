@@ -264,6 +264,9 @@ enum Cmd {
     Doctor,
     /// Copy excluded files to and from the per-PC mirror folder (never deletes).
     Mirror {
+        /// Read every file that both sides have. Without it a file with the same size and time counts as the same.
+        #[arg(long)]
+        compare: bool,
         #[arg(long)]
         dry_run: bool,
     },
@@ -760,7 +763,8 @@ fn run(cli: Cli) -> Result<i32, String> {
                 Ok(r)
             })?;
             print(&r);
-            Ok(if r["ok"] == true { 0 } else { 1 })
+            // (`ok` is about the commits and the push)
+            Ok(if r["ok"] == true && r["mirror"]["error"].is_null() { 0 } else { 1 })
         }
         Cmd::Summary { date, days, lang, format } => {
             let ws = workspace()?;
@@ -829,11 +833,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&v);
             Ok(if v["ok"] == true { 0 } else { 1 })
         }
-        Cmd::Mirror { dry_run } => {
+        Cmd::Mirror { compare, dry_run } => {
             let ws = workspace()?;
             let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
-            print(&seogo::setup::mirror(&ws, dry_run)?);
-            Ok(0)
+            let v = seogo::setup::mirror(&ws, dry_run, compare)?;
+            print(&v);
+            Ok(if v["error"].is_null() { 0 } else { 1 })
         }
         Cmd::LogIncident { tool, room, kind, note } => {
             // works even when the workspace config cannot be read
