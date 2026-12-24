@@ -42,6 +42,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   error, the commits, the files left out and whether it pushed. Before, the next commit that worked removed the only note of a
   failure. See [server-outage.md](docs/server-outage.md#the-runs-of-commit-and-sync).
 
+### From `seogo init` to a running server
+
+- `seogo init` also writes `.seogo/setup.toml` (port, start at login, the rooms that write, `[agents]`), so that
+  `seogo setup --apply` works right after it. Before, it ended with "no .seogo/setup.toml". One that is there is kept.
+- `seogo setup --apply` starts the server when `autostart` is on and none runs (Windows). Before, it came only with the next
+  login, and an agent connected until then found no server. A port that another program has is named.
+
 ### Fixed
 
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the

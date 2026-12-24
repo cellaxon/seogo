@@ -600,6 +600,23 @@ fn windows_tasks_need_no_administrator() {
     );
 }
 
+/// `seogo setup --apply` says why no server came, and starts none on a port
+/// that another program has.
+#[test]
+fn a_server_that_does_not_start_is_told() {
+    let fx = common::fixture();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = (*fx.ws.config().unwrap()).clone();
+    cfg.server.port = listener.local_addr().unwrap().port();
+    let start: Vec<String> = ["git", "init", "-q", "started"].iter().map(|a| a.to_string()).collect();
+    let wait = std::time::Duration::from_secs(1);
+    let e = setup::start_server(&fx.ws, &cfg, &start, wait).unwrap_err();
+    assert!(e.contains("used by another program") && !fx.root().join("started").exists(), "{e}");
+    drop(listener);
+    let e = setup::start_server(&fx.ws, &cfg, &start, wait).unwrap_err();
+    assert!(e.contains("nothing answers") && fx.root().join("started").exists(), "{e}");
+}
+
 #[test]
 fn base64_matches_rfc_4648() {
     for (i, o) in [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")] {
