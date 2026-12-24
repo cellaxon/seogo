@@ -100,6 +100,11 @@ pub fn languages() -> impl Iterator<Item = &'static str> {
     LANGUAGES.iter().map(|t| t.code)
 }
 
+/// The rule for each answer of [`PERSONAL`], in a language or the first one.
+pub fn personal_rules(language: &str) -> &'static [(&'static str, &'static str)] {
+    &LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]).personal
+}
+
 /// What is in the way of a first person in this folder.
 pub fn in_the_way(dir: &Path) -> Vec<&'static str> {
     PLACES.iter().copied().filter(|p| std::fs::symlink_metadata(dir.join(p)).is_ok()).collect()

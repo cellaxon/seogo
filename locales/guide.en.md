@@ -62,6 +62,7 @@ Nothing is missing. Ask what the user wants to do.
 - `members`: who is in which room
 - `rules`: rules, and how people talk
 - `memory`: what is remembered
+- `personal`: when a person is asked something about themselves that is not written down
 - `keeper`: who keeps the workspace, and handing that over
 - `care`: committing, pushing, taking back, new versions
 - `nightly`: commit every day, and a summary
@@ -124,11 +125,11 @@ It needs a git repository. seogo commits only the files it wrote itself.
 <!-- other-pc -->
 ## Use the workspace on another PC
 
-1. The folder travels with git. Look whether it has a remote and whether everything is committed and pushed (`seogo summary` says so). To push, ask first, then run `seogo sync --push --yes`.
+1. The folder travels with git. Look whether it has a remote and whether everything is committed and pushed (`seogo summary` says so). How to push: topic `care`.
 2. On the other PC the user installs seogo, clones the repository and runs `seogo check`, then `seogo setup --apply` in a terminal.
 3. Tokens do not travel. Each PC makes its own. Never copy them and never put them into the repository.
 4. Which agent is connected is chosen again on each PC.
-5. `seogo sync` on each PC brings the changes of the other.
+5. `seogo sync` on each PC commits what is there and merges the changes of the other. The first time, say so and ask.
 <!-- about -->
 ## What this is
 
@@ -226,11 +227,34 @@ Change the text in its file ({where}).
 ## What is remembered
 
 Memories are off in this folder: `seogo.toml` has no `[memory]` that can be written. Ask whether the user wants them and show the change first: https://github.com/cellaxon/seogo/blob/main/docs/config.md
+<!-- personal -->
+## When a person is asked something about themselves that is not written down
+
+Where they live, what they like to eat: one rule says what they do then. {now}
+
+1. Ask which of three the user wants. Decide on something that fits the profile, answer and remember it (`invent`, for made-up people); ask the user before anything is decided (`ask`); say that they do not know (`unknown`). For real people suggest `unknown`: nothing about a real person may be made up. `invent` needs a folder where memories can be written.
+2. {how} Take the text of the choice from below as it is.
+3. When `[memory]` in `seogo.toml` has `allowed_tags`, add `personal`.
+4. Only for some rooms, when the user asks for that: take the rule out of `rules` of the bundle for a room and attach it to these rooms (topic `rules`).
+
+To see only what was decided this way: `memory_list` with `tag="personal"`, and with `id` for one person. To remove it: show what goes, and after a yes call `memory_forget` for each.
+
+{texts}
+<!-- personal.there -->
+It is in the rule `{name}`.
+<!-- personal.missing -->
+This folder has no such rule yet.
+<!-- personal.change -->
+Replace the text of the rule `{name}`. {how}
+<!-- personal.add -->
+Where the rules are ({where}), add a rule `personal` in the same form as the others, and put `personal` into `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`. Show it first, save it after a yes, and call `workspace_check`.
+<!-- personal.no-rules -->
+The rooms of this folder have no rules attached. Put it into the text that agents always read (e.g. `AGENTS.md`). Show it first and save it after a yes.
 <!-- care -->
 ## Keeping it safe
 
 - **Committed?** `seogo summary` says what was written and whether it is committed and pushed. `seogo commit` commits what seogo wrote; say so first. Every day by itself: topic `nightly`.
-- **Pushed?** Pushing sends the commits away from this PC. Say to which remote, and after a yes run `seogo sync --push --yes`. This one is a clear yes of its own, not part of another one.
+- **Pushed?** Pushing sends the commits away from this PC. `seogo sync` commits and merges the changes of other PCs, so ask before the first one too. Show from the `push_plan` in its answer what goes where. The push is a clear yes of its own, not part of another one. After it run `seogo sync --push --plan <code>`: only what you showed is pushed.
 - **Taking something back**: say which change you mean and show it (`git diff` or `git log -p` for the file). After a yes, write the old text or value again with the same tool as before, so that what came later stays.
 - **Is all well?** `workspace_check` looks at the files, `seogo doctor` at this PC.
 - **A new version**: this one is {version}. The releases are at https://github.com/cellaxon/seogo/releases. seogo does not look for one by itself. The user installs it and restarts the server in a terminal of their own.

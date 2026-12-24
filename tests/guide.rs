@@ -128,6 +128,8 @@ fn a_topic_names_the_fields_and_files_of_this_workspace() {
     assert!(person.contains("`type=\"person\"`") && person.contains("`team`, `lead`, `tag`, `name`, `slug`"), "{person}");
     // a folder that keeps its rooms in files: how is seen there
     assert!(en(&fx, Some("rules")).contains("no list of their own") && en(&fx, Some("keeper")).contains("Nobody is chosen"));
+    let personal = en(&fx, Some("personal"));
+    assert!(personal.contains("no such rule yet") && personal.contains("AGENTS.md") && personal.contains("## Personal details"), "{personal}");
     assert!(person.contains("`PROFILE.md`, `NOTES.md`") && !person.contains("The tools cannot"), "{person}");
     // rooms are plain files here: the tools cannot add one
     let room = en(&fx, Some("room"));
@@ -160,6 +162,8 @@ fn the_topics_fit_a_new_folder() {
             ("members", vec!["`rooms`", "`lists`", "`first`"]),
             ("rules", vec!["`common`", "`records`, `talk`, `work`", "`RULE.md`", "`rules`"]),
             ("memory", vec!["`memory_add`"]),
+            ("personal", vec!["`personal`", "`invent`", "`ask`", "`unknown`", "tag=\"personal\"", "`RULE.md`", "\n## "]),
+            ("care", vec!["`push_plan`"]),
             ("keeper", vec![name.as_str(), "`workspace_keeper`"]),
             ("care", vec![env!("CARGO_PKG_VERSION")]),
             ("person", vec!["`node_suspend`"]),

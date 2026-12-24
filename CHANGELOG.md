@@ -17,6 +17,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   [config.md](docs/config.md#persona).
 - `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
 
+### Push what was shown
+
+- `seogo sync` says under `push_plan` what a push would send where, with a code. `seogo sync --push --plan <code>` pushes exactly
+  that: for an agent that asks its user in a chat. `--push --yes` stays as it is.
+
 ### Files by path
 
 - New tool `file_find`: file names by pattern, or every line with a text (exactly as written, or a regular
@@ -51,8 +56,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 ### Setting up in a conversation
 
 - New tool `workspace_guide` and command `seogo guide`: the steps an agent follows to set the workspace up together with the
-  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
-  `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
+  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `about`,
+  `daily`, `where`, `check`, `connect`, `person`, `room`, `members`, `rules`, `memory`, `personal`, `keeper`, `care`, `nightly`
+  and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
 
 ### Agents answer as the people of the workspace
 

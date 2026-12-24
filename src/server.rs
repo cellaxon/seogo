@@ -138,7 +138,7 @@ pub struct Empty {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideReq {
-    /// check, connect, person, room, nightly or other-pc; none: what is there and what to do next.
+    /// about, daily, where, check, connect, person, room, members, rules, memory, personal, keeper, care, nightly or other-pc; none: what is there and what to do next.
     pub topic: Option<String>,
     /// Language the user speaks (en, ko).
     pub lang: Option<String>,
@@ -2623,7 +2623,7 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     match &mut starter {
         Some(s) => s.personal = init_personal(s, o, q, access != "read-only")?,
         None if o.personal.is_some() => {
-            return Err("--personal writes a rule for the first person and all who come after, and here nobody is put in; docs/config.md says under `[persona]` how to add the rule by hand".into());
+            return Err("--personal writes a rule for the first person and all who come after, and here nobody is put in; `seogo guide personal` says how to add the rule by hand".into());
         }
         None => {}
     }

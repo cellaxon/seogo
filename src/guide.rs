@@ -14,7 +14,7 @@ const TEXTS: &[(&str, &str)] = &[("en", include_str!("../locales/guide.en.md")),
 
 /// What can be asked for.
 pub const TOPICS: &[&str] =
-    &["about", "daily", "where", "check", "connect", "person", "room", "members", "rules", "memory", "keeper", "care", "nightly", "other-pc"];
+    &["about", "daily", "where", "check", "connect", "person", "room", "members", "rules", "memory", "personal", "keeper", "care", "nightly", "other-pc"];
 
 /// Longest text of the workspace (an error) shown, in characters.
 const MAX_CHARS: usize = 300;
@@ -64,6 +64,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "members" => members(&*ws.config()?, l),
         "rules" => rules(ws, l)?,
         "memory" if !ws.config()?.memory.as_ref().is_some_and(|m| !m.read_only) => say(l, "memory.none", &[]),
+        "personal" => personal(ws, l)?,
         "keeper" => keeper(ws, l)?,
         "care" => say(l, "care", &[("version", env!("CARGO_PKG_VERSION"))]),
         t => say(l, t, &[]),
@@ -229,7 +230,7 @@ fn members(cfg: &Config, l: &str) -> String {
     let (Some(p), Some(r)) = (person_type(cfg), room_type(cfg)) else { return say(l, "no-type", &[]) };
     let write = |t: &TypeDef| {
         let logs = t.sources.iter().filter_map(|s| if let SourceDef::Events(e) = s { e.write.clone() } else { None });
-        logs.filter(|_| cfg.write.enabled).last()
+        logs.filter(|_| cfg.write.enabled).next_back()
     };
     let named = cfg.relations.iter().find_map(|rel| match rel {
         RelationDef::Field { from, to, field, .. } if *from == p.name && *to == r.name => Some(field),
@@ -246,10 +247,8 @@ fn members(cfg: &Config, l: &str) -> String {
     say(l, "members", &[("type", &p.name), ("field", field), ("how", &how), ("first", &first)])
 }
 
-/// How to change what one person, one room or every room goes by.
-fn rules(ws: &Workspace, l: &str) -> Result<String, String> {
-    let cfg = ws.config()?;
-    let cases = room_cases(&cfg);
+/// The type that holds the rules of the rooms, and how to change the text of one.
+fn rule_type<'a>(cfg: &'a Config, cases: &[&CaseDef], l: &str) -> (Option<&'a TypeDef>, String) {
     let of = |c: &&CaseDef| !c.rules.is_empty() || c.rules_from.is_some();
     let ty = cases.iter().copied().find(of).and_then(|c| cfg.types.iter().find(|t| t.name == c.rule_type));
     let docs = ty.and_then(|t| cfg.write.docs.get(&t.name)).filter(|d| cfg.write.enabled && !d.is_empty());
@@ -258,6 +257,32 @@ fn rules(ws: &Workspace, l: &str) -> Result<String, String> {
         (Some(t), None) => say(l, "rules.file", &[("where", &files_of(t))]),
         _ => String::new(),
     };
+    (ty, how)
+}
+
+/// What people do when they are asked something about themselves that is not
+/// written down: the rule of this folder, and the texts `seogo init` has for it.
+fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
+    const NAME: &str = "personal";
+    let s = ws.snapshot()?;
+    let (ty, how) = rule_type(&s.cfg, &room_cases(&s.cfg), l);
+    let there = ty.is_some_and(|t| s.graph.node(&t.name, NAME).is_some());
+    let now = say(l, if there { "personal.there" } else { "personal.missing" }, &[("name", NAME)]);
+    let how = match ty {
+        Some(_) if there => say(l, "personal.change", &[("name", NAME), ("how", &how)]),
+        Some(t) => say(l, "personal.add", &[("where", &files_of(t))]),
+        None => say(l, "personal.no-rules", &[]),
+    };
+    let texts: Vec<String> =
+        crate::starter::personal_rules(l).iter().map(|(answer, text)| format!("`{answer}`:\n\n```markdown\n{}\n```", text.trim_end())).collect();
+    Ok(say(l, "personal", &[("now", &now), ("how", &how), ("texts", &texts.join("\n\n"))]))
+}
+
+/// How to change what one person, one room or every room goes by.
+fn rules(ws: &Workspace, l: &str) -> Result<String, String> {
+    let cfg = ws.config()?;
+    let cases = room_cases(&cfg);
+    let (ty, how) = rule_type(&cfg, &cases, l);
     let every: std::collections::BTreeSet<String> = cases.iter().flat_map(|c| c.rules.iter().cloned()).collect();
     let common = if every.is_empty() { say(l, "rules.common-none", &[]) } else { say(l, "rules.common", &[("names", &quoted(every.clone())), ("how", &how)]) };
     let attached = match (cases.iter().find_map(|c| c.rules_from.as_deref()), ty) {
