@@ -182,8 +182,9 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   together. The last two are writes like any other, only for wiki pages, and are refused when the page changed again
   since. Nothing is deleted: the folder gets a `resolved.json` and is not mentioned any more.
 - **The wiki index and log** are written when the pages are saved, once for all of them: the index from the pages there are then,
-  the log with one line per write in the order of the answers (more than 50 files at a time are saved in several steps, each in that
-  order). A write that is kept aside is in neither. After a kill between the files and the note that they are saved, a command
+  the log with one line per write in the order of the answers, with the time of the answer (more than 50 files at a time are saved in several steps, each in that
+  order). A write that is kept aside is in neither. Both keep the line ends they have. When `seogo sync` puts
+  the two right after a merge, it looks only at what is saved; writes that are answered meanwhile add their lines later. After a kill between the files and the note that they are saved, a command
   without the server may show those lines twice until the next server or `seogo flush` has looked; the file has them once.
 - **Nodes and resources:** an event of a node and a line of the resource registry are added to the end of the list as it is when they are
   saved, so lines someone else added meanwhile stay. Writes of nodes and resources that wait are saved together, because a rule
@@ -204,7 +205,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   start goes on with it. `seogo flush` (which gives up when that lasts for about 7 seconds), `seogo doctor` and `/health` name the file.
 - **What cannot be saved for another reason** (a full disk) is tried again after 1, 2, 4 seconds and so on, at most a minute
   apart; other writes are saved meanwhile. `/health` (`writes`) and `seogo doctor` show it. `seogo commit` then
-  commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo sync`
+  commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo summary` names writes that wait for too long. `seogo sync`
   stops before it fetches, and pushes nothing. The server's daily commit tries again every 10 minutes
   within its window.
 - **On a slow disk** `seogo flush`, `commit` and `sync` have no limit as long as saving gets on: each file that is brought to disk counts.
@@ -217,7 +218,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   `.git/index.lock` is there: a git that was ended in the middle leaves it, and putting its files back (`git reset --hard`) would
   take back what is saved before. So when such files have to be put back, stop the server before you delete the lock, and start it
   again after that; it saves then. After a minute `/health` (`failing`) and `storage_warning` say what is in the way, with the
-  name of the lock; what to do is in `/health` and `seogo doctor`, not in the answer to an agent. `seogo flush`, `commit` and `sync` wait about 30 seconds from when they meet the lock for it to go away.
+  name of the lock; what to do is in `seogo flush`, `/health` and (a lock older than 10 minutes) `seogo doctor`, not in the answer to an agent, also not in that of `workspace_flush`. `seogo flush`, `commit` and `sync` wait about 30 seconds from when they meet the lock for it to go away.
 - **The limit:** while saving is held up, for whatever reason, and more than 5000 writes or 256 MB wait, new ones are refused
   (`storage_full`).
 - **While another process has the writer lock** (`seogo sync`: 30 minutes for a rebase, and up to 30 more to take it back), writes are

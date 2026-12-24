@@ -17,7 +17,7 @@ seogo is pre-1.0. Until 1.0:
     `seogo memory upgrade` converts it.
   - event logs and the resource registry are append-only JSON lines; new
     fields are added, existing ones keep their meaning. Ids are never reused.
-  - per-PC state under `.seogo/local/` (audit log, commit position, journals,
+  - per-PC state under `.seogo/local/` (audit log, commit position, runs, journals,
     approvals) may change between versions; seogo migrates or rebuilds it.
 - **Unknown keys are errors** in every configuration file and every tool
   request, so a typo or a key from a newer version is reported instead of
@@ -92,6 +92,12 @@ Added in 0.4.0, in development (0.3.1 refuses them):
 | `file_find`, `file_read` | MCP tools | n/a |
 | `[[resources.catalogs]]` | `seogo.toml` | yes |
 | `where`, `pick` in `resource_list` | MCP tool arguments | n/a |
+| `not_in_bundles` in a `sections` source | `seogo.toml` | yes |
+| `[persona]` | `seogo.toml` | yes |
+| `layout` in `[[bundles]]`, `people`, `max_basics` and `lead_where` in `[[bundles.cases]]` | `seogo.toml` | yes |
+| `warn_member_bytes` in `[[bundles]]` and `[[bundles.cases]]`; `pick_random`, `recent_memories`, `memories_always` and `memories_on_demand` in `[[bundles.cases]]` | `seogo.toml` | yes |
+| `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
+| `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
 | `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
@@ -113,8 +119,9 @@ answers `invalid_argument` (unknown field).
 
 ### Going back from 0.4.0 to 0.3.1
 
-The workspace files keep their formats. **0.3.1 reads nothing in a workspace whose `seogo.toml` has `[files]` or
-`[[resources.catalogs]]`:** remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
+The workspace files keep their formats. **0.3.1 reads nothing in a workspace whose `seogo.toml` has a setting that came
+after it:** `[files]`, `[[resources.catalogs]]`, `[persona]`, `list` of a field, `not_in_bundles` of a `sections` source, and of bundles `layout`,
+`people`, `max_basics`, `lead_where`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
 `[accept]` nor `on_conflict` in `[hooks]`, then install 0.3.1 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
 is still installed**:
 
@@ -144,6 +151,8 @@ There is no setting to remove and nothing to convert: install 0.3.0 and restart 
   of an earlier version only a day after it was made. When no git is running, delete it.
 
 `.seogo/local/commit-failed.json` and files `commit-index-*` there can stay; 0.3.0 does not read them.
+
+The version after 0.3.1 also adds `runs.jsonl` and `runs.1.jsonl` there (the runs of commit and sync). Older versions do not read them; they can stay.
 
 ### Going back from 0.3.0 to 0.2.1
 

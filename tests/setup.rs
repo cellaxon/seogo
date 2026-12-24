@@ -315,6 +315,93 @@ fn mirror_copies_excluded_files_both_ways_and_never_overwrites() {
     assert!(!mirror.join("media/keep/c.jpg").exists() && !mirror.join("media/notes.md").exists(), "only excluded files");
 }
 
+/// `--plan`: an agent shows the plan in a chat and carries out exactly that one.
+#[test]
+fn a_plan_is_carried_out_by_its_code_only_while_it_is_the_same() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    let client = |branch: &str| {
+        format!(
+            "schema_version = 1\n[agents]\n[[clients]]\nname = \"c\"\ncheck = [\"git\", \"rev-parse\", \"--verify\", \"-q\", \"refs/heads/{branch}\"]\nregister = [\"git\", \"init\", \"-q\", \"{branch}\"]\n"
+        )
+    };
+    let code = |v: &serde_json::Value| v["plan"].as_str().unwrap_or_else(|| panic!("{v}")).to_string();
+    fx.write(".seogo/setup.toml", &client("one"));
+    let first = code(&setup::setup(&fx.ws, false).unwrap());
+    assert_eq!(first, code(&setup::setup(&fx.ws, false).unwrap()), "the same plan has the same code");
+    // another command, or another text in a file it changes: another plan
+    fx.write(".seogo/setup.toml", &client("two"));
+    let r = setup::apply_plan(&fx.ws, false, &first).unwrap();
+    assert!(r["ok"] == false && r["applied"] == false && r["error"].as_str().unwrap().contains("Nothing has run"), "{r}");
+    let second = code(&r);
+    fx.write("AGENTS.md", "# Ours\n");
+    let third = code(&setup::apply_plan(&fx.ws, false, &second).unwrap());
+    assert_ne!(second, third);
+    fx.write(".gitignore", "# ours\n");
+    let fourth = code(&setup::apply_plan(&fx.ws, false, &third).unwrap());
+    assert_ne!(third, fourth);
+    // the room tokens would go to another file
+    let ours = fx.read(".seogo/setup.toml");
+    fx.write(".seogo/setup.toml", &ours.replace("schema_version = 1\n", "schema_version = 1\nrooms = [\"HR\"]\n"));
+    let _ = std::fs::remove_file(fx.token_dir().join("rooms.toml"));
+    let config = fx.read("seogo.toml");
+    let here = code(&setup::setup(&fx.ws, false).unwrap());
+    fx.write("seogo.toml", &config.replace("rooms.toml", "other-rooms.toml"));
+    assert_ne!(here, code(&setup::setup(&fx.ws, false).unwrap()));
+    fx.write("seogo.toml", &config);
+    fx.write(".seogo/setup.toml", &ours);
+    assert!(!fx.root().join("one").exists() && !fx.root().join("two").exists(), "nothing has run");
+    assert_eq!(fx.read("AGENTS.md"), "# Ours\n");
+    // the command line: without a terminal it names the code, never --yes
+    let run = |args: &[&str]| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+            .args([&["--workspace", fx.root().to_str().unwrap(), "setup"], args].concat())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (_, said) = run(&["--apply"]);
+    assert!(said.contains("--plan") && !said.contains("--yes") && !fx.root().join("two").exists(), "{said}");
+    assert_eq!(run(&["--apply", "--plan", "0123"]).0, 1);
+    assert_eq!(run(&["--plan", &fourth]).0, 2, "--plan without --apply");
+    assert!(!fx.root().join("two").exists());
+    // the plan that was shown
+    let done = setup::apply_plan(&fx.ws, false, &fourth).unwrap();
+    assert!(done["ok"] == true && done["applied"] == true, "{done}");
+    assert!(fx.root().join("two").exists() && fx.read("AGENTS.md").starts_with("# Ours\n\n<!-- seogo:agents"), "{done}");
+    // done: the code again does nothing and is no error
+    let again = setup::apply_plan(&fx.ws, false, &fourth).unwrap();
+    assert!(again["ok"] == true && again["applied"] == false && again["plan"].is_null(), "{again}");
+}
+
+/// A command that prints its arguments, or a file with room tokens, and fails.
+#[test]
+fn output_of_a_failed_command_shows_no_token() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    let (server, room) = ("server-token-of-this-test", "room-token-of-this-test");
+    std::fs::write(fx.token_dir().join("token"), server).unwrap();
+    let rooms = format!("{room} = \"HR\"\n");
+    std::fs::write(fx.token_dir().join("rooms.toml"), &rooms).unwrap();
+    fx.write("r", &rooms);
+    fx.write("e", "");
+    let client = |name: &str, register: &str| {
+        format!(
+            "[[clients]]\nname = \"{name}\"\ncheck = [\"git\", \"rev-parse\", \"--verify\", \"-q\", \"refs/heads/none\"]\nregister = [\"git\", {register}]\n"
+        )
+    };
+    let text = [client("args", "\"{url}\""), client("file", "\"diff\", \"--no-index\", \"--exit-code\", \"e\", \"r\"")].concat();
+    fx.write(".seogo/setup.toml", &format!("schema_version = 1\n{text}"));
+    let done = setup::setup(&fx.ws, true).unwrap();
+    for step in ["client args", "client file"] {
+        let a = done["actions"].as_array().unwrap().iter().find(|a| a["step"] == step).unwrap();
+        assert!(a["status"] == "failed" && a["detail"].as_str().unwrap().contains("<redacted>"), "{a}");
+    }
+    let all = done.to_string();
+    assert!(!all.contains(server) && !all.contains(room), "{all}");
+}
+
 /// `seogo doctor` and the `seogo setup` plan never run a command from the
 /// committed setup.toml (a clone or pull could plant one); only
 /// `seogo setup --apply` does.
@@ -598,6 +685,31 @@ fn windows_tasks_need_no_administrator() {
     assert!(
         daily.script().contains(&format!("-Daily -At ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))", seogo::util::base64(b"23:30")))
     );
+}
+
+/// `seogo setup --apply` says why no server came, and starts none on a port
+/// that another program has.
+#[test]
+fn a_server_that_does_not_start_is_told() {
+    let fx = common::fixture();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut cfg = (*fx.ws.config().unwrap()).clone();
+    cfg.server.port = listener.local_addr().unwrap().port();
+    let start: Vec<String> = ["git", "init", "-q", "started"].iter().map(|a| a.to_string()).collect();
+    let wait = std::time::Duration::from_secs(1);
+    let e = setup::start_server(&fx.ws, &cfg, &start, wait).unwrap_err();
+    assert!(e.contains("used by another program") && !fx.root().join("started").exists(), "{e}");
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    // a program that another test starts right now keeps the port open until it runs
+    for _ in 0..500 {
+        if std::net::TcpStream::connect(addr).is_err() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let e = setup::start_server(&fx.ws, &cfg, &start, wait).unwrap_err();
+    assert!(e.contains("nothing answers") && fx.root().join("started").exists(), "{e}");
 }
 
 #[test]

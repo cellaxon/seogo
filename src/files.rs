@@ -236,9 +236,11 @@ impl<'a> Open<'a> {
     }
 }
 
-/// The name by which a write that is not saved yet has this file.
+/// The name by which a write that is not saved yet has this file: this one, or another
+/// spelling of it. Both may wait, when a file gets its name in composed characters.
 pub(crate) fn waits(unsaved: &Waiting, rel: &str) -> Option<String> {
-    unsaved.paths().find(|p| *p == rel || fold(p) == fold(rel)).map(String::from)
+    let same = |p: &&str| fold(p) == fold(rel);
+    unsaved.paths().find(|p| *p == rel).or_else(|| unsaved.paths().find(same)).map(String::from)
 }
 
 // ------------------------------------------------------------------ what a file holds
@@ -517,11 +519,15 @@ fn about(f: &Found) -> Value {
     v
 }
 
+/// What to do about an answered write that is not in its file yet. The tool is not
+/// there in a server next to the one that has the log.
+pub(crate) const SAFE: &str = "They are safe: do not write them again. Before you open or edit such a file by its path, \
+                               call workspace_flush (`seogo flush` where there is no such tool)";
+
 /// Say what `unsaved` in these entries means.
 fn say_unsaved(v: &mut Value, key: &str) {
     if v[key].as_array().is_some_and(|a| a.iter().any(|x| x["unsaved"] == true)) {
-        v["unsaved_note"] =
-            json!("files with `unsaved` are shown with answered writes that are not in the file yet: call workspace_flush before you open them by path");
+        v["unsaved_note"] = json!(format!("files with `unsaved` are shown with answered writes that are not in the file yet. {SAFE}"));
     }
 }
 
@@ -787,8 +793,12 @@ fn walk(open: &Open, wanted: Option<&Wanted>, end: Instant) -> Looked {
     }
     let waiting: Vec<&str> = open.unsaved.paths().filter(|p| open.has(p) && wanted.is_none_or(|w| w.file(p))).collect();
     if !waiting.is_empty() {
-        let names: std::collections::HashSet<String> = waiting.iter().map(|p| fold(p)).collect();
-        all.files.retain(|f| !names.contains(&fold(&f.rel)));
+        use std::collections::HashSet;
+        let exact: HashSet<&str> = waiting.iter().copied().collect();
+        // the disk may have it in another spelling, but not one that is there next to it
+        let there: HashSet<String> = all.files.iter().filter(|f| exact.contains(&*f.rel)).map(|f| f.rel.clone()).collect();
+        let other: HashSet<String> = waiting.iter().filter(|p| !there.contains(**p)).map(|p| fold(p)).collect();
+        all.files.retain(|f| !exact.contains(&*f.rel) && !other.contains(&fold(&f.rel)));
         for p in waiting {
             match open.waiting(p.to_string()) {
                 Ok(f) => all.files.extend(f),

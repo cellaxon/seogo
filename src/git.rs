@@ -6,7 +6,7 @@
 use crate::child;
 use crate::txn;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Longest a single git command may run. On a busy hard disk the steps of a
 /// commit take minutes. Many run with the writer lock held, and other writes
@@ -17,7 +17,25 @@ pub const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 /// middle they leave some files new and some old, which is worse than any wait.
 const FILES_TIMEOUT: Duration = Duration::from_secs(1800);
 
+thread_local! {
+    static UNTIL: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Do `work`, whose git commands on this thread may take `limit` together. One
+/// that would take longer is stopped (an error). Only for work that reads.
+pub(crate) fn within<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
+    let before = UNTIL.replace(Some(Instant::now() + limit));
+    let r = work();
+    UNTIL.set(before);
+    r
+}
+
 fn timeout(args: &[&str]) -> Duration {
+    let left = UNTIL.get().map(|t| t.saturating_duration_since(Instant::now()));
+    left.map_or(longest(args), |l| l.min(longest(args)))
+}
+
+fn longest(args: &[&str]) -> Duration {
     // tests of a debug build may give one command less: "<command> <seconds>"
     #[cfg(debug_assertions)]
     if let Some((command, secs)) = std::env::var("SEOGO_TEST_GIT_SECS").ok().as_deref().and_then(|s| s.split_once(' '))
@@ -105,6 +123,17 @@ pub(crate) fn matches_head(root: &Path, path: &str, contents: &[Option<String>])
     git_run(root, &["cat-file", "--filters", &spec], &[]).is_ok_and(|f| contents.contains(&Some(txn::sha256(&f))))
 }
 
+/// The same for a file that has only become longer since HEAD (a log), whatever
+/// its line ends are: whether the part of `now` that HEAD (`blob`) has is one of
+/// `contents`, and git stores that part as the same blob. A file that git wrote
+/// with CRLF and that got lines with LF after it has neither form of
+/// [`matches_head`].
+pub(crate) fn starts_with_head(root: &Path, path: &str, contents: &[Option<String>], now: &[u8], blob: &str) -> Result<bool, String> {
+    let lines = git_run(root, &["cat-file", "blob", blob], &[])?.iter().filter(|b| **b == b'\n').count();
+    let part: Vec<u8> = now.split_inclusive(|b| *b == b'\n').take(lines).flatten().copied().collect();
+    Ok(contents.contains(&Some(txn::sha256(&part))) && expected_blob(root, path, Some(&part))?.as_deref() == Some(blob))
+}
+
 /// Paths (workspace-relative) that `git status` reports as changed or untracked.
 pub(crate) fn git_changed(root: &Path, paths: &[String]) -> Result<std::collections::HashSet<String>, String> {
     if paths.is_empty() {
@@ -117,6 +146,33 @@ pub(crate) fn git_changed(root: &Path, paths: &[String]) -> Result<std::collecti
         out.extend(status_paths(root, &args)?);
     }
     Ok(out)
+}
+
+/// Tracked files of the workspace that `git status` names: (changed, the same).
+/// The same: only the line ends in the folder are others than `git checkout`
+/// writes, so there is nothing to commit. git compares the size first and calls
+/// such a file changed until its index was told ([`note_same`]).
+pub(crate) fn changed_and_same(root: &Path) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut named: Vec<String> = status_paths(root, &["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", "."])?.into_iter().collect();
+    named.sort();
+    if named.is_empty() {
+        return Ok(Default::default());
+    }
+    // `git diff` compares the contents (with the setting that is the default)
+    let diff = ["-c", "diff.autoRefreshIndex=true", "diff", "--name-only", "--no-renames", "--no-ext-diff", "--relative", "-z"];
+    let mut other: std::collections::HashSet<String> = git_names(root, &[&diff[..], &["--", "."]].concat())?.into_iter().collect();
+    other.extend(git_names(root, &[&diff[..], &["--cached", "--", "."]].concat())?);
+    Ok(named.into_iter().partition(|p| other.contains(p)))
+}
+
+/// Tell git's index that these files ([`changed_and_same`]) are as it has them.
+/// No content is staged; a rebase would stop at them.
+pub(crate) fn note_same(root: &Path, same: &[String]) -> Result<(), String> {
+    if same.is_empty() {
+        return Ok(());
+    }
+    // (safecrlf=true refuses to look at a file with other line ends)
+    git_input(root, &["-c", "core.safecrlf=false", "update-index", "-z", "--stdin"], &[], Some(same.join("\0").as_bytes())).map(|_| ())
 }
 
 /// Workspace-relative paths from `git status --porcelain=v1 -z` (the old
@@ -245,6 +301,23 @@ pub(crate) fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<st
         }
     }
     Ok(out)
+}
+
+/// A file of the workspace as a commit has it; None when it does not have it.
+pub(crate) fn file_in(root: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let there = tree_blobs(root, commit, &[path])?.into_values().next();
+    there.map(|(_, blob)| git_run(root, &["cat-file", "blob", &blob], &[])).transpose()
+}
+
+/// The commit two others have in common; None when there is none.
+pub(crate) fn merge_base(root: &Path, a: &str, b: &str) -> Result<Option<String>, String> {
+    let args = ["merge-base", a, b];
+    let out = git_output(root, &args, &[], None, timeout(&args)).map_err(|e| format!("git merge-base: {e}"))?;
+    match out.code {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_string())),
+        Some(1) => Ok(None),
+        _ => Err(format!("git merge-base failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
 }
 
 /// What a person has in progress in git, if anything.

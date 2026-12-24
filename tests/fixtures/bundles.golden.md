@@ -178,7 +178,7 @@ Speak one at a time.
 
 
 
-<!-- 3 members available. Call bundle again with people=[...] to load the chosen ones. -->
+<!-- 3 members available. Call context_bundle again with the same name and id and ids=[...] to load the chosen ones (command line: --people). -->
 === lounge 01
 # Dev room
 

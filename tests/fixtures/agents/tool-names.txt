@@ -30,6 +30,7 @@ wiki_page_move
 wiki_page_update
 workspace_check
 workspace_flush
+workspace_guide
 workspace_ping
 workspace_types
 write_resolve

@@ -4,7 +4,8 @@
 
 use crate::config::Config;
 use crate::git::{
-    Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_run, index_blobs, matches_head, not_busy, tree_blobs,
+    Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_run, index_blobs, matches_head, not_busy,
+    starts_with_head, tree_blobs,
 };
 use crate::store::Workspace;
 use crate::util::{self, value_str};
@@ -23,6 +24,9 @@ pub(crate) struct Committed {
     /// Why the commit must not be pushed: a hook put more in it ([`crate::held`]).
     pub held: Option<String>,
 }
+
+/// Why a file is left out that nobody has to look at: the settings say so.
+pub(crate) const NOT_IN_PATHS: &str = "not in commit.paths";
 
 /// Names of the indexes seogo makes for its git commands, in `.seogo/local`.
 const OWN_INDEX: &str = "commit-index";
@@ -172,6 +176,7 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     })();
     index.done(&result);
     let ours = result?;
+    crate::runs::made(&ours, files.len());
     let old_tree = tree_blobs(root, &old_head, &paths)?;
     let new_tree = tree_blobs(root, &ours, &paths)?;
     let index_kept = reset_index_locked(root, &local, &paths, |p, now| {
@@ -373,6 +378,12 @@ fn staged_as_written(index: Option<&Entry>, head: Option<&Entry>, want: Option<S
         (Some((mode, blob)), Some(want)) => *blob == want && Some(mode) == head.map(|(m, _)| m).or(Some(&"100644".to_string())),
         _ => false,
     }
+}
+
+/// Whether `[commit] paths` has this file.
+pub(crate) fn takes(cfg: &Config, path: &str) -> bool {
+    let globs = &cfg.commit.paths;
+    globs.is_empty() || globs.iter().filter_map(|p| util::glob_regex(p).ok()).any(|g| g.is_match(path))
 }
 
 fn commit_state_path(root: &Path) -> std::path::PathBuf {
@@ -658,7 +669,7 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
     };
     for (path, Noted { starts, after, gap, .. }) in latest {
         if !candidates.contains(path) {
-            skipped.push(json!({"path": path, "why": "not in commit.paths"}));
+            skipped.push(json!({"path": path, "why": NOT_IN_PATHS}));
             continue;
         }
         if in_git && !changed.contains(path) {
@@ -671,12 +682,16 @@ fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::colle
             Err(e) => return Err(format!("{path}: {e}")),
         };
         let now = data.as_ref().map(|d| txn::sha256(d));
+        let grown = || match (&data, staged_before.as_ref().and_then(|(_, head)| head.get(path))) {
+            (Some(d), Some((_, blob))) => starts_with_head(root, path, starts, d, blob),
+            _ => Ok(false),
+        };
         let between = Some("changed by someone else between two seogo writes");
         let why = if *gap && !in_git {
             between
         } else if &now != after {
             if *gap { between } else { Some("changed by someone else after seogo wrote it") }
-        } else if in_git && !matches_head(root, path, starts) {
+        } else if in_git && !matches_head(root, path, starts) && !grown()? {
             if *gap { between } else { Some("had uncommitted changes before seogo wrote it") }
         } else if let Some((index, head)) = &staged_before
             && index.get(path) != head.get(path)

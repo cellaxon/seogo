@@ -242,6 +242,149 @@ fn cli_push_needs_confirmation() {
     assert_eq!(git(fx.root(), &["rev-list", "--count", "origin/main..HEAD"]), "0");
 }
 
+/// The answer of `seogo sync` with these arguments.
+fn run_sync(root: &Path, extra: &[&str]) -> serde_json::Value {
+    let mut args = vec!["--workspace", root.to_str().unwrap(), "sync"];
+    args.extend_from_slice(extra);
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&args).stdin(std::process::Stdio::null()).output().unwrap();
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))
+}
+
+/// The code of the push plan in an answer.
+fn code(r: &serde_json::Value) -> String {
+    r["push_plan"]["plan"].as_str().unwrap_or_else(|| panic!("no plan: {r}")).to_string()
+}
+
+/// `--plan` pushes what was shown and nothing else: later commits stay, and
+/// a remote that moved on, a used code or a wrong one push nothing.
+#[test]
+fn a_push_is_the_one_that_was_shown() {
+    let (fx, b, _t) = two_pcs();
+    let b = Workspace::open(&b, None).unwrap();
+    let run = |extra: &[&str]| run_sync(fx.root(), extra);
+    let left = || git(fx.root(), &["rev-list", "--count", "origin/main..HEAD"]);
+    remember(&fx.ws, "0001", "Shown.");
+    let first = run(&[]);
+    assert_eq!(first["push_plan"]["commits"], first["outgoing"], "{first}");
+    let shown = git(fx.root(), &["rev-parse", "HEAD"]);
+    // the same state has the same code; a wrong one pushes nothing
+    assert_eq!(code(&run(&[])), code(&first));
+    let r = run(&["--push", "--plan", "0123456789abcdef0123456789abcdef"]);
+    assert!(r["ok"] == false && r["push"]["pushed"] == false && code(&r) == code(&first), "{r}");
+    // written since: it stays here, and is a plan of its own
+    remember(&fx.ws, "0001", "Not shown.");
+    let r = run(&["--push", "--plan", &code(&first)]);
+    assert_eq!((&r["ok"], &r["push"]["pushed"]), (&true.into(), &true.into()), "{r}");
+    assert_eq!(git(fx.root(), &["rev-parse", "origin/main"]), shown);
+    assert!(left() == "1" && r["push_plan"]["commits"] == 1, "{r}");
+    // the code is used up
+    assert_eq!(run(&["--push", "--plan", &code(&first)])["ok"], false);
+    // the other PC shared something: what would be pushed is another commit now
+    let old = code(&r);
+    remember(&b, "0002", "From the other PC.");
+    share(&b);
+    let r = run(&["--push", "--plan", &old]);
+    assert!(r["ok"] == false && code(&r) != old && left() == "1", "{r}");
+    assert_eq!(run(&["--push", "--plan", &code(&r)])["push"]["pushed"], true);
+    assert_eq!(left(), "0");
+    assert!(run(&[]).get("push_plan").is_none(), "nothing to push");
+    // called again: it says that this call pushed nothing
+    let r = run(&["--push", "--plan", &old]);
+    assert_eq!((&r["ok"], &r["push"]["pushed"], &r["push"]["note"]), (&true.into(), &false.into(), &"nothing to push".into()), "{r}");
+}
+
+/// A remote can have several push addresses, and git pushes to all of them:
+/// the plan shows all, and its code holds for exactly those.
+#[test]
+fn a_push_plan_has_every_address() {
+    let (fx, _b, t) = two_pcs();
+    let a = fx.root();
+    let (first, second) = (t.path().join("remote.git"), t.path().join("second.git"));
+    git(t.path(), &["clone", "-q", "--bare", first.to_str().unwrap(), second.to_str().unwrap()]);
+    remember(&fx.ws, "0001", "To two places.");
+    let one = run_sync(a, &[]);
+    for r in [&first, &second] {
+        git(a, &["remote", "set-url", "--add", "--push", "origin", r.to_str().unwrap()]);
+    }
+    let old = run_sync(a, &["--push", "--plan", &code(&one)]);
+    assert!(old["ok"] == false && old["push"]["pushed"] == false, "{old}");
+    assert_eq!(old["push_plan"]["remotes"], json!([first.to_str().unwrap(), second.to_str().unwrap()]), "{old}");
+    let r = run_sync(a, &["--push", "--plan", &code(&old)]);
+    assert_eq!(r["push"]["pushed"], true, "{r}");
+    let head = git(a, &["rev-parse", "HEAD"]);
+    assert!([&first, &second].iter().all(|r| git(r, &["rev-parse", "main"]) == head));
+}
+
+/// The code of a plan is not that of another remote, branch or commit.
+#[test]
+fn a_push_plan_ends_with_what_it_showed() {
+    let (fx, _b, t) = two_pcs();
+    let a = fx.root();
+    let refused = |code: &str| {
+        let r = run_sync(a, &["--push", "--plan", code]);
+        assert!(r["ok"] == false && r["push"]["pushed"] == false, "{r}");
+    };
+    remember(&fx.ws, "0001", "Shown.");
+    let shown = code(&run_sync(a, &[]));
+    let other = t.path().join("other.git");
+    git(t.path(), &["clone", "-q", "--bare", t.path().join("remote.git").to_str().unwrap(), other.to_str().unwrap()]);
+    git(a, &["remote", "set-url", "--push", "origin", other.to_str().unwrap()]);
+    refused(&shown);
+    git(a, &["config", "--unset", "remote.origin.pushurl"]);
+    git(a, &["push", "-q", "origin", "origin/main:refs/heads/other"]);
+    git(a, &["branch", "-q", "-u", "origin/other"]);
+    refused(&shown);
+    git(a, &["branch", "-q", "-u", "origin/main"]);
+    assert_eq!(code(&run_sync(a, &[])), shown, "all as it was");
+    git(a, &["commit", "-q", "--amend", "-m", "Another title"]);
+    refused(&shown);
+}
+
+/// A plan is shown in a chat: no password or token is in it.
+#[test]
+fn a_push_plan_shows_no_secret() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    git(a, &["commit", "-q", "--allow-empty", "-m", "Set password: hidden-by-seogo"]);
+    let id = git(a, &["rev-parse", "--short", "HEAD"]);
+    git(a, &["commit", "-q", "--allow-empty", "-m", "An ordinary title"]);
+    for url in ["https://me:hidden@example.com/x.git", "https://hidden@example.com/x.git", "https://example.com/x.git?token=hidden"] {
+        git(a, &["remote", "set-url", "--push", "origin", url]);
+        let p = run_sync(a, &[])["push_plan"].clone();
+        assert_eq!(p["remotes"], json!(["https://example.com/x.git"]), "{p}");
+        let has = |f: &dyn Fn(&str) -> bool| p["newest"].as_array().unwrap().iter().any(|l| f(l.as_str().unwrap()));
+        assert!(has(&|l| l.ends_with("An ordinary title")) && has(&|l| l.starts_with(&id)), "{p}");
+        assert!(!p.to_string().contains("hidden") && p["next"].as_str().unwrap().contains("look like a secret"), "{p}");
+    }
+}
+
+/// A plan that cannot be made stops neither the sync nor the nightly push.
+#[test]
+fn a_sync_ends_without_its_push_plan() {
+    let (fx, _b, _t) = two_pcs();
+    remember(&fx.ws, "0001", "At night.");
+    seogo::txn::fault::set("push_plan");
+    let mut r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && r.get("push_plan").is_none() && r["warnings"].to_string().contains("injected failure"), "{r}");
+    sync::push_into(&fx.ws, &mut r);
+    assert_eq!((&r["ok"], &r["push"]["pushed"]), (&true.into(), &true.into()), "{r}");
+}
+
+/// Why the nightly push did not work is in the summary of the day.
+#[test]
+fn the_summary_says_why_a_push_failed() {
+    let (fx, _b, t) = two_pcs();
+    remember(&fx.ws, "0001", "At night.");
+    git(fx.root(), &["remote", "set-url", "--push", "origin", t.path().join("gone.git").to_str().unwrap()]);
+    let r = run_sync(fx.root(), &["--push", "--yes"]);
+    assert!(r["ok"] == false && r["push"]["error"].as_str().unwrap().contains("gone.git"), "{r}");
+    let args = ["--workspace", fx.root().to_str().unwrap(), "summary", "--days", "1", "--format", "json"];
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(args).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let failed = v["attention"].as_array().unwrap().iter().find(|a| a["code"] == "sync_failed").unwrap_or_else(|| panic!("{v}"));
+    assert!(failed["push"] == true && failed["detail"].as_str().unwrap().contains("gone.git"), "{failed}");
+}
+
 /// A person's uncommitted edit of .gitattributes is never swept into the
 /// block commit; a rename is reported by its new name; memory lock files
 /// never show up in git.
@@ -369,6 +512,605 @@ fn commit_and_sync_work_with_autocrlf() {
     assert_eq!(rb["ok"], true, "{rb}");
     assert_eq!(rb["commit"]["skipped"], json!([]), "{rb}");
     assert_eq!(git(&b, &["status", "--porcelain", "--untracked-files=no"]), "");
+}
+
+/// git wrote the event log with CRLF (a checkout or a rebase does), and seogo
+/// adds lines to it: every commit takes them, not only the first. Also when an
+/// older seogo has added lines with LF.
+#[test]
+fn a_log_git_wrote_with_crlf_is_committed_every_time() {
+    const LOG: &str = "people.jsonl";
+    for mixed in [false, true] {
+        let (fx, _b, _t) = two_pcs_crlf("true");
+        let a = fx.root();
+        std::fs::remove_file(a.join(LOG)).unwrap();
+        git(a, &["checkout", "-q", "--", LOG]);
+        assert!(fx.read(LOG).ends_with("\r\n"), "git did not write CRLF: this test shows nothing");
+        let who = common::hr();
+        let o = write::Opts { caller: &who, tool: "node_update", dry_run: false, confirm: None, date: None };
+        let note = |n: &str| write::node_update(&fx.ws, "0001", None, json!({"note": n}).as_object().unwrap().clone(), Map::new(), &o).unwrap();
+        for round in ["one", "two", "three"] {
+            note(round);
+            note(&format!("{round} again"));
+            let c = write::commit(&fx.ws, false).unwrap();
+            assert_eq!(c["skipped"], json!([]), "mixed: {mixed}, {round}: {c}");
+            assert!(git(a, &["show", &format!("HEAD:{LOG}")]).contains(&format!("{round} again")));
+            assert_eq!(git(a, &["status", "--porcelain", "--", LOG]), "");
+            if mixed && round == "one" {
+                // the lines of seogo 0.3.1 and older
+                let text = fx.read(LOG);
+                let (old, new) = text.split_at(text.trim_end().rfind('\n').unwrap() + 1);
+                fx.write(LOG, &format!("{old}{}", new.replace("\r\n", "\n")));
+                // git calls a file of another size changed until it has looked at it
+                git(a, &["add", LOG]);
+                assert_eq!(git(a, &["status", "--porcelain", "--", LOG]), "", "the same to git");
+            }
+        }
+        let text = fx.read(LOG);
+        assert_eq!(text.replace("\r\n", "").contains('\n'), mixed, "one kind of line end");
+        // a line of a person before seogo's is still not taken
+        fx.write(LOG, &(text.clone() + text.lines().last().unwrap() + "\n"));
+        note("four");
+        let c = write::commit(&fx.ws, false).unwrap();
+        assert_eq!(c["skipped"][0]["path"], LOG, "mixed: {mixed}: {c}");
+    }
+}
+
+const INDEX: &str = "wiki/index.md";
+
+/// `file` as git writes it with `core.autocrlf=true`.
+fn checked_out(root: &Path, file: &str) -> String {
+    std::fs::remove_file(root.join(file)).unwrap();
+    git(root, &["checkout", "-q", "--", file]);
+    let text = std::fs::read_to_string(root.join(file)).unwrap();
+    assert!(text.contains("\r\n"), "git did not write CRLF: this test shows nothing");
+    text
+}
+
+/// A change of a page writes the index as a whole, and a document is sent as a
+/// whole: neither changes the line ends git gave the file, and nothing is
+/// written when it says the same. Else git names a file as changed that has
+/// nothing to commit, and the next sync with new commits stops there.
+#[test]
+fn a_file_seogo_writes_whole_keeps_the_line_ends_git_gave_it() {
+    let (fx, b, _t) = two_pcs_crlf("true");
+    let (a, wb) = (fx.root(), Workspace::open(&b, None).unwrap());
+    let who = common::hr();
+    let o = seogo::wiki::WriteOpts { caller: &who, dry_run: false, confirm: None };
+    let all_crlf = |t: &str| t.contains("\r\n") && !t.replace("\r\n", "").contains('\n');
+    // the index as seogo writes it, on both PCs
+    seogo::wiki::page_create(&fx.ws, "Omega", "One.", Some("omega"), &o).unwrap();
+    assert_eq!(sync::sync(&fx.ws, false).unwrap()["ok"], true);
+    push(&fx.ws).unwrap();
+    assert_eq!(sync::sync(&wb, false).unwrap()["ok"], true);
+    let index = checked_out(a, INDEX);
+    // a page changes, the index does not
+    checked_out(a, "wiki/pages/omega.md");
+    seogo::wiki::page_update(&fx.ws, "omega", "# Omega\n\nTwo.\n", &o).unwrap();
+    assert_eq!(fx.read(INDEX), index);
+    assert!(all_crlf(&fx.read("wiki/pages/omega.md")), "{:?}", fx.read("wiki/pages/omega.md"));
+    // a document is sent again as it is, then with a change
+    let doc = "people/0001-ada/NOTES.md";
+    let notes = checked_out(a, doc);
+    let n = write::Opts { caller: &who, tool: "node_update", dry_run: false, confirm: None, date: None };
+    let send = |text: String| write::node_update(&fx.ws, "0001", None, Map::new(), json!({"NOTES.md": text}).as_object().unwrap().clone(), &n).unwrap();
+    let r = send(notes.replace("\r\n", "\n"));
+    assert_eq!((fx.read(doc), &r["changed"]), (notes.clone(), &json!([])), "{r}");
+    send(notes.replace("\r\n", "\n") + "- one more\n");
+    assert_eq!(fx.read(doc), notes + "- one more\r\n");
+    // the other PC pushes meanwhile
+    remember(&wb, "0001", "Fact from B.");
+    assert_eq!(sync::sync(&wb, false).unwrap()["ok"], true);
+    push(&wb).unwrap();
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && r["incoming"] == 1 && r.get("dirty").is_none(), "{r}");
+    assert_eq!(r["commit"]["skipped"], json!([]), "{r}");
+    assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
+    // an index that changes keeps them too
+    checked_out(a, INDEX);
+    seogo::wiki::page_create(&fx.ws, "Psi", "One.", Some("psi"), &o).unwrap();
+    assert!(all_crlf(&fx.read(INDEX)) && fx.read(INDEX).contains("psi.md"), "{:?}", fx.read(INDEX));
+}
+
+/// What seogo 0.3.1 and older left (and some editors do): a file with other line
+/// ends than git gave it, and nothing else. It does not stop a sync, and a change
+/// of a person next to it still does.
+#[test]
+fn a_file_with_only_other_line_ends_does_not_stop_a_sync() {
+    let (fx, b, _t) = two_pcs_crlf("true");
+    let (a, wb) = (fx.root(), Workspace::open(&b, None).unwrap());
+    assert_eq!(sync::sync(&fx.ws, false).unwrap()["ok"], true);
+    push(&fx.ws).unwrap();
+    remember(&wb, "0001", "Fact from B.");
+    assert_eq!(sync::sync(&wb, false).unwrap()["ok"], true);
+    push(&wb).unwrap();
+    // git refuses to add such a file with this setting
+    git(a, &["config", "core.safecrlf", "true"]);
+    let lf = checked_out(a, INDEX).replace("\r\n", "\n");
+    fx.write(INDEX, &lf);
+    assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), format!("M {INDEX}"), "git does not name it: this test shows nothing");
+    // a person's change, also of the mode alone or staged, is one
+    let room = "rooms/02-ops.md";
+    let text = checked_out(a, room);
+    fx.write(room, &(text.clone() + "by hand\r\n"));
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == false && r["dirty"] == json!([room]), "{r}");
+    git(a, &["add", room]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == false && r["dirty"] == json!([room]), "{r}");
+    git(a, &["reset", "-q", "--", room]);
+    fx.write(room, &text);
+    git(a, &["update-index", "--chmod=+x", room]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == false && r["dirty"] == json!([room]), "{r}");
+    git(a, &["update-index", "--chmod=-x", room]);
+    let r = sync::sync(&fx.ws, true).unwrap();
+    assert!(r["ok"] == true && r["incoming"] == 1 && r.get("dirty").is_none(), "{r}");
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && r["incoming"] == 1 && r.get("dirty").is_none(), "{r}");
+    assert_eq!((fx.read(INDEX), git(a, &["diff", "--cached", "--name-only"])), (lf, String::new()));
+    assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
+}
+
+const WIKI_LOG: &str = "wiki/log.md";
+
+/// Two PCs whose wiki index is seogo's own, both up to date.
+fn two_wikis(autocrlf: &str) -> (common::Fx, PathBuf, Workspace, tempfile::TempDir) {
+    let (fx, b, t) = two_pcs_crlf(autocrlf);
+    let wb = Workspace::open(&b, None).unwrap();
+    for p in ["c-seed", "f-seed", "m-seed", "t-seed"] {
+        wiki_new(&fx.ws, p);
+    }
+    round(&fx.ws, &wb);
+    (fx, b, wb, t)
+}
+
+fn wiki_opts(who: &seogo::perms::Caller) -> seogo::wiki::WriteOpts<'_> {
+    seogo::wiki::WriteOpts { caller: who, dry_run: false, confirm: None }
+}
+
+fn wiki_new(ws: &Workspace, slug: &str) {
+    seogo::wiki::page_create(ws, slug, "One.", Some(slug), &wiki_opts(&common::hr())).unwrap();
+}
+
+/// Each PC has another person, so their log lines are never equal.
+fn wiki_edit(ws: &Workspace, slug: &str, text: &str) {
+    let who = seogo::perms::Caller { actor: if ws.root.ends_with("b") { "B" } else { "A" }.into(), ..common::hr() };
+    seogo::wiki::page_update(ws, slug, &format!("# {slug}\n\n{text}\n"), &wiki_opts(&who)).unwrap();
+}
+
+fn wiki_move(ws: &Workspace, slug: &str) {
+    let to = seogo::wiki::PageMove { dir: Some("moved"), ..Default::default() };
+    seogo::wiki::page_move(ws, slug, &to, &wiki_opts(&common::hr())).unwrap();
+}
+
+/// `seogo sync --push`, which must go through.
+fn share(ws: &Workspace) -> serde_json::Value {
+    let mut r = sync::sync(ws, false).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["commit"]["skipped"], json!([]), "{r}");
+    sync::push_into(ws, &mut r);
+    assert_eq!(r["ok"], true, "{r}");
+    r
+}
+
+/// Both PCs share, one after the other, and are the same afterwards.
+fn round(a: &Workspace, b: &Workspace) {
+    share(a);
+    share(b);
+    share(a);
+    assert_eq!(git(&a.root, &["rev-parse", "HEAD"]), git(&b.root, &["rev-parse", "HEAD"]));
+}
+
+fn text_at(ws: &Workspace, file: &str) -> String {
+    std::fs::read_to_string(ws.root.join(file)).unwrap().replace("\r\n", "\n")
+}
+
+/// The index lists the active pages git has, in order, and nothing else.
+fn index_is_right(ws: &Workspace) {
+    let mut pages: Vec<String> = git(&ws.root, &["ls-files", "--", "wiki/pages"]).lines().map(String::from).collect();
+    pages.retain(|p| !text_at(ws, p).contains("status: archived"));
+    pages.sort();
+    let index = text_at(ws, INDEX);
+    let listed: Vec<String> = index.lines().filter_map(|l| Some(format!("wiki/{}", l.split_once("](")?.1.strip_suffix(')')?))).collect();
+    assert_eq!(listed, pages, "{index}");
+    assert_eq!(index.matches("generated by seogo").count(), 1, "{index}");
+}
+
+/// Two PCs that both write in the wiki share it without a conflict: the log
+/// keeps the lines of both, the index lists every page once, also when git's merge
+/// by lines brought back the line of a page that was moved or archived.
+#[test]
+fn a_wiki_written_on_two_pcs_merges() {
+    std::thread::scope(|s| {
+        s.spawn(|| wiki_rounds("false"));
+        s.spawn(|| wiki_rounds("true"));
+    });
+}
+
+fn wiki_rounds(autocrlf: &str) {
+    let (fx, b, wb, _t) = two_wikis(autocrlf);
+    let a = &fx.ws;
+    let logged = |what: &str| text_at(a, WIKI_LOG).lines().filter(|l| l.contains(what)).count();
+    // side by side in the index, then far apart
+    for (x, y) in [("d", "e"), ("a", "z")] {
+        for i in 1..3 {
+            wiki_new(a, &format!("{x}{i}"));
+            wiki_new(&wb, &format!("{y}{i}"));
+        }
+        round(a, &wb);
+        index_is_right(a);
+    }
+    assert_eq!(logged(" create ["), 12);
+    wiki_edit(a, "a1", "By A.");
+    wiki_edit(&wb, "z1", "By B.");
+    round(a, &wb);
+    assert_eq!(logged(" update ["), 2);
+    // a line leaves the index right where the other PC adds one
+    wiki_move(a, "c-seed");
+    wiki_new(&wb, "c-near");
+    round(a, &wb);
+    index_is_right(a);
+    seogo::wiki::page_archive(a, "f-seed", "old", &wiki_opts(&common::hr())).unwrap();
+    wiki_new(&wb, "g-near");
+    round(a, &wb);
+    index_is_right(a);
+    wiki_move(a, "a1");
+    wiki_move(&wb, "z1");
+    round(a, &wb);
+    index_is_right(a);
+    assert_eq!((logged(" create ["), logged(" update ["), logged(" move ["), logged(" archive [")), (14, 2, 3, 1));
+    // the same page changed on both PCs, in other paragraphs
+    let paragraphs = |x: &str, y: &str| format!("{x}\n\nTwo.\n\nThree.\n\nFour.\n\n{y}");
+    wiki_edit(a, "m-seed", &paragraphs("One.", "Five."));
+    round(a, &wb);
+    wiki_edit(a, "m-seed", &paragraphs("By A.", "Five."));
+    wiki_edit(&wb, "m-seed", &paragraphs("One.", "By B."));
+    round(a, &wb);
+    assert!(text_at(a, "wiki/pages/m-seed.md").contains(&paragraphs("By A.", "By B.")));
+    // (A's own two lines can be equal, but they are in one log)
+    assert_eq!((logged(" update [m-seed](pages/m-seed.md) (A)"), logged(" update [m-seed](pages/m-seed.md) (B)")), (2, 1));
+    // the last line of the log gets another link, and the other PC adds one
+    wiki_new(a, "last");
+    round(a, &wb);
+    wiki_move(a, "last");
+    wiki_new(&wb, "later");
+    round(a, &wb);
+    assert_eq!((logged(" create [last](pages/moved/last.md)"), logged(" create [last]"), logged(" create [later]")), (1, 1, 1));
+    // the same page, moved here and changed there
+    wiki_move(a, "d1");
+    wiki_edit(&wb, "d1", "By B.");
+    round(a, &wb);
+    assert!(text_at(a, "wiki/pages/moved/d1.md").contains("By B."));
+    // nothing new: no PC answers the other with a commit
+    let head = git(&b, &["rev-parse", "HEAD"]);
+    for _ in 0..2 {
+        round(a, &wb);
+    }
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]), head);
+    for ws in [a, &wb] {
+        assert_eq!(git(&ws.root, &["status", "--porcelain", "--untracked-files=no"]), "");
+        assert_eq!(tools::check(ws).unwrap()["ok"], true);
+    }
+}
+
+/// Both PCs make the first page of a wiki: two logs and two indexes without a
+/// common one before them.
+#[test]
+fn a_wiki_that_starts_on_two_pcs_merges() {
+    let (fx, b, _t) = two_pcs();
+    std::fs::remove_file(fx.root().join(INDEX)).unwrap();
+    let _ = std::fs::remove_file(fx.root().join(WIKI_LOG));
+    git(fx.root(), &["commit", "-q", "-am", "no index"]);
+    share(&fx.ws);
+    let wb = Workspace::open(&b, None).unwrap();
+    share(&wb);
+    wiki_new(&fx.ws, "one");
+    wiki_new(&wb, "two");
+    round(&fx.ws, &wb);
+    index_is_right(&wb);
+    let log = text_at(&wb, WIKI_LOG);
+    assert!(log.matches("# Log").count() == 1 && log.matches("create [").count() == 2, "{log}");
+}
+
+/// The index is made again only when there is something to push, from what git
+/// has, and only when seogo made it and may commit it.
+#[test]
+fn the_index_is_made_again_only_where_it_is_seogos() {
+    let (fx, b, wb, _t) = two_wikis("false");
+    // `git pull --rebase` by hand, and a write before the server has seen it
+    wiki_new(&fx.ws, "pulled");
+    share(&fx.ws);
+    let good = text_at(&fx.ws, INDEX);
+    git(&b, &["pull", "-q", "--rebase"]);
+    let short = good.lines().filter(|l| !l.contains("pulled")).map(|l| format!("{l}\n")).collect::<String>();
+    std::fs::write(b.join(INDEX), &short).unwrap();
+    git(&b, &["commit", "-q", "-am", "an index without it"]);
+    // a page git does not have is not in it; a change of a person waits
+    std::fs::write(b.join("wiki/pages/mine.md"), "# Mine\n").unwrap();
+    let page = b.join("wiki/pages/m-seed.md");
+    let text = std::fs::read_to_string(&page).unwrap();
+    std::fs::write(&page, text.replace("title: \"m-seed\"", "title: \"Not done\"")).unwrap();
+    let r = sync::sync(&wb, false).unwrap();
+    assert!(r["ok"] == true && r.get("wiki_commit").is_none(), "{r}");
+    std::fs::write(&page, &text).unwrap();
+    // left alone when `[commit] paths` does not have it, or a person wrote it
+    let cfg = std::fs::read_to_string(b.join("seogo.toml")).unwrap();
+    let hands_off = |file: &str, text: &str| {
+        let was = std::fs::read_to_string(b.join(file)).unwrap();
+        std::fs::write(b.join(file), text).unwrap();
+        git(&b, &["commit", "-q", "-am", "by hand"]);
+        let r = sync::sync(&wb, false).unwrap();
+        assert!(r["ok"] == true && r.get("wiki_commit").is_none(), "{file}: {r}");
+        std::fs::write(b.join(file), was).unwrap();
+        git(&b, &["commit", "-q", "-am", "back"]);
+    };
+    hands_off("seogo.toml", &cfg.replace(", \"wiki/**\"]", "]"));
+    hands_off(INDEX, "# Index\n\n- [Alpha](pages/alpha.md)\n");
+    let r = share(&wb);
+    assert!(r["wiki_commit"]["files"] == json!([INDEX]), "{r}");
+    assert_eq!(text_at(&wb, INDEX), good);
+    assert_eq!(git(&b, &["show", "--format=", "--name-only", "HEAD"]), INDEX);
+    // the PC that only receives makes no commit, whatever the index says
+    std::fs::write(b.join(INDEX), &short).unwrap();
+    git(&b, &["commit", "-q", "-am", "again without it"]);
+    git(&b, &["push", "-q"]);
+    let r = share(&fx.ws);
+    assert!(r["incoming"].as_u64() > Some(0) && r.get("wiki_commit").is_none(), "{r}");
+    assert_eq!(git(fx.root(), &["rev-parse", "HEAD"]), git(&b, &["rev-parse", "HEAD"]));
+    wiki_edit(&fx.ws, "pulled", "Two.");
+    share(&fx.ws);
+    assert_eq!(text_at(&fx.ws, INDEX), good);
+}
+
+/// A hook that refuses the commit of the index, or adds to it: nothing is
+/// pushed, and the next sync goes on from there.
+#[cfg(unix)]
+#[test]
+fn an_index_that_cannot_be_committed_is_not_pushed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (fx, b, wb, _t) = two_wikis("false");
+    wiki_move(&fx.ws, "c-seed");
+    share(&fx.ws);
+    wiki_new(&wb, "d-near");
+    write::commit(&wb, false).unwrap();
+    let hook = b.join(".git/hooks/commit-msg");
+    std::fs::write(&hook, "#!/bin/sh\n! grep -q 'log and index right' \"$1\"\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut r = sync::sync(&wb, false).unwrap();
+    assert!(r["ok"] == false && r["message"].as_str().unwrap().contains("wiki log and index"), "{r}");
+    sync::push_into(&wb, &mut r);
+    assert_eq!(r["push"]["pushed"], false, "{r}");
+    std::fs::remove_file(&hook).unwrap();
+    round(&wb, &fx.ws);
+    index_is_right(&wb);
+}
+
+/// Write `text` to the log as a person does, and commit it.
+fn log_by_hand(ws: &Workspace, text: &str) {
+    std::fs::write(ws.root.join(WIKI_LOG), text).unwrap();
+    // (another message on each PC, or two such commits of one second are the same one)
+    git(&ws.root, &["commit", "-q", "-am", &format!("the log by hand in {}", ws.root.display())]);
+}
+
+/// What a person takes out of the log stays out, though git's merge by lines
+/// brings it back when the other PC adds a line there. A line that both PCs
+/// still have stays, also when each took one of two equal lines out.
+#[test]
+fn a_log_line_that_a_person_deletes_stays_deleted() {
+    let (fx, _b, wb, _t) = two_wikis("false");
+    let a = &fx.ws;
+    let logged = |what: &str| text_at(a, WIKI_LOG).lines().filter(|l| l.contains(what)).count();
+    let twice = "- 2026-01-05 update [Alpha](pages/alpha.md)\n";
+    log_by_hand(a, &(text_at(a, WIKI_LOG) + twice + twice + "- 2026-01-05 update [Beta](pages/beta.md)\n"));
+    round(a, &wb);
+    let without = |ws: &Workspace, line: &str| text_at(ws, WIKI_LOG).replacen(line, "", 1);
+    log_by_hand(a, &without(a, "- 2026-01-05 update [Beta](pages/beta.md)\n"));
+    wiki_new(&wb, "after");
+    round(a, &wb);
+    assert_eq!((logged("[Beta]"), logged("create [after]"), logged("[Alpha]")), (0, 1, 2));
+    for ws in [a, &wb] {
+        log_by_hand(ws, &without(ws, twice));
+        wiki_new(ws, if ws.root == a.root { "x-a" } else { "x-b" });
+    }
+    round(a, &wb);
+    assert_eq!((logged("[Alpha]"), logged("create [x-a]"), logged("create [x-b]")), (1, 1, 1));
+}
+
+/// One PC gives the log another name while the other writes in it. git puts the
+/// lines into the file with the new name; they stay, whoever syncs last.
+#[test]
+fn a_log_with_a_new_name_keeps_the_lines_of_both() {
+    std::thread::scope(|s| {
+        s.spawn(|| log_renamed(true));
+        s.spawn(|| log_renamed(false));
+    });
+}
+
+fn log_renamed(renamer_last: bool) {
+    let (fx, _b, wb, _t) = two_wikis("false");
+    let a = &fx.ws;
+    let line = "- 2026-01-05 update [Alpha](pages/alpha.md)\n";
+    log_by_hand(a, &(text_at(a, WIKI_LOG) + line));
+    round(a, &wb);
+    git(&a.root, &["mv", WIKI_LOG, "wiki/journal.md"]);
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace(WIKI_LOG, "wiki/journal.md"));
+    git(&a.root, &["commit", "-q", "-am", "another name for the log"]);
+    // one of the new lines is equal to one that is there
+    log_by_hand(&wb, &(text_at(&wb, WIKI_LOG) + line));
+    wiki_new(&wb, "meanwhile");
+    if renamer_last {
+        round(&wb, a)
+    } else {
+        round(a, &wb)
+    }
+    let log = text_at(a, "wiki/journal.md");
+    assert_eq!((log.matches(line).count(), log.matches("create [").count(), log.matches("create [meanwhile]").count()), (2, 5, 1), "{log}");
+    assert!(!a.root.join(WIKI_LOG).exists() && a.config().unwrap().wiki.as_ref().unwrap().log.as_deref() == Some("wiki/journal.md"));
+}
+
+/// git cannot read the logs of the two PCs: no line is taken for deleted, and
+/// nothing is pushed.
+#[cfg(debug_assertions)]
+#[test]
+fn a_log_that_git_cannot_read_is_not_put_right() {
+    let (fx, b, wb, _t) = two_wikis("false");
+    wiki_new(&fx.ws, "from-a");
+    share(&fx.ws);
+    wiki_new(&wb, "from-b");
+    write::commit(&wb, false).unwrap();
+    let both = |ws: &Workspace| {
+        let log = text_at(ws, WIKI_LOG);
+        log.matches("create [").count() == 6 && log.contains("[from-a]") && log.contains("[from-b]")
+    };
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    c.args(["--workspace", b.to_str().unwrap(), "sync", "--push", "--yes"]).env("SEOGO_TEST_GIT_SECS", "cat-file 0").stdin(std::process::Stdio::null());
+    let o = c.output().unwrap();
+    let r: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
+    let m = r["message"].as_str().unwrap_or_default();
+    assert!(r["ok"] == false && r.get("push").is_none() && m.contains("wiki log and index") && m.contains("cat-file"), "{r}");
+    assert!(both(&wb), "{}", text_at(&wb, WIKI_LOG));
+    assert_eq!(git(&b, &["rev-parse", "origin/main"]), git(fx.root(), &["rev-parse", "HEAD"]));
+    round(&wb, &fx.ws);
+    assert!(both(&fx.ws), "{}", text_at(&fx.ws, WIKI_LOG));
+}
+
+/// A repository whose files are stored otherwise than they are in the folder
+/// (git-crypt; here: other letters): the log is left as git merged it.
+#[test]
+fn a_log_behind_a_filter_keeps_its_lines() {
+    let (fx, b, _t) = two_pcs();
+    for pc in [fx.root(), &b] {
+        for way in ["clean", "smudge"] {
+            git(pc, &["config", &format!("filter.turn.{way}"), "tr a-zA-Z n-za-mN-ZA-M"]);
+        }
+    }
+    fx.write(".gitattributes", "wiki/*.md filter=turn\n");
+    git(fx.root(), &["add", "--renormalize", "."]);
+    git(fx.root(), &["add", "-A"]);
+    git(fx.root(), &["commit", "-q", "-m", "a filter"]);
+    wiki_new(&fx.ws, "zero"); // (makes the log)
+    share(&fx.ws);
+    // (a first sync without A's `.gitattributes` would make another one)
+    git(&b, &["pull", "-q", "--rebase"]);
+    let wb = Workspace::open(&b, None).unwrap();
+    share(&wb);
+    assert!(!git(&b, &["cat-file", "blob", &format!("HEAD:{WIKI_LOG}")]).contains("# Log"));
+    // only one PC changes the log, then both
+    wiki_new(&fx.ws, "one");
+    share(&fx.ws);
+    remember(&wb, "0001", "Not in the wiki.");
+    round(&wb, &fx.ws);
+    wiki_new(&fx.ws, "two");
+    wiki_new(&wb, "three");
+    round(&fx.ws, &wb);
+    let log = text_at(&wb, WIKI_LOG);
+    for page in ["zero", "one", "two", "three"] {
+        assert_eq!(log.matches(&format!("create [{page}]")).count(), 1, "{log}");
+    }
+}
+
+/// While a sync puts the log and the index right, a server answers writes that are
+/// saved later. They are in no commit, and nothing of the sync is lost by them.
+#[test]
+fn writes_answered_during_a_sync_stay_out_of_its_index_and_come_after() {
+    use seogo::saver::{PATIENCE, Saver, Settings};
+    let (fx, _b, wb, _t) = two_wikis("false");
+    let wb = std::sync::Arc::new(wb);
+    // (the last line of the log gets another link, and one next to it is added)
+    wiki_move(&fx.ws, "t-seed");
+    wiki_move(&fx.ws, "c-seed");
+    wiki_new(&fx.ws, "a-one");
+    share(&fx.ws);
+    wiki_new(&wb, "d-near");
+    let long = std::time::Duration::from_secs(3600);
+    let s = Saver::start(&wb, Settings { quiet: long, max_delay: long, dir: None }, true).unwrap();
+    let later = wb.clone();
+    seogo::txn::fault::on("sync_rebased", move || {
+        let c = common::hr();
+        let o = wiki_opts(&c);
+        let v = seogo::wiki::page_create(&later, "e-later", "Text.", None, &o).unwrap();
+        assert_eq!(v["status"], "accepted", "{v}");
+        seogo::wiki::page_archive(&later, "f-seed", "old", &o).unwrap();
+    });
+    let r = sync::sync(&wb, false).unwrap();
+    assert_eq!((&r["ok"], &r["wiki_commit"]["files"]), (&json!(true), &json!([WIKI_LOG, INDEX])), "{r}");
+    let index = text_at(&wb, INDEX);
+    for (page, is_there) in [
+        ("pages/c-seed.md", false),
+        ("pages/moved/c-seed.md", true),
+        ("pages/a-one.md", true),
+        ("pages/d-near.md", true),
+        ("pages/e-later.md", false),
+        ("pages/f-seed.md", true),
+    ] {
+        assert_eq!(index.contains(&format!("({page})")), is_there, "{page}: {index}");
+    }
+    assert!(!text_at(&wb, WIKI_LOG).contains("e-later"));
+    assert_eq!(git(&wb.root, &["status", "--porcelain", "--untracked-files=no"]), "");
+    let f = s.flush(&wb, PATIENCE);
+    assert_eq!((&f["ok"], &f["saved"], &f["conflicts"]), (&json!(true), &json!(2), &json!(0)), "{f}");
+    let (index, log) = (text_at(&wb, INDEX), text_at(&wb, WIKI_LOG));
+    assert!(index.contains("(pages/e-later.md)") && !index.contains("(pages/f-seed.md)") && !index.contains("(pages/c-seed.md)"), "{index}");
+    for line in ["create [d-near]", "create [a-one]", "create [e-later]", "archive [f-seed]", "move [c-seed]", "create [t-seed]"] {
+        assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
+    }
+    share(&wb);
+    index_is_right(&wb);
+}
+
+/// seogo ends right after the rebase: the next sync still makes the index again.
+#[test]
+fn a_sync_that_ends_after_the_rebase_is_gone_on_with() {
+    let (fx, _b, wb, _t) = two_wikis("false");
+    wiki_move(&fx.ws, "c-seed");
+    share(&fx.ws);
+    wiki_new(&wb, "d-near");
+    seogo::txn::fault::on("sync_rebased", || panic!("ended here"));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync::sync(&wb, false)));
+    assert!(ended.is_err());
+    assert!(text_at(&wb, INDEX).contains("(pages/c-seed.md)"), "the merge did not bring the line back");
+    let r = share(&wb);
+    assert_eq!(r["wiki_commit"]["files"], json!([INDEX]), "{r}");
+    index_is_right(&wb);
+}
+
+/// The rules for the wiki files are in a block of their own. An older seogo
+/// makes its block again and leaves this one; a person's rule for such a file
+/// counts; and what a person changes in the block is put back.
+#[test]
+fn the_wiki_block_of_gitattributes() {
+    use seogo::gitfiles::{attribute_lines, with_block, with_blocks};
+    let (fx, _b, _t) = two_pcs();
+    let cfg = fx.ws.config().unwrap();
+    let (events, wiki) = (attribute_lines(&cfg), seogo::gitfiles::wiki_files(&cfg));
+    assert_eq!(wiki, [WIKI_LOG, INDEX]);
+    let both = |t: &str| with_blocks(t, &events, &wiki).unwrap();
+    let text = both("*.png binary\n");
+    let merge = |file: &str| git(fx.root(), &["check-attr", "merge", "--", file]).rsplit(' ').next().unwrap().to_string();
+    fx.write(".gitattributes", &text);
+    assert_eq!([merge(WIKI_LOG), merge(INDEX), merge("people.jsonl"), merge("wiki/pages/alpha.md")], ["union", "union", "union", "unspecified"]);
+    // as 0.3.1 does it: `with_block` with the event logs
+    assert_eq!(with_block(&text, &events).unwrap(), text);
+    let old_first = both(&with_block("", &events).unwrap());
+    assert_eq!(with_block(&old_first, &events).unwrap(), old_first);
+    // changed or deleted by hand, and with CRLF
+    assert_eq!(both(&text.replace("/wiki/log.md merge=union\n", "/other merge=union\n")), text);
+    assert_eq!(both(&text.replace('\n', "\r\n")), text.replace('\n', "\r\n"));
+    assert!(with_blocks(&text.replace("# <<< seogo wiki <<<\n", ""), &events, &wiki).is_err());
+    // a person's rule for one of them, before or after the blocks
+    for rule in ["/wiki/log.md merge=union", "wiki/log.md -merge", "\"/wiki/log.md\" text merge=mine", "/wiki/log.md binary"] {
+        for t in [both(&format!("{rule}\n")), both(&format!("{text}{rule}\n"))] {
+            assert_eq!(t.matches("wiki/log.md").count(), 1, "{t}");
+            assert!(t.contains(rule) && t.contains("/wiki/index.md merge=union"), "{t}");
+            assert_eq!(both(&t), t);
+        }
+    }
+    for other in ["# /wiki/log.md merge=union", "/wiki/log.md text", "/wiki/log.md.old merge=union", "log.md merge=union"] {
+        assert!(both(&format!("{other}\n")).contains("\n/wiki/log.md merge=union"), "{other}");
+    }
+    // no wiki that seogo writes: no block
+    assert_eq!(with_blocks(&text, &events, &[]).unwrap(), with_block("*.png binary\n", &events).unwrap());
 }
 
 /// What the nightly job runs: (exit code, answer).
@@ -1266,7 +2008,6 @@ fn seogo_read(a: &Path, env: &[(&str, &Path)]) -> (std::process::Child, std::syn
 }
 
 /// `cond` within half a minute.
-#[cfg(windows)]
 fn soon(mut cond: impl FnMut() -> bool) -> bool {
     let start = std::time::Instant::now();
     while !cond() {
@@ -1329,6 +2070,54 @@ fn what_a_hook_leaves_running_goes_on() {
         assert!(start.elapsed().as_secs() < 30, "it was ended");
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+}
+
+/// What a hook leaves running has the output of git open: seogo does not wait
+/// until it ends.
+#[test]
+fn a_hook_that_leaves_a_process_does_not_hold_the_commit() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    assert_eq!(nightly(a).0, 0);
+    let h = hook(a, "echo from the hook; (i=0; while [ ! -f .git/go ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done; echo x > .git/later) &");
+    remember(&fx.ws, "0001", "Seogo's own.");
+    let start = std::time::Instant::now();
+    let (code, r) = seogo_cmd(a, &["commit"]);
+    let took = start.elapsed().as_secs();
+    let ended = a.join(".git/later").exists();
+    std::fs::write(a.join(".git/go"), "").unwrap();
+    assert!(soon(|| a.join(".git/later").exists()));
+    std::fs::remove_file(h).unwrap();
+    assert!(!ended && took < 60, "seogo waited for it: {took} s");
+    assert!(code == 0 && r["commit"].is_string(), "{r}");
+    let (code, r) = nightly(a);
+    assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
+}
+
+/// A rebase that git was ended in (the PC went off) and that left git's lock: the
+/// steps seogo names work.
+#[test]
+fn a_rebase_that_left_its_lock_is_explained() {
+    let (fx, b, _t) = two_pcs();
+    let a = fx.root();
+    for (pc, text) in [(&b, "from B\n"), (&a.to_path_buf(), "from A\n")] {
+        std::fs::write(pc.join("both.md"), text).unwrap();
+        git(pc, &["add", "both.md"]);
+        git(pc, &["commit", "-q", "-m", text.trim()]);
+    }
+    git(&b, &["push", "-q"]);
+    git(a, &["fetch", "-q"]);
+    let o = std::process::Command::new("git").args(["rebase", "origin/main"]).current_dir(a).output().unwrap();
+    assert!(!o.status.success() && a.join(".git/rebase-merge").exists());
+    let e = sync::sync(&fx.ws, false).unwrap_err();
+    assert!(e.contains("--continue / --abort"), "{e}");
+    let lock = a.join(".git/index.lock");
+    std::fs::write(&lock, "").unwrap();
+    let e = sync::sync(&fx.ws, false).unwrap_err();
+    assert!(e.contains("index.lock") && e.contains("no git is running") && e.contains("`git rebase --abort` (not --continue)"), "{e}");
+    std::fs::remove_file(lock).unwrap();
+    git(a, &["rebase", "--abort"]);
+    assert_eq!((fx.read("both.md").as_str(), git(a, &["status", "--porcelain"]).as_str()), ("from A\n", ""));
 }
 
 /// A lock next to an index of seogo that was ended does not stop the next
@@ -1443,9 +2232,7 @@ fn looking_at_the_files_does_not_lock_the_index() {
 }
 
 /// seogo is ended while its rebase changes the files: git goes on to the end, and
-/// the next sync finds nothing to put right. (Elsewhere git ends when it says
-/// something and nobody reads it.)
-#[cfg(windows)]
+/// the next sync finds nothing to put right.
 #[test]
 fn a_rebase_goes_on_when_seogo_is_ended() {
     let (fx, b, _t) = two_pcs();

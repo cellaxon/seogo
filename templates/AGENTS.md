@@ -26,7 +26,7 @@ seogo never rewrites this section.
 - **Workspace notes**: <WORKSPACE_DOC> (where this workspace documents its seogo setup).
 <!-- seogo:agents end id=values -->
 
-<!-- seogo:agents begin id=room-prep v=3 -->
+<!-- seogo:agents begin id=room-prep v=4 -->
 ## Preparing a room with seogo {#seogo-room-prep}
 
 seogo serves this workspace's files (people, rooms, memory, wiki) over MCP.
@@ -36,13 +36,16 @@ the ways described below.
 1. When a session starts, call `workspace_ping` once with a short time limit
    (a few seconds). It loads nothing; if it times out or fails, follow
    "When the seogo server fails". Otherwise call `context_bundle` once with
-   the bundle and the room this session is for (`id` = the room name).
-   Prepare from its answer before reading any file.
+   the bundle, the room this session is for (`id` = the room name) and the
+   message you are about to answer (`for`): seogo finds who speaks and sends
+   their documents. Prepare from its answer before reading any file.
 2. If the answer ends with a `<!-- seogo: truncated ... offset=N -->` note,
-   call again with `offset=N` until nothing is left (`max_bytes=0` asks for
+   call again as it says until nothing is left (`max_bytes=0` asks for
    everything at once).
-3. When you know who will speak, call `context_bundle` again with their ids
-   in `ids` to get their documents and active memories.
+3. Before you write as somebody else, call `context_bundle` again with their
+   ids in `ids` to get their documents and active memories. Copy the call from
+   the card when there is one: its `have` leaves out what you have already.
+   If `for` or `have` is refused (an older seogo), call without them.
 4. To look something up, use the seogo tools first (people, wiki and memory
    with their tools, other open folders with `file_find` and `file_read`).
    Use your own file tools for files you edit, folders that are not open and
@@ -54,13 +57,14 @@ the ways described below.
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->
 
-<!-- seogo:agents begin id=tools v=4 -->
+<!-- seogo:agents begin id=tools v=5 -->
 ## seogo tools and write rights {#seogo-tools}
 
 - **Read**: `workspace_ping` (is the server up; loads nothing),
   `workspace_types` (types, relations, bundles), `node_get` (one node by
   `id`, several by `ids` or by `type` and `filter`), `node_search`,
-  `node_related`, `context_bundle`, `workspace_check`.
+  `node_related`, `context_bundle`, `workspace_check`, `workspace_guide` (how
+  to set the workspace up with the user, step by step).
 - **Files** (only where the workspace opens folders): `file_find` (file names, or
   every line with a text), `file_read` (whole files, lines, one section or the
   headings, by path) to look something up. Read a file you are going to edit

@@ -24,6 +24,11 @@ fn open(root: &Path, later: bool) -> (Arc<Workspace>, Option<Arc<Saver>>) {
     (ws, s)
 }
 
+/// Times of the wiki log are the same: what is compared was written at different ones.
+fn timeless(text: &str) -> String {
+    regex::Regex::new(r"- [0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} ").unwrap().replace_all(text, "- 2026-01-02 08:19 ").into_owned()
+}
+
 /// The files of the wiki.
 fn files(root: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
@@ -33,7 +38,7 @@ fn files(root: &Path) -> BTreeMap<String, String> {
             if p.is_dir() {
                 dirs.push(p);
             } else {
-                out.insert(seogo::util::rel(root, &p), std::fs::read_to_string(&p).unwrap());
+                out.insert(seogo::util::rel(root, &p), timeless(&std::fs::read_to_string(&p).unwrap()));
             }
         }
     }
@@ -165,10 +170,11 @@ fn dropping_texts_between_writes_changes_nothing() {
     let seen = |ws: &Workspace| -> Vec<String> {
         let list = wiki::page_list(ws, None).unwrap();
         let of = |p: &Value| wiki::page_get(ws, p["path"].as_str().unwrap()).unwrap().to_string();
-        let mut out: Vec<String> = list["pages"].as_array().unwrap().iter().map(of).collect();
+        // (the log is compared as a file: here its hash is there too)
+        let mut out: Vec<String> = list["pages"].as_array().unwrap().iter().filter(|p| p["path"] != "wiki/log.md").map(of).collect();
         out.push(wiki::lint_ws(ws, 100).unwrap().to_string());
         out.extend(["alpha", "delta", "from"].map(|t| seogo::tools::search(ws, t, None, None, 50).unwrap().to_string()));
-        out
+        out.iter().map(|t| timeless(t)).collect()
     };
     let before = files(c.root());
     for n in 1..=STEPS {
@@ -194,7 +200,33 @@ fn dropping_texts_between_writes_changes_nothing() {
 
 #[test]
 fn both_ways_of_answering_leave_the_same_wiki() {
+    both_ways(false);
+}
+
+/// The same where `git checkout` wrote the files with CRLF: none has both kinds
+/// of line ends afterwards.
+#[test]
+fn both_ways_of_answering_keep_the_line_ends() {
+    both_ways(true);
+}
+
+fn with_crlf(fx: &common::Fx) {
+    for p in files(fx.root()).into_keys() {
+        fx.write(&p, &fx.read(&p).replace("\r\n", "\n").replace('\n', "\r\n"));
+    }
+}
+
+fn both_ways(crlf: bool) {
     let (a, b, c) = (common::fixture(), common::fixture(), common::fixture());
+    if crlf {
+        fn log(fx: &common::Fx) {
+            fx.write("wiki/log.md", "# Log\n\n- 2026-01-01 create [Beta](pages/beta.md)\n");
+        }
+        for fx in [&a, &b, &c] {
+            log(fx);
+            with_crlf(fx);
+        }
+    }
     let (now, _) = open(a.root(), false);
     let (once, s) = open(b.root(), true);
     let (each, t) = open(c.root(), true);
@@ -218,7 +250,7 @@ fn both_ways_of_answering_leave_the_same_wiki() {
             assert_eq!(wiki::page_list(ws, None).unwrap(), wiki::page_list(&now, None).unwrap(), "{n}");
             // what everybody sees is what the other way has in its files
             for (p, text) in files(a.root()) {
-                let seen = ws.read_file(&p).unwrap().map(|t| String::from_utf8(t).unwrap());
+                let seen = ws.read_file(&p).unwrap().map(|t| timeless(&String::from_utf8(t).unwrap()));
                 assert_eq!(seen.as_deref(), Some(text.as_str()), "{n}: {p}");
             }
             // the check that was left out would have found nothing
@@ -231,6 +263,11 @@ fn both_ways_of_answering_leave_the_same_wiki() {
     assert_eq!(files(b.root()), before);
     assert_eq!(s.unwrap().flush(&once, PATIENCE)["saved"], STEPS);
     assert_eq!(files(b.root()), files(a.root()));
+    if crlf {
+        for (p, t) in files(b.root()).iter().filter(|(p, _)| before.contains_key(*p)) {
+            assert!(t.contains("\r\n") && t.matches("\r\n").count() == t.matches('\n').count(), "{p}: {t:?}");
+        }
+    }
     // one entry per write, in order, that names the same files
     let audit = |fx: &common::Fx| -> Vec<(Value, Value, Value)> {
         let e = |l: &str| serde_json::from_str::<Value>(l).unwrap();
@@ -310,13 +347,16 @@ fn every_tool_sees_an_answered_page_as_if_it_were_in_its_file() {
 }
 
 /// The same question to the source: wiki.rs reads files in one place only, the
-/// load, whose reads are covered by the answered writes.
+/// load, whose reads are covered by the answered writes. Only what a sync puts
+/// right is as the files are: it is for a commit.
 #[test]
 fn the_wiki_reads_no_file_by_itself() {
     let src = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wiki.rs")).unwrap();
-    let (_, load) = src.split_once("pub fn load_pages(").unwrap();
-    let (load, _) = load.split_once("\n}\n").unwrap();
-    let rest = src.replace(load, "");
+    let mut rest = src.clone();
+    for f in ["pub fn load_pages(", "pub(crate) fn index_again(", "pub(crate) fn log_again("] {
+        let (_, body) = src.split_once(f).unwrap();
+        rest = rest.replace(body.split_once("\n}\n").unwrap().0, "");
+    }
     for past in ["std::fs", "read_text(", "Plan::read", ".exists()", ".is_file()", ".is_dir()", "File::open", "&ws.root,", "&ws.root)"] {
         let found: Vec<&str> = rest.lines().filter(|l| l.replace("ws.exists(", "").replace("resolve::of_file(&ws.root,", "").contains(past)).collect();
         assert!(found.is_empty(), "{past}: {found:?}");
@@ -423,14 +463,54 @@ fn a_page_that_was_put_together_is_not_committed() {
     again("# Alpha\n\nFour\n\nmiddle\n\nmore\n");
 }
 
+/// The log says when a write was answered, not when it was saved.
+#[test]
+fn a_line_of_the_log_has_the_time_of_the_answer() {
+    let fx = common::fixture();
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    wiki::page_update(&ws, "Beta", "# Beta\n\nNew.\n", &o(&common::hr())).unwrap();
+    s.stop(&ws, Duration::ZERO);
+    ws.let_go(Duration::ZERO);
+    // what the log of answered writes has is what will be saved
+    let log = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log;
+    let line = seogo::accept_log::read(&log).unwrap().writes[0].write.clone();
+    let at = line.at.clone();
+    let said = line.files.iter().find_map(|f| match f {
+        seogo::accept_log::FileOp::Line { line, .. } => Some(line.clone()),
+        _ => None,
+    });
+    let said = said.unwrap();
+    // (a minute may have begun between the two)
+    let minute = |t: i64| seogo::util::rfc3339_of(std::time::UNIX_EPOCH + Duration::from_secs(t as u64))[..16].replace('T', " ");
+    let t = seogo::util::rfc3339_secs(&at).unwrap();
+    assert!([t, t - 60].iter().any(|t| said.contains(&format!("- {} update [Beta]", minute(*t)))), "{said} {at}");
+    let (ws, s) = open(fx.root(), true);
+    assert_eq!(s.unwrap().flush(&ws, PATIENCE)["saved"], 1);
+    assert!(fx.read("wiki/log.md").contains(&said));
+    assert_eq!(last_audit(fx.root())["accepted_at"], json!(at));
+}
+
 #[test]
 fn an_approval_is_used_once_and_saving_does_not_spoil_it() {
+    an_approval_is_used_once(&common::fixture());
+}
+
+/// The index waits as seogo makes it and is saved with the line ends of its file.
+#[test]
+fn an_approval_is_used_once_with_other_line_ends() {
     let fx = common::fixture();
+    with_crlf(&fx);
+    an_approval_is_used_once(&fx);
+}
+
+fn an_approval_is_used_once(fx: &common::Fx) {
     fx.write("seogo.toml", &fx.read("seogo.toml").replace("confirm = [", "confirm = [\"wiki_page_update\", "));
     let (ws, s) = open(fx.root(), true);
     let s = s.unwrap();
     let c = common::hr();
-    let update = |confirm: Option<&str>| wiki::page_update(&ws, "Delta Plan", "# Delta Plan\n\nNew.\n", &WriteOpts { caller: &c, dry_run: false, confirm });
+    // with a new title, which changes the index too
+    let update = |confirm: Option<&str>| wiki::page_update(&ws, "Delta Plan", "# New Plan\n\nNew.\n", &WriteOpts { caller: &c, dry_run: false, confirm });
     wiki::page_create(&ws, "Delta Plan", "Old.", None, &o(&c)).unwrap();
     let asked = update(None).unwrap();
     let code = asked["confirm"].as_str().unwrap().to_string();
@@ -449,7 +529,7 @@ fn an_approval_is_used_once_and_saving_does_not_spoil_it() {
     let (ws, s) = open(fx.root(), true);
     assert!(!file.exists());
     assert_eq!(s.unwrap().flush(&ws, PATIENCE)["saved"], 1);
-    assert_eq!(fx.read("wiki/pages/delta-plan.md"), "# Delta Plan\n\nNew.\n");
+    assert_eq!(fx.read("wiki/pages/delta-plan.md"), "# New Plan\n\nNew.\n");
 }
 
 #[test]
@@ -560,6 +640,23 @@ fn a_move_goes_on_when_a_linking_page_changed_elsewhere() {
 fn settle(ws: &Workspace, op: Option<&str>, keep: Option<&str>, text: Option<&str>) -> Result<Value, String> {
     let c = common::hr();
     seogo::resolve::resolve(ws, op, keep, text, &o(&c))
+}
+
+/// The text that settles a conflict gets the line ends the file has by then.
+#[test]
+fn a_settled_page_keeps_its_line_ends() {
+    let fx = common::fixture();
+    with_crlf(&fx);
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    for (keep, text, want) in [("seogo", None, "FIRST"), ("text", Some("# Alpha\n\nBoth.\n"), "Both.")] {
+        both_change(&ws, &s, |t| t.replace("\r\n", "\n").replace("first", "erste").replace('\n', "\r\n"));
+        let op = wiki::page_get(&ws, "Alpha").unwrap()["conflict"]["op"].as_str().unwrap().to_string();
+        assert_eq!(settle(&ws, Some(&op), Some(keep), text).unwrap()["status"], "accepted");
+        assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+        let t = fx.read(ALPHA);
+        assert!(t.contains(want) && t.matches("\r\n").count() == t.matches('\n').count(), "{t:?}");
+    }
 }
 
 #[test]
@@ -937,7 +1034,7 @@ fn a_write_starts_from_answered_ones_that_are_not_saved() {
     assert!(!fx.root().join(GAMMA).exists());
     assert_eq!(fx.read("wiki/pages/later/gamma.md"), "# Gamma Two\n\nthird\n");
     let log = fx.read("wiki/log.md");
-    let verbs: Vec<_> = log.lines().filter(|l| l.starts_with("- ")).map(|l| l.split(' ').nth(2).unwrap()).collect();
+    let verbs: Vec<_> = log.lines().filter(|l| l.starts_with("- ")).map(|l| l.split(' ').nth(3).unwrap()).collect();
     assert_eq!(verbs, ["update", "update", "update", "move"], "{log}");
 }
 

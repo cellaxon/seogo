@@ -548,6 +548,33 @@ fn a_write_that_needs_one_that_is_held_up_waits_with_it() {
     assert_eq!((&f["ok"], &f["saved"], &f["conflicts"]), (&json!(true), &json!(2), &json!(0)), "{f}");
 }
 
+/// When a write waits for another one whose file is open, the open file is the
+/// reason: a flush that came before the other one does not speak of that itself.
+#[cfg(windows)]
+#[test]
+fn a_write_that_waits_for_one_of_an_open_file_names_the_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fx = fixture(false);
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    hire(&ws, "eve", "\u{1f989}").unwrap();
+    let docs = obj(json!({"NOTES.md": "# Notes\n\nNew.\n"}));
+    let c = common::hr();
+    let page = write::node_update(&ws, "0002", None, Map::new(), docs, &opts(&c, "node_update", None)).unwrap()["changed"][0]["path"].clone();
+    let page = page.as_str().unwrap();
+    // the same number on another PC
+    let theirs = json!({"date": "2026-01-05", "op": "hire", "id": "0005", "folder": "0005-ann", "team": "02", "lead": false, "tag": "\u{1f41d} [Ops\u{b7}Eng] Ann", "name": "Ann"});
+    fx.write("people.jsonl", &format!("{}{theirs}\n", fx.read("people.jsonl")));
+    fx.write("people/0005-ann/PROFILE.md", "# Ann\n\n- Emoji: \u{1f41d}\n");
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(fx.root().join(page)).unwrap();
+    let f = s.flush(&ws, Duration::from_secs(3));
+    drop(held);
+    let why = f["failed"][0]["error"].as_str().unwrap();
+    assert!(why.starts_with("it depends on other answered writes") && why.contains(page), "{f}");
+    let f = s.flush(&ws, PATIENCE);
+    assert_eq!((&f["ok"], &f["saved"], &f["set_aside"]), (&json!(true), &json!(1), &json!(1)), "{f}");
+}
+
 /// Nobody can tell then whether a number is taken: another PC may have used it.
 #[test]
 fn nodes_wait_as_long_as_the_workspace_cannot_be_loaded() {

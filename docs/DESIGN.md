@@ -420,21 +420,39 @@ upstream:
 
 1. update the seogo block in `.gitattributes` (append-only logs — event logs and the resource
    registry — get `merge=union`, so lines appended on two PCs both survive a merge) and commit
-   it if it changed;
+   it if it changed. The wiki log and index get it too, in a block of their own: 0.3.1 and older
+   write the first block without them and leave the other one. A person's rule for one of these
+   files (by its name, outside the blocks) counts instead;
 2. `seogo commit` (which exports a sqlite memory store first);
 3. fetch the upstream branch (no tags), take the writer lock, and commit what seogo wrote since
    step 2 (`committed_again`). Uncommitted changes that are left are a person's: they are never
    committed, stashed or changed, and are listed under `dirty` (new files also under
    `untracked`). If the remote has new commits and tracked files are changed, the sync stops
    here (`ok: false`), because a rebase needs a clean tree; if not, it goes on and the commits
-   can be pushed;
+   can be pushed. A file that differs from git only in its line ends (`core.autocrlf=true`) is
+   not changed: there is nothing to commit, and git's index is told so before the rebase;
 4. rebase onto the upstream branch if it has new commits; on a conflict the rebase is aborted,
    HEAD is left as it was and the conflicting files are listed. git gets 30 minutes for this
    (5 for other commands): ended in the middle it leaves some files new and some old. Should that
    happen and seogo cannot take it back (`rebase_aborted: false`), the message says what is how and
    which steps put it back (when only a reset can do it, the servers of the workspace are stopped
    first, because they would save answered writes into these files);
-5. run `check` on the result (an id created on two PCs, the same event twice, broken memory
+5. if there are commits to push, put the wiki log and index right and commit that if one changed
+   (`wiki_commit`). A merge by lines can bring back the index line of a page that was moved or
+   archived, so the index is made again from the pages git has. In the log it can bring back a line
+   that one PC deleted, and make two of one that a move gave another link: those are taken out, and
+   no line is added. The same commits give the same index on every PC, and a PC that has nothing
+   to push makes no commit, so two PCs do not answer each other without end. A file is left
+   as it is when `[commit] paths` does not have it, an index also when seogo did not make it, and
+   both while a person has uncommitted changes of Markdown or TOML files. The log is also left alone
+   when the folder has it otherwise than git does (a filter), or when one of the two PCs does not have
+   a file of that name (it was renamed). When git cannot read one of the logs, nothing is pushed.
+   Known limits: two equal log lines of two PCs (one person, page and minute) become one. A sync that
+   ended right after the rebase, or that could not read a log, leaves the log as git merged it (the next one makes
+   the index again, but does not look at the log). A page that is not in git is in the index after a
+   wiki write and not after a sync: while there is one, each day with a wiki write can have one commit
+   more, for the index;
+6. run `check` on the result (an id created on two PCs, the same event twice, broken memory
    files and so on are reported here). If the result has errors this PC did not have before
    the rebase, HEAD goes back to where it was (`git reset --keep`; the fetched remote branch
    stays), the new errors are listed under `new_errors` and nothing is pushed. Fix them on
@@ -486,7 +504,7 @@ takes `--yes`; it pushes the current branch to its upstream without force and wi
 It pushes exactly the commit that was checked (`head`), and only while the same branch is checked
 out and has it; commits made since then wait for the next sync. A push that fails is reported (`push.error`, exit code 1) and the commits stay on this PC. For an
 unattended run see [scheduling](clients/scheduling.md#nightly-backup-commit-and-push).
-Per-PC state stays out of git: `.seogo/local/` (audit log, commit position, locks, journals,
+Per-PC state stays out of git: `.seogo/local/` (audit log, commit position, runs of commit and sync, locks, journals,
 approvals) is ignored, so each PC keeps its own audit history. Memory entries are one file each,
 so two PCs adding memories never touch the same file. A sqlite memory store travels as such files
 too: step 2 exports it, and after step 4 the pulled files are taken into the database
@@ -527,7 +545,7 @@ in `adapters/`).
   memory entries, files `seogo commit` keeps leaving out, client-reported incidents
   ([server-outage.md](server-outage.md)).
 - `seogo setup` prints the plan (`ok`, `would`, `skipped`, `manual`) and changes nothing; each
-  command step lists its commands. `seogo setup --apply` asks on the terminal (or takes `--yes`)
+  command step lists its commands. `seogo setup --apply` asks on the terminal (or takes `--yes`, or the code of the plan with `--plan`)
   and then writes the managed blocks, creates missing tokens, runs each command step's check and,
   when it fails, its register commands, and runs `git lfs install --local` when rules use lfs.
 - Storage rules become a generated block in `.gitignore` (excluded patterns; `!` re-includes for
@@ -636,7 +654,7 @@ An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> in
 | links | `[[Page title]]` or `[[slug]]`, resolved by title/alias; backlinks are computed |
 | moves | `wiki_page_move` moves a page to another folder (or file name) and rewrites the links that reach it; the audit entry names both paths and `wiki_history` follows it back |
 | index | `wiki/index.md` regenerated on every page write (title, one-line summary, tags) |
-| log | `wiki/log.md` appended on every write (date, actor, page, action) |
+| log | `wiki/log.md` appended on every write: `- 2026-01-02 08:19 update [Title](path) (who)`, the time by `settings.utc_offset_hours`. Older lines have only the date. For people: the form can change, and after a sync the lines need not be in order of time |
 | history | audit log + git; `wiki_history(page)` lists entries with before/after hashes |
 | lint | broken links, orphan pages, stale pages (frontmatter `updated`, or the file time, older than `stale_days`), claims without sources (sentences or bullets in sections marked as claims without a `[^src]` footnote), contradiction candidates (same subject with differing numbers/dates across pages) |
 
@@ -665,15 +683,16 @@ or writes the connection's room may not do, are not listed.
 
 | tool | args | returns | writes |
 |---|---|---|---|
-| `workspace_ping` | - | `ok`, version, time; loads nothing (liveness check, [server-outage.md](server-outage.md)) | |
-| `workspace_types` | - | types, counts, fields, relations, bundles | |
-| `workspace_check` | - | errors and warnings | |
+| `workspace_ping` | - | `ok`, version, time, and `prepare` in a workspace with people; loads nothing (liveness check, [server-outage.md](server-outage.md)) | |
+| `workspace_types` | - | types, counts, fields, relations, bundles; with people also `prepare` and `rooms` | |
+| `workspace_check` | - | errors and warnings; with people also `prepare` | |
+| `workspace_guide` | `topic?, lang?` | how to set the workspace up in a conversation, as text: what is there and what comes next, or one topic; the same as `seogo guide` | |
 | `workspace_flush` | - | puts answered writes that wait into the files: `ok`, `saved`, `left`, `conflicts`. Listed only where the server [answers writes first](write-guarantees.md#writes-that-are-answered-first) | yes |
 | `write_resolve` | `op?, keep? (person, seogo, text), text?` | answered writes that were kept aside because someone else changed the same lines: the list, the texts of one, or how it was settled. Listed where the server answers writes first, or when there is one | yes, with `keep` |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
-| `context_bundle` | `name, id, ids?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
+| `context_bundle` | `name, id, for?, ids?, pick?, have?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
 | `file_find` | `path?, text?, regex?, context?, limit?, offset?, max_bytes?` | files in the open folders (2.13) by name, or the lines with a text; `total`, `files_scanned` and what was skipped | |
 | `file_read` | `paths, lines? or section? or toc?, offset?, max_bytes?` | texts of files in the open folders (2.13); what is no text by its absolute path | |
 | `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |

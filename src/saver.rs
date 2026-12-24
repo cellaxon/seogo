@@ -73,7 +73,7 @@ const INDEX_LOCKED: &str = "a git is at work or was ended before it was done";
 /// it while the git of a person is at work.
 const UNLOCK: &str = "; seogo saves when that file is gone. If no git runs any more, look at `git status`. If it shows changes that nobody made: stop the seogo servers of this workspace, delete that file, put those files back, start the servers again. If not: delete that file";
 /// What an answer says instead.
-const TELL: &str = "tell a person, who finds what to do in `seogo doctor`";
+const TELL: &str = "tell a person: `seogo flush` says what to do";
 /// So many failures one after another, and files no longer count as getting on.
 const FAILURES: usize = 5;
 /// Saving that is held up for longer than this is reported.
@@ -535,6 +535,23 @@ pub(crate) fn flush_here(ws: &Workspace, stop: bool, part_of: Option<Option<Furt
     r
 }
 
+/// An answer for an agent: what is in the way, but not how to remove it, which it
+/// might do while a person's git is at work.
+pub(crate) fn for_agent(mut v: Value) -> Value {
+    fn plain(v: &mut Value) {
+        match v {
+            Value::String(s) if s.contains(UNLOCK) || s.contains(txn::UNBLOCK) => {
+                *s = [UNLOCK, txn::UNBLOCK].iter().fold(s.clone(), |s, long| s.replace(long, &format!("; {TELL}")));
+            }
+            Value::Array(a) => a.iter_mut().for_each(plain),
+            Value::Object(o) => o.values_mut().for_each(plain),
+            _ => {}
+        }
+    }
+    plain(&mut v);
+    v
+}
+
 /// The state of answered writes for `/health`: of this process, or of what an
 /// earlier one left and this one could not take.
 pub(crate) fn health(ws: &Workspace) -> Option<Value> {
@@ -565,6 +582,11 @@ pub(crate) fn damaged_note(root: &Path) -> Option<String> {
     ))
 }
 
+/// After so many seconds an answered write should be in the files.
+pub(crate) fn late_after(root: &Path) -> i64 {
+    Settings::for_workspace(root).ok().flatten().unwrap_or_default().max_delay.as_secs() as i64 + 300
+}
+
 /// What `seogo doctor` says: (status, detail). Nothing where writes are
 /// answered when they are in the files and none is left from another time.
 pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
@@ -587,8 +609,7 @@ pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
                 out.push(match left.first() {
                     None => ("ok", format!("no answered write waits (log: {place})")),
                     Some(at) => {
-                        let late = settings.clone().unwrap_or_default().max_delay.as_secs() as i64 + 300;
-                        let old = util::rfc3339_secs(at).is_some_and(|t| util::now_secs() - t > late);
+                        let old = util::rfc3339_secs(at).is_some_and(|t| util::now_secs() - t > late_after(root));
                         let what = format!("{} answered write(s) wait in {place}, the oldest since {at}", left.len());
                         match owner {
                             true if !old => ("ok", what),
@@ -1475,8 +1496,12 @@ impl Saver {
         if sound(fits)? {
             return Ok(Vec::new());
         }
-        if ws.waiting().writes().iter().any(|w| is_record(w) && !known.contains(&w.op)) {
-            return Err(Failed::These("it depends on other answered writes that are not in the files yet".into()));
+        let waiting = ws.waiting();
+        let mut others = waiting.writes().iter().filter(|w| is_record(w) && !known.contains(&w.op)).peekable();
+        if others.peek().is_some() {
+            // the flush that asks may be about this write and not about those
+            let open = open_file(&ws.root, others.flat_map(|w| &w.files)).map(|p| format!(": {p} {}", txn::HELD));
+            return Err(Failed::These(format!("it depends on other answered writes that are not in the files yet{}", open.unwrap_or_default())));
         }
         // one may need another that comes later: try again as long as it helps
         let (mut good, mut left) = (Vec::new(), std::mem::take(fits));
@@ -1519,7 +1544,8 @@ impl Saver {
         }
         pages.extend(plan.files.iter().map(|(p, (_, after))| (p.clone(), after.clone())));
         let Some((index, text)) = crate::wiki::index_with(&s, w, &pages)? else { return Ok(()) };
-        plan.change(of, &index, Some(text.into_bytes()))?;
+        let text = txn::as_text(plan.file(&index)?.clone(), &text);
+        plan.change(of, &index, Some(text))?;
         if !others.is_empty() {
             // the graph has them from now on, and need not be told again
             ws.note_write(crate::store::Written { files: others, ..Default::default() });
@@ -2260,6 +2286,12 @@ mod tests {
             matches!(accept("3"), Err(No::Refused(e)) if e.contains("storage_full") && e.contains("index.lock") && e.contains("tell a person") && !e.contains("delete"))
         );
         s.state().bytes = bytes;
+        // a person hears how to remove it, an agent does not
+        let flushed = s.flush_part(&ws, PATIENCE, Some(Instant::now()), None, Some(Further { upto: 1, begun: Duration::ZERO, wrote: Duration::ZERO }));
+        assert!(flushed["error"].as_str().unwrap().contains("delete that file"), "{flushed}");
+        let said = for_agent(flushed);
+        assert!(said["error"].as_str().unwrap().contains("index.lock") && said["failed"][0]["error"].as_str().unwrap().ends_with(TELL), "{said}");
+        assert!(!said.to_string().contains("delete") && !for_agent(s.status(&root)).to_string().contains("delete"), "{said}");
         s.state().trouble.get_mut("").unwrap().since -= SAID_AFTER + Duration::from_secs(1);
         assert!(s.warning().is_some_and(|w| w.starts_with("2 answered") && w.contains("index.lock") && w.contains("tell a person") && !w.contains("delete")));
         let h = s.status(&root);

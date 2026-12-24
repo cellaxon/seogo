@@ -41,6 +41,7 @@ static RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 /// never through a shell; stopped after `HOOK_TIMEOUT`. Ok(exit code).
 pub fn run_hook(root: &Path, argv: &[String], var: &str, value: &str) -> Result<i32, String> {
     let Some((cmd, args)) = argv.split_first() else { return Ok(0) };
+    crate::child::keep_own_output();
     let mut child = std::process::Command::new(cmd)
         .args(args)
         .current_dir(root)
@@ -134,7 +135,9 @@ pub fn tick_with(ws: &Workspace, now_secs: i64, hooks: &HooksConfig) -> Option<V
     Some(result)
 }
 
-/// Background scheduler thread (checks every 30 seconds).
+/// Background scheduler thread (checks every 30 seconds). It looks at the
+/// config each time: `[commit.schedule]` may be turned on or off while the
+/// server runs.
 pub fn start(ws: Arc<Workspace>, hooks: HooksConfig) {
     std::thread::spawn(move || {
         loop {

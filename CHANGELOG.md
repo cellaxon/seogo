@@ -31,10 +31,14 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   Until then `/health` and `seogo doctor` say `starting`.
 - `seogo flush`, `commit` and `sync` wait for as long as saving gets on, also when one transaction takes minutes on a hard disk, and say
   once a minute how much is left.
+- `seogo summary` says how many answered writes wait, and lists under what to look at those that should be saved by now and those that were
+  kept aside. The wiki log has the time of the answer, not of the saving.
 - On Linux and macOS saving flushes each folder once for a whole batch, not once for each file: ten new pages take 33 flushes to disk instead of 81 (counted on Linux; nothing was measured or tested on macOS).
 - `seogo call write_resolve` without `keep` only looks, so it saves nothing first.
 - While a git works or left its `index.lock`, nothing is saved; after a minute the answers (`storage_warning`) and `/health` say so.
-- Before going back to an older seogo run `seogo flush --stop`, settle the conflicts it names, and remove `[accept]`.
+- Before going back to an older seogo run `seogo flush --stop`, settle the conflicts it names, and
+  remove `[accept]` from the local config and `[files]`, `[[resources.catalogs]]` and the other new settings from `seogo.toml`: 0.3.1
+  refuses them. All of them are in [compatibility.md](docs/compatibility.md#going-back-from-040-to-031).
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
 
@@ -47,6 +51,11 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   answer as before, in the same order and without these fields.
 - **A script that takes an empty answer to mean "not known"** should look at `similar` too.
 - A search without an exact match takes longer, about 0.1 seconds with 10,000 entries.
+
+### Push what was shown
+
+- `seogo sync` says under `push_plan` what a push would send where, with a code. `seogo sync --push --plan <code>` pushes exactly
+  that: for an agent that asks its user in a chat. `--push --yes` stays as it is.
 
 ### Files by path
 
@@ -63,6 +72,12 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### Lists in the fields of a node
+
+- `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in
+  `[types.sources.write.fields]`, e.g. the rooms of a person. Before, they took only single values, so somebody in two rooms
+  had to be written by hand. The answer says what a write adds to the list and takes from it. See [config.md](docs/config.md#typessources).
+
 ### A shorter tool list
 
 - `node_query` and `resource_get` are not listed any more; `node_get` does both (`type` with `filter`; a resource by its
@@ -72,6 +87,102 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - The description of `request_id`, repeated in every write tool, is shorter. The list is smaller than before
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
+
+### Setting up in a conversation
+
+- New tool `workspace_guide` and command `seogo guide`: the steps an agent follows to set the workspace up together with the
+  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
+  `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
+
+### Agents answer as the people of the workspace
+
+- In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
+  prepare the room with `context_bundle` first. Before, an agent whose first message was a question or a check often did only
+  that. `workspace_ping`, `workspace_check` and `workspace_types` say the same under `prepare`. No setting is needed:
+  people are the bundle members that own memories. **It is on after the upgrade**; `enabled = false` in `[persona]` turns it
+  off, and `seogo doctor` names the types it took for people. The table can also name other types or replace the rule. See
+  [config.md](docs/config.md#persona).
+- `seogo doctor` asks for `[persona]` when bundles have members and it cannot tell whether they are people. `seogo check` and
+  `seogo doctor` warn when the server instructions are longer than some clients show.
+- **seogo 0.3.1 and earlier refuse a config with `[persona]`.** Add it only when every PC that uses the workspace is upgraded.
+  `seogo init` writes it for a workspace of personas.
+
+### A room is prepared with a card and the basics of its people
+
+- **The text of a bundle changes in a workspace with people.** It no longer has the texts of all members. It starts with a card
+  (who speaks, what to call next, how to write the name labels), then the room's document, the rules, and one line about each person
+  (label, id, `role`, `language`, `voice`). The texts of a person come with `ids`, before the agent writes as that person. A room
+  with more than 12 people shows only those who lead it (`lead_where`). Before, a large room took several parts, and its own
+  document could be missing from the first.
+- `people = "full"` in the case of a bundle sends everybody's texts as before, with the card. `layout = "plain"` keeps the text of a
+  bundle as it was, byte for byte. Workspaces without people are not affected.
+- `<!-- seogo:omit begin -->` and `<!-- seogo:omit end -->` leave a stretch of the room's document out of the answer, e.g. a list of
+  everybody. A file of `pick_docs` over 8,000 bytes is left out too. The card names both and says how to read them.
+- See [config.md](docs/config.md#the-card-of-a-room). **seogo 0.3.1 and earlier refuse a config with the new settings** (`layout`,
+  `people`, `max_basics`, `lead_where`). Add them only when every PC is upgraded. The markers are comments, which every version reads.
+
+### seogo finds who speaks
+
+- `context_bundle` takes the message as `for`: the person it calls speaks, and their texts come with the room in one call. When it
+  calls nobody, `pick_random` of the case picks somebody, else those of `lead_where` speak. A name that may be an ordinary word is
+  only suggested in the card. `pick=N` takes N members at random.
+- `have=["room:<code>"]` and `have=["<person>"]` leave out what the conversation has already. The code is on the card; when the
+  room has changed since, it comes again.
+- The card says how to look up more about a speaker. `recent_memories` can be set for a case, with tags of memories that
+  are always shown (`memories_always`) or only counted (`memories_on_demand`).
+- `warn_member_bytes`: `seogo check` and `seogo doctor` name the people whose texts are longer. The advice is one short file with what
+  speaking needs, and another file for the rest; `seogo init` and the example are written like that.
+- `seogo bundle` has `--for`, `--pick` and `--have`.
+- See [config.md](docs/config.md#who-speaks). **seogo 0.3.1 and earlier refuse a config with the new settings** (`pick_random`,
+  `recent_memories`, `memories_always`, `memories_on_demand`, `warn_member_bytes`). Add them only when every PC is upgraded.
+
+### A rule that no room gets is named
+
+- `seogo check`, `workspace_check` and `seogo doctor` warn about a section with an anchor (`{#id}`) of a type of rules when no
+  bundle has it. Before, a new rule that nobody added to a bundle never reached a room prepared with seogo, and nothing
+  said so. `not_in_bundles` of the `sections` source names the ones left out on purpose. See
+  [config.md](docs/config.md#typessources).
+
+### A wiki on two PCs
+
+- Two PCs that both write wiki pages can share them with `seogo sync` without a conflict in the wiki log and index:
+  git keeps the lines of both, and sync then puts right what a merge by lines gets wrong, in a commit of its own
+  (`wiki_commit`). The first sync adds a second block to `.gitattributes` for this. A rule you have there for one of the two
+  files stays, and seogo adds none for it. Update seogo on all PCs: 0.3.1 and older leave the block alone and merge by it
+  too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
+  and a log line can be there twice. Two equal log lines of two PCs become one.
+
+### The wiki log says when and who
+
+- A new line in the wiki log has the time and the name of who wrote: `- 2026-01-02 08:19 update [Title](path) (who)`. The time
+  follows `settings.utc_offset_hours`. That is 0 (UTC) unless you set it: in Korea set 9. Without a name there are no
+  parentheses, and a name longer than 60 characters is cut. A line of a move has the name in the same place and no longer the
+  room; the audit log has it, and whole names. Lines that are there stay as they are. After a `seogo sync` the lines need not be
+  in order of time. The log is for people and its form can change; programs read the audit log.
+- `wiki_lint` does not take lines of the log for claims.
+
+### A summary for people
+
+- New command `seogo summary`: what each room wrote in the last 24 hours (`--days`, `--date`), new and changed pages, memory
+  entries, commits, files left out and why, failed and slow writes, and whether everything is pushed. It begins with what someone
+  should look at, in English or Korean (`--lang ko`), or as JSON. See
+  [scheduling.md](docs/clients/scheduling.md#what-a-person-reads-the-next-day-seogo-summary).
+
+### A failed nightly commit stays noted
+
+- `seogo commit` and `seogo sync` note on this PC when each run began and how it ended (`.seogo/local/runs.jsonl`): the
+  error, the commits, the files left out and whether it pushed. Before, the next commit that worked removed the only note of a
+  failure. See [server-outage.md](docs/server-outage.md#the-runs-of-commit-and-sync).
+
+### From `seogo init` to a running server
+
+- `seogo init` also writes `.seogo/setup.toml` (port, start at login, the rooms that write, `[agents]`), so that
+  `seogo setup --apply` works right after it. Before, it ended with "no .seogo/setup.toml". One that is there is kept.
+- `seogo setup --apply` starts the server when `autostart` is on and none runs (Windows). Before, it came only with the next
+  login, and an agent connected until then found no server. A port that another program has is named.
+- `seogo setup` gives its plan a code, and `seogo setup --apply --plan <code>` carries out exactly that plan. An agent can so
+  show the plan in a chat and run what the person agreed to; `--yes` runs whatever the plan is by then. The plan also shows the
+  change of every `AGENTS.md` section it would replace, and the file the room tokens go to.
 
 ### `seogo sync --push` does not stop for a page that is made again
 
@@ -109,11 +220,34 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 
 ### Fixed
 
+- `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
+  arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
+- A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while
+  `seogo doctor` said that it commits daily. It now notices within a minute.
+- The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
+  `ids=[...]`, and `--people` for the command line.
+- `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
+  the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
+  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files
+  that already have such a `sha` are safe too: seogo replaces a section only when its text is one that an earlier seogo
+  shipped. A section from a newer seogo is left alone.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.
+- With `core.autocrlf=true` (Windows), a log that git had written with CRLF, e.g. in the rebase of a `seogo sync`, was committed
+  once more and then left out every time (`had uncommitted changes before seogo wrote it`): seogo added its lines with LF. It
+  now adds them with the line end of the file, and commits a log that has both. There is nothing to do.
+- With `core.autocrlf=true` (Windows), a wiki index that git had written with CRLF was written with LF by the next change of
+  any page, also when it still said the same. git then named it as changed but had nothing to commit, and `seogo sync`
+  stopped: "uncommitted changes that seogo did not write". The index, wiki pages and documents now keep the line ends they
+  have, and are not written when nothing else differs. A file that an older version left like this no longer stops a sync.
 - On Windows, a git that seogo had only half started when seogo itself was ended stayed for ever, and a program that reads the
   output of seogo to its end waited for ever. Now such a git ends with seogo. One that is at work still finishes what it does.
+- A git hook that leaves a process running, with its output open, no longer holds `seogo commit` (and the write lock) until
+  that process ends. seogo goes on 5 seconds after the last output.
+- `seogo sync` says what to do when git was ended in the middle of a rebase and left its lock: `--abort` and `--continue`,
+  which it named, both fail then.
+- On Linux and macOS, a rebase finishes when `seogo sync` itself is ended, as on Windows.
 
 ## 0.3.1 (2026-12-24)
 

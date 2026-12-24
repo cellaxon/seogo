@@ -534,7 +534,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                     upsert(g, &t.name, k, obj.clone(), Vec::new());
                 }
             }
-            SourceDef::Sections { path, levels } => {
+            SourceDef::Sections { path, levels, .. } => {
                 let full = root.join(path);
                 let text = read_text(&full)?;
                 let mut secs = Vec::new();
@@ -785,7 +785,7 @@ fn record_key(obj: &Map<String, Value>, key: &str) -> Option<String> {
 }
 
 /// `Title {#anchor}` -> (Title, anchor).
-fn section_anchor(heading: &str) -> Option<(String, String)> {
+pub fn section_anchor(heading: &str) -> Option<(String, String)> {
     let h = heading.trim_end();
     let rest = h.strip_suffix('}')?;
     let at = rest.rfind("{#")?;

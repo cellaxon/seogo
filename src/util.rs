@@ -276,9 +276,15 @@ pub(crate) fn booted() -> Option<i64> {
 
 /// Today as YYYY-MM-DD at the given UTC offset.
 pub fn today(offset_hours: i32) -> String {
+    this_minute(offset_hours)[..10].to_string()
+}
+
+/// The date and the time of day: `2026-01-02 08:19`.
+pub fn this_minute(offset_hours: i32) -> String {
     let secs = now_secs() + offset_hours as i64 * 3600;
     let (y, m, d) = civil(secs.div_euclid(86400));
-    format!("{y:04}-{m:02}-{d:02}")
+    let s = secs.rem_euclid(86400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", s / 3600, s / 60 % 60)
 }
 
 /// Current UTC time as RFC 3339 with millisecond precision.
@@ -349,6 +355,17 @@ pub fn value_str(v: &Value) -> String {
         Value::String(s) => s.clone(),
         Value::Null => String::new(),
         other => other.to_string(),
+    }
+}
+
+/// Put the items in a random order.
+pub(crate) fn shuffle<T>(items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        let mut b = [0; 8];
+        // without random numbers the order stays; nothing depends on it
+        if getrandom::fill(&mut b).is_ok() {
+            items.swap(i, (u64::from_le_bytes(b) % (i as u64 + 1)) as usize);
+        }
     }
 }
 

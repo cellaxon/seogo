@@ -614,6 +614,9 @@ fn what_is_answered_and_not_saved_is_shown_and_named() {
     let list = |names: &[&str]| json!(names.iter().map(|n| json!({"path": format!("docs/{n}")})).collect::<Vec<_>>()).to_string();
     let (before, after) = (list(&["a.svg", "gone.svg"]), list(&["a.svg", "gone.svg", "new.svg"]));
     fx.write("docs/photos.json", &before);
+    // a name in two spellings: with a combining accent, and composed
+    let (apart, composed) = ("docs/caf\u{65}\u{301}.md", "docs/caf\u{e9}.md");
+    fx.write(apart, "Coffee.\n");
     fx.write("docs/a.svg", "<svg/>");
     fx.write("docs/gone.svg", "<svg/>");
     let ws = std::sync::Arc::new(Workspace::open(fx.root(), None).unwrap());
@@ -641,6 +644,9 @@ fn what_is_answered_and_not_saved_is_shown_and_named() {
             put("docs/photos.json", Some(&before), &after),
             put("docs/new.svg", None, "<svg></svg>"),
             gone("docs/gone.svg", "<svg/>"),
+            gone(apart, "Coffee.\n"),
+            put(composed, None, "Coffee note.\n"),
+            put("docs/.env", None, "note for nobody\n"),
             gone("docs/old.md", "An old note.\n"),
             FileOp::Line { path: "docs/log.md".into(), line: "two notes".into(), replace: Vec::new() },
         ],
@@ -652,13 +658,18 @@ fn what_is_answered_and_not_saved_is_shown_and_named() {
     let v = raw("wiki/pages/alpha.md").unwrap();
     assert!(v["files"][0]["text"].as_str().unwrap().contains("A new note.") && !fx.read("wiki/pages/alpha.md").contains("A new note."), "{v}");
     assert!(v["files"][0]["unsaved"] == true && v["files"][0]["modified"].is_string(), "{v}");
-    assert!(v["unsaved_note"].as_str().unwrap().contains("workspace_flush"), "{v}");
+    assert!(v["unsaved_note"].as_str().unwrap().contains("do not write them again"), "{v}");
     assert!(raw("wiki/index.md").unwrap()["files"][0]["text"].as_str().unwrap().contains("(pages/delta-plan.md)"));
     assert!(raw("docs/guide.md").unwrap().get("unsaved_note").is_none());
     for old in ["docs/old.md", "wiki/pages/beta.md"] {
         assert!(fx.root().join(old).is_file());
         assert_eq!(raw(old).unwrap_err().code(), "not_found", "{old}");
     }
+    assert!(raw(composed).unwrap()["files"][0]["text"].as_str().unwrap().contains("Coffee note."));
+    assert_eq!(raw(apart).unwrap_err().code(), "not_found");
+    // a closed file stays closed, also while it waits
+    assert_eq!(raw("docs/.env").unwrap_err().code(), "forbidden_path");
+    assert!(!seen(&ws).2.to_string().contains(".env"));
     if cfg!(windows) {
         assert_eq!(raw("docs/OLD.md").unwrap_err().code(), "not_found");
         assert_eq!(raw("Wiki/Pages/ALPHA.md").unwrap()["files"][0]["unsaved"], true);

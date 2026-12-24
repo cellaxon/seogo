@@ -145,7 +145,8 @@ impl Waiting {
 }
 
 /// Add a line to a text file, which may lack its last line break, after
-/// changing the lines in `replace`: (as they are, as they are to be).
+/// changing the lines in `replace`: (as they are, as they are to be). It ends as
+/// the last one of the file does.
 pub fn add_line(text: &mut Vec<u8>, line: &str, replace: &[(String, String)]) {
     if !replace.is_empty() {
         let mut new = Vec::with_capacity(text.len());
@@ -157,9 +158,33 @@ pub fn add_line(text: &mut Vec<u8>, line: &str, replace: &[(String, String)]) {
         }
         *text = new;
     }
+    let end = crate::txn::line_end(text);
     if text.last().is_some_and(|b| *b != b'\n') {
-        text.push(b'\n');
+        text.extend(end.as_bytes());
     }
-    text.extend(line.as_bytes());
-    text.push(b'\n');
+    text.extend(line.replace('\n', end).as_bytes());
+    text.extend(end.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::add_line;
+
+    #[test]
+    fn a_line_ends_like_the_last_one_of_the_file() {
+        for (before, line, after) in [
+            ("", "x", "x\n"),
+            ("a", "x", "a\nx\n"),
+            ("a\n", "x", "a\nx\n"),
+            ("a\r\n", "x", "a\r\nx\r\n"),
+            ("a\r\nb", "x", "a\r\nb\r\nx\r\n"),
+            ("a\r\nb\n", "x", "a\r\nb\nx\n"),
+            // two writes began the file, and a checkout wrote it anew in between
+            ("a\r\n", "x\n\ny", "a\r\nx\r\n\r\ny\r\n"),
+        ] {
+            let mut text = before.as_bytes().to_vec();
+            add_line(&mut text, line, &[]);
+            assert_eq!(String::from_utf8(text).unwrap(), after, "{before:?}");
+        }
+    }
 }

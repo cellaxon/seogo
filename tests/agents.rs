@@ -116,6 +116,7 @@ fn docs_and_adapters_use_current_tool_names() {
     for d in ["docs", "adapters", "examples"] {
         md_files(&repo().join(d), &mut files);
     }
+    md_files(&repo().join("locales"), &mut files);
     if repo().join("README.ko.md").is_file() {
         files.push(repo().join("README.ko.md"));
     }
@@ -166,15 +167,65 @@ fn a_new_file_is_the_whole_template() {
     assert!(again.sections.iter().all(|s| matches!(s.status, Status::Current | Status::Values)), "{:?}", again.sections);
 }
 
-/// A file as an older seogo wrote it: one section with older text.
+/// A file as an older seogo wrote it: one section with the text of a release.
 fn older(text: &str, id: &str) -> String {
+    let (v, file) = match id {
+        "tools" => (3, include_str!("fixtures/agents/tools.v3.md")),
+        "outage" => (2, include_str!("fixtures/agents/outage.v2.md")),
+        _ => panic!("no older text of {id}"),
+    };
+    let old = file.replace("\r\n", "\n").trim_end().to_string();
     let doc = Doc::parse(text).unwrap();
     let s = doc.section(id).unwrap();
-    let old_body = s.body.replace("seogo", "seogo (old)");
-    let old_sha = agents::sha(&old_body);
     let begin = format!("<!-- seogo:agents begin id={id} v={} sha={} -->", s.v, s.sha.clone().unwrap());
-    let old_begin = format!("<!-- seogo:agents begin id={id} v={} sha={old_sha} -->", s.v.saturating_sub(1).max(1));
-    text.replace(&begin, &old_begin).replace(&s.body, &old_body)
+    let old_begin = format!("<!-- seogo:agents begin id={id} v={v} sha={} -->", agents::sha(&old));
+    text.replace(&begin, &old_begin).replace(&s.body, &old)
+}
+
+/// Every version before the one of the template is in the list, once.
+#[test]
+fn the_sections_of_earlier_releases_are_known() {
+    let mut want: Vec<(String, u32)> = agents::template().sections().flat_map(|s| (1..s.v).map(|v| (s.id.clone(), v)).collect::<Vec<_>>()).collect();
+    let mut have: Vec<(String, u32)> = agents::SHIPPED.iter().map(|(id, v, _)| (id.to_string(), *v)).collect();
+    want.sort();
+    have.sort();
+    assert_eq!(have, want, "a template section got a new `v`: add the version it had, with its line of template.lock, to agents::SHIPPED");
+}
+
+/// seogo up to 0.3.1 gave an edited section a sha that fits its text.
+#[test]
+fn an_edited_section_with_a_fitting_sha_is_still_an_edit() {
+    let edit = |text: &str, id: &str, from: &str, to: &str| {
+        let doc = Doc::parse(text).unwrap();
+        let s = doc.section(id).unwrap();
+        assert!(s.body.contains(from), "{id}");
+        let body = s.body.replace(from, to);
+        text.replace(&s.body, &body).replace(s.sha.as_ref().unwrap(), &agents::sha(&body))
+    };
+    let fresh = agents::render_template();
+    for text in [
+        // the version is the one of the template
+        edit(&fresh, "memory", "Write facts, not guesses.", "Write facts."),
+        // an older one
+        edit(&older(&fresh, "outage"), "outage", "seogo", "our seogo"),
+    ] {
+        let p = agents::plan_text(Some(&text)).unwrap();
+        assert_eq!((p.count(Status::Modified), p.count(Status::Outdated)), (1, 0), "{:?}", p.sections);
+        assert!(p.new_text.is_none(), "nothing to write");
+    }
+}
+
+/// Two PCs with different versions do not replace each other's text.
+#[test]
+fn a_section_of_a_newer_seogo_is_left_alone() {
+    let fresh = agents::render_template();
+    let text = fresh.replace("begin id=memory v=1 ", "begin id=memory v=99 ");
+    assert_ne!(text, fresh);
+    for text in [text.clone(), text.replace("Write facts, not guesses.", "Write facts.")] {
+        let p = agents::plan_text(Some(&text)).unwrap();
+        assert_eq!(p.count(Status::Newer), 1, "{:?}", p.sections);
+        assert!(p.new_text.is_none());
+    }
 }
 
 #[test]
@@ -191,6 +242,7 @@ fn untouched_old_sections_are_replaced_and_edited_ones_only_shown() {
     let p = agents::plan_text(Some(&text)).unwrap();
     let st = |id: &str| p.sections.iter().find(|s| s.id == id).unwrap().clone();
     assert_eq!(st("tools").status, Status::Outdated);
+    assert!(st("tools").diff.as_ref().is_some_and(|d| !d.is_empty()), "the plan shows what will change");
     assert_eq!(st("memory").status, Status::Modified);
     assert!(st("memory").diff.unwrap().contains("+- Never delete. A wrong entry"));
     assert_eq!(st("values").status, Status::Values);
@@ -226,6 +278,45 @@ fn sections_are_added_to_an_existing_file_without_touching_it() {
     let edited = web.replace("Write facts, not guesses.", "Write facts.");
     let p = agents::plan_text(Some(&edited)).unwrap();
     assert_eq!(p.sections.iter().find(|s| s.id == "memory").unwrap().status, Status::Modified);
+}
+
+/// A file with both kinds of line ends, a byte order mark and no newline at
+/// its end: only the section that seogo replaces changes.
+#[test]
+fn everything_outside_a_replaced_section_keeps_its_bytes() {
+    let old = older(&agents::render_template(), "tools");
+    let begin = old.find("<!-- seogo:agents begin id=tools").unwrap();
+    let end = old.find("<!-- seogo:agents end id=tools -->\n").unwrap() + "<!-- seogo:agents end id=tools -->\n".len();
+    // CRLF before the section, LF in it and after it, but for one line
+    let before = format!("\u{feff}{}", old[..begin].replace('\n', "\r\n"));
+    let after = format!("{}\nOurs, one line.\r\nAnother.  \nno newline", &old[end..]);
+    let out = agents::plan_text(Some(&format!("{before}{}{after}", &old[begin..end]))).unwrap().new_text.unwrap();
+    assert!(out.starts_with(&before) && out.ends_with(&after), "{out:?}");
+    let tools = &out[before.len()..out.len() - after.len()];
+    assert!(agents::render_template().contains(tools) && tools.contains("id=tools"), "{tools:?}");
+    // a missing section after a last line without a newline
+    let out = agents::plan_text(Some("a\nb\r\nc")).unwrap().new_text.unwrap();
+    assert!(out.starts_with("a\nb\r\nc\r\n\r\n<!-- seogo:agents begin id=values"), "{out:?}");
+    // one after a section whose end marker has no newline
+    let first = agents::render_template();
+    let first = &first[first.find("<!-- seogo:agents begin id=values").unwrap()..];
+    let first = &first[..first.find("<!-- seogo:agents end id=values -->").unwrap() + "<!-- seogo:agents end id=values -->".len()];
+    let out = agents::plan_text(Some(first)).unwrap().new_text.unwrap();
+    assert!(out.starts_with(&format!("{first}\n\n<!-- seogo:agents begin id=room-prep")), "{out}");
+}
+
+/// A section copied without a sha and edited has no sha that fits: when
+/// another section changes, seogo must not give it one, or the next version
+/// takes the edited text for its own and replaces it.
+#[test]
+fn an_edited_section_without_a_sha_stays_an_edited_one() {
+    let edited = agents::TEMPLATE.replace("\r\n", "\n").replace("Write facts, not guesses.", "Write facts.");
+    let out = agents::plan_text(Some(&edited)).unwrap().new_text.unwrap();
+    let doc = Doc::parse(&out).unwrap();
+    assert_eq!(doc.section("memory").unwrap().sha, None);
+    assert!(doc.section("tools").unwrap().sha.is_some(), "the unedited ones get theirs");
+    let again = agents::plan_text(Some(&out)).unwrap();
+    assert_eq!(again.sections.iter().find(|s| s.id == "memory").unwrap().status, Status::Modified);
 }
 
 #[test]
