@@ -211,6 +211,15 @@ enum Cmd {
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
         format: String,
     },
+    /// How to set the workspace up, step by step, as an agent reads it (tool
+    /// `workspace_guide`): without a topic what comes next. Only reads.
+    Guide {
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::TOPICS))]
+        topic: Option<String>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
+        lang: Option<String>,
+    },
     /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
         /// Carry the plan out (asks for confirmation unless --yes).
@@ -690,6 +699,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
+        Cmd::Guide { topic, lang } => {
+            print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
+            Ok(0)
+        }
         Cmd::Setup { apply, yes, plan: code, recheck } => {
             let ws = workspace()?;
             if let Some(code) = code {
@@ -709,7 +722,12 @@ fn run(cli: Cli) -> Result<i32, String> {
                         "show the plan to the person who owns this PC, then pass --plan with its code",
                     )?
                 });
-            let r = if go { seogo::setup::setup_with(&ws, true, recheck)? } else { plan };
+            let r = match plan["plan"].as_str() {
+                // on the terminal the person agreed to the plan that was shown, not to what the files say by now
+                Some(code) if go && !yes => seogo::setup::apply_plan(&ws, recheck, code)?,
+                _ if go => seogo::setup::setup_with(&ws, true, recheck)?,
+                _ => plan,
+            };
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }

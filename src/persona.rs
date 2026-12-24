@@ -68,9 +68,12 @@ fn member_types_of(cfg: &Config, bundles: &[BundleDef]) -> BTreeSet<String> {
 /// that own memories (either alone may be products, topics or pages). Empty
 /// when there are none or `[persona]` is off.
 pub fn types(cfg: &Config) -> Vec<String> {
-    if !cfg.persona.enabled {
-        return Vec::new();
-    }
+    if cfg.persona.enabled { people_types(cfg) } else { Vec::new() }
+}
+
+/// The types that hold people, also when `[persona]` is off: that only stops
+/// agents from answering as them.
+pub fn people_types(cfg: &Config) -> Vec<String> {
     if !cfg.persona.types.is_empty() {
         return cfg.persona.types.clone();
     }
@@ -144,9 +147,13 @@ fn is_room(cfg: &Config, types: &[String], b: &BundleDef) -> bool {
 }
 
 /// The bundles to prepare a room with: no other bundle wraps them.
-fn bundles(cfg: &Config) -> Vec<&BundleDef> {
-    let types = types(cfg);
-    cfg.bundles.iter().filter(|b| !cfg.bundles.iter().any(|o| o.wrap.as_ref() == Some(&b.name)) && is_room(cfg, &types, b)).collect()
+pub(crate) fn bundles(cfg: &Config) -> Vec<&BundleDef> {
+    bundles_of(cfg, &types(cfg))
+}
+
+/// The bundles to call for a room whose members are of one of these types.
+pub(crate) fn bundles_of<'a>(cfg: &'a Config, types: &[String]) -> Vec<&'a BundleDef> {
+    cfg.bundles.iter().filter(|b| !cfg.bundles.iter().any(|o| o.wrap.as_ref() == Some(&b.name)) && is_room(cfg, types, b)).collect()
 }
 
 /// `name="session"`, or the choice when there are several.
