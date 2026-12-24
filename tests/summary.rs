@@ -29,12 +29,12 @@ fn last(fx: &common::Fx, days: u32) -> Value {
     summary::collect(&fx.ws, summary::period(None, Some(days), 0, util::now_secs()).unwrap()).unwrap()
 }
 
-fn ago(secs: i64) -> String {
-    util::rfc3339((util::now_secs() - secs) * 1000)
+fn ago(secs: u64) -> String {
+    util::rfc3339_of(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))
 }
 
 /// A commit that began then; without an end it was stopped, or still runs.
-fn began(fx: &common::Fx, secs_ago: i64, ended: bool) {
+fn began(fx: &common::Fx, secs_ago: u64, ended: bool) {
     let (id, time) = (format!("r{secs_ago}"), ago(secs_ago));
     let note = |state: &str| json!({"id": id, "time": time, "cmd": "commit", "state": state, "ok": if ended { json!(true) } else { Value::Null }});
     txn::append_audit(fx.root(), ".seogo/local/runs.jsonl", &note("start")).unwrap();
