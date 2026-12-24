@@ -65,7 +65,7 @@ seogo --workspace <folder> status                  # per workspace: pid, port
 ```
 
 Write down the task names (`seogo-<folder>-<hash>`; the daily commit task
-`seogo-commit-<folder>`, if any, is not a server and needs no restart) and
+`seogo-commit-<folder>`, since 0.4.1 also with a hash, if any, is not a server and needs no restart) and
 the port of each workspace. Pick a quiet moment: the restart cuts every room
 of that workspace off for a few seconds.
 

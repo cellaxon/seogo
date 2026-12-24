@@ -11,6 +11,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo commit` left out what seogo wrote into a file with both kinds of line end (LF and CRLF), every time again, although a person had committed
   the file and git called it clean (with `core.autocrlf = true`, the default of Git for Windows). The audit log notes one more hash for such a
   file (`before_lf`). What was written before this version is taken once the file is committed by hand.
+- With `[schedule] runner = "os"` on Windows the task of the daily commit had only the folder's name (`seogo-commit-<folder>`), so a second
+  workspace in a folder of the same name got none, and `seogo setup` called it set up. The name now ends with a hash of the path, like the
+  task of the server. A task with the old name counts for the workspace it commits and is not made twice. **Change to make:** run
+  `seogo setup --apply` once on each PC with such a task; until then `seogo doctor` says `schedule` is not confirmed.
 
 ## Unreleased (0.4.0)
 
