@@ -467,7 +467,7 @@ fn add_room(fx: &Fx, id: &str, name: &str) {
     // the first person is there too
     let p = fx.ws.root.join("people.jsonl");
     let people = std::fs::read_to_string(&p).unwrap();
-    let text = people.replace("[\"01\"]", &format!("[\"01\",\"{id}\"]"));
+    let text = people.replace("[\"01\"", &format!("[\"01\",\"{id}\""));
     assert_ne!(people, text, "{people}");
     std::fs::write(&p, text).unwrap();
 }
@@ -500,10 +500,38 @@ fn a_chat_is_opened_for_a_room_once() {
         assert_eq!(status(&fx.step(&v, step)), "ok", "{v}");
     }
     // somebody opened it with nearly the name
-    fx.client.chats.borrow_mut().last_mut().unwrap().0 = "design ".into();
+    fx.client.chats.borrow_mut().last_mut().unwrap().0 = "Desgn".into();
     let v = fx.setup(Go::Apply, &open("Design")).unwrap();
     assert_eq!((status(&fx.step(&v, "chat Design")), fx.client.ran.borrow().len()), ("manual", 1), "{v}");
     assert!(fx.setup(Go::Plan, &open("Nowhere")).unwrap_err().contains("Home, Design"));
+    // what finds the room is one of its names, as doctor sees it
+    for title in ["02", "design "] {
+        fx.client.chats.borrow_mut().last_mut().unwrap().0 = title.into();
+        let v = fx.setup(Go::Apply, &open("Design")).unwrap();
+        assert_eq!(status(&fx.step(&v, "chat Design")), "ok", "{v}");
+    }
+}
+
+/// The chat of another room is no misspelled one, however near its name is.
+#[test]
+fn rooms_with_nearly_the_same_name_each_get_a_chat() {
+    let fx = Fx::new(&["Helper"]);
+    let rooms = ["Team 1", "Team 2", "Designs", "Design"];
+    for (i, name) in rooms.iter().enumerate() {
+        add_room(&fx, &format!("0{}", i + 2), name);
+    }
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    for name in rooms {
+        let v = fx.setup(Go::Apply, &Ask { open_chat: Some(name.into()), ..Ask::default() }).unwrap();
+        assert_eq!(status(&fx.step(&v, &format!("chat {name}"))), "done", "{v}");
+    }
+    assert_eq!(fx.client.chats.borrow().iter().map(|c| c.0.clone()).collect::<Vec<_>>(), rooms);
+    // a chat of no room, with another number: nothing to correct
+    fx.client.chats.borrow_mut().push(("Team 3".into(), false, false));
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), &run));
+    let chats: Vec<&Value> = v["items"].as_array().unwrap().iter().filter(|i| i["check"].as_str().unwrap().ends_with(" chats")).collect();
+    assert!(chats.len() == 1 && chats[0]["status"] == "info" && chats[0]["detail"].as_str().unwrap().contains("belong to no room"), "{chats:?}");
 }
 
 /// What doctor says about a connection, and that it changes nothing.

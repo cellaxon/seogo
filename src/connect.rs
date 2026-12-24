@@ -828,8 +828,12 @@ fn letters(s: &str) -> Vec<char> {
 }
 
 /// Whether two names differ only in how they are written, or in one letter.
+/// (Not in a digit: "Team 1" and "Team 2" are two names.)
 fn alike(a: &str, b: &str) -> bool {
     let (a, b) = (letters(a), letters(b));
+    if !a.iter().filter(|c| c.is_numeric()).eq(b.iter().filter(|c| c.is_numeric())) {
+        return false;
+    }
     if a == b {
         return !a.is_empty();
     }
@@ -841,6 +845,12 @@ fn alike(a: &str, b: &str) -> bool {
     let same = short.iter().zip(long.iter()).take_while(|(x, y)| x == y).count();
     let rest = &long[same + 1..];
     if short.len() == long.len() { short[same + 1..] == *rest } else { short[same..] == *rest }
+}
+
+/// The room a chat with this title belongs to, by its name, id or another name of it.
+fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Option<String> {
+    let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
+    crate::bundle::resolve_exact(g, title, &types).ok().map(|i| g.nodes[i].id.clone())
 }
 
 /// Open a chat for a room, unless there is one. The title comes from the room.
@@ -862,9 +872,10 @@ fn open_chat(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adap
             return Ok(());
         }
     };
-    if there.iter().any(|x| !x.main && x.title == title) {
-        out.say(step, "ok", "a chat with this title is open");
-    } else if let Some(x) = there.iter().find(|x| !x.main && alike(&x.title, &title)) {
+    let others: Vec<(&Chat, Option<String>)> = there.iter().filter(|x| !x.main).map(|x| (x, room_of(cfg, &s.graph, &x.title))).collect();
+    if let Some((x, _)) = others.iter().find(|(x, r)| x.title == title || r.as_ref() == Some(&id)) {
+        out.say(step, "ok", format!("the chat {:?} of this room is open", x.title));
+    } else if let Some((x, _)) = others.iter().find(|(x, r)| r.is_none() && alike(&x.title, &title)) {
         out.say(step, "manual", format!("a chat {:?} is open; if it is meant for this room, give it the title {title:?}. Nothing was opened", x.title));
     } else {
         let hello = fill(texts(a, c).hello, &[("room", &title)]);
@@ -930,13 +941,11 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
 fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], items: &mut Vec<Value>) {
     let Ok(s) = ws.snapshot() else { return };
     let rooms = persona::rooms(cfg, &s.graph);
-    let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
-    let room_of = |title: &str| crate::bundle::resolve_exact(&s.graph, title, &types).ok().map(|i| s.graph.nodes[i].id.clone());
     let check = format!("{} {} chats", c.client, c.target);
     let mut found: std::collections::BTreeSet<String> = c.home_room.iter().cloned().collect();
     let (mut wrong, mut none) = (Vec::new(), 0);
     for x in chats.iter().filter(|x| !x.main) {
-        if let Some(id) = room_of(&x.title) {
+        if let Some(id) = room_of(cfg, &s.graph, &x.title) {
             found.insert(id);
         } else if let Some(r) = rooms.iter().find(|r| alike(&x.title, &util::value_str(&r["label"]))) {
             wrong.push(format!("{:?} is not the name of the room {:?}", x.title, util::value_str(&r["label"])));
