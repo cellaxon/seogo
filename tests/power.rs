@@ -11,7 +11,7 @@
 //! ```text
 //! cargo test --test power -- --ignored --nocapture
 //! SEOGO_POWER_STATES=2000 SEOGO_POWER_SEED=1 SEOGO_POWER_DIR=/work
-//! SEOGO_POWER_ONLY=1 SEOGO_POWER_KEEP=<folder for the disks that came out wrong>
+//! SEOGO_POWER_ONE_DISK=1 SEOGO_POWER_ONLY=1 SEOGO_POWER_KEEP=<folder for the disks that came out wrong>
 //! ```
 //!
 //! This is a model. A real disk may do worse (say that it flushed and not do
@@ -284,6 +284,12 @@ fn apply(names: &mut Names, n: &Name) {
     }
 }
 
+/// The disk a path is on: the workspace and the state of the PC (the accept log)
+/// are on two, which knows less of what is safe, or on one (`SEOGO_POWER_ONE_DISK`).
+fn volume(root: &str, path: &str) -> bool {
+    std::env::var_os("SEOGO_POWER_ONE_DISK").is_none() && path.starts_with(&format!("{root}/ws"))
+}
+
 struct Disk {
     model: Model,
     without: Without,
@@ -379,11 +385,11 @@ impl Disk {
                 t.safe = t.with(t.open.len(), None);
                 t.open.clear();
                 if self.model == Model::Ntfs {
-                    let volume = |p: &str| p.starts_with(&format!("{}/ws", self.root));
-                    let mine = volume(&path);
+                    let root = self.root.clone();
+                    let mine = volume(&root, &path);
                     for c in &mut self.changes {
                         let (Name::New(p, _) | Name::Folder(p) | Name::Gone(p) | Name::Renamed(p, _)) = &c.name;
-                        c.safe |= volume(p) == mine;
+                        c.safe |= volume(&root, p) == mine;
                     }
                 }
             }
@@ -496,7 +502,7 @@ impl Disk {
             let (Name::New(p, _) | Name::Folder(p) | Name::Gone(p) | Name::Renamed(p, _)) = &c.name;
             let group = match self.model {
                 Model::Posix => folder_of(p).to_string(),
-                Model::Ntfs => p.starts_with(&format!("{}/ws", self.root)).to_string(),
+                Model::Ntfs => volume(&self.root, p).to_string(),
             };
             let left = keep.entry(group).or_insert_with(|| if rng.chance(30) { usize::MAX } else { rng.below(6) as usize });
             let in_time = c.safe
@@ -549,7 +555,7 @@ fn record(seed: u64, dir: &Path, model: Model) -> Record {
     std::fs::create_dir(dir).unwrap();
     let w = World::new(None);
     let root = w.fx.dir.path().to_path_buf();
-    let before = Before { people: w.fx.read("people.jsonl").lines().count() };
+    let before = Before { people: w.fx.read("people.jsonl").lines().count(), ..Default::default() };
     // what clients bring with them is not seogo's to flush
     for n in 0..4000 {
         w.fx.write(&format!("inbox/mk{n:05}z.txt"), &format!("mk{n:05}z"));

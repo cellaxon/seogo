@@ -70,7 +70,7 @@ pub fn files(root: &Path) -> BTreeMap<String, String> {
     v.into_iter()
         .map(|p| (p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"), p))
         // (a lock of another process cannot be read)
-        .filter(|(rel, _)| ![".seogo/", "inbox/", "memories/.locks/"].iter().any(|d| rel.starts_with(d)))
+        .filter(|(rel, _)| ![".seogo/", ".git/", "inbox/", "memories/.locks/"].iter().any(|d| rel.starts_with(d)))
         .map(|(rel, p)| (rel, String::from_utf8_lossy(&std::fs::read(p).unwrap()).into_owned()))
         .collect()
 }
@@ -84,7 +84,8 @@ fn audit(root: &Path, bad: &mut Vec<String>) -> Vec<Value> {
         match serde_json::from_str::<Value>(l) {
             // everything of this transaction so far; its number is used again never
             Ok(v) if v["rolled_back"] == true => out.retain(|e| e["txn"] != v["txn"]),
-            Ok(v) if v["tool"].is_string() => out.push(v),
+            // (what a sync brought and put right is no write)
+            Ok(v) if v["tool"].is_string() && v["tool"] != "sync" => out.push(v),
             Ok(_) => {}
             // cut by a kill while it was written: then the write was not made
             Err(_) if l.starts_with('{') && !l.ends_with('}') => {}
@@ -114,9 +115,14 @@ fn sha(text: &str) -> String {
 }
 
 /// Lines of the workspace's lists before the first write.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct Before {
     pub people: usize,
+    /// Pages of another PC that `seogo sync` brought, with a line in the log each
+    /// ([`super::other_pc`]).
+    pub others: usize,
+    /// git may have written the files again, with other line ends.
+    pub synced: bool,
 }
 
 /// Compare. Everything has to be saved, and no seogo may run.
@@ -239,7 +245,7 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
     for (name, have, want) in [
         ("people.jsonl", people.len(), before.people + of("node_") + by_hand),
         ("resources.jsonl", resources.len(), of("resource_")),
-        ("wiki/log.md", log.len(), of("wiki_")),
+        ("wiki/log.md", log.len(), of("wiki_") + before.others),
     ] {
         if have != want {
             bad.push(format!("LINES {name}: {have}, {want} expected"));
@@ -292,7 +298,7 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
     let theirs: BTreeSet<&str> = ledger.edits.iter().map(|e| e.path.as_str()).collect();
     for (p, after) in last {
         let now = files.get(p).map(|t| sha(t));
-        if now.as_deref() != after.as_str() && !theirs.contains(p) && p != "wiki/index.md" {
+        if !before.synced && now.as_deref() != after.as_str() && !theirs.contains(p) && p != "wiki/index.md" {
             bad.push(format!("FILE {p} is not what the last write left"));
         }
     }

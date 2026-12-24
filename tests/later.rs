@@ -320,6 +320,29 @@ fn a_command_that_cannot_look_says_nothing_about_an_earlier_try() {
     assert_eq!((code, &v["repeated"], on_disk(&fx).len()), (0, &json!(true), 1), "{v}");
 }
 
+/// The same when the 5 seconds of the request are over while the next server still
+/// saves what the last one left (here on a slow disk).
+#[test]
+fn a_server_that_did_not_look_yet_says_nothing_about_an_earlier_try() {
+    let fx = early();
+    let (s, _) = serve(&fx);
+    let args = hr(&fx, json!({"id": "0001", "text": "Tea at four.", "date": "2026-01-05"}));
+    let again = || call(&fx, "memory_add", &args, &["--request-id", "tea-request-1"]);
+    assert_eq!(again().0, 0);
+    drop(s);
+    let (s, _) = while_taken(&fx, || running::serve_as(&fx, "state", |c| c.env("SEOGO_TEST_SLOW", "3000").spawn().unwrap()));
+    let (code, v, _) = again();
+    let e = &v["error"];
+    assert_eq!((code, &e["code"]), (1, &json!("not_accepted")), "{v}");
+    let said = format!("{} {}", e["message"], e["hint"]);
+    // (a server that was itself too slow to get the log says that instead)
+    let why = ["could not start within", "does not have the log"].iter().any(|w| said.contains(w));
+    assert!(why && !said.contains("will not be written later") && said.contains("same request_id"), "{said}");
+    drop(s);
+    let (code, v, _) = again();
+    assert_eq!((code, &v["repeated"], on_disk(&fx).len()), (0, &json!(true), 1), "{v}");
+}
+
 /// To look at what was kept aside nothing has to be saved first.
 #[test]
 fn kept_writes_are_listed_while_nothing_can_be_saved() {

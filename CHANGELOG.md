@@ -19,7 +19,7 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - When someone else changed a wiki page meanwhile, changes of different lines are put together, a few seconds after the change. For the same lines their file stays,
   and seogo's text is kept aside until the new tool `write_resolve` (listed only with this setting or when there is one) settles it.
   The local config's `[hooks] on_conflict` can tell somebody.
-- Big files, files that are no text, and purges are answered when they are saved: `status` says `accepted` or `saved`
+- Big files, files that are no text, purges and a change of the keeper are answered when they are saved: `status` says `accepted` or `saved`
   ([the table](docs/write-guarantees.md#writes-that-are-answered-first)).
 - A file that another program has open delays only its own writes. They are saved about 2 seconds after it is closed;
   `seogo flush` and `seogo doctor` name the file meanwhile.
@@ -31,7 +31,7 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   Until then `/health` and `seogo doctor` say `starting`.
 - `seogo flush`, `commit` and `sync` wait for as long as saving gets on, also when one transaction takes minutes on a hard disk, and say
   once a minute how much is left.
-- `seogo summary` says how many answered writes wait, and lists under what to look at those that should be saved by now and those that were
+- `seogo summary` counts an answered write on the day of its answer, says how many wait, and lists under what to look at those that should be saved by now and those that were
   kept aside. The wiki log has the time of the answer, not of the saving.
 - On Linux and macOS saving flushes each folder once for a whole batch, not once for each file: ten new pages take 33 flushes to disk instead of 81 (counted on Linux; nothing was measured or tested on macOS).
 - `seogo call write_resolve` without `keep` only looks, so it saves nothing first.
@@ -51,6 +51,27 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   answer as before, in the same order and without these fields.
 - **A script that takes an empty answer to mean "not known"** should look at `similar` too.
 - A search without an exact match takes longer, about 0.1 seconds with 10,000 entries.
+
+### A first person
+
+- `seogo init` puts a first person (Seorangi, a librarian cat), a first room and a few rules into a folder that has no people,
+  in English or Korean, when you want them. New people and rooms can then be made with the write tools. In an empty folder
+  `personas` is now the proposed answer to "What is this folder?".
+- The questions of `seogo init` can be answered with options (`--preset`, `--starter`, `--lang`, `--access`, `--personal`, `--rooms`,
+  `--confirm`, `--memory`, `--port`). A script that pipes answers into `seogo init` for `personas` meets new questions, the
+  language, the first person and personal details: use the options instead. An unknown layout or memory backend is now an error.
+- `seogo init` asks what people do when they are asked something about themselves that is not written down: decide and remember
+  it, ask you, or say that they do not know. The answer is a rule for every room (`rules/personal`). See
+  [config.md](docs/config.md#persona).
+- `seogo init` asks again after a wrong answer, writes the time zone of the PC into `utc_offset_hours` (it was 0), and with
+  `--rooms` lets the first room write too.
+- Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
+- `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
+
+### Memories without an owner
+
+- `seogo check`, `workspace_check` and `seogo doctor` warn about active memories whose owner is not there any more, e.g. because
+  its id was changed, and say how to get them back. Before, they were missing from every bundle and nothing said so.
 
 ### Push what was shown
 
@@ -91,8 +112,15 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 ### Setting up in a conversation
 
 - New tool `workspace_guide` and command `seogo guide`: the steps an agent follows to set the workspace up together with the
-  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
-  `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
+  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `about`,
+  `daily`, `where`, `check`, `connect`, `person`, `room`, `members`, `rules`, `memory`, `personal`, `keeper`, `care`, `nightly`
+  and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
+
+### A world that everybody shares
+
+- [config.md](docs/config.md#a-world) shows how the people of a workspace share a background: a company, a school or a village you
+  made up, and who the user is there. Its facts are memories, and a rule says when to read and write them, so an agent that makes
+  up where somebody lives looks first. No new setting and no new tool; `examples/team` has one.
 
 ### Agents answer as the people of the workspace
 
@@ -120,6 +148,22 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   everybody. A file of `pick_docs` over 8,000 bytes is left out too. The card names both and says how to read them.
 - See [config.md](docs/config.md#the-card-of-a-room). **seogo 0.3.1 and earlier refuse a config with the new settings** (`layout`,
   `people`, `max_basics`, `lead_where`). Add them only when every PC is upgraded. The markers are comments, which every version reads.
+
+### A keeper of the workspace
+
+- `[persona] keeper` names the person who answers questions about the workspace and changes it for the user. The card of the
+  rooms with `keeper = true` in their case says who it is. `seogo doctor` says when the person is missing, resting or gone;
+  the one who leads the room does it until then. See [config.md](docs/config.md#the-keeper).
+- New tool `workspace_keeper` hands the job over. It is the only tool that writes `seogo.toml`, and only this value. It needs a
+  role with the new group `workspace`; without one it is not listed. The keeper cannot be ended before somebody took over.
+
+### A room says who leads it and which rules it follows
+
+- `lead_from` and `rules_from` in `[[bundles.cases]]` name a field of the room, so that each room has its own values without a
+  case of its own. `seogo check` warns about names that are not there. See
+  [config.md](docs/config.md#what-a-room-says-itself).
+- A closed room is not in the `rooms` of `workspace_types` any more, and `seogo check` does not render the bundles of what was
+  ended.
 
 ### seogo finds who speaks
 
@@ -220,6 +264,9 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 
 ### Fixed
 
+- `seogo commit`, also the nightly one, reads the files it commits and no longer every file of the repository. In a
+  repository with many or large files on a busy hard disk that took longer than the 300 seconds a git command may run,
+  so nothing was committed.
 - `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
   arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while
@@ -248,6 +295,10 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - `seogo sync` says what to do when git was ended in the middle of a rebase and left its lock: `--abort` and `--continue`,
   which it named, both fail then.
 - On Linux and macOS, a rebase finishes when `seogo sync` itself is ended, as on Windows.
+- A request that was sent again with its `request_id` and could not start within 5 seconds was told that it "will not be written later", also when
+  nobody had looked yet whether the first try counts. Now it says so only when that is known.
+- A write or read that came while `seogo sync` put files away for a moment could fail with "cannot find the file" of a page it had nothing to
+  do with. The folders are read once more then.
 
 ## 0.3.1 (2026-12-24)
 

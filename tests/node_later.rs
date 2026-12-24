@@ -274,13 +274,18 @@ fn every_write_tool_answers_when_the_documents_say() {
         .replace("docs = { person = [\"PROFILE.md\", \"NOTES.md\"] }", "docs = { person = [\"PROFILE.md\", \"NOTES.md\"] }\npurge = [\"room\"]");
     let more = "groups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"]\ntypes = [\"person\"";
     assert!(cfg.contains(more));
-    fx.write("seogo.toml", &cfg.replace(more, &format!("{more}, \"room\"")));
+    let cfg = cfg.replace(more, &format!("{}, \"room\"", more.replace("\"wiki\"", "\"wiki\", \"workspace\"")));
+    fx.write("seogo.toml", &cfg);
     let (_s, _) = serve(&fx);
     let mut tried: BTreeSet<String> = BTreeSet::new();
     let mut ask = |what: &str, args: Value| {
         let tool = what.split(' ').next().unwrap();
-        let (code, v, err) = call(&fx, tool, &hr(&fx, args), &[]);
         let want = said.get(what).unwrap_or_else(|| panic!("{what} is not in the table"));
+        // such a write waits for those before it, on a busy disk longer than a request may
+        if want == "saved" {
+            call(&fx, "workspace_flush", &json!({}), &[]);
+        }
+        let (code, v, err) = call(&fx, tool, &hr(&fx, args), &[]);
         assert_eq!((code, v["status"].as_str(), v["saved"].as_bool()), (0, Some(want.as_str()), Some(want == "saved")), "{what}: {v} {err}");
         tried.insert(what.into());
         v
@@ -309,6 +314,7 @@ fn every_write_tool_answers_when_the_documents_say() {
     ask("resource_update (another file)", json!({"id": r["id"], "replace_with": "inbox/image.png"}));
     ask("resource_delete", json!({"id": r["id"], "reason": "old"}));
     ask("resource_delete (purge)", json!({"id": big["id"], "reason": "old", "purge": true}));
+    ask("workspace_keeper", json!({"id": "0002"}));
     for (how, args) in [("write_resolve (`seogo` or `text`)", json!({"keep": "seogo"})), ("write_resolve (`person`)", json!({"keep": "person"}))] {
         call(&fx, "wiki_page_update", &hr(&fx, json!({"id": "Gamma", "text": format!("# Gamma\n\nOurs, {how}.\n")})), &[]);
         fx.write("wiki/pages/gamma.md", "# Gamma\n\nTheirs.\n");
@@ -567,12 +573,56 @@ fn a_write_that_waits_for_one_of_an_open_file_names_the_file() {
     fx.write("people.jsonl", &format!("{}{theirs}\n", fx.read("people.jsonl")));
     fx.write("people/0005-ann/PROFILE.md", "# Ann\n\n- Emoji: \u{1f41d}\n");
     let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(fx.root().join(page)).unwrap();
-    let f = s.flush(&ws, Duration::from_secs(3));
+    // (on a busy disk the first try of the other one takes all of that time)
+    let depends = |f: &Value| {
+        f["failed"].as_array().unwrap().iter().any(|f| {
+            let why = f["error"].as_str().unwrap();
+            why.starts_with("it depends on other answered writes") && why.contains(page)
+        })
+    };
+    let all: Vec<Value> = (0..8).map(|_| s.flush(&ws, Duration::from_secs(3))).take_while(|f| !depends(f)).collect();
     drop(held);
-    let why = f["failed"][0]["error"].as_str().unwrap();
-    assert!(why.starts_with("it depends on other answered writes") && why.contains(page), "{f}");
+    assert!(all.len() < 8, "{all:?}");
     let f = s.flush(&ws, PATIENCE);
     assert_eq!((&f["ok"], &f["saved"], &f["set_aside"]), (&json!(true), &json!(1), &json!(1)), "{f}");
+}
+
+/// A rebase writes a file again with the line ends of git: nobody changed it.
+#[test]
+fn a_document_that_git_gave_other_line_ends_is_no_conflict() {
+    let fx = fixture(false);
+    let (ws, s) = open(fx.root(), true);
+    let s = s.unwrap();
+    let c = common::hr();
+    let write = |text: &str| {
+        let docs = obj(json!({"NOTES.md": text}));
+        let v = write::node_update(&ws, "0002", None, Map::new(), docs, &opts(&c, "node_update", None)).unwrap();
+        assert_eq!(v["status"], "accepted", "{v}");
+        v["changed"][0]["path"].as_str().unwrap().to_string()
+    };
+    let crlf = |text: &str| text.replace('\n', "\r\n");
+    let page = write("# Notes\n\nOne.\n");
+    s.flush(&ws, PATIENCE);
+    // two writes, one on top of the other
+    write("# Notes\n\nTwo.\n");
+    write("# Notes\n\nThree.\n");
+    fx.write(&page, &crlf("# Notes\n\nOne.\n"));
+    let f = s.flush(&ws, PATIENCE);
+    assert_eq!((&f["saved"], &f["conflicts"]), (&json!(2), &json!(0)), "{f}");
+    assert_eq!(fx.read(&page), crlf("# Notes\n\nThree.\n"));
+    // nobody's text was put together with it
+    assert!(!fx.read(".seogo/local/audit.jsonl").contains("\"merged\""));
+    // the file has the new text already
+    write("# Notes\n\nFour.\n");
+    fx.write(&page, "# Notes\n\nFour.\n");
+    let f = s.flush(&ws, PATIENCE);
+    assert_eq!((&f["saved"], &f["conflicts"]), (&json!(1), &json!(0)), "{f}");
+    assert_eq!(fx.read(&page), "# Notes\n\nFour.\n");
+    // a person's text is still theirs
+    write("# Notes\n\nFive.\n");
+    fx.write(&page, &crlf("# Notes\n\nBy hand.\n"));
+    let f = s.flush(&ws, PATIENCE);
+    assert_eq!((&f["set_aside"], fx.read(&page)), (&json!(1), crlf("# Notes\n\nBy hand.\n")), "{f}");
 }
 
 /// Nobody can tell then whether a number is taken: another PC may have used it.

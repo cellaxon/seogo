@@ -561,6 +561,34 @@ fn http_connections_can_be_bound_to_a_room() {
     assert!(r.to_string().contains("not known"), "{r}");
 }
 
+/// Saving what waits is for everybody, also where no role may change the
+/// workspace, and is listed only where answered writes can wait. The keeper is
+/// changed by a role that may, whatever waits.
+#[test]
+fn the_tools_for_answered_writes_are_listed_where_there_are_some() {
+    let fx = common::fixture();
+    let dev = seogo::perms::issue_room_token(&fx.ws.config().unwrap(), "Dev").unwrap();
+    let listed = || {
+        let (_srv, port, token) = start_http(&fx);
+        [String::new(), format!("?room_token={dev}")].map(|bound| {
+            let v = HttpSession::start(port, &format!("/mcp/{token}{bound}"), "").request("tools/list", json!({}));
+            let has = |name: &str| v["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name);
+            [has("workspace_flush"), has("write_resolve"), has("workspace_keeper")]
+        })
+    };
+    assert_eq!(listed(), [[false, false, false]; 2]);
+    let name = seogo::local::path(fx.root()).file_name().unwrap().to_owned();
+    let file = fx.dir.path().join("config").join("workspaces").join(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[accept]\nmode = \"async\"\n").unwrap();
+    assert_eq!(listed(), [[true, true, false]; 2]);
+    let more = "groups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"]";
+    let cfg = fx.read("seogo.toml");
+    assert!(cfg.contains(more));
+    fx.write("seogo.toml", &cfg.replacen(more, &more.replace("\"wiki\"", "\"wiki\", \"workspace\""), 1));
+    assert_eq!(listed(), [[true, true, true], [true, true, false]]);
+}
+
 // ------------------------------------------------------------------ CLI (clap, seogo call)
 
 fn cli(fx: &common::Fx, args: &[&str]) -> (i32, String, String) {
@@ -630,6 +658,10 @@ fn cli_refuses_unknown_options_and_calls_tools() {
 #[test]
 fn design_tool_table_matches_the_server() {
     let fx = common::fixture();
+    // a tool that no room may use is not listed
+    let config = fx.read("seogo.toml").replace("\"resource\", \"wiki\"]", "\"resource\", \"wiki\", \"workspace\"]");
+    assert!(config.contains("\"workspace\""));
+    fx.write("seogo.toml", &config);
     let mut s = Stdio1::start(&fx);
     let mut have: Vec<String> = tool_list(&mut s).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     have.sort();

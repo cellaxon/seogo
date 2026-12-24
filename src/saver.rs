@@ -2005,7 +2005,7 @@ impl<'a> Draft<'a> {
                 changes |= before != after;
                 continue;
             }
-            if now.as_deref() != after.map(str::as_bytes) {
+            if !txn::same_text(now.as_deref(), after.map(str::as_bytes)) {
                 let mut now = now.clone();
                 for (_, before, after) in group.iter().flat_map(|w| &w.files).filter_map(whole).filter(|(p, ..)| *p == path) {
                     let Some(new) = self.put_together(path, before, after, now) else { return Ok(false) };
@@ -2034,6 +2034,10 @@ impl<'a> Draft<'a> {
         if now.as_deref() == before.map(str::as_bytes) {
             return Some(after.map(|t| t.as_bytes().to_vec()));
         }
+        // nobody changed the text, only git its line ends
+        if txn::same_text(now.as_deref(), before.map(str::as_bytes)) {
+            return Some(after.map(|t| txn::as_text(now, t)));
+        }
         // a file that is gone, new or to be removed has no lines to compare
         let (before, after, now) = (before?, after?, String::from_utf8(now?).ok()?);
         let text = crate::merge::merge(before, after, &now).filter(|_| crate::wiki::is_text(self.cfg, path))?;
@@ -2058,7 +2062,9 @@ impl<'a> Draft<'a> {
                 let after: Text = match f {
                     FileOp::Put { before, after, .. } if self.merged.contains(rel) => {
                         let now = self.file(rel)?.clone();
-                        self.entries[entry]["merged"] = json!(true);
+                        if !txn::same_text(now.as_deref(), before.as_deref().map(str::as_bytes)) {
+                            self.entries[entry]["merged"] = json!(true);
+                        }
                         self.put_together(rel, before.as_deref(), Some(after), now).ok_or_else(|| format!("{rel}: it changed while it was merged"))?
                     }
                     FileOp::Put { after, .. } => Some(after.clone().into_bytes()),

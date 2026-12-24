@@ -102,11 +102,12 @@ seogo check                       # loads everything and runs the checks
 ```
 
 어떤 파일을 읽을지는 설정이 정합니다. `init`은 세 가지 틀 가운데 하나를 씁니다. `notes`는
-`notes/**/*.md`를, `personas`는 `people/*` 폴더를, `wiki`는 `wiki/**/*.md`를 읽습니다. 파일이 다른
+`notes/**/*.md`를, `personas`는 `people/*` 폴더를(`init`이 첫 인물을 넣으면 `rooms/`와 `rules/`도), `wiki`는 `wiki/**/*.md`를 읽습니다. 파일이 다른
 곳에 있으면 `seogo.toml`의 `pattern`(위키는 `pages`)을 고치세요. `seogo check`는 하나도 읽지 못한
 종류마다 경고하고 어디를 찾았는지 알려 줍니다. 노트의 id는 파일 이름이라, 여러 폴더에 이름이 같은
 파일이 있으면(`docs/a/index.md`, `docs/b/index.md`) 경고 없이 한 노드로 합쳐집니다. `pattern`을
-넓힐 때는 같은 소스의 `id`도 `id = { from = "path" }`로 바꾸세요. `init`은 번들을 만들지 않습니다.
+넓힐 때는 같은 소스의 `id`도 `id = { from = "path" }`로 바꾸세요. 첫 인물을 넣으면 `init`이 방 준비에 쓰는
+번들도 만듭니다. 넣지 않으면 번들이 없으니
 [examples/team](examples/team/seogo.toml)의 `[[bundles]]`를 가져와 시작하세요
 ([레퍼런스](docs/config.md#bundles)).
 

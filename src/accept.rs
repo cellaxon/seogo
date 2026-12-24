@@ -20,7 +20,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// Longest a write waits before it is accepted.
@@ -41,11 +41,19 @@ pub struct Gate {
     state: AtomicU8,
     limit: Duration,
     pub until: Instant,
+    /// The request has a number, and it is not known (yet) whether an earlier try
+    /// with it counts.
+    repeats: AtomicBool,
 }
 
 impl Gate {
     pub fn new(limit: Duration) -> Arc<Gate> {
-        Arc::new(Gate { state: AtomicU8::new(WAITING), limit, until: Instant::now() + limit })
+        Arc::new(Gate { state: AtomicU8::new(WAITING), limit, until: Instant::now() + limit, repeats: AtomicBool::new(false) })
+    }
+
+    /// See [`Gate::repeats`].
+    pub(crate) fn may_repeat(&self, may: bool) {
+        self.repeats.store(may, Ordering::SeqCst);
     }
 
     fn step(&self, to: u8) -> bool {
@@ -71,7 +79,8 @@ impl Gate {
 
     /// The answer to a request refused by the time limit.
     pub fn error(&self) -> String {
-        not_accepted(&format!("the write could not start within {:.1}s (files, a lock or the first load are slow)", self.limit.as_secs_f64()))
+        let why = format!("the write could not start within {:.1}s (files, a lock or the first load are slow)", self.limit.as_secs_f64());
+        if self.repeats.load(Ordering::SeqCst) { not_started(&why) } else { not_accepted(&why) }
     }
 }
 
@@ -318,8 +327,13 @@ pub(crate) fn or_catch_up(error: String) -> String {
 /// `error`, or plan again when another write was answered since the plan began:
 /// the files read for it may have that one, and what it was planned on not.
 pub(crate) fn unless_newer(ws: &Workspace, error: String) -> String {
+    if answered_since(ws) { newer() } else { error }
+}
+
+/// Whether another write was answered since the plan of this one began.
+pub(crate) fn answered_since(ws: &Workspace) -> bool {
     let from = with_op(|o| o.from);
-    if ws.saver().is_some_and(|s| s.accepting() && from.is_some_and(|from| s.number() > from)) { newer() } else { error }
+    ws.saver().is_some_and(|s| s.accepting() && from.is_some_and(|from| s.number() > from))
 }
 
 /// Compare files this write depends on with the snapshot; stop and plan again

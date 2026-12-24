@@ -94,7 +94,7 @@ session-start hook. A project's room and workspace go in
 [`.seogo/client.toml`](docs/clients/client-toml.md).
 
 **5. Use your own folder** (`seogo init` asks a few questions and writes `seogo.toml`;
-read-only by default)
+nothing is writable unless you say so)
 
 ```sh
 cd my-notes
@@ -107,12 +107,13 @@ writes seogo's rules for agents into `AGENTS.md` and, on Windows, starts the ser
 login (elsewhere `seogo service install` prints the commands).
 
 The config says which files are read. `init` writes one of three layouts: `notes` reads
-`notes/**/*.md`, `personas` reads the folders `people/*`, `wiki` reads `wiki/**/*.md`. If your
+`notes/**/*.md`, `personas` reads the folders `people/*` (with the first person of `init` also `rooms/` and `rules/`), `wiki` reads `wiki/**/*.md`. If your
 files are elsewhere, change `pattern` (for a wiki, `pages`) in `seogo.toml`; `seogo check` warns
 about every type for which it read nothing and says where it looked. A note's id is its file
 name, so files with the same name in different folders (`docs/a/index.md`, `docs/b/index.md`)
 become one node without a warning: when you widen `pattern`, change the `id` line of the same
-source to `id = { from = "path" }`. `init` defines no bundle: take the `[[bundles]]` of
+source to `id = { from = "path" }`. With the first person, `init` also defines
+the bundles for a room; without, it defines none: take the `[[bundles]]` of
 [examples/team](examples/team/seogo.toml) as a start ([reference](docs/config.md#bundles)).
 
 **6. Tell the agents** — add `[agents]` to `.seogo/setup.toml` (from 0.4.0 `seogo init`

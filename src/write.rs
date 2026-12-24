@@ -40,7 +40,7 @@ fn events_of(t: &TypeDef) -> Option<&EventsDef> {
     })
 }
 
-fn writable(cfg: &Config) -> Result<(), String> {
+pub(crate) fn writable(cfg: &Config) -> Result<(), String> {
     if cfg.write.enabled { Ok(()) } else { Err("writes are disabled ([write] enabled = false)".into()) }
 }
 
@@ -71,6 +71,19 @@ pub(crate) fn check_plan(ws: &Workspace, base: &std::sync::Arc<Snapshot>, plan: 
 fn no_new_errors(known: &[String], after: &Snapshot) -> Result<(), String> {
     let new: Vec<&str> = after.graph.load_errors.iter().filter(|e| !known.contains(e)).map(String::as_str).collect();
     if new.is_empty() { Ok(()) } else { Err(new.join("; ")) }
+}
+
+/// Whether who leaves with this plan does not keep the workspace, as the config
+/// file says it now.
+fn may_leave(ws: &Workspace, plan: &Plan, base: &Snapshot) -> Result<(), String> {
+    if let Some(i) = plan.leaving.as_ref().and_then(|(ty, id)| base.graph.node(ty, id))
+        && let Some(keeper) = crate::keeper::on_disk(ws)
+    {
+        let mut cfg = (*base.cfg).clone();
+        cfg.persona.keeper = keeper;
+        not_the_keeper(&cfg, &base.graph, i)?;
+    }
+    Ok(())
 }
 
 /// Get a plan ready to be written: take the write lock, make sure the plan was
@@ -118,13 +131,14 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     if !moved.is_empty() {
         return Err(accept::changed(moved));
     }
+    may_leave(ws, plan, &base)?;
     let after = crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
         .map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
     Ok((loaded, after))
 }
 
 /// What comes of the preview and the confirmation of a plan.
-enum Go {
+pub(crate) enum Go {
     /// Nothing is written: this is the answer.
     Answer(Value),
     /// Write it; `approval` is the code of the owner's approval it uses up.
@@ -133,7 +147,7 @@ enum Go {
 
 /// Whether a plan may be written now: not on a dry run, and not before the
 /// confirmation its gate needs.
-fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gate: &str, targets: &[String], notice: Option<&str>) -> Result<Go, String> {
+pub(crate) fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gate: &str, targets: &[String], notice: Option<&str>) -> Result<Go, String> {
     let mut preview = plan.preview();
     if let Some(n) = notice {
         preview["notice"] = json!(n);
@@ -270,8 +284,8 @@ fn accept_plan(
         return Ok(None);
     }
     txn::fault::run("planned");
+    let base = accept::base().ok_or("a write runs inside accept::op")?;
     if !only_wiki(cfg, plan)? {
-        let base = accept::base().ok_or("a write runs inside accept::op")?;
         crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
             .map_err(|e| accept::unless_newer(ws, accept::or_catch_up(format!("verification failed, nothing written: {e}"))))?;
     }
@@ -301,6 +315,9 @@ fn accept_plan(
         crate::saver::Later { tool: o.tool, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code.map(|c| c.0), answer };
     let from = accept::planned_after();
     accept::made();
+    // until it is answered, nobody makes them the keeper
+    let _keeper = plan.leaving.is_some().then(crate::keeper::change);
+    may_leave(ws, plan, &base)?;
     crate::txn::fault::run("planned_later");
     match crate::saver::answer_first(saver, from, rest, w) {
         Ok(v) => {
@@ -712,7 +729,7 @@ fn lifecycle_once(
     writable(cfg)?;
     current_records(ws, cfg)?;
     no_secrets(cfg, &fields, &docs)?;
-    let (_, n) = existing(&s, id, ty)?;
+    let (i, n) = existing(&s, id, ty)?;
     let t = type_def(cfg, &n.ty)?;
     let mut plan = records_plan();
     let mut lists = Map::new();
@@ -727,6 +744,10 @@ fn lifecycle_once(
                 "resume" => Some(w.resume.clone().ok_or("this type has no resume op")?),
                 _ => None,
             };
+            if which == "end" {
+                not_the_keeper(cfg, &s.graph, i)?;
+                plan.leaving = Some((n.ty.clone(), n.id.clone()));
+            }
             check_event_fields(ev, w, &fields)?;
             lists = list_changes(w, n, &fields);
             let mut changed = Map::new();
@@ -755,11 +776,25 @@ fn lifecycle_once(
         let waits = ws.waiting().paths().any(|p| record_files(cfg).any(|r| r == p) || n.docs.iter().any(|d| d.path == p));
         return Ok(crate::tools::said(ws, r, waits));
     }
+    let resting = (which == "suspend" && crate::persona::keeps(cfg, &s.graph, i)).then(|| format!("{} keeps this workspace. {HAND_OVER}", n.label));
+    let notice: Vec<String> = cfg.write.notices.get(&n.ty).cloned().into_iter().chain(resting).collect();
+    let notice = (!notice.is_empty()).then(|| notice.join(" "));
     plan.says.insert("target".into(), bundle::target_json(n));
     if !lists.is_empty() {
         plan.says.insert("lists".into(), Value::Object(lists));
     }
-    finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], cfg.write.notices.get(&n.ty).cloned())
+    finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], notice)
+}
+
+const HAND_OVER: &str = "Ask the user who takes over, then call workspace_keeper with that person's id.";
+
+/// The keeper leaves only after somebody else took over: the workspace would
+/// have nobody to change it for the user.
+fn not_the_keeper(cfg: &Config, g: &crate::graph::Graph, i: usize) -> Result<(), String> {
+    if !crate::persona::keeps(cfg, g, i) {
+        return Ok(());
+    }
+    Err(format!("{} keeps this workspace, so they cannot leave yet. {HAND_OVER}", g.nodes[i].label))
 }
 
 /// Person fields and documents are refused like memories when they look
@@ -836,7 +871,8 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
     if purge {
         return accept::op_on_all(ws, || {
             let s = ws.snapshot()?;
-            let (_, n) = existing(&s, id, ty)?;
+            let (i, n) = existing(&s, id, ty)?;
+            not_the_keeper(&s.cfg, &s.graph, i)?;
             if !s.cfg.write.purge.contains(&n.ty) {
                 return Err(format!("purging {} is not allowed by configuration; nodes are archived instead", n.ty));
             }
@@ -844,7 +880,7 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
                 return Err(format!("{} nodes come from an event log and are never purged; archive them instead", n.ty));
             }
             // not answered first: what is purged would stay in the log of those
-            let mut plan = Plan::default();
+            let mut plan = Plan { leaving: Some((n.ty.clone(), n.id.clone())), ..Default::default() };
             for d in &n.docs {
                 if !d.path.is_empty() {
                     plan.put(ws, &d.path, None)?;
