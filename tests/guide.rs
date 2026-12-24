@@ -233,6 +233,14 @@ fn the_topics_fit_what_may_be_written() {
                 assert!(access != "read-only" || !text.contains("`memory_") && !text.contains("memory_add("), "{what}: {text}");
                 assert_eq!(text.contains("`room_token`"), rooms.is_some(), "{what}: {text}");
                 assert!(!memory || access == "read-only" || text.contains("memory_add"), "{what}: {text}");
+                if topic == "interview" && access == "memory" {
+                    // only what becomes a memory is asked and written
+                    assert!(
+                        text.contains("\n2. ") && !text.contains("`invent`") && !text.contains("node_create") && !text.contains("`ROOM.md`"),
+                        "{what}: {text}"
+                    );
+                    assert!(text.contains("`rules/*`") && text.contains("memory_forget"), "{what}: {text}");
+                }
                 assert!(!text.contains('{') || memory, "{what}: a place that was not filled in: {text}");
             }
             // rights and tokens go by the name of a room

@@ -639,7 +639,9 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
   in a conversation and at most twice. What you ask for comes first. After a no, after the second offer or when it is done, the
   line is removed. Say "let's do the interview" at any time, or run `seogo guide interview`: at most six questions (what the folder
   is for, the world, you, people, rooms, personal details), each of which may be skipped, then a summary, and only after your yes
-  is anything written. `seogo guide world` shows the samples for a folder that is in use already.
+  is anything written. The card of the room that names the keeper says where the interview is, also when the line is gone. In a folder
+  made with `--rooms` it is offered only where the preparation of the room holds a `room_token`. `seogo guide world` shows the
+  samples for a folder that is in use already.
 - The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
   you close the first room, set it for another one (`node_update`).
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.

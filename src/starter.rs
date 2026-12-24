@@ -108,6 +108,10 @@ struct Names {
     user_memory: String,
     call_memory: String,
     interview: String,
+    /// What the line says is settled, and how it asks.
+    interview_open: [String; 2],
+    interview_rest: [String; 2],
+    interview_token: String,
 }
 
 /// What people do when they are asked something about themselves that is not
@@ -203,6 +207,10 @@ pub struct Starter {
     /// Whether people, rooms and rules can be, and so a conversation can
     /// settle what `init` leaves open.
     pub writes: bool,
+    /// Each write needs the token of a room.
+    pub tokens: bool,
+    /// The world, the user and the personal details were asked for already.
+    pub asked: bool,
 }
 
 pub fn languages() -> impl Iterator<Item = &'static str> {
@@ -242,7 +250,7 @@ impl Starter {
             .find(|t| t.code == language)
             .ok_or_else(|| format!("unknown language {language} (known: {})", languages().collect::<Vec<_>>().join(", ")))?;
         let names = toml::from_str(texts.names).map_err(|e| format!("locales/init/{language}/names.toml: {e}"))?;
-        Ok(Starter { texts, names, personal: "unknown", remembers: true, writes: true, world: World::default() })
+        Ok(Starter { texts, names, personal: "unknown", remembers: true, writes: true, tokens: false, asked: false, world: World::default() })
     }
 
     pub fn name(&self) -> &str {
@@ -338,7 +346,10 @@ impl Starter {
         let now = util::now_rfc3339();
         let mut home = fill(t.room, &n.room);
         if self.writes {
-            home.extend(format!("{}\n", n.interview.trim()).into_bytes());
+            let [state, offer] = if self.asked { &n.interview_rest } else { &n.interview_open };
+            let token = if self.tokens { n.interview_token.as_str() } else { "" };
+            let line = n.interview.trim().replace("@STATE@", state).replace("@OFFER@", offer).replace("@TOKEN@", token);
+            home.extend(format!("{line}\n").into_bytes());
         }
         let mut out = vec![
             (format!("{person}/PROFILE.md"), fill(t.profile, &n.name)),

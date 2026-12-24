@@ -1099,7 +1099,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as the interview of a new workspace, the world, people, rooms, rules, memory, the keeper, connecting agents, committing. Call it when the user asks what seogo is, or wants to set up or change something. Changes nothing.",
+        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as the interview of a new workspace, the world, people, rooms, rules, memory, the keeper, connecting agents, committing. Call it before you answer when the user asks what seogo is, wants to set up or change something, or says \"let's do the interview\". Changes nothing.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {
@@ -2680,7 +2680,8 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     let mut rooms = Vec::new();
     let mut confirm = false;
     // a first person comes with few questions: the usual answers, unless an option says otherwise
-    let usual = |given: &Option<String>, answer: &str| given.clone().or_else(|| starter.as_ref().map(|_| answer.to_string()));
+    let first = starter.is_some();
+    let usual = |given: &Option<String>, answer: &str| given.clone().or_else(|| first.then(|| answer.to_string()));
     if access == "full" {
         if starter.is_none() {
             q.say("Write access is granted per room (chat, client or agent) with a room token.");
@@ -2695,6 +2696,9 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
         // the keeper is asked for changes in the first room
         if let Some(home) = starter.as_ref().map(Starter::room).filter(|h| !rooms.is_empty() && !rooms.iter().any(|(r, _)| r == h)) {
             rooms.insert(0, (home.to_string(), "editor".to_string()));
+        }
+        if let Some(s) = &mut starter {
+            s.tokens = !rooms.is_empty();
         }
         confirm = q.yes(&usual(&o.confirm, "yes"), "Require owner confirmation for deletes and full replaces?", "yes")?;
     }
@@ -2740,6 +2744,7 @@ fn init_rest(s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), 
     s.world = init_world(s, o, q, ask)?;
     let personal = if ask { None } else { o.personal.clone().or_else(|| Some("unknown".into())) };
     s.personal = init_personal(s, &personal, q)?;
+    s.asked = given || (ask && !q.ended);
     Ok(())
 }
 

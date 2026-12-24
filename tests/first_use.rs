@@ -451,7 +451,8 @@ fn the_first_room_offers_the_interview() {
             let d = tempfile::tempdir().unwrap();
             let o = server::InitOptions { access: Some(access.into()), personal: Some("unknown".into()), ..starter(lang) };
             init_with_options(d.path(), &o, "").unwrap();
-            assert!(!home(&clean(d.path())).contains(call), "{lang} {access}");
+            clean(d.path());
+            assert!(!std::fs::read_to_string(d.path().join("rooms/01-home/ROOM.md")).unwrap().contains(call), "{lang} {access}");
         }
         let d = tempfile::tempdir().unwrap();
         init_with_options(d.path(), &starter(lang), "").unwrap();
@@ -467,6 +468,8 @@ fn the_first_room_offers_the_interview() {
         let c = seogo::perms::Caller { role: "editor".into(), room: String::new(), actor: "t".into() };
         let put = |text: String| {
             assert!(line.contains(r#"node_update(type="room", id="01", actor=""#) && line.contains(r#"docs={"ROOM.md": "#), "{line}");
+            // read right before, so that nothing the user wrote since is lost
+            assert!(line.contains(r#"node_get(type="room", id="01", docs=["ROOM.md"])"#) && !line.contains("room_token"), "{line}");
             let o = write::Opts { caller: &c, tool: "node_update", dry_run: false, confirm: None, date: None };
             let docs = json!({"ROOM.md": text}).as_object().unwrap().clone();
             write::node_update(&ws, "01", Some("room"), Map::new(), docs, &o).unwrap();
@@ -476,8 +479,21 @@ fn the_first_room_offers_the_interview() {
         assert!(home(&ws).contains(&line.replace(" 2.", " 1.")) && next().contains("`interview` ("));
         // the second offer, or a no: the line is gone, and nothing suggests it any more
         put(read().lines().filter(|l| !l.contains(call)).map(|l| format!("{l}\n")).collect());
-        assert!(!home(&ws).contains(call) && !next().contains("`interview` (") && next().contains("`person` ("), "{}", next());
+        assert!(!read().contains(call) && !next().contains("`interview` (") && next().contains("`person` ("), "{}", next());
+        // asked for later, the way there is still in the card of the room
+        assert!(home(&ws).contains(call));
         clean(d.path());
+        // what was asked in the terminal is not offered as if nobody had, and a room with a token gives it
+        let of = |o: &server::InitOptions, typed: &str| {
+            let d = tempfile::tempdir().unwrap();
+            init_with_options(d.path(), o, typed).unwrap();
+            let text = std::fs::read_to_string(d.path().join("rooms/01-home/ROOM.md")).unwrap();
+            assert!(!text.contains('@'), "{text}");
+            text.lines().find(|l| l.contains(call)).unwrap().to_string()
+        };
+        let open = server::InitOptions { personal: None, ..starter(lang) };
+        assert!(!of(&open, "").contains("seogo init") && of(&open, "now\n2\n\n\n\n\nask\n").contains("seogo init"));
+        assert!(of(&server::InitOptions { rooms: Some("HR".into()), ..open }, "").contains("`room_token`"));
         // a new room does not offer it
         assert!(!std::fs::read_to_string(d.path().join("templates/room/ROOM.md")).unwrap().contains(call));
     }

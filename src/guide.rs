@@ -362,7 +362,8 @@ fn world_steps(ws: &Workspace, l: &str) -> Result<String, String> {
     }
     let (ty, how) = rule_type(cfg, &room_cases(cfg), l);
     let rule = match ty.filter(|t| g.node(&t.name, NAME).is_some()) {
-        Some(_) => format!("{} ", say(l, "world.rule", &[("how", &how)])),
+        Some(_) if cfg.write.enabled => format!("{} ", say(l, "world.rule", &[("how", &how)])),
+        Some(t) => format!("{} ", say(l, "world.rule-file", &[("where", &files_of(t))])),
         None => String::new(),
     };
     Ok(say(l, "world.write", &[("rule", &rule)]).trim_end().to_string())
@@ -383,8 +384,17 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     if !remembers(&cfg) {
         return Ok(say(l, "interview.closed", &[]));
     }
-    let limit = if cfg.write.enabled { String::new() } else { format!("{}\n\n", say(l, "interview.memory", &[])) };
-    Ok(say(l, "interview", &[("limit", &limit), ("look", LOOK), ("world", &world_steps(ws, l)?), ("samples", &samples(l)?)]))
+    let world = world_steps(ws, l)?;
+    // where only memories can be written, only what becomes one is asked
+    let (limit, replace, kind) = if cfg.write.enabled {
+        (String::new(), format!("{}\n", say(l, "interview.replace", &[])), "")
+    } else {
+        (format!("{}\n\n", say(l, "interview.memory", &[])), String::new(), "-memory")
+    };
+    let questions = say(l, &format!("interview.questions{kind}"), &[]);
+    let steps = say(l, &format!("interview.steps{kind}"), &[("world", &world)]);
+    let values = [("limit", limit.as_str()), ("look", LOOK), ("questions", &questions), ("replace", &replace), ("steps", &steps), ("samples", &samples(l)?)];
+    Ok(say(l, "interview", &values))
 }
 
 /// How to change what one person, one room or every room goes by.
