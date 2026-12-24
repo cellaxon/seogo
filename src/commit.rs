@@ -845,6 +845,14 @@ pub(crate) fn commit_held(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: 
     noted(&ws.root, dry_run, commit_now(ws, cfg, dry_run, waiting))
 }
 
+/// What a write changed, for the message: the history keeps it, and hundreds of
+/// ids say no more than their number (the audit log has them all).
+fn some(targets: &[Value]) -> String {
+    const NAMED: usize = 5;
+    let first = targets.iter().take(NAMED).map(value_str).collect::<Vec<_>>().join(",");
+    if targets.len() > NAMED { format!("{first} and {} more", targets.len() - NAMED) } else { first }
+}
+
 fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>) -> Result<Value, String> {
     // a write a crash left half done is rolled back before anything is
     // committed; one that could not be rolled back needs a person
@@ -887,7 +895,7 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
                 e["actor"].as_str().unwrap_or(""),
                 e["room"].as_str().unwrap_or(""),
                 e["tool"].as_str().unwrap_or(""),
-                e["targets"].as_array().map(|a| a.iter().map(value_str).collect::<Vec<_>>().join(",")).unwrap_or_default()
+                e["targets"].as_array().map(Vec::as_slice).map(some).unwrap_or_default()
             )
         })
         .collect();
@@ -984,4 +992,17 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
         report["error"] = json!(why);
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_names_a_few_and_counts_the_rest() {
+        let ids: Vec<Value> = (1..=600).map(|i| json!(format!("r-{i}"))).collect();
+        assert_eq!(some(&ids[..5]), "r-1,r-2,r-3,r-4,r-5");
+        assert_eq!(some(&ids), "r-1,r-2,r-3,r-4,r-5 and 595 more");
+        assert_eq!(some(&[]), "");
+    }
 }

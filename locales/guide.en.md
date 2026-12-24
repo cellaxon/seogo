@@ -107,19 +107,25 @@ Before you say that it is done, go through the summary: is every item written do
 
 {samples}
 <!-- interview.facts -->
-Written down already about this world and the user: {facts}.
+Written down already about this world and the user: {facts}. Leave out every question whose answer is there (what this place is for, the world, who the user is, what to call them), and say in one line what is settled.
 <!-- interview.no-facts -->
 Nothing is written down about the world or the user yet.
 <!-- interview.questions -->
 1. What this place is for: work, learning, stories and play, or something else.
-2. What world the people live in: show the samples below with number, kind, name and line, and suggest the one that fits the first answer. The user can also tell their own, or change one.
+2. {world}
 3. Who the user is there and what to call them: suggest the part and the form of address of that sample.
 4. Company: suggest two or three people of the sample, each with name, role and voice in one line. Take them, change them, or later? For a world of the user's own make up people who fit. Never suggest the name of a real person.
 5. Rooms: say that the one that is there is enough to begin with. If the user wants one more, suggest the room of the sample and who is in it.
 6. What a person does when asked something that nobody wrote down, like where they live: decide and remember it (`invent`; suggest this for made-up people), ask the user (`ask`), or say that they do not know (`unknown`). With real people it has to be `unknown`.
 <!-- interview.questions-memory -->
-1. What world the people live in: show the samples below with number, kind, name and line, and suggest one. The user can also tell their own, or change one.
+1. {world}
 2. Who the user is there and what to call them: suggest the part and the form of address of that sample.
+<!-- interview.world -->
+What world the people live in: show the samples below with number, kind, name and line, and suggest the one that fits the first answer. The user can also tell their own, or change one.
+<!-- interview.world-memory -->
+What world the people live in: show the samples below with number, kind, name and line, and suggest one. The user can also tell their own, or change one.
+<!-- interview.world-settled -->
+The world: not a question any more, it is written down above. Show no samples of worlds and go on with the next question. Only when what is written there does not say what world it is, ask that.
 <!-- interview.replace -->
 - Right before you replace a text (a rule, a `ROOM.md`), read it with `node_get` and change only what is meant here. Everything else in it stays: the user may have written it.
 <!-- interview.steps -->

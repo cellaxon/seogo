@@ -262,6 +262,60 @@ pub struct ResourceKind {
     /// Files may live outside git (reported as missing on other machines).
     #[serde(default)]
     pub local_only: bool,
+    /// An owner has one of these at a time, e.g. a portrait: a new one archives
+    /// the one before.
+    #[serde(default)]
+    pub single: bool,
+    /// Values that are kept with each file, e.g. the scene of a photo.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    /// Fields of the owner that `where` takes and an answer shows.
+    #[serde(default)]
+    pub owner_fields: Vec<String>,
+}
+
+impl ResourceKind {
+    /// What the registry itself says of a file. The values of `fields` lie next
+    /// to these, so a name that seogo adds later begins with `_`, which no field
+    /// may: it can never be one that somebody uses already.
+    pub const OWN: &[&str] = &[
+        "id",
+        "op",
+        "date",
+        "recorded",
+        "registered",
+        "status",
+        "reason",
+        "owner",
+        "owner_type",
+        "kind",
+        "path",
+        "sha256",
+        "bytes",
+        "mime",
+        "mode",
+        "description",
+        "absolute_path",
+        "exists",
+        "note",
+    ];
+
+    fn validate(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for f in self.fields.iter().chain(&self.owner_fields) {
+            let what = format!("resources.kinds {:?}: the field {f:?}", self.name);
+            if f.is_empty() || f.starts_with('_') || Self::OWN.contains(&f.as_str()) {
+                return Err(format!("{what} is a name that seogo uses itself; choose another"));
+            }
+            if !seen.insert(f) {
+                return Err(format!("{what} is named twice in fields and owner_fields"));
+            }
+        }
+        if self.single && self.mode == "copy" && !self.store.as_ref().is_some_and(|s| s.contains("{file}")) {
+            return Err(format!("resources.kinds {:?}: with `single` the `store` needs {{file}}, so that every file gets a name of its own", self.name));
+        }
+        Ok(())
+    }
 }
 
 fn default_link() -> String {
@@ -1468,6 +1522,9 @@ impl Config {
             w.validate()?;
         }
         if let Some(r) = &self.resources {
+            for k in &r.kinds {
+                k.validate()?;
+            }
             for (i, c) in r.catalogs.iter().enumerate() {
                 let what = format!("resources.catalogs {:?}", c.name);
                 if c.name.is_empty() || r.kinds.iter().any(|k| k.name == c.name) || r.catalogs[..i].iter().any(|o| o.name == c.name) {

@@ -1085,3 +1085,41 @@ fn wiki_create_and_update_take_the_new_arguments() {
         "{h}"
     );
 }
+
+/// Many files over MCP: reading them takes longer than a write may wait to be
+/// accepted, and the call is still answered.
+#[test]
+fn a_folder_of_pictures_is_registered_through_mcp() {
+    let fx = common::fixture();
+    fx.write("media/1.png", "1");
+    fx.write("media/2.png", "2");
+    let kinds = "kinds = [\n  { name = \"photo\", mode = \"link\", owner_types = [\"person\"], fields = [\"scene\"] },\n";
+    let catalog = "\n[[resources.catalogs]]\nname = \"old\"\nfile = \"old/index.json\"\nitems = \"photos[]\"\nowner = \"who\"\n\n[wiki]\n";
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", kinds, 1).replacen("\n[wiki]\n", catalog, 1));
+    fx.write("old/3.png", "3");
+    fx.write("old/index.json", &json!({"photos": [{"path": "old/3.png", "who": "0002"}]}).to_string());
+    let token = seogo::perms::issue_room_token(&fx.ws.config().unwrap(), "HR").unwrap();
+    let mut s = Stdio1::start_env(&fx, &[("SEOGO_TEST_READ_MS", "3000")]);
+    let who = json!({"kind": "photo", "room": "HR", "actor": "tester", "room_token": token});
+    let with = |more: Value| {
+        let mut a = who.clone();
+        a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        a
+    };
+    let v = s.call("resource_register", with(json!({"id": "0001", "path": "media", "fields": {"scene": "cafe"}}))).unwrap();
+    assert_eq!((&v["registered"], &v["left"]), (&json!(2), &json!(0)), "{v}");
+    let v = s.call("resource_list", json!({"kind": "photo", "where": {"scene": "cafe"}, "limit": 1})).unwrap();
+    assert_eq!((&v["matches"], &v["count"], &v["next"]["offset"]), (&json!(2), &json!(1), &json!(1)), "{v}");
+    // only what is shown is looked at; the numbers go on
+    let v = s.call("resource_list", json!({"kind": "photo", "offset": 1, "limit": 1})).unwrap();
+    assert!(v["count"] == 1 && v["resources"][0]["exists"] == true, "{v}");
+    let id = v["resources"][0]["id"].clone();
+    let mut change = with(json!({"ids": [id], "fields": {"scene": "sea"}}));
+    change.as_object_mut().unwrap().remove("kind");
+    assert_eq!(s.call("resource_update", change).unwrap()["ok"], true);
+    assert!(s.call("resource_register", with(json!({"path": "media"}))).unwrap_err().contains("give the owner as `id`"));
+    // the owners are in the catalog
+    let v = s.call("resource_register", with(json!({"catalog": "old"}))).unwrap();
+    assert_eq!((&v["registered"], &v["first"]), (&json!(1), &json!(["old/3.png"])), "{v}");
+    assert!(s.call("resource_register", with(json!({"catalog": "old", "path": "media"}))).unwrap_err().contains("give no path"));
+}
