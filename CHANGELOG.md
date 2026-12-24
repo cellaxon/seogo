@@ -34,7 +34,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
   prepare the room with `context_bundle` first. Before, an agent whose first message was a question or a check often did only
   that. `workspace_ping`, `workspace_check` and `workspace_types` say the same under `prepare`. No setting is needed:
-  people are the bundle members that own memories. `[persona]` in `seogo.toml` names other types, replaces the rule or turns it off. See
+  people are the bundle members that own memories. **It is on after the upgrade**; `enabled = false` in `[persona]` turns it
+  off, and `seogo doctor` names the types it took for people. The table can also name other types or replace the rule. See
   [config.md](docs/config.md#persona).
 - `seogo doctor` asks for `[persona]` when bundles have members and it cannot tell whether they are people. `seogo check` and
   `seogo doctor` warn when the server instructions are longer than some clients show.
