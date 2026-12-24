@@ -65,8 +65,11 @@ doc = "PROFILE.md"
 pattern = '^- @VOICE@:[ \t]*(\S.*)$'
 
 # Agents answer as these people. `enabled = false` turns that off.
+# `keeper`: who answers questions about this folder and changes it for you. Hand it over with
+# the tool workspace_keeper, or write another id here.
 [persona]
 types = ["person"]
+keeper = "0001"
 
 # ---------------------------------------------------------------- rooms
 
@@ -150,6 +153,12 @@ name = "session"
 description = "The rules of a room, the room and its people"
 target = "room"
 wrap = "room"
+# the first room: its card says who the keeper is
+[[bundles.cases]]
+when = { field = "id", eq = "01" }
+keeper = true
+rules = ["common"]
+rules_from = "rules"
 [[bundles.cases]]
 rules = ["common"]
 rules_from = "rules"

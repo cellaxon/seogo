@@ -2477,7 +2477,9 @@ pub fn render_init(a: &InitAnswers) -> String {
     if a.confirm {
         s.push_str("confirm = [\"node_update:replace\", \"node_end\", \"node_end:purge\", \"resource_delete:purge\", \"wiki_page_archive\"]\n");
     }
-    s.push_str("\n[[permissions.roles]]\nname = \"reader\"\ngroups = [\"read\"]\n\n[[permissions.roles]]\nname = \"member\"\ngroups = [\"read\", \"memory\"]\n\n[[permissions.roles]]\nname = \"editor\"\ngroups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"]\n");
+    s.push_str("\n[[permissions.roles]]\nname = \"reader\"\ngroups = [\"read\"]\n\n[[permissions.roles]]\nname = \"member\"\ngroups = [\"read\", \"memory\"]\n\n[[permissions.roles]]\nname = \"editor\"\ngroups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"");
+    // hands over the job of the keeper; only a first person makes one
+    s.push_str(if a.starter.is_some() { ", \"workspace\"]\n" } else { "]\n" });
     for (room, role) in &a.rooms {
         s.push_str(&format!("\n[[permissions.rooms]]\nroom = \"{}\"\nrole = \"{role}\"\n", room.replace('"', "")));
     }

@@ -244,6 +244,16 @@ fn init_puts_in_a_first_person() {
         assert_eq!(design.ids.unwrap(), ["0002"]);
         assert!(design.text.contains("# \u{1F3A8} [Designer] Sora") && design.text.contains(&rule("work")), "{}", design.text);
         assert!(!room("01").text.contains("Sora"), "moved, not copied");
+        // the first person keeps the folder; another one can take over, and nothing else changes
+        let keeps = |id: &str| room(id).text.lines().find(|l| l.contains("Questions about this workspace")).map(String::from);
+        assert!(keeps("01").unwrap().contains(&format!("{name} (0001)")) && keeps("02").is_none());
+        let before = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
+        let c = seogo::perms::authorize(&cfg, &seogo::perms::Request { group: "workspace", ..ask(true) }).unwrap();
+        let o = seogo::write::Opts { caller: &c, tool: "workspace_keeper", dry_run: false, confirm: None, date: None };
+        seogo::keeper::set(&ws, "Sora", &o).unwrap();
+        assert!(keeps("01").unwrap().contains("Sora (0002)"));
+        assert_eq!(std::fs::read_to_string(root.join("seogo.toml")).unwrap(), before.replace("keeper = \"0001\"", "keeper = \"0002\""));
+        clean();
     }
 }
 

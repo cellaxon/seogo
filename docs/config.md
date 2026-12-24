@@ -544,7 +544,8 @@ The rule leaves out texts an agent writes to other agents, and agents that were 
 - `seogo init` writes `types` for a workspace of personas. In a folder without people it also puts in a first person (Seorangi,
   a librarian cat), a first room and its rules, as plain files that are yours to change or delete: `people.jsonl` and `people/`,
   `rooms.jsonl` and `rooms/`, `rules/` (`common` for every room; `work`, `records` and `talk` for the rooms that name them),
-  `templates/` for new people and rooms, and `resources.jsonl` with the picture. No later version writes them again.
+  `templates/` for new people and rooms, and `resources.jsonl` with the picture. This person is the first
+  [keeper](#the-keeper). No later version writes these files again.
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.
   `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
   proposed answer, but writing stays off unless `--access` turns it on.
