@@ -388,7 +388,7 @@ fn picks_take_turns_and_only_what_is_here() {
     fx.write("people.jsonl", &format!("{}\n{leave}\n", fx.read("people.jsonl").trim_end()));
     assert_eq!(ask(&fx, json!({"kind": "photo", "pick": 5, "where": {"path": "bora"}})).unwrap()["matches"], 0);
     assert_eq!(names(&ask(&fx, json!({"kind": "photo", "id": "0002", "pick": 5})).unwrap()), ["0.png"]);
-    assert_eq!(ask(&fx, json!({"kind": "photo"})).unwrap()["count"], 31);
+    assert_eq!(active(&fx, "photo").len(), 31);
 }
 
 /// A person with thousands of photos has a short record.
