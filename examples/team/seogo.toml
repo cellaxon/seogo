@@ -210,7 +210,12 @@ notices = { person = "update the member table in rooms/ when a team changes" }
 registry = "resources.jsonl"
 kinds = [
   { name = "avatar", mode = "link", owner_types = ["person"] },
-  { name = "photo", mode = "link", owner_types = ["person"], local_only = true },
+  # the picture that shows a person: one at a time, the ones before are archived
+  { name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["person"], single = true },
+  # what new pictures are made after: the face, the whole body
+  { name = "reference", mode = "copy", store = "{_path}/reference/{file}", owner_types = ["person"], fields = ["view"] },
+  # all others; `resource_list` finds them by scene or picks one at random
+  { name = "photo", mode = "link", owner_types = ["person"], local_only = true, fields = ["scene", "fullbody", "best"], owner_fields = ["name", "team"] },
 ]
 
 # ---------------------------------------------------------------- access
