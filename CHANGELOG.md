@@ -38,6 +38,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
   and a log line can be there twice. Two equal log lines of two PCs become one.
 
+### The wiki log says when and who
+
+- A new line in the wiki log has the time and the name of who wrote: `- 2026-01-02 08:19 update [Title](path) (who)`. The time
+  follows `settings.utc_offset_hours`. That is 0 (UTC) unless you set it: in Korea set 9. Without a name there are no
+  parentheses, and a name longer than 60 characters is cut. A line of a move has the name in the same place and no longer the
+  room; the audit log has it, and whole names. Lines that are there stay as they are. After a `seogo sync` the lines need not be
+  in order of time. The log is for people and its form can change; programs read the audit log.
+- `wiki_lint` does not take lines of the log for claims.
+
 ### A summary for people
 
 - New command `seogo summary`: what each room wrote in the last 24 hours (`--days`, `--date`), new and changed pages, memory
@@ -51,17 +60,18 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   error, the commits, the files left out and whether it pushed. Before, the next commit that worked removed the only note of a
   failure. See [server-outage.md](docs/server-outage.md#the-runs-of-commit-and-sync).
 
-### The wiki log says when and who
+### From `seogo init` to a running server
 
-- A new line in the wiki log has the time and the name of who wrote: `- 2026-01-02 08:19 update [Title](path) (who)`. The time
-  follows `settings.utc_offset_hours`. That is 0 (UTC) unless you set it: in Korea set 9. Without a name there are no
-  parentheses, and a name longer than 60 characters is cut. A line of a move has the name in the same place and no longer the
-  room; the audit log has it, and whole names. Lines that are there stay as they are. After a `seogo sync` the lines need not be
-  in order of time. The log is for people and its form can change; programs read the audit log.
-- `wiki_lint` does not take lines of the log for claims.
+- `seogo init` also writes `.seogo/setup.toml` (port, start at login, the rooms that write, `[agents]`), so that
+  `seogo setup --apply` works right after it. Before, it ended with "no .seogo/setup.toml". One that is there is kept.
+- `seogo setup --apply` starts the server when `autostart` is on and none runs (Windows). Before, it came only with the next
+  login, and an agent connected until then found no server. A port that another program has is named.
 
 ### Fixed
 
+- `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
+  the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
+  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.

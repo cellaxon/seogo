@@ -226,6 +226,45 @@ fn sections_are_added_to_an_existing_file_without_touching_it() {
     assert_eq!(p.sections.iter().find(|s| s.id == "memory").unwrap().status, Status::Modified);
 }
 
+/// A file with both kinds of line ends, a byte order mark and no newline at
+/// its end: only the section that seogo replaces changes.
+#[test]
+fn everything_outside_a_replaced_section_keeps_its_bytes() {
+    let old = older(&agents::render_template(), "tools");
+    let begin = old.find("<!-- seogo:agents begin id=tools").unwrap();
+    let end = old.find("<!-- seogo:agents end id=tools -->\n").unwrap() + "<!-- seogo:agents end id=tools -->\n".len();
+    // CRLF before the section, LF in it and after it, but for one line
+    let before = format!("\u{feff}{}", old[..begin].replace('\n', "\r\n"));
+    let after = format!("{}\nOurs, one line.\r\nAnother.  \nno newline", &old[end..]);
+    let out = agents::plan_text(Some(&format!("{before}{}{after}", &old[begin..end]))).unwrap().new_text.unwrap();
+    assert!(out.starts_with(&before) && out.ends_with(&after), "{out:?}");
+    let tools = &out[before.len()..out.len() - after.len()];
+    assert!(agents::render_template().contains(tools) && tools.contains("id=tools"), "{tools:?}");
+    // a missing section after a last line without a newline
+    let out = agents::plan_text(Some("a\nb\r\nc")).unwrap().new_text.unwrap();
+    assert!(out.starts_with("a\nb\r\nc\r\n\r\n<!-- seogo:agents begin id=values"), "{out:?}");
+    // one after a section whose end marker has no newline
+    let first = agents::render_template();
+    let first = &first[first.find("<!-- seogo:agents begin id=values").unwrap()..];
+    let first = &first[..first.find("<!-- seogo:agents end id=values -->").unwrap() + "<!-- seogo:agents end id=values -->".len()];
+    let out = agents::plan_text(Some(first)).unwrap().new_text.unwrap();
+    assert!(out.starts_with(&format!("{first}\n\n<!-- seogo:agents begin id=room-prep")), "{out}");
+}
+
+/// A section copied without a sha and edited has no sha that fits: when
+/// another section changes, seogo must not give it one, or the next version
+/// takes the edited text for its own and replaces it.
+#[test]
+fn an_edited_section_without_a_sha_stays_an_edited_one() {
+    let edited = agents::TEMPLATE.replace("\r\n", "\n").replace("Write facts, not guesses.", "Write facts.");
+    let out = agents::plan_text(Some(&edited)).unwrap().new_text.unwrap();
+    let doc = Doc::parse(&out).unwrap();
+    assert_eq!(doc.section("memory").unwrap().sha, None);
+    assert!(doc.section("tools").unwrap().sha.is_some(), "the unedited ones get theirs");
+    let again = agents::plan_text(Some(&out)).unwrap();
+    assert_eq!(again.sections.iter().find(|s| s.id == "memory").unwrap().status, Status::Modified);
+}
+
 #[test]
 fn broken_markers_are_refused_and_unknown_sections_kept() {
     for bad in [
