@@ -442,7 +442,8 @@ fn pictures_are_looked_for_where_they_are() {
     common::isolate_state();
     let c = common::hr();
     // (registered of Mira, others, rules, where to look, where to put them)
-    let cases: [(&str, &[&str], &str, &[&str], &str); 7] = [
+    type Case = (&'static str, &'static [&'static str], &'static str, &'static [&'static str], &'static str);
+    let cases: [Case; 7] = [
         ("photos/mira/2024/a.png", &["photos/teo/b.png"], "`path = \"photos/**\"`,", &["`photos/teo`: 1 files"], "`photos/<name>/`"),
         (
             "people/0002-mira/photos/a.png",
