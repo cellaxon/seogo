@@ -324,6 +324,8 @@ fn every_write_tool_answers_when_the_documents_say() {
         ask(&how.replace('`', ""), args);
         call(&fx, "workspace_flush", &json!({}), &[]);
     }
+    let v = ask("wiki_page_update", json!({"id": "Beta", "text": "# Beta\n\nNew.\n"}));
+    ask("workspace_undo", json!({"id": v["request_id"]}));
     // what changes nothing waits as long as the first one does
     ask("memory_add", json!({"id": "0002", "text": "Tea at six."}));
     ask("node_update", json!({"id": "0002", "fields": {"name": "Bora"}}));

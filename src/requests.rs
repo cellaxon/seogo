@@ -43,6 +43,26 @@ pub(crate) fn current() -> Option<(String, String)> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
+/// The number of a write that came without one, for the answer, the audit log
+/// and [`crate::undo`]. The caller cannot repeat the request with it before it
+/// has the answer, so nothing is remembered here (that takes two flushes to
+/// disk) and the content hash is empty.
+pub(crate) struct Own(pub String);
+
+impl Own {
+    pub fn new() -> Own {
+        let id = new_id();
+        CURRENT.with(|c| *c.borrow_mut() = Some((id.clone(), String::new())));
+        Own(id)
+    }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        CURRENT.with(|c| *c.borrow_mut() = None);
+    }
+}
+
 /// A new number.
 pub fn new_id() -> String {
     util::ulid()
@@ -100,7 +120,7 @@ fn file_name(id: &str) -> String {
 /// Remember the answers of accepted writes, on disk when this returns. Until
 /// their lines in the accept log go, those lines answer for them.
 pub(crate) fn remember(ws: &Workspace, writes: &[std::sync::Arc<crate::accept_log::Accept>]) -> Result<(), String> {
-    if writes.iter().all(|w| w.request.is_none()) {
+    if !writes.iter().any(|w| numbered(w)) {
         return Ok(());
     }
     let d = folder(&ws.root)?;
@@ -109,8 +129,13 @@ pub(crate) fn remember(ws: &Workspace, writes: &[std::sync::Arc<crate::accept_lo
     txn::sync_folders(&d, 3).map_err(|e| format!("{}: {e}", util::display_path(&d)))
 }
 
+/// The caller gave the number: it is not an [`Own`] one.
+fn numbered(w: &crate::accept_log::Accept) -> bool {
+    w.request.as_ref().is_some_and(|r| !r.hash.is_empty())
+}
+
 fn remember_one(folder: &Path, w: &crate::accept_log::Accept) -> Result<(), String> {
-    let Some(r) = &w.request else { return Ok(()) };
+    let Some(r) = w.request.as_ref().filter(|_| numbered(w)) else { return Ok(()) };
     let path = folder.join(file_name(&r.id));
     let mut f = lock(&path)?;
     let first = json!({"at": util::rfc3339_secs(&w.at).unwrap_or_else(util::now_secs), "tool": w.tool, "hash": r.hash, "date": w.date});
@@ -166,6 +191,9 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines().map_while(|l| serde_json::from_str::<Value>(l).ok());
     let first = lines.next().filter(|f| f["at"].is_i64() && f["hash"].is_string());
+    if bytes.is_empty() && crate::undo::is_own_number(&ws.root, &r.id) {
+        return Err(format!("{REUSED}: seogo gave it to a write that came without a number, and that write was answered; nothing was written"));
+    }
     // a file cut short by a power failure may hold anything: the audit log says
     // whether this number was written
     if first.is_none()

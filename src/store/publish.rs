@@ -706,6 +706,7 @@ mod tests {
         ws.snapshot().unwrap();
         let write = |op: &str, after: &str| Accept {
             op: op.into(),
+            records: false,
             at: String::new(),
             date: String::new(),
             request: None,

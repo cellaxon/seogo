@@ -164,8 +164,8 @@ class CallStatsTest(unittest.TestCase):
         src = (HERE.parent / "src" / "server.rs").read_text(encoding="utf-8")
         tools = re.findall(r"#\[tool\(.*?read_only_hint = (true|false).*?\n    (?:async )?fn (\w+)", src, re.S)
         # a flush saves earlier writes; its time would hide what a write takes.
-        # write_resolve lists and shows as often as it writes
-        self.assertEqual({n for ro, n in tools if ro == "false"} - {"workspace_flush", "write_resolve"}, call_stats.WRITE_TOOLS)
+        # write_resolve and workspace_undo list and show as often as they write
+        self.assertEqual({n for ro, n in tools if ro == "false"} - {"workspace_flush", "write_resolve", "workspace_undo"}, call_stats.WRITE_TOOLS)
 
 
 if __name__ == "__main__":

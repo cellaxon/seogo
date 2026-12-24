@@ -1175,37 +1175,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
     }
     plan.put(ws, &old, None)?;
     plan.put(ws, &new, Some(moved_text.into_bytes()))?;
-    // every other page that links to it, and the log (the index is regenerated).
-    // Which pages those are is known from the loaded texts; only they are read
-    let mut files: Vec<String> = Vec::new();
-    crate::page::warm(s.graph.of_type(&w.node_type).flat_map(|(_, x)| &x.docs));
-    for (_, x) in s.graph.of_type(&w.node_type) {
-        if let Some(d) = x.doc("page").filter(|d| d.path != old && w.index.as_ref() != Some(&d.path))
-            && let text = d.text()
-            && rewrite_links(&text, &d.path, &d.path, &r, &m) != *text
-        {
-            files.push(d.path.clone());
-        }
-    }
-    if let Some(log) = &w.log
-        && !files.contains(log)
-    {
-        files.push(log.clone());
-    }
-    for p in files {
-        let Some(bytes) = crate::accept::read(ws, &p)? else { continue };
-        let text = String::from_utf8_lossy(&bytes).to_string();
-        let fixed = rewrite_links(&text, &p, &p, &r, &m);
-        if fixed == text {
-            continue;
-        }
-        if w.log.as_ref() != Some(&p) && writable(&w, &p).is_err() {
-            skipped.push(p);
-            continue;
-        }
-        plan.put(ws, &p, Some(fixed.into_bytes()))?;
-        updated.push(p);
-    }
+    follow(ws, &s, &w, &mut plan, (&r, &m), &[], &mut updated, &mut skipped)?;
     let active = n.get_str("status") == "active";
     let extra = if active { vec![(new.clone(), n.label.clone())] } else { Vec::new() };
     regenerate_index(&s, &w, &mut plan, ws, &extra, std::slice::from_ref(&old))?;
@@ -1218,6 +1188,52 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
         plan.says.insert("links_not_updated".into(), json!(skipped));
     }
     run(ws, &s.cfg, plan, o, "wiki_page_move", vec![new, old])
+}
+
+/// Every other page that links to a moved one, and the log, link to its new path
+/// (the index is regenerated). Which pages those are is known from the loaded
+/// texts; only they are read. The files in `not` stay as `plan` has them.
+#[allow(clippy::too_many_arguments)]
+fn follow(
+    ws: &Workspace,
+    s: &Snapshot,
+    w: &WikiConfig,
+    plan: &mut Plan,
+    (r, m): (&Resolver, &Moved),
+    not: &[&str],
+    updated: &mut Vec<String>,
+    skipped: &mut Vec<String>,
+) -> Result<(), String> {
+    let mut files: Vec<String> = Vec::new();
+    crate::page::warm(s.graph.of_type(&w.node_type).flat_map(|(_, x)| &x.docs));
+    for (_, x) in s.graph.of_type(&w.node_type) {
+        if let Some(d) = x.doc("page").filter(|d| d.path != m.old && !not.contains(&d.path.as_str()) && w.index.as_ref() != Some(&d.path))
+            && let text = d.text()
+            && rewrite_links(&text, &d.path, &d.path, r, m) != *text
+        {
+            files.push(d.path.clone());
+        }
+    }
+    if let Some(log) = &w.log
+        && !files.contains(log)
+    {
+        files.push(log.clone());
+    }
+    for p in files {
+        let Some(bytes) = crate::accept::read(ws, &p)? else { continue };
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let fixed = rewrite_links(&text, &p, &p, r, m);
+        if fixed == text {
+            continue;
+        }
+        if w.log.as_ref() != Some(&p) && writable(w, &p).is_err() {
+            skipped.push(p);
+            continue;
+        }
+        plan.put(ws, &p, Some(fixed.into_bytes()))?;
+        updated.push(p);
+    }
+    Ok(())
 }
 
 /// One file of a write that was kept aside: what it said then, and what the
@@ -1298,6 +1314,66 @@ pub(crate) fn put_kept(ws: &Workspace, op: &str, files: Vec<Kept>, text: Option<
     })
 }
 
+/// What undoes a write of the wiki ([`crate::undo`]), and the gate of that. A
+/// page it made is archived; a moved page goes back, and the links with it.
+pub(crate) fn undo_plan(
+    ws: &Workspace,
+    s: &Snapshot,
+    rec: &crate::undo::Record,
+    texts: &crate::undo::Texts,
+    by: &Caller,
+) -> Result<(Plan, Vec<&'static str>), String> {
+    let w = s.cfg.wiki.clone().ok_or("no [wiki] configured")?;
+    let moved = rec.moved();
+    let gone = rec.files.iter().any(|f| f.after.is_none());
+    let mut plan = Plan::default();
+    let (mut shown, mut hidden, mut about) = (Vec::new(), Vec::new(), None);
+    let mut gate = if moved.is_some() { "wiki_page_move" } else { "wiki_page_update" };
+    let reason = format!("undo of {}", rec.id);
+    for f in &rec.files {
+        writable(&w, &f.path)?;
+        if !f.had && !gone {
+            // made by the write: archived, never deleted
+            let text = util::normalize_newlines(&text_of(ws, &f.path)?);
+            plan.put_text(ws, &f.path, &set_frontmatter(&text, &[("status", "archived".into()), ("archived_reason", yaml_str(&reason))]))?;
+            plan.says.insert("note".into(), json!("a page or source the write made is archived, not deleted"));
+            gate = "wiki_page_archive";
+        } else {
+            crate::write::put_back(ws, &mut plan, f, texts)?;
+        }
+        let now = plan.content(ws, &f.path)?;
+        let text = now.map(|t| crate::inputs::decode(Path::new(&f.path), t)).transpose()?;
+        let title = text.as_deref().and_then(title_of).unwrap_or_else(|| stem_of(&f.path));
+        let active = is_page(&s.cfg, &f.path) && text.as_deref().is_some_and(|t| front_field(t, "status").is_none_or(|s| s == "active"));
+        // the line in the log names a page that is there
+        if text.is_some() && about.is_none() || moved.is_some_and(|(from, _)| from == f.path) {
+            about = Some((title.clone(), f.path.clone()));
+        }
+        if active { shown.push((f.path.clone(), title)) } else { hidden.push(f.path.clone()) }
+    }
+    let (title, path) = about.unwrap_or_else(|| (stem_of(&rec.files[0].path), rec.files[0].path.clone()));
+    // links that were written to the new path since then follow the page back
+    if let Some((from, to)) = moved
+        && let Some(i) = s.graph.of_type(&w.node_type).find(|(_, n)| n.get_str("_path") == to).map(|(i, _)| i)
+    {
+        let r = resolver(&s.graph, &w);
+        let stem = stem_of(from);
+        let others = r.by_stem.get(&util::norm(&stem)).is_some_and(|v| v.iter().any(|j| *j != i));
+        let m = Moved { old: to, new: from, node: i, new_stem_link: (!others).then(|| stem.clone()) };
+        let not: Vec<&str> = rec.files.iter().map(|f| f.path.as_str()).collect();
+        let (mut updated, mut skipped) = (Vec::new(), Vec::new());
+        follow(ws, s, &w, &mut plan, (&r, &m), &not, &mut updated, &mut skipped)?;
+        if !skipped.is_empty() {
+            plan.says.insert("links_not_updated".into(), json!(skipped));
+        }
+        plan.says.extend([("path".to_string(), json!(from)), ("from".to_string(), json!(to)), ("links_updated".to_string(), json!(updated))]);
+    }
+    regenerate_index(s, &w, &mut plan, ws, &shown, &hidden)?;
+    log_line(&mut plan, ws, &s.cfg, by, "undo", (&title, &path), &format!(" ({} {})", rec.tool, rec.id))?;
+    plan.later.get_or_insert_default().all |= moved.is_some();
+    Ok((plan, vec![gate]))
+}
+
 /// Ingest a raw source (text) into raw_dir and create a summary page stub.
 pub fn ingest(ws: &Workspace, title: &str, content: &str, source_url: Option<&str>, o: &WriteOpts) -> Result<Value, String> {
     crate::accept::op_on_all(ws, || ingest_source(ws, title, content, source_url, o))
@@ -1366,6 +1442,6 @@ pub fn history(ws: &Workspace, key: &str) -> Result<Value, String> {
     out.reverse();
     let n = &s.graph.nodes[i];
     Ok(
-        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| d.page.sha256()), "paths": paths, "changes_by_seogo": out, "note": "edits made outside seogo are in git history (git log --follow for a moved page)"}),
+        json!({"path": path, "updated": n.get_str("updated"), "sha256": n.doc("page").map(|d| d.page.sha256()), "paths": paths, "changes_by_seogo": out, "note": "no texts are here. workspace_undo takes a write of the last 7 days back; edits made outside seogo are in git history (git log --follow for a moved page)"}),
     )
 }

@@ -76,12 +76,14 @@ fn no_new_errors(known: &[String], after: &Snapshot) -> Result<(), String> {
 /// Whether who leaves with this plan does not keep the workspace, as the config
 /// file says it now.
 fn may_leave(ws: &Workspace, plan: &Plan, base: &Snapshot) -> Result<(), String> {
-    if let Some(i) = plan.leaving.as_ref().and_then(|(ty, id)| base.graph.node(ty, id))
+    if !plan.leaving.is_empty()
         && let Some(keeper) = crate::keeper::on_disk(ws)
     {
         let mut cfg = (*base.cfg).clone();
         cfg.persona.keeper = keeper;
-        not_the_keeper(&cfg, &base.graph, i)?;
+        for i in plan.leaving.iter().filter_map(|(ty, id)| base.graph.node(ty, id)) {
+            not_the_keeper(&cfg, &base.graph, i)?;
+        }
     }
     Ok(())
 }
@@ -251,13 +253,15 @@ const MOST_TEXT: usize = 1 << 20;
 
 /// Have a plan accepted now and saved later, where the server does that and the
 /// plan can be. None: it is to be made at once.
+#[allow(clippy::too_many_arguments)]
 fn accept_plan(
     ws: &Workspace,
     cfg: &Config,
     plan: &Plan,
     o: &Opts,
+    gate: &str,
     targets: &[String],
-    code: Option<(&str, &str)>, // and what it confirms
+    code: Option<&str>, // and `gate` is what it confirms
     notice: Option<&str>,
 ) -> Result<Option<Value>, String> {
     use crate::accept_log::FileOp;
@@ -285,11 +289,13 @@ fn accept_plan(
     }
     txn::fault::run("planned");
     let base = accept::base().ok_or("a write runs inside accept::op")?;
+    let mut after = None;
     if !only_wiki(cfg, plan)? {
-        crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
+        let checked = crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
             .map_err(|e| accept::unless_newer(ws, accept::or_catch_up(format!("verification failed, nothing written: {e}"))))?;
+        after = Some(checked);
     }
-    if let Some((c, gate)) = code {
+    if let Some(c) = code {
         crate::approval::given(&ws.root, c, gate)?;
     }
     let hash = |t: &Option<Vec<u8>>| t.as_ref().map(|t| txn::sha256(t));
@@ -303,6 +309,9 @@ fn accept_plan(
         answer["notice"] = json!(n);
     }
     add_all(&mut answer, &plan.says);
+    if let Some(n) = crate::undo::keep(ws, cfg, plan, o, gate, targets, after.as_deref()) {
+        answer["undo_note"] = json!(n);
+    }
     let (all, records) = (later.all, later.records);
     let rest = (all || records).then(|| -> crate::saver::Rest {
         let cfg = cfg.clone();
@@ -311,17 +320,16 @@ fn accept_plan(
             all && wiki() || records && record_files(&cfg).any(|r| r == p)
         })
     });
-    let w =
-        crate::saver::Later { tool: o.tool, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code.map(|c| c.0), answer };
+    let w = crate::saver::Later { tool: o.tool, records, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code, answer };
     let from = accept::planned_after();
     accept::made();
     // until it is answered, nobody makes them the keeper
-    let _keeper = plan.leaving.is_some().then(crate::keeper::change);
+    let _keeper = (!plan.leaving.is_empty()).then(crate::keeper::change);
     may_leave(ws, plan, &base)?;
     crate::txn::fault::run("planned_later");
     match crate::saver::answer_first(saver, from, rest, w) {
         Ok(v) => {
-            if let Some((c, gate)) = code {
+            if let Some(c) = code {
                 // the log says that it is used: a kill before this changes nothing
                 let _ = crate::approval::take(&ws.root, c, gate);
             }
@@ -343,7 +351,7 @@ fn add_all(v: &mut Value, more: &Map<String, Value>) {
 /// files ([`Plan::apply_locked`]), show it in memory ([`show`]).
 pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
     let says = plan.says.clone();
-    let mut r = make(ws, cfg, plan, o, gate, targets, notice)?;
+    let mut r = make(ws, cfg, plan, o, gate, targets, notice).inspect_err(|e| crate::undo::failed(ws, e))?;
     if r["status"] != "accepted" {
         add_all(&mut r, &says);
         if r["ok"] == true {
@@ -370,16 +378,18 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
         Go::Answer(preview) => return Ok(preview),
         Go::Write { approval } => approval,
     };
-    if let Some(answer) = accept_plan(ws, cfg, &plan, o, &targets, code.as_deref().map(|c| (c, gate)), notice.as_deref())? {
+    if let Some(answer) = accept_plan(ws, cfg, &plan, o, gate, &targets, code.as_deref(), notice.as_deref())? {
         return Ok(answer);
     }
     // tests compare the check before the write with the one it replaced
     let old_check = txn::fault::hit("check_after_write");
     let prepared = if plan.changed().is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };
+    let undo_note = crate::undo::keep(ws, cfg, &plan, o, gate, &targets, prepared.as_ref().map(|p| &*p.1));
     accept::begin()?;
     if let Some(code) = code {
         crate::approval::take(&ws.root, &code, gate)?;
     }
+    let purged: Vec<String> = if gate.ends_with(":purge") { plan.changed().iter().map(|f| f.rel.clone()).collect() } else { Vec::new() };
     let ctx =
         Context { root: &ws.root, audit_log: &cfg.write.audit_log, actor: &o.caller.actor, room: &o.caller.room, tool: o.tool, targets, protected: &extra };
     let res = match prepared {
@@ -401,9 +411,15 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
             r?
         }
     };
+    if !purged.is_empty() {
+        crate::undo::purged(&ws.root, &purged);
+    }
     let mut out = json!({"ok": true, "changed": res["changed"]});
     if let Some(n) = notice {
         out["notice"] = json!(n);
+    }
+    if let Some(n) = undo_note {
+        out["undo_note"] = json!(n);
     }
     Ok(out)
 }
@@ -575,12 +591,12 @@ fn record_files(cfg: &Config) -> impl Iterator<Item = &str> {
 
 /// The plan of a node or resource write: it may be answered before it is saved,
 /// and rests on what the event logs and the registry say.
-fn records_plan() -> Plan {
+pub(crate) fn records_plan() -> Plan {
     Plan { later: Some(txn::Later { records: true, ..Default::default() }), ..Default::default() }
 }
 
 /// Add an event. A write that waits adds it to what the file says by then.
-fn add_event(ws: &Workspace, plan: &mut Plan, rel: &str, line: &str) -> Result<(), String> {
+pub(crate) fn add_event(ws: &Workspace, plan: &mut Plan, rel: &str, line: &str) -> Result<(), String> {
     plan.append_line(ws, rel, line)?;
     if let Some(l) = &mut plan.later {
         l.files.push(crate::accept_log::FileOp::Line { path: rel.into(), line: line.into(), replace: Vec::new() });
@@ -746,7 +762,7 @@ fn lifecycle_once(
             };
             if which == "end" {
                 not_the_keeper(cfg, &s.graph, i)?;
-                plan.leaving = Some((n.ty.clone(), n.id.clone()));
+                plan.leaving.push((n.ty.clone(), n.id.clone()));
             }
             check_event_fields(ev, w, &fields)?;
             lists = list_changes(w, n, &fields);
@@ -880,7 +896,7 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
                 return Err(format!("{} nodes come from an event log and are never purged; archive them instead", n.ty));
             }
             // not answered first: what is purged would stay in the log of those
-            let mut plan = Plan { leaving: Some((n.ty.clone(), n.id.clone())), ..Default::default() };
+            let mut plan = Plan { leaving: vec![(n.ty.clone(), n.id.clone())], ..Default::default() };
             for d in &n.docs {
                 if !d.path.is_empty() {
                     plan.put(ws, &d.path, None)?;
@@ -904,6 +920,154 @@ pub fn node_suspend(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, re
         f.insert("reason".into(), json!(reason));
     }
     lifecycle(ws, id, ty, if resume { "resume" } else { "suspend" }, (f, Map::new()), o, if resume { "node_resume" } else { "node_suspend" })
+}
+
+// ------------------------------------------------------------------ undo
+
+/// The texts of a write as they were before it ([`crate::undo`]); a file it
+/// made goes.
+pub(crate) fn put_back(ws: &Workspace, plan: &mut Plan, f: &crate::undo::FileRec, texts: &crate::undo::Texts) -> Result<(), String> {
+    if !f.had {
+        return plan.put(ws, &f.path, None);
+    }
+    let text = texts.get(&f.path).ok_or_else(|| format!("the text of {} before the write is not there", f.path))?;
+    match accept::read(ws, &f.path)? {
+        // with the line ends the file has now
+        Some(_) => plan.put_text(ws, &f.path, text),
+        None => plan.put(ws, &f.path, Some(text.clone().into_bytes())),
+    }
+}
+
+/// What undoes a write of nodes or resources, and the gate of that.
+pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, texts: &crate::undo::Texts) -> Result<(Plan, Vec<&'static str>), String> {
+    let cfg = &s.cfg;
+    let mut plan = records_plan();
+    let any_made = r.makes_node();
+    if any_made {
+        plan.says.insert("note".into(), json!("what the write made is archived, not deleted; its files stay"));
+    }
+    for f in r.files.iter().filter(|f| f.had || !any_made) {
+        put_back(ws, &mut plan, f, texts)?;
+    }
+    let reason = format!("undo of {}", r.id);
+    let mut gates = Vec::new();
+    let mut wanted = Vec::new();
+    for n in &r.nodes {
+        let made = n.before.is_none();
+        let mut gate = if r.group == "resource" { "resource_update" } else { "node_update" };
+        // later than the line it undoes, whatever the clock says
+        let mut last = n.recorded.clone();
+        let mut recorded = || {
+            let now = util::now_rfc3339();
+            let t = last.take().filter(|l| *l >= now).and_then(|l| util::just_after(&l)).unwrap_or(now);
+            last = Some(t.clone());
+            t
+        };
+        let back: Map<String, Value> = match &n.before {
+            Some(b) => b.fields.iter().filter(|(k, v)| n.after.fields.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            None => Map::new(),
+        };
+        let date = today(cfg).max(r.date.clone());
+        let status;
+        if let Some(rc) = cfg.resources.as_ref().filter(|rc| rc.node_type == n.ty) {
+            status = n.before.as_ref().map_or("archived".to_string(), |b| b.status.clone());
+            let at = recorded();
+            plan.volatile(at.clone());
+            let mut e = obj_of(json!({"date": date, "recorded": at, "op": if made { "archive" } else { "update" }, "id": n.id}));
+            if made {
+                gate = "resource_delete";
+                e.insert("reason".into(), json!(reason));
+            } else {
+                if status != n.after.status {
+                    if status == "active" {
+                        free_path(s, &rc.node_type, n, r)?;
+                    }
+                    // 0.3.1 and earlier read it the same way
+                    e.insert("status".into(), json!(status));
+                }
+                e.extend(back.clone());
+            }
+            add_event(ws, &mut plan, &rc.registry, &event_line(&e))?;
+        } else {
+            let ev = events_of(type_def(cfg, &n.ty)?).ok_or_else(|| format!("type {} has no event log any more", n.ty))?;
+            let w = ev.write.as_ref().ok_or_else(|| format!("type {}: events.write is not configured", n.ty))?;
+            let (now, ended) = (&n.after.status, &ev.ended_value);
+            status = n.before.as_ref().map_or_else(|| ended.clone(), |b| b.status.clone());
+            let mut ops: Vec<(String, Map<String, Value>)> = Vec::new();
+            let mut at = now.clone();
+            if at == *ended && status != *ended {
+                ops.push((w.reopen.clone(), back.clone()));
+                at = ev.active_value.clone();
+                gate = "node_restore";
+            } else if !back.is_empty() {
+                ops.push((w.update.clone(), back.clone()));
+            }
+            if at != status {
+                let (op, its) = if status == *ended {
+                    if let Some(i) = s.graph.node(&n.ty, &n.id) {
+                        not_the_keeper(cfg, &s.graph, i)?;
+                    }
+                    plan.leaving.push((n.ty.clone(), n.id.clone()));
+                    (w.end.clone(), "node_end")
+                } else if status == ev.dormant_value {
+                    (w.suspend.clone().ok_or("this type has no suspend op")?, "node_suspend")
+                } else {
+                    (w.resume.clone().ok_or("this type has no resume op")?, "node_resume")
+                };
+                ops.push((op, Map::new()));
+                if gate != "node_restore" {
+                    gate = its;
+                }
+            }
+            for (op, mut fields) in ops {
+                if ev.exclude_fields.iter().any(|f| f == "reason") {
+                    fields.insert("reason".into(), json!(reason));
+                }
+                let mut e = event(&mut plan, ev, &date, &op, &n.id, fields);
+                if let Some(f) = &ev.recorded {
+                    let t = recorded();
+                    plan.volatile(t.clone());
+                    e.insert(f.clone(), json!(t));
+                }
+                add_event(ws, &mut plan, &ev.path, &event_line(&e))?;
+            }
+        }
+        gates.push(gate);
+        wanted.push((n, status, back));
+    }
+    // the logs are read in the order of their dates and times, and another PC
+    // may have added lines: look at what comes of it
+    let base = accept::base().ok_or("a write runs inside accept::op")?;
+    let after = check_plan(ws, &base, &plan).map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
+    for (n, status, back) in wanted {
+        let is = crate::undo::state(&after, &n.ty, &n.id, &back.keys().cloned().collect::<Vec<_>>());
+        if is.is_none_or(|is| is.status != status || is.fields != back) {
+            return Err(format!("cannot undo: {} {} would not be as it was, because of other lines in its log", n.ty, n.id));
+        }
+    }
+    if gates.is_empty() {
+        // only documents
+        gates.push("node_update");
+    }
+    Ok((plan, gates))
+}
+
+fn obj_of(v: Value) -> Map<String, Value> {
+    if let Value::Object(o) = v { o } else { Map::new() }
+}
+
+/// No other resource took the path of this one meanwhile.
+fn free_path(s: &Snapshot, ty: &str, n: &crate::undo::NodeRec, r: &crate::undo::Record) -> Result<(), String> {
+    let Some(i) = s.graph.node(ty, &n.id) else { return Ok(()) };
+    let path = s.graph.nodes[i].get_str("path");
+    match s.graph.of_type(ty).find(|(_, x)| {
+        // what this undo archives makes room
+        let goes = r.nodes.iter().any(|m| m.id == x.id && m.before.is_none());
+        x.id != n.id && !goes && x.get_str("path") == path && x.get_str("status") == "active"
+    }) {
+        Some((_, x)) => Err(format!("cannot undo: {path} is registered again as {}", x.id)),
+        None => Ok(()),
+    }
 }
 
 // ------------------------------------------------------------------ resources

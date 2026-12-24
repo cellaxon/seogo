@@ -1043,14 +1043,14 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
     let v = json!({"item": item, "target": target});
     if let Some((s, from)) = later.zip(from) {
         let changes = [Change::Insert(item)];
-        let accepted = accept_memory(&svc, s, from, caller, "memory_add", &owner, &changes, v)?;
+        let accepted = accept_memory(ws, &svc, s, from, caller, "memory_add", &owner, &changes, v)?;
         drop(adding);
         // nothing is accepted any more: write it now
         return accepted.map_or_else(|| add_memory(ws, m), Ok);
     }
     svc.insert(&item)?;
     wrote(ws, [&item]);
-    let v = said_saved(ws, with_sync(&svc, v));
+    let v = undoable(ws, said_saved(ws, with_sync(&svc, v)), "memory_add", caller, &owner, &[Change::Insert(item.clone())]);
     Ok(audited(ws, v, caller, "memory_add", &owner, &[&item.id], &Default::default()))
 }
 
@@ -1071,6 +1071,7 @@ fn later<'a>(ws: &'a Workspace, svc: &crate::memory::MemoryService) -> Option<&'
 /// when nothing is accepted any more.
 #[allow(clippy::too_many_arguments)]
 fn accept_memory(
+    ws: &Workspace,
     svc: &crate::memory::MemoryService,
     saver: &crate::saver::Saver,
     from: u64,
@@ -1078,15 +1079,27 @@ fn accept_memory(
     tool: &str,
     owner: &str,
     changes: &[Change],
-    answer: Value,
+    mut answer: Value,
 ) -> Result<Option<Value>, String> {
     use crate::saver::No;
     let Some(files) = svc.backend.plan(owner, changes)? else { return Ok(None) };
     let date = crate::util::today(svc.utc_offset_hours);
-    match crate::saver::answer_first(saver, from, None, crate::saver::Later { tool, caller, targets: vec![owner.into()], files, date, confirm: None, answer }) {
+    if let Some(n) = crate::undo::keep_memory(ws, tool, caller, owner, changes) {
+        answer["undo_note"] = json!(n);
+    }
+    match crate::saver::answer_first(
+        saver,
+        from,
+        None,
+        crate::saver::Later { tool, records: false, caller, targets: vec![owner.into()], files, date, confirm: None, answer },
+    ) {
         Ok(answer) => Ok(Some(answer)),
         Err(No::Again | No::Closed(_)) => Ok(None),
-        Err(no) => Err(no.text()),
+        Err(no) => {
+            let e = no.text();
+            crate::undo::failed(ws, &e);
+            Err(e)
+        }
     }
 }
 
@@ -1143,7 +1156,7 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
             let from = s.number();
             let (new, old, changes) = svc.plan_update(id, text)?;
             let owner = new.owner.clone();
-            match accept_memory(&svc, s, from, caller, "memory_update", &owner, &changes, json!({"item": new, "archived": old}))? {
+            match accept_memory(ws, &svc, s, from, caller, "memory_update", &owner, &changes, json!({"item": new, "archived": old}))? {
                 Some(v) => return Ok(v),
                 None if s.accepting() => {}
                 None => break,
@@ -1152,12 +1165,15 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
     }
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
-    let (new, old) = svc.update_opt(id, text, dry_run)?;
+    let (new, old, changes) = svc.plan_update(id, text)?;
+    if !dry_run {
+        svc.backend.apply(&new.owner, &changes)?;
+    }
     if dry_run {
         return Ok(json!({"dry_run": true, "mode": svc.update_mode, "item": new, "archived": old}));
     }
     wrote(ws, [Some(&new), old.as_ref()].into_iter().flatten());
-    let v = said_saved(ws, with_sync(&svc, json!({"item": new, "archived": old})));
+    let v = undoable(ws, said_saved(ws, with_sync(&svc, json!({"item": new, "archived": old}))), "memory_update", caller, &new.owner, &changes);
     Ok(audited(ws, v, caller, "memory_update", &new.owner, &[&new.id, id], &before))
 }
 
@@ -1169,7 +1185,7 @@ pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, call
             let from = s.number();
             let (item, change) = svc.plan_forget(id, reason)?;
             let owner = item.owner.clone();
-            match accept_memory(&svc, s, from, caller, "memory_forget", &owner, &[change], json!({"archived": item}))? {
+            match accept_memory(ws, &svc, s, from, caller, "memory_forget", &owner, &[change], json!({"archived": item}))? {
                 Some(v) => return Ok(v),
                 None if s.accepting() => {}
                 None => break,
@@ -1178,13 +1194,98 @@ pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, call
     }
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
-    let item = svc.forget_opt(id, reason, dry_run)?;
+    let (item, change) = svc.plan_forget(id, reason)?;
+    if !dry_run {
+        svc.backend.apply(&item.owner, std::slice::from_ref(&change))?;
+    }
     if dry_run {
         return Ok(json!({"dry_run": true, "would_archive": item}));
     }
     wrote(ws, [&item]);
-    let v = said_saved(ws, with_sync(&svc, json!({"archived": item})));
+    let v = undoable(ws, said_saved(ws, with_sync(&svc, json!({"archived": item}))), "memory_forget", caller, &item.owner, &[change]);
     Ok(audited(ws, v, caller, "memory_forget", &item.owner, &[id], &before))
+}
+
+/// Keep what a memory write in place needs to be undone.
+fn undoable(ws: &Workspace, mut v: Value, tool: &str, caller: Option<&crate::perms::Caller>, owner: &str, changes: &[Change]) -> Value {
+    if let Some(n) = crate::undo::keep_memory(ws, tool, caller, owner, changes) {
+        v["undo_note"] = json!(n);
+    }
+    v
+}
+
+/// Undo a memory write ([`crate::undo`]) with the same changes as the memory
+/// tools make: an entry it added is archived, and one it archived is added again
+/// as it was. `check`: whether the entries are still what the write made them.
+pub(crate) fn memory_undo(
+    ws: &Workspace,
+    r: &crate::undo::Record,
+    check: &dyn Fn() -> Result<(), String>,
+    o: &crate::wiki::WriteOpts,
+) -> Result<Value, String> {
+    let svc = memsvc(ws)?;
+    let owner = r.targets.first().cloned().unwrap_or_default();
+    let undone = json!({"id": r.id, "tool": r.tool, "what": r.what});
+    let plan = || -> Result<Vec<Change>, String> {
+        check()?;
+        let mut out = Vec::new();
+        for m in &r.memory {
+            if m.after.status == crate::memory::ACTIVE {
+                match &m.before {
+                    // the text was changed in place
+                    Some(b) if b.status == crate::memory::ACTIVE => {
+                        refuse_secrets(&b.text, &secret_settings(ws))?;
+                        out.push(svc.plan_back(&m.after.id, b)?);
+                    }
+                    _ => out.push(svc.plan_forget(&m.after.id, &format!("undo of {}", r.id))?.1),
+                }
+            } else if let Some(b) = m.before.as_ref().filter(|b| b.status == crate::memory::ACTIVE) {
+                refuse_secrets(&b.text, &secret_settings(ws))?;
+                let same = |x: &MemoryItem| x.status == crate::memory::ACTIVE && x.date == b.date && x.text == b.text;
+                if let Some(x) = svc.backend.of_owner(&owner)?.into_iter().find(same) {
+                    return Err(format!("cannot undo {}: memory {} has the same text already; nothing was changed", r.id, x.id));
+                }
+                let mut new = svc.plan_add(&owner, &b.text, &[], None, Some(&b.expires), &format!("undo-of:{}", b.id))?;
+                // as they were: what may be written now may be less
+                (new.tags, new.date) = (b.tags.clone(), b.date.clone());
+                out.push(Change::Insert(new));
+            }
+        }
+        Ok(out)
+    };
+    let items = |c: &[Change]| -> Vec<MemoryItem> {
+        c.iter()
+            .map(|c| match c {
+                Change::Insert(i) | Change::Replace { item: i, .. } => i.clone(),
+            })
+            .collect()
+    };
+    let answer = |c: &[Change]| json!({"ok": true, "changed": [owner], "items": items(c), "undone": undone});
+    if o.dry_run {
+        return Ok(json!({"dry_run": true, "would_change": items(&plan()?), "undone": undone}));
+    }
+    let caller = Some(o.caller);
+    let alone = crate::accept::alone(ws);
+    if let Some(s) = later(ws, &svc) {
+        for _ in 0..ROUNDS {
+            let from = s.number();
+            let changes = plan()?;
+            match accept_memory(ws, &svc, s, from, caller, crate::undo::TOOL, &owner, &changes, answer(&changes))? {
+                Some(v) => return Ok(v),
+                None if s.accepting() => {}
+                None => break,
+            }
+        }
+    }
+    let _writer = crate::accept::writer(ws, alone)?;
+    let changes = plan()?;
+    let items = items(&changes);
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    let before = memory_files_before(ws, &ids);
+    svc.backend.apply(&owner, &changes)?;
+    wrote(ws, &items);
+    let v = undoable(ws, said_saved(ws, with_sync(&svc, answer(&changes))), crate::undo::TOOL, caller, &owner, &changes);
+    Ok(audited(ws, v, caller, crate::undo::TOOL, &owner, &ids, &before))
 }
 
 pub fn memory_list(ws: &Workspace, owner: Option<&str>, f: &ListFilter) -> Result<Value, String> {

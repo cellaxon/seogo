@@ -45,9 +45,9 @@ pub struct Plan {
     /// would also leave out other text of the same minute, and only until that
     /// minute is over.
     pub(crate) timed: std::collections::BTreeMap<String, (Vec<u8>, String)>,
-    /// (type, id) of who leaves with this write: somebody else must keep the
-    /// workspace by the time it is written.
-    pub(crate) leaving: Option<(String, String)>,
+    /// (type, id) of everybody who leaves with this write: somebody else must
+    /// keep the workspace by the time it is written.
+    pub(crate) leaving: Vec<(String, String)>,
 }
 
 /// See [`Plan::later`].
@@ -1741,7 +1741,9 @@ fn append_audits(root: &Path, audit_log: &str, entries: &[Value], lasting: bool)
             && entry["rolled_back"] != true
         {
             entry["request_id"] = json!(id);
-            entry["request_hash"] = json!(hash);
+            if !hash.is_empty() {
+                entry["request_hash"] = json!(hash);
+            }
         }
         text.push_str(&format!("{entry}\n"));
     }

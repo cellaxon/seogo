@@ -345,25 +345,32 @@ pub(crate) struct Further {
     begun: Duration,
     /// How long ago one of its writes was done, or it began.
     wrote: Duration,
+    /// How many writes were kept aside until then, by whoever saves.
+    aside: usize,
 }
 
 impl Further {
     /// After a part that ended with `going`.
     fn after(part: &Value, begun: Instant) -> Option<Further> {
         let wrote = Duration::from_millis(part["wrote_ms"].as_u64().unwrap_or(0));
-        Some(Further { upto: part["upto"].as_u64()?, begun: begun.elapsed(), wrote })
+        Some(Further { upto: part["upto"].as_u64()?, begun: begun.elapsed(), wrote, aside: part["aside"].as_u64()? as usize })
     }
 
     /// In a request to the server.
     fn put(self, args: &mut serde_json::Map<String, Value>) {
         let ms = |d: Duration| json!(d.as_millis() as u64);
-        args.extend([("upto".into(), json!(self.upto)), ("begun_ms".into(), ms(self.begun)), ("wrote_ms".into(), ms(self.wrote))]);
+        args.extend([
+            ("upto".into(), json!(self.upto)),
+            ("begun_ms".into(), ms(self.begun)),
+            ("wrote_ms".into(), ms(self.wrote)),
+            ("aside".into(), json!(self.aside)),
+        ]);
     }
 
     pub fn of(args: &serde_json::Map<String, Value>) -> Option<Further> {
         let n = |k: &str| args.get(k).and_then(Value::as_u64);
         let ms = |k: &str| Duration::from_millis(n(k).unwrap_or(0));
-        Some(Further { upto: n("upto")?, begun: ms("begun_ms"), wrote: ms("wrote_ms") })
+        Some(Further { upto: n("upto")?, begun: ms("begun_ms"), wrote: ms("wrote_ms"), aside: n("aside")? as usize })
     }
 }
 
@@ -372,11 +379,18 @@ impl Further {
 /// much is left, so that nobody takes it for stuck.
 fn in_parts<E>(mut one: impl FnMut(Option<Further>) -> Result<Value, E>) -> Result<Value, E> {
     let begun = Instant::now();
-    let (mut further, mut saved, mut aside) = (None, 0, 0);
+    let (mut further, mut saved, mut aside, mut left) = (None, 0, 0, None);
     loop {
         let mut r = one(further)?;
-        saved += r["saved"].as_u64().unwrap_or(0);
-        aside += r["set_aside"].as_u64().unwrap_or(0);
+        let n = |k: &str| r[k].as_u64();
+        let kept = n("set_aside").unwrap_or(0);
+        aside += kept;
+        saved += match (left, n("left")) {
+            // also what was saved between the two parts, when nobody counted
+            (Some(before), Some(now)) => u64::saturating_sub(before, now).saturating_sub(kept),
+            _ => n("saved").unwrap_or(0),
+        };
+        left = n("left");
         if r["going"] != true {
             if further.is_some() {
                 r["saved"] = json!(saved);
@@ -688,6 +702,8 @@ pub fn flush_command(ws: &Workspace, stop: bool, accept_loss: bool) -> Result<Va
 /// A tool's write on its way to [`answer_first`].
 pub(crate) struct Later<'a> {
     pub tool: &'a str,
+    /// It is about nodes or resources.
+    pub records: bool,
     pub caller: Option<&'a crate::perms::Caller>,
     pub targets: Vec<String>,
     pub files: Vec<FileOp>,
@@ -710,6 +726,7 @@ pub(crate) fn answer_first(saver: &Saver, from: u64, rest: Option<Rest>, w: Late
     }
     let write = Accept {
         op,
+        records: w.records,
         at: util::now_rfc3339(),
         date: w.date,
         request,
@@ -1628,7 +1645,7 @@ impl Saver {
         let all = left(&s);
         let mut now = all;
         let mut going = false;
-        let before = s.aside;
+        let before = goes_on.map_or(s.aside, |f| f.aside.min(s.aside));
         // how long something is in the way for this flush, not for one before it
         let lasts = |t: &Trouble| t.since.max(begun).elapsed();
         // what is in the way of all writes, or of one that this is about
@@ -1670,7 +1687,7 @@ impl Saver {
         }
         going &= now > 0;
         let failed: Vec<Value> = s.trouble.iter().filter(|(op, _)| mine(&s, op)).map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();
-        let kept = s.aside - before;
+        let (aside, kept) = (s.aside, s.aside - before);
         drop(s);
         let mut out = json!({"ok": now == 0, "saved": all - now, "left": now});
         if kept > 0 {
@@ -1679,7 +1696,7 @@ impl Saver {
             out["set_aside"] = json!(kept);
         }
         if going {
-            (out["going"], out["upto"], out["wrote_ms"]) = (json!(true), json!(upto), json!(wrote.elapsed().as_millis() as u64));
+            (out["going"], out["upto"], out["wrote_ms"], out["aside"]) = (json!(true), json!(upto), json!(wrote.elapsed().as_millis() as u64), json!(aside));
             return out;
         }
         out["conflicts"] = json!(conflicts(&ws.root).len());
@@ -1859,9 +1876,9 @@ fn open_file<'a>(root: &Path, files: impl Iterator<Item = &'a FileOp>) -> Option
 }
 
 /// A write of a node or a resource: what it may do rests on rules about all of
-/// them.
+/// them. An undo is one when what it undoes was.
 fn is_record(w: &Accept) -> bool {
-    w.tool.starts_with("node_") || w.tool.starts_with("resource_")
+    w.records || w.tool.starts_with("node_") || w.tool.starts_with("resource_")
 }
 
 /// These writes in the order they were answered: so are the lines they add to a
@@ -2050,7 +2067,9 @@ impl<'a> Draft<'a> {
             let mut e = json!({"time": util::now_rfc3339(), "txn": null, "op": w.op, "accepted_at": w.at, "actor": w.actor, "room": w.room, "tool": w.tool, "targets": w.targets, "files": []});
             if let Some(r) = &w.request {
                 e["request_id"] = json!(r.id);
-                e["request_hash"] = json!(r.hash);
+                if !r.hash.is_empty() {
+                    e["request_hash"] = json!(r.hash);
+                }
             }
             let entry = self.entries.len();
             self.entries.push(e);
@@ -2293,7 +2312,8 @@ mod tests {
         );
         s.state().bytes = bytes;
         // a person hears how to remove it, an agent does not
-        let flushed = s.flush_part(&ws, PATIENCE, Some(Instant::now()), None, Some(Further { upto: 1, begun: Duration::ZERO, wrote: Duration::ZERO }));
+        let flushed =
+            s.flush_part(&ws, PATIENCE, Some(Instant::now()), None, Some(Further { upto: 1, begun: Duration::ZERO, wrote: Duration::ZERO, aside: 0 }));
         assert!(flushed["error"].as_str().unwrap().contains("delete that file"), "{flushed}");
         let said = for_agent(flushed);
         assert!(said["error"].as_str().unwrap().contains("index.lock") && said["failed"][0]["error"].as_str().unwrap().ends_with(TELL), "{said}");
@@ -2308,27 +2328,63 @@ mod tests {
         s.stop(&ws, PATIENCE);
     }
 
+    /// What is saved after one part of a flush and before the next is counted.
+    #[test]
+    fn nothing_saved_between_two_parts_is_forgotten() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("w");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("seogo.toml"), "schema_version = 1\n").unwrap();
+        let ws = Arc::new(Workspace::open(&root, None).unwrap());
+        let long = Duration::from_secs(3600);
+        let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: Some(d.path().join("log")) }, true).unwrap();
+        // the second one is kept aside: somebody made that file
+        for (op, path) in [("1", "a.md"), ("2", "b.md")] {
+            let files = vec![FileOp::Put { path: path.into(), before: None, after: "ours".into() }];
+            s.accept(s.number(), Accept { op: op.into(), at: util::now_rfc3339(), files, ..Default::default() }).unwrap();
+        }
+        std::fs::write(root.join("b.md"), "theirs").unwrap();
+        let mut parts = 0;
+        let r = in_parts(|further| {
+            parts += 1;
+            if parts == 2 {
+                s.flush_until(&ws, PATIENCE, None);
+            }
+            Ok::<_, ()>(s.flush_part(&ws, PATIENCE, None, Some(if parts == 1 { Duration::ZERO } else { long }), further))
+        })
+        .unwrap();
+        assert_eq!((parts, &r["ok"], &r["saved"], &r["set_aside"], &r["left"]), (2, &json!(true), &json!(1), &json!(1), &json!(0)), "{r}");
+        s.stop(&ws, PATIENCE);
+    }
+
     /// A flush in parts, also in one by a server for a command, does not begin to
     /// count again with each part.
     #[test]
     fn the_parts_of_a_flush_count_from_its_beginning() {
         let secs = Duration::from_secs;
-        let further = Further { upto: 1, begun: secs(60), wrote: secs(50) };
+        let further = Further { upto: 1, begun: secs(60), wrote: secs(50), aside: 0 };
         let mut args = serde_json::Map::new();
         assert_eq!(Further::of(&args), None);
         further.put(&mut args);
         assert_eq!(Further::of(&args), Some(further));
 
+        // 9 writes: 1 saved in the first part, 2 between it and the second, 1 in that one, which
+        // also keeps 1 aside; the others after it, and the third finds nothing left
         let mut seen = Vec::new();
         let r = in_parts(|f| {
             seen.push(f);
             std::thread::sleep(Duration::from_millis(20));
-            Ok::<_, ()>(if seen.len() < 3 { json!({"going": true, "upto": 7, "wrote_ms": 5, "left": 1, "saved": 1}) } else { json!({"ok": true, "saved": 1}) })
-        });
-        assert_eq!(r.unwrap()["saved"], 3);
+            Ok::<_, ()>(match seen.len() {
+                1 => json!({"going": true, "upto": 7, "wrote_ms": 5, "aside": 2, "saved": 1, "left": 8}),
+                2 => json!({"going": true, "upto": 7, "wrote_ms": 5, "aside": 3, "saved": 1, "set_aside": 1, "left": 4}),
+                _ => json!({"ok": true, "saved": 0, "left": 0}),
+            })
+        })
+        .unwrap();
+        assert_eq!((&r["saved"], &r["set_aside"]), (&json!(8), &json!(1)), "{r}");
         let [None, Some(a), Some(b)] = seen[..] else { panic!("{seen:?}") };
         assert!(a.begun >= Duration::from_millis(20) && b.begun >= Duration::from_millis(40), "{a:?} {b:?}");
-        assert_eq!((a.upto, b.upto, a.wrote), (7, 7, Duration::from_millis(5)));
+        assert_eq!((a.upto, b.upto, a.wrote, a.aside, b.aside), (7, 7, Duration::from_millis(5), 2, 3));
 
         let d = tempfile::tempdir().unwrap();
         let root = d.path().join("w");

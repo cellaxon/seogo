@@ -80,6 +80,9 @@ the ways described below.
 - **Wiki**: `wiki_page_get`, `wiki_page_list`, `wiki_lint`, `wiki_history`,
   `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_move`,
   `wiki_page_archive`.
+- **Undo a write**: `workspace_undo` with the `request_id` of its answer as
+  `id`; without `id` it lists this room's last writes. Use it when a write was
+  wrong, not a second write from memory.
 - **Workspace**: `workspace_keeper` (another person keeps the workspace), only
   when the user asks for it.
 
