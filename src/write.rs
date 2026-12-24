@@ -5,6 +5,7 @@ use crate::bundle;
 use crate::config::{Config, EventWrite, EventsDef, FieldKind, FieldSpec, SourceDef, TypeDef};
 use crate::graph::Node;
 use crate::perms::{self, Caller};
+use crate::resources;
 use crate::store::{Prepared, Snapshot, Workspace, Written};
 use crate::txn::{self, Context, Plan};
 use crate::util::{self, value_str};
@@ -424,7 +425,7 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
     Ok(out)
 }
 
-fn today(cfg: &Config) -> String {
+pub(crate) fn today(cfg: &Config) -> String {
     util::today(cfg.settings.utc_offset_hours)
 }
 
@@ -598,10 +599,22 @@ pub(crate) fn records_plan() -> Plan {
 /// Add an event. A write that waits adds it to what the file says by then.
 pub(crate) fn add_event(ws: &Workspace, plan: &mut Plan, rel: &str, line: &str) -> Result<(), String> {
     plan.append_line(ws, rel, line)?;
+    add_later(plan, rel, line);
+    Ok(())
+}
+
+/// [`add_event`] for all the events of a write that a caller confirms with a
+/// code: of them only `known` is in it ([`Plan::append_timed_lines`]).
+pub(crate) fn add_timed_events(ws: &Workspace, plan: &mut Plan, rel: &str, lines: &[String], known: &str) -> Result<(), String> {
+    plan.append_timed_lines(ws, rel, lines, known)?;
+    lines.iter().for_each(|l| add_later(plan, rel, l));
+    Ok(())
+}
+
+fn add_later(plan: &mut Plan, rel: &str, line: &str) {
     if let Some(l) = &mut plan.later {
         l.files.push(crate::accept_log::FileOp::Line { path: rel.into(), line: line.into(), replace: Vec::new() });
     }
-    Ok(())
 }
 
 pub fn node_create(ws: &Workspace, ty: &str, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
@@ -979,7 +992,7 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
         let status;
         if let Some(rc) = cfg.resources.as_ref().filter(|rc| rc.node_type == n.ty) {
             status = n.before.as_ref().map_or("archived".to_string(), |b| b.status.clone());
-            let at = recorded();
+            let (date, at) = resources::after(s, [&n.id]);
             plan.volatile(at.clone());
             let mut e = obj_of(json!({"date": date, "recorded": at, "op": if made { "archive" } else { "update" }, "id": n.id}));
             if made {
@@ -1067,20 +1080,27 @@ fn obj_of(v: Value) -> Map<String, Value> {
 /// No other resource took the path of this one meanwhile.
 fn free_path(s: &Snapshot, ty: &str, n: &crate::undo::NodeRec, r: &crate::undo::Record) -> Result<(), String> {
     let Some(i) = s.graph.node(ty, &n.id) else { return Ok(()) };
-    let path = s.graph.nodes[i].get_str("path");
-    match s.graph.of_type(ty).find(|(_, x)| {
+    let node = &s.graph.nodes[i];
+    let path = node.get_str("path");
+    let single = s.cfg.resources.iter().flat_map(|rc| &rc.kinds).any(|k| k.single && k.name == node.get_str("kind"));
+    for (_, x) in s.graph.of_type(ty).filter(|(_, x)| x.id != n.id && x.get_str("status") == "active") {
         // what this undo archives makes room
-        let goes = r.nodes.iter().any(|m| m.id == x.id && m.before.is_none());
-        x.id != n.id && !goes && x.get_str("path") == path && x.get_str("status") == "active"
-    }) {
-        Some((_, x)) => Err(format!("cannot undo: {path} is registered again as {}", x.id)),
-        None => Ok(()),
+        if r.nodes.iter().any(|m| m.id == x.id && m.before.as_ref().is_none_or(|b| b.status != "active")) {
+            continue;
+        }
+        if x.get_str("path") == path {
+            return Err(format!("cannot undo: {path} is registered again as {}", x.id));
+        }
+        if single && ["kind", "owner", "owner_type"].iter().all(|k| x.get_str(k) == node.get_str(k)) {
+            return Err(format!("cannot undo: {} is the {} of {} by now", x.id, x.get_str("kind"), x.get_str("owner")));
+        }
     }
+    Ok(())
 }
 
 // ------------------------------------------------------------------ resources
 
-fn mime(path: &str) -> &'static str {
+pub(crate) fn mime(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or("").to_lowercase().as_str() {
         "webp" => "image/webp",
         "png" => "image/png",
@@ -1168,7 +1188,7 @@ fn waiting_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str
 /// The protected path a file inside the workspace is in, checked on the
 /// name as given and on its real name on disk (which resolves Windows short
 /// names and case), or None.
-fn protected_on_disk(ws: &Workspace, path: &Path, extra: &[String]) -> Option<String> {
+pub(crate) fn protected_on_disk(ws: &Workspace, path: &Path, extra: &[String]) -> Option<String> {
     let mut rels = vec![path.strip_prefix(&ws.root).ok().map(Path::to_path_buf)];
     if let (Ok(r), Ok(c)) = (ws.root.canonicalize(), path.canonicalize()) {
         rels.push(c.strip_prefix(&r).ok().map(Path::to_path_buf));
@@ -1185,22 +1205,28 @@ pub struct RegisterArgs<'a> {
 }
 
 pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<Value, String> {
-    accept::op_on_all(ws, || register(ws, a, o))
+    resource_register_with(ws, a, &Map::new(), o)
 }
 
-fn register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<Value, String> {
+/// [`resource_register`] with values for the `fields` of the kind.
+pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    accept::op_on_all(ws, || register(ws, a, fields, o))
+}
+
+fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
     current_records(ws, cfg)?;
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let kind = rc.kinds.iter().find(|k| k.name == a.kind).ok_or_else(|| format!("unknown resource kind {}", a.kind))?;
+    resources::check_fields(kind, fields)?;
     let oi = bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?;
     let owner = &s.graph.nodes[oi];
     let mut plan = records_plan();
     let (rel, hash, bytes) = match kind.mode.as_str() {
         "link" => {
-            let rel = a.path.ok_or("link resources need `path` (workspace-relative)")?;
+            let rel = &resources::settled(ws, a.path.ok_or("link resources need `path` (workspace-relative)")?);
             if let Some(p) = txn::protected(rel, &protected_paths(ws, cfg)) {
                 return Err(format!("{rel} is inside protected path {p}"));
             }
@@ -1223,50 +1249,93 @@ fn register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<Value, String>
             let data = read_import(ws, rc, src)?;
             let file = Path::new(src).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
             let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
-            let rel = util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) });
-            if accept::read(ws, &rel)?.is_some() {
+            let place = |file: &str| util::render_template(tpl, |k| if k == "file" { Some(file.into()) } else { owner.get(k).map(|v| value_str(&v)) });
+            let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
+            // the ones before stay, and two PCs that each choose a "face.png" have two files
+            let rel = place(&if kind.single { resources::named_by_content(&file, &hash) } else { file });
+            if accept::read(ws, &rel)?.is_some_and(|there| !kind.single || there != data) {
                 return Err(format!("{rel} already exists"));
             }
-            let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
             plan.put(ws, &rel, Some(data))?;
             (rel, hash, bytes)
         }
         m => return Err(format!("unknown resource mode {m}")),
     };
-    if s.graph.of_type(&rc.node_type).any(|(_, n)| n.get_str("path") == rel && n.get_str("status") == "active") {
+    if let Some(n) = resources::same_content(&s, rc, kind, owner, &hash) {
+        return Err(match n.get_str("status").as_str() {
+            "active" => format!("{} is the {} of {} already", n.id, kind.name, owner.id),
+            _ => format!("{} is the same file, used before; resource_update with id = \"{0}\" and status = \"active\" brings it back", n.id),
+        });
+    }
+    let same_path = |n: &Node| util::nfc(&n.get_str("path")) == util::nfc(&rel);
+    if s.graph.of_type(&rc.node_type).any(|(_, n)| same_path(n) && n.get_str("status") == "active") {
         return Err(format!("{rel} is already registered"));
     }
     let id = format!("r-{}", util::ulid());
-    let recorded = util::now_rfc3339();
+    let before = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&id));
+    let (date, recorded) = resources::after(&s, &before);
     plan.volatile(id.clone());
     plan.volatile(recorded.clone());
-    let ev = json!({"date": today(cfg), "recorded": recorded, "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": a.kind, "path": rel, "sha256": hash, "bytes": bytes, "mime": mime(&rel), "description": a.description, "mode": kind.mode});
-    add_event(ws, &mut plan, &rc.registry, &event_line(ev.as_object().unwrap()))?;
+    let file = resources::File { rel: &rel, hash: &hash, bytes };
+    let ev = resources::register_event(kind, owner, &file, a.description, fields, &id, (&date, &recorded));
+    add_event(ws, &mut plan, &rc.registry, &ev)?;
+    for old in &before {
+        let ev = json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{id} was chosen")});
+        add_event(ws, &mut plan, &rc.registry, &event_line(ev.as_object().unwrap()))?;
+    }
     plan.says.insert("id".into(), json!(id));
     plan.says.insert("owner".into(), bundle::target_json(owner));
+    if !fields.is_empty() || kind.single {
+        plan.says.insert("path".into(), json!(rel));
+    }
+    if !before.is_empty() {
+        plan.says.insert("archived".into(), json!(before));
+    }
     finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)
 }
 
 pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, replace_with: Option<&str>, o: &Opts) -> Result<Value, String> {
-    accept::op_on_all(ws, || update_resource(ws, id, description, replace_with, o))
+    let c = resources::Change { ids: &[id.to_string()], description, replace_with, ..Default::default() };
+    resource_change(ws, &c, o)
 }
 
-fn update_resource(ws: &Workspace, id: &str, description: Option<&str>, replace_with: Option<&str>, o: &Opts) -> Result<Value, String> {
+/// Change one registered file, or some of them in the same way.
+pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
+    accept::op_on_all(ws, || change_resources(ws, c, o))
+}
+
+fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
     current_records(ws, cfg)?;
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
-    let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
-    let n = &s.graph.nodes[i];
+    let nodes = resources::to_change(&s, rc, c)?;
+    let ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
+    let mut before = Vec::new();
+    if c.status.is_some() {
+        for n in &nodes {
+            let kind = rc.kinds.iter().find(|k| k.name == n.get_str("kind"));
+            let owner = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")).map(|i| &s.graph.nodes[i]);
+            let (Some(kind), Some(owner)) = (kind, owner) else { continue };
+            before.extend(resources::archive_others(&s, rc, kind, owner, &ids));
+        }
+    }
     let mut plan = records_plan();
-    let recorded = util::now_rfc3339();
-    plan.volatile(recorded.clone());
-    let mut ev = json!({"date": today(cfg), "recorded": recorded, "op": "update", "id": id});
-    if let Some(d) = description {
+    let (date, recorded) = resources::after(&s, ids.iter().chain(&before));
+    let mut ev = json!({"date": date, "recorded": recorded, "op": "update", "id": ""});
+    if let Some(d) = c.description {
         ev["description"] = json!(d);
     }
-    if let Some(src) = replace_with {
+    for (k, v) in c.fields {
+        ev[k] = v.clone();
+    }
+    if let Some(status) = c.status {
+        ev["status"] = json!(status);
+        ev["reason"] = Value::Null;
+    }
+    if let Some(src) = c.replace_with {
+        let [n] = nodes[..] else { return Err("replace_with changes one resource at a time".into()) };
         if n.get_str("mode") != "copy" {
             return Err("only copied resources can be replaced; linked files belong to their owner".into());
         }
@@ -1275,8 +1344,26 @@ fn update_resource(ws: &Workspace, id: &str, description: Option<&str>, replace_
         ev["sha256"] = json!(txn::sha256(&data));
         ev["bytes"] = json!(data.len());
     }
-    add_event(ws, &mut plan, &rc.registry, &event_line(ev.as_object().unwrap()))?;
-    finish(ws, cfg, plan, o, "resource_update", vec![id.to_string()], None)
+    let mut events: Vec<Value> = Vec::new();
+    for id in &ids {
+        ev["id"] = json!(id);
+        events.push(ev.clone());
+    }
+    for old in &before {
+        events.push(json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{} was chosen", ids.join(", "))}));
+    }
+    let lines = |events: &[Value]| events.iter().map(|e| event_line(e.as_object().unwrap())).collect::<Vec<_>>();
+    let text = lines(&events);
+    events.iter_mut().for_each(|e| e["recorded"] = json!(""));
+    add_timed_events(ws, &mut plan, &rc.registry, &text, &lines(&events).join("\n"))?;
+    let gone: Vec<String> = nodes.iter().map(|n| n.get_str("path")).filter(|p| c.status.is_some() && !ws.is_file(p)).collect();
+    if let Some(first) = gone.first() {
+        plan.says.insert("note".into(), json!(format!("{} of the files are not on this PC, e.g. {first}", gone.len())));
+    }
+    if !before.is_empty() {
+        plan.says.insert("archived".into(), json!(before));
+    }
+    finish(ws, cfg, plan, o, "resource_update", ids, None)
 }
 
 pub fn resource_delete(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
@@ -1293,21 +1380,53 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
     let n = &s.graph.nodes[i];
     // what is purged would stay in the log of answered writes
     let mut plan = if purge { Plan::default() } else { records_plan() };
-    let op = if purge { "purge" } else { "archive" };
+    // two PCs may have registered one path each: then the file is not only this one's
+    let path = |n: &Node| util::nfc(&n.get_str("path")).to_lowercase();
+    let shared = s.graph.of_type(&rc.node_type).find(|(_, m)| m.id != n.id && m.get_str("status") != "purged" && path(m) == path(n)).map(|(_, m)| m.id.clone());
+    let op = if purge && shared.is_none() { "purge" } else { "archive" };
     if purge {
         if n.get_str("mode") != "copy" {
             return Err("only copied resources can be purged; linked files belong to their owner".into());
         }
-        plan.put(ws, &n.get_str("path"), None)?;
+        if shared.is_none() {
+            plan.put(ws, &n.get_str("path"), None)?;
+        }
     }
-    let recorded = util::now_rfc3339();
+    // without this one, those that only count as archived would be back
+    let kind = rc.kinds.iter().find(|k| k.single && k.name == n.get_str("kind"));
+    let owner = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")).map(|i| &s.graph.nodes[i]);
+    let more = kind.zip(owner).map(|(k, owner)| resources::archive_others(&s, rc, k, owner, std::slice::from_ref(&n.id))).unwrap_or_default();
+    let more: Vec<String> = more.into_iter().filter(|m| n.get_str("status") == "active" && s.graph.set_aside.contains(m)).collect();
+    let (date, recorded) = resources::after(&s, more.iter().chain([&n.id]));
     plan.volatile(recorded.clone());
-    let ev = json!({"date": today(cfg), "recorded": recorded, "op": op, "id": id, "reason": reason});
-    add_event(ws, &mut plan, &rc.registry, &event_line(ev.as_object().unwrap()))?;
-    finish(ws, cfg, plan, o, if purge { "resource_delete:purge" } else { "resource_delete" }, vec![id.to_string()], None)
+    let mut line = |op: &str, id: &str, reason: &str| {
+        let ev = json!({"date": date, "recorded": recorded, "op": op, "id": id, "reason": reason});
+        add_event(ws, &mut plan, &rc.registry, &event_line(ev.as_object().unwrap()))
+    };
+    line(op, id, reason)?;
+    for m in &more {
+        line("archive", m, &format!("{id} was chosen later"))?;
+    }
+    let mut r = finish(ws, cfg, plan, o, if purge { "resource_delete:purge" } else { "resource_delete" }, vec![id.to_string()], None)?;
+    if let Some(other) = shared.filter(|_| purge) {
+        r["note"] = json!(format!("the file {} stays, because {other} uses it too; {id} is archived", n.get_str("path")));
+    }
+    Ok(r)
 }
 
 pub fn resource_list(ws: &Workspace, owner: Option<&str>, kind: Option<&str>, status: Option<&str>) -> Result<Value, String> {
+    resource_page(ws, owner, kind, status, 0..usize::MAX)
+}
+
+/// [`resource_list`], with nothing but null for those that are not on `page`:
+/// only what an answer shows is looked for on the disk.
+pub(crate) fn resource_page(
+    ws: &Workspace,
+    owner: Option<&str>,
+    kind: Option<&str>,
+    status: Option<&str>,
+    page: std::ops::Range<usize>,
+) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let owner_id = owner.map(|o| bundle::resolve(&s.graph, o, &[]).map(|i| s.graph.nodes[i].id.clone())).transpose()?;
@@ -1320,7 +1439,7 @@ pub fn resource_list(ws: &Workspace, owner: Option<&str>, kind: Option<&str>, st
         {
             continue;
         }
-        out.push(resource_json(ws, n, false));
+        out.push(if page.contains(&out.len()) { resource_json(ws, n, false) } else { Value::Null });
     }
     Ok(json!({"count": out.len(), "resources": out}))
 }

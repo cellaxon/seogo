@@ -32,7 +32,7 @@ exactly one, so it does not run twice):
 2. Windows Task Scheduler: [adapters/os-scheduler/windows-task.ps1](../../adapters/os-scheduler/windows-task.ps1)
 3. cron: [adapters/os-scheduler/crontab.txt](../../adapters/os-scheduler/crontab.txt)
 4. launchd: [adapters/os-scheduler/launchd.plist](../../adapters/os-scheduler/launchd.plist)
-5. A client's own automation (for example [Orca](orca.md)).
+5. A client's own automation: `seogo setup --nightly commit` makes one for a [connected](../config.md#connections) bot; see also [Orca](orca.md).
 
 ## Push from a chat
 

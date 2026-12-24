@@ -19,8 +19,8 @@ use crate::{saver, txn, writer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Longest a write waits before it is accepted.
@@ -40,7 +40,7 @@ const REFUSED: u8 = 2;
 pub struct Gate {
     state: AtomicU8,
     limit: Duration,
-    pub until: Instant,
+    until: Mutex<Instant>,
     /// The request has a number, and it is not known (yet) whether an earlier try
     /// with it counts.
     repeats: AtomicBool,
@@ -48,7 +48,16 @@ pub struct Gate {
 
 impl Gate {
     pub fn new(limit: Duration) -> Arc<Gate> {
-        Arc::new(Gate { state: AtomicU8::new(WAITING), limit, until: Instant::now() + limit, repeats: AtomicBool::new(false) })
+        Arc::new(Gate { state: AtomicU8::new(WAITING), limit, until: Mutex::new(Instant::now() + limit), repeats: AtomicBool::new(false) })
+    }
+
+    /// When the wait ends. [`reading`] can move it.
+    pub fn until(&self) -> Instant {
+        *self.until.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn set_until(&self, t: Instant) {
+        *self.until.lock().unwrap_or_else(PoisonError::into_inner) = t;
     }
 
     /// See [`Gate::repeats`].
@@ -70,7 +79,7 @@ impl Gate {
 
     /// Accept the request, unless its time is up or its wait was ended.
     pub(crate) fn accept(&self) -> Result<(), String> {
-        if self.state.load(Ordering::SeqCst) != ACCEPTED && (Instant::now() >= self.until || !self.step(ACCEPTED)) {
+        if self.state.load(Ordering::SeqCst) != ACCEPTED && (Instant::now() >= self.until() || !self.step(ACCEPTED)) {
             self.refuse();
             return Err(self.error());
         }
@@ -162,6 +171,23 @@ pub(crate) fn aside<T>(f: impl FnOnce() -> T) -> T {
     crate::inputs::until(None, f)
 }
 
+/// Read files that a write is about, before it is planned and without any lock,
+/// for at most `most`: many of them take longer than a write may wait. `f` gets
+/// the time to stop at; None on the command line, where nobody waits for an
+/// answer. The time limit of the write counts from its end.
+pub(crate) fn reading<T>(most: Duration, f: impl FnOnce(Option<Instant>) -> T) -> T {
+    let g = gate();
+    let stop = Instant::now() + most;
+    if let Some(g) = &g {
+        g.set_until(stop + g.limit);
+    }
+    let r = f(g.is_some().then_some(stop));
+    if let Some(g) = &g {
+        g.set_until(Instant::now() + g.limit);
+    }
+    r
+}
+
 pub(crate) fn gate() -> Option<Arc<Gate>> {
     GATE.with(|g| g.borrow().clone())
 }
@@ -170,7 +196,7 @@ pub(crate) fn gate() -> Option<Arc<Gate>> {
 /// what it has: a part of the limit is left for the write itself. None on the
 /// command line, which loads the workspace itself first.
 pub(crate) fn look_until(part: f64) -> Option<Instant> {
-    gate().map(|g| g.until - g.limit.mul_f64(1.0 - part))
+    gate().map(|g| g.until() - g.limit.mul_f64(1.0 - part))
 }
 
 /// A lock a write needs before it is accepted. Outside a server's request
@@ -178,7 +204,7 @@ pub(crate) fn look_until(part: f64) -> Option<Instant> {
 /// again) it waits as long as other commands do.
 pub(crate) fn lock_file(path: &Path) -> Result<txn::Locked, String> {
     let Some(g) = gate() else { return txn::lock_file(path, txn::LOCK_TIMEOUT) };
-    txn::lock_file(path, g.until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
+    txn::lock_file(path, g.until().saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
 }
 
 /// Become the writer of the workspace for a plan, once no other program has its

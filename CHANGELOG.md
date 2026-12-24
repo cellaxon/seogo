@@ -79,6 +79,16 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
 - `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
 
+### Connect a bot
+
+- `seogo setup --connect "orca=<bot>"` gives an Orca bot the tools of the workspace and a section in its instructions that says how to answer
+  as the people of the folder. `seogo setup --apply` on a terminal asks which bot; `--connect none` takes it back and stops the
+  question. The choice is kept on this PC. See [config.md](docs/config.md#connections).
+- `seogo setup --nightly commit` (or `push`) makes a daily job of the bot that commits what seogo wrote and posts the summary. `push` also
+  sends every commit of the branch that is not on the remote yet, also those people made.
+- `seogo setup --open-chat <room>` opens a chat with the name of the room, unless there is one. `seogo doctor` checks the tools and the
+  section of a connected bot, and names chats whose title is nearly the name of a room.
+
 ### Memories without an owner
 
 - `seogo check`, `workspace_check` and `seogo doctor` warn about active memories whose owner is not there any more, e.g. because
@@ -103,6 +113,22 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   `seogo.toml`): `where` finds entries, `pick` takes some at random. Owners take turns, and the last 60 picks do
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
+
+### Photos of people, kept by seogo
+
+- The registry of files can be the list of photos; no script has to keep one. A kind in `[[resources.kinds]]` can have
+  `fields` (e.g. the scene), and `where` and `pick` of `resource_list` work for registered files too, not only for catalogs.
+- `single = true` for a kind of which a person has one, e.g. the portrait: a new one archives the one before in the same write.
+  `resource_update` with `status = "active"` brings an archived file back.
+- `resource_register` takes a folder or a pattern as `path`, and with `catalog` the files of a catalog: up to 500 files in one
+  write. `resource_update` takes `ids` for the same change of many files.
+- The message of `seogo commit` names the first five things a write changed and the number of the others. The audit log has them all.
+- **`node_get` says how many files a node has** (`resources`: a number for each kind) and does not list their ids under
+  `relations` any more: with 5,000 photos the answer had 200 KB. Change to make: where the ids are needed, call `resource_list`
+  with `id`.
+- `resource_list` looks on the disk only for the files it shows.
+- Nothing changes without the new settings, except the answer of `node_get`. Older versions read the registry as before, but
+  refuse a `seogo.toml` with the new settings; see [config.md](docs/config.md#resources).
 
 ### Lists in the fields of a node
 

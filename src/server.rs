@@ -10,7 +10,7 @@ use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::starter::{self, Starter};
 use crate::store::Workspace;
-use crate::{catalog, files, tools, wiki, write};
+use crate::{catalog, files, resources, tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -450,12 +450,20 @@ write_req! {
 
 write_req! {
     pub struct ResourceRegisterReq {
-        /// Owner node: exact id or alias.
-        pub id: String,
+        /// Owner node: exact id or alias. Only with `catalog` it may be left out.
+        #[serde(default)]
+        pub id: Option<String>,
         pub kind: String,
-        /// Workspace-relative path (link kinds).
+        /// Workspace-relative path (link kinds). A folder (its images) or a pattern like
+        /// "photos/ada/*cafe*" registers many at once: up to 500 a call, `left` says how many remain.
         #[serde(default)]
         pub path: Option<String>,
+        /// Name of a catalog: register the files it lists, for the owners it names.
+        #[serde(default)]
+        pub catalog: Option<String>,
+        /// Values for the fields of the kind (workspace_types: resource_kinds), e.g. {"scene": "cafe"}.
+        #[serde(default)]
+        pub fields: Map<String, Value>,
         /// File to copy (copy kinds): workspace-relative, or absolute inside `[resources] import_roots`.
         #[serde(default)]
         pub source: Option<String>,
@@ -467,10 +475,20 @@ write_req! {
 write_req! {
     pub struct ResourceUpdateReq {
         /// Resource id.
-        pub id: String,
+        #[serde(default)]
+        pub id: Option<String>,
+        /// Up to 500 resource ids: the same change for all of them, in one write.
+        #[serde(default)]
+        pub ids: Vec<String>,
         /// New description.
         #[serde(default)]
         pub text: Option<String>,
+        /// Changed values of the fields of the kind.
+        #[serde(default)]
+        pub fields: Map<String, Value>,
+        /// "active" brings an archived file back.
+        #[serde(default)]
+        pub status: Option<String>,
         #[serde(default)]
         pub replace_with: Option<String>,
     }
@@ -495,10 +513,10 @@ pub struct ResourceListReq {
     /// A kind of registered files, or the name of a catalog, e.g. of photos (workspace_types lists them).
     #[serde(default)]
     pub kind: Option<String>,
-    /// Catalogs: conditions on the fields, e.g. {"scene": "cafe", "team": {"contains": "Dev"}}.
+    /// Conditions on the fields, e.g. {"scene": "cafe", "team": {"contains": "Dev"}}.
     #[serde(default, rename = "where")]
     pub filter: Option<Value>,
-    /// Catalogs: this many files at random (1 to 20), not those picked lately.
+    /// This many files at random (1 to 20), not those picked lately.
     #[serde(default)]
     pub pick: Option<usize>,
     /// active (default), archived, purged or all.
@@ -1522,24 +1540,45 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Register a file (image, document ...) as a resource of a node (id = owner). Files are referenced by path, never returned as binary.",
+        description = "Register a file (image, document ...), or a folder of images, as resources of a node (id = owner). Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     fn resource_register(&self, Parameters(r): Parameters<ResourceRegisterReq>) -> Result<String, String> {
         let c = self.auth("resource", None, &r.who(), true).map_err(fail)?;
         let o = Self::opts(&c, "resource_register", r.dry_run, &r.confirm, &None);
-        let a = write::RegisterArgs { owner: &r.id, kind: &r.kind, path: r.path.as_deref(), source: r.source.as_deref(), description: &r.text };
-        self.wrote(&c, "resource_register", r.diff, write::resource_register(&self.ws, &a, &o))
+        let many = |from| {
+            let m = resources::Many { owner: r.id.as_deref(), kind: &r.kind, from, description: &r.text, fields: &r.fields };
+            resources::register_many(&self.ws, &m, &o, resources::READING)
+        };
+        let v = match (&r.catalog, &r.path, &r.source, &r.id) {
+            (Some(name), None, None, _) => many(resources::From::Catalog(name)),
+            (Some(_), ..) => Err("catalog: give no path and no source with it".into()),
+            (None, Some(path), None, _) if resources::is_many(&self.ws, path) => many(resources::From::Files(path)),
+            (None, _, _, None) => Err("give the owner as `id`".into()),
+            (None, path, source, Some(id)) => {
+                let a = write::RegisterArgs { owner: id, kind: &r.kind, path: path.as_deref(), source: source.as_deref(), description: &r.text };
+                write::resource_register_with(&self.ws, &a, &r.fields, &o)
+            }
+        };
+        self.wrote(&c, "resource_register", r.diff, v)
     }
 
     #[tool(
-        description = "Change a resource's description (text) or replace its copied file.",
+        description = "Change a resource's description (text) or fields, bring an archived one back (status), or replace its copied file.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     fn resource_update(&self, Parameters(r): Parameters<ResourceUpdateReq>) -> Result<String, String> {
         let c = self.auth("resource", None, &r.who(), true).map_err(fail)?;
         let o = Self::opts(&c, "resource_update", r.dry_run, &r.confirm, &None);
-        self.wrote(&c, "resource_update", r.diff, write::resource_update(&self.ws, &r.id, r.text.as_deref(), r.replace_with.as_deref(), &o))
+        let ids: Vec<String> = r.id.iter().chain(&r.ids).cloned().collect();
+        let change = resources::Change {
+            ids: &ids,
+            description: r.text.as_deref(),
+            replace_with: r.replace_with.as_deref(),
+            fields: &r.fields,
+            status: r.status.as_deref(),
+        };
+        self.wrote(&c, "resource_update", r.diff, write::resource_change(&self.ws, &change, &o))
     }
 
     #[tool(
@@ -1553,16 +1592,20 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status.",
+        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), or some at random (pick).",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
+        let (from, limit) = (r.offset.unwrap_or(0), lim(r.limit, RESOURCES).map_err(fail)?);
         let v = match catalog::of(&self.ws, &r).map_err(fail)? {
             Some(v) => v,
-            None => write::resource_list(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref()).map_err(fail)?,
+            None => {
+                let page = from..from.saturating_add(limit);
+                write::resource_page(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref(), page).map_err(fail)?
+            }
         };
-        ok(page_list(v, "resources", r.offset.unwrap_or(0), lim(r.limit, RESOURCES).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
+        ok(page_list(v, "resources", from, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
     }
 
     #[tool(description = "One resource with hash verification.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
@@ -1962,14 +2005,21 @@ impl Seogo {
         });
         let joined = match gate {
             None => worker.await,
-            Some(g) => tokio::select! {
-                r = &mut worker => r,
-                // the thread may hang in a read; it can no longer write
-                _ = tokio::time::sleep_until(g.until.into()) => {
-                    if g.refuse() {
-                        return Ok(tool_error(&g.error()));
+            Some(g) => loop {
+                let until = g.until();
+                tokio::select! {
+                    r = &mut worker => break r,
+                    // the thread may hang in a read; it can no longer write
+                    _ = tokio::time::sleep_until(until.into()) => {
+                        // reading many files takes its own time
+                        if g.until() > until {
+                            continue;
+                        }
+                        if g.refuse() {
+                            return Ok(tool_error(&g.error()));
+                        }
+                        break worker.await;
                     }
-                    worker.await
                 }
             },
         };

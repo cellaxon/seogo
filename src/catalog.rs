@@ -1,9 +1,9 @@
-//! Lists of files that something else keeps (`[[resources.catalogs]]`), e.g. an
-//! index of photos: `resource_list` finds entries in them and picks some at
-//! random. The list is read on every call and never written; an answer gives
-//! the paths, not the contents.
+//! Find files in a list, and pick some of them at random: `resource_list` with
+//! `where` and `pick`. The list is the registry (a kind of `[[resources.kinds]]`)
+//! or a file that something else keeps (`[[resources.catalogs]]`, read on every
+//! call and never written). An answer gives the paths, not the contents.
 
-use crate::config::Catalog;
+use crate::config::{Catalog, ResourceKind, ResourcesConfig};
 use crate::filter::Filter;
 use crate::server::ResourceListReq;
 use crate::store::Workspace;
@@ -25,6 +25,12 @@ pub const AHEAD: u64 = 20 * 1024 * 1024;
 
 /// Largest list that is read.
 const MAX_LIST: u64 = 64 * 1024 * 1024;
+
+/// Most values of a field that are named when nothing matches.
+const VALUES: usize = 20;
+
+/// Longest one of them, in characters.
+const VALUE_CHARS: usize = 60;
 
 /// An entry and the objects it lies in, the innermost last.
 type Entry<'a> = Vec<&'a Map<String, Value>>;
@@ -65,12 +71,8 @@ fn value(c: &Catalog, list: &Value, e: &Entry, key: &str) -> Option<Value> {
 }
 
 /// The path of an entry, when it is in the workspace.
-fn inside(root: &Path, path: &str) -> Option<PathBuf> {
-    let p = root.join(path);
-    // a share is not asked whether it is the workspace: that alone would connect to it
-    let share = |s: &str| s.replace('\\', "/").starts_with("//");
-    let other = share(&util::display_path(&p)) && !share(&util::display_path(root));
-    (!other && util::is_inside(root, &p)).then_some(p)
+pub(crate) fn inside(root: &Path, path: &str) -> Option<PathBuf> {
+    joined(root, path).filter(|p| util::is_inside(root, p))
 }
 
 /// What an answered write that is not saved yet makes of this file: None when
@@ -80,15 +82,85 @@ fn unsaved(ws: &Workspace, waiting: &Waiting, p: &Path) -> Option<bool> {
     Some(ws.is_file(&name))
 }
 
+/// The path under the root, unless it is on a share and the root is not: a
+/// share is not asked whether it is the workspace, that alone would connect to it.
+fn joined(root: &Path, path: &str) -> Option<PathBuf> {
+    let p = root.join(path);
+    let share = |s: &str| s.replace('\\', "/").starts_with("//");
+    let other = share(&util::display_path(&p)) && !share(&util::display_path(root));
+    (!other).then_some(p)
+}
+
 /// Whether the workspace has the file of an entry on this PC, to be opened now.
-fn here(ws: &Workspace, waiting: &Waiting, path: &str) -> bool {
-    inside(&ws.root, path).is_some_and(|p| p.is_file() && unsaved(ws, waiting, &p) != Some(false))
+/// On a PC without the photos this is asked for every entry, so the cheap
+/// question comes first and a folder that is not here (`folders`) is asked for once.
+fn here(ws: &Workspace, waiting: &Waiting, path: &str, folders: &mut HashMap<PathBuf, bool>) -> bool {
+    let Some(p) = joined(&ws.root, path) else { return false };
+    let Some(folder) = p.parent() else { return false };
+    if !folders.contains_key(folder) {
+        folders.insert(folder.to_path_buf(), folder.is_dir());
+    }
+    folders[folder] && p.is_file() && util::is_inside(&ws.root, &p) && unsaved(ws, waiting, &p) != Some(false)
 }
 
 /// The fields that an answer shows. A condition takes no other one: with it a
 /// caller could find out, value by value, what the answer leaves out.
 fn open_fields(c: &Catalog) -> Vec<&String> {
     c.label.iter().chain(&c.owner).chain(&c.fields).collect()
+}
+
+/// The registered files of a kind, described as a list like any other.
+pub(crate) fn of_kind(k: &ResourceKind) -> Catalog {
+    let own = ["id", "description"].map(String::from);
+    Catalog {
+        name: k.name.clone(),
+        file: String::new(),
+        items: String::new(),
+        path: "path".into(),
+        owner: Some("owner".into()),
+        label: None,
+        fields: own.into_iter().chain(k.owner_fields.iter().cloned()).chain(k.fields.iter().cloned()).collect(),
+        names: Default::default(),
+    }
+}
+
+impl Catalog {
+    /// The fields that `where` takes.
+    pub(crate) fn open(&self) -> Vec<String> {
+        std::iter::once(&self.path).chain(open_fields(self)).cloned().collect()
+    }
+}
+
+/// An entry of a catalog, to be registered.
+pub(crate) struct Listed {
+    pub path: String,
+    pub owner: Option<String>,
+    pub fields: Map<String, Value>,
+}
+
+/// What a catalog lists, with those of its values that `keep` names.
+pub(crate) fn listed(ws: &Workspace, name: &str, keep: &[String]) -> Result<Vec<Listed>, String> {
+    let cfg = ws.config()?;
+    let all = cfg.resources.as_ref().map(|r| r.catalogs.as_slice()).unwrap_or_default();
+    let c = all.iter().find(|c| c.name == name).ok_or_else(|| {
+        let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
+        format!("there is no catalog {name:?} in [[resources.catalogs]] (there are: {})", names.join(", "))
+    })?;
+    let list = load(ws, &ws.unsaved(), c)?;
+    let mut all = Vec::new();
+    entries(&list, &c.items.split('.').collect::<Vec<_>>(), &Vec::new(), &mut all);
+    if let Some(wrong) = mistakes(c, &all).into_iter().next().filter(|_| !all.iter().any(|e| field(e, &c.path).is_some())) {
+        return Err(wrong);
+    }
+    let one = |e: &Entry| {
+        let fields = keep.iter().filter_map(|k| Some((k.clone(), field(e, k)?.clone())));
+        Some(Listed {
+            path: util::value_str(field(e, &c.path)?),
+            owner: c.owner.as_ref().and_then(|k| field(e, k)).map(util::value_str),
+            fields: fields.collect(),
+        })
+    };
+    Ok(all.iter().filter_map(one).collect())
 }
 
 /// What `workspace_types` says about a catalog.
@@ -117,14 +189,49 @@ fn shown(ws: &Workspace, c: &Catalog, waiting: &Waiting, e: &Entry) -> Value {
     v
 }
 
-/// The entries that match, or a few of them at random.
-fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, String> {
+/// The conditions of a request, once it is clear that the list has the fields.
+fn conditions(c: &Catalog, r: &ResourceListReq, setting: &str) -> Result<Filter, String> {
     let filter = Filter::parse(r.filter.as_ref())?;
     let open: Vec<&String> = open_fields(c);
     if let Some(k) = filter.fields().into_iter().find(|k| *k != c.path && !open.iter().any(|o| o == k)) {
         let open = open.into_iter().map(String::as_str).collect::<Vec<_>>().join(", ");
-        return Err(format!("{}: where has the field {k:?}; it takes {open} (`fields` in [[resources.catalogs]] adds others)", c.name));
+        return Err(format!("{}: where has the field {k:?}; it takes {open} (`fields` in [[{setting}]] adds others)", c.name));
     }
+    Ok(filter)
+}
+
+/// The registered files of a kind that match, or a few of them at random.
+fn registered(ws: &Workspace, rc: &ResourcesConfig, k: &ResourceKind, r: &ResourceListReq) -> Result<Value, String> {
+    let c = of_kind(k);
+    let filter = conditions(&c, r, "resources.kinds")?;
+    let s = ws.snapshot()?;
+    let owner = r.id.as_deref().map(|id| crate::bundle::resolve(&s.graph, id, &[]).map(|i| &s.graph.nodes[i])).transpose()?;
+    let status = r.status.as_deref().unwrap_or("active");
+    let nodes: Vec<_> = s
+        .graph
+        .of_type(&rc.node_type)
+        .map(|(_, n)| n)
+        .filter(|n| n.get_str("kind") == k.name && (status == "all" || n.get_str("status") == status))
+        .filter(|n| owner.is_none_or(|o| n.get_str("owner") == o.id && n.get_str("owner_type") == o.ty))
+        .collect();
+    // what the registry does not say of a file itself: its id and values of the owner
+    let around: Vec<Map<String, Value>> = nodes
+        .iter()
+        .map(|n| {
+            let mut m = Map::from_iter([("id".to_string(), json!(n.id))]);
+            if let Some(i) = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")) {
+                m.extend(k.owner_fields.iter().filter_map(|f| Some((f.clone(), s.graph.nodes[i].fields.get(f)?.clone()))));
+            }
+            m
+        })
+        .collect();
+    let all = around.iter().zip(&nodes).map(|(a, n)| vec![a, &n.fields]).collect();
+    Ok(answer((ws, &ws.unsaved()), &c, &Value::Null, all, &filter, r, None))
+}
+
+/// The entries that match, or a few of them at random.
+fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, String> {
+    let filter = conditions(c, r, "resources.catalogs")?;
     let owner = match (r.id.as_deref(), &c.owner) {
         (None, _) => None,
         (Some(_), None) => return Err(format!("{}: `id` needs `owner` in its [[resources.catalogs]]", c.name)),
@@ -138,24 +245,67 @@ fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, Strin
     let mut all = Vec::new();
     entries(&list, &c.items.split('.').collect::<Vec<_>>(), &Vec::new(), &mut all);
     let wrong = mistakes(c, &all);
-    all.retain(|e| {
-        field(e, &c.path).is_some()
-            && owner.as_ref().is_none_or(|(key, id)| field(e, key).is_some_and(|v| util::value_str(v) == *id))
-            && filter.eval(&|k| value(c, &list, e, k))
-    });
+    all.retain(|e| field(e, &c.path).is_some() && owner.as_ref().is_none_or(|(key, id)| field(e, key).is_some_and(|v| util::value_str(v) == *id)));
+    Ok(answer((ws, &waiting), c, &list, all, &filter, r, wrong.into_iter().next()))
+}
+
+/// The values that entries have in the fields of a condition, the most frequent
+/// first: what to ask for when nothing matched.
+fn values(c: &Catalog, all: &[Entry], filter: &Filter) -> Value {
+    let mut out = Map::new();
+    for key in filter.fields().into_iter().filter(|k| *k != c.path && *k != "id" && *k != "description") {
+        let mut n: std::collections::BTreeMap<String, usize> = Default::default();
+        for v in all.iter().filter_map(|e| field(e, key)) {
+            let each = v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice);
+            each.iter().filter(|v| !v.is_null()).for_each(|v| *n.entry(util::value_str(v).chars().take(VALUE_CHARS).collect()).or_default() += 1);
+        }
+        let mut n: Vec<(String, usize)> = n.into_iter().collect();
+        n.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+        let mut names: Vec<String> = n.iter().take(VALUES).map(|(v, _)| v.clone()).collect();
+        if n.len() > VALUES {
+            names.push(format!("... and {} more", n.len() - VALUES));
+        }
+        out.insert(key.into(), json!(names));
+    }
+    Value::Object(out)
+}
+
+/// The answer over a list. `wrong`: what does not fit in its settings.
+fn answer(
+    (ws, waiting): (&Workspace, &Waiting),
+    c: &Catalog,
+    list: &Value,
+    all: Vec<Entry>,
+    filter: &Filter,
+    r: &ResourceListReq,
+    wrong: Option<String>,
+) -> Value {
+    let (all, others): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| filter.eval(&|k| value(c, list, e, k)));
     let mut v = json!({"matches": all.len()});
     if all.is_empty() {
-        v["note"] = json!(wrong.into_iter().next().unwrap_or_else(|| format!("the list has entries, but none matches `id` and `where` (catalog {})", c.name)));
+        v["note"] = json!(wrong.unwrap_or_else(|| {
+            if c.file.is_empty() && others.is_empty() {
+                format!("no {} is registered here (for this id and status)", c.name)
+            } else if c.file.is_empty() {
+                format!("{} files are registered, but none matches `where`", c.name)
+            } else {
+                format!("the list has entries, but none matches `id` and `where` (catalog {})", c.name)
+            }
+        }));
+        let used = values(c, &others, filter);
+        if !others.is_empty() && used.as_object().is_some_and(|u| !u.is_empty()) {
+            v["values"] = used;
+        }
     }
     v["resources"] = match r.pick {
         // only what the answer shows is looked for on the disk
         None => {
             let from = r.offset.unwrap_or(0);
             let page = from..from.saturating_add(r.limit.unwrap_or(crate::server::RESOURCES));
-            all.iter().enumerate().map(|(i, e)| if page.contains(&i) { shown(ws, c, &waiting, e) } else { Value::Null }).collect()
+            all.iter().enumerate().map(|(i, e)| if page.contains(&i) { shown(ws, c, waiting, e) } else { Value::Null }).collect()
         }
         Some(n) => {
-            let picked = pick(ws, c, &waiting, &all, n);
+            let picked = pick(ws, c, waiting, &all, n);
             if picked.is_empty() && !all.is_empty() {
                 v["note"] = json!("none of the files that match is on this PC");
             } else if picked.len() < n && !all.is_empty() {
@@ -164,10 +314,10 @@ fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, Strin
             // they are opened next, from a disk that may need a while for each
             let files: Vec<PathBuf> = picked.iter().filter_map(|e| field(e, &c.path)).map(|p| ws.root.join(util::value_str(p))).collect();
             std::thread::spawn(move || read_ahead(&files));
-            picked.iter().map(|e| shown(ws, c, &waiting, e)).collect()
+            picked.iter().map(|e| shown(ws, c, waiting, e)).collect()
         }
     };
-    Ok(v)
+    v
 }
 
 /// The list as it is now, with an answered write that is not saved yet.
@@ -246,7 +396,8 @@ fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, waiting: &Waiting, all: &'b [Entry<
     }
     crate::util::shuffle(&mut owners);
     owners.iter_mut().for_each(|(_, files)| crate::util::shuffle(files));
-    let here = |e: &&Entry| here(ws, waiting, &path(e));
+    let mut folders = HashMap::new();
+    let mut here = |e: &&Entry| here(ws, waiting, &path(e), &mut folders);
     let mut out: Vec<&Entry> = Vec::new();
     while out.len() < n && !owners.is_empty() {
         owners.retain_mut(|(_, files)| {
@@ -263,7 +414,7 @@ fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, waiting: &Waiting, all: &'b [Entry<
     }
     old.sort_by_key(|(age, _)| std::cmp::Reverse(*age));
     let missing = n - out.len();
-    out.extend(old.into_iter().map(|(_, e)| e).filter(here).take(missing));
+    out.extend(old.into_iter().map(|(_, e)| e).filter(&mut here).take(missing));
     for e in &out {
         let p = path(e);
         recent.retain(|r| *r != p);
@@ -285,22 +436,28 @@ pub fn read_ahead(files: &[PathBuf]) -> u64 {
     done
 }
 
-/// The answer of `resource_list` when its `kind` is a catalog.
+/// The answer of `resource_list` when its `kind` is a catalog, or when it finds
+/// or picks among the registered files of a kind.
 pub fn of(ws: &Workspace, r: &ResourceListReq) -> Result<Option<Value>, String> {
     let cfg = ws.config()?;
     let all = cfg.resources.as_ref().map(|r| r.catalogs.as_slice()).unwrap_or_default();
-    let Some(c) = all.iter().find(|c| r.kind.as_ref() == Some(&c.name)) else {
-        if r.filter.is_some() || r.pick.is_some() {
-            let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
-            return Err(format!("where and pick need the name of a catalog as `kind` (catalogs: {})", names.join(", ")));
-        }
+    let c = all.iter().find(|c| r.kind.as_ref() == Some(&c.name));
+    if c.is_none() && r.filter.is_none() && r.pick.is_none() {
         return Ok(None);
-    };
-    if r.status.is_some() {
-        return Err("status is for registered resources, not for a catalog".into());
     }
     if r.pick.is_some_and(|n| n == 0 || n > MAX_PICK || r.offset.is_some() || r.limit.is_some()) {
         return Err(format!("pick: use 1 to {MAX_PICK}, without limit and offset"));
+    }
+    let Some(c) = c else {
+        let kinds = cfg.resources.as_ref().map(|r| r.kinds.as_slice()).unwrap_or_default();
+        let (Some(rc), Some(k)) = (&cfg.resources, kinds.iter().find(|k| r.kind.as_ref() == Some(&k.name))) else {
+            let names: Vec<&str> = kinds.iter().map(|k| &k.name).chain(all.iter().map(|c| &c.name)).map(String::as_str).collect();
+            return Err(format!("where and pick need one kind of files as `kind` (there are: {})", names.join(", ")));
+        };
+        return registered(ws, rc, k, r).map(Some);
+    };
+    if r.status.is_some() {
+        return Err("status is for registered resources, not for a catalog".into());
     }
     list(ws, c, r).map(Some)
 }
