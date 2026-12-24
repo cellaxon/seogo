@@ -431,8 +431,10 @@ fn the_parts_of_an_answer_keep_the_speaker_that_was_chosen() {
     let v = s.call("context_bundle", json!({"name": "room", "id": "Dev", "for": "Ada, look.", "mode": "toc"})).unwrap();
     assert!(v["hint"].as_str().unwrap().contains("ids=[\"0001\"]"), "{v}");
     assert!(s.call("context_bundle", json!({"name": "room", "id": "Dev", "pick": 1, "mode": "size"})).unwrap_err().to_string().contains("takes ids"));
-    // the command line, without a server
-    let (code, out, err) = cli(&fx, &["bundle", "room", "Dev", "--for", "Ada, look.", "--have", "room"]);
+    // the command line, without a server; the code is on the card
+    let (_, out, _) = cli(&fx, &["bundle", "room", "Dev"]);
+    let room = format!("room:{}", &out.split("have=[\"room:").nth(1).unwrap()[..8]);
+    let (code, out, err) = cli(&fx, &["bundle", "room", "Dev", "--for", "Ada, look.", "--have", &room]);
     assert!(code == 0 && out.contains("called in the message") && out.contains("Not sent again") && !out.contains("# Dev room"), "{err}{out}");
     let (_, out, _) = cli(&fx, &["bundle", "room", "Dev", "--pick", "2"]);
     assert!(out.contains("Ada has a long story.") && out.contains("Bora has a long story."), "{out}");

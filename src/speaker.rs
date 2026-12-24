@@ -358,8 +358,9 @@ fn is_comma(c: Option<&char>) -> bool {
 }
 
 /// `<name>, <word>, ...` and `<name>, <word> and ...`: a list of things, not a
-/// call. `at` is behind the comma.
-fn is_list(text: &[char], at: usize) -> bool {
+/// call. `at` is behind the comma; `names`: where the names are, for one of
+/// several words counts as one.
+fn is_list(text: &[char], at: usize, names: &[(usize, usize)]) -> bool {
     let blank = |i: &usize| text.get(*i).is_some_and(|c| *c == ' ');
     let skip = |mut i: usize| {
         while blank(&i) {
@@ -374,6 +375,7 @@ fn is_list(text: &[char], at: usize) -> bool {
     };
     let and = |w: &str| matches!(w, "and" | "or" | "\u{BC0F}" | "\u{ADF8}\u{B9AC}\u{ACE0}");
     let (first, end) = word(skip(at));
+    let end = names.iter().filter(|(s, _)| *s == skip(at)).map(|(_, e)| *e).max().unwrap_or(end);
     if first.is_empty() {
         return false;
     }
@@ -430,7 +432,7 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
             let Some((after, stop)) = after(&text, name_end, k.name[k.name.len() - 1]) else { continue };
             let greeted = greeted(&text, at);
             let first = greeted || starts_sentence(&text, at);
-            let (after, stop) = if after == After::Job && !first { (After::Word, Some(name_end)) } else { (after, stop) };
+            let (after, stop) = if after == After::Job && !first { (After::Word, stop) } else { (after, stop) };
             let same = text[at] == k.name[0];
             let whole = text[at..name_end].iter().filter(|c| !c.is_whitespace()).eq(k.name.iter().filter(|c| !c.is_whitespace()));
             // a call ending is also "it is <word>": only where nothing else fits
@@ -467,7 +469,7 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
     let mut lists: BTreeSet<usize> = BTreeSet::new();
     for h in hits.iter().rev().filter(|h| chain.contains(&h.start)) {
         let n = next(h.end + 1);
-        let list = if chain.contains(&n) { lists.contains(&n) } else { is_list(&text, h.end + 1) };
+        let list = if chain.contains(&n) { lists.contains(&n) } else { is_list(&text, h.end + 1, &spans) };
         if list {
             lists.insert(h.start);
         }
