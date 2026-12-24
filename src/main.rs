@@ -642,7 +642,8 @@ fn run(cli: Cli) -> Result<i32, String> {
                 let mut r = seogo::sync::sync(&ws, dry_run)?;
                 let ok = r["ok"] == true;
                 if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
-                    let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")))?;
+                    let go = yes
+                        || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")), "pass --yes to confirm")?;
                     if go {
                         seogo::sync::push_into(&ws, &mut r);
                     } else {
