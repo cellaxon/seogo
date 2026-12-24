@@ -239,15 +239,22 @@ enum Cmd {
         /// connection, and never ask. Remembered on this PC.
         #[arg(long, value_name = "CLIENT=NAME")]
         connect: Option<String>,
-        /// With --connect: the room of its main chat (needed when there are several).
-        #[arg(long, value_name = "ROOM", requires = "connect")]
+        /// The room of its main chat (needed when there are several).
+        #[arg(long, value_name = "ROOM")]
         home_room: Option<String>,
-        /// With --connect: the language of the section (default: $SEOGO_LANG, else en).
-        #[arg(long, requires = "connect", value_parser = clap::builder::PossibleValuesParser::new(seogo::connect::languages()))]
+        /// The language of the section (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::connect::languages()))]
         lang: Option<String>,
-        /// With --connect: its instructions say it in the user's own words; write no section.
-        #[arg(long, requires = "connect")]
+        /// Its instructions say it in the user's own words; write no section.
+        #[arg(long)]
         own_text: bool,
+        /// A daily job of the connected program that commits what seogo wrote, or also
+        /// pushes it, and posts the summary.
+        #[arg(long, value_parser = ["commit", "push", "off"])]
+        nightly: Option<String>,
+        /// When the daily job runs (default 23:30).
+        #[arg(long, value_name = "HH:MM")]
+        nightly_at: Option<String>,
         /// Open a chat for this room, with its name as the title, unless there is one.
         #[arg(long, value_name = "ROOM")]
         open_chat: Option<String>,
@@ -754,12 +761,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
-        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat } => {
+        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, nightly, nightly_at } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
             let run = |argv: &[String]| connect::run(&ws.root, argv);
             let host = connect::Host { home: connect::home(), run: &run };
-            let mut ask = connect::Ask { connect, home_room, lang, own_text, open_chat };
+            let mut ask = connect::Ask { connect, home_room, lang, own_text, open_chat, nightly, nightly_at };
             if let Some(code) = code {
                 let r = seogo::setup::setup_connected(&ws, Go::Code(&code), recheck, &ask, &host)?;
                 print(&r);
@@ -768,6 +775,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             if apply
                 && !yes
                 && ask.connect.is_none()
+                && ask.nightly.is_none()
                 && std::io::IsTerminal::is_terminal(&std::io::stdin())
                 && let Some(a) = connect::questions(&ws, &*ws.config()?, &host, &mut prompt)?
             {

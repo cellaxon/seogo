@@ -246,7 +246,7 @@ fn validate(s: &Setup) -> Result<(), String> {
     Ok(())
 }
 
-fn is_hhmm(s: &str) -> bool {
+pub(crate) fn is_hhmm(s: &str) -> bool {
     let b = s.as_bytes();
     b.len() == 5 && b[2] == b':' && s[..2].parse::<u32>().is_ok_and(|h| h < 24) && s[3..].parse::<u32>().is_ok_and(|m| m < 60)
 }

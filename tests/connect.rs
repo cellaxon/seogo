@@ -19,6 +19,8 @@ struct Client {
     tools: RefCell<Vec<(String, String, String)>>,
     /// (title, main chat, closed)
     chats: RefCell<Vec<(String, bool, bool)>>,
+    /// (id, name, what it does, time)
+    jobs: RefCell<Vec<[String; 4]>>,
     ran: RefCell<Vec<String>>,
 }
 
@@ -27,6 +29,24 @@ impl Client {
         let after = |k: &str| argv.iter().skip_while(|a| *a != k).nth(1).cloned().unwrap_or_default();
         let has = |k: &str| argv.iter().any(|a| a == k);
         let bot = after("--bot");
+        if has("automations") {
+            let mut jobs = self.jobs.borrow_mut();
+            if has("list") {
+                let all: Vec<Value> = jobs.iter().map(|j| json!({"id": j[0], "name": j[1], "prompt": j[2]})).collect();
+                return Ok(json!({"ok": true, "result": {"automations": all}}).to_string());
+            }
+            self.ran.borrow_mut().push(argv[2].clone());
+            match argv[2].as_str() {
+                "create" => jobs.push(["j1".into(), after("--name"), after("--prompt"), after("--time")]),
+                "edit" => {
+                    let j = jobs.iter_mut().find(|j| j[0] == argv[3]).unwrap();
+                    (j[2], j[3]) = (after("--prompt"), after("--time"));
+                }
+                "remove" => jobs.retain(|j| j[0] != argv[3]),
+                x => panic!("{x}"),
+            }
+            return Ok("{}".into());
+        }
         if has("list") {
             let bots: Vec<Value> = self.bots.iter().map(|b| json!({"name": b})).collect();
             return Ok(json!({"ok": true, "result": {"bots": bots}}).to_string());
@@ -93,6 +113,7 @@ impl Fx {
             bots: bots.iter().map(|b| b.to_string()).collect(),
             tools: RefCell::default(),
             chats: RefCell::default(),
+            jobs: RefCell::default(),
             ran: RefCell::default(),
         };
         let fx = Fx { dir, ws, client };
@@ -310,6 +331,7 @@ fn a_name_is_only_a_name() {
             bots: Vec::new(),
             tools: RefCell::default(),
             chats: RefCell::default(),
+            jobs: RefCell::default(),
             ran: RefCell::default(),
         }
     };
@@ -464,4 +486,40 @@ fn doctor_looks_at_the_connection() {
     // the client does not answer: not known, no warning
     let said = doctor(&|_: &[String]| Err("no answer".into()));
     assert!(get(&said, "tools").1 == "info" && get(&said, "tools").2.contains("cannot tell"), "{said:?}");
+}
+
+/// The daily commit: made once, changed while it is still seogo's, never beside another one.
+#[test]
+fn a_daily_job_commits_and_reports() {
+    let fx = Fx::connected("Helper");
+    let nightly = |mode: &str| Ask { nightly: Some(mode.into()), ..Ask::default() };
+    assert!(fx.setup(Go::Plan, &nightly("weekly")).is_err() && fx.setup(Go::Plan, &Ask { nightly_at: Some("25:00".into()), ..nightly("commit") }).is_err());
+    let plan = fx.setup(Go::Plan, &nightly("commit")).unwrap();
+    let s = fx.step(&plan, "nightly");
+    assert!(status(&s) == "would" && s["detail"].as_str().unwrap().contains("23:30") && fx.client.jobs.borrow().is_empty(), "{plan}");
+    fx.setup(Go::Code(plan["plan"].as_str().unwrap()), &nightly("commit")).unwrap();
+    let job = fx.client.jobs.borrow()[0].clone();
+    assert!(job[2].contains(" commit`") && job[2].contains(" summary --lang en`") && !job[2].contains("push") && job[3] == "23:30", "{job:?}");
+    let v = fx.setup(Go::Plan, &Ask::default()).unwrap();
+    assert!(v["plan"].is_null() && status(&fx.step(&v, "nightly")) == "ok", "{v}");
+    // another choice changes the same job
+    let push = Ask { nightly_at: Some("22:15".into()), ..nightly("push") };
+    fx.setup(Go::Apply, &push).unwrap();
+    let job = fx.client.jobs.borrow().clone();
+    assert!(job.len() == 1 && job[0][2].contains(" sync --push --yes`") && job[0][3] == "22:15", "{job:?}");
+    // edited by the user: kept, also when it is not wanted any more
+    fx.client.jobs.borrow_mut()[0][2].push_str(" Say hello, too.");
+    for ask in [Ask::default(), nightly("commit"), nightly("off")] {
+        let v = fx.setup(Go::Apply, &ask).unwrap();
+        assert_eq!(status(&fx.step(&v, "nightly")), "manual", "{v}");
+    }
+    assert!(fx.client.jobs.borrow()[0][2].ends_with("too."));
+    fx.client.jobs.borrow_mut().clear();
+    fx.setup(Go::Apply, &nightly("commit")).unwrap();
+    fx.setup(Go::Apply, &nightly("off")).unwrap();
+    assert!(fx.client.jobs.borrow().is_empty());
+    // the server commits already
+    let config = std::fs::read_to_string(fx.ws.root.join("seogo.toml")).unwrap();
+    std::fs::write(fx.ws.root.join("seogo.toml"), format!("{config}\n[commit.schedule]\nenabled = true\nat = \"23:30\"\n")).unwrap();
+    assert!(fx.setup(Go::Plan, &nightly("commit")).unwrap_err().contains("[commit.schedule]"));
 }

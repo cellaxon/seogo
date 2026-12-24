@@ -51,6 +51,7 @@ pub struct Adapter {
     targets: List,
     tools: Tools,
     chats: Chats,
+    nightly: Jobs,
     #[serde(skip)]
     texts: &'static [embedded::Texts],
 }
@@ -91,10 +92,29 @@ struct Chats {
     open: Vec<String>,
 }
 
+/// The jobs of the client that run every day.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Jobs {
+    command: Vec<String>,
+    at: String,
+    name: String,
+    id: String,
+    /// The field with what the job does.
+    text: String,
+    create: Vec<String>,
+    edit: Vec<String>,
+    remove: Vec<String>,
+}
+
 pub fn adapters() -> Vec<Adapter> {
     let read = |e: &embedded::Embedded| {
         let mut a = Adapter { texts: e.texts, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
         if let Some(name) = a.linux.clone().filter(|n| cfg!(target_os = "linux") && find_program(None, n).is_some()) {
+            let jobs = &mut a.nightly;
+            for c in [&mut jobs.command, &mut jobs.create, &mut jobs.edit, &mut jobs.remove] {
+                c[0] = name.clone();
+            }
             for c in [&mut a.targets.command, &mut a.tools.command, &mut a.tools.add, &mut a.tools.remove, &mut a.chats.command, &mut a.chats.open] {
                 c[0] = name.clone();
             }
@@ -171,7 +191,22 @@ pub struct Connection {
     /// The instructions have a text of the user's own; seogo writes no section.
     #[serde(default)]
     pub own_text: bool,
+    /// The daily commit as a job of the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nightly: Option<Nightly>,
 }
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Nightly {
+    /// Also push to the remote.
+    pub push: bool,
+    /// Local time "HH:MM".
+    pub at: String,
+}
+
+/// When the daily job runs, unless the user says otherwise.
+const NIGHTLY_AT: &str = "23:30";
 
 pub fn record_path(root: &Path) -> PathBuf {
     crate::local::workspace_file(root, "clients.toml")
@@ -202,9 +237,18 @@ pub struct Ask {
     pub own_text: bool,
     /// A room to open a chat for.
     pub open_chat: Option<String>,
+    /// `commit`, `push` or `off`.
+    pub nightly: Option<String>,
+    /// "HH:MM"
+    pub nightly_at: Option<String>,
 }
 
 impl Ask {
+    /// Whether something but `--connect` was asked for.
+    fn more(&self) -> bool {
+        self.home_room.is_some() || self.lang.is_some() || self.own_text || self.open_chat.is_some() || self.nightly.is_some() || self.nightly_at.is_some()
+    }
+
     /// The options again, for the command that carries the plan out.
     pub fn options(&self) -> String {
         let mut out = String::new();
@@ -216,11 +260,11 @@ impl Ask {
         add("connect", &self.connect);
         add("home-room", &self.home_room);
         add("lang", &self.lang);
+        add("nightly", &self.nightly);
+        add("nightly-at", &self.nightly_at);
+        add("open-chat", &self.open_chat);
         if self.own_text {
             out.push_str(" --own-text");
-        }
-        if let Some(room) = &self.open_chat {
-            out.push_str(&format!(" --open-chat \"{room}\""));
         }
         out
     }
@@ -328,10 +372,14 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
     let old = record(&ws.root)?;
     let rec = old.clone().unwrap_or(Record { schema_version: 1, ..Record::default() });
     let all = adapters();
-    let Some(wish) = ask.connect.as_deref() else {
-        if ask.home_room.is_some() || ask.lang.is_some() || ask.own_text {
-            return Err("--home-room, --lang and --own-text belong to --connect <client>=<name>".into());
-        }
+    // without --connect the other options are about the one that is connected
+    let only = match rec.connections.as_slice() {
+        [c] if ask.more() => Some(format!("{}={}", c.client, c.target)),
+        [] if ask.more() && ask.connect.is_none() => return Err("nothing is connected on this PC yet; add --connect <client>=<name>".into()),
+        _ if ask.more() && ask.connect.is_none() => return Err("several are connected; say which one with --connect <client>=<name>".into()),
+        _ => None,
+    };
+    let Some(wish) = ask.connect.as_deref().or(only.as_deref()) else {
         if old.is_none() {
             for a in all.iter().filter(|a| is_here(host, a)) {
                 offer(&mut out, a, host);
@@ -343,19 +391,11 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
                 None => out.say(format!("connect {}", c.client), "skipped", "this seogo has no adapter for it"),
             }
         }
-        if let Some(room) = &ask.open_chat {
-            let known: Vec<_> = rec.connections.iter().filter_map(|c| Some((all.iter().find(|a| a.client == c.client)?, c))).collect();
-            match known.as_slice() {
-                [(a, c)] => open_chat(&mut out, ws, cfg, host, a, c, room)?,
-                [] => return Err("nothing is connected on this PC yet; add --connect <client>=<name>".into()),
-                _ => return Err("several are connected; say with --connect <client>=<name> where the chat is to be opened".into()),
-            }
-        }
         return Ok(out);
     };
     if wish == "none" {
-        if ask.open_chat.is_some() {
-            return Err("--open-chat needs a connection".into());
+        if ask.more() {
+            return Err("--connect none goes with no other option about connections".into());
         }
         let new = Record { schema_version: 1, none: true, connections: Vec::new() };
         for c in &rec.connections {
@@ -395,7 +435,13 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
         return Err(format!("no language {lang:?}; there are {}", languages().collect::<Vec<_>>().join(", ")));
     }
     let own_text = ask.own_text || before.is_some_and(|c| c.own_text);
-    let c = Connection { client: client.into(), target: target.into(), home_room, lang, own_text };
+    let nightly = nightly_of(ask, before.and_then(|c| c.nightly.as_ref()))?;
+    if nightly.is_some()
+        && let Some(why) = commits_already(ws, cfg)?
+    {
+        return Err(format!("{why}, and two daily commits get in each other's way; turn that off first, or leave out --nightly"));
+    }
+    let c = Connection { client: client.into(), target: target.into(), home_room, lang, own_text, nightly };
     let mut new = Record { schema_version: 1, none: false, connections: rec.connections.clone() };
     match new.connections.iter_mut().find(|x| x.client == client && x.target == target) {
         Some(x) => *x = c.clone(),
@@ -407,6 +453,9 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
     );
     keep(&mut out, &old, new, detail);
     connection(&mut out, ws, cfg, host, a, &c)?;
+    if let Some(old) = before.filter(|b| b.nightly.is_some() && (b.nightly != c.nightly || b.lang != c.lang)) {
+        change_job(&mut out, ws, host, a, old, &c)?;
+    }
     if let Some(room) = &ask.open_chat {
         open_chat(&mut out, ws, cfg, host, a, &c, room)?;
     }
@@ -582,6 +631,9 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
             out.would(step("tools"), detail, json!({"commands": shown}), Act::Run(cmds));
         }
     }
+    if let Some(n) = &c.nightly {
+        job(out, ws, host, a, c, n)?;
+    }
     let path = in_home(host, &a.file.replace("{target}", &c.target));
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let step = step(&name);
@@ -634,11 +686,137 @@ fn backup_path(root: &Path, c: &Connection) -> PathBuf {
     crate::local::workspace_file(root, &format!("{}.before.md", &who[..8]))
 }
 
+// ------------------------------------------------------------------ the daily job
+
+/// What is wanted now: the options, else what was chosen before.
+fn nightly_of(ask: &Ask, before: Option<&Nightly>) -> Result<Option<Nightly>, String> {
+    let at = ask.nightly_at.clone().or(before.map(|n| n.at.clone())).unwrap_or(NIGHTLY_AT.into());
+    if !crate::setup::is_hhmm(&at) {
+        return Err(format!("--nightly-at {at:?} is not HH:MM"));
+    }
+    match (ask.nightly.as_deref(), before) {
+        (Some("off"), _) => Ok(None),
+        (Some(m @ ("commit" | "push")), _) => Ok(Some(Nightly { push: m == "push", at })),
+        (Some(m), _) => Err(format!("--nightly {m:?}: there are commit, push and off")),
+        (None, Some(n)) => Ok(Some(Nightly { push: n.push, at })),
+        (None, None) if ask.nightly_at.is_some() => Err("--nightly-at needs --nightly commit or push".into()),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Why no job is made: something of the workspace commits every day.
+fn commits_already(ws: &Workspace, cfg: &Config) -> Result<Option<&'static str>, String> {
+    let setup = crate::setup::load(&ws.root)?;
+    Ok(if cfg.commit.schedule.as_ref().is_some_and(|s| s.enabled) {
+        Some("the server commits this folder every day (`[commit.schedule]` in seogo.toml)")
+    } else if setup.is_some_and(|s| s.schedule.is_some()) {
+        Some("`[schedule]` in .seogo/setup.toml commits this folder every day")
+    } else {
+        None
+    })
+}
+
+/// The name of the job: one per folder of this PC.
+fn job_name(root: &Path) -> String {
+    let name: String =
+        root.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || "-_ ".contains(*c)).take(40).collect()).unwrap_or_default();
+    format!("seogo nightly {} {}", name.trim(), &section_id(root)[4..])
+}
+
+/// What the job does.
+fn job_text(ws: &Workspace, a: &Adapter, c: &Connection, n: &Nightly) -> Result<String, String> {
+    let workspace = folder(&ws.root);
+    plain_value("folder", &workspace, 400)?;
+    let seogo = |rest: &str| format!("seogo --workspace \"{workspace}\" {rest}");
+    let mut all = vec![seogo("commit")];
+    if n.push {
+        all.push(seogo("sync --push --yes"));
+    }
+    all.push(seogo(&format!("summary --lang {}", c.lang)));
+    let commands: Vec<String> = all.iter().enumerate().map(|(i, x)| format!("{}. `{x}`", i + 1)).collect();
+    Ok(fill(texts(a, c).nightly, &[("commands", &commands.join("\n"))]).trim().to_string())
+}
+
+struct Job {
+    id: String,
+    text: String,
+}
+
+fn find_job(host: &Host, a: &Adapter, name: &str) -> Result<Option<Job>, String> {
+    let all = list(host, &a.nightly.command, &a.nightly.at, "")?;
+    let ours = all.iter().find(|j| j[&a.nightly.name] == name);
+    Ok(ours.map(|j| Job { id: util::value_str(&j[&a.nightly.id]), text: util::value_str(&j[&a.nightly.text]) }))
+}
+
+fn same_text(a: &str, b: &str) -> bool {
+    util::normalize_newlines(a).trim() == util::normalize_newlines(b).trim()
+}
+
+fn job_command(argv: &[String], values: &[(&str, &str)]) -> Vec<String> {
+    argv.iter().map(|x| values.iter().find(|(k, _)| *x == format!("{{{k}}}")).map_or_else(|| x.clone(), |(_, v)| v.to_string())).collect()
+}
+
+/// The job of a connection: made when it is missing. One with another text was
+/// edited, or is of another version of seogo; its time is the user's.
+fn job(out: &mut Plan, ws: &Workspace, host: &Host, a: &Adapter, c: &Connection, n: &Nightly) -> Result<(), String> {
+    let step = format!("{} {} nightly", c.client, c.target);
+    let (name, text) = (job_name(&ws.root), job_text(ws, a, c, n)?);
+    match find_job(host, a, &name) {
+        Err(e) => out.say(step, "failed", crate::calllog::scrub(&e, &[])),
+        Ok(Some(j)) if same_text(&j.text, &text) => out.say(step, "ok", format!("the job {name:?} is there")),
+        Ok(Some(_)) => {
+            out.say(step, "manual", format!("the job {name:?} was edited and stays as it is"));
+            out.steps.last_mut().expect("just added").edited = true;
+        }
+        Ok(None) => {
+            let cmd = job_command(&a.nightly.create, &[("name", &name), ("target", &c.target), ("time", &n.at), ("text", &text)]);
+            let what = if n.push { "commits, pushes to the remote" } else { "commits" };
+            let detail = format!("make the job {name:?}: every day at {} it {what} and posts the summary in the main chat", n.at);
+            out.would(step, detail, json!({"does": text, "commands": [shown_job(&cmd, &text)]}), Act::Run(vec![cmd]));
+        }
+    }
+    Ok(())
+}
+
+fn shown_job(cmd: &[String], text: &str) -> String {
+    cmd.iter().map(|x| if x == text { "<does>".to_string() } else { x.clone() }).collect::<Vec<_>>().join(" ")
+}
+
+/// Another choice for a job that is there: changed or removed when it is still
+/// the one seogo made. Replaces the step [`job`] added.
+fn change_job(out: &mut Plan, ws: &Workspace, host: &Host, a: &Adapter, old: &Connection, new: &Connection) -> Result<(), String> {
+    let Some(was) = &old.nightly else { return Ok(()) };
+    let step = format!("{} {} nightly", new.client, new.target);
+    let name = job_name(&ws.root);
+    let Ok(Some(j)) = find_job(host, a, &name) else { return Ok(()) };
+    out.steps.retain(|s| s.shown["step"] != step.as_str());
+    if !same_text(&j.text, &job_text(ws, a, old, was)?) {
+        out.say(step, "manual", format!("the job {name:?} was edited; change or remove it in the client"));
+        return Ok(());
+    }
+    let (detail, more, cmd) = match &new.nightly {
+        None => (format!("remove the job {name:?}"), json!({}), job_command(&a.nightly.remove, &[("id", &j.id)])),
+        Some(n) => {
+            let text = job_text(ws, a, new, n)?;
+            let cmd = job_command(&a.nightly.edit, &[("id", &j.id), ("time", &n.at), ("text", &text)]);
+            (format!("change the job {name:?}; it runs every day at {}", n.at), json!({"does": text}), cmd)
+        }
+    };
+    let mut more = more;
+    let shown = shown_job(&cmd, more["does"].as_str().unwrap_or("\0"));
+    more["commands"] = json!([shown]);
+    out.would(step, detail, more, Act::Run(vec![cmd]));
+    Ok(())
+}
+
 /// Take the connection back: the section, when nobody edited it, and the tools.
 fn disconnect(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) {
     let step = |what: &str| format!("{} {} {what}", c.client, c.target);
     if !safe_target(&c.target) {
         return;
+    }
+    if let Err(e) = change_job(out, ws, host, a, c, &Connection { nightly: None, ..c.clone() }) {
+        out.say(step("nightly"), "manual", e);
     }
     if matches!(tools(cfg, host, a, c), Ok(Registered::Yes)) {
         let cmd: Vec<String> = a.tools.remove.iter().map(|x| x.replace("{target}", &c.target)).collect();
@@ -788,7 +966,7 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
                 Some("ok") => item(name, "ok", detail),
                 Some("would") => item(name, "warn", format!("not as chosen; `seogo setup` shows what it would do: {detail}")),
                 Some("manual") if s.edited => item(name, "info", detail),
-                Some("failed") if name.ends_with(" tools") => item(name, "info", format!("cannot tell: {detail}")),
+                Some("failed") if name.ends_with(" tools") || name.ends_with(" nightly") => item(name, "info", format!("cannot tell: {detail}")),
                 _ => item(name, "warn", detail),
             });
         }
@@ -942,7 +1120,7 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
             Ok(n) if !n.is_empty() => n,
             _ => continue,
         };
-        let title = format!("Which {} {} should answer from this folder? Connect only a folder you trust.", a.title, a.target);
+        let title = format!("Which {} {} should answer from this folder? Connect only a folder you trust. (Enter: not now)", a.title, a.target);
         let none = "none, and do not ask again".to_string();
         let Some(i) = choose(&title, names.iter().cloned().chain([none]), ask)? else { continue };
         let Some(target) = names.get(i) else {
@@ -960,7 +1138,14 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
         };
         let langs: Vec<&str> = languages().collect();
         let Some(i) = choose("In which language should the instructions be?", langs.iter().map(|l| l.to_string()), ask)? else { return Ok(None) };
-        return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), ..Ask::default() }));
+        let mut nightly = None;
+        if commits_already(ws, cfg)?.is_none() {
+            let jobs = ["commit", "push", "off"];
+            let lines = ["commit and post a summary", "commit, push to the remote and post a summary", "nothing"].map(String::from);
+            let title = format!("What should it do every day at {NIGHTLY_AT} with what seogo wrote? (Enter: nothing)");
+            nightly = choose(&title, lines.into_iter(), ask)?.map(|i| jobs[i]).filter(|j| *j != "off").map(String::from);
+        }
+        return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), nightly, ..Ask::default() }));
     }
     Ok(None)
 }
@@ -970,7 +1155,7 @@ fn choose(title: &str, lines: impl Iterator<Item = String>, ask: &mut dyn FnMut(
     let lines: Vec<String> = lines.collect();
     let list: String = lines.iter().enumerate().map(|(i, l)| format!("  {}) {l}\n", i + 1)).collect();
     loop {
-        let answer = ask(&format!("{title}\n{list}Number (Enter: not now): "))?;
+        let answer = ask(&format!("{title}\n{list}Number: "))?;
         let answer = answer.trim();
         if answer.is_empty() {
             return Ok(None);
