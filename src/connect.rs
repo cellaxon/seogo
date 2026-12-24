@@ -54,8 +54,9 @@ pub struct Adapter {
     file: String,
     targets: List,
     tools: Tools,
+    chats: Chats,
     #[serde(skip)]
-    sections: &'static [(&'static str, &'static str, &'static str)],
+    texts: &'static [embedded::Texts],
 }
 
 /// A command that prints JSON, where its list is and which field has the name.
@@ -79,11 +80,26 @@ struct Tools {
     remove: Vec<String>,
 }
 
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Chats {
+    command: Vec<String>,
+    at: String,
+    name: String,
+    /// The field that is true for the main chat.
+    main: String,
+    /// The field that is true for a chat that takes no messages any more.
+    closed: String,
+    /// Titles of chats that no person opened (a pattern).
+    skip: String,
+    open: Vec<String>,
+}
+
 pub fn adapters() -> Vec<Adapter> {
     let read = |e: &embedded::Embedded| {
-        let mut a = Adapter { sections: e.sections, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
+        let mut a = Adapter { texts: e.texts, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
         if let Some(name) = a.linux.clone().filter(|n| cfg!(target_os = "linux") && find_program(None, n).is_some()) {
-            for c in [&mut a.targets.command, &mut a.tools.command, &mut a.tools.add, &mut a.tools.remove] {
+            for c in [&mut a.targets.command, &mut a.tools.command, &mut a.tools.add, &mut a.tools.remove, &mut a.chats.command, &mut a.chats.open] {
                 c[0] = name.clone();
             }
         }
@@ -94,7 +110,7 @@ pub fn adapters() -> Vec<Adapter> {
 
 /// The languages a section can have.
 pub fn languages() -> impl Iterator<Item = &'static str> {
-    embedded::ADAPTERS[0].sections.iter().map(|(l, ..)| *l)
+    embedded::ADAPTERS[0].texts.iter().map(|t| t.lang)
 }
 
 /// How a command of a client is run: its words, and how long it may take.
@@ -213,6 +229,8 @@ pub struct Ask {
     pub home_room: Option<String>,
     pub lang: Option<String>,
     pub own_text: bool,
+    /// A room to open a chat for.
+    pub open_chat: Option<String>,
 }
 
 impl Ask {
@@ -229,6 +247,9 @@ impl Ask {
         add("lang", &self.lang);
         if self.own_text {
             out.push_str(" --own-text");
+        }
+        if let Some(room) = &self.open_chat {
+            out.push_str(&format!(" --open-chat \"{room}\""));
         }
         out
     }
@@ -266,6 +287,8 @@ struct Step {
     of: Option<Of>,
     shown: Value,
     act: Option<Act>,
+    /// Somebody edited the section.
+    edited: bool,
 }
 
 /// The steps for the connections. Made once and then both shown and carried
@@ -277,7 +300,7 @@ pub struct Plan {
 
 impl Plan {
     fn say(&mut self, step: impl Into<String>, status: &str, detail: impl Into<String>) {
-        self.steps.push(Step { shown: json!({"step": step.into(), "status": status, "detail": detail.into()}), act: None, of: None });
+        self.steps.push(Step { shown: json!({"step": step.into(), "status": status, "detail": detail.into()}), act: None, edited: false, of: None });
     }
 
     fn would(&mut self, step: impl Into<String>, detail: impl Into<String>, more: Value, act: Act) {
@@ -285,7 +308,7 @@ impl Plan {
         for (k, v) in more.as_object().into_iter().flatten() {
             shown[k] = v.clone();
         }
-        self.steps.push(Step { shown, act: Some(act), of: None });
+        self.steps.push(Step { shown, act: Some(act), edited: false, of: None });
     }
 
     /// The steps from `first` on belong to a connection. True when one of them cannot be done.
@@ -405,9 +428,20 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
                 None => out.say(format!("connect {}", c.client), "skipped", "this seogo has no adapter for it"),
             }
         }
+        if let Some(room) = &ask.open_chat {
+            let known: Vec<_> = rec.connections.iter().filter_map(|c| Some((all.iter().find(|a| a.client == c.client)?, c))).collect();
+            match known.as_slice() {
+                [(a, c)] => open_chat(&mut out, ws, cfg, host, a, c, room)?,
+                [] => return Err("nothing is connected on this PC yet; add --connect <client>=<name>".into()),
+                _ => return Err("several are connected; say with --connect <client>=<name> where the chat is to be opened".into()),
+            }
+        }
         return Ok(out);
     };
     if wish == "none" {
+        if ask.open_chat.is_some() {
+            return Err("--open-chat needs a connection".into());
+        }
         let (mut free, mut left) = (Vec::new(), Vec::new());
         for c in &rec.connections {
             let first = out.steps.len();
@@ -479,6 +513,10 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
     let last = &out.steps.last().expect("just added").shown;
     if before.is_none() && (last["status"] == "failed" || last["status"] == "manual" && last["diff"].is_null()) {
         out.hold(first, "not connected: the instructions cannot get their section yet");
+        return Ok(out);
+    }
+    if let Some(room) = &ask.open_chat {
+        open_chat(&mut out, ws, cfg, host, a, &c, room)?;
     }
     Ok(out)
 }
@@ -528,6 +566,7 @@ enum Need {
     /// Text that is not empty.
     Name,
     Text,
+    Flag,
 }
 
 /// The value at a path like `bot.id`.
@@ -549,6 +588,7 @@ fn list(host: &Host, command: &[String], place: &str, needs: &[(&str, Need)], ta
             match need {
                 Need::Name => v.and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
                 Need::Text => v.is_some_and(Value::is_string),
+                Need::Flag => v.is_some_and(Value::is_boolean),
             }
         };
         if !found.iter().all(has) {
@@ -583,12 +623,12 @@ fn safe_target(name: &str) -> bool {
 fn plain_value(what: &str, value: &str, max: usize) -> Result<(), String> {
     let bad = |c: char| {
         c.is_control()
-            || matches!(c, '`' | '"' | '<' | '>' | '$' | '\u{2028}' | '\u{2029}' | '\u{201C}'..='\u{201F}')
+            || matches!(c, '`' | '"' | '<' | '>' | '$' | '{' | '}' | '\u{2028}' | '\u{2029}' | '\u{201C}'..='\u{201F}')
             || crate::txn::alias_name(&c.to_string()).is_some()
     };
     if value.trim().is_empty() || value.contains(bad) || value.chars().count() > max {
         return Err(format!(
-            "the {what} {value:?} cannot be part of the instructions: it must be one line of at most {max} characters without ` \" < > $ or curly quotation marks"
+            "the {what} {value:?} cannot be part of the instructions: it must be one line of at most {max} characters without ` \" < > $ {{ }} or curly quotation marks"
         ));
     }
     Ok(())
@@ -623,13 +663,17 @@ fn names_of(rooms: &[Value]) -> String {
     rooms.iter().map(|r| util::value_str(&r["label"])).collect::<Vec<_>>().join(", ")
 }
 
+fn texts(a: &Adapter, c: &Connection) -> &'static embedded::Texts {
+    a.texts.iter().find(|t| t.lang == c.lang).unwrap_or(&a.texts[0])
+}
+
 /// The section for a connection.
 fn section(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection) -> Result<Section, String> {
-    let texts = a.sections.iter().find(|(l, ..)| *l == c.lang).unwrap_or(&a.sections[0]);
+    let texts = texts(a, c);
     let workspace = folder(&ws.root);
     plain_value("folder", &workspace, 400)?;
     let body = match &c.home_room {
-        None => fill(texts.2, &[("workspace", &workspace)]),
+        None => fill(texts.plain, &[("workspace", &workspace)]),
         Some(id) => {
             let s = ws.snapshot()?;
             let rooms = persona::rooms(cfg, &s.graph);
@@ -646,7 +690,7 @@ fn section(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection) -> Result<
             if bundle.chars().count() > MAX_NAME || bundle.starts_with('-') || !bundle.chars().all(|c| c.is_alphanumeric() || "-_".contains(c)) {
                 return Err(format!("the bundle {bundle:?} cannot be part of the instructions: its name may have letters, digits, - and _ only"));
             }
-            fill(texts.1, &[("workspace", &workspace), ("home", &label), ("bundle", &bundle)])
+            fill(texts.people, &[("workspace", &workspace), ("home", &label), ("bundle", &bundle)])
         }
     };
     Ok(Section { id: section_id(&ws.root), v: SECTION_VERSION, sha: None, body: body.trim_end().to_string() })
@@ -715,6 +759,8 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
         Place::Current => out.say(step, "ok", "the section is current"),
         Place::Manual(why, more) => {
             out.say(step, "manual", why);
+            // (doctor: an edited section is no problem)
+            out.steps.last_mut().expect("just added").edited = more.get("diff").is_some();
             let last = &mut out.steps.last_mut().expect("just added").shown;
             for (k, v) in more.as_object().into_iter().flatten() {
                 last[k] = json!(shown_text(cfg, &util::value_str(v)));
@@ -843,6 +889,174 @@ fn tools(cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Result<Regis
     })
 }
 
+// ------------------------------------------------------------------ chats
+
+struct Chat {
+    title: String,
+    main: bool,
+}
+
+/// The open chats of a target, without those no person opened.
+fn chats(host: &Host, a: &Adapter, c: &Connection) -> Result<Vec<Chat>, String> {
+    let skip = util::regex(&a.chats.skip).map_err(|e| e.to_string())?;
+    let needs = [(a.chats.name.as_str(), Need::Text), (a.chats.main.as_str(), Need::Flag), (a.chats.closed.as_str(), Need::Flag)];
+    let all = list(host, &a.chats.command, &a.chats.at, &needs, &c.target)?;
+    let open = all.iter().filter(|x| x[&a.chats.closed] != true);
+    let of = |x: &Value| Chat { title: util::value_str(&x[&a.chats.name]), main: x[&a.chats.main] == true };
+    Ok(open.map(of).filter(|x| x.main || !skip.is_match(&x.title)).collect())
+}
+
+/// What a title and a name have in common when somebody meant the same:
+/// letters of one case, without spaces, dashes and the like.
+fn letters(s: &str) -> Vec<char> {
+    util::nfc(s).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether two names differ only in how they are written, or in one letter.
+/// (Not in a digit: "Team 1" and "Team 2" are two names.)
+fn alike(a: &str, b: &str) -> bool {
+    let (a, b) = (letters(a), letters(b));
+    if !a.iter().filter(|c| c.is_numeric()).eq(b.iter().filter(|c| c.is_numeric())) {
+        return false;
+    }
+    if a == b {
+        return !a.is_empty();
+    }
+    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    // in a very short name one letter is another name
+    if short.len() < 3 || long.len() - short.len() > 1 {
+        return false;
+    }
+    let same = short.iter().zip(long.iter()).take_while(|(x, y)| x == y).count();
+    let rest = &long[same + 1..];
+    if short.len() == long.len() { short[same + 1..] == *rest } else { short[same..] == *rest }
+}
+
+/// The room a chat with this title belongs to, by its name, id or another name of it.
+fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Option<String> {
+    let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
+    crate::bundle::resolve_exact(g, title, &types).ok().map(|i| g.nodes[i].id.clone())
+}
+
+/// Open a chat for a room, unless there is one. The title comes from the room.
+fn open_chat(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, room: &str) -> Result<(), String> {
+    let Home::Room(id) = home_room(ws, cfg, Some(room))? else { return Err(format!("no open room {room:?}")) };
+    let s = ws.snapshot()?;
+    let rooms = persona::rooms(cfg, &s.graph);
+    let title = rooms.iter().find(|r| r["id"] == id.as_str()).map(|r| util::value_str(&r["label"])).unwrap_or_default();
+    plain_value("room", &title, MAX_NAME)?;
+    let step = format!("{} {} chat {title}", c.client, c.target);
+    if c.home_room.as_ref() == Some(&id) {
+        out.say(step, "ok", "this is the room of the main chat");
+        return Ok(());
+    }
+    let there = match chats(host, a, c) {
+        Ok(t) => t,
+        Err(e) => {
+            out.say(step, "failed", shown_text(cfg, &e));
+            return Ok(());
+        }
+    };
+    let others: Vec<(&Chat, Option<String>)> = there.iter().filter(|x| !x.main).map(|x| (x, room_of(cfg, &s.graph, &x.title))).collect();
+    if let Some((x, _)) = others.iter().find(|(x, r)| x.title == title || r.as_ref() == Some(&id)) {
+        out.say(step, "ok", format!("the chat {:?} of this room is open", x.title));
+    } else if let Some((x, _)) = others.iter().find(|(x, r)| r.is_none() && alike(&x.title, &title)) {
+        out.say(step, "manual", format!("a chat {:?} is open; if it is meant for this room, give it the title {title:?}. Nothing was opened", x.title));
+    } else {
+        let hello = fill(texts(a, c).hello, &[("room", &title)]);
+        let put = |x: &String| x.replace("{target}", &c.target).replace("{title}", &title).replace("{hello}", hello.trim());
+        let cmd: Vec<String> = a.chats.open.iter().map(put).collect();
+        let shown = json!({"commands": [cmd.join(" ")]});
+        out.would(step, "open a chat with this title; its agent answers once", shown, Act::Run(vec![cmd]));
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ doctor
+
+/// `seogo doctor` items about the connections of this PC. Runs only the
+/// commands of the adapter that list something.
+pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
+    let item = |name: String, status: &str, detail: String| json!({"check": name, "status": status, "detail": detail});
+    let rec = match record(&ws.root) {
+        Ok(r) => r,
+        Err(e) => return vec![item("connections".into(), "error", e)],
+    };
+    let all = adapters();
+    let Some(rec) = rec else {
+        let here = all.iter().filter(|a| is_here(host, a));
+        return here
+            .map(|a| {
+                let how = format!(
+                    "no {} answers from this folder yet; `seogo setup` shows how to choose one, `seogo setup --apply --connect none` stops this line",
+                    a.target
+                );
+                item(format!("connect {}", a.client), "info", how)
+            })
+            .collect();
+    };
+    let mut items = Vec::new();
+    for (a, c) in rec.connections.iter().filter_map(|c| Some((all.iter().find(|a| a.client == c.client)?, c))) {
+        let mut plan = Plan::default();
+        if let Err(e) = connection(&mut plan, ws, cfg, host, a, c) {
+            items.push(item(format!("{} {}", c.client, c.target), "error", e));
+            continue;
+        }
+        for s in plan.steps {
+            let detail = util::value_str(&s.shown["detail"]);
+            let name = util::value_str(&s.shown["step"]);
+            items.push(match s.shown["status"].as_str() {
+                Some("ok") => item(name, "ok", detail),
+                Some("would") => item(name, "warn", format!("not as chosen; `seogo setup` shows what it would do: {detail}")),
+                Some("manual") if s.edited => item(name, "info", detail),
+                Some("failed") if name.ends_with(" tools") => item(name, "info", format!("cannot tell: {detail}")),
+                _ => item(name, "warn", detail),
+            });
+        }
+        match chats(host, a, c) {
+            Ok(t) if c.home_room.is_some() => chat_items(ws, cfg, c, &t, &mut items),
+            // the tools said already that the client does not answer
+            _ => {}
+        }
+    }
+    items
+}
+
+/// Titles that look like the name of a room but are not, and rooms without a chat.
+fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], items: &mut Vec<Value>) {
+    let Ok(s) = ws.snapshot() else { return };
+    let rooms = persona::rooms(cfg, &s.graph);
+    let check = format!("{} {} chats", c.client, c.target);
+    let mut found: std::collections::BTreeSet<String> = c.home_room.iter().cloned().collect();
+    let (mut wrong, mut none) = (Vec::new(), 0);
+    for x in chats.iter().filter(|x| !x.main) {
+        if let Some(id) = room_of(cfg, &s.graph, &x.title) {
+            found.insert(id);
+        } else if let Some(r) = rooms.iter().find(|r| alike(&x.title, &util::value_str(&r["label"]))) {
+            wrong.push(format!("{:?} is not the name of the room {:?}", x.title, util::value_str(&r["label"])));
+            found.insert(util::value_str(&r["id"]));
+        } else {
+            none += 1;
+        }
+    }
+    if !wrong.is_empty() {
+        items.push(json!({"check": check, "status": "warn", "detail": format!("{}; give the chat the name of the room", wrong.join("; "))}));
+    }
+    let without: Vec<String> = rooms.iter().filter(|r| !found.contains(&util::value_str(&r["id"]))).map(|r| util::value_str(&r["label"])).collect();
+    let mut say = Vec::new();
+    if !without.is_empty() {
+        say.push(format!("rooms without a chat (`seogo setup --open-chat \"<room>\"` opens one): {}", without.join(", ")));
+    }
+    if none > 0 {
+        say.push(format!("{none} open chat(s) belong to no room and prepare as the room of the main chat"));
+    }
+    if !say.is_empty() {
+        items.push(json!({"check": check, "status": "info", "detail": say.join("; ")}));
+    } else if wrong.is_empty() {
+        items.push(json!({"check": check, "status": "ok", "detail": "every room has a chat, and every chat a room"}));
+    }
+}
+
 // ------------------------------------------------------------------ the instructions file
 
 /// The instructions of a target: a plain file with one name, in folders that
@@ -965,7 +1179,7 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
         };
         let langs: Vec<&str> = languages().collect();
         let Some(i) = choose("In which language should the instructions be?", langs.iter().map(|l| l.to_string()), ask)? else { return Ok(None) };
-        return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), own_text: false }));
+        return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), ..Ask::default() }));
     }
     Ok(None)
 }

@@ -5,14 +5,25 @@
 /// target, in each language with and without people.
 pub struct Embedded {
     pub toml: &'static str,
-    /// (language, with people, without)
-    pub sections: &'static [(&'static str, &'static str, &'static str)],
+    pub texts: &'static [Texts],
+}
+
+/// The texts of an adapter in one language.
+#[derive(Debug)]
+pub struct Texts {
+    pub lang: &'static str,
+    /// The section for a workspace with people.
+    pub people: &'static str,
+    /// The section for one without.
+    pub plain: &'static str,
+    /// The first message of a new chat.
+    pub hello: &'static str,
 }
 
 pub const ADAPTERS: &[Embedded] = &[Embedded {
     toml: include_str!("orca/adapter.toml"),
-    sections: &[
-        ("en", include_str!("orca/people.en.md"), include_str!("orca/plain.en.md")),
-        ("ko", include_str!("orca/people.ko.md"), include_str!("orca/plain.ko.md")),
+    texts: &[
+        Texts { lang: "en", people: include_str!("orca/people.en.md"), plain: include_str!("orca/plain.en.md"), hello: include_str!("orca/hello.en.md") },
+        Texts { lang: "ko", people: include_str!("orca/people.ko.md"), plain: include_str!("orca/plain.ko.md"), hello: include_str!("orca/hello.ko.md") },
     ],
 }];

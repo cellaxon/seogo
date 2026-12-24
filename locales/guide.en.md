@@ -95,7 +95,7 @@ Nothing is missing. Ask what the user wants to do.
    - `fields`: {fields}
    - `docs`: a text for each of {docs}
 4. Show the name, the people and the document, and ask. After a yes, make the same call without `dry_run`. Then call `workspace_check`.
-5. Tell the user how to use it: open a chat whose title is exactly the name of the room, unless there is one already.
+5. A chat belongs to the room when its title is exactly the name of the room. Offer to open one: run `seogo setup --open-chat "<name of the room>"`, say what it would do, and after a yes run the command that `next` names. When no agent program is connected with seogo, the user opens the chat.
 <!-- with-room -->
 Writes here belong to a room: also give `room`, the name of the room you are in, and its `room_token` when the preparation of the room holds one. When a token is missing, say so and stop; do not ask for it.
 <!-- by-hand -->
@@ -323,4 +323,4 @@ Another name or role, a pause or leaving: do it as the files that are there show
 <!-- change.person -->
 With a new name, also change it in the heading of the card and of the details, and in `aliases` when there are some. A person's memories stay with them.
 <!-- change.room -->
-After a new name the title of its chat has to be changed, too. Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.
+After a new name the title of its chat has to be changed, too: the user does that in the agent's program. Until then `seogo doctor` names it only when both are nearly the same. Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.

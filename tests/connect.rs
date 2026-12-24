@@ -17,6 +17,8 @@ struct Client {
     home: PathBuf,
     bots: Vec<String>,
     tools: RefCell<Vec<(String, String, String)>>,
+    /// (title, main chat, closed)
+    chats: RefCell<Vec<(String, bool, bool)>>,
     ran: RefCell<Vec<String>>,
     /// Commands with this word fail, and what they say.
     broken: RefCell<Option<(&'static str, &'static str)>>,
@@ -53,7 +55,15 @@ impl Client {
             let bots: Vec<Value> = self.bots.iter().map(|b| json!({"name": b})).collect();
             return self.list("bots", bots);
         }
-        if has("add") {
+        if has("chats") {
+            let chats: Vec<Value> = self.chats.borrow().iter().map(|c| json!({"title": c.0, "home": c.1, "closed": c.2})).collect();
+            return self.list("chats", chats);
+        }
+        if has("send") {
+            assert!(has("new") && after("--to").starts_with("bot:"), "{argv:?}");
+            self.ran.borrow_mut().push(after("--body"));
+            self.chats.borrow_mut().push((after("--subject"), false, false));
+        } else if has("add") {
             let url = after("add");
             self.ran.borrow_mut().push("add".into());
             self.tools.borrow_mut().push((bot, after("--name"), url));
@@ -109,6 +119,7 @@ impl Fx {
             home,
             bots: bots.iter().map(|b| b.to_string()).collect(),
             tools: RefCell::default(),
+            chats: RefCell::default(),
             ran: RefCell::default(),
             broken: RefCell::default(),
             without: RefCell::default(),
@@ -440,6 +451,7 @@ fn a_name_is_only_a_name() {
             home: fx.client.home.clone(),
             bots: Vec::new(),
             tools: RefCell::default(),
+            chats: RefCell::default(),
             ran: RefCell::default(),
             broken: RefCell::default(),
             without: RefCell::default(),
@@ -518,4 +530,134 @@ fn the_questions_on_a_terminal() {
     assert!(asked.contains("1) Helper") && asked.contains("trust") && !asked.contains("Which room"), "{asked}");
     fx.setup(Go::Apply, &Ask { connect: Some("none".into()), ..Ask::default() }).unwrap();
     assert!(with(&["1"]).1.is_empty(), "not asked again");
+}
+
+/// A second room, written by hand.
+fn add_room(fx: &Fx, id: &str, name: &str) {
+    let p = fx.ws.root.join("rooms.jsonl");
+    let log = std::fs::read_to_string(&p).unwrap();
+    let line: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    let mut new = line.clone();
+    let folder = line["folder"].as_str().unwrap().to_string();
+    (new["id"], new["name"], new["folder"]) =
+        (json!(id), json!(name), json!(format!("rooms/{id}-x").trim_start_matches(if folder.contains('/') { "" } else { "rooms/" })));
+    new["event"] = json!(seogo::util::ulid());
+    std::fs::write(&p, format!("{}\n{new}\n", log.trim_end())).unwrap();
+    let dir = fx.ws.root.join(format!("rooms/{id}-x"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ROOM.md"), "# Room\n").unwrap();
+    // the first person is there too
+    let p = fx.ws.root.join("people.jsonl");
+    let people = std::fs::read_to_string(&p).unwrap();
+    let text = people.replace("[\"01\"", &format!("[\"01\",\"{id}\""));
+    assert_ne!(people, text, "{people}");
+    std::fs::write(&p, text).unwrap();
+}
+
+/// With several rooms the main chat needs one, and a chat gets exactly the name of its room.
+#[test]
+fn a_chat_is_opened_for_a_room_once() {
+    let fx = Fx::new(&["Helper"]);
+    add_room(&fx, "02", "Design");
+    let v = fx.setup(Go::Apply, &fx.ask("Helper")).unwrap();
+    let s = fx.step(&v, &fx.client.name);
+    assert!(status(&s) == "choose" && s["rooms"].as_array().unwrap().len() == 2 && fx.read("Helper") == SOUL, "{v}");
+    assert!(connect::record(&fx.ws.root).unwrap().is_none());
+    let open = |room: &str| Ask { open_chat: Some(room.into()), ..Ask::default() };
+    assert!(fx.setup(Go::Plan, &open("Design")).unwrap_err().contains("nothing is connected"));
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    assert!(fx.read("Helper").contains("the room `Home`"));
+    fx.client.ran.borrow_mut().clear();
+
+    fx.client.chats.borrow_mut().extend([("Hi".into(), true, false), ("Design".into(), false, true)]);
+    let plan = fx.setup(Go::Plan, &open("02")).unwrap();
+    assert!(fx.client.ran.borrow().is_empty() && plan["next"].as_str().unwrap().contains("--open-chat \"02\""), "{plan}");
+    let v = fx.setup(Go::Code(plan["plan"].as_str().unwrap()), &open("02")).unwrap();
+    assert_eq!(status(&fx.step(&v, "chat Design")), "done", "a closed chat does not count: {v}");
+    assert_eq!(fx.client.chats.borrow().last().unwrap().0, "Design");
+    assert!(fx.client.ran.borrow()[0].contains("\"Design\""));
+    // chats that cannot be told apart: no second one is opened
+    for field in ["title", "home", "closed"] {
+        *fx.client.without.borrow_mut() = Some(("chats", field));
+        let v = fx.setup(Go::Apply, &open("Design")).unwrap();
+        assert!(status(&fx.step(&v, "chat Design")) == "failed" && fx.client.ran.borrow().len() == 1, "{field}: {v}");
+    }
+    *fx.client.without.borrow_mut() = None;
+    // there now, and the main chat is there anyway
+    for (room, step) in [("Design", "chat Design"), ("Home", "chat Home")] {
+        let v = fx.setup(Go::Apply, &open(room)).unwrap();
+        assert_eq!(status(&fx.step(&v, step)), "ok", "{v}");
+    }
+    // somebody opened it with nearly the name
+    fx.client.chats.borrow_mut().last_mut().unwrap().0 = "Desgn".into();
+    let v = fx.setup(Go::Apply, &open("Design")).unwrap();
+    assert_eq!((status(&fx.step(&v, "chat Design")), fx.client.ran.borrow().len()), ("manual", 1), "{v}");
+    assert!(fx.setup(Go::Plan, &open("Nowhere")).unwrap_err().contains("Home, Design"));
+    // what finds the room is one of its names, as doctor sees it
+    for title in ["02", "design "] {
+        fx.client.chats.borrow_mut().last_mut().unwrap().0 = title.into();
+        let v = fx.setup(Go::Apply, &open("Design")).unwrap();
+        assert_eq!(status(&fx.step(&v, "chat Design")), "ok", "{v}");
+    }
+}
+
+/// The chat of another room is no misspelled one, however near its name is.
+#[test]
+fn rooms_with_nearly_the_same_name_each_get_a_chat() {
+    let fx = Fx::new(&["Helper"]);
+    let rooms = ["Team 1", "Team 2", "Designs", "Design"];
+    for (i, name) in rooms.iter().enumerate() {
+        add_room(&fx, &format!("0{}", i + 2), name);
+    }
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    for name in rooms {
+        let v = fx.setup(Go::Apply, &Ask { open_chat: Some(name.into()), ..Ask::default() }).unwrap();
+        assert_eq!(status(&fx.step(&v, &format!("chat {name}"))), "done", "{v}");
+    }
+    assert_eq!(fx.client.chats.borrow().iter().map(|c| c.0.clone()).collect::<Vec<_>>(), rooms);
+    // a chat of no room, with another number: nothing to correct
+    fx.client.chats.borrow_mut().push(("Team 3".into(), false, false));
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), &run));
+    let chats: Vec<&Value> = v["items"].as_array().unwrap().iter().filter(|i| i["check"].as_str().unwrap().ends_with(" chats")).collect();
+    assert!(chats.len() == 1 && chats[0]["status"] == "info" && chats[0]["detail"].as_str().unwrap().contains("belong to no room"), "{chats:?}");
+}
+
+/// What doctor says about a connection, and that it changes nothing.
+#[test]
+fn doctor_looks_at_the_connection() {
+    let fx = Fx::new(&["Helper"]);
+    add_room(&fx, "02", "Design");
+    let doctor = |run: connect::Run| -> Vec<(String, String, String)> {
+        let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), run));
+        let s = |x: &Value| x.as_str().unwrap().to_string();
+        let ours = |i: &&Value| i["check"].as_str().unwrap().contains(&fx.client.name);
+        v["items"].as_array().unwrap().iter().filter(ours).map(|i| (s(&i["check"]), s(&i["status"]), s(&i["detail"]))).collect()
+    };
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let said = doctor(&run);
+    assert!(said.len() == 1 && said[0].1 == "info" && said[0].2.contains("--connect none"), "{said:?}");
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    fx.client.chats.borrow_mut().extend([("Hi".into(), true, false), ("report run 12".into(), false, false)]);
+    let get = |said: &[(String, String, String)], end: &str| said.iter().find(|s| s.0.ends_with(end)).cloned().unwrap_or_else(|| panic!("{end}: {said:?}"));
+    let said = doctor(&run);
+    assert_eq!((get(&said, "tools").1, get(&said, "SOUL.md").1), ("ok".into(), "ok".into()), "{said:?}");
+    let c = get(&said, "chats");
+    assert!(c.1 == "info" && c.2.contains("Design") && !c.2.contains("belong to no room"), "the run of an automation is no chat: {c:?}");
+    // one letter missing
+    fx.client.chats.borrow_mut().push(("Desgn".into(), false, false));
+    let c = get(&doctor(&run), "chats");
+    assert!(c.1 == "warn" && c.2.contains("\"Desgn\" is not the name of the room \"Design\""), "{c:?}");
+    fx.client.chats.borrow_mut().last_mut().unwrap().0 = "Design".into();
+    assert_eq!(get(&doctor(&run), "chats").1, "ok");
+    // the tools are gone, the section was edited
+    fx.client.tools.borrow_mut().clear();
+    fx.write("Helper", &fx.read("Helper").replace("--direct", "--direct --mine"));
+    let ran = fx.client.ran.borrow().len();
+    let said = doctor(&run);
+    assert_eq!((get(&said, "tools").1, get(&said, "SOUL.md").1), ("warn".into(), "info".into()), "{said:?}");
+    assert_eq!(fx.client.ran.borrow().len(), ran);
+    // the client does not answer: not known, no warning
+    let said = doctor(&|_: &[String], _| Err("no answer".into()));
+    assert!(get(&said, "tools").1 == "info" && get(&said, "tools").2.contains("cannot tell"), "{said:?}");
 }

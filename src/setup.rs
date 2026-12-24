@@ -1019,6 +1019,15 @@ fn run_step(root: &Path, s: &CmdStep, secrets: &[String]) -> (&'static str, Stri
 /// or the OS scheduler (only read-only git commands for the storage check).
 /// Status per item: ok, warn, error, info.
 pub fn doctor(ws: &Workspace) -> Value {
+    doctor_as(ws, None)
+}
+
+/// [`doctor`] that also looks at the connections of this PC ([`connect`]).
+pub fn doctor_connected(ws: &Workspace, host: &connect::Host) -> Value {
+    doctor_as(ws, Some(host))
+}
+
+fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     let mut items: Vec<Value> = Vec::new();
     let cfg = match ws.config() {
         Ok(c) => c,
@@ -1114,6 +1123,9 @@ pub fn doctor(ws: &Workspace) -> Value {
             items.push(item("memory sync", status, msg));
         }
         export_items(ws, &cfg, m, &mut items);
+    }
+    if let Some(host) = host {
+        items.extend(connect::doctor_items(ws, &cfg, host));
     }
     let Some(setup) = setup else {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));

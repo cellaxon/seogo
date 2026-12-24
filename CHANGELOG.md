@@ -25,6 +25,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo setup --connect "orca=<bot>"` gives an Orca bot the tools of the workspace and a section in its instructions that says how to answer
   as the people of the folder. `seogo setup --apply` on a terminal asks which bot; `--connect none` takes it back and stops the
   question. The choice is kept on this PC. See [config.md](docs/config.md#connections).
+- `seogo setup --open-chat <room>` opens a chat with the name of the room, unless there is one. `seogo doctor` checks the tools and the
+  section of a connected bot, and names chats whose title is nearly the name of a room.
 
 ### Memories without an owner
 
