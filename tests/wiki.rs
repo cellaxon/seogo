@@ -436,10 +436,7 @@ fn move_to_a_non_ascii_folder_rewrites_links_index_log_and_history() {
     let idx = fx.read("wiki/index.md");
     assert!(idx.contains(&format!("- [Review](pages/business/{KR}/2026/20261222_review.md)")) && !idx.contains("(pages/20261222_review.md)"), "{idx}");
     let log = fx.read("wiki/log.md");
-    assert!(
-        log.contains(&format!("move [Review](pages/business/{KR}/2026/20261222_review.md) from `wiki/pages/20261222_review.md` (by tester, room HR)")),
-        "{log}"
-    );
+    assert!(log.contains(&format!("move [Review](pages/business/{KR}/2026/20261222_review.md) (tester) from `wiki/pages/20261222_review.md`")), "{log}");
     assert!(log.contains(&format!("create [Review](pages/business/{KR}/2026/20261222_review.md)")), "older log lines point to the new path: {log}");
     // nothing new is broken: only the fixture's own missing page
     let lint = wiki::lint_ws(&fx.ws, 100).unwrap();
@@ -597,4 +594,103 @@ fn check_warns_about_wiki_folders_that_do_not_exist() {
     std::fs::create_dir_all(fx.root().join("decisons")).unwrap();
     std::fs::create_dir_all(fx.root().join("wiki/pages/new")).unwrap();
     assert_eq!(about(&Workspace::open(fx.root(), None).unwrap()), Vec::<String>::new());
+}
+
+/// A log line says when and who, whatever the name is; older lines stay as they
+/// are, and both kinds follow a page that moves.
+#[test]
+fn log_lines_say_when_and_who() {
+    let fx = common::fixture();
+    let old = "- 2026-01-05 create [Alpha](pages/alpha.md)\n- 2026-01-06 move [Beta](pages/beta.md) from `wiki/pages/b.md` (by tester, room HR)\n";
+    fx.write("wiki/log.md", &format!("# Log\n\n{old}"));
+    let by = |actor: &str| seogo::perms::Caller { actor: actor.into(), ..common::hr() };
+    // 26 hours apart, so that one is another day and hour than UTC whenever this runs
+    let offset = |h: i32| {
+        fx.write("seogo.toml", &regex::Regex::new("utc_offset_hours = -?[0-9]+").unwrap().replace(&fx.read("seogo.toml"), format!("utc_offset_hours = {h}")))
+    };
+    let new = regex::Regex::new("^- ([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}) (.*)$").unwrap();
+    let last = || {
+        let log = fx.read("wiki/log.md");
+        let c = new.captures(log.lines().last().unwrap()).unwrap_or_else(|| panic!("{log}"));
+        (c[1].to_string(), c[2].to_string())
+    };
+    offset(-12);
+    wiki::page_create(&fx.ws, "Psi", "One.", Some("psi"), &opts(&by("tester"))).unwrap();
+    let west = last();
+    assert_eq!(west.1, "create [Psi](pages/psi.md) (tester)");
+    offset(14);
+    // 61 Korean letters, each of two parts; and 60 of them in one part each
+    let letters = "\u{ac00}".repeat(60);
+    let (long, cut, whole) = ("\u{1100}\u{1161}".repeat(61), format!(" ({letters}\u{2026})"), format!(" ({})", "\u{ac00}".repeat(30)));
+    for (i, (actor, shown)) in [
+        ("", ""),
+        (" \n ", ""),
+        ("Kim (PC A)", " (Kim (PC A))"),
+        ("a](b)\r\n- [c`<!--", " (a (b) - c !--)"),
+        ("\u{d55c}\u{ae00}", " (\u{d55c}\u{ae00})"),
+        (long.as_str(), cut.as_str()),
+        (&long[..180], whole.as_str()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = fx.read("wiki/log.md").lines().count();
+        wiki::page_update(&fx.ws, "psi", &format!("# Psi\n\nText {i}.\n"), &opts(&by(actor))).unwrap();
+        assert_eq!((last().1, fx.read("wiki/log.md").lines().count()), (format!("update [Psi](pages/psi.md){shown}"), n + 1));
+    }
+    assert!(last().0[..13] > west.0[..13], "{west:?} {:?}", last());
+    assert!(fx.read("wiki/log.md").contains(old), "older lines stay");
+    // the code of a dry run holds for the write some minutes (here: hours, of one
+    // day) later, also right after another write to the log and to the same page
+    let (h, later) = if (seogo::util::now_secs() / 3600) % 24 < 12 { (3, 7) } else { (-7, -3) };
+    offset(h);
+    wiki::page_update(&fx.ws, "gamma", "# Gamma\n\nOne.\n", &opts(&by("tester"))).unwrap();
+    let before = fx.read("wiki/log.md");
+    let code = |h: i32, actor: &str, what: &str| {
+        offset(h);
+        let who = by(actor);
+        let o = wiki::WriteOpts { caller: &who, dry_run: true, confirm: None };
+        let r = match what {
+            "move" => wiki::page_move(&fx.ws, "gamma", &wiki::PageMove { dir: Some("moved"), ..Default::default() }, &o),
+            "update" => wiki::page_update(&fx.ws, "gamma", "# Gamma\n\nTwo.\n", &o),
+            reason => wiki::page_archive(&fx.ws, "gamma", reason, &o),
+        };
+        r.unwrap()["confirm"].as_str().unwrap().to_string()
+    };
+    for what in ["old", "update", "move"] {
+        assert_eq!(code(h, "tester", what), code(later, "tester", what), "{what}");
+    }
+    // who moves a page is in the code, as before
+    assert_ne!(code(h, "tester", "move"), code(h, "other", "move"));
+    assert_eq!(code(h, "tester", "old"), code(h, "other", "old"));
+    let room = |room: &str| {
+        let who = seogo::perms::Caller { room: room.into(), ..by("tester") };
+        let o = wiki::WriteOpts { caller: &who, dry_run: true, confirm: None };
+        wiki::page_move(&fx.ws, "gamma", &wiki::PageMove { dir: Some("moved"), ..Default::default() }, &o).unwrap()["confirm"].clone()
+    };
+    assert_ne!(room("HR"), room("DEV"));
+    // which page it is, also when its text stays as it is
+    let as_it_is = |slug: &str| {
+        let text = fx.read(&format!("wiki/pages/{slug}.md"));
+        let who = by("tester");
+        let r = wiki::page_update(&fx.ws, slug, &text, &wiki::WriteOpts { caller: &who, dry_run: true, confirm: None }).unwrap();
+        assert_eq!(r["files"].as_array().unwrap().len(), 1, "{r}");
+        r["confirm"].clone()
+    };
+    assert_ne!(as_it_is("beta"), as_it_is("gamma"));
+    assert_eq!(fx.read("wiki/log.md"), before);
+    wiki::page_archive(&fx.ws, "gamma", "old", &opts(&by("tester"))).unwrap();
+    assert_eq!(last().1, "archive [Gamma](pages/gamma.md) (tester): old");
+    for slug in ["alpha", "psi"] {
+        wiki::page_move(&fx.ws, slug, &wiki::PageMove { dir: Some("moved"), ..Default::default() }, &opts(&by("tester"))).unwrap();
+        assert_eq!(last().1.split(' ').next_back().unwrap(), format!("`wiki/pages/{slug}.md`"));
+    }
+    let log = fx.read("wiki/log.md");
+    assert!(log.contains("- 2026-01-05 create [Alpha](pages/moved/alpha.md)\n") && !log.contains("(pages/psi.md)"), "{log}");
+    // the time is not a claim that another page can contradict
+    let at = last().0;
+    fx.write("wiki/pages/times.md", &format!("# Times\n\n- {}:59 something else 1\n", &at[..13]));
+    let lint = wiki::lint_ws(&fx.ws, 100).unwrap();
+    assert!(!lint["contradiction_candidates"].to_string().contains("log.md"), "{lint}");
+    assert!(!lint["broken_links"].to_string().contains("log.md"), "{lint}");
 }

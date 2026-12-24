@@ -429,9 +429,9 @@ upstream:
    as it is when `[commit] paths` does not have it, an index also when seogo did not make it, and
    both while a person has uncommitted changes of Markdown or TOML files. The log is also left alone
    when the folder has it otherwise than git does (a filter), or when one of the two PCs does not have
-   a file of that name (it was renamed). When git cannot read one of the logs,
-   nothing is pushed. Known limits: two equal log lines of two PCs become one. A sync that ended right
-   after the rebase, or that could not read a log, leaves the log as git merged it (the next one makes
+   a file of that name (it was renamed). When git cannot read one of the logs, nothing is pushed.
+   Known limits: two equal log lines of two PCs (one person, page and minute) become one. A sync that
+   ended right after the rebase, or that could not read a log, leaves the log as git merged it (the next one makes
    the index again, but does not look at the log). A page that is not in git is in the index after a
    wiki write and not after a sync: while there is one, each day with a wiki write can have one commit
    more, for the index;
@@ -637,7 +637,7 @@ An LLM-maintained Markdown wiki: raw sources -> curated, interlinked pages -> in
 | links | `[[Page title]]` or `[[slug]]`, resolved by title/alias; backlinks are computed |
 | moves | `wiki_page_move` moves a page to another folder (or file name) and rewrites the links that reach it; the audit entry names both paths and `wiki_history` follows it back |
 | index | `wiki/index.md` regenerated on every page write (title, one-line summary, tags) |
-| log | `wiki/log.md` appended on every write (date, actor, page, action) |
+| log | `wiki/log.md` appended on every write: `- 2026-01-02 08:19 update [Title](path) (who)`, the time by `settings.utc_offset_hours`. Older lines have only the date. For people: the form can change, and after a sync the lines need not be in order of time |
 | history | audit log + git; `wiki_history(page)` lists entries with before/after hashes |
 | lint | broken links, orphan pages, stale pages (frontmatter `updated`, or the file time, older than `stale_days`), claims without sources (sentences or bullets in sections marked as claims without a `[^src]` footnote), contradiction candidates (same subject with differing numbers/dates across pages) |
 

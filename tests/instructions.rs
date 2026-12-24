@@ -24,7 +24,7 @@ fn instructions(fx: &Fx) -> String {
 
 fn prepare(fx: &Fx, room: Option<&str>) -> Option<String> {
     let s = fx.ws.snapshot().unwrap();
-    persona::prepare(&s.cfg, &s.graph, room)
+    persona::prepare(&s.cfg, Some(&s.graph), room)
 }
 
 /// The detail of the doctor item with this name.
@@ -50,7 +50,7 @@ fn the_rule_comes_first_and_is_short() {
     let fx = fx_with(with_own_text);
     let t = instructions(&fx);
     let (rule, rest) = t.split_once('\n').unwrap();
-    assert!(rule.starts_with(RULE) && rule.contains("context_bundle(name=\"room\", id=<this room's name>, for=<the message>)"), "{t}");
+    assert!(rule.starts_with(RULE) && rule.contains("context_bundle(name=\"room\", id=<this room's name>, for=<the whole message>)"), "{t}");
     assert!(rule.contains("other agents") && rule.contains("coding task"), "{t}");
     // a client may read only the first 512 characters
     assert!(rule.chars().count() <= 500, "{} characters", rule.chars().count());
@@ -112,10 +112,10 @@ fn a_bundle_that_wraps_is_the_one_to_call() {
 fn the_first_calls_say_how_to_prepare() {
     let fx = common::fixture();
     let p = prepare(&fx, None).unwrap();
-    assert!(p.contains("context_bundle(name=\"room\", id=<this room's name>, for=<the message>)"), "{p}");
+    assert!(p.contains("context_bundle(name=\"room\", id=<this room's name>, for=<the whole message>)"), "{p}");
     // the room the connection is bound to, when it can be prepared
     assert!(prepare(&fx, Some("Dev")).unwrap().contains("id=\"Dev\", for="));
-    assert!(prepare(&fx, Some("HR")).unwrap().contains("id=<this room's name>, for=<the message>)"));
+    assert!(prepare(&fx, Some("HR")).unwrap().contains("id=<this room's name>, for=<the whole message>)"));
     let v = tools::list_types(&fx.ws).unwrap();
     assert_eq!(v["prepare"], p.as_str(), "{v}");
     let rooms: Vec<&str> = v["rooms"].as_array().unwrap().iter().map(|r| r["label"].as_str().unwrap()).collect();

@@ -18,7 +18,7 @@ pub const MAX_INSTRUCTIONS: usize = 2048;
 
 /// The rule without `[persona] rule`. Another client promises only the first 512
 /// characters of the instructions, so it stays below that when rendered.
-pub const RULE: &str = "This workspace has people (personas). Answer every message as a person of this room, by the room's rules: also short questions, checks and reports from other agents. If this conversation shows no \"Room card\" from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>, for=<the message>); workspace_types lists the rooms. Write as a person only after you loaded their texts. Not for texts you write to other agents, nor for an agent given only a coding task.";
+pub const RULE: &str = "This workspace has people (personas). Write every answer as a person of this room, by the room's rules: also to short questions, reports of agents and checks, e.g. whether seogo works. If this conversation shows no \"Room card\" from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>, for=<the whole message>); rooms: workspace_types. Write as a person only with their texts loaded. Not for texts to other agents, nor for agents given only a coding task.";
 
 /// The same for a workspace that has people but no bundle with them.
 pub const RULE_NO_BUNDLE: &str = "This workspace has people (personas). Answer every message as one of them: also short questions, checks and reports from other agents. Read who they are first (node_get). Not for texts you write to other agents, nor for an agent given only a coding task.";
@@ -157,15 +157,15 @@ pub fn long_instructions(text: &str) -> Option<String> {
 
 /// What a call that comes before a room is prepared adds to its answer.
 /// `room`: the one the connection is bound to.
-pub fn prepare(cfg: &Config, g: &Graph, room: Option<&str>) -> Option<String> {
+pub fn prepare(cfg: &Config, g: Option<&Graph>, room: Option<&str>) -> Option<String> {
     let list = bundles(cfg);
-    if list.is_empty() || !has_people(cfg, Some(g)) {
+    if list.is_empty() || !has_people(cfg, g) {
         return None;
     }
-    let known = |r: &&str| list.iter().any(|b| bundle::resolve_exact(g, r, std::slice::from_ref(&b.target)).is_ok());
+    let known = |r: &&str| g.is_some_and(|g| list.iter().any(|b| bundle::resolve_exact(g, r, std::slice::from_ref(&b.target)).is_ok()));
     let id = room.filter(known).map_or("<this room's name>".to_string(), |r| Value::from(r).to_string());
     Some(format!(
-        "This workspace has people. If this conversation shows no \"Room card\" from seogo yet, call context_bundle({}, id={id}, for=<the message>) before you answer, and answer as a person of the room.",
+        "You are not ready to answer yet. Every answer in this workspace is written by one of its people, also the answer to a check like this one. Call context_bundle({}, id={id}, for=<the whole message>) now, then answer as that person, by the room's rules. Only when this conversation already shows a \"Room card\" from seogo, answer at once.",
         bundle_names(&list)
     ))
 }
@@ -320,7 +320,7 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         }
         [] => {
             format!(
-                "before you write as someone, load their texts: {other}, or for=\"<the message>\" instead of ids to get the person it calls. Without a name in it, take the one this room's document asks for."
+                "before you write as someone, load their texts: {other}, or for=\"<the whole message>\" instead of ids to get the person it calls. Without a name in it, take the one this room's document asks for."
             )
         }
         c if c.len() < n => format!("answer. Before you write as someone else, load their texts: {other}."),
