@@ -386,6 +386,61 @@ fn large_answers_come_in_parts() {
 }
 
 #[test]
+fn the_parts_of_an_answer_keep_the_speaker_that_was_chosen() {
+    let fx = common::fixture();
+    let cfg = fx.read("seogo.toml").replace("people = \"full\"\n", "pick_random = 1\n");
+    fx.write("seogo.toml", &cfg);
+    fx.write("people/0001-ada/NOTES.md", &format!("# Notes\n\n{}", "Ada has a long story.\n".repeat(200)));
+    fx.write("people/0002-bora/NOTES.md", &format!("# Notes\n\n{}", "Bora has a long story.\n".repeat(200)));
+    let mut s = Stdio1::start(&fx);
+    for args in [json!({"for": "How are you?"}), json!({"pick": 1}), json!({"for": "Ada, how are you?"})] {
+        let mut first = json!({"name": "room", "id": "Dev", "max_bytes": 3000});
+        first.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+        let t = s.call("context_bundle", first.clone()).unwrap();
+        let t = t.as_str().unwrap();
+        let (mut all, note) = t.rsplit_once("\n<!-- seogo: truncated").map(|(a, b)| (a.to_string(), b.to_string())).unwrap();
+        // the note names the speaker; a new pick could be somebody else
+        let ids: Value = serde_json::from_str(&note[note.find("ids=").unwrap() + 4..note.find(" instead of for and pick").unwrap()]).unwrap();
+        assert_eq!(ids.as_array().unwrap().len(), 1, "{note}");
+        let mut offset: u64 = note.split("offset=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        loop {
+            let t = s.call("context_bundle", json!({"name": "room", "id": "Dev", "max_bytes": 3000, "ids": ids, "offset": offset})).unwrap();
+            let t = t.as_str().unwrap();
+            match t.rsplit_once("\n<!-- seogo: truncated") {
+                Some((part, note)) => {
+                    all.push_str(part);
+                    offset = note.split("offset=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+                }
+                None => {
+                    all.push_str(t);
+                    break;
+                }
+            }
+        }
+        let who = if ids[0] == "0001" { "Ada" } else { "Bora" };
+        assert_eq!(all.matches(&format!("{who} has a long story.\n")).count(), 200, "{all}");
+        assert_eq!(all.matches("has a long story.").count(), 200, "only that one");
+        assert!(all.ends_with("room ready\n"), "{all}");
+        // the same call with an offset would choose again
+        first["offset"] = json!(offset);
+        assert!(s.call("context_bundle", first).unwrap_err().to_string().contains("give the ids"));
+    }
+    // a part is never smaller than the card
+    let t = s.call("context_bundle", json!({"name": "room", "id": "Dev", "for": "Ada, look.", "max_bytes": 10})).unwrap();
+    assert!(t.as_str().unwrap().contains("called in the message") && t.as_str().unwrap().contains("ids=[\"0001\"]"), "{t}");
+    let v = s.call("context_bundle", json!({"name": "room", "id": "Dev", "for": "Ada, look.", "mode": "toc"})).unwrap();
+    assert!(v["hint"].as_str().unwrap().contains("ids=[\"0001\"]"), "{v}");
+    assert!(s.call("context_bundle", json!({"name": "room", "id": "Dev", "pick": 1, "mode": "size"})).unwrap_err().to_string().contains("takes ids"));
+    // the command line, without a server; the code is on the card
+    let (_, out, _) = cli(&fx, &["bundle", "room", "Dev"]);
+    let room = format!("room:{}", &out.split("have=[\"room:").nth(1).unwrap()[..8]);
+    let (code, out, err) = cli(&fx, &["bundle", "room", "Dev", "--for", "Ada, look.", "--have", &room]);
+    assert!(code == 0 && out.contains("called in the message") && out.contains("Not sent again") && !out.contains("# Dev room"), "{err}{out}");
+    let (_, out, _) = cli(&fx, &["bundle", "room", "Dev", "--pick", "2"]);
+    assert!(out.contains("Ada has a long story.") && out.contains("Bora has a long story."), "{out}");
+}
+
+#[test]
 fn recent_memories_and_dry_run_summaries() {
     let fx = common::fixture();
     for (d, t) in [("2026-01-05", "First."), ("2026-01-06", "Second."), ("2026-01-07", "Third.")] {

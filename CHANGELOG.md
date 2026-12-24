@@ -67,6 +67,21 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - See [config.md](docs/config.md#the-card-of-a-room). **seogo 0.3.1 and earlier refuse a config with the new settings** (`layout`,
   `people`, `max_basics`, `lead_where`). Add them only when every PC is upgraded. The markers are comments, which every version reads.
 
+### seogo finds who speaks
+
+- `context_bundle` takes the message as `for`: the person it calls speaks, and their texts come with the room in one call. When it
+  calls nobody, `pick_random` of the case picks somebody, else those of `lead_where` speak. A name that may be an ordinary word is
+  only suggested in the card. `pick=N` takes N members at random.
+- `have=["room:<code>"]` and `have=["<person>"]` leave out what the conversation has already. The code is on the card; when the
+  room has changed since, it comes again.
+- The card says how to look up more about a speaker. `recent_memories` can be set for a case, with tags of memories that
+  are always shown (`memories_always`) or only counted (`memories_on_demand`).
+- `warn_member_bytes`: `seogo check` and `seogo doctor` name the people whose texts are longer. The advice is one short file with what
+  speaking needs, and another file for the rest; `seogo init` and the example are written like that.
+- `seogo bundle` has `--for`, `--pick` and `--have`.
+- See [config.md](docs/config.md#who-speaks). **seogo 0.3.1 and earlier refuse a config with the new settings** (`pick_random`,
+  `recent_memories`, `memories_always`, `memories_on_demand`, `warn_member_bytes`). Add them only when every PC is upgraded.
+
 ### A rule that no room gets is named
 
 - `seogo check`, `workspace_check` and `seogo doctor` warn about a section with an anchor (`{#id}`) of a type of rules when no

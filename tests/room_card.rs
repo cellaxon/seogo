@@ -174,7 +174,7 @@ fn without_people_or_with_plain_there_is_no_card() {
 fn sizes_and_the_check_see_the_same_text() {
     let fx = fx(|c| c);
     let t = text(&fx, "session", &[], &[]).unwrap();
-    let req = bundle::Request { name: "session", target: "", people: &[], include: &[], recent_memories: None };
+    let req = bundle::Request { name: "session", target: "", people: &[], include: &[], ..Default::default() };
     let v = tools::bundle_sizes(&fx.ws, "session", Some("01"), &req).unwrap();
     assert_eq!(v["targets"][0]["bytes"], t.len(), "{v}");
     let parts = v["targets"][0]["parts"].as_array().unwrap();
