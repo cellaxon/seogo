@@ -71,16 +71,28 @@ fn value(c: &Catalog, list: &Value, e: &Entry, key: &str) -> Option<Value> {
 
 /// The path of an entry, when it is in the workspace.
 pub(crate) fn inside(root: &Path, path: &str) -> Option<PathBuf> {
-    let p = root.join(path);
-    // a share is not asked whether it is the workspace: that alone would connect to it
-    let share = |s: &str| s.replace('\\', "/").starts_with("//");
-    let other = share(&util::display_path(&p)) && !share(&util::display_path(root));
-    (!other && util::is_inside(root, &p)).then_some(p)
+    joined(root, path).filter(|p| util::is_inside(root, p))
 }
 
-/// The file of an entry, when the workspace has it on this PC.
-fn file(root: &Path, path: &str) -> Option<PathBuf> {
-    inside(root, path).filter(|p| p.is_file())
+/// The path under the root, unless it is on a share and the root is not: a
+/// share is not asked whether it is the workspace, that alone would connect to it.
+fn joined(root: &Path, path: &str) -> Option<PathBuf> {
+    let p = root.join(path);
+    let share = |s: &str| s.replace('\\', "/").starts_with("//");
+    let other = share(&util::display_path(&p)) && !share(&util::display_path(root));
+    (!other).then_some(p)
+}
+
+/// Whether the workspace has the file of an entry on this PC. On a PC without
+/// the photos this is asked for every entry, so the cheap question comes first
+/// and a folder that is not here (`folders`) is asked for once.
+fn here(root: &Path, path: &str, folders: &mut HashMap<PathBuf, bool>) -> bool {
+    let Some(p) = joined(root, path) else { return false };
+    let Some(folder) = p.parent() else { return false };
+    if !folders.contains_key(folder) {
+        folders.insert(folder.to_path_buf(), folder.is_dir());
+    }
+    folders[folder] && p.is_file() && util::is_inside(root, &p)
 }
 
 /// The fields that an answer shows. A condition takes no other one: with it a
@@ -349,7 +361,8 @@ fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, all: &'b [Entry<'a>], n: usize) -> 
     }
     crate::util::shuffle(&mut owners);
     owners.iter_mut().for_each(|(_, files)| crate::util::shuffle(files));
-    let here = |e: &&Entry| file(&ws.root, &path(e)).is_some();
+    let mut folders = HashMap::new();
+    let mut here = |e: &&Entry| here(&ws.root, &path(e), &mut folders);
     let mut out: Vec<&Entry> = Vec::new();
     while out.len() < n && !owners.is_empty() {
         owners.retain_mut(|(_, files)| {
@@ -366,7 +379,7 @@ fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, all: &'b [Entry<'a>], n: usize) -> 
     }
     old.sort_by_key(|(age, _)| std::cmp::Reverse(*age));
     let missing = n - out.len();
-    out.extend(old.into_iter().map(|(_, e)| e).filter(here).take(missing));
+    out.extend(old.into_iter().map(|(_, e)| e).filter(&mut here).take(missing));
     for e in &out {
         let p = path(e);
         recent.retain(|r| *r != p);
