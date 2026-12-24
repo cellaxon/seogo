@@ -256,6 +256,10 @@ pub fn lint(s: &Snapshot, w: &WikiConfig, root: &Path, limit: usize) -> Value {
         if age > rules.stale_days as i64 && n.get_str("status") == "active" {
             stale.push(json!({"page": d.path, "age_days": age}));
         }
+        // the log says what was done, not what is so (and `08:19` reads like "key: value")
+        if w.log.as_ref() == Some(&d.path) {
+            continue;
+        }
         // A page that cites anything (markdown link, bare URL or footnote) counts as sourced.
         let page_has_sources = d.lower.contains("http://") || d.lower.contains("https://") || d.text.contains("[^");
         let mut in_code = false;
@@ -558,19 +562,24 @@ fn relative(from_dir: &str, to: &str) -> String {
     parts.join("/")
 }
 
-/// Append "- <date> <verb> [label](link)<rest>" to the log; the link is
-/// relative to the log's own folder.
-fn log_line(plan: &mut Plan, w: &WikiConfig, root: &Path, cfg: &Config, verb: &str, (label, path): (&str, &str), rest: &str) -> Result<(), String> {
-    if let Some(log) = &w.log {
-        if crate::accept::read(root, log)?.is_none() && plan.content(root, log)?.is_none() {
-            plan.put(root, log, Some(b"# Log\n\n".to_vec()))?;
-        }
-        let dir = log.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        let label = label.replace(['[', ']', '\n'], " ");
-        let line = format!("- {} {verb} [{label}]({}){rest}", util::today(cfg.settings.utc_offset_hours), relative(dir, path));
-        plan.append_line(root, log, &line)?;
+/// Append "- <date> <time> <verb> [label](link) (<actor>)<rest>" to the log; the
+/// link is relative to the log's own folder. Older lines have no time and no actor.
+fn log_line(plan: &mut Plan, ws: &Workspace, cfg: &Config, by: &Caller, verb: &str, page: (&str, &str), rest: &str) -> Result<(), String> {
+    let Some(log) = cfg.wiki.as_ref().and_then(|w| w.log.as_ref()) else { return Ok(()) };
+    let root = &ws.root;
+    if crate::accept::read(root, log)?.is_none() && plan.content(root, log)?.is_none() {
+        plan.put(root, log, Some(b"# Log\n\n".to_vec()))?;
     }
-    Ok(())
+    let (label, path) = page;
+    let label = label.replace(['[', ']', '\n'], " ");
+    let when = util::this_minute(cfg.settings.utc_offset_hours);
+    // no link, code or comment in a name, and one line
+    let who = by.actor.replace(['[', ']', '`', '<', '>'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    let who = if who.is_empty() { who } else { format!(" ({who})") };
+    let line = format!("- {when} {verb} [{label}]({}){who}{rest}", relative(dir_of(log), path));
+    // the approved dry run is some minutes older than the write
+    plan.volatile(when);
+    plan.append_line(root, log, &line)
 }
 
 /// A YAML scalar that is always read back as the same string.
@@ -702,7 +711,7 @@ fn create(ws: &Workspace, p: &NewPage, o: &WriteOpts) -> Result<Value, String> {
     let mut plan = Plan::default();
     plan.put(&ws.root, &path, Some(text.into_bytes()))?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title.to_string())], &[])?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "create", (title, &path), "")?;
+    log_line(&mut plan, ws, &s.cfg, o.caller, "create", (title, &path), "")?;
     let mut r = run(ws, &s.cfg, plan, o, "wiki_page_create", vec![path.clone()])?;
     r["path"] = json!(path);
     if let Some(h) = own_h1 {
@@ -798,7 +807,7 @@ fn update(ws: &Workspace, key: &str, e: &PageEdit, o: &WriteOpts) -> Result<Valu
     };
     plan.put_text(&ws.root, &path, &new)?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[(path.clone(), title)], &[])?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "update", (&n.label, &path), "")?;
+    log_line(&mut plan, ws, &s.cfg, o.caller, "update", (&n.label, &path), "")?;
     let mut r = run(ws, &s.cfg, plan, o, "wiki_page_update", vec![path])?;
     if let Some(h) = kept_h1 {
         r["h1"] = json!(h);
@@ -835,7 +844,7 @@ fn archive(ws: &Workspace, key: &str, reason: &str, o: &WriteOpts) -> Result<Val
     let mut plan = Plan::default();
     plan.put_text(&ws.root, &path, &new)?;
     regenerate_index(&s, &w, &mut plan, &ws.root, &[], std::slice::from_ref(&path))?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "archive", (&n.label, &path), &format!(": {reason}"))?;
+    log_line(&mut plan, ws, &s.cfg, o.caller, "archive", (&n.label, &path), &format!(": {reason}"))?;
     run(ws, &s.cfg, plan, o, "wiki_page_archive", vec![path])
 }
 
@@ -1094,13 +1103,7 @@ fn move_page(ws: &Workspace, key: &str, mv: &PageMove, o: &WriteOpts) -> Result<
     let active = n.get_str("status") == "active";
     let extra = if active { vec![(new.clone(), n.label.clone())] } else { Vec::new() };
     regenerate_index(&s, &w, &mut plan, &ws.root, &extra, std::slice::from_ref(&old))?;
-    let who = [("by", o.caller.actor.as_str()), ("room", o.caller.room.as_str())]
-        .iter()
-        .filter(|(_, v)| !v.trim().is_empty())
-        .map(|(k, v)| format!("{k} {}", v.replace(['\n', '\r', '`'], " ")))
-        .collect::<Vec<_>>();
-    let who = if who.is_empty() { String::new() } else { format!(" ({})", who.join(", ")) };
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "move", (&n.label, &new), &format!(" from `{old}`{who}"))?;
+    log_line(&mut plan, ws, &s.cfg, o.caller, "move", (&n.label, &new), &format!(" from `{old}`"))?;
     let mut out = run(ws, &s.cfg, plan, o, "wiki_page_move", vec![new.clone(), old.clone()])?;
     out["path"] = json!(new);
     out["from"] = json!(old);
@@ -1136,7 +1139,7 @@ fn ingest_source(ws: &Workspace, title: &str, content: &str, source_url: Option<
     let mut plan = Plan::default();
     let header = source_url.map(|u| format!("source: {}\n", yaml_str(u))).unwrap_or_default();
     plan.put(&ws.root, &raw_path, Some(format!("---\ntitle: {}\ningested: {today}\n{header}---\n\n{}\n", yaml_str(title), content.trim_end()).into_bytes()))?;
-    log_line(&mut plan, &w, &ws.root, &s.cfg, "ingest", (title, &raw_path), "")?;
+    log_line(&mut plan, ws, &s.cfg, o.caller, "ingest", (title, &raw_path), "")?;
     let mut r = run(ws, &s.cfg, plan, o, "wiki_ingest", vec![raw_path.clone()])?;
     r["raw_path"] = json!(raw_path);
     r["next"] = json!("summarise the source into new or existing pages with page_create/page_update and link back to the raw file");

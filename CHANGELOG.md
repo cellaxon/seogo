@@ -37,6 +37,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   PCs: 0.3.1 and older leave the block alone and merge by it too, but do not put the files right, so a page that was moved or archived can
   stay in the index until the next wiki write, and a log line can be missing or there twice.
 
+### The wiki log says when and who
+
+- A new line in the wiki log has the time and the name of who wrote: `- 2026-01-02 08:19 update [Title](path) (who)`. The time
+  follows `settings.utc_offset_hours`; without a name there are no brackets. A line of a move has the name in the same place and no
+  longer the room (the audit log has it). Lines that are there stay as they are.
+- `wiki_lint` does not take lines of the log for claims.
+
 ### Fixed
 
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the

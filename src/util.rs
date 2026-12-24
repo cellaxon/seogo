@@ -253,9 +253,15 @@ pub fn now_secs() -> i64 {
 
 /// Today as YYYY-MM-DD at the given UTC offset.
 pub fn today(offset_hours: i32) -> String {
+    this_minute(offset_hours)[..10].to_string()
+}
+
+/// The date and the time of day: `2026-01-02 08:19`.
+pub fn this_minute(offset_hours: i32) -> String {
     let secs = now_secs() + offset_hours as i64 * 3600;
     let (y, m, d) = civil(secs.div_euclid(86400));
-    format!("{y:04}-{m:02}-{d:02}")
+    let s = secs.rem_euclid(86400);
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02}", s / 3600, s / 60 % 60)
 }
 
 /// Current UTC time as RFC 3339 with millisecond precision.
