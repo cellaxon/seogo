@@ -22,6 +22,8 @@ struct Texts {
     rules: [(&'static str, &'static str); 4],
     /// The rule `personal`, by the answer to its question.
     personal: [(&'static str, &'static str); 3],
+    /// Instead of those of the same name where nothing can be written down.
+    closed: [(&'static str, &'static str); 3],
 }
 
 macro_rules! text {
@@ -51,6 +53,7 @@ macro_rules! texts {
                 ("ask", text!($code, "personal/ask.md")),
                 ("unknown", text!($code, "personal/unknown.md")),
             ],
+            closed: [("records", text!($code, "closed/records.md")), ("ask", text!($code, "closed/ask.md")), ("unknown", text!($code, "closed/unknown.md"))],
         }
     };
 }
@@ -59,7 +62,6 @@ macro_rules! texts {
 const LANGUAGES: &[Texts] = &[texts!("en"), texts!("ko")];
 const CONFIG: &str = include_str!("../locales/init/personas.toml");
 const FACE: &[u8] = include_bytes!("../locales/init/seorangi-face-512.webp");
-const FACE_SMALL: &[u8] = include_bytes!("../locales/init/seorangi-face-160.webp");
 
 /// The id of the first person and of the first room, and the folder of each.
 const PERSON: (&str, &str) = ("0001", "0001-guide");
@@ -67,7 +69,7 @@ const ROOM: (&str, &str) = ("01", "01-home");
 
 /// Files and folders of the workspace that `init` writes to. When one of them
 /// is there, the folder has people of its own and gets nobody.
-const PLACES: &[&str] = &["people", "people.jsonl", "rooms", "rooms.jsonl", "rules", "templates", "resources.jsonl"];
+const PLACES: &[&str] = &["people", "people.jsonl", "rooms", "rooms.jsonl", "rules", "templates", "resources.jsonl", "memories", "memory.db"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,6 +96,8 @@ pub struct Starter {
     names: Names,
     /// One of [`PERSONAL`].
     pub personal: &'static str,
+    /// Whether memories can be written.
+    pub remembers: bool,
 }
 
 pub fn languages() -> impl Iterator<Item = &'static str> {
@@ -130,11 +134,16 @@ impl Starter {
             .find(|t| t.code == language)
             .ok_or_else(|| format!("unknown language {language} (known: {})", languages().collect::<Vec<_>>().join(", ")))?;
         let names = toml::from_str(texts.names).map_err(|e| format!("locales/init/{language}/names.toml: {e}"))?;
-        Ok(Starter { texts, names, personal: "unknown" })
+        Ok(Starter { texts, names, personal: "unknown", remembers: true })
     }
 
     pub fn name(&self) -> &str {
         &self.names.name
+    }
+
+    /// The name of the first room.
+    pub fn room(&self) -> &str {
+        &self.names.room
     }
 
     /// The question that [`PERSONAL`] answers.
@@ -168,22 +177,25 @@ impl Starter {
             (format!("{person}/PROFILE.md"), fill(t.profile, &n.name)),
             (format!("{person}/NOTES.md"), fill(t.notes, &n.name)),
             (avatar.clone(), FACE.to_vec()),
-            (format!("{person}/avatar-160.webp"), FACE_SMALL.to_vec()),
             (format!("{room}/ROOM.md"), fill(t.room, &n.room)),
             // a new person or room starts from these; the places are filled in by the write tools
             ("templates/person/PROFILE.md".into(), t.new_profile.into()),
             ("templates/person/NOTES.md".into(), t.new_notes.into()),
             ("templates/room/ROOM.md".into(), t.room.into()),
         ];
-        out.extend(t.rules.iter().map(|(id, text)| (format!("rules/{id}/RULE.md"), (*text).into())));
-        out.extend(t.personal.iter().filter(|(answer, _)| *answer == self.personal).map(|(_, text)| ("rules/personal/RULE.md".into(), (*text).into())));
+        let fits = |(name, text): &(&str, &'static str)| {
+            let closed = t.closed.iter().find(|(n, _)| !self.remembers && n == name);
+            Vec::from(closed.map_or(*text, |(_, c)| c))
+        };
+        out.extend(t.rules.iter().map(|r| (format!("rules/{}/RULE.md", r.0), fits(r))));
+        out.extend(t.personal.iter().filter(|r| r.0 == self.personal).map(|r| ("rules/personal/RULE.md".into(), fits(r))));
         out.push((
             "resources.jsonl".into(),
             line(json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": PERSON.0, "owner_type": "person", "kind": "avatar", "path": avatar, "sha256": crate::txn::sha256(FACE), "bytes": FACE.len(), "mime": "image/webp", "description": n.name, "mode": "link"})),
         ));
         out.push((
             "rooms.jsonl".into(),
-            line(json!({"date": today, "op": "open", "id": ROOM.0, "folder": ROOM.1, "name": n.room, "purpose": n.purpose, "first": [PERSON.0], "rules": ["records"], "recorded": now, "event": util::ulid()})),
+            line(json!({"date": today, "op": "open", "id": ROOM.0, "folder": ROOM.1, "name": n.room, "purpose": n.purpose, "first": [PERSON.0], "rules": ["records"], "desk": true, "recorded": now, "event": util::ulid()})),
         ));
         out.push((
             "people.jsonl".into(),

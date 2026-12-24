@@ -26,6 +26,7 @@ pub mod keeper;
 pub mod local;
 pub mod memory;
 pub mod migrate;
+pub mod pc;
 pub mod pending;
 pub mod perms;
 pub mod persona;

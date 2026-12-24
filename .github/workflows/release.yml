@@ -25,7 +25,8 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"\r*$/\1/p' Cargo.toml | head -n 1)
           echo "tag $GITHUB_REF_NAME, Cargo.toml $version"
-          [ "$GITHUB_REF_NAME" = "v$version" ] && [ "${version%-dev}" = "$version" ]
+          [ "$GITHUB_REF_NAME" = "v$version" ]
+          case "$version" in *-dev*) echo "a development version is not released"; exit 1 ;; esac
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           toolchain: stable

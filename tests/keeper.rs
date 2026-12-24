@@ -1,7 +1,8 @@
 //! Who keeps the workspace: `[persona] keeper`, the line in the card, and what `doctor` says.
 mod common;
 use common::Fx;
-use seogo::{bundle, keeper, perms, setup, speaker::Ask, store::Workspace, tools, write};
+use seogo::{bundle, commit, keeper, perms, persona, setup, speaker::Ask, store::Workspace, summary, sync, tools, txn::fault, write};
+use std::{path::Path, process::Command, time::Duration};
 
 /// The team fixture; the case of the bundle "session" has `keeper = true` when `shown`.
 fn fx(keeper: Option<&str>, shown: bool) -> Fx {
@@ -89,7 +90,9 @@ fn the_job_is_handed_over() {
     assert_eq!(fx.read("seogo.toml"), before);
     let people = fx.read("people.jsonl");
     let r = keeper::set(&fx.ws, "Cy Young", &opts(&c, keeper::TOOL)).unwrap();
-    assert_eq!(r["changed"], serde_json::json!(["seogo.toml"]), "{r}");
+    // like the other writes: the path, and the hash before and after
+    let sha = |text: &str| seogo::txn::sha256(text.as_bytes());
+    assert_eq!(r["changed"], serde_json::json!([{"path": "seogo.toml", "before": sha(&before), "after": sha(&fx.read("seogo.toml"))}]), "{r}");
     assert_eq!(fx.read("seogo.toml"), before.replace("keeper = \"0001\"", "keeper = \"0003\""));
     assert_eq!(fx.read("people.jsonl"), people);
     assert!(line(&fx).unwrap().contains("(0003)"));
@@ -119,13 +122,23 @@ fn the_owner_can_ask_for_a_confirmation_or_forbid_it() {
     let r = keeper::set(&gated.ws, "0002", &write::Opts { confirm: r["confirm"].as_str(), ..opts(&c, keeper::TOOL) }).unwrap();
     assert_eq!(r["ok"], true, "{r}");
 
-    let closed = fx(Some("0001"), true);
-    let text = closed.read("seogo.toml").replace("[write]\n", "[write]\nprotected = [\"seogo.toml\"]\n");
-    assert!(text.contains("protected = "));
-    closed.write("seogo.toml", &text);
-    let e = keeper::set(&closed.ws, "0002", &opts(&c, keeper::TOOL)).unwrap_err();
-    assert!(e.contains("[write] protected") && e.contains("keeper = \"0002\""), "{e}");
-    assert_eq!(closed.read("seogo.toml"), text);
+    // however it is spelled, and whatever the config is called
+    for (config, spelled) in [
+        ("seogo.toml", "seogo.toml"),
+        ("seogo.toml", "./seogo.toml"),
+        ("seogo.toml", "SEOGO.toml"),
+        ("conf/team.toml", "./conf/Team.toml"),
+        ("conf/team.toml", "conf/"),
+    ] {
+        let closed = fx(Some("0001"), true);
+        let text = closed.read("seogo.toml").replace("[write]\n", &format!("[write]\nprotected = [\"{spelled}\"]\n"));
+        assert!(text.contains("protected = "));
+        closed.write(config, &text);
+        let ws = Workspace::open(closed.root(), Some(&closed.root().join(config))).unwrap();
+        let e = keeper::set(&ws, "0002", &opts(&c, keeper::TOOL)).unwrap_err();
+        assert!(e.contains("[write] protected") && e.contains("keeper = \"0002\""), "{spelled}: {e}");
+        assert_eq!(closed.read(config), text);
+    }
 }
 
 #[test]
@@ -140,6 +153,101 @@ fn the_keeper_leaves_only_after_somebody_took_over() {
     assert!(end().is_err(), "resting, but still the keeper");
     keeper::set(&fx.ws, "0001", &opts(&c, keeper::TOOL)).unwrap();
     assert_eq!(end().unwrap()["dry_run"], true);
+}
+
+/// Handing over to somebody and that person leaving, at the same moment: one of
+/// them is refused, whoever comes first and also between two programs.
+#[test]
+fn nobody_who_leaves_becomes_the_keeper() {
+    for (keeper_first, two) in [(true, false), (false, false), (true, true), (false, true)] {
+        let fx = fx(Some("0001"), true);
+        let text = fx.read("seogo.toml").replace("\"node_end\"]", "\"node_restore\"]");
+        fx.write("seogo.toml", &text);
+        let (one, other) = (Workspace::open(fx.root(), None).unwrap(), Workspace::open(fx.root(), None).unwrap());
+        let other = if two { &other } else { &one };
+        one.snapshot().unwrap();
+        other.snapshot().unwrap();
+        let c = common::hr();
+        let set = |ws: &Workspace| keeper::set(ws, "0003", &opts(&c, keeper::TOOL));
+        let end = |ws: &Workspace| write::node_delete(ws, "0003", Some("person"), "moved on", false, &opts(&c, "node_end"));
+        let (first, second) = std::thread::scope(|t| {
+            // holds the lock a while, so the second one has planned before it can write
+            let first = t.spawn(|| {
+                fault::on("accept", || std::thread::sleep(Duration::from_millis(900)));
+                if keeper_first { set(&one) } else { end(&one) }
+            });
+            std::thread::sleep(Duration::from_millis(400));
+            let second = if keeper_first { end(other) } else { set(other) };
+            (first.join().unwrap(), second)
+        });
+        assert_eq!(first.unwrap()["ok"], true);
+        let e = second.unwrap_err();
+        assert!(e.contains(if keeper_first { "keeps this workspace" } else { "does not work now" }), "{keeper_first} {two}: {e}");
+        let s = Workspace::open(fx.root(), None).unwrap().snapshot().unwrap();
+        assert!(matches!(persona::keeper(&s.cfg, &s.graph), Some(Ok(_))), "{keeper_first} {two}");
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let o = Command::new("git").args(args).current_dir(dir).output().unwrap();
+    assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim().into()
+}
+
+/// `[commit] paths` without `seogo.toml`: the new keeper still gets to the other
+/// PC, and what a person changed in the file stays theirs.
+#[test]
+fn the_other_pc_learns_who_keeps_the_workspace() {
+    let fx = fx(Some("0001"), true);
+    let text = fx.read("seogo.toml");
+    assert!(text.contains("\npaths = [") && !text.contains("\"seogo.toml\""), "{text}");
+    let (a, tmp) = (fx.root().to_path_buf(), tempfile::tempdir().unwrap());
+    let identity = |d: &Path| [["user.name", "T"], ["user.email", "t@example.com"], ["core.autocrlf", "false"]].map(|[k, v]| git(d, &["config", k, v]));
+    fx.write(".gitignore", "/.seogo/local/\n");
+    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+    git(&a, &["init", "-q", "-b", "main"]);
+    identity(&a);
+    git(&a, &["add", "-A"]);
+    git(&a, &["commit", "-q", "-m", "start"]);
+    git(&a, &["remote", "add", "origin", tmp.path().join("remote.git").to_str().unwrap()]);
+    git(&a, &["push", "-q", "-u", "origin", "main"]);
+    git(tmp.path(), &["clone", "-q", "-c", "core.autocrlf=false", "remote.git", "b"]);
+    let b = tmp.path().join("b");
+    identity(&b);
+    std::fs::write(b.join("other.md"), "x\n").unwrap();
+    git(&b, &["add", "-A"]);
+    git(&b, &["commit", "-q", "-m", "from the other PC"]);
+    git(&b, &["push", "-q"]);
+
+    let c = common::hr();
+    keeper::set(&fx.ws, "0002", &opts(&c, keeper::TOOL)).unwrap();
+    let today = || summary::period(None, None, 0, seogo::util::now_secs()).unwrap();
+    let waits = |ws: &Workspace| summary::collect(ws, today()).unwrap()["uncommitted"]["files"].clone();
+    assert_eq!(waits(&fx.ws), 1);
+    let v = sync::sync(&fx.ws, false).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    assert!(v["notes"][0].as_str().unwrap().contains("workspace_keeper"), "{v}");
+    assert_eq!((waits(&fx.ws), git(&a, &["status", "--porcelain"])), (0.into(), String::new()));
+    git(&a, &["push", "-q"]);
+    git(&b, &["pull", "-q", "--rebase"]);
+    let there = Workspace::open(&b, None).unwrap().snapshot().unwrap();
+    assert_eq!(there.cfg.persona.keeper.as_deref(), Some("0002"));
+
+    // a person's own change of the file is not taken along, before or after
+    for person_first in [true, false] {
+        let mine = |id: &str| fx.write("seogo.toml", &format!("{}# mine {id}\n", fx.read("seogo.toml")));
+        if person_first {
+            mine("1");
+        }
+        keeper::set(&fx.ws, "0003", &opts(&c, keeper::TOOL)).unwrap();
+        if !person_first {
+            mine("2");
+        }
+        let v = commit::commit(&fx.ws, false).unwrap();
+        assert!(v["files"] == serde_json::json!([]) && v["skipped"][0]["path"] == "seogo.toml" && v["auto_included"].is_null(), "{person_first}: {v}");
+        git(&a, &["checkout", "-q", "--", "seogo.toml"]);
+        let _ = fx.ws.refresh();
+    }
 }
 
 /// Who can hand the job over can take it: the group `workspace` alone gives the
