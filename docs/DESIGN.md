@@ -690,10 +690,10 @@ or writes the connection's room may not do, are not listed.
 | `workspace_keeper` | `id` | another keeper (`[persona] keeper`) | yes |
 | `node_suspend` | `id, type?, reason?` | dormant | yes |
 | `node_resume` | `id, type?, reason?` | active again | yes |
-| `resource_register` | `id (owner), kind, path or source, text? (description)` | metadata | yes |
-| `resource_update` | `id, text? (description), replace_with?` | metadata | yes |
+| `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), fields?` | metadata; for many files how many, how many are left and what was skipped | yes |
+| `resource_update` | `id or ids, text? (description), fields?, status? ("active"), replace_with?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
-| `resource_list` | `id? (owner), kind? (or a catalog), where?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
+| `resource_list` | `id? (owner), kind? (or a catalog), where? (with kind), pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
 | `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |
 | `wiki_page_list` | `prefix?, limit?, offset?, max_bytes?` | pages | |
 | `wiki_lint` | `limit?` | findings per category | |
