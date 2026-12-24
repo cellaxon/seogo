@@ -57,7 +57,7 @@ impl Client {
         }
         if has("chats") {
             let chats: Vec<Value> = self.chats.borrow().iter().map(|c| json!({"title": c.0, "home": c.1, "closed": c.2})).collect();
-            return Ok(json!({"ok": true, "result": {"chats": chats}}).to_string());
+            return self.list("chats", chats);
         }
         if has("send") {
             assert!(has("new") && after("--to").starts_with("bot:"), "{argv:?}");
@@ -576,6 +576,13 @@ fn a_chat_is_opened_for_a_room_once() {
     assert_eq!(status(&fx.step(&v, "chat Design")), "done", "a closed chat does not count: {v}");
     assert_eq!(fx.client.chats.borrow().last().unwrap().0, "Design");
     assert!(fx.client.ran.borrow()[0].contains("\"Design\""));
+    // chats that cannot be told apart: no second one is opened
+    for field in ["title", "home", "closed"] {
+        *fx.client.without.borrow_mut() = Some(("chats", field));
+        let v = fx.setup(Go::Apply, &open("Design")).unwrap();
+        assert!(status(&fx.step(&v, "chat Design")) == "failed" && fx.client.ran.borrow().len() == 1, "{field}: {v}");
+    }
+    *fx.client.without.borrow_mut() = None;
     // there now, and the main chat is there anyway
     for (room, step) in [("Design", "chat Design"), ("Home", "chat Home")] {
         let v = fx.setup(Go::Apply, &open(room)).unwrap();

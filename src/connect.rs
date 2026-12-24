@@ -566,6 +566,7 @@ enum Need {
     /// Text that is not empty.
     Name,
     Text,
+    Flag,
 }
 
 /// The value at a path like `bot.id`.
@@ -587,6 +588,7 @@ fn list(host: &Host, command: &[String], place: &str, needs: &[(&str, Need)], ta
             match need {
                 Need::Name => v.and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
                 Need::Text => v.is_some_and(Value::is_string),
+                Need::Flag => v.is_some_and(Value::is_boolean),
             }
         };
         if !found.iter().all(has) {
@@ -897,10 +899,11 @@ struct Chat {
 /// The open chats of a target, without those no person opened.
 fn chats(host: &Host, a: &Adapter, c: &Connection) -> Result<Vec<Chat>, String> {
     let skip = util::regex(&a.chats.skip).map_err(|e| e.to_string())?;
-    let all = list(host, &a.chats.command, &a.chats.at, &c.target)?;
+    let needs = [(a.chats.name.as_str(), Need::Text), (a.chats.main.as_str(), Need::Flag), (a.chats.closed.as_str(), Need::Flag)];
+    let all = list(host, &a.chats.command, &a.chats.at, &needs, &c.target)?;
     let open = all.iter().filter(|x| x[&a.chats.closed] != true);
-    let of = |x: &Value| Some(Chat { title: x[&a.chats.name].as_str()?.to_string(), main: x[&a.chats.main] == true });
-    Ok(open.filter_map(of).filter(|x| x.main || !skip.is_match(&x.title)).collect())
+    let of = |x: &Value| Chat { title: util::value_str(&x[&a.chats.name]), main: x[&a.chats.main] == true };
+    Ok(open.map(of).filter(|x| x.main || !skip.is_match(&x.title)).collect())
 }
 
 /// What a title and a name have in common when somebody meant the same:
