@@ -612,7 +612,15 @@ fn a_server_that_does_not_start_is_told() {
     let wait = std::time::Duration::from_secs(1);
     let e = setup::start_server(&fx.ws, &cfg, &start, wait).unwrap_err();
     assert!(e.contains("used by another program") && !fx.root().join("started").exists(), "{e}");
+    let addr = listener.local_addr().unwrap();
     drop(listener);
+    // a program that another test starts right now keeps the port open until it runs
+    for _ in 0..500 {
+        if std::net::TcpStream::connect(addr).is_err() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let e = setup::start_server(&fx.ws, &cfg, &start, wait).unwrap_err();
     assert!(e.contains("nothing answers") && fx.root().join("started").exists(), "{e}");
 }
