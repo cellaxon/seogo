@@ -18,4 +18,9 @@ Generic mechanisms come first; client features are optional layers on top:
 * scheduling: `[commit.schedule]` or the OS scheduler ([os-scheduler](os-scheduler/))
 * notifications: `[hooks] on_commit` / `on_change` commands
 
+`seogo setup --connect` uses the adapters that are part of the program: [`embedded.rs`](embedded.rs) lists them. Each has an
+`adapter.toml` (the commands that list its targets and tools, where the instructions are) and the section for the
+instructions, in each language with and without people. When you change a section, raise `SECTION_VERSION` in
+`src/connect.rs`. A workspace cannot add or change an adapter.
+
 Guides: [docs/clients](../docs/clients/README.md).

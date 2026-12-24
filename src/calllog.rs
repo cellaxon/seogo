@@ -173,10 +173,15 @@ pub fn secrets_in(args: Option<&Map<String, Value>>) -> Vec<String> {
     out
 }
 
-/// A message safe to log: the given secrets and every run of 24 or more hex
-/// digits (server and room tokens) replaced by `<redacted>`, cut to
-/// [`MAX_MESSAGE`] characters.
+/// A message safe to log: [`redact`]ed and cut to [`MAX_MESSAGE`] characters.
 pub fn scrub(message: &str, secrets: &[String]) -> String {
+    let out = redact(message, secrets);
+    if out.chars().count() > MAX_MESSAGE { out.chars().take(MAX_MESSAGE).collect::<String>() + "..." } else { out }
+}
+
+/// A text with the given secrets and every run of 24 or more hex digits
+/// (server and room tokens) replaced by `<redacted>`.
+pub fn redact(message: &str, secrets: &[String]) -> String {
     let mut m = message.to_string();
     let mut secrets: Vec<&String> = secrets.iter().filter(|s| s.chars().count() >= 3).collect();
     // longer first, so a secret that contains another is replaced whole
@@ -203,9 +208,6 @@ pub fn scrub(message: &str, secrets: &[String]) -> String {
         }
     }
     flush(&mut run, &mut out);
-    if out.chars().count() > MAX_MESSAGE {
-        out = out.chars().take(MAX_MESSAGE).collect::<String>() + "...";
-    }
     out
 }
 

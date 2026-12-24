@@ -427,6 +427,63 @@ fn set_section(doc: &mut Doc, new: Section) {
     }
 }
 
+/// `text` with the section `id` replaced by `new`. Without one `new` goes
+/// before the first heading of level 2 that has a text before it (what a file
+/// begins with says what it is), else to the end.
+pub(crate) fn with_section(text: &str, id: &str, new: Section) -> Result<String, String> {
+    let (bom, rest) = text.strip_prefix('\u{feff}').map_or(("", text), |r| ("\u{feff}", r));
+    let eol = crate::txn::line_end(rest.as_bytes());
+    let mut doc = Doc::parse(rest)?;
+    let there = doc.parts.iter_mut().find(|p| matches!(p, Part::Section(s, _) if s.id == id));
+    if let Some(p) = there {
+        *p = Part::Section(new, None);
+        return Ok(format!("{bom}{}", doc.render(eol)));
+    }
+    let at = first_heading(rest).unwrap_or(rest.len());
+    let (before, after) = rest.split_at(at);
+    let gap = if before.is_empty() || before.ends_with("\n\n") || before.ends_with("\n\r\n") {
+        String::new()
+    } else if before.ends_with('\n') {
+        eol.to_string()
+    } else {
+        eol.repeat(2)
+    };
+    let end = if after.is_empty() { "" } else { eol };
+    Ok(format!("{bom}{before}{gap}{}{end}{after}", new.render(eol)))
+}
+
+/// `text` without the section `id` and the blank line after it.
+pub(crate) fn without_section(text: &str, id: &str) -> Result<String, String> {
+    let mut doc = Doc::parse(text.strip_prefix('\u{feff}').unwrap_or(text))?;
+    let i = doc.parts.iter().position(|p| matches!(p, Part::Section(s, _) if s.id == id)).ok_or_else(|| format!("no section {id}"))?;
+    doc.parts.remove(i);
+    if let Some(Part::Text(t)) = doc.parts.get_mut(i)
+        && let Some(rest) = t.strip_prefix("\r\n").or_else(|| t.strip_prefix('\n'))
+    {
+        *t = rest.to_string();
+    }
+    let bom = if text.starts_with('\u{feff}') { "\u{feff}" } else { "" };
+    Ok(format!("{bom}{}", doc.render("\n")))
+}
+
+/// Where the first `## ` heading begins that is in no code block and has a paragraph before it.
+fn first_heading(text: &str) -> Option<usize> {
+    let (mut at, mut fence, mut said) = (0, None, false);
+    for line in text.split_inclusive('\n') {
+        let t = line.trim();
+        match fence {
+            Some(f) if t.starts_with(f) => fence = None,
+            Some(_) => {}
+            None if t.starts_with("```") => fence = Some("```"),
+            None if t.starts_with("~~~") => fence = Some("~~~"),
+            None if line.starts_with("## ") && said => return Some(at),
+            None => said |= !t.is_empty() && !t.starts_with('#') && !t.starts_with("<!--"),
+        }
+        at += line.len();
+    }
+    None
+}
+
 /// Check that a configured file name stays inside the workspace.
 pub fn check_file_name(file: &str) -> Result<(), String> {
     if file.is_empty() || file.starts_with('/') || file.contains('\\') || file.split('/').any(|c| c == ".." || c.is_empty()) || Path::new(file).is_absolute() {
