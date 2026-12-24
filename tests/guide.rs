@@ -442,8 +442,17 @@ fn pictures_are_looked_for_where_they_are() {
     common::isolate_state();
     let c = common::hr();
     // (registered of Mira, others, rules, where to look, where to put them)
+    // (a "+" before one of the others: it is registered too)
     type Case = (&'static str, &'static [&'static str], &'static str, &'static [&'static str], &'static str);
-    let cases: [Case; 7] = [
+    let cases: [Case; 9] = [
+        ("photos/mira/a.png", &["photos/teo/b.png"], "`path = \"photos/**\"`,", &["`photos/teo`: 1 files"], "`photos/<name>/`"),
+        (
+            "photos/mira/a.png",
+            &["+photos/mira/2024/c.png", "+people/0002-mira/photos/d.png", "people/0003-teo/photos/b.png"],
+            "`path = \"people/*/photos/**\"`, `path = \"photos/**\"`,",
+            &["`people/0003-teo/photos`: 1 files"],
+            "`photos/<name>/`",
+        ),
         ("photos/mira/2024/a.png", &["photos/teo/b.png"], "`path = \"photos/**\"`,", &["`photos/teo`: 1 files"], "`photos/<name>/`"),
         (
             "people/0002-mira/photos/a.png",
@@ -466,14 +475,16 @@ fn pictures_are_looked_for_where_they_are() {
         let join = "{\"date\": \"2026-01-02\", \"op\": \"join\", \"id\": \"0003\", \"folder\": \"0003-teo\", \"name\": \"Teo\", \"role\": \"baker\", \"rooms\": [\"01\"]}\n";
         std::fs::write(&log, std::fs::read_to_string(&log).unwrap() + join).unwrap();
         for f in ["people/0003-teo/PROFILE.md", "people/0003-teo/NOTES.md", file].iter().chain(others) {
-            let p = d.path().join(f);
+            let p = d.path().join(f.trim_start_matches('+'));
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, format!("# {f}\n")).unwrap();
         }
         ws.invalidate();
         git(d.path(), &["init", "-q"]);
-        let a = RegisterArgs { owner: "0002", kind: "photo", path: Some(file), source: None, description: "" };
-        write::resource_register(&ws, &a, &Opts { caller: &c, tool: "resource_register", dry_run: false, confirm: None, date: None }).unwrap();
+        for file in others.iter().filter_map(|f| f.strip_prefix('+')).chain([file]) {
+            let a = RegisterArgs { owner: "0002", kind: "photo", path: Some(file), source: None, description: "" };
+            write::resource_register(&ws, &a, &Opts { caller: &c, tool: "resource_register", dry_run: false, confirm: None, date: None }).unwrap();
+        }
         let text = guide(&ws, Some("photos"), Some("en")).unwrap();
         assert!(text.contains(&format!("for each of these: {rules} with")), "{file}: {text}");
         assert!(text.contains(put), "{file}: {text}");
@@ -522,13 +533,18 @@ fn pictures_have_kinds_of_other_names() {
         .replace("name = \"reference\"", "name = \"face\", use = \"reference\"")
         .replace("name = \"photo\"", "name = \"pictures\", use = \"photo\"")
         .replacen("kinds = [\n", "kinds = [\n  { name = \"contract\", single = true },\n", 1);
-    std::fs::write(&file, text).unwrap();
+    std::fs::write(&file, &text).unwrap();
     let ws = seogo::store::Workspace::open(d.path(), None).unwrap();
     let text = guide(&ws, Some("photos"), Some("en")).unwrap();
     for kind in ["avatar", "face", "pictures"] {
         assert!(text.contains(&format!("kind=\"{kind}\"")), "{kind}: {text}");
     }
     assert!(!text.contains("contract"), "{text}");
+    // without any `use` a kind with `single` is the one for portraits
+    let plain = std::fs::read_to_string(&file).unwrap().replace("  { name = \"contract\", single = true },\n", "").replace(", use = \"portrait\"", "");
+    std::fs::write(&file, plain).unwrap();
+    let ws = seogo::store::Workspace::open(d.path(), None).unwrap();
+    assert!(guide(&ws, Some("photos"), Some("en")).unwrap().contains("kind=\"avatar\""));
 }
 
 /// Whoever has pictures hears of the guide for them; no question more.

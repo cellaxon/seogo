@@ -46,7 +46,6 @@ not change without a version bump.
   hooks.
 - A `seogo doctor` warning when numbered ids are used on more than one PC.
 - Quote path rules with spaces in `.gitattributes`.
-- Mirror: compare size and time before hashing large excluded files.
 - Daily schedule windows across midnight, with a retry after a failed run.
 - `seogo call` with the local hooks when no server runs.
 
@@ -54,6 +53,11 @@ not change without a version bump.
 
 - A separate `memory_write` group (add only) next to `memory` (add, update,
   forget), so ordinary rooms can record without archiving.
+- `seogo commit` also takes registered files of a kind with `local_only = false`
+  that seogo did not write. Today a person adds them with `git add`.
+- The guide for pictures: say at the start when the room may not use the
+  resource tools, name more than 12 files of a folder, and say apart that git
+  did not answer.
 - Large single list items: return a summary with a follow-up argument
   instead of the whole item.
 - Hold the write lock across `git reset` in `seogo commit` through a git

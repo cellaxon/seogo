@@ -516,7 +516,11 @@ impl Pictures<'_> {
         };
         // one that says it comes before one that is only called so
         let find = |what: &str| kinds().filter(|k| k.is_for(what)).max_by_key(|k| k.used_for.is_some());
-        Pictures { portrait: find("portrait"), reference: find("reference"), photo: find("photo") }
+        Pictures {
+            portrait: find("portrait").or_else(|| kinds().find(|k| k.single && k.used_for.is_none())),
+            reference: find("reference"),
+            photo: find("photo"),
+        }
     }
 
     /// The entries of `kinds` that are not there.
