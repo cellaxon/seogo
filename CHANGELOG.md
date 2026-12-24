@@ -29,6 +29,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
 
+### A rule that no room gets is named
+
+- `seogo check`, `workspace_check` and `seogo doctor` warn about a section with an anchor (`{#id}`) of a type of rules when no
+  bundle has it. Before, a new rule that nobody added to a bundle never reached a room prepared with seogo, and nothing
+  said so. `not_in_bundles` of the `sections` source names the ones left out on purpose. See
+  [config.md](docs/config.md#typessources).
+
 ### A wiki on two PCs
 
 - Two PCs that both write wiki pages can share them with `seogo sync` without a conflict in the wiki log and index:
@@ -37,6 +44,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   files stays, and seogo adds none for it. Update seogo on all PCs: 0.3.1 and older leave the block alone and merge by it
   too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
   and a log line can be there twice. Two equal log lines of two PCs become one.
+
+### The wiki log says when and who
+
+- A new line in the wiki log has the time and the name of who wrote: `- 2026-01-02 08:19 update [Title](path) (who)`. The time
+  follows `settings.utc_offset_hours`. That is 0 (UTC) unless you set it: in Korea set 9. Without a name there are no
+  parentheses, and a name longer than 60 characters is cut. A line of a move has the name in the same place and no longer the
+  room; the audit log has it, and whole names. Lines that are there stay as they are. After a `seogo sync` the lines need not be
+  in order of time. The log is for people and its form can change; programs read the audit log.
+- `wiki_lint` does not take lines of the log for claims.
 
 ### A summary for people
 
@@ -65,6 +81,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
   arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
+- The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
+  `ids=[...]`, and `--people` for the command line.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
   the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
   when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files

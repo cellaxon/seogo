@@ -60,7 +60,7 @@ ends and bundle targets name a known type (or the memory, resource or wiki node 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `utc_offset_hours` | integer | `0` | Time zone used for "today" (e.g. `no_future` event checks). |
+| `utc_offset_hours` | integer | `0` | Hours from UTC, for "today" (e.g. `no_future` event checks) and the times in the wiki log. `seogo init` writes 0, which is UTC: in Korea set 9. |
 | `exclude` | array of strings | `[".git", "target", "node_modules"]` | Directory names never walked. Setting it replaces the default list. |
 | `secret_patterns` | array of regexes | `[]` | Extra regexes for text that must never be stored in memory entries or wiki pages (e.g. the word for "password" in your language). Built-in patterns cover common keys and tokens. |
 | `secret_builtin` | bool | `true` | Use the built-in patterns: GitHub, GitLab, `sk-`, Slack, Google and AWS keys, private keys, JWTs, bearer tokens, `password: <6+ characters>` and card numbers that pass the Luhn check. The error names the pattern and the character where it matched. Set `false` only if they refuse text you need to store; `secret_patterns` still apply. |
@@ -139,6 +139,15 @@ The node id and `heading` field are the heading text; `level` is the heading lev
 |---|---|---|---|
 | `path` | string | required | The Markdown file. |
 | `levels` | array of integers | `[2]` | Heading levels that start a section. |
+| `not_in_bundles` | array of strings | `[]` | Sections with an anchor that no bundle shows on purpose, by id (see below). seogo 0.3.1 and earlier refuse it: add it when every PC is upgraded. |
+
+When bundles show sections of the type (`rules`, `rules_on_demand` of a bundle with `wrap`), `seogo check` and
+`seogo doctor` warn about each section with an anchor (`{#id}`) in its files that no bundle has there: a room prepared with
+seogo does not get it (`unlisted_rules` in the JSON). It is never an error. A section inside a shown one is shown with it, and
+the sections seogo writes into `AGENTS.md` are not named. One bundle is enough: whether a certain room gets a rule is in
+`seogo bundle <name> <room> --size`.
+Add the section to a bundle, or name it in `not_in_bundles`. A name there that fits no section, or one that a bundle
+shows, is a warning too.
 
 **`kind = "events"`**: an append-only JSONL event log, replayed in (effective date, recorded
 time, event id, line) order so that lines merged from several PCs give the same result
@@ -291,7 +300,7 @@ docs and memories.
 | `members_type` | string | none | Member type for `members_ids`. |
 | `self_member` | bool | `false` | The target itself is a member. |
 | `member_where` | filter | none | Filter applied to members. |
-| `pick` | bool | `false` | Members must be named by the caller (`people`); otherwise only the target doc and `pick_docs` are returned. |
+| `pick` | bool | `false` | Members must be named by the caller (`ids`; `--people` on the command line); otherwise only the target doc and `pick_docs` are returned. |
 | `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode (e.g. a generated index). |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
 | `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
@@ -504,7 +513,7 @@ names = { scene = "scenes" }
 | `page_dir` | string | none | Folder for new pages (`<slug>.md`). None: pages cannot be created. |
 | `raw_dir` | string | none | Folder for ingested raw sources. None: ingest is disabled. |
 | `index` | string | none | Generated index page. |
-| `log` | string | none | Append-only log page. |
+| `log` | string | none | Append-only log page. seogo adds a line per write: `- 2026-01-02 08:19 update [Title](path) (who)`. It is for people, and its form can change: programs read the audit log. After a `seogo sync` the lines need not be in order of time. |
 | `read_only` | bool | `true` | Wiki writes need `false` here and `[write] enabled = true`. |
 | `stale_days` | integer | `365` | Pages older than this (frontmatter `updated`, else file time) are reported as stale. |
 | `node_type` | string | `"page"` | Type name of page nodes. |
