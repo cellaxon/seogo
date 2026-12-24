@@ -303,6 +303,74 @@ fn init_asks_about_personal_details() {
     assert!(!out.contains("made-up people") && rule(d.path()).contains("Make nothing up"), "{out}");
 }
 
+/// The world the people live in can be anything. What the user said is kept as
+/// it is, in memories; the code knows no kind of world.
+#[test]
+fn init_asks_about_the_world() {
+    let some = |s: &str| Some(s.to_string());
+    let kept = |root: &Path, owner: &str| -> Vec<String> {
+        let ws = Workspace::open(root, None).unwrap();
+        let v = tools::check(&ws).unwrap();
+        assert_eq!((&v["ok"], &v["warnings"]), (&true.into(), &serde_json::json!([])), "{v}");
+        let v = tools::memory_list(&ws, Some(owner), &seogo::memory::ListFilter::default()).unwrap();
+        let mut texts: Vec<String> = v["items"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
+        texts.sort();
+        texts
+    };
+    let name = |root: &Path| {
+        let ws = Workspace::open(root, None).unwrap();
+        let s = tools::snap(&ws).unwrap();
+        s.graph.nodes.iter().find(|n| n.ty == "world" && n.id == "world").unwrap().fields["name"].as_str().unwrap().to_string()
+    };
+    let worlds = [
+        ["a small bakery", "Corner \"Crumb\" Bakery", "It is in Harbour Street. Closed on Mondays.", "the owner, Sora"],
+        ["a country of floating islands", "The Drift \\ 'Nine Isles'", "Nobody has seen the ground.", "a traveller, Sora"],
+    ];
+    for lang in seogo::starter::languages() {
+        for [kind, called, facts, user] in worlds {
+            // typed, and the same as options
+            let d = tempfile::tempdir().unwrap();
+            let out = init_with_options(d.path(), &starter(lang), &format!("{kind}\n{called}\n{facts}\n{user}\n")).unwrap();
+            assert!(out.contains("3 memories"), "{out}");
+            let e = tempfile::tempdir().unwrap();
+            let o = server::InitOptions { world: some(kind), world_name: some(called), world_facts: some(facts), user: some(user), ..starter(lang) };
+            init_with_options(e.path(), &o, "").unwrap();
+            let mut both = vec![kind.to_string(), facts.to_string()];
+            both.sort();
+            for root in [d.path(), e.path()] {
+                assert_eq!((name(root).as_str(), kept(root, "world"), kept(root, "user")), (called, both.clone(), vec![user.to_string()]));
+            }
+        }
+        // Enter everywhere: no name and no facts are asked for, nothing is written down
+        let d = tempfile::tempdir().unwrap();
+        let out = init_with_options(d.path(), &starter(lang), "\n\n").unwrap();
+        assert!(!out.contains("memories)") && kept(d.path(), "world").is_empty() && !name(d.path()).is_empty(), "{out}");
+        // only who the user is
+        let d = tempfile::tempdir().unwrap();
+        init_with_options(d.path(), &starter(lang), "\nSora\n").unwrap();
+        assert_eq!((kept(d.path(), "world").len(), kept(d.path(), "user")), (0, vec!["Sora".to_string()]));
+        // a name that is also the id of the other part
+        let d = tempfile::tempdir().unwrap();
+        init_with_options(d.path(), &starter(lang), "a school\nuser\n\nSora\n").unwrap();
+        assert_eq!((kept(d.path(), "world"), kept(d.path(), "user")), (vec!["a school".to_string()], vec!["Sora".to_string()]));
+        // nobody answers
+        let d = tempfile::tempdir().unwrap();
+        init_with_options(d.path(), &starter(lang), "").unwrap();
+        assert!(kept(d.path(), "user").is_empty());
+    }
+    // where nothing can be written down it is not asked, and an option is refused
+    let closed = server::InitOptions { access: some("read-only"), personal: None, ..starter("en") };
+    let d = tempfile::tempdir().unwrap();
+    let e = init_with_options(d.path(), &server::InitOptions { user: some("Sora"), ..closed.clone() }, "").unwrap_err();
+    assert!(e.contains("--user") && files(d.path()).is_empty(), "{e}");
+    let out = init_with_options(d.path(), &closed, "").unwrap();
+    assert!(!out.contains("What world"), "{out}");
+    let d = tempfile::tempdir().unwrap();
+    let e =
+        init_with_options(d.path(), &server::InitOptions { starter: some("no"), personal: None, world: some("a school"), ..starter("en") }, "").unwrap_err();
+    assert!(e.contains("--world") && files(d.path()).is_empty(), "{e}");
+}
+
 /// A folder with people of its own gets nobody, and says why; an option that
 /// asks for somebody is refused there, and nothing is written.
 #[test]

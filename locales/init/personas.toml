@@ -147,6 +147,22 @@ field = "heading"
 doc = "RULE.md"
 pattern = '^## (.+)$'
 
+# ---------------------------------------------------------------- the world
+
+# The world is the background everybody shares: what the user said about where these people live,
+# and about the user. Each line of `records` is one part of it; add, rename or remove them.
+# What is known about each is in its memories.
+[[types]]
+name = "world"
+label = "{name}"
+aliases = ["name"]
+[[types.sources]]
+kind = "inline"
+records = [
+  { id = "world", name = @WORLD@ },
+  { id = "user", name = "@USER@" },
+]
+
 # ---------------------------------------------------------------- bundles
 
 # What an agent gets to prepare a room: context_bundle(name="session", id=<room>).

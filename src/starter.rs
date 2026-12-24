@@ -82,11 +82,43 @@ struct Names {
     voice_line: String,
     notes: String,
     personal: String,
+    world: String,
+    world_name: String,
+    world_facts: String,
+    you: String,
+    world_default: String,
+    user_default: String,
 }
 
 /// What people do when they are asked something about themselves that is not
 /// written down: decide and remember it, ask the user, or say so.
 pub const PERSONAL: [&str; 3] = ["invent", "ask", "unknown"];
+
+/// What the user says about the world the people live in (the background
+/// everybody shares) and about themselves. An empty answer is not written down.
+#[derive(Default, Clone)]
+pub struct World {
+    pub kind: String,
+    pub name: String,
+    pub facts: String,
+    pub user: String,
+}
+
+impl World {
+    /// What is written down, each with the id of its owner.
+    pub fn memories(&self) -> Vec<(&'static str, &str)> {
+        let all = [("world", &self.kind), ("world", &self.facts), ("user", &self.user)];
+        all.into_iter().map(|(owner, text)| (owner, text.trim())).filter(|(_, text)| !text.is_empty()).collect()
+    }
+}
+
+/// The questions about [`World`], in its order.
+pub struct WorldQuestions<'a> {
+    pub kind: &'a str,
+    pub name: &'a str,
+    pub facts: &'a str,
+    pub user: &'a str,
+}
 
 /// The first person and what comes with them, in one language.
 pub struct Starter {
@@ -94,6 +126,7 @@ pub struct Starter {
     names: Names,
     /// One of [`PERSONAL`].
     pub personal: &'static str,
+    pub world: World,
 }
 
 pub fn languages() -> impl Iterator<Item = &'static str> {
@@ -130,7 +163,7 @@ impl Starter {
             .find(|t| t.code == language)
             .ok_or_else(|| format!("unknown language {language} (known: {})", languages().collect::<Vec<_>>().join(", ")))?;
         let names = toml::from_str(texts.names).map_err(|e| format!("locales/init/{language}/names.toml: {e}"))?;
-        Ok(Starter { texts, names, personal: "unknown" })
+        Ok(Starter { texts, names, personal: "unknown", world: World::default() })
     }
 
     pub fn name(&self) -> &str {
@@ -142,10 +175,24 @@ impl Starter {
         self.names.personal.trim()
     }
 
+    /// The questions about the world.
+    pub fn world_questions(&self) -> WorldQuestions<'_> {
+        let n = &self.names;
+        WorldQuestions { kind: n.world.trim(), name: &n.world_name, facts: &n.world_facts, user: &n.you }
+    }
+
     /// The types, relations and bundles for `seogo.toml`.
     pub fn config(&self) -> String {
         let n = &self.names;
-        CONFIG.replace("@LANGUAGE@", &n.language_line).replace("@VOICE@", &n.voice_line).replace("@NOTES@", &n.notes)
+        // last: the name is what somebody typed, in quotes that fit it
+        let world = Some(self.world.name.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|w| !w.is_empty());
+        let world = toml::Value::from(world.unwrap_or_else(|| n.world_default.clone())).to_string();
+        CONFIG
+            .replace("@LANGUAGE@", &n.language_line)
+            .replace("@VOICE@", &n.voice_line)
+            .replace("@NOTES@", &n.notes)
+            .replace("@USER@", &n.user_default)
+            .replace("@WORLD@", &world)
     }
 
     /// Every file, with its path in the workspace.

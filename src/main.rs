@@ -260,6 +260,18 @@ enum Cmd {
         /// not know. For real people: unknown.
         #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::PERSONAL))]
         personal: Option<String>,
+        /// What world the people live in, e.g. "a small bakery": the background everybody shares ("" = later).
+        #[arg(long)]
+        world: Option<String>,
+        /// The name of that world.
+        #[arg(long)]
+        world_name: Option<String>,
+        /// What everybody must know about that world.
+        #[arg(long)]
+        world_facts: Option<String>,
+        /// Who you are in that world and what people call you.
+        #[arg(long)]
+        user: Option<String>,
         /// Rooms that may write, comma-separated ("" = none); each needs its token.
         #[arg(long)]
         rooms: Option<String>,
@@ -781,9 +793,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
-        Cmd::Init { preset, starter, lang, access, personal, rooms, confirm, memory, port } => {
+        Cmd::Init { preset, starter, lang, access, personal, world, world_name, world_facts, user, rooms, confirm, memory, port } => {
             let port = port.map(|p| p.to_string());
-            server::init_interactive(&root_of(&ws_arg), &server::InitOptions { preset, starter, lang, access, personal, rooms, confirm, memory, port })?;
+            server::init_interactive(
+                &root_of(&ws_arg),
+                &server::InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, rooms, confirm, memory, port },
+            )?;
             Ok(0)
         }
         Cmd::Service { action } => {

@@ -17,3 +17,13 @@ You ask a person something about themselves that is not written down (where they
   ask     : ask you before anything is decided
   unknown : say that they do not know
 Are your people real? Then choose unknown: nothing about a real person may be made up."""
+# asked by `seogo init`, each may be left empty; the answers are written down as they are
+world = """
+What world do your people live in? The world is the background everybody shares.
+e.g. a small bakery, a primary school, a family by the sea, a country of floating islands. Enter: later."""
+world_name = "What is it called?"
+world_facts = "What must everybody know about it, in one line?"
+you = "Who are you in it, and what should they call you? e.g. the owner, Sora"
+# the names in the configuration until there is an answer
+world_default = "World"
+user_default = "User"

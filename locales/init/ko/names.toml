@@ -17,3 +17,13 @@ personal = """
   ask     : 정하기 전에 나에게 물어봅니다
   unknown : 모른다고 말합니다
 실제 사람이라면 unknown을 고르세요. 실제 사람에 관한 것은 지어내면 안 됩니다."""
+# asked by `seogo init`, each may be left empty; the answers are written down as they are
+world = """
+인물들이 사는 세계가 무엇인가요? 세계관은 모든 인물이 함께 아는 배경입니다.
+예: 작은 빵집, 초등학교, 바닷가 마을의 가족, 하늘에 뜬 섬나라. Enter를 누르면 나중에 정합니다."""
+world_name = "그 세계의 이름은 무엇인가요?"
+world_facts = "모두가 꼭 알아야 할 것은 무엇인가요? (한 줄에)"
+you = "그 세계에서 당신은 누구이고, 뭐라고 부르면 될까요? 예: 대표, 소라 님"
+# the names in the configuration until there is an answer
+world_default = "세계관"
+user_default = "사용자"
