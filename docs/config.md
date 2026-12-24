@@ -795,18 +795,18 @@ names = { scene = "scenes" }
 | `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
 | `local_only` | bool | `false` | Files may live outside git. (Parsed; currently informational.) |
-| `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file whose name is taken gets a number (`face-2.png`). |
-| `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. |
-| `owner_fields` | array of strings | `[]` | Fields of the owner that `resource_list` shows and `where` takes, e.g. the name. |
+| `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
+| `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. A name cannot begin with `_`, and none that seogo writes itself (`id`, `path`, `kind`, `status` ...); what seogo adds later begins with `_`. |
+| `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
 
 `resource_list` with `kind` and `where` or `pick` finds files of that kind, or some at random, as it does in a catalog. `where`
 takes `path`, `owner`, `id`, `description`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
 that the fields do have. So the registry is the list of photos, and no script has to keep one.
 
 **Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
-(`media/photos/ada/*cafe*`), for kinds with `mode = "link"`. With `from` = the name of a catalog it takes the files that catalog
+(`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog
 lists, with their owners and those of their values that the kind has in `fields`. The files stay where they are. One call
-registers up to 500 files in one write and reads for at most 20 seconds; `left` says how many remain, and the same call again goes
+registers up to 500 files in one write and, when a server does it, reads for at most 20 seconds; `left` says how many remain, and the same call again goes
 on with them. Left out, with the reason and their number in `skipped`: files that are registered or were archived, a second
 file with the same content, links, hidden files and protected paths. `dry_run` shows all this first.
 

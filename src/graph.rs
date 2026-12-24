@@ -111,6 +111,10 @@ pub struct Graph {
     pub unread: Vec<(String, usize)>,
     /// A note for nodes involved in a duplicate id, shown when they are read.
     pub notes: HashMap<usize, String>,
+    /// (date, recorded) of the last line of each registered file.
+    pub(crate) resource_times: HashMap<String, (String, String)>,
+    /// Registered files that only count as archived ([`one_of_each`]).
+    pub(crate) set_aside: HashSet<String>,
 }
 
 pub enum Lookup {
@@ -336,6 +340,8 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
         let o = &o;
         let id = o.get("id").map(value_str).unwrap_or_default();
         let op = o.get("op").map(value_str).unwrap_or_default();
+        let time = (date.clone(), recorded.clone());
+        g.resource_times.entry(id.clone()).and_modify(|t| *t = time.clone().max(t.clone())).or_insert(time);
         match op.as_str() {
             "register" => {
                 if map.contains_key(&id) {
@@ -366,7 +372,7 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
             other => skip!(format!("{}:{}: unknown op {other}", r.registry, n + 1)),
         }
     }
-    one_of_each(r, &mut map, &active, &mut g.warnings);
+    one_of_each(r, &mut map, &active, g);
     for id in order {
         let mut f = map.remove(&id).unwrap();
         f.remove("id");
@@ -381,12 +387,7 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
 /// one have both after a merge: the one chosen last counts, and at the same
 /// time the one with the greater id. The place of the lines says nothing, so
 /// every PC has the same one.
-fn one_of_each(
-    r: &crate::config::ResourcesConfig,
-    map: &mut HashMap<String, Map<String, Value>>,
-    active: &HashMap<String, (String, String)>,
-    warnings: &mut Vec<String>,
-) {
+fn one_of_each(r: &crate::config::ResourcesConfig, map: &mut HashMap<String, Map<String, Value>>, active: &HashMap<String, (String, String)>, g: &mut Graph) {
     const NAMED: usize = 5;
     let mut left = Vec::new();
     for kind in r.kinds.iter().filter(|k| k.single) {
@@ -404,13 +405,14 @@ fn one_of_each(
                 let Some(f) = map.get_mut(&id) else { continue };
                 f.insert("status".into(), Value::String("archived".into()));
                 f.insert("reason".into(), Value::String(format!("{last} was chosen later")));
+                g.set_aside.insert(id.clone());
                 left.push(format!("{id} ({}; {last} was chosen later)", kind.name));
             }
         }
     }
     if !left.is_empty() {
         let more = if left.len() > NAMED { format!(" and {} more", left.len() - NAMED) } else { String::new() };
-        warnings.push(format!(
+        g.warnings.push(format!(
             "{}: an owner has one file of a kind with `single`, so these count as archived: {}{more}. `resource_delete` with the id writes that down",
             r.registry,
             left[..left.len().min(NAMED)].join(", ")

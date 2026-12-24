@@ -275,7 +275,9 @@ pub struct ResourceKind {
 }
 
 impl ResourceKind {
-    /// What the registry itself says of a file.
+    /// What the registry itself says of a file. The values of `fields` lie next
+    /// to these, so a name that seogo adds later begins with `_`, which no field
+    /// may: it can never be one that somebody uses already.
     pub const OWN: &[&str] = &[
         "id",
         "op",
@@ -308,6 +310,9 @@ impl ResourceKind {
             if !seen.insert(f) {
                 return Err(format!("{what} is named twice in fields and owner_fields"));
             }
+        }
+        if self.single && self.mode == "copy" && !self.store.as_ref().is_some_and(|s| s.contains("{file}")) {
+            return Err(format!("resources.kinds {:?}: with `single` the `store` needs {{file}}, so that every file gets a name of its own", self.name));
         }
         Ok(())
     }

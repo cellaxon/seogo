@@ -46,7 +46,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `fields` (e.g. the scene), and `where` and `pick` of `resource_list` work for registered files too, not only for catalogs.
 - `single = true` for a kind of which a person has one, e.g. the portrait: a new one archives the one before in the same write.
   `resource_update` with `status = "active"` brings an archived file back.
-- `resource_register` takes a folder or a pattern as `path`, and with `from` the files of a catalog: up to 500 files in one
+- `resource_register` takes a folder or a pattern as `path`, and with `catalog` the files of a catalog: up to 500 files in one
   write. `resource_update` takes `ids` for the same change of many files.
 - **`node_get` says how many files a node has** (`resources`: a number for each kind) and does not list their ids under
   `relations` any more: with 5,000 photos the answer had 200 KB. Change to make: where the ids are needed, call `resource_list`
