@@ -8,7 +8,9 @@ use std::time::Duration;
 fn init_generates_valid_configs() {
     for (preset, access, rooms) in [("notes", "read-only", ""), ("personas", "memory", ""), ("personas", "full", "Ops, HR"), ("wiki", "full", "")] {
         let d = tempfile::tempdir().unwrap();
-        let mut answers = format!("{preset}\n{access}\n");
+        // for people: the language, and no first person (tests/first_use.rs has one)
+        let person = if preset == "personas" { "en\nno\n" } else { "" };
+        let mut answers = format!("{preset}\n{person}{access}\n");
         if access == "full" {
             answers.push_str(&format!("{rooms}\nyes\n"));
         }
@@ -377,7 +379,7 @@ fn init_full_access_without_rooms_can_write() {
     }
     // with rooms, the default role only adds memories
     let d = tempfile::tempdir().unwrap();
-    let mut input = std::io::Cursor::new(b"personas\nfull\nHR\nyes\nmarkdown\n47998\n".to_vec());
+    let mut input = std::io::Cursor::new(b"personas\nen\nno\nfull\nHR\nyes\nmarkdown\n47998\n".to_vec());
     let p = server::init_with(d.path(), &mut input, &mut Vec::new()).unwrap();
     let cfg = seogo::config::Config::load(&p).unwrap();
     assert_eq!(cfg.permissions.default_role, "member");

@@ -40,6 +40,9 @@ pub struct Plan {
     /// would also leave out other text of the same minute, and only until that
     /// minute is over.
     timed: std::collections::BTreeMap<String, (Vec<u8>, String)>,
+    /// (type, id) of who leaves with this write: somebody else must keep the
+    /// workspace by the time it is written.
+    pub(crate) leaving: Option<(String, String)>,
 }
 
 pub struct Context<'a> {
@@ -135,8 +138,15 @@ pub fn protected(rel: &str, extra: &[String]) -> Option<String> {
     {
         return Some(first.clone());
     }
+    listed(rel, extra)
+}
+
+/// The path of `extra` that this file is, or is in.
+pub(crate) fn listed(rel: &str, extra: &[String]) -> Option<String> {
+    let segments = |p: &str| -> Vec<String> { p.replace('\\', "/").split('/').filter(|s| !s.is_empty() && *s != ".").map(|s| s.to_lowercase()).collect() };
+    let parts = segments(rel);
     for e in extra {
-        let seg: Vec<String> = e.replace('\\', "/").split('/').filter(|s| !s.is_empty() && *s != ".").map(|s| s.to_lowercase()).collect();
+        let seg = segments(e);
         if !seg.is_empty() && parts.starts_with(&seg) {
             return Some(e.clone());
         }
@@ -304,6 +314,34 @@ impl Plan {
             text = text.replace(v.as_str(), "\u{1}");
         }
         text.into_bytes()
+    }
+
+    /// Replace the config file with this plan's only change, while the caller
+    /// holds the write lock ([`crate::keeper`]). One rename, so it needs no
+    /// journal. The audit entry comes first, as in [`Plan::apply_locked`].
+    pub(crate) fn replace_config(&self, ws: &crate::store::Workspace, audit_log: &str, o: &crate::write::Opts, targets: &[String]) -> Result<(), String> {
+        let [FileChange { rel, before: Some(before), after: Some(after) }] = self.files.as_slice() else {
+            return Err("a change of the config is one file".into());
+        };
+        let path = safe_path(&ws.root, rel)?;
+        if path != ws.config_path {
+            return Err(format!("{rel} is not the config"));
+        }
+        let stamp = unique_stamp();
+        let files = json!([{"path": rel, "before": sha256(before), "after": sha256(after)}]);
+        let c = o.caller;
+        append_audit(
+            &ws.root,
+            audit_log,
+            &json!({"time": util::now_rfc3339(), "txn": stamp, "actor": c.actor, "room": c.room, "tool": o.tool, "targets": targets, "files": files}),
+        )?;
+        util::replace_file(&path, after).map_err(|e| {
+            let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": true, "recovered": false});
+            match append_audit(&ws.root, audit_log, &note) {
+                Ok(()) => e,
+                Err(a) => format!("{e}; {a}"),
+            }
+        })
     }
 
     pub fn preview(&self) -> Value {

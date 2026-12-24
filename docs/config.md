@@ -612,7 +612,26 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
   `seogo doctor` asks for `types`, or for `enabled = false`.
 - When seogo found the types by itself, `seogo doctor` names them. Are they not people you want to hear from (staff records,
   products with memories)? Set `enabled = false`.
-- `seogo init` writes `types` for a workspace of personas.
+- `seogo init` writes `types` for a workspace of personas. In a folder without people it also puts in a first person (Seorangi,
+  a librarian cat), a first room and its rules, as plain files that are yours to change or delete: `people.jsonl` and `people/`,
+  `rooms.jsonl` and `rooms/`, `rules/` (`common` and `personal` for every room; `work`, `records` and `talk` for the rooms that name them),
+  `templates/` for new people and rooms, and `resources.jsonl` with the picture. This person is the first
+  [keeper](#the-keeper). No later version writes these files again.
+- `rules/personal` is the answer to one question of `seogo init` (`--personal`): what people do when they are asked something about
+  themselves that is not written down. `invent`: they decide on something that fits their profile, answer, and keep it as a memory
+  with the tag `personal`, without saying so. `ask`: they ask you first. `unknown`: they say that they do not know. `invent` is for
+  made-up people and needs memories that can be written; for real people take `unknown`. Change the text of the rule to change it;
+  for single rooms only, take it out of `rules` of the bundle "session" and name it in `rules` of these rooms. With
+  `[memory] allowed_tags`, put `personal` in that list. A folder that had people before gets the rule by hand: a rule like the others,
+  named in `rules` of the bundle for a room.
+- In a folder where nothing can be written down (`--access read-only`) `rules/personal` and `rules/records` say so instead. When you
+  turn writing on later, replace both texts: `seogo guide personal` has those of the first, and for the second write what is worth
+  keeping.
+- The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
+  you close the first room, set it for another one (`node_update`).
+- Every question of `seogo init` has an option (`seogo init --help`), e.g.
+  `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
+  proposed answer, but writing stays off unless `--access` turns it on.
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
   version ([compatibility.md](compatibility.md#mixed-versions)), and raise `min_seogo` with it. Without the table nothing
   changes for them.
@@ -643,6 +662,13 @@ docs = ["PROFILE.md"]
 - While nobody is chosen, or the person has left or is resting, the card names the one who leads the room (`lead_from`,
   `lead_where`). `seogo doctor` says so.
 - It gives no right to write: that is a matter of [roles](#permissions).
+- The tool `workspace_keeper` hands the job over. It changes only this value in `seogo.toml` and keeps comments and order; when it
+  cannot be sure of that, it writes nothing and says which line to change by hand. The new keeper must work now.
+  `seogo commit` takes this change also when `[commit] paths` does not list the file, so that the other PCs get it.
+- The tool needs a role with the group `workspace`, and is not listed when no role has it. In a workspace with
+  `[[permissions.rooms]]` it always needs the token of such a room, whatever `default_role` may do.
+- The keeper cannot be ended (`node_end`) before somebody else took over. `node_suspend` works, and its answer says that nobody
+  keeps the workspace then.
 
 ### `[memory]`
 
@@ -682,7 +708,7 @@ docs = ["PROFILE.md"]
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries (under a lock next to the file). A path inside the workspace is refused when the config loads, and a file that does not parse or holds a value that is not a token is never rewritten. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:
@@ -690,7 +716,7 @@ docs = ["PROFILE.md"]
 | key | type | default | meaning |
 |---|---|---|---|
 | `name` | string | required | Role name. |
-| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`. |
+| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`, `workspace` (only [`workspace_keeper`](#the-keeper)). |
 | `types` | array of strings | `[]` (all) | Node types this role may write with persona tools. |
 
 `[[permissions.rooms]]`:
@@ -922,7 +948,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. |
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
 | `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
 | `schedule` | table | none | Daily commit run by the HTTP server (below). |
 
@@ -1241,7 +1267,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
-| `SEOGO_LANG` | `seogo summary`, `seogo guide` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). |
+| `SEOGO_LANG` | `seogo summary`, `seogo guide`, `seogo init` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). For `init` the proposed language of the first person; without it that of the PC. |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |
