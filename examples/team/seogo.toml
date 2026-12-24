@@ -123,6 +123,16 @@ name = "rule"
 kind = "sections"
 path = "RULES.md"
 
+# The world: the background everybody shares. Its facts are memories of these two; the
+# section "World" of RULES.md says when to read and write them. The names and the
+# items are yours: a company, a school, a village you made up.
+[[types]]
+name = "world"
+label = "{name}"
+[[types.sources]]
+kind = "inline"
+records = [{ id = "world", name = "Paper Kite, a studio that makes kites" }, { id = "user", name = "The user" }]
+
 # Active people belong to the room of their team.
 [[relations]]
 kind = "field"
@@ -174,7 +184,7 @@ target = "room"
 wrap = "room"
 warn_bytes = 40000              # `seogo check` warns when a room's text grows past this
 [[bundles.cases]]
-rules = ["Room etiquette", "Memory"]
+rules = ["Room etiquette", "Memory", "world"]
 # Only named in the text, with the call that reads them (`seogo bundle session --size` shows what it saves).
 rules_on_demand = [{ name = "Photos", about = "Before you use or change a photo of a person." }]
 
@@ -184,7 +194,7 @@ rules_on_demand = [{ name = "Photos", about = "Before you use or change a photo 
 backend = "markdown"
 path = "memories"
 read_only = false
-owner_types = ["person"]
+owner_types = ["person", "world"]
 allowed_tags = ["history", "decisions", "episodes"]
 
 # ---------------------------------------------------------------- writes

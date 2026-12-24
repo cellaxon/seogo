@@ -46,6 +46,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
   `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
 
+### A world that everybody shares
+
+- [config.md](docs/config.md#a-world) shows how the people of a workspace share a background: a company, a school or a village you
+  made up, and who the user is there. Its facts are memories, and a rule says when to read and write them, so an agent that makes
+  up where somebody lives looks first. No new setting and no new tool; `examples/team` has one.
+
 ### Agents answer as the people of the workspace
 
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
