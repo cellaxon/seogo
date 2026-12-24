@@ -33,8 +33,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
   prepare the room with `context_bundle` first. Before, an agent whose first message was a question or a check often did only
-  that. `workspace_ping`, `workspace_check` and `workspace_types` say the same under `prepare`. No setting is needed: people are the bundle members
-  that own memories. `[persona]` in `seogo.toml` names other types, replaces the rule or turns it off. See
+  that. `workspace_ping`, `workspace_check` and `workspace_types` say the same under `prepare`. No setting is needed:
+  people are the bundle members that own memories. `[persona]` in `seogo.toml` names other types, replaces the rule or turns it off. See
   [config.md](docs/config.md#persona).
 - `seogo doctor` asks for `[persona]` when bundles have members and it cannot tell whether they are people. `seogo check` and
   `seogo doctor` warn when the server instructions are longer than some clients show.
@@ -56,6 +56,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   files stays, and seogo adds none for it. Update seogo on all PCs: 0.3.1 and older leave the block alone and merge by it
   too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
   and a log line can be there twice. Two equal log lines of two PCs become one.
+
+### The wiki log says when and who
+
+- A new line in the wiki log has the time and the name of who wrote: `- 2026-01-02 08:19 update [Title](path) (who)`. The time
+  follows `settings.utc_offset_hours`. That is 0 (UTC) unless you set it: in Korea set 9. Without a name there are no
+  parentheses, and a name longer than 60 characters is cut. A line of a move has the name in the same place and no longer the
+  room; the audit log has it, and whole names. Lines that are there stay as they are. After a `seogo sync` the lines need not be
+  in order of time. The log is for people and its form can change; programs read the audit log.
+- `wiki_lint` does not take lines of the log for claims.
 
 ### A summary for people
 
@@ -83,7 +92,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `ids=[...]`, and `--people` for the command line.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
   the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
-  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section.
+  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files
+  that already have such a `sha` are safe too: seogo replaces a section only when its text is one that an earlier seogo
+  shipped. A section from a newer seogo is left alone.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.

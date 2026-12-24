@@ -530,8 +530,10 @@ fn wiki_new(ws: &Workspace, slug: &str) {
     seogo::wiki::page_create(ws, slug, "One.", Some(slug), &wiki_opts(&common::hr())).unwrap();
 }
 
+/// Each PC has another person, so their log lines are never equal.
 fn wiki_edit(ws: &Workspace, slug: &str, text: &str) {
-    seogo::wiki::page_update(ws, slug, &format!("# {slug}\n\n{text}\n"), &wiki_opts(&common::hr())).unwrap();
+    let who = seogo::perms::Caller { actor: if ws.root.ends_with("b") { "B" } else { "A" }.into(), ..common::hr() };
+    seogo::wiki::page_update(ws, slug, &format!("# {slug}\n\n{text}\n"), &wiki_opts(&who)).unwrap();
 }
 
 fn wiki_move(ws: &Workspace, slug: &str) {
@@ -615,7 +617,7 @@ fn wiki_rounds(autocrlf: &str) {
     round(a, &wb);
     index_is_right(a);
     assert_eq!((logged(" create ["), logged(" update ["), logged(" move ["), logged(" archive [")), (14, 2, 3, 1));
-    // the same page changed on both PCs, in other paragraphs: two equal lines are one
+    // the same page changed on both PCs, in other paragraphs
     let paragraphs = |x: &str, y: &str| format!("{x}\n\nTwo.\n\nThree.\n\nFour.\n\n{y}");
     wiki_edit(a, "m-seed", &paragraphs("One.", "Five."));
     round(a, &wb);
@@ -623,7 +625,8 @@ fn wiki_rounds(autocrlf: &str) {
     wiki_edit(&wb, "m-seed", &paragraphs("One.", "By B."));
     round(a, &wb);
     assert!(text_at(a, "wiki/pages/m-seed.md").contains(&paragraphs("By A.", "By B.")));
-    assert_eq!(logged(" update [m-seed]"), 2);
+    // (A's own two lines can be equal, but they are in one log)
+    assert_eq!((logged(" update [m-seed](pages/m-seed.md) (A)"), logged(" update [m-seed](pages/m-seed.md) (B)")), (2, 1));
     // the last line of the log gets another link, and the other PC adds one
     wiki_new(a, "last");
     round(a, &wb);
