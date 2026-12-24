@@ -998,7 +998,7 @@ pub fn doctor(ws: &Workspace) -> Value {
     if let Ok(s) = ws.snapshot()
         && let Some(w) = crate::persona::no_basics(&s.cfg, &s.graph)
     {
-        items.push(item("persona basics", "warn", w));
+        items.push(item("persona basics", "info", w));
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
     items.push(watch_item(&cfg));
