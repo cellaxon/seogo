@@ -206,7 +206,8 @@ Written values are always one line, without control characters or `|`. A list ha
 gives all of them: it replaces the list that was there, and `[]` empties it. A relation of the kind `field` follows each
 item, and a filter with `eq` or `in` matches when one item does. A list cannot be part of `folder`.
 
-- The answer of a write and of its dry run says under `lists` what is `added` and `removed` and what was there `before`.
+- The answer of `node_update` and `node_restore`, and of their dry run, says under `lists` what is `added` and `removed` and what was there `before`,
+  also when `null` takes the whole list away.
   `workspace_types` names the list fields of a type under `lists`.
 - Two PCs that both change the same list before a sync: the list of the later line in the log counts, and what the other PC
   added is gone without a conflict. Look at the list after the sync and write it again.

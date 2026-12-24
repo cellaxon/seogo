@@ -368,6 +368,18 @@ fn a_list_field_is_checked_item_by_item() {
     let person = v["types"].as_array().unwrap().iter().find(|t| t["name"] == "person").unwrap();
     assert_eq!(person["lists"], json!(["rooms"]), "{person}");
     assert_eq!(visits(), [false, true]);
+    // null takes all of them away, and says so too
+    let gone = json!({"rooms": {"added": [], "removed": ["02"], "before": ["02"]}});
+    let dry = write::Opts { dry_run: true, ..opts(&c, "node_update") };
+    let r = write::node_update(&fx.ws, "0003", None, obj(json!({"rooms": null})), Map::new(), &dry).unwrap();
+    assert_eq!(r["lists"], gone, "{r}");
+    let r = up(json!({"rooms": null})).unwrap();
+    assert_eq!(r["lists"], gone, "{r}");
+    assert_eq!(visits(), [false, false]);
+    assert!(up(json!({"rooms": []})).unwrap().get("lists").is_none(), "nothing was there");
+    // no list, no `lists`
+    assert!(up(json!({"name": null})).unwrap().get("lists").is_none());
+    up(json!({"name": "Cy Young", "rooms": ["02"]})).unwrap();
     up(json!({"rooms": []})).unwrap();
     assert_eq!(visits(), [false, false]);
     // a list has no place in the name of a folder

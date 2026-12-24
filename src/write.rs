@@ -541,7 +541,7 @@ fn lifecycle_once(
                 _ => None,
             };
             check_event_fields(ev, w, &fields)?;
-            lists = list_changes(n, &fields);
+            lists = list_changes(w, n, &fields);
             let mut changed = Map::new();
             for (k, v) in fields {
                 if k == "reason" || n.fields.get(&k) != Some(&v) {
@@ -591,17 +591,23 @@ fn no_secrets(cfg: &Config, fields: &Map<String, Value>, docs: &Map<String, Valu
 }
 
 /// What a write changes in the lists of a node: a list is given whole, so one
-/// that was meant to add something may take something else away.
-fn list_changes(n: &Node, fields: &Map<String, Value>) -> Map<String, Value> {
+/// that was meant to add something may take something else away. `null` takes
+/// all of it away.
+fn list_changes(w: &EventWrite, n: &Node, fields: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
     for (k, v) in fields {
-        let Value::Array(new) = v else { continue };
+        let is_list = w.fields.get(k).is_some_and(|s| s.list);
+        let new: &[Value] = match v {
+            Value::Array(items) => items.as_slice(),
+            Value::Null if is_list => &[],
+            _ => continue,
+        };
         let old = match n.fields.get(k) {
             Some(Value::Array(a)) => a.clone(),
             Some(Value::Null) | None => vec![],
             Some(one) => vec![one.clone()],
         };
-        if &old == new {
+        if old == new {
             continue;
         }
         let without = |a: &[Value], b: &[Value]| a.iter().filter(|x| !b.contains(x)).cloned().collect::<Vec<_>>();
