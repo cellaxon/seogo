@@ -48,6 +48,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   said so. `not_in_bundles` of the `sections` source names the ones left out on purpose. See
   [config.md](docs/config.md#typessources).
 
+### A wiki on two PCs
+
+- Two PCs that both write wiki pages can share them with `seogo sync` without a conflict in the wiki log and index:
+  git keeps the lines of both, and sync then puts right what a merge by lines gets wrong, in a commit of its own
+  (`wiki_commit`). The first sync adds a second block to `.gitattributes` for this. A rule you have there for one of the two
+  files stays, and seogo adds none for it. Update seogo on all PCs: 0.3.1 and older leave the block alone and merge by it
+  too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
+  and a log line can be there twice. Two equal log lines of two PCs become one.
+
 ### A summary for people
 
 - New command `seogo summary`: what each room wrote in the last 24 hours (`--days`, `--date`), new and changed pages, memory
@@ -61,10 +70,20 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   error, the commits, the files left out and whether it pushed. Before, the next commit that worked removed the only note of a
   failure. See [server-outage.md](docs/server-outage.md#the-runs-of-commit-and-sync).
 
+### From `seogo init` to a running server
+
+- `seogo init` also writes `.seogo/setup.toml` (port, start at login, the rooms that write, `[agents]`), so that
+  `seogo setup --apply` works right after it. Before, it ended with "no .seogo/setup.toml". One that is there is kept.
+- `seogo setup --apply` starts the server when `autostart` is on and none runs (Windows). Before, it came only with the next
+  login, and an agent connected until then found no server. A port that another program has is named.
+
 ### Fixed
 
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
+- `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
+  the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
+  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.
