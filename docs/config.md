@@ -42,6 +42,7 @@ schema_version = 1
 | `relations` | array of tables | `[]` | Edges between nodes. |
 | `bundles` | array of tables | `[]` | Context bundles (`context_bundle`, `seogo bundle`). |
 | `memory` | table | none | Memory store. Without it there are no memory tools. |
+| `persona` | table | see below | Which nodes are people, and what agents are told about them. |
 | `maps` | table of tables | `{}` | Lookup tables for templates: `[maps.team]` with `"01" = "Build"` is used as `{map.team[team]}`. |
 | `permissions` | table | see below | Roles, room grants, confirmation gates. |
 | `write` | table | see below | Write tools (off by default). |
@@ -66,7 +67,10 @@ ends and bundle targets name a known type (or the memory, resource or wiki node 
 | `secret_builtin` | bool | `true` | Use the built-in patterns: GitHub, GitLab, `sk-`, Slack, Google and AWS keys, private keys, JWTs, bearer tokens, `password: <6+ characters>` and card numbers that pass the Luhn check. The error names the pattern and the character where it matched. Set `false` only if they refuse text you need to store; `secret_patterns` still apply. |
 | `protected_paths` | array of strings | `[]` | Paths no store (e.g. a memory store, a migration target) may live in, such as folders owned by other tools. |
 | `snippet_chars` | integer | `240` | Maximum characters of a search snippet. |
-| `instructions` | string | `""` | Text appended to the server instructions shown to MCP clients. |
+| `instructions` | string | `""` | Text added to the server instructions shown to MCP clients: after seogo's own text, or, in a workspace with [people](#persona), between the rule about them and seogo's own text. |
+
+Some clients cut the instructions: Claude Code after 4,096 characters, before its version 2.1.296 after 2,048. `seogo check`
+and `seogo doctor` warn when all of them together are longer than 2,048.
 
 ### `[[types]]`
 
@@ -376,6 +380,30 @@ rules_on_demand = [
 - To make only one section of a member doc on demand, move it into a file of its own and list that
   file in the type's `docs`.
 - An older seogo refuses these settings; see [compatibility.md](compatibility.md#mixed-versions).
+
+### `[persona]`
+
+In a workspace with people (personas) an agent should answer as one of them, always: also a short question, a check or a
+report from another agent. seogo tells it so without any setting, in two places:
+
+- a rule at the start of the server instructions, which names the bundle to prepare a room with;
+- `prepare` in the answers of `workspace_ping` and `workspace_types`, for an agent that calls these first. `workspace_types`
+  also names the `rooms`.
+
+The rule leaves out texts an agent writes to other agents, and agents that were given only a coding task.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `enabled` | bool | `true` | `false`: agents are told nothing about people. |
+| `types` | array of strings | `[]` | The node types that are people. Empty: the types that are members of a bundle **and** own memories. |
+| `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. |
+
+- Nothing is said while no person is active (for a type with an event log: `active_value`).
+- When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),
+  `seogo doctor` asks for `types`, or for `enabled = false`.
+- `seogo init` writes `types` for a workspace of personas.
+- seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
+  version ([compatibility.md](compatibility.md#mixed-versions)). Without the table nothing changes for them.
 
 ### `[memory]`
 

@@ -266,7 +266,7 @@ pub fn target_json(n: &crate::graph::Node) -> serde_json::Value {
     serde_json::json!({"type": n.ty, "id": n.id, "label": n.label})
 }
 
-fn pick_case<'a>(b: &'a BundleDef, target: &Node) -> Result<&'a CaseDef, String> {
+pub fn pick_case<'a>(b: &'a BundleDef, target: &Node) -> Result<&'a CaseDef, String> {
     for c in &b.cases {
         if target.matches(&Filter::parse(c.when.as_ref())?) {
             return Ok(c);

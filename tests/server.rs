@@ -21,6 +21,7 @@ fn init_generates_valid_configs() {
         let p = server::init_with(d.path(), &mut input, &mut out).unwrap_or_else(|e| panic!("{preset}/{access}: {e}"));
         let cfg = seogo::config::Config::load(&p).unwrap();
         assert_eq!(cfg.server.port, 47999);
+        assert_eq!(cfg.persona.types, if preset == "personas" { vec!["person"] } else { vec![] });
         match access {
             "read-only" => assert!(cfg.memory.is_none() && !cfg.write.enabled),
             "memory" => assert!(!cfg.memory.as_ref().unwrap().read_only && !cfg.write.enabled),
