@@ -260,7 +260,7 @@ pub struct SectionPlan {
     pub status: Status,
     pub have: Option<u32>,
     pub want: Option<u32>,
-    /// Modified sections: the change from the file's text to the template's.
+    /// Outdated and modified sections: the change from the file's text to the template's.
     pub diff: Option<String>,
 }
 
@@ -350,6 +350,7 @@ pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
             continue;
         };
         let now = sha(&cur.body);
+        let change = || Some(crate::txn::line_diff(Some(cur.body.as_bytes()), Some(t.body.as_bytes())).text);
         let (status, diff) = if t.id == VALUES_SECTION {
             (Status::Values, None)
         } else if cur.v > t.v {
@@ -364,9 +365,9 @@ pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
         } else if SHIPPED.contains(&(t.id.as_str(), cur.v, now.as_str())) {
             set_section(&mut doc, t.clone());
             changed = true;
-            (Status::Outdated, None)
+            (Status::Outdated, change())
         } else {
-            (Status::Modified, Some(crate::txn::line_diff(Some(cur.body.as_bytes()), Some(t.body.as_bytes())).text))
+            (Status::Modified, change())
         };
         plans.push(SectionPlan { id: t.id.clone(), status, have: Some(cur.v), want: Some(t.v), diff });
     }

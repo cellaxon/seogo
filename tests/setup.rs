@@ -340,6 +340,16 @@ fn a_plan_is_carried_out_by_its_code_only_while_it_is_the_same() {
     fx.write(".gitignore", "# ours\n");
     let fourth = code(&setup::apply_plan(&fx.ws, false, &third).unwrap());
     assert_ne!(third, fourth);
+    // the room tokens would go to another file
+    let ours = fx.read(".seogo/setup.toml");
+    fx.write(".seogo/setup.toml", &ours.replace("schema_version = 1\n", "schema_version = 1\nrooms = [\"HR\"]\n"));
+    let _ = std::fs::remove_file(fx.token_dir().join("rooms.toml"));
+    let config = fx.read("seogo.toml");
+    let here = code(&setup::setup(&fx.ws, false).unwrap());
+    fx.write("seogo.toml", &config.replace("rooms.toml", "other-rooms.toml"));
+    assert_ne!(here, code(&setup::setup(&fx.ws, false).unwrap()));
+    fx.write("seogo.toml", &config);
+    fx.write(".seogo/setup.toml", &ours);
     assert!(!fx.root().join("one").exists() && !fx.root().join("two").exists(), "nothing has run");
     assert_eq!(fx.read("AGENTS.md"), "# Ours\n");
     // the command line: without a terminal it names the code, never --yes
@@ -363,6 +373,33 @@ fn a_plan_is_carried_out_by_its_code_only_while_it_is_the_same() {
     // done: the code again does nothing and is no error
     let again = setup::apply_plan(&fx.ws, false, &fourth).unwrap();
     assert!(again["ok"] == true && again["applied"] == false && again["plan"].is_null(), "{again}");
+}
+
+/// A command that prints its arguments, or a file with room tokens, and fails.
+#[test]
+fn output_of_a_failed_command_shows_no_token() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    let (server, room) = ("server-token-of-this-test", "room-token-of-this-test");
+    std::fs::write(fx.token_dir().join("token"), server).unwrap();
+    let rooms = format!("{room} = \"HR\"\n");
+    std::fs::write(fx.token_dir().join("rooms.toml"), &rooms).unwrap();
+    fx.write("r", &rooms);
+    fx.write("e", "");
+    let client = |name: &str, register: &str| {
+        format!(
+            "[[clients]]\nname = \"{name}\"\ncheck = [\"git\", \"rev-parse\", \"--verify\", \"-q\", \"refs/heads/none\"]\nregister = [\"git\", {register}]\n"
+        )
+    };
+    let text = [client("args", "\"{url}\""), client("file", "\"diff\", \"--no-index\", \"--exit-code\", \"e\", \"r\"")].concat();
+    fx.write(".seogo/setup.toml", &format!("schema_version = 1\n{text}"));
+    let done = setup::setup(&fx.ws, true).unwrap();
+    for step in ["client args", "client file"] {
+        let a = done["actions"].as_array().unwrap().iter().find(|a| a["step"] == step).unwrap();
+        assert!(a["status"] == "failed" && a["detail"].as_str().unwrap().contains("<redacted>"), "{a}");
+    }
+    let all = done.to_string();
+    assert!(!all.contains(server) && !all.contains(room), "{all}");
 }
 
 /// `seogo doctor` and the `seogo setup` plan never run a command from the
