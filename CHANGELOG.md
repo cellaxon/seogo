@@ -19,6 +19,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### Lists in the fields of a node
+
+- `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in
+  `[types.sources.write.fields]`, e.g. the rooms of a person. Before, they took only single values, so somebody in two rooms
+  had to be written by hand. See [config.md](docs/config.md#typessources).
+
 ### A shorter tool list
 
 - `node_query` and `resource_get` are not listed any more; `node_get` does both (`type` with `filter`; a resource by its
@@ -40,7 +46,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
   prepare the room with `context_bundle` first. Before, an agent whose first message was a question or a check often did only
   that. `workspace_ping`, `workspace_check` and `workspace_types` say the same under `prepare`. No setting is needed:
-  people are the bundle members that own memories. `[persona]` in `seogo.toml` names other types, replaces the rule or turns it off. See
+  people are the bundle members that own memories. **It is on after the upgrade**; `enabled = false` in `[persona]` turns it
+  off, and `seogo doctor` names the types it took for people. The table can also name other types or replace the rule. See
   [config.md](docs/config.md#persona).
 - `seogo doctor` asks for `[persona]` when bundles have members and it cannot tell whether they are people. `seogo check` and
   `seogo doctor` warn when the server instructions are longer than some clients show.

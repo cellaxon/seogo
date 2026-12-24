@@ -1050,6 +1050,9 @@ pub fn doctor(ws: &Workspace) -> Value {
     if let Some(w) = crate::persona::undecided(&cfg) {
         items.push(item("persona", "warn", w));
     }
+    if let Some(w) = crate::persona::guessed(&cfg) {
+        items.push(item("persona", "info", w));
+    }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
     items.push(watch_item(&cfg));
     // a journal left by an interrupted write or a failed rollback: only one
@@ -1743,7 +1746,7 @@ pub fn apply_plan(ws: &Workspace, recheck: bool, code: &str) -> Result<Value, St
         Some(now) if now == code => setup_as(ws, &cfg, &setup, true, recheck),
         Some(_) => {
             plan["ok"] = json!(false);
-            plan["error"] = json!("something changed since the plan was shown (or the code is of another plan). Nothing has run; show the new plan");
+            plan["error"] = json!("this is not the plan of that code: something changed since, or the code is wrong. Nothing has run; show the new plan");
             Ok(plan)
         }
     }

@@ -109,7 +109,12 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     }
     if let Some(p) = crate::persona::prepare(&s.cfg, Some(&s.graph), None) {
         v["prepare"] = json!(p);
-        v["rooms"] = json!(crate::persona::rooms(&s.cfg, &s.graph));
+        let mut rooms = crate::persona::rooms(&s.cfg, &s.graph);
+        if rooms.len() > crate::persona::MAX_ROOMS {
+            v["rooms_more"] = json!(rooms.len() - crate::persona::MAX_ROOMS);
+            rooms.truncate(crate::persona::MAX_ROOMS);
+        }
+        v["rooms"] = json!(rooms);
     }
     Ok(v)
 }

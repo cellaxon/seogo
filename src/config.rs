@@ -741,6 +741,10 @@ pub struct FieldSpec {
     /// string (default), bool, integer or date (YYYY-MM-DD).
     #[serde(rename = "type", default)]
     pub kind: FieldKind,
+    /// The value is a list; the type and the limits below are those of each
+    /// item. A write gives the whole list.
+    #[serde(default)]
+    pub list: bool,
     /// Allowed values (strings compare as written).
     #[serde(default)]
     pub values: Vec<String>,
@@ -1306,6 +1310,12 @@ impl Config {
             }
             if t.sources.is_empty() {
                 return Err(format!("type {} has no sources", t.name));
+            }
+            for w in t.sources.iter().filter_map(|s| if let SourceDef::Events(e) = s { e.write.as_ref() } else { None }) {
+                let in_name = |k: &str| w.folder.as_ref().is_some_and(|f| f.contains(&format!("{{{k}}}")));
+                if let Some((k, _)) = w.fields.iter().find(|(k, s)| s.list && in_name(k)) {
+                    return Err(format!("type {}: the list {k} cannot be part of `folder`", t.name));
+                }
             }
         }
         if let Some(m) = &self.memory {
