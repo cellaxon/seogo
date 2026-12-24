@@ -34,11 +34,15 @@ fn doctor(fx: &Fx, check: &str) -> Option<String> {
 }
 
 const RULE: &str = "This workspace has people (personas).";
-/// Another workspace's own instructions.
-const OWN: &str = "[settings]\ninstructions = \"Own text.\"\n";
+/// The fixture with other instructions of its own.
+fn own(c: String, text: &str) -> String {
+    let old = "instructions = \"fixture\"";
+    assert!(c.contains(old));
+    c.replacen(old, &format!("instructions = \"{text}\""), 1)
+}
 
 fn with_own_text(c: String) -> String {
-    c.replacen("[settings]\n", OWN, 1)
+    own(c, "Own text.")
 }
 
 #[test]
@@ -90,7 +94,7 @@ fn without_people_nothing_is_said() {
 #[test]
 fn settings_name_the_people_and_the_rule() {
     let fx = fx_with(|c| c.replace("owner_types = [\"person\"]", "owner_types = [\"room\"]") + "\n[persona]\ntypes = [\"person\"]\nrule = \"Be {bundles}.\"\n");
-    assert!(instructions(&fx).starts_with("Be name=\"room\".\nseogo: "), "{}", instructions(&fx));
+    assert!(instructions(&fx).starts_with("Be name=\"room\".\nfixture\nseogo: "), "{}", instructions(&fx));
     assert_eq!(doctor(&fx, "persona"), None);
     let fx = common::fixture();
     fx.write("seogo.toml", &(fx.read("seogo.toml") + "\n[persona]\ntypes = [\"nobody\"]\n"));
@@ -129,7 +133,7 @@ fn a_workspace_that_is_not_loaded_is_not_read() {
 
 #[test]
 fn long_instructions_are_a_warning() {
-    let fx = fx_with(|c| c.replacen("[settings]\n", &format!("[settings]\ninstructions = \"{}\"\n", "x".repeat(2000)), 1));
+    let fx = fx_with(|c| own(c, &"x".repeat(2000)));
     let v = tools::check(&fx.ws).unwrap();
     assert!(v["ok"] == true && v["long_instructions"].as_str().unwrap().contains("2048"), "{v}");
     assert!(doctor(&fx, "instructions").is_some());
