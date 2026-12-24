@@ -565,12 +565,16 @@ pub(crate) fn sync_file(path: &Path) -> Result<(), String> {
     while_busy(path, until, flush).map_err(|e| format!("{}: {e}", util::display_path(path)))
 }
 
+/// Whether a name gets to disk only with a flush of its file: Windows has no other way.
+fn by_file() -> bool {
+    cfg!(windows) || fault::by_file()
+}
+
 /// Bring the new name of a file to disk whose content was flushed before it was
 /// renamed, here and now. Not for one that another process left: its content may
 /// be in memory alone ([`sync_file`]).
 pub(crate) fn sync_name(path: &Path) -> Result<(), String> {
-    if cfg!(windows) {
-        // there is no other way
+    if by_file() {
         return sync_file(path);
     }
     path.parent().map_or(Ok(()), sync_folder).map_err(|e| format!("{}: {e}", util::display_path(path)))
@@ -585,7 +589,7 @@ fn keep_names<'a>(root: &Path, changed: impl Iterator<Item = &'a str>, new_dirs:
     let mut folders: std::collections::BTreeSet<PathBuf> = new_dirs.iter().filter_map(|d| d.parent()).map(PathBuf::from).collect();
     for rel in changed {
         let path = safe_path(root, rel)?;
-        if (cfg!(windows) || !flushed) && path.exists() {
+        if (by_file() || !flushed) && path.exists() {
             sync_file(&path)?;
         } else {
             folders.extend(path.parent().filter(|d| d.exists()).map(PathBuf::from));
@@ -953,6 +957,10 @@ pub mod fault {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
     }
+    /// `SEOGO_TEST_BY_FILE`: names get to disk as on Windows (`tests/power.rs`).
+    pub(crate) fn by_file() -> bool {
+        std::env::var_os("SEOGO_TEST_BY_FILE").is_some()
+    }
     pub(crate) fn dies_at(point: &str) -> bool {
         DIES.lock().unwrap().as_deref() == Some(point)
     }
@@ -995,6 +1003,10 @@ pub mod fault {
 pub(crate) mod fault {
     #[inline(always)]
     pub(crate) fn slow() {}
+    #[inline(always)]
+    pub(crate) fn by_file() -> bool {
+        false
+    }
     #[inline(always)]
     pub(crate) fn run(_point: &str) {}
     #[inline(always)]

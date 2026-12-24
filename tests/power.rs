@@ -21,7 +21,8 @@
 //!   (new, renamed, removed) after `fsync` of its folder, nothing else is.
 //! - **ntfs**: names are safe after a flush of any file of the disk, in order,
 //!   because they are in one log. This is how NTFS is described; it was not
-//!   checked. A flush of a folder does nothing, as Windows has none.
+//!   checked. A flush of a folder does nothing, as Windows has none. The server
+//!   that is recorded for it flushes as it does on Windows (`SEOGO_TEST_BY_FILE`).
 #![cfg(target_os = "linux")]
 
 mod common;
@@ -543,7 +544,9 @@ struct Record {
 }
 
 /// A server that clients write to for a while, with all its calls.
-fn record(seed: u64, dir: &Path) -> Record {
+fn record(seed: u64, dir: &Path, model: Model) -> Record {
+    let dir = &dir.join(format!("{model:?}"));
+    std::fs::create_dir(dir).unwrap();
     let w = World::new(None);
     let root = w.fx.dir.path().to_path_buf();
     let before = Before { people: w.fx.read("people.jsonl").lines().count() };
@@ -558,8 +561,10 @@ fn record(seed: u64, dir: &Path) -> Record {
     let what = "trace=openat,open,creat,close,read,write,writev,pwrite64,pwritev,ftruncate,truncate,lseek,fcntl,fsync,fdatasync,rename,renameat,renameat2,\
                 unlink,unlinkat,rmdir,mkdir,mkdirat,link,linkat,symlink,symlinkat,copy_file_range,sendfile,recvfrom,sendto";
     let mut rng = Rng(seed);
+    // without it the server flushes as on Linux: a variable that nobody reads
+    let how = if model == Model::Ntfs { "SEOGO_TEST_BY_FILE=1" } else { "SEOGO_TEST_NONE=1" };
     let (mut s, port) =
-        w.start(&mut rng, None, &["strace", "-f", "-y", "-ttt", "-s", "4000000", "-e", what, "-e", "signal=none", "-o", trace.to_str().unwrap()]);
+        w.start(&mut rng, None, &["strace", "-E", how, "-f", "-y", "-ttt", "-s", "4000000", "-e", what, "-e", "signal=none", "-o", trace.to_str().unwrap()]);
     assert!(w.ready(&mut s.0, port), "strace is needed: apt-get install strace");
     let health = seogo::client::get(port, &format!("/health/{}", w.token), Duration::from_secs(2), Duration::from_secs(5)).unwrap().1;
     w.port.store(port.into(), Ordering::SeqCst);
@@ -810,13 +815,18 @@ fn a_power_failure_at_any_moment_loses_nothing() {
     let dir = tempfile::tempdir_in(dir).unwrap();
     let (seed, most) = (number("SEOGO_POWER_SEED", 1) as u64, number("SEOGO_POWER_STATES", 1500));
     let start = Instant::now();
-    let r = record(seed, dir.path());
-    let yes = r.ledger.entries.iter().filter(|e| e.said == Said::Yes).count();
-    println!("seed {seed}: {yes} answered writes, {} calls, {:.0?}", r.calls.len(), start.elapsed());
+    let [posix, ntfs] = [Model::Posix, Model::Ntfs].map(|model| {
+        let r = record(seed, dir.path(), model);
+        let yes = r.ledger.entries.iter().filter(|e| e.said == Said::Yes).count();
+        let flushes = r.calls.iter().filter(|c| matches!(&*c.name, "fsync" | "fdatasync")).count();
+        println!("seed {seed}, {model:?}: {yes} answered writes, {} calls, {flushes} flushes, {:.0?}", r.calls.len(), start.elapsed());
+        r
+    });
     let jails: Vec<PathBuf> = (0..number("SEOGO_POWER_PARALLEL", 6)).map(|n| jail(dir.path(), n)).collect();
     let mut wrong = Vec::new();
     let mut run = |model, without, most| {
-        let (n, bad, left) = try_all(&r, &jails, model, without, most, seed);
+        let r = if model == Model::Posix { &posix } else { &ntfs };
+        let (n, bad, left) = try_all(r, &jails, model, without, most, seed);
         println!("{model:?}, without {without:?}: {n} disks, {} wrong, {left} files left over, {:.0?}", bad.len(), start.elapsed());
         for b in bad.iter().take(if without == Without::Nothing { 5 } else { 1 }) {
             println!("  {}", b.chars().take(1500).collect::<String>());
