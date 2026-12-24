@@ -382,8 +382,48 @@ fn a_file_each_round() {
     });
 }
 
+/// How often saving ten new pages flushes to disk. Each flush protects something
+/// (docs/write-guarantees.md): one less may be a write that a power failure takes,
+/// one more is time on a hard disk.
+#[test]
+fn a_batch_flushes_each_folder_once() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("0", vec![put("pages/0.md", None, "0")])).unwrap();
+    let (to, counted) = std::sync::mpsc::channel();
+    // on the thread that saves, from the beginning of a transaction to its answers
+    s.when_saved("0", move || {
+        fault::on("save_begin", seogo::calllog::begin);
+        fault::on("save_answers", move || to.send(seogo::calllog::finish()["disk.sync"]["n"].as_u64()).unwrap());
+    });
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    for n in 1..=10 {
+        s.accept(s.number(), write(&n.to_string(), vec![put(&format!("pages/{n}.md"), None, "p")])).unwrap();
+    }
+    let r = s.flush(&ws, PATIENCE);
+    assert!(r["ok"] == true && r["saved"] == 10, "{r}");
+    // the journal three times, the audit log, ten new files, their names, ten answers
+    let expected = if cfg!(windows) { 36 } else { 33 };
+    assert_eq!(counted.recv().unwrap(), Some(expected));
+    s.stop(&ws, PATIENCE);
+}
+
+/// As long as `fails`, no transaction on this thread gets to disk.
+fn fails_while(fails: Arc<AtomicBool>) {
+    fault::on("save_begin", move || {
+        if fails.load(Ordering::SeqCst) {
+            fault::set("keep_names");
+        }
+        fails_while(fails);
+    });
+}
+
 /// Saving fails again and again, and others keep asking for it, as a server that
-/// answers no more writes first does for each write. Whoever waits still ends.
+/// answers no more writes first does for each write. Whoever waits still ends,
+/// also when what they wrote later fails too, and not before it was tried for a while.
 #[test]
 fn flushes_of_others_do_not_keep_one_waiting() {
     common::isolate_state();
@@ -395,11 +435,11 @@ fn flushes_of_others_do_not_keep_one_waiting() {
         let s = Saver::start(&ws, later(), true).unwrap();
         s.accept(0, write("1", vec![put("a.md", None, "a")])).unwrap();
         // on the thread that saves
+        let fails = Arc::new(AtomicBool::new(!all));
+        let to_fail = fails.clone();
         s.when_saved("1", move || {
             a_file_each_round();
-            if !all {
-                (0..1000).for_each(|_| fault::set("keep_names"));
-            }
+            fails_while(to_fail);
         });
         assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
         let log = root.join("audit.jsonl");
@@ -415,22 +455,30 @@ fn flushes_of_others_do_not_keep_one_waiting() {
             let begun = Instant::now();
             t.spawn(move || {
                 // not for ever: this test has to end when it fails
-                while !over.load(Ordering::SeqCst) && begun.elapsed() < Duration::from_secs(25) {
+                for n in 0.. {
+                    if over.load(Ordering::SeqCst) || begun.elapsed() > Duration::from_secs(25) {
+                        break;
+                    }
+                    if !all && n % 5 == 0 {
+                        s.accept(s.number(), write(&format!("later{n}"), vec![put(&format!("later{n}.md"), None, "l")])).unwrap();
+                    }
                     t.spawn(move || s.flush(ws, patience));
                     std::thread::sleep(Duration::from_millis(200));
                 }
             });
             let r = s.flush(ws, patience);
             over.store(true, Ordering::SeqCst);
-            assert!(r["ok"] == false && begun.elapsed() < Duration::from_secs(15), "{all} {:?} {r}", begun.elapsed());
+            let took = begun.elapsed();
+            assert!(r["ok"] == false && took < Duration::from_secs(15) && (all || took > Duration::from_secs(6)), "{all} {took:?} {r}");
         });
         // the reason is gone: the next one does not count what failed before
         if all {
             std::fs::remove_dir(&log).unwrap();
             std::fs::rename(root.join("kept.jsonl"), &log).unwrap();
-            assert_eq!(s.flush(ws, PATIENCE)["ok"], true);
-            assert_eq!(text(root, "b.md").unwrap(), "b");
         }
+        fails.store(false, Ordering::SeqCst);
+        let r = s.flush(ws, PATIENCE);
+        assert!(r["ok"] == true && text(root, "b.md").unwrap() == "b", "{all} {r}");
         s.stop(ws, Duration::ZERO);
     }
 }

@@ -443,7 +443,7 @@ fn put_meta<'a>(dir: &Path, workspace: &str, segments: impl Iterator<Item = &'a 
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    txn::sync_file(&path)
+    txn::sync_name(&path)
 }
 
 impl Log {

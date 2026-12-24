@@ -153,7 +153,8 @@ nothing is `saved` when the file says so already, and `accepted` while the first
 - **An answered write is not lost and not saved twice,** wherever the process is killed. The order is:
   the audit entries (they name the write, `op`), the files, the answer for the request
   number, the note in the accept log that it is done; each is on disk before the next one
-  starts. Whoever finds the log after a crash looks in the audit log which writes are in the files already. (Without the audit
+  starts. What belongs to one step is flushed together: a folder in which many files got their names once, after the last of them.
+  Whoever finds the log after a crash looks in the audit log which writes are in the files already. (Without the audit
   log, when somebody removed it after a kill in that moment, a line of the wiki log or of a resource may be added twice; whole files are compared.)
 - **A power failure:** other than with writes that are answered when they are made, names are flushed too, not only texts. A test
   replays what a disk can hold after a failure at any call of a server (`tests/power.rs`): with the rules of Linux, and
@@ -200,13 +201,14 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   others are saved as usual. The server looks once a second whether the file is closed and then saves by itself, so the
   write is in the file about 2 seconds after the file is closed, or at its usual time if that is later. If somebody
   changed the file meanwhile, the two are put together or seogo's text is kept aside, as above. After a kill the next server
-  start goes on with it. `seogo flush` (which gives up after about 7 seconds), `seogo doctor` and `/health` name the file.
+  start goes on with it. `seogo flush` (which gives up when that lasts for about 7 seconds), `seogo doctor` and `/health` name the file.
 - **What cannot be saved for another reason** (a full disk) is tried again after 1, 2, 4 seconds and so on, at most a minute
   apart; other writes are saved meanwhile. `/health` (`writes`) and `seogo doctor` show it. `seogo commit` then
   commits what is saved, names the rest (`waiting_left`) and ends with exit code 1. `seogo sync`
   stops before it fetches, and pushes nothing. The server's daily commit tries again every 10 minutes
   within its window.
 - **On a slow disk** `seogo flush`, `commit` and `sync` have no limit as long as saving gets on: each file that is brought to disk counts.
+  Writes that are answered after it began do not make it take longer.
   They say on stderr once a minute how many writes are left (the answer is on stdout alone). They give up when nothing got to disk for a
   minute, or when saving failed five times and no write was saved for a minute. A server that ends goes
   on saving for up to 30 seconds and gives the transaction on its way up to 30 more; the rest is saved after the next start, as it is
@@ -215,7 +217,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   `.git/index.lock` is there: a git that was ended in the middle leaves it, and putting its files back (`git reset --hard`) would
   take back what is saved before. So when such files have to be put back, stop the server before you delete the lock, and start it
   again after that; it saves then. After a minute `/health` (`failing`) and `storage_warning` say what is in the way, with the
-  name of the lock; what to do is in `/health` and `seogo doctor`, not in the answer to an agent. `seogo flush`, `commit` and `sync` wait about 30 seconds for the lock to go away.
+  name of the lock; what to do is in `/health` and `seogo doctor`, not in the answer to an agent. `seogo flush`, `commit` and `sync` wait about 30 seconds from when they meet the lock for it to go away.
 - **The limit:** while saving is held up, for whatever reason, and more than 5000 writes or 256 MB wait, new ones are refused
   (`storage_full`).
 - **While another process has the writer lock** (`seogo sync`: 30 minutes for a rebase, and up to 30 more to take it back), writes are

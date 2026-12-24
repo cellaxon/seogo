@@ -97,20 +97,28 @@ fn file_name(id: &str) -> String {
     format!("{}.jsonl", &txn::sha256(id.as_bytes())[..32])
 }
 
-/// Remember the answer of an accepted write, on disk when this returns. Until
-/// its line in the accept log goes, that line answers for it.
-pub(crate) fn remember(ws: &Workspace, w: &crate::accept_log::Accept) -> Result<(), String> {
+/// Remember the answers of accepted writes, on disk when this returns. Until
+/// their lines in the accept log go, those lines answer for them.
+pub(crate) fn remember(ws: &Workspace, writes: &[std::sync::Arc<crate::accept_log::Accept>]) -> Result<(), String> {
+    if writes.iter().all(|w| w.request.is_none()) {
+        return Ok(());
+    }
+    let d = folder(&ws.root)?;
+    writes.iter().try_for_each(|w| remember_one(&d, w))?;
+    // the names of all of them at once; the folders above may be new too
+    txn::sync_folders(&d, 3).map_err(|e| format!("{}: {e}", util::display_path(&d)))
+}
+
+fn remember_one(folder: &Path, w: &crate::accept_log::Accept) -> Result<(), String> {
     let Some(r) = &w.request else { return Ok(()) };
-    let path = folder(&ws.root)?.join(file_name(&r.id));
+    let path = folder.join(file_name(&r.id));
     let mut f = lock(&path)?;
     let first = json!({"at": util::rfc3339_secs(&w.at).unwrap_or_else(util::now_secs), "tool": w.tool, "hash": r.hash, "date": w.date});
     let both = format!("{first}\n{}\n", json!({"answer": w.answer.to_string()}));
     clear(&mut f)
         .and_then(|()| f.write_all(both.as_bytes()))
         .and_then(|()| crate::calllog::disk_sync(|| f.sync_all()))
-        .map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
-    // the folders above may be new too
-    path.parent().map_or(Ok(()), |d| txn::sync_folders(d, 3)).map_err(|e| format!("{}: {e}", util::display_path(&path)))
+        .map_err(|e| format!("{}: {e}", util::display_path(&path)))
 }
 
 /// What to do with a request.

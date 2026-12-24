@@ -191,17 +191,6 @@ struct Trouble {
     git: bool,
 }
 
-/// When saving last got on. Only the thread that saves says so: whoever waits
-/// counts from its own beginning, and does not begin again when another one comes.
-#[derive(Clone, Copy)]
-struct Going {
-    /// A write was done.
-    write: Instant,
-    /// A file of one was brought to disk: on a hard disk many writes in one
-    /// transaction take longer than [`PATIENCE`].
-    file: Instant,
-}
-
 impl Trouble {
     /// How often it failed since then ([`FAILURES`] at most).
     fn failures(&self, begun: Instant) -> usize {
@@ -272,7 +261,10 @@ pub struct Saver {
     changed: Condvar,
     calls: Arc<Scheduler>,
     threads: Mutex<Vec<JoinHandle<()>>>,
-    going: Arc<Mutex<Going>>,
+    /// When the thread that saves last brought a file to disk: on a hard disk many
+    /// writes in one transaction take longer than [`PATIENCE`]. Whoever waits counts
+    /// from its own beginning, and does not begin again when another one comes.
+    synced: Arc<Mutex<Instant>>,
 }
 
 /// What the threads work with.
@@ -344,12 +336,35 @@ fn part() -> Duration {
     SAID_AFTER
 }
 
-/// A flush that goes on after its first part.
+/// A flush that goes on after its first part, which does not begin to count again.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Further {
     /// The last write it is about.
-    pub upto: u64,
-    /// How long ago it began: a part does not begin to count again.
-    pub begun: Duration,
+    upto: u64,
+    /// How long ago it began.
+    begun: Duration,
+    /// How long ago one of its writes was done, or it began.
+    wrote: Duration,
+}
+
+impl Further {
+    /// After a part that ended with `going`.
+    fn after(part: &Value, begun: Instant) -> Option<Further> {
+        let wrote = Duration::from_millis(part["wrote_ms"].as_u64().unwrap_or(0));
+        Some(Further { upto: part["upto"].as_u64()?, begun: begun.elapsed(), wrote })
+    }
+
+    /// In a request to the server.
+    fn put(self, args: &mut serde_json::Map<String, Value>) {
+        let ms = |d: Duration| json!(d.as_millis() as u64);
+        args.extend([("upto".into(), json!(self.upto)), ("begun_ms".into(), ms(self.begun)), ("wrote_ms".into(), ms(self.wrote))]);
+    }
+
+    pub fn of(args: &serde_json::Map<String, Value>) -> Option<Further> {
+        let n = |k: &str| args.get(k).and_then(Value::as_u64);
+        let ms = |k: &str| Duration::from_millis(n(k).unwrap_or(0));
+        Some(Further { upto: n("upto")?, begun: ms("begun_ms"), wrote: ms("wrote_ms") })
+    }
 }
 
 /// A flush has no limit as long as it gets on. `one` does a part of it, up to the
@@ -357,13 +372,13 @@ pub(crate) struct Further {
 /// much is left, so that nobody takes it for stuck.
 fn in_parts<E>(mut one: impl FnMut(Option<Further>) -> Result<Value, E>) -> Result<Value, E> {
     let begun = Instant::now();
-    let (mut upto, mut saved, mut aside) = (None, 0, 0);
+    let (mut further, mut saved, mut aside) = (None, 0, 0);
     loop {
-        let mut r = one(upto.map(|upto| Further { upto, begun: begun.elapsed() }))?;
+        let mut r = one(further)?;
         saved += r["saved"].as_u64().unwrap_or(0);
         aside += r["set_aside"].as_u64().unwrap_or(0);
         if r["going"] != true {
-            if upto.is_some() {
+            if further.is_some() {
                 r["saved"] = json!(saved);
                 if aside > 0 {
                     r["set_aside"] = json!(aside);
@@ -371,7 +386,7 @@ fn in_parts<E>(mut one: impl FnMut(Option<Further>) -> Result<Value, E>) -> Resu
             }
             return Ok(r);
         }
-        upto = r["upto"].as_u64();
+        further = Further::after(&r, begun);
         eprintln!("seogo: {} answered write(s) are not in the files yet; saving goes on", r["left"]);
     }
 }
@@ -386,8 +401,7 @@ fn ask(ws: &Workspace, args: &serde_json::Map<String, Value>, wait: Duration) ->
         let mut args = args.clone();
         args.insert("part".into(), json!(true));
         if let Some(f) = further {
-            args.insert("upto".into(), json!(f.upto));
-            args.insert("begun_ms".into(), json!(f.begun.as_millis() as u64));
+            f.put(&mut args);
         }
         match client::call(ws, FLUSH, &args, client::Caller::Command, wait) {
             Ok(Reach::Answer { is_error: false, text, version }) => match serde_json::from_str(&text) {
@@ -744,7 +758,7 @@ impl Saver {
             changed: Condvar::new(),
             calls: ws.scheduler().clone(),
             threads: Default::default(),
-            going: Arc::new(Mutex::new(Going { write: Instant::now(), file: Instant::now() })),
+            synced: Arc::new(Mutex::new(Instant::now())),
         };
         let mut hands = Hands { log, inbox, to_index };
         // the files of a transaction that a kill left half way say nothing yet: it is taken back first
@@ -1072,8 +1086,8 @@ impl Saver {
     }
 
     fn save_loop(&self, ws: &Workspace) {
-        let going = self.going.clone();
-        crate::calllog::after_sync(move || lock(&going).file = Instant::now());
+        let synced = self.synced.clone();
+        crate::calllog::after_sync(move || *lock(&synced) = Instant::now());
         let mut s = self.state();
         while !s.stopping {
             match self.due(&s) {
@@ -1517,7 +1531,7 @@ impl Saver {
             return Ok(());
         }
         fault::run("save_files");
-        done.iter().try_for_each(|w| requests::remember(ws, w)).map_err(Failed::All)?;
+        requests::remember(ws, done).map_err(Failed::All)?;
         fault::run("save_answers");
         let ops: Vec<String> = done.iter().map(|w| w.op.clone()).collect();
         let at = util::now_rfc3339();
@@ -1531,7 +1545,6 @@ impl Saver {
         self.to.send(Msg::Note { entry, reply }).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?.map_err(Failed::All)?;
         ws.saved(&ops);
-        lock(&self.going).write = Instant::now();
         if aside {
             ws.look_again(done.iter().flat_map(|w| &w.files).map(|f| f.path().to_string()).collect());
             tell(ws, done);
@@ -1570,9 +1583,10 @@ impl Saver {
     /// to be asked again with `goes_on`.
     fn flush_part(&self, ws: &Workspace, patience: Duration, until: Option<Instant>, most: Option<Duration>, goes_on: Option<Further>) -> Value {
         let part = Instant::now();
-        let begun = goes_on.as_ref().and_then(|f| part.checked_sub(f.begun)).unwrap_or(part);
+        let ago = |d: Option<Duration>| d.and_then(|d| part.checked_sub(d)).unwrap_or(part);
+        let (begun, mut wrote) = (ago(goes_on.map(|f| f.begun)), ago(goes_on.map(|f| f.wrote)));
         let mut s = self.state();
-        let upto = goes_on.as_ref().map_or(s.given, |f| f.upto);
+        let upto = goes_on.map_or(s.given, |f| f.upto);
         s.now = s.now.max(upto.min(s.given));
         if goes_on.is_none() {
             // whoever asks may have removed the reason of a failure: it is tried now.
@@ -1585,20 +1599,21 @@ impl Saver {
         let mut now = all;
         let mut going = false;
         let before = s.aside;
-        let still = |s: &State| {
-            let on = *lock(&self.going);
+        // how long something is in the way for this flush, not for one before it
+        let lasts = |t: &Trouble| t.since.max(begun).elapsed();
+        let still = |s: &State, wrote: Instant| {
             // files do not count when saving fails again and again, or this would never end
             let fails = s.trouble.get("").is_some_and(|t| t.failures(begun) >= FAILURES);
-            let last = if fails { on.write } else { on.write.max(on.file) };
+            let last = if fails { wrote } else { wrote.max(*lock(&self.synced)) };
             last.max(begun).elapsed() < patience
         };
-        while now > 0 && !s.stopping && !s.over && still(&s) && until.is_none_or(|u| Instant::now() < u) {
+        while now > 0 && !s.stopping && !s.over && still(&s, wrote) && until.is_none_or(|u| Instant::now() < u) {
             if most.is_some_and(|m| part.elapsed() >= m) {
                 going = true;
                 break;
             }
             if let Some(t) = s.trouble.get_mut("").filter(|t| t.at >= begun && (t.git || t.error.contains(txn::BLOCKED))) {
-                if until.is_some() || !t.error.starts_with(INDEX_LOCKED) || begun.elapsed() > INDEX_WAIT {
+                if until.is_some() || !t.error.starts_with(INDEX_LOCKED) || lasts(t) > INDEX_WAIT {
                     break;
                 }
                 // most of these are gone soon
@@ -1607,15 +1622,19 @@ impl Saver {
                     t.next = soon;
                     self.changed.notify_all();
                 }
-            } else if s.tried >= upto
-                && !s.trouble.is_empty()
-                && s.trouble.values().all(|t| t.failures(begun) >= 4 || t.open && begun.elapsed() > Duration::from_secs(7))
-            {
-                // everything left has failed again and again, for about 7 s at least
-                break;
+            } else if s.tried >= upto {
+                // everything left of this flush has failed again and again, for 7 s at
+                // least: others that begin have it tried more often
+                let mut mine = s.trouble.iter().filter(|(op, _)| op.is_empty() || s.queue.range(..=upto).any(|(_, i)| i.write.op == **op)).peekable();
+                if mine.peek().is_some() && mine.all(|(_, t)| lasts(t) > Duration::from_secs(7) && (t.open || t.failures(begun) >= 4)) {
+                    break;
+                }
             }
             s = self.changed.wait_timeout(s, Duration::from_millis(100)).unwrap_or_else(|e| e.into_inner()).0;
-            now = left(&s);
+            let n = left(&s);
+            if n < now {
+                (now, wrote) = (n, Instant::now());
+            }
         }
         going &= now > 0;
         let failed: Vec<Value> = s.trouble.iter().map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();
@@ -1628,7 +1647,7 @@ impl Saver {
             out["set_aside"] = json!(kept);
         }
         if going {
-            (out["going"], out["upto"]) = (json!(true), json!(upto));
+            (out["going"], out["upto"], out["wrote_ms"]) = (json!(true), json!(upto), json!(wrote.elapsed().as_millis() as u64));
             return out;
         }
         out["conflicts"] = json!(conflicts(&ws.root).len());
@@ -2241,6 +2260,67 @@ mod tests {
         assert!(h["state"] == "failing" && h["failing_s"].as_u64() > Some(60) && h["last_error"].as_str().unwrap().contains("start the servers again"), "{h}");
         accept("3").unwrap();
         s.state().trouble.clear();
+        assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+        s.stop(&ws, PATIENCE);
+    }
+
+    /// A flush in parts, also in one by a server for a command, does not begin to
+    /// count again with each part.
+    #[test]
+    fn the_parts_of_a_flush_count_from_its_beginning() {
+        let secs = Duration::from_secs;
+        let further = Further { upto: 1, begun: secs(60), wrote: secs(50) };
+        let mut args = serde_json::Map::new();
+        assert_eq!(Further::of(&args), None);
+        further.put(&mut args);
+        assert_eq!(Further::of(&args), Some(further));
+
+        let mut seen = Vec::new();
+        let r = in_parts(|f| {
+            seen.push(f);
+            std::thread::sleep(Duration::from_millis(20));
+            Ok::<_, ()>(if seen.len() < 3 { json!({"going": true, "upto": 7, "wrote_ms": 5, "left": 1, "saved": 1}) } else { json!({"ok": true, "saved": 1}) })
+        });
+        assert_eq!(r.unwrap()["saved"], 3);
+        let [None, Some(a), Some(b)] = seen[..] else { panic!("{seen:?}") };
+        assert!(a.begun >= Duration::from_millis(20) && b.begun >= Duration::from_millis(40), "{a:?} {b:?}");
+        assert_eq!((a.upto, b.upto, a.wrote), (7, 7, Duration::from_millis(5)));
+
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("w");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("seogo.toml"), "schema_version = 1\n").unwrap();
+        let ws = Arc::new(Workspace::open(&root, None).unwrap());
+        let long = secs(3600);
+        let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: Some(d.path().join("log")) }, true).unwrap();
+        let files = vec![FileOp::Put { path: "a.md".into(), before: None, after: "a".into() }];
+        s.accept(s.number(), Accept { op: "1".into(), at: util::now_rfc3339(), files, ..Default::default() }).unwrap();
+        (0..FAILURES).for_each(|_| _ = s.trouble(&[], "no".into(), false));
+        s.state().trouble.get_mut("").unwrap().next += long;
+        let part = |further| s.flush_part(&ws, secs(10), None, Some(Duration::from_millis(300)), Some(further));
+        // nothing was done for longer than anybody waits: over, else this part is
+        let r = part(further);
+        assert!(r["ok"] == false && r["going"].is_null(), "{r}");
+        for f in [Further { begun: secs(1), wrote: secs(1), ..further }, Further { wrote: secs(1), ..further }] {
+            let r = part(f);
+            let wrote = r["wrote_ms"].as_u64().unwrap_or(0);
+            assert!(r["going"] == true && r["upto"] == 1 && (1300..5000).contains(&wrote), "{r}");
+        }
+        // a lock of git is waited for from when saving met it, not from the beginning
+        let locked = |before: Duration| {
+            s.state().trouble.clear();
+            s.trouble(&[], INDEX_LOCKED.into(), true);
+            let mut state = s.state();
+            let t = state.trouble.get_mut("").unwrap();
+            (t.since, t.next) = (t.since - before, t.next + long);
+        };
+        locked(secs(31));
+        let r = part(Further { wrote: secs(1), ..further });
+        assert!(r["ok"] == false && r["going"].is_null(), "{r}");
+        locked(secs(0));
+        // it was gone at the next look
+        let r = s.flush_part(&ws, secs(10), None, None, Some(Further { wrote: secs(1), ..further }));
+        assert_eq!(r["ok"], true, "{r}");
         assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
         s.stop(&ws, PATIENCE);
     }
