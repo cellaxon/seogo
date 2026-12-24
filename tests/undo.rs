@@ -1,0 +1,658 @@
+//! Undoing a write (`workspace_undo`).
+
+mod common;
+#[path = "common/running.rs"]
+mod running;
+
+use running::*;
+use seogo::perms::Caller;
+use seogo::requests::{self, Request, Start};
+use seogo::saver::{PATIENCE, Saver, Settings};
+use seogo::store::Workspace;
+use seogo::txn::fault;
+use seogo::wiki::{self, PageMove, WriteOpts};
+use seogo::write::{self, Opts, RegisterArgs};
+use seogo::{tools, undo};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+const LONG: Duration = Duration::from_secs(3600);
+
+/// When a write is in the files: at once, when everything is over, or after
+/// each write was answered.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    AtOnce,
+    Waits,
+    Saved,
+}
+use Mode::*;
+
+struct Room {
+    fx: common::Fx,
+    ws: Arc<Workspace>,
+    saver: Option<Arc<Saver>>,
+    mode: Mode,
+}
+
+/// The fixture, where nothing needs the owner and events have a time and an id
+/// (`stamped`) or not.
+fn room_with(mode: Mode, stamped: bool, change: impl Fn(String) -> String) -> Room {
+    let fx = common::fixture();
+    let mut cfg = fx.read("seogo.toml").replace("confirm = [\"node_update:replace\", \"node_end\"]", "confirm = []");
+    if stamped {
+        cfg = cfg.replacen("order = \"date\"\n", "order = \"date\"\nrecorded = \"recorded\"\nevent_id = \"event\"\n", 1);
+    }
+    fx.write("seogo.toml", &change(cfg));
+    fx.write("inbox/plan.txt", "The plan.\n");
+    fx.write("inbox/other.txt", "Another plan.\n");
+    let ws = Arc::new(Workspace::open(fx.root(), None).unwrap());
+    let saver = (mode != AtOnce).then(|| Saver::start(&ws, Settings { quiet: LONG, max_delay: LONG, dir: None }, true).unwrap());
+    Room { fx, ws, saver, mode }
+}
+
+fn room(mode: Mode) -> Room {
+    room_with(mode, true, |c| c)
+}
+
+fn obj(v: Value) -> Map<String, Value> {
+    v.as_object().unwrap().clone()
+}
+
+fn o(c: &Caller) -> WriteOpts<'_> {
+    WriteOpts { caller: c, dry_run: false, confirm: None }
+}
+
+impl Room {
+    fn flush(&self) {
+        if let Some(s) = &self.saver {
+            let f = s.flush(&self.ws, PATIENCE);
+            assert_eq!(f["ok"], true, "{f}");
+        }
+    }
+
+    /// One write under a number of its own, as a server makes it.
+    fn try_once(&self, f: impl FnOnce(&Workspace) -> Result<Value, String>) -> Result<Value, String> {
+        let r = Request::new(&requests::new_id(), "test", &Map::new()).unwrap();
+        let Start::Run(t) = requests::start(&self.ws, &r).unwrap() else { panic!("a new number") };
+        let v = match f(&self.ws) {
+            Ok(v) => serde_json::from_str(&t.finish(false, &v.to_string())).unwrap(),
+            Err(e) => {
+                t.finish(true, "{}");
+                return Err(e);
+            }
+        };
+        if self.mode == Saved {
+            self.flush();
+        }
+        Ok(v)
+    }
+
+    fn once(&self, f: impl FnOnce(&Workspace) -> Result<Value, String>) -> Value {
+        let v = self.try_once(f).unwrap();
+        if self.mode != AtOnce && v["path"].is_null() && v["note"].is_null() {
+            assert!(v["status"] == "accepted" || v["status"] == "saved", "{v}");
+        }
+        v
+    }
+
+    fn try_undo(&self, id: &Value) -> Result<Value, String> {
+        self.try_once(|ws| undo::undo(ws, id.as_str().unwrap(), &o(&common::hr())))
+    }
+
+    fn undo(&self, id: &Value) -> Value {
+        self.try_undo(id).unwrap()
+    }
+
+    /// The last writes of the room, the newest first.
+    fn recent(&self) -> Vec<Value> {
+        undo::recent(&self.ws, "HR", |_, _| true).unwrap()["writes"].as_array().unwrap().clone()
+    }
+
+    /// Everything that is there for a reader: what is archived is not, but for
+    /// the resources, where an old path may be used again.
+    fn view(&self) -> BTreeMap<String, String> {
+        let s = self.ws.snapshot().unwrap();
+        assert!(s.graph.load_errors.is_empty(), "{:?}", s.graph.load_errors);
+        let mut out = BTreeMap::new();
+        for n in s.graph.nodes.iter().filter(|n| n.ty == "person" || n.get_str("status") == "active") {
+            // every write adds a line to the log
+            if n.ty == "memory" || n.id == "wiki/log" || (n.ty == "person" && n.get_str("status") == "left") {
+                continue;
+            }
+            // null says the same as nothing; a resource has the day of its last line
+            let fields: BTreeMap<_, _> = n.fields.iter().filter(|(k, v)| !k.starts_with('_') && !v.is_null() && *k != "date").collect();
+            out.insert(format!("{} {}", n.ty, n.id), serde_json::to_string(&fields).unwrap());
+            for d in n.docs.iter().filter(|d| !d.path.is_empty()) {
+                out.insert(d.path.clone(), String::from_utf8_lossy(&self.ws.read_file(&d.path).unwrap().unwrap_or_default()).into_owned());
+            }
+        }
+        for m in tools::memory_list(&self.ws, None, &Default::default()).unwrap()["items"].as_array().unwrap() {
+            let known = json!([m["text"], m["tags"], m["expires"]]);
+            out.insert(format!("memory {} {}", m["owner"], m["text"]), known.to_string());
+        }
+        out
+    }
+}
+
+fn node_opts<'a>(c: &'a Caller, tool: &'a str) -> Opts<'a> {
+    Opts { caller: c, tool, dry_run: false, confirm: None, date: None }
+}
+
+fn hire(ws: &Workspace, slug: &str, emoji: &str) -> Result<Value, String> {
+    let fields = obj(json!({"team": "02", "lead": false, "tag": format!("{emoji} [Ops\u{b7}Eng] {slug}"), "name": slug, "slug": slug}));
+    write::node_create(ws, "person", fields, obj(json!({"NOTES.md": format!("# Notes\n\n{slug} is new.\n")})), &node_opts(&common::hr(), "node_create"))
+}
+
+fn person(ws: &Workspace, tool: &'static str, id: &str, fields: Value, docs: Value) -> Result<Value, String> {
+    let c = common::hr();
+    let o = node_opts(&c, tool);
+    match tool {
+        "node_update" => write::node_update(ws, id, None, obj(fields), obj(docs), &o),
+        "node_end" => write::node_delete(ws, id, None, "moved on", false, &o),
+        "node_restore" => write::node_restore(ws, id, None, obj(fields), &o),
+        "node_suspend" => write::node_suspend(ws, id, None, "leave", false, &o),
+        "node_resume" => write::node_suspend(ws, id, None, "", true, &o),
+        _ => unreachable!(),
+    }
+}
+
+fn resource(ws: &Workspace, kind: &str) -> String {
+    let v = write::resource_list(ws, None, Some(kind), Some("all")).unwrap();
+    v["resources"][0]["id"].as_str().unwrap().into()
+}
+
+fn memory(ws: &Workspace, text: &str) -> String {
+    let v = tools::memory_list(ws, None, &Default::default()).unwrap();
+    v["items"].as_array().unwrap().iter().find(|m| m["text"] == text).unwrap()["id"].as_str().unwrap().into()
+}
+
+fn add_memory(ws: &Workspace, text: &str) -> Result<Value, String> {
+    let c = common::hr();
+    let tags = ["history".to_string()];
+    tools::memory_add(
+        ws,
+        tools::NewMemory { owner: "0001", text, tags: &tags, date: Some("2026-01-05"), expires: Some("2099-01-01"), caller: Some(&c), ..Default::default() },
+    )
+}
+
+type Step = (&'static str, fn(&Workspace) -> Result<Value, String>);
+
+/// Every kind of write, each on what the ones before it left.
+fn steps() -> Vec<Step> {
+    vec![
+        ("hire", |ws| hire(ws, "eve", "\u{1f989}")),
+        ("fields and a doc", |ws| {
+            person(ws, "node_update", "0002", json!({"tag": "\u{1f43b} [Dev\u{b7}Ops] Bora", "phone": "12"}), json!({"NOTES.md": "# Notes\n\nMoved.\n"}))
+        }),
+        ("a field cleared", |ws| person(ws, "node_update", "0002", json!({"phone": "-"}), json!({}))),
+        ("only a doc", |ws| person(ws, "node_update", "0001", json!({}), json!({"NOTES.md": "# Notes\n\nLikes 42% tea.\n"}))),
+        ("suspend", |ws| person(ws, "node_suspend", "0002", json!({}), json!({}))),
+        ("resume", |ws| person(ws, "node_resume", "0002", json!({}), json!({}))),
+        ("suspend again", |ws| person(ws, "node_suspend", "0002", json!({}), json!({}))),
+        ("end while asleep", |ws| person(ws, "node_end", "0002", json!({}), json!({}))),
+        ("restore with fields", |ws| person(ws, "node_restore", "0002", json!({"name": "Bora K"}), json!({}))),
+        ("link", |ws| {
+            let c = common::hr();
+            let a = RegisterArgs { owner: "0001", kind: "avatar", path: Some("people/0001-ada/NOTES.md"), source: None, description: "her notes" };
+            write::resource_register(ws, &a, &node_opts(&c, "resource_register"))
+        }),
+        ("copy", |ws| {
+            let c = common::hr();
+            let a = RegisterArgs { owner: "0001", kind: "file", path: None, source: Some("inbox/plan.txt"), description: "a plan" };
+            write::resource_register(ws, &a, &node_opts(&c, "resource_register"))
+        }),
+        ("describe", |ws| write::resource_update(ws, &resource(ws, "avatar"), Some("notes"), None, &node_opts(&common::hr(), "resource_update"))),
+        ("replace", |ws| write::resource_update(ws, &resource(ws, "file"), None, Some("inbox/other.txt"), &node_opts(&common::hr(), "resource_update"))),
+        ("archive a resource", |ws| write::resource_delete(ws, &resource(ws, "file"), "old", false, &node_opts(&common::hr(), "resource_delete"))),
+        ("new page", |ws| wiki::page_create(ws, "Delta Plan", "See [[Alpha]].", None, &o(&common::hr()))),
+        ("page", |ws| wiki::page_update(ws, "Alpha", "---\ntitle: Alpha\n---\n\n# Alpha\n\nSee [[Delta Plan]] and [it](delta-plan.md).\n", &o(&common::hr()))),
+        ("move", |ws| wiki::page_move(ws, "Delta Plan", &PageMove { dir: Some("plans"), slug: Some("delta"), ..Default::default() }, &o(&common::hr()))),
+        ("archive a page", |ws| wiki::page_archive(ws, "Beta", "old", &o(&common::hr()))),
+        ("source", |ws| wiki::ingest(ws, "Report 7", "Numbers.", None, &o(&common::hr()))),
+        ("remember", |ws| add_memory(ws, "Tea at four.")),
+        ("correct", |ws| tools::memory_update(ws, &memory(ws, "Tea at four."), "Tea at five.", false, Some(&common::hr()))),
+        ("forget", |ws| tools::memory_forget(ws, &memory(ws, "Tea at five."), "sold", false, Some(&common::hr()))),
+    ]
+}
+
+#[track_caller]
+fn same(is: &BTreeMap<String, String>, want: &BTreeMap<String, String>, when: &str) {
+    let other = |a: &BTreeMap<String, String>, b: &BTreeMap<String, String>| {
+        a.iter().filter(|(k, v)| b.get(*k) != Some(v)).map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>()
+    };
+    assert!(is == want, "{when}\n is: {:#?}\n should be: {:#?}", other(is, want), other(want, is));
+}
+
+/// Each write is undone, done again by undoing the undo, and all of it is what
+/// was there before and after; also after a restart, from the files alone.
+fn there_and_back(mode: Mode, stamped: bool, change: impl Fn(String) -> String) {
+    let r = room_with(mode, stamped, change);
+    // from here on the index is seogo's
+    r.once(|ws| wiki::page_update(ws, "Gamma", "# Gamma\n\nMore.\n", &o(&common::hr())));
+    for (name, step) in steps() {
+        let before = r.view();
+        let done = r.once(step);
+        assert!(done["undo_note"].is_null(), "{name}: {done}");
+        if name == "source" {
+            // the index gets a source with the next page only
+            let index = |v: BTreeMap<String, String>| v.into_iter().filter(|(k, _)| k != "wiki/index.md").collect();
+            let after: BTreeMap<_, _> = index(r.view());
+            let undone = r.undo(&done["request_id"]);
+            same(&index(r.view()), &index(before), "undone");
+            r.undo(&undone["request_id"]);
+            same(&index(r.view()), &after, "done again");
+            continue;
+        }
+        let after = r.view();
+        let undone = r.undo(&done["request_id"]);
+        assert_eq!(undone["undone"]["id"], done["request_id"], "{name}: {undone}");
+        same(&r.view(), &before, &format!("{mode:?} {name}: undone"));
+        let e = r.try_undo(&done["request_id"]).unwrap_err();
+        assert!(e.starts_with("cannot undo") && e.ends_with("nothing was changed"), "{name}: {e}");
+        let again = r.undo(&undone["request_id"]);
+        same(&r.view(), &after, &format!("{mode:?} {name}: done again"));
+        // and once more
+        r.undo(&again["request_id"]);
+        same(&r.view(), &before, &format!("{mode:?} {name}: undone again"));
+        let last = &r.recent()[0]["id"];
+        r.undo(&last.clone());
+        same(&r.view(), &after, &format!("{mode:?} {name}"));
+    }
+    r.flush();
+    let fresh = Room { ws: Arc::new(Workspace::open(r.fx.root(), None).unwrap()), saver: None, mode: AtOnce, fx: common::fixture() };
+    assert_eq!(fresh.view(), r.view());
+}
+
+#[test]
+fn every_write_goes_back_and_forth_at_once() {
+    there_and_back(AtOnce, true, |c| c);
+}
+
+#[test]
+fn every_write_goes_back_and_forth_without_times_in_the_log() {
+    there_and_back(AtOnce, false, |c| c);
+}
+
+#[test]
+fn every_write_goes_back_and_forth_while_it_waits() {
+    there_and_back(Waits, true, |c| c);
+}
+
+#[test]
+fn every_write_goes_back_and_forth_after_it_was_saved() {
+    there_and_back(Saved, true, |c| c);
+}
+
+fn sqlite(c: String) -> String {
+    c.replace("backend = \"markdown\"\npath = \"memories\"", "backend = \"sqlite\"\npath = \"memory.db\"")
+}
+
+#[test]
+fn memory_in_a_database_and_memory_changed_in_place() {
+    for mode in [AtOnce, Saved] {
+        there_and_back(mode, true, sqlite);
+    }
+    for mode in [AtOnce, Waits] {
+        there_and_back(mode, true, |c| c.replace("[memory]\n", "[memory]\nupdate_mode = \"replace\"\n"));
+    }
+}
+
+/// All files of the workspace but seogo's own.
+fn tree(root: &Path) -> BTreeMap<String, Vec<u8>> {
+    let (mut out, mut dirs) = (BTreeMap::new(), vec![root.to_path_buf()]);
+    while let Some(d) = dirs.pop() {
+        for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            let rel = seogo::util::rel(root, &p);
+            if rel == ".seogo" || rel == ".git" || rel.ends_with(".locks") {
+                continue;
+            }
+            if p.is_dir() {
+                dirs.push(p);
+            } else {
+                out.insert(rel, std::fs::read(p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// It is refused for this reason, and no file is another one after it.
+fn refused(r: &Room, id: &Value, why: &str) {
+    r.flush();
+    let before = tree(r.fx.root());
+    let e = r.try_undo(id).unwrap_err();
+    assert!(e.contains(why) && e.contains("nothing was changed"), "{e}");
+    r.flush();
+    assert_eq!(tree(r.fx.root()), before);
+    let v = r.recent().into_iter().find(|v| v["id"] == *id).unwrap();
+    assert!(v["can_undo"] == false && v["why_not"].as_str().unwrap().contains(why), "{v}");
+}
+
+const ALPHA: &str = "wiki/pages/alpha.md";
+
+#[test]
+fn what_was_changed_since_stays() {
+    for mode in [AtOnce, Waits] {
+        let r = room(mode);
+        let c = common::hr();
+        // a page: another write, then a person
+        let a = r.once(|ws| wiki::page_update(ws, "Alpha", "# Alpha\n\nOne.\n", &o(&c)));
+        let b = r.once(|ws| wiki::page_update(ws, "Alpha", "# Alpha\n\nTwo.\n", &o(&c)));
+        refused(&r, &a["request_id"], "wiki/pages/alpha.md was changed again");
+        r.fx.write(ALPHA, "# Alpha\n\nBy hand.\n");
+        refused(&r, &b["request_id"], "wiki/pages/alpha.md was changed again");
+        // the same field; another field of the same person does not matter
+        let a = r.once(|ws| person(ws, "node_update", "0002", json!({"phone": "1"}), json!({})));
+        r.once(|ws| person(ws, "node_update", "0002", json!({"desk": "7"}), json!({})));
+        r.once(|ws| person(ws, "node_update", "0002", json!({"phone": "2"}), json!({})));
+        refused(&r, &a["request_id"], "phone of person 0002 was changed again");
+        r.once(|ws| person(ws, "node_update", "0002", json!({"phone": "1"}), json!({})));
+        r.undo(&a["request_id"]);
+        let s = r.ws.snapshot().unwrap();
+        let n = &s.graph.nodes[s.graph.node("person", "0002").unwrap()];
+        assert_eq!((n.get_str("phone").as_str(), n.get_str("desk").as_str()), ("", "7"));
+        // somebody works in the folder of a new person
+        let a = r.once(|ws| hire(ws, "eve", "\u{1f989}"));
+        r.once(|ws| person(ws, "node_update", "0005", json!({}), json!({"NOTES.md": "# Notes\n\nHers.\n"})));
+        refused(&r, &a["request_id"], "node_end archives it");
+        // one of several files: none of them goes back
+        let a = r.once(|ws| wiki::page_move(ws, "Beta", &PageMove { slug: Some("bee"), ..Default::default() }, &o(&c)));
+        assert_eq!(a["links_updated"], json!([]), "{a}");
+        r.once(|ws| wiki::page_update(ws, "Gamma", "# Gamma\n\n[b](bee.md)\n", &o(&c)));
+        let back = r.once(|ws| wiki::page_move(ws, "Beta", &PageMove { slug: Some("beta"), ..Default::default() }, &o(&c)));
+        assert!(back["links_updated"].to_string().contains("gamma.md"), "{back}");
+        r.once(|ws| wiki::page_update(ws, "Gamma", "# Gamma\n\nNo link.\n", &o(&c)));
+        refused(&r, &back["request_id"], "wiki/pages/gamma.md was changed again");
+        // an entry of the memory
+        let a = r.once(|ws| add_memory(ws, "Tea at four."));
+        r.once(|ws| tools::memory_update(ws, &memory(ws, "Tea at four."), "Tea at five.", false, Some(&c)));
+        refused(&r, &a["request_id"], "was changed again");
+        let f = r.once(|ws| tools::memory_forget(ws, &memory(ws, "Tea at five."), "sold", false, Some(&c)));
+        let e = &tools::memory_list(&r.ws, None, &tools_filter()).unwrap()["items"];
+        let date = e.as_array().unwrap().iter().find(|m| m["text"] == "Tea at five.").unwrap()["date"].as_str().unwrap().to_string();
+        r.once(|ws| tools::memory_add(ws, tools::NewMemory { owner: "0001", text: "Tea at five.", date: Some(&date), caller: Some(&c), ..Default::default() }));
+        assert!(r.try_undo(&f["request_id"]).unwrap_err().contains("has the same text already"));
+    }
+}
+
+fn tools_filter() -> seogo::memory::ListFilter {
+    seogo::memory::ListFilter { status: Some("all".into()), ..Default::default() }
+}
+
+/// A page written after the move links to the new path: it follows the page back.
+#[test]
+fn a_moved_page_takes_new_links_back() {
+    for mode in [AtOnce, Waits] {
+        let r = room(mode);
+        let c = common::hr();
+        let v = r.once(|ws| wiki::page_move(ws, "Beta", &PageMove { slug: Some("bee"), ..Default::default() }, &o(&c)));
+        r.once(|ws| wiki::page_update(ws, "Gamma", "# Gamma\n\n[b](bee.md)\n", &o(&c)));
+        let u = r.undo(&v["request_id"]);
+        r.flush();
+        assert!(!r.fx.root().join("wiki/pages/bee.md").exists() && r.fx.read("wiki/pages/gamma.md").contains("[b](beta.md)"), "{u}");
+        let (log, index) = (r.fx.read("wiki/log.md"), r.fx.read("wiki/index.md"));
+        assert!(!log.contains("(pages/bee.md)") && log.contains(" undo [") && index.contains("pages/beta.md") && !index.contains("bee.md"), "{log}\n{index}");
+    }
+}
+
+#[test]
+fn a_write_that_was_kept_aside_is_for_write_resolve() {
+    let r = room(Waits);
+    let c = common::hr();
+    let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nOurs.\n", &o(&c)));
+    r.fx.write("wiki/pages/beta.md", "# Beta\n\nTheirs.\n");
+    assert_eq!(r.saver.as_ref().unwrap().flush(&r.ws, PATIENCE)["set_aside"], 1);
+    let e = r.try_undo(&v["request_id"]).unwrap_err();
+    assert!(e.contains("write_resolve") && e.contains("nothing was changed"), "{e}");
+    assert_eq!(r.fx.read("wiki/pages/beta.md"), "# Beta\n\nTheirs.\n");
+    // and an undo is kept aside like any other write
+    let v = r.once(|ws| wiki::page_update(ws, "Gamma", "# Gamma\n\nOurs.\n", &o(&c)));
+    r.flush_all();
+    r.undo(&v["request_id"]);
+    r.fx.write("wiki/pages/gamma.md", "# Gamma\n\nTheirs.\n");
+    assert_eq!(r.saver.as_ref().unwrap().flush(&r.ws, PATIENCE)["set_aside"], 1);
+    assert_eq!(r.fx.read("wiki/pages/gamma.md"), "# Gamma\n\nTheirs.\n");
+    assert_eq!(seogo::saver::conflicts(r.fx.root()).len(), 2);
+}
+
+impl Room {
+    fn flush_all(&self) {
+        self.saver.as_ref().unwrap().flush(&self.ws, PATIENCE);
+    }
+
+    /// What the records of this workspace hold.
+    fn kept(&self) -> String {
+        let d = common::isolate_state().join("state/undo").join(seogo::server::instance_key(self.fx.root()));
+        let all = std::fs::read_dir(&d).into_iter().flatten().map(|e| std::fs::read(e.unwrap().path()).unwrap());
+        all.map(|b| String::from_utf8_lossy(&b).into_owned()).collect()
+    }
+}
+
+/// The write counts all the same; its answer says that it cannot be undone.
+#[test]
+fn what_cannot_be_undone_says_so_at_once() {
+    let r = room(AtOnce);
+    let c = common::hr();
+    let note = |v: &Value, why: &str| {
+        assert!(v["ok"] == true && v["undo_note"].as_str().is_some_and(|n| n.contains(why)), "{v}");
+        refused(&r, &v["request_id"], why);
+    };
+    // text of a person that looks like a secret is not kept anywhere
+    r.fx.write("wiki/pages/gamma.md", "# Gamma\n\npasscode: 1234\n");
+    let v = r.once(|ws| wiki::page_update(ws, "Gamma", "# Gamma\n\nClean.\n", &o(&c)));
+    note(&v, "looks like a secret");
+    r.fx.write("wiki/pages/gamma.md", &format!("# Gamma\n\n{}\n", "long ".repeat(250_000)));
+    let v = r.once(|ws| wiki::page_update(ws, "Gamma", "# Gamma\n\nShort.\n", &o(&c)));
+    note(&v, "too big");
+    let a = RegisterArgs { owner: "0001", kind: "file", path: None, source: Some("inbox/plan.txt"), description: "a plan" };
+    let v = r.once(|ws| write::resource_register(ws, &a, &node_opts(&c, "resource_register")));
+    std::fs::write(r.fx.root().join("inbox/image.png"), [0x89, 0xff]).unwrap();
+    let id = v["id"].as_str().unwrap();
+    let v = r.once(|ws| write::resource_update(ws, id, None, Some("inbox/image.png"), &node_opts(&c, "resource_update")));
+    note(&v, "is no text file");
+    assert!(!r.kept().contains("1234") && !r.kept().contains("long long"));
+
+    // the record cannot be made: a full disk, no rights
+    fault::set("undo_record");
+    let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&c)));
+    assert!(v["ok"] == true && v["undo_note"].as_str().unwrap().contains("could not be kept"), "{v}");
+    assert!(r.fx.read("wiki/pages/beta.md").contains("New."));
+    assert!(r.try_undo(&v["request_id"]).unwrap_err().contains("not found among the writes of this PC"));
+    // the number is as good as any
+    let again = Request::new(v["request_id"].as_str().unwrap(), "test", &Map::new()).unwrap();
+    assert!(matches!(requests::start(&r.ws, &again).unwrap(), Start::Done(a) if a.contains("undo_note")));
+}
+
+#[test]
+fn a_purge_takes_the_kept_texts_with_it() {
+    let r = room(AtOnce);
+    let c = common::hr();
+    let a = RegisterArgs { owner: "0001", kind: "file", path: None, source: Some("inbox/plan.txt"), description: "a plan" };
+    let v = r.once(|ws| write::resource_register(ws, &a, &node_opts(&c, "resource_register")));
+    let id = v["id"].as_str().unwrap();
+    let u = r.once(|ws| write::resource_update(ws, id, None, Some("inbox/other.txt"), &node_opts(&c, "resource_update")));
+    let page = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&c)));
+    assert!(r.kept().contains("The plan."));
+    let p = r.once(|ws| write::resource_delete(ws, id, "wrong file", true, &node_opts(&c, "resource_delete")));
+    assert!(p["undo_note"].as_str().unwrap().contains("for good"), "{p}");
+    assert!(!r.kept().contains("The plan."));
+    for v in [&v, &u] {
+        refused(&r, &v["request_id"], "purged");
+    }
+    refused(&r, &p["request_id"], "for good");
+    r.undo(&page["request_id"]);
+}
+
+#[test]
+fn a_write_that_failed_or_was_only_shown_is_not_in_the_list() {
+    let r = room(AtOnce);
+    let c = common::hr();
+    let look = WriteOpts { caller: &c, dry_run: true, confirm: None };
+    r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &look));
+    fault::set("mark_committed");
+    let e = r.try_once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&c)));
+    assert!(e.is_err(), "{e:?}");
+    assert_eq!(r.recent(), Vec::<Value>::new());
+    // the undo itself is shown first, too
+    let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&c)));
+    let id = v["request_id"].as_str().unwrap();
+    let p = undo::undo(&r.ws, id, &look).unwrap();
+    assert!(p["dry_run"] == true && p["files"].as_array().unwrap().iter().any(|f| f["path"] == "wiki/pages/beta.md"), "{p}");
+    let m = r.once(|ws| add_memory(ws, "Tea at four."));
+    let p = undo::undo(&r.ws, m["request_id"].as_str().unwrap(), &look).unwrap();
+    assert!(p["dry_run"] == true && p["would_change"][0]["status"] == "archived", "{p}");
+    assert!(r.fx.read("wiki/pages/beta.md").contains("New.") && r.recent().len() == 2);
+}
+
+/// What was there before is only in the records on this PC, not in the
+/// workspace, which git and a mirror copy.
+#[test]
+fn committed_writes_are_undone_by_a_new_write_and_no_text_is_in_git() {
+    let r = room(AtOnce);
+    let c = common::hr();
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git").arg("-C").arg(r.fx.root()).args(args).output().unwrap();
+        assert!(o.status.success(), "{args:?} {}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "t"]);
+    git(&["config", "user.email", "t@example.com"]);
+    git(&["config", "core.autocrlf", "true"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "first"]);
+    r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNever committed.\n", &o(&c)));
+    let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nCommitted.\n", &o(&c)));
+    assert!(r.kept().contains("Never committed."));
+    assert!(tree(r.fx.root()).values().all(|t| !String::from_utf8_lossy(t).contains("Never committed.")));
+    let mut own = vec![r.fx.root().join(".seogo")];
+    while let Some(d) = own.pop() {
+        for p in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            if p.is_dir() { own.push(p) } else { assert!(!String::from_utf8_lossy(&std::fs::read(&p).unwrap()).contains("Never committed."), "{p:?}") }
+        }
+    }
+    assert!(seogo::write::commit(&r.ws, false).unwrap()["commit"].is_string());
+    // as another checkout of the same commit has it
+    r.fx.write("wiki/pages/beta.md", "# Beta\r\n\r\nCommitted.\r\n");
+    r.undo(&v["request_id"]);
+    assert_eq!(r.fx.read("wiki/pages/beta.md"), "# Beta\r\n\r\nNever committed.\r\n");
+    assert!(seogo::write::commit(&r.ws, false).unwrap()["commit"].is_string());
+    assert_eq!(git(&["show", "HEAD:wiki/pages/beta.md"]).trim_end(), "# Beta\n\nNever committed.");
+    assert_eq!(git(&["rev-list", "--count", "HEAD"]).trim(), "3");
+}
+
+// ------------------------------------------------------------------ the tool
+
+fn ok(fx: &common::Fx, tool: &str, args: Value) -> Value {
+    let (code, v, err) = call(fx, tool, &args, &[]);
+    assert_eq!(code, 0, "{tool}: {v} {err}");
+    v
+}
+
+fn no(fx: &common::Fx, tool: &str, args: Value) -> Value {
+    let (code, v, err) = call(fx, tool, &args, &[]);
+    assert_eq!(code, 1, "{tool}: {v} {err}");
+    v["error"].clone()
+}
+
+#[test]
+fn a_room_undoes_what_it_may_write_with_the_number_in_the_answer() {
+    let fx = common::fixture();
+    let cfg = fx
+        .read("seogo.toml")
+        .replace("[[permissions.rooms]]\nroom = \"HR\"", "[[permissions.rooms]]\nroom = \"Dev\"\nrole = \"member\"\n\n[[permissions.rooms]]\nroom = \"HR\"");
+    fx.write("seogo.toml", &cfg);
+    let (_s, _) = serve(&fx);
+    let as_dev = |mut v: Value| {
+        let t = seogo::perms::issue_room_token(&Workspace::open(fx.root(), None).unwrap().config().unwrap(), "Dev").unwrap();
+        (v["room"], v["room_token"], v["actor"]) = (json!("Dev"), json!(t), json!("d"));
+        v
+    };
+    let v = ok(&fx, "wiki_page_update", hr(&fx, json!({"id": "Beta", "text": "# Beta\n\nA very new text.\n"})));
+    let id = v["request_id"].as_str().unwrap().to_string();
+
+    let list = ok(&fx, "workspace_undo", hr(&fx, json!({})));
+    let w = &list["writes"][0];
+    assert_eq!((&list["count"], &w["id"], &w["can_undo"], &w["what"]), (&json!(1), &json!(id), &json!(true), &json!("changed wiki/pages/beta.md")), "{list}");
+    assert!(!list.to_string().contains("very new"), "{list}");
+    // another room sees its own writes, and undoes only what it may write
+    assert_eq!(ok(&fx, "workspace_undo", as_dev(json!({})))["count"], 0);
+    assert_eq!(no(&fx, "workspace_undo", as_dev(json!({"id": id})))["code"], "permission_denied");
+    assert_eq!(no(&fx, "workspace_undo", json!({"id": id, "room": "HR", "actor": "t"}))["code"], "permission_denied");
+    let m = ok(&fx, "memory_add", hr(&fx, json!({"id": "0001", "text": "Tea at four."})));
+    let v = ok(&fx, "workspace_undo", as_dev(json!({"id": m["request_id"]})));
+    assert_eq!((&v["ok"], &v["items"][0]["status"]), (&json!(true), &json!("archived")), "{v}");
+    // the wrong place for the number
+    let e = no(&fx, "workspace_undo", hr(&fx, json!({"id": "01JAAAAAAAAAAAAAAAAAAAAAAA", "request_id": id})));
+    assert!(e["code"] == "request_id_reused" && e["message"].as_str().unwrap().contains("goes in `id`"), "{e}");
+    assert_eq!(no(&fx, "workspace_undo", hr(&fx, json!({"id": "01JAAAAAAAAAAAAAAAAAAAAAAA"})))["code"], "not_found");
+
+    // an answer that was lost: the undo is made once
+    let args = hr(&fx, json!({"id": id, "request_id": "undo-number-1"}));
+    let a = ok(&fx, "workspace_undo", args.clone());
+    assert!(a["ok"] == true && fx.read("wiki/pages/beta.md").contains("12% of sales"), "{a}");
+    let b = ok(&fx, "workspace_undo", args);
+    assert_eq!((&b["repeated"], &b["changed"]), (&json!(true), &a["changed"]));
+    let list = ok(&fx, "workspace_undo", hr(&fx, json!({})));
+    let first = list["writes"].as_array().unwrap().iter().find(|w| w["id"] == json!(id)).unwrap();
+    assert!(first["why_not"].as_str().unwrap().contains("undo undo-number-1"), "{list}");
+    let audit = std::fs::read_to_string(fx.root().join(&fx.ws.config().unwrap().write.audit_log)).unwrap();
+    let last: Value = serde_json::from_str(audit.lines().rfind(|l| l.contains("undo-number-1")).unwrap()).unwrap();
+    assert_eq!((&last["tool"], &last["room"], &last["targets"][0]), (&json!("workspace_undo"), &json!("HR"), &json!("wiki/pages/beta.md")));
+}
+
+/// A caller that names no number gets one with the answer, and with an error none.
+#[test]
+fn every_answer_to_a_write_has_its_number() {
+    let fx = common::fixture();
+    let call = |tool: &str, args: Value| {
+        let (bad, text) = seogo::server::call_tool(Workspace::open(fx.root(), None).unwrap(), tool, hr(&fx, args)).unwrap();
+        (bad, serde_json::from_str::<Value>(&text).unwrap())
+    };
+    let (_, v) = call("wiki_page_update", json!({"id": "Beta", "text": "# Beta\n\nNew.\n"}));
+    let (_, m) = call("memory_add", json!({"id": "0001", "text": "Tea at four."}));
+    assert!(v["ok"] == true && v["request_id"] != m["request_id"], "{v} {m}");
+    for v in [v, m] {
+        let (_, u) = call("workspace_undo", json!({"id": v["request_id"]}));
+        assert!(u["ok"] == true && u["request_id"].is_string() && u["request_id"] != v["request_id"], "{u}");
+    }
+    let (_, look) = call("wiki_page_update", json!({"id": "Beta", "text": "# Beta\n\nNew.\n", "dry_run": true}));
+    let (bad, e) = call("wiki_page_update", json!({"id": "Nobody", "text": "New."}));
+    assert!(look["request_id"].is_null() && bad && e["request_id"].is_null(), "{look} {e}");
+}
+
+/// The write needed no approval, but what undoes it does; and the other way round.
+#[test]
+fn an_undo_needs_the_approval_of_the_write_and_of_what_it_does() {
+    for (gate, tool, args) in [
+        (
+            "node_end",
+            "node_create",
+            json!({"type": "person", "fields": {"team": "02", "lead": false, "tag": "\u{1f989} [Ops\u{b7}Eng] Eve", "name": "Eve", "slug": "eve"}}),
+        ),
+        ("wiki_page_create", "wiki_page_create", json!({"title": "Delta", "text": "New."})),
+    ] {
+        let fx = common::fixture();
+        let cfg = fx.read("seogo.toml").replace("confirm = [\"node_update:replace\", \"node_end\"]", &format!("confirm = [\"{gate}\"]\napproval = \"code\""));
+        fx.write("seogo.toml", &cfg);
+        let twice = |tool: &str, args: Value| {
+            let v = ok(&fx, tool, hr(&fx, args.clone()));
+            let Some(why) = v["confirmation_required"].as_str() else { return (v, false) };
+            assert!(why.starts_with(gate), "{v}");
+            let mut args = args;
+            args["confirm"] = v["confirm"].clone();
+            (ok(&fx, tool, hr(&fx, args)), true)
+        };
+        let (v, asked) = twice(tool, args);
+        assert_eq!((asked, &v["ok"]), (gate == tool, &json!(true)), "{v}");
+        let (u, asked) = twice("workspace_undo", json!({"id": v["request_id"]}));
+        assert_eq!((asked, &u["ok"]), (true, &json!(true)), "{u}");
+        // to do it again needs it as well
+        let (u, asked) = twice("workspace_undo", json!({"id": u["request_id"]}));
+        assert_eq!((asked, &u["ok"]), (true, &json!(true)), "{u}");
+    }
+}

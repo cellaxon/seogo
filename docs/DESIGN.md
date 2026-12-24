@@ -371,6 +371,10 @@ database file while the server runs.
   the numbers, one small file each in `<state dir>/requests/<workspace>/` (per PC, outside the
   workspace), shared by servers and the command line. See
   [write-guarantees.md](write-guarantees.md#one-write-per-request-number).
+- Undo: `src/undo.rs` keeps for every write with a number what was there before, one small file each in
+  `<state dir>/undo/<workspace>/`, and plans the write that undoes it from that. It is recorded in the two places every
+  write goes through (`write::finish` and the memory tools), so an undo has a record like any write. See
+  [write-guarantees.md](write-guarantees.md#undoing-a-write).
 - Single instance per workspace: exclusive lock file + port bind check.
 - Memory: of a wiki page the snapshot has the links, front matter and hash. The text is read from the file when a read
   needs it and dropped after 10 minutes without use (`src/page.rs`); a file changed since the snapshot was loaded is
@@ -689,6 +693,7 @@ or writes the connection's room may not do, are not listed.
 | `workspace_guide` | `topic?, lang?` | how to set the workspace up in a conversation, as text: what is there and what comes next, or one topic; the same as `seogo guide` | |
 | `workspace_flush` | - | puts answered writes that wait into the files: `ok`, `saved`, `left`, `conflicts`. Listed only where the server [answers writes first](write-guarantees.md#writes-that-are-answered-first) | yes |
 | `write_resolve` | `op?, keep? (person, seogo, text), text?` | answered writes that were kept aside because someone else changed the same lines: the list, the texts of one, or how it was settled. Listed where the server answers writes first, or when there is one | yes, with `keep` |
+| `workspace_undo` | `id?` | undoes the write with that `request_id` by a new write, or says why it cannot; without `id` the last writes of the room and whether each can be undone ([undoing a write](write-guarantees.md#undoing-a-write)) | yes, with `id` |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |

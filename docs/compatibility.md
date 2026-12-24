@@ -87,7 +87,7 @@ Added in 0.4.0, in development (0.3.1 refuses them):
 |---|---|---|
 | `[accept]` | local config (per PC, outside the workspace) | no |
 | `on_conflict` in `[hooks]` | local config (per PC, outside the workspace) | no |
-| `workspace_flush`, `write_resolve` | MCP tools | n/a |
+| `workspace_flush`, `write_resolve`, `workspace_undo` | MCP tools | n/a |
 | `[files]` | `seogo.toml` | yes |
 | `file_find`, `file_read` | MCP tools | n/a |
 | `[[resources.catalogs]]` | `seogo.toml` | yes |

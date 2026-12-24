@@ -27,7 +27,7 @@ pub fn call(ws: Workspace, tool: &str, mut args: Map<String, Value>, id: Option<
             return Err("--request-id differs from request_id in --json".into());
         }
     }
-    let looks = args.get("dry_run") == Some(&json!(true)) || seogo::resolve::only_shows(tool, args.get("keep"));
+    let looks = args.get("dry_run") == Some(&json!(true)) || server::only_shows(tool, &args);
     if writes && Seogo::writes(tool).is_some() && !looks && args.get("request_id").is_none_or(Value::is_null) {
         args.insert("request_id".into(), json!(requests::new_id()));
     }

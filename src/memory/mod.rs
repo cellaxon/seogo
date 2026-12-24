@@ -484,6 +484,14 @@ impl MemoryService {
         Ok((new, Some(archived), changes))
     }
 
+    /// Give an entry the text and the rest it had in `as_was` again.
+    pub(crate) fn plan_back(&self, id: &str, as_was: &MemoryItem) -> Result<Change, String> {
+        self.writable()?;
+        let old = self.existing(id)?;
+        let item = MemoryItem { updated: self.now_after(&old), id: old.id.clone(), owner: old.owner.clone(), created: old.created.clone(), ..as_was.clone() };
+        Ok(Change::Replace { item, old: Box::new(old) })
+    }
+
     /// Archive (never delete) an entry.
     pub fn forget(&self, id: &str, reason: &str) -> Result<MemoryItem, String> {
         self.forget_opt(id, reason, false)

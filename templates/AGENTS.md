@@ -57,7 +57,7 @@ the ways described below.
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->
 
-<!-- seogo:agents begin id=tools v=5 -->
+<!-- seogo:agents begin id=tools v=6 -->
 ## seogo tools and write rights {#seogo-tools}
 
 - **Read**: `workspace_ping` (is the server up; loads nothing),
@@ -80,6 +80,9 @@ the ways described below.
 - **Wiki**: `wiki_page_get`, `wiki_page_list`, `wiki_lint`, `wiki_history`,
   `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_move`,
   `wiki_page_archive`.
+- **Undo a write**: `workspace_undo` with the `request_id` of its answer as
+  `id`; without `id` it lists this room's last writes. Use it when a write was
+  wrong, not a second write from memory.
 
 Arguments: the target is always `id` (several: `ids`), a body is `text`.
 Names and labels are for reading and finding only: write targets must be

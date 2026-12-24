@@ -42,6 +42,16 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
 
+### Undo a write
+
+- New tool `workspace_undo`: give it the `request_id` in the answer of a write, and a new write puts back what was there before. What the write made is
+  archived, not deleted. When somebody changed the same thing since, it is refused and nothing changes. Without `id` it lists the last writes of the room.
+  An undo is checked, approved and logged like any write and can be undone itself. For 7 days, on the PC that made the write. See
+  [write-guarantees.md](docs/write-guarantees.md#undoing-a-write).
+- To make that possible seogo keeps the old texts of its writes on this PC, outside the workspace: at most 7 days and 64 MiB. An answer has
+  `undo_note` when its write cannot be undone (a purge, a file that is no text or too big, a text that looks like a secret).
+- The answer of every write now has a `request_id`, also when the caller gave none. Before, only `seogo call` and stdio servers added one.
+
 ### The memory search finds similar entries when nothing matches exactly
 
 - When no entry holds every word as written, `memory_search` and `seogo memory search` now look for similar ones:

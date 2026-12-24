@@ -33,4 +33,5 @@ workspace_flush
 workspace_guide
 workspace_ping
 workspace_types
+workspace_undo
 write_resolve

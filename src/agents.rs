@@ -63,6 +63,7 @@ pub const SHIPPED: &[(&str, u32, &str)] = &[
     ("tools", 2, "1b8c79781a57"),
     ("tools", 3, "349264f34c51"),
     ("tools", 4, "e4d94f59b25c"),
+    ("tools", 5, "a6b9db603366"),
     ("outage", 1, "48f6bf278522"),
     ("outage", 2, "efb090d14556"),
 ];

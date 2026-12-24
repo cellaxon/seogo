@@ -617,6 +617,15 @@ write_req! {
 }
 
 write_req! {
+    pub struct UndoReq {
+        /// The write to undo: the `request_id` in its answer. None: list the last
+        /// writes of this room.
+        #[serde(default)]
+        pub id: Option<String>,
+    }
+}
+
+write_req! {
     pub struct WikiPageMoveReq {
         /// Page path, title or file name.
         pub id: String,
@@ -845,6 +854,11 @@ fn dry_view(mut v: Value, diff: bool) -> Value {
 
 // ------------------------------------------------------------------ server
 
+/// Whether this call of a write tool only lists or shows something.
+pub fn only_shows(tool: &str, args: &Map<String, Value>) -> bool {
+    crate::resolve::only_shows(tool, args.get("keep")) || crate::undo::only_shows(tool, args.get("id"))
+}
+
 /// The permission group of a write tool.
 fn write_group(tool: &str) -> &'static str {
     match tool.split('_').next().unwrap_or("") {
@@ -1066,6 +1080,7 @@ impl Seogo {
             _ if name == crate::resolve::TOOL => {
                 self.ws.saver().is_some() || self.ws.starts_later().is_some() || !crate::saver::conflicts(&self.ws.root).is_empty()
             }
+            _ if name == crate::undo::TOOL => cfg.write.enabled || cfg.memory.as_ref().is_some_and(|m| !m.read_only),
             _ => true,
         };
         if !configured {
@@ -1076,6 +1091,9 @@ impl Seogo {
             && let Some(role) = bound_role
         {
             let group = write_group(name);
+            if name == crate::undo::TOOL {
+                return cfg.permissions.roles.iter().find(|r| r.name == role).is_some_and(|r| r.groups.iter().any(|g| g != "read"));
+            }
             return cfg.permissions.roles.iter().find(|r| r.name == role).is_some_and(|r| r.groups.iter().any(|g| g == group));
         }
         true
@@ -1305,6 +1323,31 @@ impl Seogo {
         let c = self.auth("wiki", None, &r.who(), true).or_else(|e| if write { Err(e) } else { self.auth("memory", None, &r.who(), true) }).map_err(fail)?;
         let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
         self.wrote(&c, "write_resolve", r.diff, crate::resolve::resolve(&self.ws, r.op.as_deref(), r.keep.as_deref(), r.text.as_deref(), &o))
+    }
+
+    #[tool(
+        description = "Undo one write of any tool with a new write: texts and values go back, what it made is archived. Refused, and nothing changed, when somebody changed the same thing since. Without id: the last writes of this room and whether each can be undone. An undo can be undone too.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn workspace_undo(&self, Parameters(r): Parameters<UndoReq>) -> Result<String, String> {
+        let who = r.who();
+        let Some(id) = r.id.as_deref() else {
+            // whoever may write anything sees what this room wrote with it
+            let mut c = self.auth("memory", None, &who, true);
+            for g in ["wiki", "resource", "persona"] {
+                c = c.or_else(|_| self.auth(g, None, &who, true));
+            }
+            let room = c.map_err(fail)?.room;
+            return ok(crate::undo::recent(&self.ws, &room, |g, t| self.auth(g, t, &who, true).is_ok()).map_err(fail)?);
+        };
+        // the same permission as the write itself
+        let mut c = None;
+        for (group, ty) in crate::undo::needs(&self.ws, id).map_err(fail)? {
+            c = Some(self.auth(&group, ty.as_deref(), &who, true).map_err(fail)?);
+        }
+        let c = c.ok_or_else(|| fail(format!("cannot undo {id}: its record is damaged; nothing was changed")))?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, crate::undo::TOOL, r.diff, crate::undo::undo(&self.ws, id, &o))
     }
 
     #[tool(
@@ -1736,13 +1779,19 @@ impl Seogo {
         use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
         let run = |request| handle.block_on(self.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context)));
         let args = request.arguments.get_or_insert_with(Default::default);
-        let looks = crate::resolve::only_shows(&request.name, args.get("keep"));
-        let id = match args.get("request_id").and_then(Value::as_str) {
-            // saving again is right: an old answer would say nothing about now
-            Some(id) if args.get("dry_run") != Some(&Value::Bool(true)) && request.name != crate::saver::FLUSH && !looks => id,
-            _ => return run(request),
-        };
+        // saving again is right: an old answer would say nothing about now
+        if only_shows(&request.name, args) || args.get("dry_run") == Some(&Value::Bool(true)) || request.name == crate::saver::FLUSH {
+            return run(request);
+        }
+        // every answer has a number: it is the one to undo the write with
+        if args.get("request_id").is_none_or(Value::is_null) {
+            args.insert("request_id".into(), json!(crate::requests::new_id()));
+        }
+        let Some(id) = args.get("request_id").and_then(Value::as_str) else { return run(request) };
         match Request::new(id, &request.name, args).and_then(|r| start(&self.ws, &r)) {
+            Err(e) if request.name == crate::undo::TOOL && e.starts_with(crate::requests::REUSED) => {
+                Ok(tool_error(&format!("{e}. The number of the write to undo goes in `id`; request_id is a new number for the undo")))
+            }
             Err(e) => Ok(tool_error(&e)),
             Ok(Start::Done(answer)) => Ok(match self.may_repeat(&request.name, args) {
                 Ok(()) => CallToolResult::success(vec![ContentBlock::text(answer)]).into(),
@@ -1772,6 +1821,10 @@ impl Seogo {
     fn may_repeat(&self, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
         let s = |k: &str| args.get(k).and_then(Value::as_str).map(String::from);
         let who = Who { room: s("room"), room_token: s("room_token"), actor: s("actor") };
+        if tool == crate::undo::TOOL {
+            let needs = crate::undo::needs(&self.ws, &s("id").unwrap_or_default())?;
+            return needs.into_iter().try_for_each(|(g, t)| self.auth(&g, t.as_deref(), &who, true).map(|_| ()));
+        }
         self.auth(write_group(tool), s("type").as_deref(), &who, true).map(|_| ())
     }
 
@@ -2699,7 +2752,7 @@ pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String
     // what a killed server left comes first. The call itself has only a part of its limit for that
     if Seogo::writes(name) == Some(true)
         && args["dry_run"] != true
-        && !crate::resolve::only_shows(name, args.get("keep"))
+        && !args.as_object().is_some_and(|a| only_shows(name, a))
         && let Err(e) = crate::accept::settled(&ws, crate::txn::command_wait())
     {
         return Ok((true, error_json(&crate::accept::not_started(&e))));
