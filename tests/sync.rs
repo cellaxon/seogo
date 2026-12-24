@@ -242,6 +242,149 @@ fn cli_push_needs_confirmation() {
     assert_eq!(git(fx.root(), &["rev-list", "--count", "origin/main..HEAD"]), "0");
 }
 
+/// The answer of `seogo sync` with these arguments.
+fn run_sync(root: &Path, extra: &[&str]) -> serde_json::Value {
+    let mut args = vec!["--workspace", root.to_str().unwrap(), "sync"];
+    args.extend_from_slice(extra);
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&args).stdin(std::process::Stdio::null()).output().unwrap();
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))
+}
+
+/// The code of the push plan in an answer.
+fn code(r: &serde_json::Value) -> String {
+    r["push_plan"]["plan"].as_str().unwrap_or_else(|| panic!("no plan: {r}")).to_string()
+}
+
+/// `--plan` pushes what was shown and nothing else: later commits stay, and
+/// a remote that moved on, a used code or a wrong one push nothing.
+#[test]
+fn a_push_is_the_one_that_was_shown() {
+    let (fx, b, _t) = two_pcs();
+    let b = Workspace::open(&b, None).unwrap();
+    let run = |extra: &[&str]| run_sync(fx.root(), extra);
+    let left = || git(fx.root(), &["rev-list", "--count", "origin/main..HEAD"]);
+    remember(&fx.ws, "0001", "Shown.");
+    let first = run(&[]);
+    assert_eq!(first["push_plan"]["commits"], first["outgoing"], "{first}");
+    let shown = git(fx.root(), &["rev-parse", "HEAD"]);
+    // the same state has the same code; a wrong one pushes nothing
+    assert_eq!(code(&run(&[])), code(&first));
+    let r = run(&["--push", "--plan", "0123456789abcdef0123456789abcdef"]);
+    assert!(r["ok"] == false && r["push"]["pushed"] == false && code(&r) == code(&first), "{r}");
+    // written since: it stays here, and is a plan of its own
+    remember(&fx.ws, "0001", "Not shown.");
+    let r = run(&["--push", "--plan", &code(&first)]);
+    assert_eq!((&r["ok"], &r["push"]["pushed"]), (&true.into(), &true.into()), "{r}");
+    assert_eq!(git(fx.root(), &["rev-parse", "origin/main"]), shown);
+    assert!(left() == "1" && r["push_plan"]["commits"] == 1, "{r}");
+    // the code is used up
+    assert_eq!(run(&["--push", "--plan", &code(&first)])["ok"], false);
+    // the other PC shared something: what would be pushed is another commit now
+    let old = code(&r);
+    remember(&b, "0002", "From the other PC.");
+    share(&b);
+    let r = run(&["--push", "--plan", &old]);
+    assert!(r["ok"] == false && code(&r) != old && left() == "1", "{r}");
+    assert_eq!(run(&["--push", "--plan", &code(&r)])["push"]["pushed"], true);
+    assert_eq!(left(), "0");
+    assert!(run(&[]).get("push_plan").is_none(), "nothing to push");
+    // called again: it says that this call pushed nothing
+    let r = run(&["--push", "--plan", &old]);
+    assert_eq!((&r["ok"], &r["push"]["pushed"], &r["push"]["note"]), (&true.into(), &false.into(), &"nothing to push".into()), "{r}");
+}
+
+/// A remote can have several push addresses, and git pushes to all of them:
+/// the plan shows all, and its code holds for exactly those.
+#[test]
+fn a_push_plan_has_every_address() {
+    let (fx, _b, t) = two_pcs();
+    let a = fx.root();
+    let (first, second) = (t.path().join("remote.git"), t.path().join("second.git"));
+    git(t.path(), &["clone", "-q", "--bare", first.to_str().unwrap(), second.to_str().unwrap()]);
+    remember(&fx.ws, "0001", "To two places.");
+    let one = run_sync(a, &[]);
+    for r in [&first, &second] {
+        git(a, &["remote", "set-url", "--add", "--push", "origin", r.to_str().unwrap()]);
+    }
+    let old = run_sync(a, &["--push", "--plan", &code(&one)]);
+    assert!(old["ok"] == false && old["push"]["pushed"] == false, "{old}");
+    assert_eq!(old["push_plan"]["remotes"], json!([first.to_str().unwrap(), second.to_str().unwrap()]), "{old}");
+    let r = run_sync(a, &["--push", "--plan", &code(&old)]);
+    assert_eq!(r["push"]["pushed"], true, "{r}");
+    let head = git(a, &["rev-parse", "HEAD"]);
+    assert!([&first, &second].iter().all(|r| git(r, &["rev-parse", "main"]) == head));
+}
+
+/// The code of a plan is not that of another remote, branch or commit.
+#[test]
+fn a_push_plan_ends_with_what_it_showed() {
+    let (fx, _b, t) = two_pcs();
+    let a = fx.root();
+    let refused = |code: &str| {
+        let r = run_sync(a, &["--push", "--plan", code]);
+        assert!(r["ok"] == false && r["push"]["pushed"] == false, "{r}");
+    };
+    remember(&fx.ws, "0001", "Shown.");
+    let shown = code(&run_sync(a, &[]));
+    let other = t.path().join("other.git");
+    git(t.path(), &["clone", "-q", "--bare", t.path().join("remote.git").to_str().unwrap(), other.to_str().unwrap()]);
+    git(a, &["remote", "set-url", "--push", "origin", other.to_str().unwrap()]);
+    refused(&shown);
+    git(a, &["config", "--unset", "remote.origin.pushurl"]);
+    git(a, &["push", "-q", "origin", "origin/main:refs/heads/other"]);
+    git(a, &["branch", "-q", "-u", "origin/other"]);
+    refused(&shown);
+    git(a, &["branch", "-q", "-u", "origin/main"]);
+    assert_eq!(code(&run_sync(a, &[])), shown, "all as it was");
+    git(a, &["commit", "-q", "--amend", "-m", "Another title"]);
+    refused(&shown);
+}
+
+/// A plan is shown in a chat: no password or token is in it.
+#[test]
+fn a_push_plan_shows_no_secret() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    git(a, &["commit", "-q", "--allow-empty", "-m", "Set password: hidden-by-seogo"]);
+    let id = git(a, &["rev-parse", "--short", "HEAD"]);
+    git(a, &["commit", "-q", "--allow-empty", "-m", "An ordinary title"]);
+    for url in ["https://me:hidden@example.com/x.git", "https://hidden@example.com/x.git", "https://example.com/x.git?token=hidden"] {
+        git(a, &["remote", "set-url", "--push", "origin", url]);
+        let p = run_sync(a, &[])["push_plan"].clone();
+        assert_eq!(p["remotes"], json!(["https://example.com/x.git"]), "{p}");
+        let has = |f: &dyn Fn(&str) -> bool| p["newest"].as_array().unwrap().iter().any(|l| f(l.as_str().unwrap()));
+        assert!(has(&|l| l.ends_with("An ordinary title")) && has(&|l| l.starts_with(&id)), "{p}");
+        assert!(!p.to_string().contains("hidden") && p["next"].as_str().unwrap().contains("look like a secret"), "{p}");
+    }
+}
+
+/// A plan that cannot be made stops neither the sync nor the nightly push.
+#[test]
+fn a_sync_ends_without_its_push_plan() {
+    let (fx, _b, _t) = two_pcs();
+    remember(&fx.ws, "0001", "At night.");
+    seogo::txn::fault::set("push_plan");
+    let mut r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && r.get("push_plan").is_none() && r["warnings"].to_string().contains("injected failure"), "{r}");
+    sync::push_into(&fx.ws, &mut r);
+    assert_eq!((&r["ok"], &r["push"]["pushed"]), (&true.into(), &true.into()), "{r}");
+}
+
+/// Why the nightly push did not work is in the summary of the day.
+#[test]
+fn the_summary_says_why_a_push_failed() {
+    let (fx, _b, t) = two_pcs();
+    remember(&fx.ws, "0001", "At night.");
+    git(fx.root(), &["remote", "set-url", "--push", "origin", t.path().join("gone.git").to_str().unwrap()]);
+    let r = run_sync(fx.root(), &["--push", "--yes"]);
+    assert!(r["ok"] == false && r["push"]["error"].as_str().unwrap().contains("gone.git"), "{r}");
+    let args = ["--workspace", fx.root().to_str().unwrap(), "summary", "--days", "1", "--format", "json"];
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(args).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    let failed = v["attention"].as_array().unwrap().iter().find(|a| a["code"] == "sync_failed").unwrap_or_else(|| panic!("{v}"));
+    assert!(failed["push"] == true && failed["detail"].as_str().unwrap().contains("gone.git"), "{failed}");
+}
+
 /// A person's uncommitted edit of .gitattributes is never swept into the
 /// block commit; a rename is reported by its new name; memory lock files
 /// never show up in git.

@@ -17,6 +17,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   [config.md](docs/config.md#persona).
 - `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
 
+### Push what was shown
+
+- `seogo sync` says under `push_plan` what a push would send where, with a code. `seogo sync --push --plan <code>` pushes exactly
+  that: for an agent that asks its user in a chat. `--push --yes` stays as it is.
+
 ### Files by path
 
 - New tool `file_find`: file names by pattern, or every line with a text (exactly as written, or a regular
