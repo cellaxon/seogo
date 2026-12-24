@@ -104,12 +104,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
+  arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while
   `seogo doctor` said that it commits daily. It now notices within a minute.
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
-- `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
-  arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
   the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
   when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files
