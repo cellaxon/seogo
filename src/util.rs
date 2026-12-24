@@ -329,6 +329,17 @@ pub fn value_str(v: &Value) -> String {
     }
 }
 
+/// Put the items in a random order.
+pub(crate) fn shuffle<T>(items: &mut [T]) {
+    for i in (1..items.len()).rev() {
+        let mut b = [0; 8];
+        // without random numbers the order stays; nothing depends on it
+        if getrandom::fill(&mut b).is_ok() {
+            items.swap(i, (u64::from_le_bytes(b) % (i as u64 + 1)) as usize);
+        }
+    }
+}
+
 /// Render "{field}" placeholders from a lookup function.
 pub fn render_template(tpl: &str, get: impl Fn(&str) -> Option<String>) -> String {
     let mut out = String::new();

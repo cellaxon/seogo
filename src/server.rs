@@ -239,9 +239,21 @@ pub struct ContextBundleReq {
     pub name: String,
     /// Target node id or alias (e.g. a room name).
     pub id: String,
-    /// For pick bundles: the people who will speak.
+    /// The message you are about to answer: the person it calls speaks, and their
+    /// texts come with the room. When it calls nobody: whom the workspace has for that.
+    #[serde(default, rename = "for")]
+    pub message: Option<String>,
+    /// The people who will speak, when you know them (then `for` is not looked at).
     #[serde(default)]
     pub ids: Vec<String>,
+    /// This many members at random: besides `ids`, or when `for` calls nobody.
+    #[serde(default)]
+    pub pick: Option<usize>,
+    /// Leave out what you still see in this conversation: "room" (its document, the
+    /// rules, the lines about people) and ids of people. Only when its Room card is
+    /// there in full, not in a summary.
+    #[serde(default)]
+    pub have: Vec<String>,
     /// Optional extra docs to include.
     #[serde(default)]
     pub include: Vec<String>,
@@ -250,7 +262,7 @@ pub struct ContextBundleReq {
     /// how large the text is and what takes the room (rules, docs, memories, ...).
     #[serde(default)]
     pub mode: Option<String>,
-    /// Keep only the latest N memories per member.
+    /// Keep only the latest N memories per member, besides those the workspace always shows.
     #[serde(default)]
     pub recent_memories: Option<usize>,
     /// Start at this byte of the full text (from the previous part's hint).
@@ -1155,26 +1167,51 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Everything a room or session needs, as one text (call once per session instead of reading files). Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member.",
+        description = "Everything a room or session needs, as one text (call once per session instead of reading files). Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn context_bundle(&self, Parameters(r): Parameters<ContextBundleReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        let req = crate::bundle::Request { name: &r.name, target: &r.id, people: &r.ids, include: &r.include, recent_memories: r.recent_memories };
+        let req = crate::bundle::Request {
+            name: &r.name,
+            target: &r.id,
+            people: &r.ids,
+            include: &r.include,
+            recent_memories: r.recent_memories,
+            have: &r.have,
+            choice: None,
+        };
+        let ask = crate::speaker::Ask { message: r.message.as_deref(), pick: r.pick };
         if r.mode.as_deref() == Some("size") {
+            if ask.message.is_some() || ask.pick.is_some() {
+                return Err(fail("mode \"size\" takes ids, not for or pick".into()));
+            }
             return ok(tools::bundle_sizes(&self.ws, &r.name, Some(&r.id), &req).map_err(fail)?);
         }
-        let text = tools::bundle_with(&self.ws, &req).map_err(fail)?;
+        let c = tools::bundle_chosen(&self.ws, &req, &ask).map_err(fail)?;
+        // another call could choose other people: what comes next names these
+        if c.ids.is_some() && r.offset.is_some_and(|o| o > 0) {
+            return Err(fail("an offset does not go with for or pick: give the ids that the first part names, and the same offset".into()));
+        }
+        let same = match c.ids.as_deref() {
+            None => "the same arguments".to_string(),
+            Some([]) => "the same arguments but without for".to_string(),
+            Some(ids) => format!("the same arguments but with ids={} instead of for and pick,", json!(ids)),
+        };
         match r.mode.as_deref().unwrap_or("full") {
-            "toc" => ok(json!({"bytes": text.len(), "sections": sections(&text), "hint": "call context_bundle with offset and max_bytes to load a section"})),
+            "toc" => ok(
+                json!({"bytes": c.steady.len(), "sections": sections(&c.steady), "hint": format!("call context_bundle with {same} and offset and max_bytes to load a section")}),
+            ),
             "full" => {
                 let max = r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
-                let (part, next) = text_part(&text, r.offset.unwrap_or(0), max);
-                Ok(match next {
+                // the card comes whole: only behind it the two texts are the same
+                let max = if max == 0 { 0 } else { max.max(c.card) };
+                let (part, next) = text_part(&c.text, r.offset.unwrap_or(0), max);
+                Ok(match next.map(|n| c.steady_offset(n)) {
                     None => part.to_string(),
                     Some(n) => format!(
-                        "{part}\n<!-- seogo: truncated at byte {n} of {}. Call context_bundle again with the same arguments and offset={n} for the rest, or mode=\"toc\". -->\n",
-                        text.len()
+                        "{part}\n<!-- seogo: truncated at byte {n} of {}. Call context_bundle again with {same} and offset={n} for the rest, or mode=\"toc\". -->\n",
+                        c.steady.len()
                     ),
                 })
             }
@@ -2355,7 +2392,7 @@ pub fn render_init(a: &InitAnswers) -> String {
         String::from("# seogo configuration (generated by `seogo init`). See docs/config.md.\nschema_version = 1\n\n[settings]\nutc_offset_hours = 0\n\n");
     match a.preset.as_str() {
         "personas" => s.push_str(
-            "[[types]]\nname = \"person\"\nlabel = \"{name}\"\naliases = [\"name\", \"_name\"]\ndefault_docs = [\"PROFILE.md\"]\n[[types.sources]]\nkind = \"dirs\"\npattern = \"people/*\"\ndocs = [\"PROFILE.md\", \"NOTES.md\"]\nid = { from = \"name\" }\n[[types.sources.extract]]\nfield = \"name\"\ndoc = \"PROFILE.md\"\npattern = '^# (.+)$'\n\n# Agents answer as these people. `enabled = false` turns that off.\n[persona]\ntypes = [\"person\"]\n\n",
+            "[[types]]\nname = \"person\"\nlabel = \"{name}\"\naliases = [\"name\", \"_name\"]\ndefault_docs = [\"PROFILE.md\"]\n[[types.sources]]\nkind = \"dirs\"\npattern = \"people/*\"\n# PROFILE.md: only what every answer needs, short (voice, character, what never to do).\n# NOTES.md: everything else (background, interests, past work); agents read it when an answer needs it.\ndocs = [\"PROFILE.md\", \"NOTES.md\"]\nid = { from = \"name\" }\n[[types.sources.extract]]\nfield = \"name\"\ndoc = \"PROFILE.md\"\npattern = '^# (.+)$'\n# One line each, to choose who speaks: \"- Role: ...\" and \"- Voice: ...\" in PROFILE.md.\n[[types.sources.extract]]\nfield = \"role\"\ndoc = \"PROFILE.md\"\npattern = '^- Role:\\s*(.+)$'\n[[types.sources.extract]]\nfield = \"voice\"\ndoc = \"PROFILE.md\"\npattern = '^- Voice:\\s*(.+)$'\n\n# Agents answer as these people. `enabled = false` turns that off.\n[persona]\ntypes = [\"person\"]\n\n",
         ),
         "wiki" => {}
         _ => s.push_str("[[types]]\nname = \"note\"\nlabel = \"{_stem}\"\naliases = [\"_stem\"]\ndefault_docs = [\"text\"]\n[[types.sources]]\nkind = \"files\"\npattern = \"notes/**/*.md\"\ndoc = \"text\"\nid = { from = \"stem\" }\n\n"),

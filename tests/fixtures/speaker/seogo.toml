@@ -1,0 +1,24 @@
+# Made-up people whose names are also ordinary words (tests/speaker.rs).
+schema_version = 1
+[settings]
+utc_offset_hours = 0
+
+[[types]]
+name = "person"
+label = "{name}"
+aliases = ["name", "team"]
+[[types.sources]]
+kind = "inline"
+records = [
+  { id = "0001", name = "Ada Lovelace", team = "Crew" },
+  { id = "0002", name = "김보라", team = "Crew" },
+  { id = "0003", name = "Will Hunt", team = "Crew" },
+  { id = "0004", name = "이지수", team = "Crew" },
+  { id = "0005", name = "박지훈", team = "Crew" },
+  { id = "0006", name = "Grace Kim", team = "Crew" },
+  { id = "0007", name = "Grace Park", team = "Crew" },
+  { id = "0008", name = "한별", team = "Crew" },
+  { id = "0009", name = "Hope Lane", team = "Crew" },
+  { id = "0010", name = "별", team = "Crew" },
+  { id = "0011", name = "kit", team = "Crew" },
+]

@@ -148,11 +148,15 @@ target_field = "folder"
 name = "room"
 description = "Everything a room session needs"
 target = "room"
+warn_member_bytes = 4000        # `seogo check` names people whose texts grow past this
 
 [[bundles.cases]]
 when = { field = "id", matches = "^0[1-9]$" }
 members = ["<-in_room"]
-docs = ["PROFILE.md", "NOTES.md"]
+# PROFILE.md: only what speaking needs. The rest is named, with the call that reads it.
+docs = ["PROFILE.md"]
+docs_on_demand = [{ name = "NOTES.md", about = "Habits and responsibilities." }]
+lead_where = { field = "lead", eq = true }   # who answers a message that calls nobody
 item_heading = "# {tag} ({folder})"
 consistent_with = ["lists"]
 count_pattern = "Members: {n}"

@@ -292,6 +292,7 @@ docs and memories.
 | `wrap` | string | none | Another bundle rendered after this bundle's `rules`. Only a bundle with `wrap` renders `rules`. |
 | `layout` | string | `"card"` | `card`: with [people](#persona) as members the text starts with a [card](#the-card-of-a-room), then the target's doc, the rules, the members and `pick_docs`. `plain`: rules, target, members, without a card. Without people it is always `plain`. The bundle that is asked for decides, not the ones it wraps. |
 | `warn_bytes` | integer | none | `seogo check`, `workspace_check` and `seogo doctor` warn about each target whose text is larger than this many bytes ([sizes](#bundle-sizes)). It is never an error and never shortens the text. Without it there is no warning. |
+| `warn_member_bytes` | integer | none | The same for one member: `check` and `doctor` count the members whose docs and memories are larger, and name the three largest. 4000 is a good start for people. |
 | `cases` | array of tables | required | The first case whose `when` matches the target is used. |
 
 `[[bundles.cases]]`:
@@ -324,10 +325,14 @@ docs and memories.
 | `count_pattern` | string | none | Text that must appear in the target doc; `{n}` is the member count (e.g. `"Members: {n}"`). |
 | `consistent_with` | array of strings | `[]` | The member set must equal the set reached through these relations; otherwise the bundle fails ("regenerate needed"). |
 | `memories` | bool | `false` | Append each member's active memories. |
+| `recent_memories` | integer | none | Only the latest N of them ([which memories](#which-memories)). Needs `memories_always`. The argument of the same name wins. |
+| `memories_always` | array of strings | none | Memories with one of these tags are always shown and do not count for `recent_memories`. |
+| `memories_on_demand` | array of strings | `[]` | Memories with one of these tags are only counted. |
 | `people` | string | `"basic"` | With a card and nobody named: `basic` gives a line about each member ([basics](#the-card-of-a-room)), `full` the texts of all of them. |
 | `max_basics` | integer | `12` | With more members than this only those of `lead_where` get a line. |
-| `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. |
-| `warn_bytes` | integer | the bundle's | Replaces the bundle's `warn_bytes` for the targets of this case. |
+| `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. They speak when a message calls nobody. |
+| `pick_random` | integer | none | When a message calls nobody, this many members at random speak instead (1 to 20). |
+| `warn_bytes`, `warn_member_bytes` | integer | the bundle's | Replace those of the bundle for the targets of this case. |
 
 #### The card of a room
 
@@ -338,7 +343,7 @@ texts of a person come when that person is going to speak. The answer starts wit
 # Room card: Dev
 
 - Speakers: not chosen yet; 2 people are in this room (node_get(type="person", fields=["status"]) lists everybody)
-- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"]). ...
+- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"], have=["room"]), or for="<the message>" instead of ids ...
 - Answer as the speakers, by the rules below. Write each name label exactly in the form this room's document shows, bold included.
 - If this text ends with a "truncated" note, read every remaining part before you answer.
 ```
@@ -360,6 +365,65 @@ Then come the target's doc, the rules, the basics of the people, the texts of th
 - `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
   told to look for it, and so do the lines about what was left out.
 - `layout = "plain"` gives the text of earlier versions.
+
+#### Who speaks
+
+An agent passes the message it is about to answer: `context_bundle(name="session", id="01", for="<the message>")`. Then one call
+prepares the room and brings the texts of the person who answers. The first that fits decides, and the card says why:
+
+1. `ids`: the people the caller names. `pick=N` adds N members at random.
+2. The people the message calls.
+3. `pick=N`, or `pick_random` of the case: members at random who work now.
+4. The members of `lead_where`.
+5. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
+
+Without `ids`, `for` and `pick` there are only basics.
+
+- **A name is a call only when that is certain**: a full name, `@name`, a name with a comma at the start of a sentence, or a greeting
+  before it. In Korean also a title or a calling ending. Anything else may be an ordinary word ("Will you check this?"); the card
+  then says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members share
+  is not looked at.
+- In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
+  mention what the message is about.
+- An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
+- `have=["room"]` leaves out what the conversation has already: the room's document, the rules and the basics. `have=["0002"]` leaves
+  out the texts of that person. The card says what was left out. seogo remembers nothing: use it only while the card is still
+  in the conversation, and not after a summary.
+- The message is not written to the call log, only its length.
+
+On the command line: `seogo bundle session 01 --for "<the message>"`, `--pick N`, `--have room`. These read the files directly,
+because an older server would not know them.
+
+#### What to write in the files of a person
+
+The texts of a speaker are read before every first answer. Write **what speaking needs into one short file**: voice, character, what
+never to say or do. Everything else (background, interests, past work) goes into another file, which an agent opens when an answer
+needs it. The card of a speaker says how (`node_get`, `memory_search`).
+
+```toml
+[[bundles]]
+name = "room"
+target = "room"
+warn_member_bytes = 4000
+[[bundles.cases]]
+members = ["<-in_room"]
+docs = ["PROFILE.md"]
+docs_on_demand = [{ name = "NOTES.md", about = "Background, interests and past work." }]
+```
+
+#### Which memories
+
+A number alone can drop the decision that counts, e.g. the one that changed how somebody speaks. So `recent_memories` in a case asks
+for `memories_always`, also when it is empty:
+
+```toml
+memories = true
+recent_memories = 10
+memories_always = ["decisions"]      # all of them, however old
+memories_on_demand = ["history"]     # none of them
+```
+
+A memory with a tag of both lists is shown. The heading says how many are missing and why, and that `memory_search` finds them.
 
 #### Bundle sizes
 
