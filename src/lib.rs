@@ -28,6 +28,7 @@ pub mod pending;
 pub mod perms;
 pub mod priority;
 pub mod requests;
+pub mod runs;
 pub mod schedule;
 pub mod search;
 pub mod server;

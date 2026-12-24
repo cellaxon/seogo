@@ -480,7 +480,7 @@ takes `--yes`; it pushes the current branch to its upstream without force and wi
 It pushes exactly the commit that was checked (`head`), and only while the same branch is checked
 out and has it; commits made since then wait for the next sync. A push that fails is reported (`push.error`, exit code 1) and the commits stay on this PC. For an
 unattended run see [scheduling](clients/scheduling.md#nightly-backup-commit-and-push).
-Per-PC state stays out of git: `.seogo/local/` (audit log, commit position, locks, journals,
+Per-PC state stays out of git: `.seogo/local/` (audit log, commit position, runs of commit and sync, locks, journals,
 approvals) is ignored, so each PC keeps its own audit history. Memory entries are one file each,
 so two PCs adding memories never touch the same file. A sqlite memory store travels as such files
 too: step 2 exports it, and after step 4 the pulled files are taken into the database

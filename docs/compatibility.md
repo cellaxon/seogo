@@ -17,7 +17,7 @@ seogo is pre-1.0. Until 1.0:
     `seogo memory upgrade` converts it.
   - event logs and the resource registry are append-only JSON lines; new
     fields are added, existing ones keep their meaning. Ids are never reused.
-  - per-PC state under `.seogo/local/` (audit log, commit position, journals,
+  - per-PC state under `.seogo/local/` (audit log, commit position, runs, journals,
     approvals) may change between versions; seogo migrates or rebuilds it.
 - **Unknown keys are errors** in every configuration file and every tool
   request, so a typo or a key from a newer version is reported instead of
@@ -121,6 +121,8 @@ There is no setting to remove and nothing to convert: install 0.3.0 and restart 
   of an earlier version only a day after it was made. When no git is running, delete it.
 
 `.seogo/local/commit-failed.json` and files `commit-index-*` there can stay; 0.3.0 does not read them.
+
+The version after 0.3.1 also adds `runs.jsonl` and `runs.1.jsonl` there (the runs of commit and sync). Older versions do not read them; they can stay.
 
 ### Going back from 0.3.0 to 0.2.1
 

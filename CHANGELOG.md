@@ -32,10 +32,17 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 ### A wiki on two PCs
 
 - Two PCs that both write wiki pages can share them with `seogo sync` without a conflict in the wiki log and index:
-  git keeps the lines of both, and sync then puts right what a merge by lines gets wrong, in a commit of its own (`wiki_commit`). The first sync adds a second block to
-  `.gitattributes` for this. A rule you have there for one of the two files stays, and seogo adds none for it. Update seogo on all
-  PCs: 0.3.1 and older leave the block alone and merge by it too, but do not put the files right, so a page that was moved or archived can
-  stay in the index until the next wiki write, and a log line can be missing or there twice.
+  git keeps the lines of both, and sync then puts right what a merge by lines gets wrong, in a commit of its own
+  (`wiki_commit`). The first sync adds a second block to `.gitattributes` for this. A rule you have there for one of the two
+  files stays, and seogo adds none for it. Update seogo on all PCs: 0.3.1 and older leave the block alone and merge by it
+  too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
+  and a log line can be missing or there twice.
+
+### A failed nightly commit stays noted
+
+- `seogo commit` and `seogo sync` note on this PC when each run began and how it ended (`.seogo/local/runs.jsonl`): the
+  error, the commits, the files left out and whether it pushed. Before, the next commit that worked removed the only note of a
+  failure. See [server-outage.md](docs/server-outage.md#the-runs-of-commit-and-sync).
 
 ### Fixed
 

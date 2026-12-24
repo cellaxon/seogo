@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use seogo::store::Workspace;
-use seogo::{migrate, server, tools, util, write};
+use seogo::{migrate, runs, server, tools, util, write};
 use std::path::PathBuf;
 
 mod cli;
@@ -613,22 +613,25 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
         }
         Cmd::Commit { dry_run } => {
-            let r = write::commit(&workspace()?, dry_run)?;
+            let r = runs::noted(&root_of(&ws_arg), "commit", dry_run, || write::commit(&workspace()?, dry_run))?;
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
         Cmd::Sync { dry_run, push, yes } => {
-            let ws = workspace()?;
-            let mut r = seogo::sync::sync(&ws, dry_run)?;
-            let ok = r["ok"] == true;
-            if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
-                let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")))?;
-                if go {
-                    seogo::sync::push_into(&ws, &mut r);
-                } else {
-                    r["push"] = serde_json::json!({"pushed": false, "note": "not confirmed"});
+            let r = runs::noted(&root_of(&ws_arg), "sync", dry_run, || {
+                let ws = workspace()?;
+                let mut r = seogo::sync::sync(&ws, dry_run)?;
+                let ok = r["ok"] == true;
+                if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
+                    let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")))?;
+                    if go {
+                        seogo::sync::push_into(&ws, &mut r);
+                    } else {
+                        r["push"] = serde_json::json!({"pushed": false, "note": "not confirmed"});
+                    }
                 }
-            }
+                Ok(r)
+            })?;
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
