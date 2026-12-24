@@ -234,6 +234,20 @@ enum Cmd {
         /// Check again the command steps this PC recorded as set up.
         #[arg(long)]
         recheck: bool,
+        /// Let an agent program on this PC answer from this workspace, e.g. a
+        /// bot: its tools and a section in its instructions. `none`: no
+        /// connection, and never ask. Remembered on this PC.
+        #[arg(long, value_name = "CLIENT=NAME")]
+        connect: Option<String>,
+        /// With --connect: the room of its main chat (needed when there are several).
+        #[arg(long, value_name = "ROOM", requires = "connect")]
+        home_room: Option<String>,
+        /// With --connect: the language of the section (default: $SEOGO_LANG, else en).
+        #[arg(long, requires = "connect", value_parser = clap::builder::PossibleValuesParser::new(seogo::connect::languages()))]
+        lang: Option<String>,
+        /// With --connect: its instructions say it in the user's own words; write no section.
+        #[arg(long, requires = "connect")]
+        own_text: bool,
     },
     /// Check this PC against .seogo/setup.toml and the workspace (never changes anything, never runs setup.toml commands).
     Doctor,
@@ -374,16 +388,21 @@ enum MemCmd {
     },
 }
 
+/// The stack of a command. The main thread has 1 MB on Windows, and 8 MB
+/// elsewhere: too little there for all the options in a debug build.
+const STACK: usize = 8 << 20;
+
 fn main() {
-    let cli = Cli::parse();
-    let code = match run(cli) {
+    let work = || match run(Cli::parse()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error: {e}");
             1
         }
     };
-    std::process::exit(code);
+    let command = std::thread::Builder::new().name("main".into()).stack_size(STACK).spawn(work).expect("a thread for the command");
+    // (101: what a panic of the main thread exits with; its message is printed already)
+    std::process::exit(command.join().unwrap_or(101));
 }
 
 fn root_of(cli_ws: &Option<PathBuf>) -> PathBuf {
@@ -732,15 +751,27 @@ fn run(cli: Cli) -> Result<i32, String> {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
-        Cmd::Setup { apply, yes, plan: code, recheck } => {
+        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text } => {
+            use seogo::{connect, setup::Go};
             let ws = workspace()?;
+            let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
+            let host = connect::Host::new(connect::home(), &run);
+            let mut ask = connect::Ask { connect, home_room, lang, own_text };
             if let Some(code) = code {
-                let r = seogo::setup::apply_plan(&ws, recheck, &code)?;
+                let r = seogo::setup::setup_connected(&ws, Go::Code(&code), recheck, &ask, &host)?;
                 print(&r);
                 return Ok(if r["ok"] == true { 0 } else { 1 });
             }
+            if apply
+                && !yes
+                && ask.connect.is_none()
+                && std::io::IsTerminal::is_terminal(&std::io::stdin())
+                && let Some(a) = connect::questions(&ws, &*ws.config()?, &host, &mut prompt)?
+            {
+                ask = a;
+            }
             // the plan runs nothing; the commands it lists run only after confirmation
-            let plan = seogo::setup::setup_with(&ws, false, recheck)?;
+            let plan = seogo::setup::setup_connected(&ws, Go::Plan, recheck, &ask, &host)?;
             let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
             let go = apply
                 && pending
@@ -753,8 +784,8 @@ fn run(cli: Cli) -> Result<i32, String> {
                 });
             let r = match plan["plan"].as_str() {
                 // on the terminal the person agreed to the plan that was shown, not to what the files say by now
-                Some(code) if go && !yes => seogo::setup::apply_plan(&ws, recheck, code)?,
-                _ if go => seogo::setup::setup_with(&ws, true, recheck)?,
+                Some(code) if go && !yes => seogo::setup::setup_connected(&ws, Go::Code(code), recheck, &ask, &host)?,
+                _ if go => seogo::setup::setup_connected(&ws, Go::Apply, recheck, &ask, &host)?,
                 _ => plan,
             };
             print(&r);
@@ -791,6 +822,16 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(0)
         }
     }
+}
+
+/// Ask on the terminal; the end of the input is an empty answer.
+fn prompt(question: &str) -> Result<String, String> {
+    use std::io::{BufRead, Write};
+    eprint!("{question}");
+    std::io::stderr().flush().ok();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+    Ok(line)
 }
 
 /// Ask a yes/no question on the terminal. Without a terminal the answer is no.

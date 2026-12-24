@@ -20,6 +20,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
 - `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
 
+### Connect a bot
+
+- `seogo setup --connect "orca=<bot>"` gives an Orca bot the tools of the workspace and a section in its instructions that says how to answer
+  as the people of the folder. `seogo setup --apply` on a terminal asks which bot; `--connect none` takes it back and stops the
+  question. The choice is kept on this PC. See [config.md](docs/config.md#connections).
+
 ### Memories without an owner
 
 - `seogo check`, `workspace_check` and `seogo doctor` warn about active memories whose owner is not there any more, e.g. because

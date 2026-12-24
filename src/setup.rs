@@ -16,6 +16,7 @@
 //! person confirmed (or passed `--yes`).
 
 use crate::config::Config;
+use crate::connect;
 use crate::store::Workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -698,7 +699,7 @@ fn run(root: &Path, argv: &[String], secrets: &[String]) -> Result<(i32, String)
 }
 
 /// The server token and the room tokens of this PC, never to be shown.
-fn secrets(cfg: &Config) -> Vec<String> {
+pub(crate) fn secrets(cfg: &Config) -> Vec<String> {
     let mut all: Vec<String> = crate::perms::room_tokens(cfg).unwrap_or_default().into_keys().collect();
     all.extend(crate::client::read_token(&cfg.server.token_file));
     all
@@ -1607,7 +1608,56 @@ pub fn setup(ws: &Workspace, apply: bool) -> Result<Value, String> {
 
 pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, String> {
     let (cfg, setup) = read(ws)?;
-    setup_as(ws, &cfg, &setup, apply, recheck)
+    setup_as(ws, &cfg, &setup, apply, recheck, None)
+}
+
+/// Whether and how `seogo setup` is to change something.
+#[derive(Debug, Clone, Copy)]
+pub enum Go<'a> {
+    /// Only show the plan.
+    Plan,
+    Apply,
+    /// Carry out the plan with this code, and no other.
+    Code(&'a str),
+}
+
+/// `seogo setup` with the connections of this PC ([`connect`]) and the one `ask` wants.
+pub fn setup_connected(ws: &Workspace, go: Go, recheck: bool, ask: &connect::Ask, host: &connect::Host) -> Result<Value, String> {
+    let (cfg, setup) = read(ws)?;
+    if let Some(why) = setup.min_seogo.as_deref().and_then(older_than) {
+        return Err(why);
+    }
+    let plan = connect::plan(ws, &cfg, host, ask)?;
+    carry(ws, &cfg, &setup, go, recheck, Some(Connect { plan: &plan, host, ask }))
+}
+
+/// The steps of the connections, made once for the plan and what is carried out.
+#[derive(Clone, Copy)]
+struct Connect<'a> {
+    plan: &'a connect::Plan,
+    host: &'a connect::Host<'a>,
+    ask: &'a connect::Ask,
+}
+
+/// Show the plan, or carry it out. The config, setup.toml and the connections
+/// were read once: the commands that run are the compared ones, even when a
+/// file changes in between.
+fn carry(ws: &Workspace, cfg: &Config, setup: &Setup, go: Go, recheck: bool, conn: Option<Connect>) -> Result<Value, String> {
+    let code = match go {
+        Go::Plan => return setup_as(ws, cfg, setup, false, recheck, conn),
+        Go::Apply => return setup_as(ws, cfg, setup, true, recheck, conn),
+        Go::Code(c) => c,
+    };
+    let mut plan = setup_as(ws, cfg, setup, false, recheck, conn)?;
+    match plan["plan"].as_str() {
+        None => Ok(plan),
+        Some(now) if now == code => setup_as(ws, cfg, setup, true, recheck, conn),
+        Some(_) => {
+            plan["ok"] = json!(false);
+            plan["error"] = json!("this is not the plan of that code: something changed since, or the code is wrong. Nothing has run; show the new plan");
+            Ok(plan)
+        }
+    }
 }
 
 fn read(ws: &Workspace) -> Result<(std::sync::Arc<Config>, Setup), String> {
@@ -1615,7 +1665,7 @@ fn read(ws: &Workspace) -> Result<(std::sync::Arc<Config>, Setup), String> {
 }
 
 /// [`setup_with`] for a config and a setup.toml that were read already.
-fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: bool) -> Result<Value, String> {
+fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: bool, conn: Option<Connect>) -> Result<Value, String> {
     if let Some(why) = setup.min_seogo.as_deref().and_then(older_than) {
         return Err(why);
     }
@@ -1711,6 +1761,10 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     if setup.server.autostart {
         server_action(ws, cfg, &v, apply, &mut actions);
     }
+    // after the server: its address is what the client gets
+    if let Some(c) = conn {
+        actions.extend(c.plan.actions(ws, cfg, c.host, apply));
+    }
     if let Some(sc) = &setup.schedule {
         match sc.runner.as_str() {
             "server" => {
@@ -1732,7 +1786,7 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     let failed = actions.iter().any(|a| a["status"] == "failed");
     let mut out = json!({"ok": !failed, "applied": apply, "actions": actions});
     if !apply && let Some(code) = plan_code(&ws.root, &out) {
-        let again = if recheck { " --recheck" } else { "" };
+        let again = format!("{}{}", if recheck { " --recheck" } else { "" }, conn.map(|c| c.ask.options()).unwrap_or_default());
         out["plan"] = json!(code);
         out["next"] = json!(format!(
             "nothing has run yet; show the actions marked \"would\" to the person who owns this PC, and only after they agreed run `seogo setup --apply{again} --plan {code}`"
@@ -1742,7 +1796,7 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
 }
 
 /// What a file will hold, for [`plan_code`].
-fn result_of(text: &str) -> String {
+pub(crate) fn result_of(text: &str) -> String {
     crate::txn::sha256(text.as_bytes())[..32].to_string()
 }
 
@@ -1756,20 +1810,9 @@ fn plan_code(root: &Path, plan: &Value) -> Option<String> {
 /// `seogo setup --apply --plan <code>`: carry out exactly the plan that was
 /// shown. When it is another one by now, nothing runs and the new plan comes
 /// back. The code says that both are the same, not that a person agreed.
-/// The config and setup.toml are read once: the commands that run are the
-/// compared ones, even when a file changes in between.
 pub fn apply_plan(ws: &Workspace, recheck: bool, code: &str) -> Result<Value, String> {
     let (cfg, setup) = read(ws)?;
-    let mut plan = setup_as(ws, &cfg, &setup, false, recheck)?;
-    match plan["plan"].as_str() {
-        None => Ok(plan),
-        Some(now) if now == code => setup_as(ws, &cfg, &setup, true, recheck),
-        Some(_) => {
-            plan["ok"] = json!(false);
-            plan["error"] = json!("this is not the plan of that code: something changed since, or the code is wrong. Nothing has run; show the new plan");
-            Ok(plan)
-        }
-    }
+    carry(ws, &cfg, &setup, Go::Code(code), recheck, None)
 }
 
 /// The seogo sections of the agent instructions file: missing and untouched
