@@ -340,7 +340,7 @@ The line has no texts, except the first 50 characters of a memory entry.
 
 | the write | undoing it |
 |---|---|
-| changed a page, a document of a node or a copied file | the text from before, with the line ends the file has now |
+| changed a page, a document of a node or a copied file | the text from before, with the line ends the file has now (a copied file: exactly the file from before) |
 | changed fields or the status of a node | an event that puts them back |
 | changed a resource's description, or archived the resource | a line in the registry that puts it back |
 | made a node, a page, a source or a resource | it is **archived**, not deleted; its files stay |

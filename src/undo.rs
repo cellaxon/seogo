@@ -145,10 +145,15 @@ fn put(root: &Path, r: &Record, texts: &Texts) -> Result<(), String> {
     b.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-    b.create(&d).map_err(|e| format!("{}: {e}", util::display_path(&d)))?;
     let line = |v: serde_json::Result<String>| v.map_err(|e| e.to_string());
     let data = format!("{}\n{}\n", line(serde_json::to_string(r))?, line(serde_json::to_string(texts))?);
-    perms::write_private(&file_of(root, &r.id), data.as_bytes())?;
+    let write = || {
+        b.create(&d).map_err(|e| format!("{}: {e}", util::display_path(&d)))?;
+        txn::fault::run("undo_folder");
+        perms::write_private(&file_of(root, &r.id), data.as_bytes())
+    };
+    // the sweep of another process may just have removed the empty folder
+    write().or_else(|_| write())?;
     written(&d, data.len() as u64);
     sweep();
     Ok(())

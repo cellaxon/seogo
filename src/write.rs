@@ -946,8 +946,16 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
     if any_made {
         plan.says.insert("note".into(), json!("what the write made is archived, not deleted; its files stay"));
     }
+    // the registry gets the hash back too, so the file is that one byte for byte
+    let registered = |t: &str| {
+        let hash = json!(txn::sha256(t.as_bytes()));
+        r.group == "resource" && r.nodes.iter().filter_map(|n| n.before.as_ref()).any(|b| b.fields.get("sha256") == Some(&hash))
+    };
     for f in r.files.iter().filter(|f| f.had || !any_made) {
-        put_back(ws, &mut plan, f, texts)?;
+        match texts.get(&f.path).filter(|t| f.had && registered(t)) {
+            Some(t) => plan.put(ws, &f.path, Some(t.clone().into_bytes()))?,
+            None => put_back(ws, &mut plan, f, texts)?,
+        }
     }
     let reason = format!("undo of {}", r.id);
     let mut gates = Vec::new();

@@ -792,3 +792,50 @@ fn an_undo_does_not_take_the_keeper_away() {
         }
     }
 }
+
+/// The registry says the hash of a registered file: whatever git does to its
+/// line ends, a write saves it and an undo brings it back byte for byte.
+#[test]
+fn a_registered_text_keeps_its_hash_when_git_changes_the_line_ends() {
+    for mode in [AtOnce, Waits] {
+        let r = room(mode);
+        let c = common::hr();
+        let a = RegisterArgs { owner: "0001", kind: "file", path: None, source: Some("inbox/plan.txt"), description: "a plan" };
+        let id = r.once(|ws| write::resource_register(ws, &a, &node_opts(&c, "resource_register")))["id"].as_str().unwrap().to_string();
+        r.flush();
+        let page = write::resource_get(&r.ws, &id).unwrap()["path"].as_str().unwrap().to_string();
+        let git = || r.fx.write(&page, &r.fx.read(&page).replace('\n', "\r\n"));
+        let is = |text: &str| {
+            let g = write::resource_get(&r.ws, &id).unwrap();
+            assert_eq!((r.fx.read(&page).as_str(), &g["hash_ok"]), (text, &json!(true)), "{mode:?}");
+        };
+        let two = r.once(|ws| write::resource_update(ws, &id, None, Some("inbox/other.txt"), &node_opts(&c, "resource_update")));
+        if mode == Waits {
+            // before the write is saved
+            git();
+            let f = r.saver.as_ref().unwrap().flush(&r.ws, PATIENCE);
+            assert_eq!((&f["saved"], &f["conflicts"]), (&json!(1), &json!(0)), "{f}");
+        }
+        is("Another plan.\n");
+        // before the undo, and before that is saved
+        git();
+        r.undo(&two["request_id"]);
+        if mode == Waits {
+            r.fx.write(&page, "Another plan.\n");
+        }
+        r.flush();
+        is("The plan.\n");
+    }
+}
+
+/// The sweep removes folders without records. The first write of a workspace
+/// may have made its folder at that moment.
+#[test]
+fn a_record_is_kept_when_its_empty_folder_was_just_swept_away() {
+    let r = room(AtOnce);
+    let folder = r.state("undo");
+    seogo::txn::fault::on("undo_folder", move || drop(std::fs::remove_dir(&folder)));
+    let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&common::hr())));
+    assert!(v["undo_note"].is_null(), "{v}");
+    r.undo(&v["request_id"]);
+}

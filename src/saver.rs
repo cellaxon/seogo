@@ -2024,8 +2024,9 @@ impl<'a> Draft<'a> {
             }
             if !txn::same_text(now.as_deref(), after.map(str::as_bytes)) {
                 let mut now = now.clone();
-                for (_, before, after) in group.iter().flat_map(|w| &w.files).filter_map(whole).filter(|(p, ..)| *p == path) {
-                    let Some(new) = self.put_together(path, before, after, now) else { return Ok(false) };
+                let steps = group.iter().flat_map(|w| w.files.iter().filter_map(whole).map(move |f| (w, f)));
+                for (w, (_, before, after)) in steps.filter(|(_, (p, ..))| *p == path) {
+                    let Some(new) = self.put_together(w, path, before, after, now) else { return Ok(false) };
                     now = new;
                 }
                 merged.push(path.to_string());
@@ -2047,17 +2048,25 @@ impl<'a> Draft<'a> {
 
     /// One step from `before` to `after`, on a file that says `now`. None: only
     /// a person can tell what it should be.
-    fn put_together(&self, path: &str, before: Option<&str>, after: Option<&str>, now: Text) -> Option<Text> {
+    fn put_together(&self, w: &Accept, path: &str, before: Option<&str>, after: Option<&str>, now: Text) -> Option<Text> {
         if now.as_deref() == before.map(str::as_bytes) {
             return Some(after.map(|t| t.as_bytes().to_vec()));
         }
+        // the registry says the hash of a registered file: it is that one or none
+        let exact = after.is_some_and(|t| {
+            let hash = txn::sha256(t.as_bytes());
+            w.files.iter().any(|f| matches!(f, FileOp::Line { line, .. } if line.contains(&hash)))
+        });
         // nobody changed the text, only git its line ends
         if txn::same_text(now.as_deref(), before.map(str::as_bytes)) {
+            if exact {
+                return Some(after.map(|t| t.as_bytes().to_vec()));
+            }
             return Some(after.map(|t| txn::as_text(now, t)));
         }
         // a file that is gone, new or to be removed has no lines to compare
         let (before, after, now) = (before?, after?, String::from_utf8(now?).ok()?);
-        let text = crate::merge::merge(before, after, &now).filter(|_| crate::wiki::is_text(self.cfg, path))?;
+        let text = crate::merge::merge(before, after, &now).filter(|_| !exact && crate::wiki::is_text(self.cfg, path))?;
         crate::tools::refuse_secrets(&text, &self.cfg.settings).ok()?;
         Some(Some(text.into_bytes()))
     }
@@ -2084,7 +2093,7 @@ impl<'a> Draft<'a> {
                         if !txn::same_text(now.as_deref(), before.as_deref().map(str::as_bytes)) {
                             self.entries[entry]["merged"] = json!(true);
                         }
-                        self.put_together(rel, before.as_deref(), Some(after), now).ok_or_else(|| format!("{rel}: it changed while it was merged"))?
+                        self.put_together(w, rel, before.as_deref(), Some(after), now).ok_or_else(|| format!("{rel}: it changed while it was merged"))?
                     }
                     FileOp::Put { after, .. } => Some(after.clone().into_bytes()),
                     FileOp::Remove { .. } => None,

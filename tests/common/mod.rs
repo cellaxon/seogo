@@ -39,7 +39,8 @@ fn copy_dir(from: &Path, to: &Path) {
         if e.file_type().unwrap().is_dir() {
             copy_dir(&e.path(), &t);
         } else {
-            std::fs::copy(e.path(), &t).unwrap();
+            // (not fs::copy: on Windows that keeps the time, and a checkout may be old)
+            std::fs::write(&t, std::fs::read(e.path()).unwrap()).unwrap();
             #[cfg(unix)]
             std::fs::set_permissions(&t, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
         }
