@@ -1038,6 +1038,9 @@ pub fn doctor(ws: &Workspace) -> Value {
             for w in c["large_bundles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("bundle size", "warn", w));
             }
+            for w in c["large_members"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                items.push(item("member size", "warn", w));
+            }
             for w in c["unlisted_rules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("unlisted rules", "warn", w));
             }

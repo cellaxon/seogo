@@ -217,8 +217,8 @@ fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, all: &'b [Entry<'a>], n: usize) -> 
         });
         owners[i].1.push(e);
     }
-    shuffle(&mut owners);
-    owners.iter_mut().for_each(|(_, files)| shuffle(files));
+    crate::util::shuffle(&mut owners);
+    owners.iter_mut().for_each(|(_, files)| crate::util::shuffle(files));
     let here = |e: &&Entry| file(&ws.root, &path(e)).is_some();
     let mut out: Vec<&Entry> = Vec::new();
     while out.len() < n && !owners.is_empty() {
@@ -256,16 +256,6 @@ pub fn read_ahead(files: &[PathBuf]) -> u64 {
         }
     }
     done
-}
-
-fn shuffle<T>(items: &mut [T]) {
-    for i in (1..items.len()).rev() {
-        let mut b = [0; 8];
-        // without random numbers the order stays; nothing depends on it
-        if getrandom::fill(&mut b).is_ok() {
-            items.swap(i, (u64::from_le_bytes(b) % (i as u64 + 1)) as usize);
-        }
-    }
 }
 
 /// The answer of `resource_list` when its `kind` is a catalog.

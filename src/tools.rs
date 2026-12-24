@@ -6,6 +6,7 @@ use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
 use crate::memory::{ListFilter, MemoryItem};
 use crate::search;
+use crate::speaker::Ask;
 use crate::store::{Snapshot, Workspace};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -287,12 +288,46 @@ pub fn related_of_type(
 }
 
 pub fn bundle(ws: &Workspace, name: &str, target: &str, people: &[String], include: &[String]) -> Result<String, String> {
-    bundle_with(ws, &bundle::Request { name, target, people, include, recent_memories: None })
+    bundle_with(ws, &bundle::Request { name, target, people, include, ..Default::default() })
 }
 
 pub fn bundle_with(ws: &Workspace, req: &bundle::Request) -> Result<String, String> {
+    bundle_chosen(ws, req, &Ask::default()).map(|c| c.text)
+}
+
+/// A bundle's text, with the speakers seogo chose.
+pub struct Chosen {
+    pub text: String,
+    /// The ids of the speakers, when seogo chose them.
+    pub ids: Option<Vec<String>>,
+    /// The bytes of the card in `text`.
+    pub card: usize,
+    /// The text that a call with `ids` gives. It differs only in the card, which
+    /// does not say how they were chosen.
+    pub steady: String,
+}
+
+impl Chosen {
+    /// The place in `steady` of a place in `text` behind the card.
+    pub fn steady_offset(&self, at: usize) -> usize {
+        (at + self.steady.len()).saturating_sub(self.text.len())
+    }
+}
+
+/// Render a bundle; [`crate::speaker::choose`] says who speaks.
+pub fn bundle_chosen(ws: &Workspace, req: &bundle::Request, ask: &Ask) -> Result<Chosen, String> {
     let s = snap(ws)?;
-    crate::calllog::phase("bundle.render", || bundle::render(&s.cfg, &s.graph, req))
+    crate::calllog::phase("bundle.render", || {
+        let Some(choice) = crate::speaker::choose(&s.cfg, &s.graph, req, ask)? else {
+            let text = bundle::render(&s.cfg, &s.graph, req)?;
+            return Ok(Chosen { steady: text.clone(), text, ids: None, card: 0 });
+        };
+        let req = bundle::Request { people: &choice.ids, ..*req };
+        let steady = bundle::render(&s.cfg, &s.graph, &req)?;
+        let r = bundle::render_marked(&s.cfg, &s.graph, &bundle::Request { choice: Some(&choice), ..req })?;
+        let card = r.stretches().filter(|(m, _)| m.part == bundle::Part::Card).map(|(_, t)| t.len()).sum();
+        Ok(Chosen { text: r.text, ids: Some(choice.ids), card, steady })
+    })
 }
 
 /// Bytes and characters (Korean text has 3 bytes per character).
@@ -390,6 +425,21 @@ fn large_bundle(name: &str, n: &crate::graph::Node, r: &bundle::Rendered, warn: 
         top.join(", "),
         n.id
     )
+}
+
+/// The warning for members over `warn_member_bytes`, one line for a bundle.
+fn large_members(g: &Graph, name: &str, warn: usize, sizes: &std::collections::BTreeMap<usize, usize>) -> Option<String> {
+    let mut over: Vec<(usize, usize)> = sizes.iter().map(|(i, n)| (*i, *n)).filter(|(_, n)| *n > warn).collect();
+    over.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    let top: Vec<String> = over.iter().take(3).map(|(i, n)| format!("{} ({}) {n}", g.nodes[*i].label, g.nodes[*i].id)).collect();
+    (!over.is_empty()).then(|| {
+        format!(
+            "bundle {name}: the texts of {} of {} members have more than warn_member_bytes = {warn}; the largest: {}. Keep in `docs` what every answer needs and move the rest to files in `docs_on_demand` or `optional_docs`",
+            over.len(),
+            sizes.len(),
+            top.join(", ")
+        )
+    })
 }
 
 /// Longest a git question in `check` may take (git normally answers in milliseconds).
@@ -590,10 +640,21 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     // every bundle on every target must render; a text over its `warn_bytes` is a warning
     let mut large: Vec<String> = Vec::new();
     let mut omits = std::collections::BTreeSet::new();
+    let mut members: Vec<String> = Vec::new();
     crate::calllog::phase("check.bundles", || {
         for b in &s.cfg.bundles {
+            // by limit: a case may have its own
+            let mut sizes: std::collections::BTreeMap<usize, std::collections::BTreeMap<usize, usize>> = Default::default();
             for (i, n) in g.of_type(&b.target) {
-                let req = bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[], recent_memories: None };
+                if let Ok(Some((warn, list))) = bundle::member_sizes(&s.cfg, g, &b.name, i) {
+                    // somebody in several rooms: where their texts are largest
+                    let sizes = sizes.entry(warn).or_default();
+                    for (m, n) in list {
+                        let largest = sizes.entry(m).or_default();
+                        *largest = n.max(*largest);
+                    }
+                }
+                let req = bundle::Request { name: &b.name, target: &n.id, ..Default::default() };
                 match bundle::render_marked(&s.cfg, g, &req) {
                     Ok(r) => {
                         for d in &n.docs {
@@ -609,6 +670,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
                     Err(e) => errors.push(format!("bundle {} {}: {e}", b.name, n.id)),
                 }
             }
+            members.extend(sizes.iter().filter_map(|(warn, list)| large_members(g, &b.name, *warn, list)));
         }
     });
     let mut wiki_total = 0;
@@ -619,6 +681,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     errors.sort();
     let mut warnings = g.warnings.clone();
     warnings.extend(large.iter().cloned());
+    warnings.extend(members.iter().cloned());
     warnings.extend(omits);
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
@@ -697,6 +760,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     if !large.is_empty() {
         out["large_bundles"] = json!(large);
+    }
+    if !members.is_empty() {
+        out["large_members"] = json!(members);
     }
     if let Some(w) = long {
         out["long_instructions"] = json!(w);
