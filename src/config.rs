@@ -595,6 +595,10 @@ pub enum SourceDef {
         /// Heading levels that start a section (default [2]).
         #[serde(default = "default_levels")]
         levels: Vec<usize>,
+        /// Ids of sections with an anchor that no bundle shows on purpose
+        /// (`check` does not name them).
+        #[serde(default)]
+        not_in_bundles: Vec<String>,
     },
     /// Append-only event log (JSONL). Events are replayed in order.
     Events(Box<EventsDef>),

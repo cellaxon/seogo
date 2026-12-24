@@ -29,6 +29,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
 
+### A rule that no room gets is named
+
+- `seogo check`, `workspace_check` and `seogo doctor` warn about a section with an anchor (`{#id}`) in a file of rules when no
+  bundle shows it. Before, a new rule that nobody added to a bundle never reached a room prepared with seogo, and nothing
+  said so. `not_in_bundles` of the `sections` source names the ones left out on purpose. See
+  [config.md](docs/config.md#typessources).
+
 ### A failed nightly commit stays noted
 
 - `seogo commit` and `seogo sync` note on this PC when each run began and how it ended (`.seogo/local/runs.jsonl`): the
@@ -37,6 +44,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
+  `ids=[...]`, and `--people` for the command line.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.

@@ -139,6 +139,13 @@ The node id and `heading` field are the heading text; `level` is the heading lev
 |---|---|---|---|
 | `path` | string | required | The Markdown file. |
 | `levels` | array of integers | `[2]` | Heading levels that start a section. |
+| `not_in_bundles` | array of strings | `[]` | Sections with an anchor that no bundle shows on purpose, by id (see below). |
+
+When bundles show sections of the file (`rules`, `rules_on_demand` of a bundle with `wrap`), `seogo check` and
+`seogo doctor` warn about each section with an anchor (`{#id}`) that no bundle shows: a room prepared with seogo
+does not get it (`unlisted_rules` in the JSON). It is never an error. A section inside a shown one is shown with it.
+Add the section to a bundle, or name it in `not_in_bundles`. A name there that fits no section, or one that a bundle
+shows, is a warning too.
 
 **`kind = "events"`**: an append-only JSONL event log, replayed in (effective date, recorded
 time, event id, line) order so that lines merged from several PCs give the same result
