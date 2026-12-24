@@ -1088,6 +1088,9 @@ pub struct CaseDef {
     /// Section nodes only named after `rules`, with the call that reads them.
     #[serde(default)]
     pub rules_on_demand: Vec<OnDemand>,
+    /// Field of the target that names more rules, shown after `rules`.
+    #[serde(default)]
+    pub rules_from: Option<String>,
     #[serde(default = "default_rule_type")]
     pub rule_type: String,
     /// Filter applied to members.
@@ -1160,6 +1163,10 @@ pub struct CaseDef {
     /// The members who lead the room.
     #[serde(default)]
     pub lead_where: Option<Value>,
+    /// Field of the target that names who leads it (ids or aliases), in this
+    /// order. It wins over `lead_where` when one of them is there to answer.
+    #[serde(default)]
+    pub lead_from: Option<String>,
     /// Replaces the bundle's `warn_bytes` for the targets of this case.
     #[serde(default)]
     pub warn_bytes: Option<usize>,

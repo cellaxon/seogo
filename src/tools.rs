@@ -558,7 +558,10 @@ fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
 /// `not_in_bundles` of the source names the ones left out on purpose.
 fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<String> {
     use crate::config::SourceDef;
-    let shown = bundle::shown_rules(cfg, g);
+    let by_config = bundle::shown_rules(cfg, g);
+    // a rule that only a room asks for may be in `not_in_bundles`: rooms come and go
+    let mut shown = bundle::attached_rules(cfg, g);
+    shown.extend(&by_config);
     let mut out = Vec::new();
     for t in &cfg.types {
         // a type no bundle takes rules from holds something else
@@ -585,6 +588,9 @@ fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
                 all.push((id, anchored && !repeated, line, line + body.lines().count() - 1, is_shown));
             }
             let covered = |s: &(String, bool, usize, usize, bool)| all.iter().any(|o| o.4 && o.2 <= s.2 && s.3 <= o.3);
+            let by_bundle = |s: &(String, bool, usize, usize, bool)| {
+                all.iter().any(|o| o.2 <= s.2 && s.3 <= o.3 && g.node(&t.name, &o.0).is_some_and(|i| by_config.contains(&i)))
+            };
             let missing: Vec<String> = all
                 .iter()
                 .filter(|s| s.1 && !by_seogo(s.2) && !covered(s) && !not_in_bundles.contains(&s.0))
@@ -603,7 +609,9 @@ fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
             for id in not_in_bundles {
                 match all.iter().find(|s| &s.0 == id) {
                     None => out.push(format!("type {:?}: not_in_bundles names {id:?}, but {path} has no such section; correct or remove it", t.name)),
-                    Some(s) if covered(s) => out.push(format!("type {:?}: not_in_bundles names {id:?}, but a bundle shows it; remove it there", t.name)),
+                    Some(s) if covered(s) && by_bundle(s) => {
+                        out.push(format!("type {:?}: not_in_bundles names {id:?}, but a bundle shows it; remove it there", t.name))
+                    }
                     Some(_) => {}
                 }
             }
@@ -631,7 +639,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         for b in &s.cfg.bundles {
             // by limit: a case may have its own
             let mut sizes: std::collections::BTreeMap<usize, std::collections::BTreeMap<usize, usize>> = Default::default();
-            for (i, n) in g.of_type(&b.target) {
+            for (i, n) in g.of_type(&b.target).filter(|(_, n)| !crate::persona::ended(&s.cfg, n)) {
                 if let Ok(Some((warn, list))) = bundle::member_sizes(&s.cfg, g, &b.name, i) {
                     // somebody in several rooms: where their texts are largest
                     let sizes = sizes.entry(warn).or_default();
@@ -673,6 +681,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
     let unlisted = unlisted_rules(&ws.root, &s.cfg, g);
     warnings.extend(unlisted.iter().cloned());
+    warnings.extend(bundle::target_problems(&s.cfg, g));
     warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(&ws.root, r)));
     warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
     let long = crate::persona::long_instructions(&crate::server::instructions(&s.cfg, Some(g)));

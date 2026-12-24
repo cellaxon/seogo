@@ -100,7 +100,7 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
         return Ok(Some(Choice { ids: ids(&list), why: Why::Random, maybe: called.maybe, subject: vec![] }));
     }
     // where everybody's texts come anyway there is nobody to choose
-    let leads: Vec<usize> = if room.everyone { vec![] } else { crate::persona::leads(g, case, all)?.into_iter().filter(working).collect() };
+    let leads: Vec<usize> = if room.everyone { vec![] } else { crate::persona::leads(cfg, g, case, room.target, all)?.into_iter().filter(working).collect() };
     let large = !room.everyone && all.len() > case.max_basics.unwrap_or(crate::persona::MAX_BASICS);
     let mut subject = if large { by_subject(cfg, g, case, all, ask.message.unwrap_or("")) } else { vec![] };
     subject.retain(|i| !leads.contains(i) && !called.maybe.contains(i));

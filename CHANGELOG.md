@@ -55,6 +55,14 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - See [config.md](docs/config.md#the-card-of-a-room). **seogo 0.3.1 and earlier refuse a config with the new settings** (`layout`,
   `people`, `max_basics`, `lead_where`). Add them only when every PC is upgraded. The markers are comments, which every version reads.
 
+### A room says who leads it and which rules it follows
+
+- `lead_from` and `rules_from` in `[[bundles.cases]]` name a field of the room, so that each room has its own values without a
+  case of its own. `seogo check` warns about names that are not there. See
+  [config.md](docs/config.md#what-a-room-says-itself).
+- A closed room is not in the `rooms` of `workspace_types` any more, and `seogo check` does not render the bundles of what was
+  ended.
+
 ### seogo finds who speaks
 
 - `context_bundle` takes the message as `for`: the person it calls speaks, and their texts come with the room in one call. When it
