@@ -136,7 +136,7 @@ pub(crate) fn listed(ws: &Workspace, name: &str, keep: &[String]) -> Result<Vec<
     let all = cfg.resources.as_ref().map(|r| r.catalogs.as_slice()).unwrap_or_default();
     let c = all.iter().find(|c| c.name == name).ok_or_else(|| {
         let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
-        format!("from: there is no catalog {name:?} in [[resources.catalogs]] (there are: {})", names.join(", "))
+        format!("there is no catalog {name:?} in [[resources.catalogs]] (there are: {})", names.join(", "))
     })?;
     let list = load(&ws.root, c)?;
     let mut all = Vec::new();

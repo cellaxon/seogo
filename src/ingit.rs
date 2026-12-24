@@ -21,14 +21,16 @@ const NAMED: usize = 3;
 struct Wrong<'a> {
     /// Kept out, but nothing excludes them.
     open: Vec<&'a str>,
+    /// The same, but there is a rule for them that was not applied yet.
+    waiting: Vec<&'a str>,
     /// Kept out, but git has them.
     tracked: Vec<&'a str>,
     /// Wanted in git, but excluded.
     ignored: Vec<&'a str>,
 }
 
-/// `files`: the paths, with what `local_only` says.
-fn look<'a>(root: &Path, files: &[(&'a str, bool)]) -> Result<Wrong<'a>, String> {
+/// `files`: the paths, of kinds that say something of git.
+fn look<'a>(root: &Path, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>, String> {
     let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
     let mut tracked = HashSet::new();
     // many: the whole list is one command, and the paths would be dozens
@@ -49,13 +51,17 @@ fn look<'a>(root: &Path, files: &[(&'a str, bool)]) -> Result<Wrong<'a>, String>
     let text = String::from_utf8_lossy(&out.stdout);
     let ignored: HashSet<&str> = text.split('\0').collect();
     let mut w = Wrong::default();
-    for (p, local_only) in files {
-        match (local_only, tracked.contains(*p), ignored.contains(p)) {
+    for (p, kind) in files {
+        match (kind.local_only == Some(true), tracked.contains(*p), ignored.contains(p)) {
             (true, true, _) => w.tracked.push(p),
             (true, false, false) => w.open.push(p),
             (false, false, true) => w.ignored.push(p),
             _ => {}
         }
+    }
+    if !w.open.is_empty() {
+        let kinds = files.iter().map(|(p, k)| (p.to_string(), k.name.clone())).collect();
+        (w.waiting, w.open) = crate::setup::have_a_rule(root, kinds, w.open);
     }
     Ok(w)
 }
@@ -74,6 +80,13 @@ impl Wrong<'_> {
                 "{} file(s) with local_only = true are not excluded from git: {}. `seogo commit` leaves them out, `git add` would not. Add a rule to .seogo/setup.toml for their folder (or one above it that holds nothing else): [[resources.tracking]] path = \"{folder}/**\", store = \"exclude\"; then `seogo setup --apply`",
                 self.open.len(),
                 some(&self.open)
+            ));
+        }
+        if !self.waiting.is_empty() {
+            out.push(format!(
+                "{} file(s) with local_only = true have a rule in .seogo/setup.toml that is not in place yet: {}. The rule is enough, add no other; `seogo setup --apply` puts it in place (`seogo setup` shows before what it will do)",
+                self.waiting.len(),
+                some(&self.waiting)
             ));
         }
         if !self.tracked.is_empty() {
@@ -97,13 +110,13 @@ impl Wrong<'_> {
 /// For `check`: all registered files in use. In a git repository only.
 pub(crate) fn problems(s: &Snapshot, root: &Path) -> Vec<String> {
     let Some(rc) = &s.cfg.resources else { return Vec::new() };
-    let files: Vec<(String, bool)> = s
+    let files: Vec<(String, &ResourceKind)> = s
         .graph
         .of_type(&rc.node_type)
         .filter(|(_, n)| n.get_str("status") == "active")
         .filter_map(|(_, n)| Some((n.get_str("path"), wanted(rc, &n.get_str("kind"))?)))
         .collect();
-    let files: Vec<(&str, bool)> = files.iter().map(|(p, l)| (p.as_str(), *l)).filter(|(p, _)| crate::txn::plain_path(p).is_ok()).collect();
+    let files: Vec<(&str, &ResourceKind)> = files.iter().map(|(p, k)| (p.as_str(), *k)).filter(|(p, _)| crate::txn::plain_path(p).is_ok()).collect();
     if files.is_empty() {
         return Vec::new();
     }
@@ -113,14 +126,15 @@ pub(crate) fn problems(s: &Snapshot, root: &Path) -> Vec<String> {
     }
 }
 
-fn wanted(rc: &ResourcesConfig, kind: &str) -> Option<bool> {
-    rc.kinds.iter().find(|k| k.name == kind)?.local_only
+/// The kind, if it says something of git.
+fn wanted<'a>(rc: &'a ResourcesConfig, kind: &str) -> Option<&'a ResourceKind> {
+    rc.kinds.iter().find(|k| k.name == kind && k.local_only.is_some())
 }
 
 /// For the answer of a registration; None also when git cannot say it.
 pub(crate) fn note(root: &Path, kind: &ResourceKind, files: &[&str]) -> Option<String> {
-    let local_only = kind.local_only?;
-    let files: Vec<(&str, bool)> = files.iter().map(|p| (*p, local_only)).collect();
+    kind.local_only?;
+    let files: Vec<(&str, &ResourceKind)> = files.iter().map(|p| (*p, kind)).collect();
     if files.is_empty() {
         return None;
     }
@@ -133,5 +147,9 @@ pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
     let cfg = ws.config()?;
     let Some(rc) = cfg.resources.as_ref().filter(|r| r.kinds.iter().any(|k| k.local_only == Some(true))) else { return Ok(HashSet::new()) };
     let s = ws.snapshot()?;
-    Ok(s.graph.of_type(&rc.node_type).filter(|(_, n)| wanted(rc, &n.get_str("kind")) == Some(true)).map(|(_, n)| n.get_str("path")).collect())
+    Ok(s.graph
+        .of_type(&rc.node_type)
+        .filter(|(_, n)| wanted(rc, &n.get_str("kind")).is_some_and(|k| k.local_only == Some(true)))
+        .map(|(_, n)| n.get_str("path"))
+        .collect())
 }

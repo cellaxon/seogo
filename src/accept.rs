@@ -140,14 +140,15 @@ pub(crate) fn aside<T>(f: impl FnOnce() -> T) -> T {
 
 /// Read files that a write is about, before it is planned and without any lock,
 /// for at most `most`: many of them take longer than a write may wait. `f` gets
-/// the time to stop at. The time limit of the write counts from its end.
-pub(crate) fn reading<T>(most: Duration, f: impl FnOnce(Instant) -> T) -> T {
+/// the time to stop at; None on the command line, where nobody waits for an
+/// answer. The time limit of the write counts from its end.
+pub(crate) fn reading<T>(most: Duration, f: impl FnOnce(Option<Instant>) -> T) -> T {
     let g = gate();
     let stop = Instant::now() + most;
     if let Some(g) = &g {
         g.set_until(stop + g.limit);
     }
-    let r = f(stop);
+    let r = f(g.is_some().then_some(stop));
     if let Some(g) = &g {
         g.set_until(Instant::now() + g.limit);
     }

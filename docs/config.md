@@ -572,10 +572,10 @@ agent reads them when it needs them, so a new fact counts in every room at once 
 In a workspace that is in use, do the same in this order: the type and `owner_types`, the first facts, then the rule and its name in
 `rules`. So no room is sent to an empty world. `seogo check` warns when the rule is there and no bundle shows it.
 
-- **Another name**: change `name` in the record and the name in the rule. Keep the `id`: the facts belong to it, and `check` does
-  not notice facts whose id is gone.
+- **Another name**: change `name` in the record and the name in the rule. Keep the `id`: the facts belong to it. When it
+  is gone, `check` [warns](#memory) and says how to get them back.
 - **Remove it**: take `"world"` out of `rules`, delete the section, then the type and its name in `owner_types`. The facts stay in the
-  memory store and nobody is told to read them. To archive them, call `memory_forget` for each before you delete the type.
+  memory store and nobody is told to read them. `seogo check` warns about them until you archive each with `memory_forget`.
 - One call reads all items: `node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`. For
   another item add a record, and its id to `owner` in the rule. The answer has 50 facts at most and says under `next` how to go
   on.
@@ -688,6 +688,12 @@ docs = ["PROFILE.md"]
 | `import` | table | see below | How `seogo import` reads legacy memory files. |
 | `sqlite_sync` | string | `"idle"` | sqlite backend in a server: `idle` (the server works on a copy of the database in memory and writes its changes to the file when idle, timed by this PC's [`[idle]`](#local-config) settings, and at shutdown) or `immediate` (every read and write uses the file). Command-line tools always use the file. See [DESIGN.md 2.9](DESIGN.md#29-memory-store-and-backends). |
 
+A memory belongs to the id of its owner. When no node of `owner_types` has that id any more (it was changed, the node was deleted, the
+type was taken out of `owner_types`), the memory is still stored, but no bundle shows it. `seogo check`, `workspace_check` and
+`seogo doctor` warn about active ones, with their number and ids (`lost_memories` in the JSON); it is never an error. Give the owner
+its old id again, or move each entry: `memory_add` to the right owner, then `memory_forget` the old one. Somebody who left is still
+there, so their memories do not count.
+
 `[memory.import]`:
 
 | key | type | default | meaning |
@@ -795,18 +801,18 @@ names = { scene = "scenes" }
 | `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
 | `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. Without it nothing is looked at. It makes no rule: see below. |
-| `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file whose name is taken gets a number (`face-2.png`). |
-| `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. |
-| `owner_fields` | array of strings | `[]` | Fields of the owner that `resource_list` shows and `where` takes, e.g. the name. |
+| `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
+| `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. A name cannot begin with `_`, and none that seogo writes itself (`id`, `path`, `kind`, `status` ...); what seogo adds later begins with `_`. |
+| `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
 
 `resource_list` with `kind` and `where` or `pick` finds files of that kind, or some at random, as it does in a catalog. `where`
 takes `path`, `owner`, `id`, `description`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
 that the fields do have. So the registry is the list of photos, and no script has to keep one.
 
 **Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
-(`media/photos/ada/*cafe*`), for kinds with `mode = "link"`. With `from` = the name of a catalog it takes the files that catalog
+(`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog
 lists, with their owners and those of their values that the kind has in `fields`. The files stay where they are. One call
-registers up to 500 files in one write and reads for at most 20 seconds; `left` says how many remain, and the same call again goes
+registers up to 500 files in one write and, when a server does it, reads for at most 20 seconds; `left` says how many remain, and the same call again goes
 on with them. Left out, with the reason and their number in `skipped`: files that are registered or were archived, a second
 file with the same content, links, hidden files and protected paths. `dry_run` shows all this first.
 

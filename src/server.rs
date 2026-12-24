@@ -446,7 +446,7 @@ write_req! {
 
 write_req! {
     pub struct ResourceRegisterReq {
-        /// Owner node: exact id or alias. Only with `from` it may be left out.
+        /// Owner node: exact id or alias. Only with `catalog` it may be left out.
         #[serde(default)]
         pub id: Option<String>,
         pub kind: String,
@@ -456,7 +456,7 @@ write_req! {
         pub path: Option<String>,
         /// Name of a catalog: register the files it lists, for the owners it names.
         #[serde(default)]
-        pub from: Option<String>,
+        pub catalog: Option<String>,
         /// Values for the fields of the kind (workspace_types: resource_kinds), e.g. {"scene": "cafe"}.
         #[serde(default)]
         pub fields: Map<String, Value>,
@@ -1436,9 +1436,9 @@ impl Seogo {
             let m = resources::Many { owner: r.id.as_deref(), kind: &r.kind, from, description: &r.text, fields: &r.fields };
             resources::register_many(&self.ws, &m, &o, resources::READING)
         };
-        let v = match (&r.from, &r.path, &r.source, &r.id) {
+        let v = match (&r.catalog, &r.path, &r.source, &r.id) {
             (Some(name), None, None, _) => many(resources::From::Catalog(name)),
-            (Some(_), ..) => Err("from: give no path and no source with it".into()),
+            (Some(_), ..) => Err("catalog: give no path and no source with it".into()),
             (None, Some(path), None, _) if resources::is_many(&self.ws, path) => many(resources::From::Files(path)),
             (None, _, _, None) => Err("give the owner as `id`".into()),
             (None, path, source, Some(id)) => {

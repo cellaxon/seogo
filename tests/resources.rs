@@ -94,9 +94,22 @@ fn a_new_portrait_takes_the_place_of_the_one_before() {
     // both lines in one write, so nothing can stop in between
     assert_eq!((fx.read(REGISTRY).lines().count(), fx.read(".seogo/local/audit.jsonl").lines().count()), (lines + 2, audit + 1));
     let id = |v: &Value| v["id"].as_str().unwrap().to_string();
-    assert_eq!(active(&fx, "portrait"), [(id(&other), "0002".into(), "face.png".into()), (id(&second), "0001".into(), "face-2.png".into())]);
+    let name = |text: &str| format!("face-{}.png", &seogo::txn::sha256(text.as_bytes())[..8]);
+    assert_eq!(active(&fx, "portrait"), [(id(&other), "0002".into(), name("three")), (id(&second), "0001".into(), name("two"))]);
     // the one before is kept, and can be used again
-    assert_eq!(fx.read("people/0001-ada/portrait/face.png"), "one");
+    assert_eq!(fx.read(&format!("people/0001-ada/portrait/{}", name("one"))), "one");
+    // the same picture again is that one, not a second copy
+    let again = |source| {
+        write::resource_register(
+            &fx.ws,
+            &RegisterArgs { owner: "0001", kind: "portrait", path: None, source: Some(source), description: "" },
+            &o(&hr(), "resource_register"),
+        )
+        .unwrap_err()
+    };
+    assert!(again("inbox/b/face.png").contains("is the portrait of 0001 already"));
+    let e = again("inbox/a/face.png");
+    assert!(e.contains(&id(&first)) && e.contains("status = \"active\" brings it back"), "{e}");
     let back = change(&fx, &[id(&first)], json!({}), Some("active")).unwrap();
     assert_eq!(back["archived"], json!([second["id"]]), "{back}");
     assert_eq!(active(&fx, "portrait").iter().map(|a| &a.0).collect::<BTreeSet<_>>(), BTreeSet::from([&id(&other), &id(&first)]));
@@ -104,16 +117,87 @@ fn a_new_portrait_takes_the_place_of_the_one_before() {
     assert!(change(&fx, &[id(&first)], json!({}), Some("archived")).unwrap_err().contains("only \"active\""));
 }
 
-/// The name of a portrait that only another PC has is not given again.
+/// Two PCs each choose a "face.png": two files, and no line speaks of the other's.
 #[test]
-fn a_portrait_that_is_not_here_keeps_its_name() {
+fn portraits_of_two_pcs_have_files_of_their_own() {
+    let (fx, other) = (photos(), photos());
+    for (f, text) in [(&fx, "one"), (&other, "two")] {
+        f.write("inbox/face.png", text);
+        portrait(f, "0001", "inbox/face.png");
+    }
+    let (a, b) = (active(&fx, "portrait").remove(0), active(&other, "portrait").remove(0));
+    assert_ne!(a.2, b.2);
+    let file = |name: &str| format!("people/0001-ada/portrait/{name}");
+    fx.write(&file(&b.2), &other.read(&file(&b.2)));
+    fx.write(REGISTRY, &(fx.read(REGISTRY) + &other.read(REGISTRY)));
+    let now = active(&fx, "portrait").remove(0);
+    let lost = if now.0 == a.0 { &b } else { &a };
+    write::resource_delete(&fx.ws, &lost.0, "x", true, &o(&hr(), "resource_delete")).unwrap();
+    assert!(fx.root().join(file(&now.2)).is_file() && !fx.root().join(file(&lost.2)).is_file());
+    assert_eq!(active(&fx, "portrait"), [now]);
+}
+
+/// A file that another line uses as well (written before names had the hash) is not deleted.
+#[test]
+fn a_file_of_two_lines_is_not_deleted() {
     let fx = photos();
-    fx.write("inbox/a/face.png", "one");
-    fx.write("inbox/b/face.png", "two");
-    portrait(&fx, "0001", "inbox/a/face.png");
-    std::fs::remove_file(fx.root().join("people/0001-ada/portrait/face.png")).unwrap();
-    portrait(&fx, "0001", "inbox/b/face.png");
-    assert_eq!(active(&fx, "portrait")[0].2, "face-2.png");
+    fx.write("people/a.png", "a");
+    fx.write(REGISTRY, &(reg("r-1", "2026-01-05T10:00:00.000Z", "people/a.png") + &reg("r-2", "2026-01-05T11:00:00.000Z", "people/a.png")));
+    let v = write::resource_delete(&fx.ws, "r-1", "x", true, &o(&hr(), "resource_delete")).unwrap();
+    assert!(v["note"].as_str().unwrap().contains("r-2 uses it too"), "{v}");
+    assert_eq!((fx.read("people/a.png"), active(&fx, "portrait").len()), ("a".into(), 1));
+    let v = write::resource_delete(&fx.ws, "r-2", "x", true, &o(&hr(), "resource_delete")).unwrap();
+    // r-1 is only archived, so it could still be wanted
+    assert!(v["note"].is_string() && fx.root().join("people/a.png").is_file(), "{v}");
+}
+
+fn reg(id: &str, at: &str, path: &str) -> String {
+    json!({"date": &at[..10], "recorded": at, "op": "register", "id": id, "owner": "0001", "owner_type": "person", "kind": "portrait", "path": path, "sha256": id, "bytes": 1, "mode": "copy"}).to_string() + "\n"
+}
+
+/// The clock of the other PC was ahead, or this one was set back: what is
+/// chosen now still counts, here and on every PC.
+#[test]
+fn a_choice_counts_when_the_clock_is_behind() {
+    let fx = photos();
+    let (ten, later) = ("2099-01-01T10:00:00.000Z", "2099-01-01T10:05:00.000Z");
+    let gone = json!({"date": "2099-01-01", "recorded": later, "op": "archive", "id": "r-1", "reason": "x"});
+    fx.write(REGISTRY, &(reg("r-1", ten, "people/1.png") + &reg("r-2", later, "people/2.png") + &format!("{gone}\n")));
+    let now = || active(&fx, "portrait").into_iter().map(|a| a.0).collect::<Vec<_>>();
+    assert_eq!(now(), ["r-2"]);
+    let v = change(&fx, &["r-1".into()], json!({}), Some("active")).unwrap();
+    assert_eq!((now(), &v["archived"]), (vec!["r-1".to_string()], &json!(["r-2"])), "{v}");
+    assert!(v["note"].as_str().unwrap().contains("not on this PC"), "{v}");
+    // the same on a PC that got the lines in another order
+    let mut lines: Vec<String> = fx.read(REGISTRY).lines().map(String::from).collect();
+    lines.reverse();
+    fx.write(REGISTRY, &(lines.join("\n") + "\n"));
+    assert_eq!(now(), ["r-1"]);
+    fx.write("inbox/face.png", "new");
+    let id = portrait(&fx, "0001", "inbox/face.png")["id"].as_str().unwrap().to_string();
+    assert_eq!(now(), [id.as_str()]);
+    write::resource_delete(&fx.ws, &id, "x", false, &o(&hr(), "resource_delete")).unwrap();
+    assert!(now().is_empty(), "{:?}", now());
+}
+
+/// One that lost in a merge does not come back when the one after it goes.
+#[test]
+fn a_portrait_that_lost_does_not_come_back() {
+    let fx = photos();
+    let two = reg("r-2", "2026-01-05T10:00:00.000Z", "people/2.png") + &reg("r-3", "2026-01-05T11:00:00.000Z", "people/3.png");
+    fx.write(REGISTRY, &two);
+    fx.write("inbox/face.png", "new");
+    let v = portrait(&fx, "0001", "inbox/face.png");
+    let mut before: Vec<&str> = v["archived"].as_array().unwrap().iter().map(|x| x.as_str().unwrap()).collect();
+    before.sort();
+    assert_eq!(before, ["r-2", "r-3"], "{v}");
+    assert!(!tools::check(&fx.ws).unwrap()["warnings"].to_string().contains("counts as archived"));
+    write::resource_delete(&fx.ws, v["id"].as_str().unwrap(), "x", false, &o(&hr(), "resource_delete")).unwrap();
+    assert!(active(&fx, "portrait").is_empty());
+    // nor without a new one
+    fx.write(REGISTRY, &two);
+    write::resource_delete(&fx.ws, "r-3", "x", false, &o(&hr(), "resource_delete")).unwrap();
+    assert!(active(&fx, "portrait").is_empty());
 }
 
 fn permutations(lines: &[String]) -> Vec<Vec<String>> {
@@ -140,6 +224,7 @@ fn after_a_merge_every_pc_has_the_same_portrait() {
         json!({"date": "2026-01-05", "recorded": at, "op": "register", "id": id, "owner": "0001", "owner_type": "person", "kind": "portrait", "path": format!("people/{id}.png"), "sha256": "x", "bytes": 1, "mode": "copy"}).to_string()
     };
     let archive = |id: &str, at: &str| json!({"date": "2026-01-05", "recorded": at, "op": "archive", "id": id, "reason": "x"}).to_string();
+    let again = |id: &str, at: &str| json!({"date": "2026-01-05", "recorded": at, "op": "update", "id": id, "status": "active", "reason": null}).to_string();
     let cases = [
         // the one chosen later
         (vec![reg("r-1", "T10"), reg("r-3", "T11"), archive("r-1", "T11"), reg("r-2", "T12"), archive("r-1", "T12")], "r-2"),
@@ -147,6 +232,10 @@ fn after_a_merge_every_pc_has_the_same_portrait() {
         (vec![reg("r-1", "T10"), reg("r-3", "T11"), archive("r-1", "T11"), reg("r-2", "T11"), archive("r-1", "T11")], "r-3"),
         // the clock of the other PC was behind: archived "before" it was registered
         (vec![reg("r-1", "T10"), reg("r-2", "T09"), archive("r-1", "T09")], "r-2"),
+        // the first one was chosen again
+        (vec![reg("r-1", "T10"), reg("r-2", "T11"), archive("r-1", "T11"), again("r-1", "T12"), archive("r-2", "T12")], "r-1"),
+        // while the other PC chose a third one
+        (vec![reg("r-1", "T10"), reg("r-2", "T11"), archive("r-1", "T11"), again("r-1", "T12"), archive("r-2", "T12"), reg("r-3", "T13")], "r-3"),
     ];
     let fx = photos();
     for (lines, chosen) in cases {
@@ -312,7 +401,9 @@ fn a_folder_is_registered_in_one_write() {
     let n = fx.read(REGISTRY);
     let v = folder(&fx, "0001", "media/ada/");
     assert_eq!((&v["registered"], fx.read(REGISTRY)), (&json!(0), n), "{v}");
-    // a pattern takes what it says
+    // a pattern means pictures, unless it says something else
+    let v = many(&fx, Some("0002"), From::Files("media/ada/*de*"), json!({}), LONG, false).unwrap();
+    assert_eq!(v["registered"], 0, "{v}");
     let v = many(&fx, Some("0002"), From::Files("media/*/index.*"), json!({}), LONG, false).unwrap();
     assert_eq!(v["first"], json!(["media/ada/index.json"]), "{v}");
 }
@@ -362,7 +453,7 @@ fn the_same_call_goes_on() {
     let mut left = 9;
     let mut done = 0;
     while left > 0 {
-        let v = many(&fx, Some("0001"), From::Files("media"), json!({}), Duration::ZERO, false).unwrap();
+        let v = served(|| many(&fx, Some("0001"), From::Files("media"), json!({}), Duration::ZERO, false).unwrap());
         // each call reads one
         assert_eq!(v["left"], left - 1, "{v}");
         assert_eq!(v["next"].as_str().is_some_and(|n| n.contains("same call")), left > 1, "{v}");
@@ -379,6 +470,94 @@ fn the_same_call_goes_on() {
     let v = folder(&fx, "0001", "lots");
     assert_eq!((&v["registered"], &v["left"]), (&json!(resources::MOST), &json!(3)));
     assert_eq!(folder(&fx, "0001", "lots")["registered"], 3);
+}
+
+/// As a server runs it: the time to read has a limit.
+fn served<T>(f: impl FnOnce() -> T) -> T {
+    within(Gate::new(Duration::from_secs(30)), f)
+}
+
+/// What a preview showed is what the write after it does, also when the time
+/// was not enough for all of them; and one approval is enough for it.
+#[test]
+fn a_write_is_what_its_preview_showed() {
+    let fx = photos();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("confirm = [", "confirm = [\"resource_register\", ", 1));
+    for i in 0..4 {
+        fx.write(&format!("media/{i}.png"), &format!("photo {i}"));
+    }
+    let c = hr();
+    let run = |code: Option<&str>| {
+        let m = Many { owner: Some("0001"), kind: "photo", from: From::Files("media"), description: "", fields: &Map::new() };
+        served(|| resources::register_many(&fx.ws, &m, &Opts { confirm: code, ..o(&c, "resource_register") }, Duration::ZERO).unwrap())
+    };
+    for left in (0..4).rev() {
+        let v = run(None);
+        assert_eq!((&v["would_register"], &v["left"]), (&json!(1), &json!(left)), "{v}");
+        assert_eq!(run(None)["confirm"], v["confirm"]);
+        let code = v["confirm"].as_str().unwrap();
+        seogo::approval::approve(fx.root(), code).unwrap();
+        let done = run(Some(code));
+        assert_eq!((&done["registered"], &done["left"], &done["first"]), (&json!(1), &json!(left), &v["first"]), "{done}");
+    }
+    // on the command line nobody waits: no limit
+    for i in 0..4 {
+        fx.write(&format!("more/{i}.png"), &format!("more {i}"));
+    }
+    let v = many(&fx, Some("0001"), From::Files("more"), json!({}), Duration::ZERO, true).unwrap();
+    assert_eq!((&v["would_register"], &v["left"]), (&json!(4), &json!(0)), "{v}");
+}
+
+/// One file has one path in the registry, however a list or a call writes it.
+#[test]
+fn a_path_has_one_form() {
+    let fx = photos();
+    let catalog = "\n[[resources.catalogs]]\nname = \"old\"\nfile = \"media/index.json\"\nitems = \"photos[]\"\n\n[wiki]\n";
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("\n[wiki]\n", catalog, 1));
+    for i in 1..4 {
+        fx.write(&format!("media/{i}.png"), &i.to_string());
+    }
+    let list = |paths: &[&str]| fx.write("media/index.json", &json!({"photos": paths.iter().map(|p| json!({"path": p})).collect::<Vec<_>>()}).to_string());
+    list(&["media//1.png", "media/./2.png", "media/1.png", "./media/3.png/"]);
+    let v = many(&fx, Some("0001"), From::Catalog("old"), json!({}), LONG, false).unwrap();
+    assert_eq!((&v["registered"], &v["first"]), (&json!(3), &json!(["media/1.png", "media/2.png", "media/3.png"])), "{v}");
+    // for another owner it is still the same file
+    list(&["media//1.png", "media/2.png"]);
+    let v = many(&fx, Some("0002"), From::Catalog("old"), json!({}), LONG, false).unwrap();
+    assert_eq!((&v["registered"], why(&v, "already registered")), (&json!(0), 2), "{v}");
+    assert!(photo(&fx, "0002", "media//3.png", json!({})).unwrap_err().contains("already registered"));
+    fx.write("media/4.png", "4");
+    photo(&fx, "0002", "./media//4.png", json!({})).unwrap();
+    assert!(fx.read(REGISTRY).contains("\"media/4.png\""));
+    // where the file system takes any case, the name on the disk counts
+    if cfg!(windows) {
+        let id = active(&fx, "photo").into_iter().find(|a| a.2 == "1.png").unwrap().0;
+        write::resource_delete(&fx.ws, &id, "bad", false, &o(&hr(), "resource_delete")).unwrap();
+        fx.write("media/5.png", "5");
+        let v = folder(&fx, "0001", "MEDIA");
+        assert_eq!((&v["first"], why(&v, "archived before")), (&json!(["media/5.png"]), 1), "{v}");
+        list(&["MEDIA/1.PNG", "Media/2.png"]);
+        let v = many(&fx, Some("0001"), From::Catalog("old"), json!({}), LONG, false).unwrap();
+        assert_eq!((why(&v, "archived before"), why(&v, "already registered")), (1, 1), "{v}");
+        fx.write("media/6.png", "6");
+        photo(&fx, "0001", "MEDIA/6.PNG", json!({})).unwrap();
+        assert!(!fx.read(REGISTRY).contains("MEDIA"));
+    }
+}
+
+/// Files that another program holds have one reason together.
+#[cfg(windows)]
+#[test]
+fn reasons_are_counted_and_not_listed() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fx = photos();
+    let hold = |i: usize| {
+        fx.write(&format!("media/{i}.png"), "x");
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(fx.root().join(format!("media/{i}.png"))).unwrap()
+    };
+    let _held: Vec<std::fs::File> = (0..40).map(hold).collect();
+    let v = folder(&fx, "0001", "media");
+    assert_eq!((v["skipped"].as_array().unwrap().len(), &v["skipped"][0]["count"]), (1, &json!(40)), "{v}");
 }
 
 /// Reading takes longer than a write may wait, holds no lock, and is not part
@@ -493,6 +672,15 @@ fn settings_that_cannot_work_are_refused() {
     }
 }
 
+/// Without `{file}` every portrait would have the same path.
+#[test]
+fn a_portrait_needs_a_name_of_its_own() {
+    let fx = photos();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("/portrait/{file}", "/portrait/face.png", 1));
+    let e = seogo::store::Workspace::open(fx.root(), None).and_then(|ws| ws.config()).err().unwrap();
+    assert!(e.contains("needs {file}"), "{e}");
+}
+
 /// Without the new settings agents are told nothing new.
 #[test]
 fn kinds_are_described_when_there_is_something_to_know() {
@@ -552,7 +740,7 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     assert!(portrait(&fx, "0001", "inbox/face.png")["git"].is_null());
     for dry_run in [true, false] {
         let c = write::commit(&fx.ws, dry_run).unwrap();
-        assert_eq!(c["files"], json!(["people/0001-ada/portrait/face.png", REGISTRY]), "{c}");
+        assert_eq!(c["files"], json!([format!("people/0001-ada/portrait/face-{}.png", &seogo::txn::sha256(b"face")[..8]), REGISTRY]), "{c}");
         assert!(c["skipped"][0]["path"] == "people/0001-ada/extra/one.png" && c["skipped"][0]["why"].as_str().unwrap().contains("local_only"), "{c}");
     }
     let period = seogo::summary::period(None, None, 0, seogo::util::now_secs()).unwrap();
@@ -560,6 +748,15 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     assert!(v["skipped"][0]["why"] == "kept_out" && v["skipped"][0]["now"] == true, "{}", v["skipped"]);
     let w = git_warnings(&fx);
     assert!(w.len() == 1 && w[0].contains("1 file(s) with local_only = true are not excluded from git: people/0001-ada/extra/one.png"), "{w:?}");
+
+    // the rule is written, but git does not have it: no second one is wanted
+    for rule in ["path = \"people/0001-ada/extra/**\"", "kind = \"extra\""] {
+        fx.write(".seogo/setup.toml", &format!("[[resources.tracking]]\n{rule}\nstore = \"exclude\"\n"));
+        let w = git_warnings(&fx);
+        assert!(w.len() == 1 && w[0].contains("have a rule in .seogo/setup.toml that is not in place yet: people/0001-ada/extra/one.png"), "{w:?}");
+        assert!(w[0].contains("setup --apply") && !w[0].contains("Add a rule"), "{w:?}");
+    }
+    std::fs::remove_file(fx.root().join(".seogo/setup.toml")).unwrap();
 
     // the rule ends it
     fx.write(".gitignore", "/.seogo/local/\n/inbox/\n/people/0001-ada/extra/**\n");
@@ -606,7 +803,7 @@ fn files_that_git_treats_otherwise_are_named() {
     let r = portrait(&fx, "0001", "inbox/face.png");
     assert!(r["git"].as_str().unwrap().contains("local_only = false are excluded from git"), "{r}");
     let w = git_warnings(&fx);
-    assert!(w.len() == 2 && w[0].contains("media/old.png") && w[1].contains("portrait/face.png"), "{w:?}");
+    assert!(w.len() == 2 && w[0].contains("media/old.png") && w[1].contains("portrait/face-"), "{w:?}");
     // a kind that says nothing is not looked at
     fx.write("seogo.toml", &fx.read("seogo.toml").replace(", local_only = false", "").replace(", local_only = true", ""));
     assert_eq!(git_warnings(&fx), [""; 0]);

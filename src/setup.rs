@@ -372,6 +372,15 @@ impl<'a> Rules<'a> {
     }
 }
 
+/// The files that a rule excludes, and the others. `kinds`: registered path -> kind.
+pub(crate) fn have_a_rule<'a>(root: &Path, kinds: std::collections::HashMap<String, String>, files: Vec<&'a str>) -> (Vec<&'a str>, Vec<&'a str>) {
+    // a setup.toml that cannot be read is told by `seogo setup` and `doctor`
+    let Ok(Some(setup)) = load(root) else { return (Vec::new(), files) };
+    let rules = Rules::new(&setup.resources.tracking, kinds);
+    let size = |rel: &str| std::fs::metadata(root.join(rel)).map_or(0, |m| m.len());
+    files.into_iter().partition(|f| rules.store_of(f, size(f)).0 == "exclude")
+}
+
 fn registered_kinds(ws: &Workspace) -> std::collections::HashMap<String, String> {
     let mut m = std::collections::HashMap::new();
     if let (Ok(s), Ok(cfg)) = (ws.snapshot(), ws.config())
@@ -1128,6 +1137,9 @@ pub fn doctor(ws: &Workspace) -> Value {
             }
             for w in c["unlisted_rules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("unlisted rules", "warn", w));
+            }
+            if let Some(w) = c["lost_memories"].as_str() {
+                items.push(item("memory owners", "warn", w));
             }
             if let Some(w) = c["long_instructions"].as_str() {
                 items.push(item("instructions", "warn", w));
