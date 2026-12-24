@@ -94,8 +94,8 @@ fn entries_are_found_by_their_fields() {
     ] {
         assert!(ask(&fx, bad.clone()).is_err(), "{bad}");
     }
-    let r: ResourceListReq = serde_json::from_value(json!({"kind": "avatar", "pick": 1})).unwrap();
-    assert!(catalog::of(&fx.ws, &r).unwrap_err().contains("photo"), "names the catalogs");
+    let r: ResourceListReq = serde_json::from_value(json!({"kind": "avatars", "pick": 1})).unwrap();
+    assert!(catalog::of(&fx.ws, &r).unwrap_err().contains("photo"), "names the kinds and catalogs");
 }
 
 #[test]

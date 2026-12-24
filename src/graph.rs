@@ -111,6 +111,10 @@ pub struct Graph {
     pub unread: Vec<(String, usize)>,
     /// A note for nodes involved in a duplicate id, shown when they are read.
     pub notes: HashMap<usize, String>,
+    /// (date, recorded) of the last line of each registered file.
+    pub(crate) resource_times: HashMap<String, (String, String)>,
+    /// Registered files that only count as archived ([`one_of_each`]).
+    pub(crate) set_aside: HashSet<String>,
 }
 
 pub enum Lookup {
@@ -325,12 +329,19 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
         let key = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         lines.push((key("date"), key("recorded"), n, o));
     }
-    lines.sort_by(|a, b| (&a.0, &a.1, a.2).cmp(&(&b.0, &b.1, b.2)));
-    for (_, _, n, mut o) in lines {
+    // a file is registered before anything else happens to it, also when the
+    // clock of the other PC says something else
+    let later = |o: &Map<String, Value>| o.get("op").and_then(Value::as_str) != Some("register");
+    lines.sort_by(|a, b| (later(&a.3), &a.0, &a.1, a.2).cmp(&(later(&b.3), &b.0, &b.1, b.2)));
+    // when each became active, for the kinds an owner has one of
+    let mut active: HashMap<String, (String, String)> = HashMap::new();
+    for (date, recorded, n, mut o) in lines {
         o.remove("recorded");
         let o = &o;
         let id = o.get("id").map(value_str).unwrap_or_default();
         let op = o.get("op").map(value_str).unwrap_or_default();
+        let time = (date.clone(), recorded.clone());
+        g.resource_times.entry(id.clone()).and_modify(|t| *t = time.clone().max(t.clone())).or_insert(time);
         match op.as_str() {
             "register" => {
                 if map.contains_key(&id) {
@@ -341,9 +352,13 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
                 f.insert("status".into(), Value::String("active".into()));
                 f.insert("registered".into(), o.get("date").cloned().unwrap_or(Value::Null));
                 order.push(id.clone());
+                active.insert(id.clone(), (date, recorded));
                 map.insert(id, f);
             }
             "update" | "archive" | "purge" => {
+                if o.get("status").and_then(Value::as_str) == Some("active") {
+                    active.insert(id.clone(), (date, recorded));
+                }
                 let Some(f) = map.get_mut(&id) else { skip!(format!("{}:{}: unknown resource {id}", r.registry, n + 1)) };
                 for (k, v) in o {
                     if k != "op" && k != "id" {
@@ -357,6 +372,7 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
             other => skip!(format!("{}:{}: unknown op {other}", r.registry, n + 1)),
         }
     }
+    one_of_each(r, &mut map, &active, g);
     for id in order {
         let mut f = map.remove(&id).unwrap();
         f.remove("id");
@@ -365,6 +381,43 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
         push_node(g, &r.node_type, id, f, vec![Doc::new("description", String::new(), desc)], label);
     }
     Ok(())
+}
+
+/// Of a `single` kind each owner has one active file. Two PCs that each chose
+/// one have both after a merge: the one chosen last counts, and at the same
+/// time the one with the greater id. The place of the lines says nothing, so
+/// every PC has the same one.
+fn one_of_each(r: &crate::config::ResourcesConfig, map: &mut HashMap<String, Map<String, Value>>, active: &HashMap<String, (String, String)>, g: &mut Graph) {
+    const NAMED: usize = 5;
+    let mut left = Vec::new();
+    for kind in r.kinds.iter().filter(|k| k.single) {
+        let mut of: std::collections::BTreeMap<(String, String), Vec<String>> = Default::default();
+        for (id, f) in map.iter() {
+            let get = |k: &str| f.get(k).map(value_str).unwrap_or_default();
+            if get("kind") == kind.name && get("status") == "active" {
+                of.entry((get("owner_type"), get("owner"))).or_default().push(id.clone());
+            }
+        }
+        for mut ids in of.into_values().filter(|ids| ids.len() > 1) {
+            ids.sort_by_key(|id| (active.get(id), id.clone()));
+            let last = ids.pop().unwrap_or_default();
+            for id in ids {
+                let Some(f) = map.get_mut(&id) else { continue };
+                f.insert("status".into(), Value::String("archived".into()));
+                f.insert("reason".into(), Value::String(format!("{last} was chosen later")));
+                g.set_aside.insert(id.clone());
+                left.push(format!("{id} ({}; {last} was chosen later)", kind.name));
+            }
+        }
+    }
+    if !left.is_empty() {
+        let more = if left.len() > NAMED { format!(" and {} more", left.len() - NAMED) } else { String::new() };
+        g.warnings.push(format!(
+            "{}: an owner has one file of a kind with `single`, so these count as archived: {}{more}. `resource_delete` with the id writes that down",
+            r.registry,
+            left[..left.len().min(NAMED)].join(", ")
+        ));
+    }
 }
 
 fn add_edge(g: &mut Graph, rel: &str, from: usize, to: usize, seen: &mut HashSet<(String, usize, usize)>) {
