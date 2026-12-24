@@ -265,6 +265,8 @@ enum Act {
     Forget(Vec<Of>),
     /// Commands with `{url}` still in them.
     Run(Vec<Vec<String>>),
+    /// The command that takes the tools of a connection away.
+    RemoveTools(Connection, Vec<String>),
     Write {
         /// The user's folder, below which no folder may be a link.
         home: PathBuf,
@@ -379,6 +381,15 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
                 host.run(&c, TIMEOUT)?;
             }
             Ok("done (address not shown)".into())
+        }
+        Act::RemoveTools(c, cmd) => {
+            host.run(cmd, TIMEOUT)?;
+            // done is only what the list shows
+            let a = adapters().into_iter().find(|a| a.client == c.client).ok_or("no adapter")?;
+            match tools(cfg, host, &a, c).map_err(|e| format!("cannot tell whether the tools are gone: {e}"))? {
+                Registered::No => Ok("removed".into()),
+                _ => Err(format!("{} still lists them", a.title)),
+            }
         }
         Act::Write { home, path, seen, new, backup } => {
             // looked at again right before it is replaced
@@ -549,18 +560,49 @@ fn offer(out: &mut Plan, a: &Adapter, host: &Host) {
     }
 }
 
-/// The entries of a list a command prints.
-fn list(host: &Host, command: &[String], at: &str, target: &str) -> Result<Vec<Value>, String> {
+/// What a field of an entry has to be.
+#[derive(Clone, Copy)]
+enum Need {
+    /// Text that is not empty.
+    Name,
+    Text,
+}
+
+/// The value at a path like `bot.id`.
+fn at<'v>(v: &'v Value, path: &str) -> Option<&'v Value> {
+    path.split('.').try_fold(v, |v, k| v.get(k))
+}
+
+/// The entries of a list a command prints. An entry without one of the fields
+/// `needs` is an error: read as "another one" or "none", it would make
+/// something that is still there look gone.
+fn list(host: &Host, command: &[String], place: &str, needs: &[(&str, Need)], target: &str) -> Result<Vec<Value>, String> {
     let argv: Vec<String> = command.iter().map(|a| a.replace("{target}", target)).collect();
     let text = host.run(&argv, LIST_TIMEOUT)?;
     let v: Value = serde_json::from_str(text.trim()).map_err(|_| format!("`{}` did not print JSON", argv.join(" ")))?;
-    let found = at.split('.').try_fold(&v, |v, k| v.get(k)).and_then(Value::as_array);
-    found.cloned().ok_or_else(|| format!("`{}` answered without {at}", argv.join(" ")))
+    let found = at(&v, place).and_then(Value::as_array).ok_or_else(|| format!("`{}` answered without {place}", argv.join(" ")))?;
+    for (field, need) in needs {
+        let has = |x: &Value| {
+            let v = at(x, field);
+            match need {
+                Need::Name => v.and_then(Value::as_str).is_some_and(|s| !s.is_empty()),
+                Need::Text => v.is_some_and(Value::is_string),
+            }
+        };
+        if !found.iter().all(has) {
+            return Err(format!("`{}` answered with an entry without {field}, which this seogo does not understand", argv.join(" ")));
+        }
+    }
+    Ok(found.clone())
+}
+
+fn all_targets(a: &Adapter, host: &Host) -> Result<Vec<Value>, String> {
+    list(host, &a.targets.command, &a.targets.at, &[(&a.targets.name, Need::Name)], "")
 }
 
 /// The names of the targets that can be a folder name and part of a command.
 pub fn targets(a: &Adapter, host: &Host) -> Result<Vec<String>, String> {
-    let all = list(host, &a.targets.command, &a.targets.at, "")?;
+    let all = all_targets(a, host)?;
     Ok(all.iter().filter_map(|t| t[&a.targets.name].as_str()).filter(|n| safe_target(n)).map(str::to_string).collect())
 }
 
@@ -749,16 +791,27 @@ fn disconnect(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
         out.say(step("tools"), "failed", format!("{}: {:?} cannot be a {}", util::display_path(&record_path(&ws.root)), c.target, a.target));
         return;
     }
+    let command = || -> Vec<String> { a.tools.remove.iter().map(|x| x.replace("{target}", &c.target)).collect() };
     match tools(cfg, host, a, c) {
+        // it has no tools when it is not there
+        Err(_) if is_gone(host, a, c) => gone(out, ws, host, a, c),
         Err(e) => {
             out.say(step("tools"), "failed", format!("cannot tell whether they are registered: {}", crate::calllog::scrub(&e, &crate::setup::secrets(cfg))))
         }
         Ok(Registered::Yes) => {
-            let cmd: Vec<String> = a.tools.remove.iter().map(|x| x.replace("{target}", &c.target)).collect();
+            let cmd = command();
             let shown = json!({"commands": [cmd.join(" ")]});
-            out.would(step("tools"), "remove the tools of this workspace", shown, Act::Run(vec![cmd]));
+            out.would(step("tools"), "remove the tools of this workspace", shown, Act::RemoveTools(c.clone(), cmd));
         }
-        Ok(_) => {}
+        // this folder with an old port or token, or another one
+        Ok(Registered::Other) => {
+            let detail = format!(
+                "the tool {TOOLS:?} has another address (not shown) than this workspace has now, so it stays; if it is an old one of this workspace, remove it with `{}`",
+                command().join(" ")
+            );
+            out.say(step("tools"), "manual", detail);
+        }
+        Ok(Registered::No) => {}
     }
     let path = in_home(host, &a.file.replace("{target}", &c.target));
     let id = section_id(&ws.root);
@@ -785,6 +838,34 @@ fn disconnect(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
     }
 }
 
+/// The client answers and does not have the target any more.
+fn is_gone(host: &Host, a: &Adapter, c: &Connection) -> bool {
+    all_targets(a, host).is_ok_and(|all| all.iter().all(|t| t[&a.targets.name] != c.target.as_str()))
+}
+
+/// Say that the target is gone, and where it may be under another name.
+fn gone(out: &mut Plan, ws: &Workspace, host: &Host, a: &Adapter, c: &Connection) {
+    let step = format!("{} {} tools", c.client, c.target);
+    let id = section_id(&ws.root);
+    let ours = |t: &String| {
+        let text = read_instructions(&host.home, &in_home(host, &a.file.replace("{target}", t)));
+        text.is_ok_and(|x| Doc::parse(x.strip_prefix('\u{feff}').unwrap_or(&x)).is_ok_and(|d| d.section(&id).is_some()))
+    };
+    let known = record(&ws.root).ok().flatten().map(|r| r.connections).unwrap_or_default();
+    let new: Vec<String> = targets(a, host).unwrap_or_default().into_iter().filter(|t| !known.iter().any(|k| k.target == *t) && ours(t)).collect();
+    let none = format!("{} has no {} {:?} any more, so there are no tools to remove", a.title, a.target, c.target);
+    match new.first() {
+        None => out.say(step, "info", none),
+        Some(t) => {
+            let how = format!(
+                "{:?} has the section of this folder, perhaps it is the new name: run `seogo setup --connect \"{}={t}\"`, then `--connect none` again",
+                t, a.client
+            );
+            out.say(step, "manual", format!("{none}. {how}"));
+        }
+    }
+}
+
 enum Registered {
     Yes,
     No,
@@ -793,7 +874,8 @@ enum Registered {
 }
 
 fn tools(cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Result<Registered, String> {
-    let all = list(host, &a.tools.command, &a.tools.at, &c.target)?;
+    let needs = [(a.tools.name.as_str(), Need::Name), (a.tools.url.as_str(), Need::Text)];
+    let all = list(host, &a.tools.command, &a.tools.at, &needs, &c.target)?;
     let ours = crate::client::read_token(&cfg.server.token_file).map(|t| url(cfg, &t));
     let has_ours = |t: &Value| ours.as_deref().is_some_and(|u| t[&a.tools.url].as_str().is_some_and(|x| crate::perms::same_secret(x.trim_end_matches('/'), u)));
     Ok(if all.iter().any(has_ours) {

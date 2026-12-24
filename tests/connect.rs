@@ -22,10 +22,27 @@ struct Client {
     ran: RefCell<Vec<String>>,
     /// Commands with this word fail, and what they say.
     broken: RefCell<Option<(&'static str, &'static str)>>,
+    /// A field that is missing in every entry of a list: (list, field).
+    without: RefCell<Option<(&'static str, &'static str)>>,
+    /// Says that it removed something and did not.
+    lazy: RefCell<bool>,
     asked: RefCell<usize>,
 }
 
 impl Client {
+    /// The answer with a list, as the program gives it.
+    fn list(&self, name: &str, mut all: Vec<Value>) -> Result<String, String> {
+        let mut key = name;
+        if let Some((_, field)) = self.without.borrow().filter(|(list, _)| *list == name) {
+            match field.split_once('.') {
+                _ if field.is_empty() => key = "other",
+                Some((a, b)) => all.iter_mut().for_each(|x| drop(x[a].as_object_mut().unwrap().remove(b).unwrap())),
+                None => all.iter_mut().for_each(|x| drop(x.as_object_mut().unwrap().remove(field).unwrap())),
+            }
+        }
+        Ok(json!({"ok": true, "result": {key: all}}).to_string())
+    }
+
     fn answer(&self, argv: &[String]) -> Result<String, String> {
         *self.asked.borrow_mut() += 1;
         if let Some((_, says)) = self.broken.borrow().filter(|(word, _)| argv.iter().any(|a| a == word)) {
@@ -36,7 +53,7 @@ impl Client {
         let bot = after("--bot");
         if has("list") {
             let bots: Vec<Value> = self.bots.iter().map(|b| json!({"name": b})).collect();
-            return Ok(json!({"ok": true, "result": {"bots": bots}}).to_string());
+            return self.list("bots", bots);
         }
         if has("chats") {
             let chats: Vec<Value> = self.chats.borrow().iter().map(|c| json!({"title": c.0, "home": c.1, "closed": c.2})).collect();
@@ -52,10 +69,13 @@ impl Client {
             self.tools.borrow_mut().push((bot, after("--name"), url));
         } else if has("rm") {
             self.ran.borrow_mut().push("rm".into());
-            self.tools.borrow_mut().retain(|(b, n, _)| *b != bot || *n != after("rm"));
+            self.tools.borrow_mut().retain(|(b, n, _)| *self.lazy.borrow() || *b != bot || *n != after("rm"));
         } else {
+            if !self.bots.contains(&bot) {
+                return Err("invalid_argument".into());
+            }
             let own: Vec<Value> = self.tools.borrow().iter().filter(|t| t.0 == bot).map(|t| json!({"name": t.1, "detail": t.2})).collect();
-            return Ok(json!({"ok": true, "result": {"own": own}}).to_string());
+            return self.list("own", own);
         }
         Ok("{}".into())
     }
@@ -102,6 +122,8 @@ impl Fx {
             chats: RefCell::default(),
             ran: RefCell::default(),
             broken: RefCell::default(),
+            without: RefCell::default(),
+            lazy: RefCell::default(),
             asked: RefCell::default(),
         };
         let fx = Fx { dir, ws, client };
@@ -301,6 +323,64 @@ fn a_connection_is_not_taken_back_blindly() {
     assert!(fx.client.tools.borrow().is_empty() && fx.read("Helper") == SOUL);
 }
 
+/// Whatever is missing in the lists: nothing that is still there is called
+/// done or forgotten, and it goes on when the lists are as they were.
+#[test]
+fn a_list_that_is_not_understood_ends_nothing() {
+    for (list, field) in [("own", ""), ("own", "name"), ("own", "detail")] {
+        let fx = Fx::connected("Helper");
+        let none = Ask { connect: Some("none".into()), ..Ask::default() };
+        *fx.client.without.borrow_mut() = Some((list, field));
+        let v = fx.setup(Go::Apply, &none).unwrap();
+        assert!(v["ok"] == false && fx.client.tools.borrow().len() == 1, "{list} {field}: {v}");
+        assert_eq!(connect::record(&fx.ws.root).unwrap().unwrap().connections.len(), 1, "{list} {field}");
+        *fx.client.without.borrow_mut() = None;
+        let v = fx.setup(Go::Apply, &none).unwrap();
+        assert!(v["ok"] == true && fx.client.tools.borrow().is_empty(), "{list} {field}: {v}");
+    }
+}
+
+/// Gone is what the list does not show any more.
+#[test]
+fn tools_are_gone_when_the_list_says_so() {
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    let fx = Fx::connected("Helper");
+    *fx.client.lazy.borrow_mut() = true;
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == false && status(&fx.step(&v, "tools")) == "failed", "{v}");
+    assert_eq!(connect::record(&fx.ws.root).unwrap().unwrap().connections.len(), 1);
+    // an address of another port: it stays, and that is said
+    let fx = Fx::connected("Helper");
+    fx.client.tools.borrow_mut()[0].2 = "http://127.0.0.1:1/mcp/0123456789abcdef0123456789abcdef".into();
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    let s = fx.step(&v, "tools");
+    assert!(status(&s) == "manual" && s["detail"].as_str().unwrap().contains("stays"), "{v}");
+    assert!(!v.to_string().contains("0123456789abcdef0123") && fx.client.tools.borrow().len() == 1, "{v}");
+}
+
+/// A bot that was removed in the program, or has another name there now.
+#[test]
+fn a_bot_that_is_gone_can_be_disconnected() {
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    for renamed in [false, true] {
+        let mut fx = Fx::connected("Helper");
+        let text = fx.read("Helper");
+        std::fs::remove_dir_all(fx.file("Helper").parent().unwrap()).unwrap();
+        fx.client.bots = vec!["Other".into()];
+        fx.write("Other", if renamed { &text } else { SOUL });
+        // a list without names does not say that it is gone
+        *fx.client.without.borrow_mut() = Some(("bots", "name"));
+        let v = fx.setup(Go::Apply, &none).unwrap();
+        assert!(v["ok"] == false && connect::record(&fx.ws.root).unwrap().unwrap().connections.len() == 1, "{v}");
+        *fx.client.without.borrow_mut() = None;
+        let v = fx.setup(Go::Apply, &none).unwrap();
+        let s = fx.step(&v, "tools");
+        assert_eq!((v["ok"].clone(), status(&s)), (json!(true), if renamed { "manual" } else { "info" }), "{v}");
+        assert_eq!(s["detail"].as_str().unwrap().contains("=Other"), renamed, "{v}");
+        assert!(connect::record(&fx.ws.root).unwrap().unwrap().none, "{v}");
+    }
+}
+
 /// A program that hangs is waited for once.
 #[test]
 fn a_client_that_hangs_is_asked_once() {
@@ -374,6 +454,8 @@ fn a_name_is_only_a_name() {
             chats: RefCell::default(),
             ran: RefCell::default(),
             broken: RefCell::default(),
+            without: RefCell::default(),
+            lazy: RefCell::default(),
             asked: RefCell::default(),
         }
     };

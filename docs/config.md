@@ -1200,7 +1200,9 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   another folder that is still there, or when the file or a folder on the way is a link.
 - **What could not be looked at is not called done.** When the client does not answer, `--connect none` takes nothing back, says so
   and keeps the choice: run it again when the client is there. A command that lists something may take 5 seconds; after one that
-  took longer the client is not asked again in this run.
+  took longer the client is not asked again in this run. An entry in a list without a field seogo needs is an error, not "another one", and tools count
+  as removed when the list does not show them any more. Tools with another address than this workspace has now stay, and the plan says so. One that is
+  gone from the client's list has no tools to remove, so it can be disconnected.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
