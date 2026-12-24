@@ -612,7 +612,26 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
   `seogo doctor` asks for `types`, or for `enabled = false`.
 - When seogo found the types by itself, `seogo doctor` names them. Are they not people you want to hear from (staff records,
   products with memories)? Set `enabled = false`.
-- `seogo init` writes `types` for a workspace of personas.
+- `seogo init` writes `types` for a workspace of personas. In a folder without people it also puts in a first person (Seorangi,
+  a librarian cat), a first room and its rules, as plain files that are yours to change or delete: `people.jsonl` and `people/`,
+  `rooms.jsonl` and `rooms/`, `rules/` (`common` and `personal` for every room; `work`, `records` and `talk` for the rooms that name them),
+  `templates/` for new people and rooms, and `resources.jsonl` with the picture. This person is the first
+  [keeper](#the-keeper). No later version writes these files again.
+- `rules/personal` is the answer to one question of `seogo init` (`--personal`): what people do when they are asked something about
+  themselves that is not written down. `invent`: they decide on something that fits their profile, answer, and keep it as a memory
+  with the tag `personal`, without saying so. `ask`: they ask you first. `unknown`: they say that they do not know. `invent` is for
+  made-up people and needs memories that can be written; for real people take `unknown`. Change the text of the rule to change it;
+  for single rooms only, take it out of `rules` of the bundle "session" and name it in `rules` of these rooms. With
+  `[memory] allowed_tags`, put `personal` in that list. A folder that had people before gets the rule by hand: a rule like the others,
+  named in `rules` of the bundle for a room.
+- In a folder where nothing can be written down (`--access read-only`) `rules/personal` and `rules/records` say so instead. When you
+  turn writing on later, replace both texts: `seogo guide personal` has those of the first, and for the second write what is worth
+  keeping.
+- The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
+  you close the first room, set it for another one (`node_update`).
+- Every question of `seogo init` has an option (`seogo init --help`), e.g.
+  `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
+  proposed answer, but writing stays off unless `--access` turns it on.
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
   version ([compatibility.md](compatibility.md#mixed-versions)), and raise `min_seogo` with it. Without the table nothing
   changes for them.
@@ -1216,7 +1235,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
-| `SEOGO_LANG` | `seogo summary`, `seogo guide` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). |
+| `SEOGO_LANG` | `seogo summary`, `seogo guide`, `seogo init` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). For `init` the proposed language of the first person; without it that of the PC. |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |
