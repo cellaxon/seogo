@@ -229,8 +229,8 @@ fn room_cases(cfg: &Config) -> Vec<&CaseDef> {
 fn members(cfg: &Config, l: &str) -> String {
     let (Some(p), Some(r)) = (person_type(cfg), room_type(cfg)) else { return say(l, "no-type", &[]) };
     let write = |t: &TypeDef| {
-        let logs = t.sources.iter().filter_map(|s| if let SourceDef::Events(e) = s { e.write.clone() } else { None });
-        logs.filter(|_| cfg.write.enabled).next_back()
+        let log = t.sources.iter().rev().find_map(|s| if let SourceDef::Events(e) = s { e.write.clone() } else { None });
+        log.filter(|_| cfg.write.enabled)
     };
     let named = cfg.relations.iter().find_map(|rel| match rel {
         RelationDef::Field { from, to, field, .. } if *from == p.name && *to == r.name => Some(field),
