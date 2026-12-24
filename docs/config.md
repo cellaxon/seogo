@@ -201,11 +201,14 @@ Each entry of `fields` (`[types.sources.write.fields] team = { values = ["01", "
 | key | type | default | meaning |
 |---|---|---|---|
 | `type` | string | `"string"` | `string`, `bool`, `integer` or `date` (`YYYY-MM-DD`). |
+| `list` | bool | `false` | The value is a list, e.g. `rooms = ["01", "02"]`. The other keys hold for each item. |
 | `values` | array of strings | `[]` | Allowed values (compared as written). |
 | `pattern` | regex | none | A string value must match. |
 | `max_len` | integer | `500` | Maximum length in characters. |
 
-Written values are always one line, without control characters or `|`.
+Written values are always one line, without control characters or `|`. A list has at most 200 different items, and a write
+gives all of them: it replaces the list that was there, and `[]` empties it. A relation of the kind `field` follows each
+item, and a filter with `eq` or `in` matches when one item does. A list cannot be part of `folder`.
 
 #### Id rule (`id = { ... }`)
 
@@ -702,7 +705,11 @@ workspace.
 
 Trust: the commands in this file (`clients`, `schedule`) come from the repository, so
 `seogo doctor` and the `seogo setup` plan never run them. The plan lists every command;
-`seogo setup --apply` runs them only after you confirm on the terminal (or pass `--yes`). Read
+`seogo setup --apply` runs them only after you confirm on the terminal (or pass `--yes`). An agent
+that sets up a PC in a chat has no terminal and must not use `--yes`: it shows the plan, and after the person agreed it runs
+`seogo setup --apply --plan <code>` with the `plan` code of the answer. If the plan is another one by now
+(a command, or what seogo would write into a file), nothing runs and the new plan comes back. A script that a command
+starts is not part of the code: seogo sees the command, not what the script does. The code proves that the plan is the one shown, not that a person agreed. Read
 the commands before you confirm, especially after cloning a workspace you did not write. What
 `--apply` set up is recorded in `.seogo/local/setup-state.json` (per PC, keyed by the exact
 commands); a changed command shows up as a new step, and `seogo setup --recheck` checks

@@ -19,6 +19,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### Lists in the fields of a node
+
+- `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in
+  `[types.sources.write.fields]`, e.g. the rooms of a person. Before, they took only single values, so somebody in two rooms
+  had to be written by hand. See [config.md](docs/config.md#typessources).
+
 ### A shorter tool list
 
 - `node_query` and `resource_get` are not listed any more; `node_get` does both (`type` with `filter`; a resource by its
@@ -86,9 +92,14 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `seogo setup --apply` works right after it. Before, it ended with "no .seogo/setup.toml". One that is there is kept.
 - `seogo setup --apply` starts the server when `autostart` is on and none runs (Windows). Before, it came only with the next
   login, and an agent connected until then found no server. A port that another program has is named.
+- `seogo setup` gives its plan a code, and `seogo setup --apply --plan <code>` carries out exactly that plan. An agent can so
+  show the plan in a chat and run what the person agreed to; `--yes` runs whatever the plan is by then. The plan also shows the
+  change of every `AGENTS.md` section it would replace, and the file the room tokens go to.
 
 ### Fixed
 
+- `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
+  arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only

@@ -321,6 +321,49 @@ fn field_values_follow_the_schema() {
     assert_eq!(v["fields"]["name"], "Cy Young Jr", "{v}");
 }
 
+/// A field with `list`: each item follows the schema, and the graph follows each item.
+#[test]
+fn a_list_field_is_checked_item_by_item() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let up = |f: Value| write::node_update(&fx.ws, "0003", None, obj(f), Map::new(), &opts(&c, "node_update"));
+    // without a schema that asks for one a list is refused as before
+    assert!(up(json!({"rooms": ["01"]})).unwrap_err().contains("string, number"));
+    let required = "required = [\"team\", \"lead\", \"tag\", \"name\", \"slug\"]\n";
+    let fields = "fields = { team = {}, name = {}, rooms = { list = true, pattern = '^\\d\\d$' } }\n";
+    set_config(&fx, required, &format!("{required}{fields}"));
+    set_config(&fx, "[[bundles]]", "[[relations]]\nkind = \"field\"\nname = \"visits\"\nfrom = \"person\"\nto = \"room\"\nfield = \"rooms\"\n\n[[bundles]]");
+    for (bad, why) in [
+        (json!("01"), "must be a list"),
+        (json!(["01", "x"]), "does not match"),
+        (json!(["01", "01"]), "twice"),
+        (json!(["01", null]), "null"),
+        (json!([["01"]]), "string, number"),
+        (json!([1]), "string"),
+    ] {
+        let e = up(json!({"rooms": bad})).unwrap_err();
+        assert!(e.contains(why), "{bad}: {e}");
+    }
+    assert!(up(json!({"name": ["a"]})).unwrap_err().contains("string, number"));
+    let visits = || {
+        let v = seogo::tools::related(&fx.ws, "0003", None, Some("visits"), 1).unwrap();
+        ["01", "02"].map(|id| v.to_string().contains(&format!("\"id\":\"{id}\"")))
+    };
+    up(json!({"rooms": ["01", "02"]})).unwrap();
+    let v = seogo::tools::get(&fx.ws, "0003", None, &[], &[]).unwrap();
+    assert_eq!(v["fields"]["rooms"], json!(["01", "02"]), "{v}");
+    assert_eq!(visits(), [true, true]);
+    // the same list again writes nothing; another one replaces it
+    assert_eq!(up(json!({"rooms": ["01", "02"]})).unwrap()["changed"], json!([]));
+    up(json!({"rooms": ["02"]})).unwrap();
+    assert_eq!(visits(), [false, true]);
+    up(json!({"rooms": []})).unwrap();
+    assert_eq!(visits(), [false, false]);
+    // a list has no place in the name of a folder
+    set_config(&fx, "folder = \"{id}-{slug}\"", "folder = \"{id}-{rooms}\"");
+    assert!(up(json!({"name": "X"})).unwrap_err().contains("folder"));
+}
+
 // ------------------------------------------------------------------ protected paths and hashing
 
 #[test]
