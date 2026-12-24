@@ -1049,6 +1049,9 @@ pub fn doctor(ws: &Workspace) -> Value {
             for w in c["unlisted_rules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("unlisted rules", "warn", w));
             }
+            if let Some(w) = c["lost_memories"].as_str() {
+                items.push(item("memory owners", "warn", w));
+            }
             if let Some(w) = c["long_instructions"].as_str() {
                 items.push(item("instructions", "warn", w));
             }

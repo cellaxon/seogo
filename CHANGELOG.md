@@ -26,6 +26,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   as the people of the folder. `seogo setup --apply` on a terminal asks which bot; `--connect none` takes it back and stops the
   question. The choice is kept on this PC. See [config.md](docs/config.md#connections).
 
+### Memories without an owner
+
+- `seogo check`, `workspace_check` and `seogo doctor` warn about active memories whose owner is not there any more, e.g. because
+  its id was changed, and say how to get them back. Before, they were missing from every bundle and nothing said so.
+
 ### Push what was shown
 
 - `seogo sync` says under `push_plan` what a push would send where, with a code. `seogo sync --push --plan <code>` pushes exactly
