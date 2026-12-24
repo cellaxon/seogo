@@ -74,6 +74,7 @@ HANGUL_OK_FILES = (
     "locales/init/ko/personal/unknown.md",
     # what `seogo setup --connect` and `--open-chat` write in Korean
     "adapters/orca/hello.ko.md",
+    "adapters/orca/nightly.ko.md",
     "adapters/orca/people.ko.md",
     "adapters/orca/plain.ko.md",
 )

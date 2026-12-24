@@ -1217,7 +1217,11 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--home-room <room>` | The room its main chat belongs to, by name or id. Needed only when the workspace has several rooms. |
 | `--lang en\|ko` | The language of the section. Default: `SEOGO_LANG`, else `en`. |
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
-| `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. Works without `--connect` when one connection is there. |
+| `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
+| `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
+| `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
+
+With one connection the other options work without `--connect`.
 
 They are part of the plan like every other step: without `--apply` nothing changes, and the plan shows the difference in the
 file and the commands (the address with the token as `<token>`). `seogo setup --apply` on a terminal asks which one to connect
@@ -1235,6 +1239,12 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   took longer the client is not asked again in this run. An entry in a list without a field seogo needs is an error, not "another one", and tools count
   as removed when the list does not show them any more. Tools with another address than this workspace has now stay, and the plan says so. One that is
   gone from the client's list has no tools to remove, so it can be disconnected.
+- **The daily job** is noted with its id and a checksum of its text, so seogo knows its own job again after somebody gave it another name, and also in
+  another version. The record says what is so: after a change seogo reads the jobs again, and when one was not made, changed or removed, the step is
+  `failed` and the old choice stays noted. Without an id, every job for this folder is looked at (by the end of its name and the folder in its
+  text). When there are several, none is removed: the step is `failed` and names them.
+- **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
+  it, and the folder above is there. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.

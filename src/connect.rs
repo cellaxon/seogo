@@ -55,6 +55,7 @@ pub struct Adapter {
     targets: List,
     tools: Tools,
     chats: Chats,
+    nightly: Jobs,
     #[serde(skip)]
     texts: &'static [embedded::Texts],
 }
@@ -66,6 +67,7 @@ struct List {
     command: Vec<String>,
     at: String,
     name: String,
+    id: String,
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -95,10 +97,33 @@ struct Chats {
     open: Vec<String>,
 }
 
+/// The jobs of the client that run every day.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Jobs {
+    command: Vec<String>,
+    at: String,
+    name: String,
+    id: String,
+    /// The field with what the job does.
+    text: String,
+    /// Where the id of its target is.
+    target: String,
+    create: Vec<String>,
+    edit: Vec<String>,
+    /// Added to `edit` for another time.
+    retime: Vec<String>,
+    remove: Vec<String>,
+}
+
 pub fn adapters() -> Vec<Adapter> {
     let read = |e: &embedded::Embedded| {
         let mut a = Adapter { texts: e.texts, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
         if let Some(name) = a.linux.clone().filter(|n| cfg!(target_os = "linux") && find_program(None, n).is_some()) {
+            let jobs = &mut a.nightly;
+            for c in [&mut jobs.command, &mut jobs.create, &mut jobs.edit, &mut jobs.remove] {
+                c[0] = name.clone();
+            }
             for c in [&mut a.targets.command, &mut a.tools.command, &mut a.tools.add, &mut a.tools.remove, &mut a.chats.command, &mut a.chats.open] {
                 c[0] = name.clone();
             }
@@ -200,7 +225,28 @@ pub struct Connection {
     /// The instructions have a text of the user's own; seogo writes no section.
     #[serde(default)]
     pub own_text: bool,
+    /// The daily commit as a job of the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nightly: Option<Nightly>,
 }
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Nightly {
+    /// Also push to the remote.
+    pub push: bool,
+    /// Local time "HH:MM".
+    pub at: String,
+    /// What the job did when seogo made or changed it; none before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    /// The id the client gave the job; its name may change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// When the daily job runs, unless the user says otherwise.
+const NIGHTLY_AT: &str = "23:30";
 
 pub fn record_path(root: &Path) -> PathBuf {
     crate::local::workspace_file(root, "clients.toml")
@@ -231,9 +277,18 @@ pub struct Ask {
     pub own_text: bool,
     /// A room to open a chat for.
     pub open_chat: Option<String>,
+    /// `commit`, `push` or `off`.
+    pub nightly: Option<String>,
+    /// "HH:MM"
+    pub nightly_at: Option<String>,
 }
 
 impl Ask {
+    /// Whether something but `--connect` was asked for.
+    fn more(&self) -> bool {
+        self.home_room.is_some() || self.lang.is_some() || self.own_text || self.open_chat.is_some() || self.nightly.is_some() || self.nightly_at.is_some()
+    }
+
     /// The options again, for the command that carries the plan out.
     pub fn options(&self) -> String {
         let mut out = String::new();
@@ -245,11 +300,11 @@ impl Ask {
         add("connect", &self.connect);
         add("home-room", &self.home_room);
         add("lang", &self.lang);
+        add("nightly", &self.nightly);
+        add("nightly-at", &self.nightly_at);
+        add("open-chat", &self.open_chat);
         if self.own_text {
             out.push_str(" --own-text");
-        }
-        if let Some(room) = &self.open_chat {
-            out.push_str(&format!(" --open-chat \"{room}\""));
         }
         out
     }
@@ -267,6 +322,7 @@ enum Act {
     Run(Vec<Vec<String>>),
     /// The command that takes the tools of a connection away.
     RemoveTools(Connection, Vec<String>),
+    Job(JobStep),
     Write {
         /// The user's folder, below which no folder may be a link.
         home: PathBuf,
@@ -278,6 +334,19 @@ enum Act {
     },
 }
 
+/// A command that makes, changes or removes a job.
+#[derive(Debug, Clone)]
+struct JobStep {
+    c: Connection,
+    cmd: Vec<String>,
+    /// The job there is already.
+    id: Option<String>,
+    /// How it is afterwards; None: it is gone.
+    want: Option<Nightly>,
+    /// The record then says so. (Not for the job of another folder.)
+    note: bool,
+}
+
 /// A client and a target.
 type Of = (String, String);
 
@@ -287,7 +356,7 @@ struct Step {
     of: Option<Of>,
     shown: Value,
     act: Option<Act>,
-    /// Somebody edited the section.
+    /// Somebody edited the section or the job.
     edited: bool,
 }
 
@@ -382,6 +451,7 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             }
             Ok("done (address not shown)".into())
         }
+        Act::Job(s) => carry_out_job(ws, host, s),
         Act::RemoveTools(c, cmd) => {
             host.run(cmd, TIMEOUT)?;
             // done is only what the list shows
@@ -413,10 +483,14 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
     let old = record(&ws.root)?;
     let rec = old.clone().unwrap_or(Record { schema_version: 1, ..Record::default() });
     let all = adapters();
-    let Some(wish) = ask.connect.as_deref() else {
-        if ask.home_room.is_some() || ask.lang.is_some() || ask.own_text {
-            return Err("--home-room, --lang and --own-text belong to --connect <client>=<name>".into());
-        }
+    // without --connect the other options are about the one that is connected
+    let only = match rec.connections.as_slice() {
+        [c] if ask.more() => Some(format!("{}={}", c.client, c.target)),
+        [] if ask.more() && ask.connect.is_none() => return Err("nothing is connected on this PC yet; add --connect <client>=<name>".into()),
+        _ if ask.more() && ask.connect.is_none() => return Err("several are connected; say which one with --connect <client>=<name>".into()),
+        _ => None,
+    };
+    let Some(wish) = ask.connect.as_deref().or(only.as_deref()) else {
         if old.is_none() {
             for a in all.iter().filter(|a| is_here(host, a)) {
                 offer(&mut out, a, host);
@@ -424,23 +498,18 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
         }
         for c in &rec.connections {
             match all.iter().find(|a| a.client == c.client) {
-                Some(a) => connection(&mut out, ws, cfg, host, a, c)?,
+                Some(a) => {
+                    let (jobs, _) = daily(ws, cfg, host, a, Some(c), c, None)?;
+                    connection(&mut out, ws, cfg, host, a, c, jobs)?;
+                }
                 None => out.say(format!("connect {}", c.client), "skipped", "this seogo has no adapter for it"),
-            }
-        }
-        if let Some(room) = &ask.open_chat {
-            let known: Vec<_> = rec.connections.iter().filter_map(|c| Some((all.iter().find(|a| a.client == c.client)?, c))).collect();
-            match known.as_slice() {
-                [(a, c)] => open_chat(&mut out, ws, cfg, host, a, c, room)?,
-                [] => return Err("nothing is connected on this PC yet; add --connect <client>=<name>".into()),
-                _ => return Err("several are connected; say with --connect <client>=<name> where the chat is to be opened".into()),
             }
         }
         return Ok(out);
     };
     if wish == "none" {
-        if ask.open_chat.is_some() {
-            return Err("--open-chat needs a connection".into());
+        if ask.more() {
+            return Err("--connect none goes with no other option about connections".into());
         }
         let (mut free, mut left) = (Vec::new(), Vec::new());
         for c in &rec.connections {
@@ -496,11 +565,23 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
         return Err(format!("no language {lang:?}; there are {}", languages().collect::<Vec<_>>().join(", ")));
     }
     let own_text = ask.own_text || before.is_some_and(|c| c.own_text);
-    let c = Connection { client: client.into(), target: target.into(), home_room, lang, own_text };
+    let nightly = nightly_of(ask, before.and_then(|c| c.nightly.as_ref()))?;
+    if ask.nightly.is_some() && nightly.is_some() {
+        if let Some(why) = commits_already(ws, cfg)? {
+            return Err(format!("{why}, and two daily commits get in each other's way; turn that off first, or leave out --nightly"));
+        }
+        if let Some(o) = rec.connections.iter().find(|o| o.nightly.is_some() && !(o.client == client && o.target == target)) {
+            let who = format!("{}={}", o.client, o.target);
+            return Err(format!("{who} commits this folder every day already; turn that off first with --connect \"{who}\" --nightly off"));
+        }
+    }
+    let c = Connection { client: client.into(), target: target.into(), home_room, lang, own_text, nightly };
+    let (jobs, noted) = daily(ws, cfg, host, a, before, &c, ask.nightly.as_deref())?;
+    let kept = Connection { nightly: noted, ..c.clone() };
     let mut new = Record { schema_version: 1, none: false, connections: rec.connections.clone() };
     match new.connections.iter_mut().find(|x| x.client == client && x.target == target) {
-        Some(x) => *x = c.clone(),
-        None => new.connections.push(c.clone()),
+        Some(x) => *x = kept,
+        None => new.connections.push(kept),
     }
     let first = out.steps.len();
     let detail = format!(
@@ -508,7 +589,7 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
         a.title, a.target
     );
     keep(&mut out, &old, new, detail);
-    connection(&mut out, ws, cfg, host, a, &c)?;
+    connection(&mut out, ws, cfg, host, a, &c, jobs)?;
     // the last step is the section: a bot without it would have the tools and not know what for
     let last = &out.steps.last().expect("just added").shown;
     if before.is_none() && (last["status"] == "failed" || last["status"] == "manual" && last["diff"].is_null()) {
@@ -599,7 +680,7 @@ fn list(host: &Host, command: &[String], place: &str, needs: &[(&str, Need)], ta
 }
 
 fn all_targets(a: &Adapter, host: &Host) -> Result<Vec<Value>, String> {
-    list(host, &a.targets.command, &a.targets.at, &[(&a.targets.name, Need::Name)], "")
+    list(host, &a.targets.command, &a.targets.at, &[(&a.targets.name, Need::Name), (&a.targets.id, Need::Name)], "")
 }
 
 /// The names of the targets that can be a folder name and part of a command.
@@ -712,8 +793,8 @@ fn section_id(root: &Path) -> String {
 
 // ------------------------------------------------------------------ one connection
 
-/// The steps of one connection: the tools and the section.
-fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Result<(), String> {
+/// The steps of one connection: the tools, the daily job ([`daily`]) and the section.
+fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, jobs: Plan) -> Result<(), String> {
     let step = |what: &str| format!("{} {} {what}", c.client, c.target);
     if !safe_target(&c.target) {
         return Err(format!("{}: {:?} cannot be a {}", util::display_path(&record_path(&ws.root)), c.target, a.target));
@@ -734,6 +815,7 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
             out.would(step("tools"), detail, json!({"commands": shown}), Act::Run(cmds));
         }
     }
+    out.steps.extend(jobs.steps);
     let path = in_home(host, &a.file.replace("{target}", &c.target));
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let step = step(&name);
@@ -786,12 +868,336 @@ fn backup_path(root: &Path, c: &Connection) -> PathBuf {
     crate::local::workspace_file(root, &format!("{}.before.md", &who[..8]))
 }
 
+// ------------------------------------------------------------------ the daily job
+
+/// What is wanted now: the options, else what was chosen before.
+fn nightly_of(ask: &Ask, before: Option<&Nightly>) -> Result<Option<Nightly>, String> {
+    let at = ask.nightly_at.clone().or(before.map(|n| n.at.clone())).unwrap_or(NIGHTLY_AT.into());
+    if !crate::setup::is_hhmm(&at) {
+        return Err(format!("--nightly-at {at:?} is not HH:MM"));
+    }
+    match (ask.nightly.as_deref(), before) {
+        (Some("off"), _) => Ok(None),
+        (Some(m @ ("commit" | "push")), _) => {
+            Ok(Some(Nightly { push: m == "push", at, sha: before.and_then(|n| n.sha.clone()), id: before.and_then(|n| n.id.clone()) }))
+        }
+        (Some(m), _) => Err(format!("--nightly {m:?}: there are commit, push and off")),
+        (None, Some(n)) => Ok(Some(Nightly { at, ..n.clone() })),
+        (None, None) if ask.nightly_at.is_some() => Err("--nightly-at needs --nightly commit or push".into()),
+        (None, None) => Ok(None),
+    }
+}
+
+/// Why no job is made: something of the workspace commits every day.
+fn commits_already(ws: &Workspace, cfg: &Config) -> Result<Option<&'static str>, String> {
+    let setup = crate::setup::load(&ws.root)?;
+    Ok(if cfg.commit.schedule.as_ref().is_some_and(|s| s.enabled) {
+        Some("the server commits this folder every day (`[commit.schedule]` in seogo.toml)")
+    } else if setup.is_some_and(|s| s.schedule.is_some()) {
+        Some("`[schedule]` in .seogo/setup.toml commits this folder every day")
+    } else {
+        None
+    })
+}
+
+/// The name of the job: one per folder of this PC.
+fn job_name(root: &Path) -> String {
+    let name: String =
+        root.file_name().map(|n| n.to_string_lossy().chars().filter(|c| c.is_alphanumeric() || "-_ ".contains(*c)).take(40).collect()).unwrap_or_default();
+    format!("{JOB_NAMES}{} {}", name.trim(), &section_id(root)[4..])
+}
+
+/// How the name of every job seogo makes begins.
+const JOB_NAMES: &str = "seogo nightly ";
+
+/// What the job of a folder does.
+fn job_text(workspace: &str, texts: &embedded::Texts, push: bool) -> Result<String, String> {
+    plain_value("folder", workspace, 400)?;
+    let seogo = |rest: &str| format!("seogo --workspace \"{workspace}\" {rest}");
+    let mut all = vec![seogo("commit")];
+    if push {
+        all.push(seogo("sync --push --yes"));
+    }
+    all.push(seogo(&format!("summary --lang {}", texts.lang)));
+    let commands: Vec<String> = all.iter().enumerate().map(|(i, x)| format!("{}. `{x}`", i + 1)).collect();
+    Ok(fill(texts.nightly, &[("commands", &commands.join("\n"))]).trim().to_string())
+}
+
+struct Job {
+    id: String,
+    name: String,
+    text: String,
+    /// The id of the target it belongs to; None when it belongs to none.
+    target: Option<String>,
+}
+
+/// The jobs that have to do with seogo: the one with the id `noted`, those
+/// with a name or a text seogo gives, and those that commit the folder `root`.
+fn jobs(host: &Host, a: &Adapter, root: &Path, noted: Option<&str>) -> Result<Vec<Job>, String> {
+    let n = &a.nightly;
+    let needs = [(n.id.as_str(), Need::Name), (n.name.as_str(), Need::Name), (n.text.as_str(), Need::Text)];
+    let mut out = Vec::new();
+    for j in &list(host, &n.command, &n.at, &needs, "")? {
+        let [id, name, text] = [&n.id, &n.name, &n.text].map(|k| util::value_str(&j[k]));
+        let made = || folder_of_job(&text).is_some_and(|f| made_by_seogo(a, f, None, &text));
+        if noted != Some(&id) && !name.starts_with(JOB_NAMES) && !is_for(root, &name, &text) && !made() {
+            continue;
+        }
+        // an empty first part says that it belongs to none; a missing one says nothing
+        let none = n.target.split('.').next().is_some_and(|k| j.get(k) == Some(&Value::Null));
+        let target = at(j, &n.target).and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string);
+        if target.is_none() && !none {
+            return Err(format!("the job {name:?} is listed without {}, so nobody can tell whose it is", n.target));
+        }
+        out.push(Job { id, name, text, target });
+    }
+    Ok(out)
+}
+
+/// The id of a target in its client; None when the client does not have it any more.
+fn target_id(host: &Host, a: &Adapter, c: &Connection) -> Result<Option<String>, String> {
+    let all = all_targets(a, host)?;
+    Ok(all.iter().find(|t| t[&a.targets.name] == c.target.as_str()).map(|t| util::value_str(&t[&a.targets.id])))
+}
+
+/// Whether a job is for this folder: by the end of the name seogo gives, or
+/// because it commits the folder its text names.
+fn is_for(root: &Path, name: &str, text: &str) -> bool {
+    let id = section_id(root);
+    let commits = || text.split(|c: char| !c.is_alphanumeric()).any(|w| w == "commit" || w == "sync");
+    name.ends_with(&format!(" {}", &id[4..])) || folder_of_job(text).is_some_and(|f| section_id(Path::new(f)) == id) && commits()
+}
+
+fn text_sha(text: &str) -> String {
+    crate::txn::sha256(util::normalize_newlines(text).trim().as_bytes())
+}
+
+/// Whether nobody edited a job: it does what seogo noted when it made it, or
+/// what this version makes for some choice (when the note is missing).
+fn made_by_seogo(a: &Adapter, workspace: &str, noted: Option<&str>, text: &str) -> bool {
+    let sha = text_sha(text);
+    let of = |t: &embedded::Texts, push| job_text(workspace, t, push).is_ok_and(|x| text_sha(&x) == sha);
+    noted == Some(&sha) || a.texts.iter().any(|t| of(t, false) || of(t, true))
+}
+
+/// The folder a job is about.
+fn folder_of_job(text: &str) -> Option<&str> {
+    text.split_once("--workspace \"")?.1.split('"').next()
+}
+
+fn job_command(argv: &[String], values: &[(&str, &str)]) -> Vec<String> {
+    argv.iter().map(|x| values.iter().find(|(k, _)| *x == format!("{{{k}}}")).map_or_else(|| x.clone(), |(_, v)| v.to_string())).collect()
+}
+
+fn shown_job(cmd: &[String], text: &str) -> Value {
+    json!([cmd.iter().map(|x| if x == text { "<does>".to_string() } else { x.clone() }).collect::<Vec<_>>().join(" ")])
+}
+
+/// Whether a folder was moved or removed. One on a drive that is not
+/// connected, or one that may not be looked at, is not gone.
+fn folder_is_gone(folder: &Path) -> bool {
+    std::fs::metadata(folder).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && folder.parent().is_some_and(Path::is_dir)
+}
+
+/// The jobs for folders that are not there. They are removed only when a job
+/// is chosen for this folder: one job too many is better than none.
+fn elsewhere(out: &mut Plan, a: &Adapter, c: &Connection, all: &[&Job], choose: bool) {
+    for j in all {
+        let Some(folder) = folder_of_job(&j.text).filter(|f| !Path::new(f).is_dir()) else { continue };
+        let step = format!("{} {} nightly of {folder}", c.client, c.target);
+        let gone = folder_is_gone(Path::new(folder));
+        if choose && gone && made_by_seogo(a, folder, None, &j.text) {
+            let cmd = job_command(&a.nightly.remove, &[("id", &j.id)]);
+            let shown = json!({"commands": shown_job(&cmd, "")});
+            let act = Act::Job(JobStep { c: c.clone(), cmd, id: Some(j.id.clone()), want: None, note: false });
+            out.would(step, format!("remove the job {:?}: its folder is not there any more, and this folder gets one", j.name), shown, act);
+        } else {
+            let why = if gone { "is not there any more" } else { "cannot be seen now" };
+            out.say(step, "manual", format!("the job {:?} is for a folder that {why}; if it is not needed, remove it in {}", j.name, a.title));
+        }
+    }
+}
+
+/// The steps for the daily job of a connection, from what was chosen before to
+/// what is wanted now, and what is noted until they are done: the record says
+/// only what is so. `chosen`: the option `--nightly` of this run; "off" is
+/// also about a job nobody noted.
+fn daily(
+    ws: &Workspace,
+    cfg: &Config,
+    host: &Host,
+    a: &Adapter,
+    before: Option<&Connection>,
+    c: &Connection,
+    chosen: Option<&str>,
+) -> Result<(Plan, Option<Nightly>), String> {
+    let mut out = Plan::default();
+    let step = format!("{} {} nightly", c.client, c.target);
+    let off = chosen == Some("off");
+    let (was, want) = (before.and_then(|b| b.nightly.as_ref()), c.nightly.as_ref());
+    let noted = was.and_then(|w| w.id.as_deref());
+    let looked = jobs(host, a, &ws.root, noted).and_then(|all| {
+        let target = if all.is_empty() { None } else { target_id(host, a, c)? };
+        if target.is_none() && !all.is_empty() && !off {
+            return Err(format!("{} has no {} {:?} any more", a.title, a.target, c.target));
+        }
+        Ok((all, target))
+    });
+    let (all, target) = match looked {
+        Ok(x) => x,
+        Err(e) => {
+            if off || was.or(want).is_some() {
+                out.say(step, "failed", format!("the jobs cannot be looked at, so nothing about them is changed: {}", shown_text(cfg, &e)));
+            }
+            return Ok((out, was.or(want).cloned()));
+        }
+    };
+    let mine = |j: &Job| target.is_some() && j.target == target;
+    // the job of another connection of this folder is looked after there
+    let others = record(&ws.root)?.map(|r| r.connections).unwrap_or_default();
+    let theirs = |j: &Job| others.iter().any(|o| of(o) != of(c) && o.nightly.as_ref().is_some_and(|n| n.id.as_ref() == Some(&j.id)));
+    let (here, away): (Vec<&Job>, Vec<&Job>) = all.iter().filter(|j| !theirs(j)).partition(|j| noted == Some(&j.id) || is_for(&ws.root, &j.name, &j.text));
+    elsewhere(&mut out, a, c, &away.into_iter().filter(|j| mine(j)).collect::<Vec<_>>(), want.is_some() && chosen.is_some());
+
+    // which one it is: the one that was noted, else the only one it can be
+    let made_before = was.is_some_and(|w| w.sha.is_some() && w.id.is_none());
+    let can_be: Vec<&Job> = match here.iter().find(|j| noted == Some(&j.id)) {
+        Some(j) => vec![*j],
+        None => here.iter().copied().filter(|j| made_before || mine(j)).collect(),
+    };
+    let names = |all: &[&Job]| all.iter().map(|j| format!("{:?} (id {})", j.name, j.id)).collect::<Vec<_>>().join(", ");
+    if can_be.len() > 1 {
+        let status = if want.is_some() {
+            "manual"
+        } else if off || was.is_some() {
+            "failed"
+        } else {
+            "info"
+        };
+        let detail =
+            format!("several jobs commit this folder: {}. None was changed; remove what is not needed in {}, then run this again", names(&can_be), a.title);
+        out.say(step, status, detail);
+        return Ok((out, was.cloned()));
+    }
+    let there = can_be.first().copied();
+    let rest: Vec<&Job> = here.iter().copied().filter(|j| there.is_none_or(|t| t.id != j.id)).collect();
+    if !rest.is_empty() && (off || was.or(want).is_some()) {
+        let end = if there.is_none() && want.is_some() { "no second one is made" } else { "seogo leaves it alone" };
+        let detail =
+            format!("another job, not the one of this {}, commits this folder: {}; {end}. Remove what is not needed in {}", a.target, names(&rest), a.title);
+        out.say(if there.is_none() && want.is_some() { step.clone() } else { format!("{step} besides") }, "manual", detail);
+        if there.is_none() && want.is_some() {
+            return Ok((out, was.cloned()));
+        }
+    }
+
+    let folder = folder(&ws.root);
+    // the text names the folder as it was written then, perhaps in other letters
+    let ours = there.is_some_and(|j| {
+        let named = folder_of_job(&j.text).filter(|f| section_id(Path::new(f)) == section_id(&ws.root));
+        made_by_seogo(a, named.unwrap_or(&folder), was.and_then(|w| w.sha.as_deref()), &j.text)
+    });
+    let edited = |out: &mut Plan, j: &Job| {
+        out.say(step.clone(), "manual", format!("the job {:?} was edited and stays as it is; change or remove it in {}", j.name, a.title));
+        out.steps.last_mut().expect("just added").edited = true;
+    };
+    let act =
+        |cmd: Vec<String>, id: Option<&Job>, want: Option<Nightly>| Act::Job(JobStep { c: c.clone(), cmd, id: id.map(|j| j.id.clone()), want, note: true });
+    let Some(n) = want else {
+        match there {
+            None if was.is_some() => out.say(step, "ok", "the job is not there any more"),
+            None => {}
+            Some(j) if was.is_none() && !off => {
+                out.say(step, "info", format!("the job {:?} is there, but not noted on this PC; `seogo setup --nightly off` removes it", j.name));
+            }
+            Some(j) if ours => {
+                let cmd = job_command(&a.nightly.remove, &[("id", &j.id)]);
+                let shown = json!({"commands": shown_job(&cmd, "")});
+                out.would(step, format!("remove the job {:?}", j.name), shown, act(cmd, there, None));
+                return Ok((out, was.cloned()));
+            }
+            Some(j) => edited(&mut out, j),
+        }
+        return Ok((out, None));
+    };
+    // two daily commits, whichever came first
+    if let Some(why) = commits_already(ws, cfg)? {
+        let detail = format!("{why}, and two daily commits get in each other's way: turn that off, or this one with `seogo setup --nightly off`");
+        out.say(step, "manual", detail);
+        return Ok((out, was.cloned()));
+    }
+    let text = job_text(&folder, texts(a, c), n.push)?;
+    let made = Nightly { sha: Some(text_sha(&text)), id: there.map(|j| j.id.clone()), ..n.clone() };
+    let what = if n.push { "commits, pushes every commit of this branch that is not on the remote yet (also those people made)" } else { "commits" };
+    let does = format!("every day at {} it {what} and posts the summary in the main chat", n.at);
+    let Some(j) = there else {
+        let name = job_name(&ws.root);
+        let cmd = job_command(&a.nightly.create, &[("name", &name), ("target", &c.target), ("time", &n.at), ("text", &text)]);
+        let again =
+            if was.is_some_and(|w| w.sha.is_some()) { ". (It was there before; if you removed it on purpose, choose `seogo setup --nightly off`)" } else { "" };
+        let shown = json!({"does": text, "commands": shown_job(&cmd, &text)});
+        out.would(step, format!("make the job {name:?}: {does}{again}"), shown, act(cmd, None, Some(made)));
+        return Ok((out, Some(Nightly { sha: None, id: None, ..n.clone() })));
+    };
+    let on_time = was.is_some_and(|w| w.at == n.at);
+    if on_time && text_sha(&j.text) == text_sha(&text) {
+        out.say(step, "ok", format!("the job {:?} is there", j.name));
+        return Ok((out, Some(made)));
+    }
+    if ours {
+        let mut cmd = job_command(&a.nightly.edit, &[("id", &j.id), ("text", &text)]);
+        // the time stays the user's unless another one was chosen
+        if !on_time {
+            cmd.extend(job_command(&a.nightly.retime, &[("time", &n.at)]));
+        }
+        let shown = json!({"does": text, "commands": shown_job(&cmd, &text)});
+        out.would(step, format!("change the job {:?}: {does}", j.name), shown, act(cmd, there, Some(made)));
+    } else {
+        edited(&mut out, j);
+    }
+    Ok((out, was.cloned()))
+}
+
+/// Run the command of a job, look whether the list shows what it should, and note it.
+fn carry_out_job(ws: &Workspace, host: &Host, s: &JobStep) -> Result<String, String> {
+    let a = adapters().into_iter().find(|a| a.client == s.c.client).ok_or("no adapter")?;
+    host.run(&s.cmd, TIMEOUT)?;
+    let all = jobs(host, &a, &ws.root, s.id.as_deref()).map_err(|e| format!("cannot tell whether it is done: {e}"))?;
+    let now = match (&s.want, &s.id) {
+        (None, id) => {
+            if let Some(j) = all.iter().find(|j| Some(&j.id) == id.as_ref()) {
+                return Err(format!("{} still lists the job {:?}", a.title, j.name));
+            }
+            None
+        }
+        (Some(n), id) => {
+            let name = job_name(&ws.root);
+            let is = |j: &&Job| id.as_ref().map_or(j.name == name, |i| *i == j.id) && Some(text_sha(&j.text)) == n.sha;
+            let j = all.iter().find(is).ok_or_else(|| format!("{} does not list the job as it should be now", a.title))?;
+            Some(Nightly { id: Some(j.id.clone()), ..n.clone() })
+        }
+    };
+    if s.note {
+        let write = || {
+            let mut r = record(&ws.root)?.ok_or("the choice of this PC is gone")?;
+            r.connections.iter_mut().filter(|c| of(c) == of(&s.c)).for_each(|c| c.nightly = now.clone());
+            write_record(&ws.root, &r)
+        };
+        write().map_err(|e| format!("done, but it could not be noted on this PC: {e}"))?;
+    }
+    Ok("done; the list shows it".into())
+}
+
 /// Take the connection back: the section, when nobody edited it, and the tools.
 fn disconnect(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) {
     let step = |what: &str| format!("{} {} {what}", c.client, c.target);
     if !safe_target(&c.target) {
         out.say(step("tools"), "failed", format!("{}: {:?} cannot be a {}", util::display_path(&record_path(&ws.root)), c.target, a.target));
         return;
+    }
+    match daily(ws, cfg, host, a, Some(c), &Connection { nightly: None, ..c.clone() }, Some("off")) {
+        Ok((jobs, _)) => out.steps.extend(jobs.steps),
+        Err(e) => out.say(step("nightly"), "failed", e),
     }
     let command = || -> Vec<String> { a.tools.remove.iter().map(|x| x.replace("{target}", &c.target)).collect() };
     match tools(cfg, host, a, c) {
@@ -998,7 +1404,8 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
     let mut items = Vec::new();
     for (a, c) in rec.connections.iter().filter_map(|c| Some((all.iter().find(|a| a.client == c.client)?, c))) {
         let mut plan = Plan::default();
-        if let Err(e) = connection(&mut plan, ws, cfg, host, a, c) {
+        let steps = daily(ws, cfg, host, a, Some(c), c, None).and_then(|(jobs, _)| connection(&mut plan, ws, cfg, host, a, c, jobs));
+        if let Err(e) = steps {
             items.push(item(format!("{} {}", c.client, c.target), "error", e));
             continue;
         }
@@ -1006,10 +1413,10 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
             let detail = util::value_str(&s.shown["detail"]);
             let name = util::value_str(&s.shown["step"]);
             items.push(match s.shown["status"].as_str() {
-                Some("ok") => item(name, "ok", detail),
+                Some(s @ ("ok" | "info")) => item(name, s, detail),
                 Some("would") => item(name, "warn", format!("not as chosen; `seogo setup` shows what it would do: {detail}")),
                 Some("manual") if s.edited => item(name, "info", detail),
-                Some("failed") if name.ends_with(" tools") => item(name, "info", format!("cannot tell: {detail}")),
+                Some("failed") if name.ends_with(" tools") || name.ends_with(" nightly") => item(name, "info", format!("cannot tell: {detail}")),
                 _ => item(name, "warn", detail),
             });
         }
@@ -1161,7 +1568,7 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
             Ok(n) if !n.is_empty() => n,
             _ => continue,
         };
-        let title = format!("Which {} {} should answer from this folder? Connect only a folder you trust.", a.title, a.target);
+        let title = format!("Which {} {} should answer from this folder? Connect only a folder you trust. (Enter: not now)", a.title, a.target);
         let none = "none, and do not ask again".to_string();
         let Some(i) = choose(&title, names.iter().cloned().chain([none]), ask)? else { continue };
         let Some(target) = names.get(i) else {
@@ -1179,7 +1586,19 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
         };
         let langs: Vec<&str> = languages().collect();
         let Some(i) = choose("In which language should the instructions be?", langs.iter().map(|l| l.to_string()), ask)? else { return Ok(None) };
-        return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), ..Ask::default() }));
+        let mut nightly = None;
+        if commits_already(ws, cfg)?.is_none() {
+            let jobs = ["commit", "push", "off"];
+            let lines = [
+                "commit and post a summary",
+                "commit, push every commit of this branch that is not on the remote yet (yours too) and post a summary",
+                "nothing",
+            ]
+            .map(String::from);
+            let title = format!("What should it do every day at {NIGHTLY_AT} with what seogo wrote? (Enter: nothing)");
+            nightly = choose(&title, lines.into_iter(), ask)?.map(|i| jobs[i]).filter(|j| *j != "off").map(String::from);
+        }
+        return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), nightly, ..Ask::default() }));
     }
     Ok(None)
 }
@@ -1189,7 +1608,7 @@ fn choose(title: &str, lines: impl Iterator<Item = String>, ask: &mut dyn FnMut(
     let lines: Vec<String> = lines.collect();
     let list: String = lines.iter().enumerate().map(|(i, l)| format!("  {}) {l}\n", i + 1)).collect();
     loop {
-        let answer = ask(&format!("{title}\n{list}Number (Enter: not now): "))?;
+        let answer = ask(&format!("{title}\n{list}Number: "))?;
         let answer = answer.trim();
         if answer.is_empty() {
             return Ok(None);

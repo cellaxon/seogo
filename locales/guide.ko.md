@@ -119,9 +119,9 @@ seogo가 쓴 것을 잃지 않도록 매일 커밋할지 묻는다. 다른 예�
 
 git 저장소여야 한다. seogo는 자기가 쓴 파일만 커밋한다.
 
-1. 몇 시에 할지, 원격 저장소에 푸시도 할지 묻는다. 푸시하면 이 PC 밖으로 나간다. 사용자가 원할 때만 한다.
+1. 몇 시에 할지, 원격 저장소에 푸시도 할지 묻는다. 푸시하면 이 PC 밖으로 나간다. 이 브랜치에서 아직 올리지 않은 커밋은 사람이 만든 것까지 모두 함께 올라간다. 이것을 알리고, 사용자가 원할 때만 한다.
 2. 커밋만 할 때: `seogo.toml`의 `[commit.schedule]`에 `enabled = true`와 `at = "23:30"`을, `.seogo/setup.toml`의 `[schedule]`에 `commit_at = "23:30"`과 `runner = "server"`를 적는다. 그 시각에 서버가 켜져 있어야 한다. 서버는 바뀐 설정을 1분 안에 알아차리므로 다시 켜지 않아도 된다.
-3. 푸시도 하거나 매일 요약을 받을 때: 에이전트 프로그램이나 운영체제의 예약 작업이 `seogo commit`, `seogo sync --push --yes`, `seogo summary`를 차례로 실행한다. 요약은 앞의 것이 실패해도 실행한다. 두 번 커밋하지 않도록 `[commit.schedule]`은 꺼 둔다. https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md 를 본다.
+3. 푸시도 하거나 매일 요약을 받을 때: seogo로 연결한 에이전트가 있으면 `seogo setup --nightly push`(푸시 없이는 `commit`)를 실행해 계획을 보여 주고, 좋다고 하면 `next`에 적힌 명령을 실행한다. 없으면 에이전트 프로그램이나 운영체제의 예약 작업이 `seogo commit`, `seogo sync --push --yes`, `seogo summary`를 차례로 실행한다. 요약은 앞의 것이 실패해도 실행한다. 두 번 커밋하지 않도록 `[commit.schedule]`은 꺼 둔다. https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md 를 본다.
 4. 바뀔 내용을 보여 주고, 묻고, 고치고, `seogo doctor`를 실행한다.
 <!-- other-pc -->
 ## 다른 PC에서 쓰기
