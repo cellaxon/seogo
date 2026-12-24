@@ -2410,7 +2410,7 @@ pub struct InitAnswers {
 }
 
 /// Answers given as options of `seogo init`; only the others are asked for.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct InitOptions {
     pub preset: Option<String>,
     pub starter: Option<String>,
