@@ -14,7 +14,12 @@ fn fx_with(edit: impl Fn(String) -> String) -> Fx {
     let fx = common::fixture();
     fx.write("RULES.md", include_str!("fixtures/RULES.md"));
     fx.write("memories/0001/m1.md", "---\nformat: seogo-memory/1\nid: m1\nowner: person:0001\ndate: 2026-01-05\ntags: [\"decisions\"]\nstatus: active\ncreated: 2026-01-05T00:00:00.000Z\nupdated: 2026-01-05T00:00:00.000Z\nsource: \"test\"\n---\nKeeps files plain.\n");
-    let cfg = edit(fx.read("seogo.toml") + include_str!("fixtures/bundles.toml"));
+    let mut cfg = fx.read("seogo.toml") + include_str!("fixtures/bundles.toml");
+    // the texts as they were before the card; tests/room_card.rs has the others
+    for b in ["room", "session", "lounge"] {
+        cfg = bundle_line(cfg, b, "layout = \"plain\"");
+    }
+    let cfg = edit(cfg);
     fx.write("seogo.toml", &cfg);
     let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
     Fx { ws, ..fx }

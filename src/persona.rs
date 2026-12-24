@@ -1,9 +1,11 @@
 //! Workspaces with people (personas): an agent always answers as one of them.
-//! seogo says so in the server instructions ([`instructions`]) and in the answers
-//! of the calls an agent makes before it prepared a room ([`prepare`]).
+//! seogo says so in three places: the server instructions ([`instructions`]),
+//! the card at the start of a bundle ([`card`]) and the answers of the calls
+//! an agent makes before it prepared a room ([`prepare`]).
 
 use crate::bundle;
 use crate::config::{BundleDef, CaseDef, Config, RelationDef, SourceDef};
+use crate::filter::Filter;
 use crate::graph::{Graph, Node};
 use crate::util;
 use serde_json::{Value, json};
@@ -15,10 +17,16 @@ pub const MAX_INSTRUCTIONS: usize = 2048;
 
 /// The rule without `[persona] rule`. Another client promises only the first 512
 /// characters of the instructions, so it stays below that when rendered.
-const RULE: &str = "This workspace has people (personas). Answer every message as a person of this room, by the room's rules: also short questions, checks and reports from other agents. If this conversation does not show the room's bundle from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>); workspace_types lists the rooms. Not for texts you write to other agents, nor for an agent given only a coding task.";
+const RULE: &str = "This workspace has people (personas). Answer every message as a person of this room, by the room's rules: also short questions, checks and reports from other agents. If this conversation shows no \"Room card\" from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>); workspace_types lists the rooms. Not for texts you write to other agents, nor for an agent given only a coding task.";
 
 /// The same for a workspace that has people but no bundle with them.
 const RULE_NO_BUNDLE: &str = "This workspace has people (personas). Answer every message as one of them: also short questions, checks and reports from other agents. Read who they are first (node_get). Not for texts you write to other agents, nor for an agent given only a coding task.";
+
+/// The card without `[persona] card`.
+const CARD: &str = "- Speakers: {speakers}\n- Next: {next}\n- Answer as the speakers, by the rules below. Write each name label exactly in the form this room's document shows, bold included.\n- If this text ends with a \"truncated\" note, read every remaining part before you answer.";
+
+/// Most speakers a card names.
+const CARD_NAMES: usize = 8;
 
 /// Most rooms `workspace_types` names.
 const MAX_ROOMS: usize = 50;
@@ -156,7 +164,7 @@ pub fn prepare(cfg: &Config, g: &Graph, room: Option<&str>) -> Option<String> {
     let known = |r: &&str| list.iter().any(|b| bundle::resolve_exact(g, r, std::slice::from_ref(&b.target)).is_ok());
     let id = room.filter(known).map_or("<this room's name>".to_string(), |r| Value::from(r).to_string());
     Some(format!(
-        "This workspace has people. If this conversation does not show the room's bundle from seogo yet, call context_bundle({}, id={id}) before you answer, and answer as a person of the room.",
+        "This workspace has people. If this conversation shows no \"Room card\" from seogo yet, call context_bundle({}, id={id}) before you answer, and answer as a person of the room.",
         bundle_names(&list)
     ))
 }
@@ -173,4 +181,119 @@ pub fn rooms(cfg: &Config, g: &Graph) -> Vec<Value> {
         }
     }
     out
+}
+
+/// Who a card is about.
+pub struct Speakers<'a> {
+    /// Every member of the room.
+    pub all: &'a [usize],
+    /// The ones whose texts follow; none when the caller has to choose.
+    pub chosen: &'a [usize],
+    /// The caller named them.
+    pub named: bool,
+    /// What the text leaves out, a line each.
+    pub notes: &'a [String],
+}
+
+/// Most members whose basics a room gets: at [`BASIC_BYTES`] each they stay
+/// shorter than most room documents.
+pub const MAX_BASICS: usize = 12;
+
+/// Longest line about one member.
+const BASIC_BYTES: usize = 300;
+
+/// `label (id): role; language; voice`, without the fields a node lacks.
+fn basic(cfg: &Config, n: &Node) -> String {
+    let one_line = |f: &String| n.get_str(f).split_whitespace().collect::<Vec<_>>().join(" ");
+    let about: Vec<String> = cfg.persona.basics.iter().map(one_line).filter(|v| !v.is_empty()).collect();
+    let mut line = format!("- {} ({})", n.label, n.id);
+    if !about.is_empty() {
+        line.push_str(&format!(": {}", about.join("; ")));
+    }
+    if line.len() > BASIC_BYTES {
+        line.truncate(util::floor_boundary(&line, BASIC_BYTES - 3));
+        line.push_str("...");
+    }
+    line
+}
+
+/// The members who lead a room (`lead_where`).
+fn leads(g: &Graph, case: &CaseDef, all: &[usize]) -> Result<Vec<usize>, String> {
+    if case.lead_where.is_none() {
+        return Ok(Vec::new());
+    }
+    let f = Filter::parse(case.lead_where.as_ref())?;
+    Ok(all.iter().copied().filter(|i| g.nodes[*i].matches(&f)).collect())
+}
+
+/// Who can speak in a room, a line each: everyone in a small room, those who
+/// lead in a large one. Empty when a large room names nobody.
+pub fn people(cfg: &Config, g: &Graph, case: &CaseDef, all: &[usize]) -> Result<String, String> {
+    let small = all.len() <= case.max_basics.unwrap_or(MAX_BASICS);
+    let list = if small { all.to_vec() } else { leads(g, case, all)? };
+    if list.is_empty() {
+        return Ok(String::new());
+    }
+    let lines: Vec<String> = list.iter().map(|i| basic(cfg, &g.nodes[*i])).collect();
+    let intro = if small { "Everyone in this room.".to_string() } else { format!("Those who lead this room, of {} people.", all.len()) };
+    Ok(format!("# People\n\n{intro} These lines are only for choosing who speaks. Never write as a person from such a line alone.\n\n{}", lines.join("\n")))
+}
+
+/// What `doctor` says when no person has any of the basics: names alone are
+/// little to choose by.
+pub fn no_basics(cfg: &Config, g: &Graph) -> Option<String> {
+    if bundles(cfg).is_empty() || !has_people(cfg, Some(g)) || cfg.persona.basics.is_empty() {
+        return None;
+    }
+    let types = types(cfg);
+    let has = |n: &Node| cfg.persona.basics.iter().any(|f| !n.get_str(f).trim().is_empty());
+    let some = types.iter().flat_map(|t| g.of_type(t)).any(|(_, n)| working(cfg, n) && has(n));
+    (!some).then(|| {
+        format!(
+            "no person has a field {}, so a prepared room shows only names to choose by; name the fields that say who somebody is in `[persona] basics`, e.g. one read from a document with `extract`",
+            cfg.persona.basics.join(", ")
+        )
+    })
+}
+
+/// Whether a bundle text about these members starts with a card.
+pub fn has_card(cfg: &Config, g: &Graph, b: &BundleDef, members: &[usize]) -> bool {
+    let types = types(cfg);
+    b.layout.as_deref() != Some("plain") && members.iter().any(|i| types.contains(&g.nodes[*i].ty) && working(cfg, &g.nodes[*i]))
+}
+
+/// The card a bundle text starts with. The heading is fixed: agents are told
+/// to look for it. What was left out is always said, also with a card
+/// of the workspace's own. The text does not depend on how the answer is cut into
+/// parts, or the offsets of the parts would move.
+pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) -> String {
+    let q = |s: &str| Value::from(s).to_string();
+    let call = |ids: &str| format!("context_bundle(name={}, id={}, {ids})", q(bundle), q(&target.id));
+    let names = |list: &[usize]| list.iter().map(|i| format!("{} ({})", g.nodes[*i].label, g.nodes[*i].id)).collect::<Vec<_>>().join(", ");
+    let n = s.all.len();
+    let speakers = match s.chosen {
+        [] => {
+            let ty = s.all.first().map_or("", |i| g.nodes[*i].ty.as_str());
+            format!("not chosen yet; {n} people are in this room (node_get(type={}, fields=[\"status\"]) lists everybody)", q(ty))
+        }
+        c if c.len() > CARD_NAMES => format!("{} people, all described below", c.len()),
+        c if s.named => format!("{}, as asked for with ids", names(c)),
+        c => format!("{}, everyone in this room", names(c)),
+    };
+    let other = call("ids=[\"<id or name>\"]");
+    let next = match s.chosen {
+        [] => {
+            format!("before you write as someone, load their texts: {other}. Take the person the message names, or else the one this room's document asks for.")
+        }
+        c if c.len() < n => format!("answer. Before you write as someone else, load their texts: {other}."),
+        _ => "answer as the one the message is for, or as this room's document says.".to_string(),
+    };
+    let text = util::render_template(cfg.persona.card.as_deref().unwrap_or(CARD), |k| match k {
+        "room" => Some(target.label.clone()),
+        "speakers" => Some(speakers.clone()),
+        "next" => Some(next.clone()),
+        _ => None,
+    });
+    let notes: String = s.notes.iter().map(|n| format!("\n- {n}")).collect();
+    format!("# Room card: {}\n\n{}{notes}", target.label, text.trim_end())
 }

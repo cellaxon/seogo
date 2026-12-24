@@ -42,7 +42,7 @@ cp -r seogo/examples/team my-team
 cd my-team
 seogo check                       # "ok": true, 11 nodes, no warnings
 seogo search "event log"          # finds a memory of Ada
-seogo bundle session 01           # all a session in room 01 needs: rules, members, memories
+seogo bundle session 01           # all a session in room 01 needs: the room, its rules, who is in it
 ```
 
 The last text is what an agent gets from one call of the `context_bundle` tool

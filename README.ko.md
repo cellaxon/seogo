@@ -42,7 +42,7 @@ cp -r seogo/examples/team my-team
 cd my-team
 seogo check                       # "ok": true, 11 nodes, no warnings
 seogo search "event log"          # finds a memory of Ada
-seogo bundle session 01           # all a session in room 01 needs: rules, members, memories
+seogo bundle session 01           # all a session in room 01 needs: the room, its rules, who is in it
 ```
 
 마지막에 나온 글이 에이전트가 `context_bundle` 도구를 한 번 불러(`name` = `session`,

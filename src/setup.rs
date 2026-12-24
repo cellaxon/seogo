@@ -995,6 +995,11 @@ pub fn doctor(ws: &Workspace) -> Value {
     if let Some(w) = crate::persona::undecided(&cfg) {
         items.push(item("persona", "warn", w));
     }
+    if let Ok(s) = ws.snapshot()
+        && let Some(w) = crate::persona::no_basics(&s.cfg, &s.graph)
+    {
+        items.push(item("persona basics", "warn", w));
+    }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
     items.push(watch_item(&cfg));
     // a journal left by an interrupted write or a failed rollback: only one
