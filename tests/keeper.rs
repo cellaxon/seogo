@@ -100,7 +100,7 @@ fn the_job_is_handed_over() {
     keeper::set(&fx.ws, "0001", &opts(&c, keeper::TOOL)).unwrap();
     assert_eq!(fx.read("seogo.toml"), before);
     // only a person who works now
-    for (id, why) in [("0004", "does not work now"), ("01", "no person matches")] {
+    for (id, why) in [("0004", "does not work now"), ("01", "no person has the id")] {
         let e = keeper::set(&fx.ws, id, &opts(&c, keeper::TOOL)).unwrap_err();
         assert!(e.contains(why), "{id}: {e}");
     }
@@ -147,11 +147,13 @@ fn the_keeper_leaves_only_after_somebody_took_over() {
 #[test]
 fn the_right_to_hand_over_is_its_own() {
     let fx = common::fixture();
+    let config = fx.read("seogo.toml");
     let with = |default_role: &str, room: &str| {
-        let c = fx.read("seogo.toml").replace("default_role = \"member\"", &format!("default_role = \"{default_role}\""));
-        c.replace("role = \"hr\"\n", &format!("role = \"hr\"\n{room}\n")).replace(
+        let c = config.replace("default_role = \"member\"", &format!("default_role = \"{default_role}\""));
+        c.replace("role = \"hr\"\n", &format!("role = \"hr\"\n{room}\n")).replacen(
             "[[permissions.rooms]]",
             "[[permissions.roles]]\nname = \"boss\"\ngroups = [\"read\", \"workspace\"]\n\n[[permissions.rooms]]\nroom = \"Home\"\nrole = \"boss\"\n\n[[permissions.rooms]]",
+            1,
         )
     };
     let load = |text: String| {
@@ -170,4 +172,32 @@ fn the_right_to_hand_over_is_its_own() {
     for (room, token) in [("Home", None), ("elsewhere", None), ("elsewhere", Some(home.as_str())), ("Home", Some(hr.as_str())), ("HR", Some(hr.as_str()))] {
         assert!(ask(room, token).is_err(), "{room} {}", token.is_some());
     }
+}
+
+/// A room can keep somebody who rests as a member: they are not named again as the one who leads it.
+#[test]
+fn a_resting_keeper_who_leads_the_room_is_not_named() {
+    let fx = fx(Some("0001"), true);
+    let c = fx.read("seogo.toml");
+    let (all, both) = ("from_where = { field = \"status\", matches = \"\" }", "lead_where = { field = \"id\", matches = \"^000[12]$\" }");
+    let c = c.replacen("from_where = { field = \"status\", eq = \"active\" }", all, 1).replacen("lead_where = { field = \"lead\", eq = true }", both, 1);
+    assert!(c.contains(all) && c.contains(both), "{c}");
+    fx.write("seogo.toml", &c);
+    assert!(line(&fx).unwrap().contains("(0001)"));
+    // the team needs a lead who works
+    let rest =
+        "{\"date\": \"2026-01-04\", \"op\": \"pause\", \"id\": \"0001\"}\n{\"date\": \"2026-01-04\", \"op\": \"change\", \"id\": \"0002\", \"lead\": true}\n";
+    fx.write("people.jsonl", &format!("{}\n{rest}", fx.read("people.jsonl").trim_end()));
+    let l = line(&fx).unwrap();
+    assert!(l.contains("(0002)") && !l.contains("0001"), "{l}");
+}
+
+/// `doctor` looks at the case a room really gets.
+#[test]
+fn a_case_no_room_gets_does_not_count() {
+    let fx = fx(Some("0002"), true);
+    let c = fx.read("seogo.toml").replacen("keeper = true", "keeper = true\nwhen = { field = \"id\", eq = \"99\" }", 1);
+    fx.write("seogo.toml", &(c + "\n"));
+    let (status, text) = doctor(&fx).unwrap();
+    assert!(status == "info" && text.contains("no room says"), "{status}: {text}");
 }

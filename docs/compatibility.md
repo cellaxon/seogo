@@ -98,6 +98,7 @@ Added after 0.3.1 (0.3.1 refuses them):
 | `workspace_keeper` | MCP tool | n/a |
 | The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
+| `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
 | `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their

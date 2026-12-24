@@ -19,6 +19,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### Lists in the fields of a node
+
+- `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in
+  `[types.sources.write.fields]`, e.g. the rooms of a person. Before, they took only single values, so somebody in two rooms
+  had to be written by hand. See [config.md](docs/config.md#typessources).
+
 ### A shorter tool list
 
 - `node_query` and `resource_get` are not listed any more; `node_get` does both (`type` with `filter`; a resource by its
@@ -33,8 +39,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
   prepare the room with `context_bundle` first. Before, an agent whose first message was a question or a check often did only
-  that. `workspace_ping` and `workspace_types` say the same under `prepare`. No setting is needed: people are the bundle members
-  that own memories. `[persona]` in `seogo.toml` names other types, replaces the rule or turns it off. See
+  that. `workspace_ping`, `workspace_check` and `workspace_types` say the same under `prepare`. No setting is needed:
+  people are the bundle members that own memories. **It is on after the upgrade**; `enabled = false` in `[persona]` turns it
+  off, and `seogo doctor` names the types it took for people. The table can also name other types or replace the rule. See
   [config.md](docs/config.md#persona).
 - `seogo doctor` asks for `[persona]` when bundles have members and it cannot tell whether they are people. `seogo check` and
   `seogo doctor` warn when the server instructions are longer than some clients show.
@@ -76,7 +83,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `context_bundle` takes the message as `for`: the person it calls speaks, and their texts come with the room in one call. When it
   calls nobody, `pick_random` of the case picks somebody, else those of `lead_where` speak. A name that may be an ordinary word is
   only suggested in the card. `pick=N` takes N members at random.
-- `have=["room"]` and `have=["<person>"]` leave out what the conversation has already. The card says so.
+- `have=["room:<code>"]` and `have=["<person>"]` leave out what the conversation has already. The code is on the card; when the
+  room has changed since, it comes again.
 - The card says how to look up more about a speaker. `recent_memories` can be set for a case, with tags of memories that
   are always shown (`memories_always`) or only counted (`memories_on_demand`).
 - `warn_member_bytes`: `seogo check` and `seogo doctor` name the people whose texts are longer. The advice is one short file with what
@@ -101,6 +109,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
   and a log line can be there twice. Two equal log lines of two PCs become one.
 
+### The wiki log says when and who
+
+- A new line in the wiki log has the time and the name of who wrote: `- 2026-01-02 08:19 update [Title](path) (who)`. The time
+  follows `settings.utc_offset_hours`. That is 0 (UTC) unless you set it: in Korea set 9. Without a name there are no
+  parentheses, and a name longer than 60 characters is cut. A line of a move has the name in the same place and no longer the
+  room; the audit log has it, and whole names. Lines that are there stay as they are. After a `seogo sync` the lines need not be
+  in order of time. The log is for people and its form can change; programs read the audit log.
+- `wiki_lint` does not take lines of the log for claims.
+
 ### A summary for people
 
 - New command `seogo summary`: what each room wrote in the last 24 hours (`--days`, `--date`), new and changed pages, memory
@@ -120,14 +137,21 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `seogo setup --apply` works right after it. Before, it ended with "no .seogo/setup.toml". One that is there is kept.
 - `seogo setup --apply` starts the server when `autostart` is on and none runs (Windows). Before, it came only with the next
   login, and an agent connected until then found no server. A port that another program has is named.
+- `seogo setup` gives its plan a code, and `seogo setup --apply --plan <code>` carries out exactly that plan. An agent can so
+  show the plan in a chat and run what the person agreed to; `--yes` runs whatever the plan is by then. The plan also shows the
+  change of every `AGENTS.md` section it would replace, and the file the room tokens go to.
 
 ### Fixed
 
+- `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
+  arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
   the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
-  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section.
+  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files
+  that already have such a `sha` are safe too: seogo replaces a section only when its text is one that an earlier seogo
+  shipped. A section from a newer seogo is left alone.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.

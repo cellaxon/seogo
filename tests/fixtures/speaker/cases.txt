@@ -63,3 +63,51 @@
 0011 | | Is it done, @kit?
  | | A kitten sleeps.
  | | The toolkit is here.
+# a name whose syllables are also a particle, with and without its first one
+0012 | | 랑이야, 이거 봐 줘.
+0012 | | 랑이야 이거 봐 줘.
+0012 | | 랑이, 이거 어디 있어?
+0012 | | 랑이님, 도와주세요.
+0012 | | 서랑이는 어디 있어?
+0012 | | 서랑이가 정해 줘.
+0012 | | @랑이 확인 부탁해.
+ | 0012 | 랑이는 어디 있어?
+ | 0012 | 랑이랑 이야기했어.
+ | 0002 | 보라랑 이야기했어.
+ | 0005 | 지훈이 어디 있어?
+0012 | | 서랑이야 안녕
+0012 | | Seorangi, help me
+ | | 호랑이를 그려 줘.
+ | | 호랑이 사진 보여 줘
+ | | 호랑이야, 이리 와
+ | | 노랑이, 파랑이
+ | | 실랑이가 있었어
+ | | 너랑 이거 할래
+ | | 사랑이 넘친다.
+# a team, a role and a nickname are words; the name in the same label is a name
+ | 0021 | 지원팀 회의는 언제야?
+ | 0022 | The Customer Support page is broken.
+ | 0021 | 고양이 사진 보여 줘.
+ | 0022 | 강아지가 아파서 오늘은 쉴게.
+0021 | | 가온아, 이거 봐 줘.
+0021 | | 문가온이 정해 줘.
+0022 | | Ask Cy Young about it.
+ | 0023 | Ask Dee Park about it.
+0023 | | Dee Park, please look.
+# who is spoken to comes before who is spoken about
+0005 | 0002 | 지훈아, 김보라 님 의견 좀 정리해 줘.
+0001 | 0006 | Ada, what did Grace Kim say?
+# several who are only spoken about: none is certain
+ | 0002 0005 | 보라님 말고 지훈님이 해 주세요.
+ | 0001 0003 0006 | Ada Lovelace, Will Hunt and Grace Kim were there.
+0002 0005 | | 보라님, 지훈님, 이것 좀 봐 주세요.
+# a job and nim, at the start of a sentence
+0002 | | 보라 팀장님, 이거 봐 주세요.
+0002 | | 안녕하세요 보라 선생님
+ | 0002 | 그건 보라 팀장님 말이 맞아.
+0002 | | 보라쌤 이거 봐 주세요.
+# somebody else with the same first name
+ | 0001 | Hi Ada Byron
+0001 | | Hi Ada I need help
+# letters written in parts (NFD)
+0002 | | 보라야 확인해 줘.

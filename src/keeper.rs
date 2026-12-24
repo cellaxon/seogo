@@ -58,7 +58,8 @@ fn set_once(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
     let new = edit(text, &n.id).ok_or_else(|| by_hand("seogo cannot change this one value for sure"))?;
     toml::from_str::<Config>(&new).map_err(|e| e.to_string()).and_then(|c| c.validate()).map_err(|e| by_hand(&e))?;
 
-    let plan = Plan { files: vec![FileChange { rel: rel.clone(), before: Some(old.clone()), after: Some(new.into_bytes()) }], ..Default::default() };
+    let mut plan = Plan::default();
+    plan.files.push(FileChange { rel: rel.clone(), before: Some(old.clone()), after: Some(new.into_bytes()) });
     let targets = vec![format!("{}:{}", n.ty, n.id)];
     let approval = match write::confirmed(ws, cfg, &plan, o, TOOL, &targets, None)? {
         Go::Answer(mut preview) => {

@@ -2,7 +2,7 @@
 
 use crate::accept;
 use crate::bundle;
-use crate::config::{Config, EventWrite, EventsDef, FieldKind, SourceDef, TypeDef};
+use crate::config::{Config, EventWrite, EventsDef, FieldKind, FieldSpec, SourceDef, TypeDef};
 use crate::graph::Node;
 use crate::perms::{self, Caller};
 use crate::store::{Prepared, Snapshot, Workspace, Written};
@@ -268,10 +268,14 @@ fn event(plan: &mut Plan, ev: &EventsDef, date: &str, op: &str, key: &str, field
     e
 }
 
+/// Most items of a list in one field.
+const MAX_ITEMS: usize = 200;
+
 /// Check the fields a caller wants to write into an event.
 /// The op, key, order (date), status and folder fields and `_`-prefixed
 /// fields belong to seogo and are never taken from the caller; values are
-/// one-line scalars; a configured schema limits names and values.
+/// one-line scalars, or lists of them where the schema has `list`; a
+/// configured schema limits names and values.
 pub fn check_event_fields(ev: &EventsDef, w: &EventWrite, fields: &Map<String, Value>) -> Result<(), String> {
     let mut reserved: Vec<&str> = vec![ev.op.as_str(), ev.key.as_str(), ev.status_field.as_str(), "id"];
     for f in [&ev.order, &ev.event_id, &ev.recorded].into_iter().flatten() {
@@ -292,39 +296,59 @@ pub fn check_event_fields(ev: &EventsDef, w: &EventWrite, fields: &Map<String, V
             None if w.fields.is_empty() || k == "reason" => None,
             None => return Err(format!("field {k} is not writable (allowed: {})", w.fields.keys().cloned().collect::<Vec<_>>().join(", "))),
         };
-        let text = match v {
-            Value::String(s) => s.clone(),
-            Value::Bool(_) | Value::Number(_) | Value::Null => v.to_string(),
-            _ => return Err(format!("field {k} must be a string, number, bool or null")),
-        };
-        if text.chars().any(|c| c.is_control()) || text.contains('|') {
-            return Err(format!("field {k} must be one line without control characters or '|'"));
-        }
-        let max = spec.and_then(|s| s.max_len).unwrap_or(500);
-        if text.chars().count() > max {
-            return Err(format!("field {k} is longer than {max} characters"));
-        }
-        let Some(spec) = spec else { continue };
-        if v.is_null() {
-            continue;
-        }
-        let ok = match spec.kind {
-            FieldKind::String => v.is_string(),
-            FieldKind::Bool => v.is_boolean(),
-            FieldKind::Integer => v.is_i64() || v.is_u64(),
-            FieldKind::Date => v.as_str().is_some_and(util::is_date),
-        };
-        if !ok {
-            return Err(format!("field {k} must be a {:?}", spec.kind).to_lowercase());
-        }
-        if !spec.values.is_empty() && !spec.values.contains(&value_str(v)) {
-            return Err(format!("field {k} must be one of: {}", spec.values.join(", ")));
-        }
-        if let Some(p) = &spec.pattern {
-            let re = util::regex(p).map_err(|e| format!("fields.{k}.pattern: {e}"))?;
-            if !re.is_match(&text) {
-                return Err(format!("field {k} does not match {p}"));
+        match (v, spec.filter(|s| s.list)) {
+            (Value::Array(items), Some(s)) => {
+                if items.len() > MAX_ITEMS {
+                    return Err(format!("field {k} has more than {MAX_ITEMS} items"));
+                }
+                for (i, item) in items.iter().enumerate() {
+                    if item.is_null() {
+                        return Err(format!("field {k}: an item of a list cannot be null"));
+                    }
+                    check_value(k, item, Some(s))?;
+                    if items[..i].contains(item) {
+                        return Err(format!("field {k} has {} twice", value_str(item)));
+                    }
+                }
             }
+            (Value::Null, _) | (_, None) => check_value(k, v, spec)?,
+            _ => return Err(format!("field {k} must be a list, e.g. [\"a\", \"b\"]")),
+        }
+    }
+    Ok(())
+}
+
+/// Check one value, or one item of a list.
+fn check_value(k: &str, v: &Value, spec: Option<&FieldSpec>) -> Result<(), String> {
+    let text = match v {
+        Value::String(s) => s.clone(),
+        Value::Bool(_) | Value::Number(_) | Value::Null => v.to_string(),
+        _ => return Err(format!("field {k} must be a string, number, bool or null")),
+    };
+    if text.chars().any(|c| c.is_control()) || text.contains('|') {
+        return Err(format!("field {k} must be one line without control characters or '|'"));
+    }
+    let max = spec.and_then(|s| s.max_len).unwrap_or(500);
+    if text.chars().count() > max {
+        return Err(format!("field {k} is longer than {max} characters"));
+    }
+    let Some(spec) = spec.filter(|_| !v.is_null()) else { return Ok(()) };
+    let ok = match spec.kind {
+        FieldKind::String => v.is_string(),
+        FieldKind::Bool => v.is_boolean(),
+        FieldKind::Integer => v.is_i64() || v.is_u64(),
+        FieldKind::Date => v.as_str().is_some_and(util::is_date),
+    };
+    if !ok {
+        return Err(format!("field {k} must be a {:?}", spec.kind).to_lowercase());
+    }
+    if !spec.values.is_empty() && !spec.values.contains(&value_str(v)) {
+        return Err(format!("field {k} must be one of: {}", spec.values.join(", ")));
+    }
+    if let Some(p) = &spec.pattern {
+        let re = util::regex(p).map_err(|e| format!("fields.{k}.pattern: {e}"))?;
+        if !re.is_match(&text) {
+            return Err(format!("field {k} does not match {p}"));
         }
     }
     Ok(())

@@ -35,6 +35,11 @@ pub struct Plan {
     /// appended to a log, the wiki index). When such a file changes before the
     /// write, the write is planned again; for any other it is a conflict.
     pub derived: std::collections::BTreeSet<String>,
+    /// Lines with the time of the call in them that were appended last: file ->
+    /// (the end of the file, what of it is in the confirmation code). `volatile`
+    /// would also leave out other text of the same minute, and only until that
+    /// minute is over.
+    timed: std::collections::BTreeMap<String, (Vec<u8>, String)>,
 }
 
 pub struct Context<'a> {
@@ -232,6 +237,16 @@ impl Plan {
         self.put(root, rel, Some(cur))
     }
 
+    /// [`Plan::append_line`] for a line that has the time in it: of this line only
+    /// `known` is in the confirmation code.
+    pub fn append_timed_line(&mut self, root: &Path, rel: &str, line: &str, known: &str) -> Result<(), String> {
+        self.append_line(root, rel, line)?;
+        let text = self.content(root, rel)?.unwrap_or_default();
+        let end = line.len() + line_end(&text).len();
+        self.timed.insert(rel.to_string(), (text[text.len() - end..].to_vec(), known.to_string()));
+        Ok(())
+    }
+
     pub fn changed(&self) -> Vec<&FileChange> {
         self.files.iter().filter(|f| f.before != f.after).collect()
     }
@@ -256,7 +271,11 @@ impl Plan {
             s.push('\0');
             s.push_str(&f.before.as_ref().map(|b| sha256(b)).unwrap_or_default());
             s.push('\0');
-            s.push_str(&f.after.as_ref().map(|a| sha256(&self.masked(a))).unwrap_or_default());
+            let after = f.after.as_ref().map(|a| match self.timed.get(&f.rel).and_then(|(end, known)| Some((a.strip_suffix(&end[..])?, known))) {
+                Some((text, known)) => sha256(&[&self.masked(text)[..], b"\x01", known.as_bytes()].concat()),
+                None => sha256(&self.masked(a)),
+            });
+            s.push_str(&after.unwrap_or_default());
             s.push('\n');
         }
         // 128 bits of SHA-256: two different plans never share a code
