@@ -221,7 +221,7 @@ fn a_part_starts_where_the_one_before_ended() {
 fn wrong_settings_are_refused() {
     for (from, to, want) in [
         ("[[bundles]]\n", "[[bundles]]\nlayout = \"cards\"\n", "layout must be card or plain"),
-        ("footer = \"room ready\"\n", "people = \"all\"\n", "people must be basic or full"),
+        ("people = \"full\"\n", "people = \"all\"\n", "people must be basic or full"),
     ] {
         let fx = common::fixture();
         fx.write("seogo.toml", &fx.read("seogo.toml").replacen(from, to, 1));
