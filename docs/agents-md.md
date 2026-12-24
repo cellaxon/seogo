@@ -43,10 +43,12 @@ pick them by id.
 
 - `id` names the section; `v` is its template version.
 - `sha` is the hash of the text seogo wrote (12 hex digits of SHA-256 over the
-  body, with `\n` newlines and trailing spaces removed). It tells seogo
-  whether you edited the section since.
-- A file copied by hand from the template has no `sha`; seogo counts such a
-  section as unedited when its text matches the template, and adds the `sha`.
+  body, with `\n` newlines and trailing spaces removed).
+- seogo knows the text of every version it shipped. A section with any other
+  text counts as edited, also when its `sha` fits (seogo up to 0.3.1 could
+  write one for an edited section).
+- A file copied by hand from the template has no `sha`; seogo adds it when the
+  text matches the template.
 
 ## Setting it up
 
@@ -58,7 +60,7 @@ pick them by id.
    ```
 
 2. `seogo setup` shows the plan. For the agent file it lists each section as
-   `missing`, `outdated`, `modified`, `current`, `values` or `retired`, and
+   `missing`, `outdated`, `modified`, `current`, `newer`, `values` or `retired`, and
    prints a diff for each modified one. Nothing is written.
 3. `seogo setup --apply` (after you confirm, or with `--yes`):
    - no file: writes the whole template;
@@ -69,6 +71,7 @@ pick them by id.
      against this seogo's template; merge by hand what you want. To take the
      template text, delete the section (markers included) and run
      `seogo setup --apply` again;
+   - `newer` (written by a newer seogo than this one): left alone;
    - `values`: never touched after it was written;
    - `retired` (a section this seogo no longer ships): left alone; delete it
      when you no longer need it.
@@ -131,7 +134,7 @@ For seogo developers: the tool names come from the server's tool router, and
 `tests/agents.rs` fails when the template, the rename table, the gates or the
 docs disagree with it. The tool list and the section versions are locked in
 `tests/fixtures/agents/`; a rename or a template edit fails CI until the
-template, `TOOL_RENAMES` and the section `v` are updated and the lock is
+template, `TOOL_RENAMES`, the section `v` and `SHIPPED` (the texts of earlier versions) are updated and the lock is
 refreshed with `SEOGO_BLESS=1 cargo test --test agents`.
 
 ## Languages

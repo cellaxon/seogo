@@ -164,15 +164,65 @@ fn a_new_file_is_the_whole_template() {
     assert!(again.sections.iter().all(|s| matches!(s.status, Status::Current | Status::Values)), "{:?}", again.sections);
 }
 
-/// A file as an older seogo wrote it: one section with older text.
+/// A file as an older seogo wrote it: one section with the text of a release.
 fn older(text: &str, id: &str) -> String {
+    let (v, file) = match id {
+        "tools" => (3, include_str!("fixtures/agents/tools.v3.md")),
+        "outage" => (2, include_str!("fixtures/agents/outage.v2.md")),
+        _ => panic!("no older text of {id}"),
+    };
+    let old = file.replace("\r\n", "\n").trim_end().to_string();
     let doc = Doc::parse(text).unwrap();
     let s = doc.section(id).unwrap();
-    let old_body = s.body.replace("seogo", "seogo (old)");
-    let old_sha = agents::sha(&old_body);
     let begin = format!("<!-- seogo:agents begin id={id} v={} sha={} -->", s.v, s.sha.clone().unwrap());
-    let old_begin = format!("<!-- seogo:agents begin id={id} v={} sha={old_sha} -->", s.v.saturating_sub(1).max(1));
-    text.replace(&begin, &old_begin).replace(&s.body, &old_body)
+    let old_begin = format!("<!-- seogo:agents begin id={id} v={v} sha={} -->", agents::sha(&old));
+    text.replace(&begin, &old_begin).replace(&s.body, &old)
+}
+
+/// Every version before the one of the template is in the list, once.
+#[test]
+fn the_sections_of_earlier_releases_are_known() {
+    let mut want: Vec<(String, u32)> = agents::template().sections().flat_map(|s| (1..s.v).map(|v| (s.id.clone(), v)).collect::<Vec<_>>()).collect();
+    let mut have: Vec<(String, u32)> = agents::SHIPPED.iter().map(|(id, v, _)| (id.to_string(), *v)).collect();
+    want.sort();
+    have.sort();
+    assert_eq!(have, want, "a template section got a new `v`: add the version it had, with its line of template.lock, to agents::SHIPPED");
+}
+
+/// seogo up to 0.3.1 gave an edited section a sha that fits its text.
+#[test]
+fn an_edited_section_with_a_fitting_sha_is_still_an_edit() {
+    let edit = |text: &str, id: &str, from: &str, to: &str| {
+        let doc = Doc::parse(text).unwrap();
+        let s = doc.section(id).unwrap();
+        assert!(s.body.contains(from), "{id}");
+        let body = s.body.replace(from, to);
+        text.replace(&s.body, &body).replace(s.sha.as_ref().unwrap(), &agents::sha(&body))
+    };
+    let fresh = agents::render_template();
+    for text in [
+        // the version is the one of the template
+        edit(&fresh, "memory", "Write facts, not guesses.", "Write facts."),
+        // an older one
+        edit(&older(&fresh, "outage"), "outage", "seogo", "our seogo"),
+    ] {
+        let p = agents::plan_text(Some(&text)).unwrap();
+        assert_eq!((p.count(Status::Modified), p.count(Status::Outdated)), (1, 0), "{:?}", p.sections);
+        assert!(p.new_text.is_none(), "nothing to write");
+    }
+}
+
+/// Two PCs with different versions do not replace each other's text.
+#[test]
+fn a_section_of_a_newer_seogo_is_left_alone() {
+    let fresh = agents::render_template();
+    let text = fresh.replace("begin id=memory v=1 ", "begin id=memory v=99 ");
+    assert_ne!(text, fresh);
+    for text in [text.clone(), text.replace("Write facts, not guesses.", "Write facts.")] {
+        let p = agents::plan_text(Some(&text)).unwrap();
+        assert_eq!(p.count(Status::Newer), 1, "{:?}", p.sections);
+        assert!(p.new_text.is_none());
+    }
 }
 
 #[test]

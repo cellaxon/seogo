@@ -107,7 +107,7 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     if !catalogs.is_empty() {
         v["catalogs"] = json!(catalogs);
     }
-    if let Some(p) = crate::persona::prepare(&s.cfg, &s.graph, None) {
+    if let Some(p) = crate::persona::prepare(&s.cfg, Some(&s.graph), None) {
         v["prepare"] = json!(p);
         v["rooms"] = json!(crate::persona::rooms(&s.cfg, &s.graph));
     }

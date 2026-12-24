@@ -61,7 +61,7 @@ ends and bundle targets name a known type (or the memory, resource or wiki node 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `utc_offset_hours` | integer | `0` | Time zone used for "today" (e.g. `no_future` event checks). |
+| `utc_offset_hours` | integer | `0` | Hours from UTC, for "today" (e.g. `no_future` event checks) and the times in the wiki log. `seogo init` writes 0, which is UTC: in Korea set 9. |
 | `exclude` | array of strings | `[".git", "target", "node_modules"]` | Directory names never walked. Setting it replaces the default list. |
 | `secret_patterns` | array of regexes | `[]` | Extra regexes for text that must never be stored in memory entries or wiki pages (e.g. the word for "password" in your language). Built-in patterns cover common keys and tokens. |
 | `secret_builtin` | bool | `true` | Use the built-in patterns: GitHub, GitLab, `sk-`, Slack, Google and AWS keys, private keys, JWTs, bearer tokens, `password: <6+ characters>` and card numbers that pass the Luhn check. The error names the pattern and the character where it matched. Set `false` only if they refuse text you need to store; `secret_patterns` still apply. |
@@ -427,8 +427,8 @@ In a workspace with people (personas) an agent should answer as one of them, alw
 report from another agent. seogo tells it so without any setting, in three places:
 
 - a rule at the start of the server instructions, which names the bundle to prepare a room with;
-- `prepare` in the answers of `workspace_ping` and `workspace_types`, for an agent that calls these first. `workspace_types`
-  also names the `rooms`;
+- `prepare` in the answers of `workspace_ping`, `workspace_check` and `workspace_types`, for an agent that calls these
+  first. `workspace_types` also names the `rooms`;
 - the [card](#the-card-of-a-room) at the start of a bundle.
 
 The rule leaves out texts an agent writes to other agents, and agents that were given only a coding task.
@@ -582,7 +582,7 @@ names = { scene = "scenes" }
 | `page_dir` | string | none | Folder for new pages (`<slug>.md`). None: pages cannot be created. |
 | `raw_dir` | string | none | Folder for ingested raw sources. None: ingest is disabled. |
 | `index` | string | none | Generated index page. |
-| `log` | string | none | Append-only log page. |
+| `log` | string | none | Append-only log page. seogo adds a line per write: `- 2026-01-02 08:19 update [Title](path) (who)`. It is for people, and its form can change: programs read the audit log. After a `seogo sync` the lines need not be in order of time. |
 | `read_only` | bool | `true` | Wiki writes need `false` here and `[write] enabled = true`. |
 | `stale_days` | integer | `365` | Pages older than this (frontmatter `updated`, else file time) are reported as stale. |
 | `node_type` | string | `"page"` | Type name of page nodes. |
