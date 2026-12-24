@@ -36,7 +36,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   (`wiki_commit`). The first sync adds a second block to `.gitattributes` for this. A rule you have there for one of the two
   files stays, and seogo adds none for it. Update seogo on all PCs: 0.3.1 and older leave the block alone and merge by it
   too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
-  and a log line can be missing or there twice.
+  and a log line can be there twice. Two equal log lines of two PCs become one.
 
 ### A failed nightly commit stays noted
 

@@ -573,8 +573,8 @@ fn index_is_right(ws: &Workspace) {
 }
 
 /// Two PCs that both write in the wiki share it without a conflict: the log
-/// keeps every line, the index lists every page once, also when git's merge by
-/// lines brought back the line of a page that was moved or archived.
+/// keeps the lines of both, the index lists every page once, also when git's merge
+/// by lines brought back the line of a page that was moved or archived.
 #[test]
 fn a_wiki_written_on_two_pcs_merges() {
     std::thread::scope(|s| {
@@ -615,7 +615,7 @@ fn wiki_rounds(autocrlf: &str) {
     round(a, &wb);
     index_is_right(a);
     assert_eq!((logged(" create ["), logged(" update ["), logged(" move ["), logged(" archive [")), (14, 2, 3, 1));
-    // equal lines: the same page changed on both PCs, in other paragraphs
+    // the same page changed on both PCs, in other paragraphs: two equal lines are one
     let paragraphs = |x: &str, y: &str| format!("{x}\n\nTwo.\n\nThree.\n\nFour.\n\n{y}");
     wiki_edit(a, "m-seed", &paragraphs("One.", "Five."));
     round(a, &wb);
@@ -623,7 +623,7 @@ fn wiki_rounds(autocrlf: &str) {
     wiki_edit(&wb, "m-seed", &paragraphs("One.", "By B."));
     round(a, &wb);
     assert!(text_at(a, "wiki/pages/m-seed.md").contains(&paragraphs("By A.", "By B.")));
-    assert_eq!(logged(" update [m-seed]"), 3);
+    assert_eq!(logged(" update [m-seed]"), 2);
     // the last line of the log gets another link, and the other PC adds one
     wiki_new(a, "last");
     round(a, &wb);
@@ -737,6 +737,110 @@ fn an_index_that_cannot_be_committed_is_not_pushed() {
     assert_eq!(r["push"]["pushed"], false, "{r}");
     std::fs::remove_file(&hook).unwrap();
     round(&wb, &fx.ws);
+    index_is_right(&wb);
+}
+
+/// Write `text` to the log as a person does, and commit it.
+fn log_by_hand(ws: &Workspace, text: &str) {
+    std::fs::write(ws.root.join(WIKI_LOG), text).unwrap();
+    git(&ws.root, &["commit", "-q", "-am", "the log by hand"]);
+}
+
+/// What a person takes out of the log stays out, though git's merge by lines
+/// brings it back when the other PC adds a line there. A line that both PCs
+/// still have stays, also when each took one of two equal lines out.
+#[test]
+fn a_log_line_that_a_person_deletes_stays_deleted() {
+    let (fx, _b, wb, _t) = two_wikis("false");
+    let a = &fx.ws;
+    let logged = |what: &str| text_at(a, WIKI_LOG).lines().filter(|l| l.contains(what)).count();
+    let twice = "- 2026-01-05 update [Alpha](pages/alpha.md)\n";
+    log_by_hand(a, &(text_at(a, WIKI_LOG) + twice + twice + "- 2026-01-05 update [Beta](pages/beta.md)\n"));
+    round(a, &wb);
+    let without = |ws: &Workspace, line: &str| text_at(ws, WIKI_LOG).replacen(line, "", 1);
+    log_by_hand(a, &without(a, "- 2026-01-05 update [Beta](pages/beta.md)\n"));
+    wiki_new(&wb, "after");
+    round(a, &wb);
+    assert_eq!((logged("[Beta]"), logged("create [after]"), logged("[Alpha]")), (0, 1, 2));
+    for ws in [a, &wb] {
+        log_by_hand(ws, &without(ws, twice));
+        wiki_new(ws, if ws.root == a.root { "x-a" } else { "x-b" });
+    }
+    round(a, &wb);
+    assert_eq!((logged("[Alpha]"), logged("create [x-a]"), logged("create [x-b]")), (1, 1, 1));
+}
+
+/// git cannot read the logs of the two PCs: no line is taken for deleted, and
+/// nothing is pushed.
+#[cfg(debug_assertions)]
+#[test]
+fn a_log_that_git_cannot_read_is_not_put_right() {
+    let (fx, b, wb, _t) = two_wikis("false");
+    wiki_new(&fx.ws, "from-a");
+    share(&fx.ws);
+    wiki_new(&wb, "from-b");
+    write::commit(&wb, false).unwrap();
+    let both = |ws: &Workspace| {
+        let log = text_at(ws, WIKI_LOG);
+        log.matches("create [").count() == 6 && log.contains("[from-a]") && log.contains("[from-b]")
+    };
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    c.args(["--workspace", b.to_str().unwrap(), "sync", "--push", "--yes"]).env("SEOGO_TEST_GIT_SECS", "cat-file 0").stdin(std::process::Stdio::null());
+    let o = c.output().unwrap();
+    let r: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
+    let m = r["message"].as_str().unwrap_or_default();
+    assert!(r["ok"] == false && r.get("push").is_none() && m.contains("wiki log and index") && m.contains("cat-file"), "{r}");
+    assert!(both(&wb), "{}", text_at(&wb, WIKI_LOG));
+    assert_eq!(git(&b, &["rev-parse", "origin/main"]), git(fx.root(), &["rev-parse", "HEAD"]));
+    round(&wb, &fx.ws);
+    assert!(both(&fx.ws), "{}", text_at(&fx.ws, WIKI_LOG));
+}
+
+/// A repository whose files are stored otherwise than they are in the folder
+/// (git-crypt; here: other letters): the log is left as git merged it.
+#[test]
+fn a_log_behind_a_filter_keeps_its_lines() {
+    let (fx, b, _t) = two_pcs();
+    for pc in [fx.root(), &b] {
+        for way in ["clean", "smudge"] {
+            git(pc, &["config", &format!("filter.turn.{way}"), "tr a-zA-Z n-za-mN-ZA-M"]);
+        }
+    }
+    fx.write(".gitattributes", "wiki/*.md filter=turn\n");
+    git(fx.root(), &["add", "--renormalize", "."]);
+    git(fx.root(), &["add", "-A"]);
+    git(fx.root(), &["commit", "-q", "-m", "a filter"]);
+    share(&fx.ws);
+    let wb = Workspace::open(&b, None).unwrap();
+    share(&wb);
+    assert!(!git(&b, &["cat-file", "blob", &format!("HEAD:{WIKI_LOG}")]).contains("# Log"));
+    // only one PC changes the log, then both
+    wiki_new(&fx.ws, "one");
+    share(&fx.ws);
+    remember(&wb, "0001", "Not in the wiki.");
+    round(&wb, &fx.ws);
+    wiki_new(&fx.ws, "two");
+    wiki_new(&wb, "three");
+    round(&fx.ws, &wb);
+    let log = text_at(&wb, WIKI_LOG);
+    for page in ["one", "two", "three"] {
+        assert_eq!(log.matches(&format!("create [{page}]")).count(), 1, "{log}");
+    }
+}
+
+/// seogo ends right after the rebase: the next sync still makes the index again.
+#[test]
+fn a_sync_that_ends_after_the_rebase_is_gone_on_with() {
+    let (fx, _b, wb, _t) = two_wikis("false");
+    wiki_move(&fx.ws, "c-seed");
+    share(&fx.ws);
+    wiki_new(&wb, "d-near");
+    seogo::txn::fault::on("sync_rebased", || panic!("ended here"));
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sync::sync(&wb, false)));
+    assert!(ended.is_err());
+    assert!(text_at(&wb, INDEX).contains("(pages/c-seed.md)"), "the merge did not bring the line back");
+    let r = share(&wb);
+    assert_eq!(r["wiki_commit"]["files"], json!([INDEX]), "{r}");
     index_is_right(&wb);
 }
 

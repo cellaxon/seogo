@@ -12,8 +12,9 @@
 //! and the new errors are reported. Pushing is a separate step that the caller confirms (`push`).
 //! Tags are never pushed.
 
-use crate::git::{changed_and_same, git, git_busy, git_env, git_names, note_same, rebasing};
+use crate::git::{changed_and_same, file_in, git, git_busy, git_env, git_names, merge_base, note_same, rebasing};
 use crate::store::Workspace;
+use crate::util::nfc;
 use serde_json::{Value, json};
 
 /// The upstream of the current branch: (remote, remote branch, "remote/branch").
@@ -293,15 +294,23 @@ fn wiki_again(ws: &Workspace, up: &str, ours: Option<&str>, left: &Left, report:
         return Ok(());
     }
     let protected = crate::write::protected_paths(ws, &cfg);
-    let in_git: std::collections::HashSet<String> = git_names(root, &["ls-files", "-z", "--", "."])?.into_iter().collect();
-    let may = |f: &&String| in_git.contains(*f) && crate::commit::takes(&cfg, f) && crate::txn::protected(f, &protected).is_none();
+    if !crate::txn::recover_locked(root, &cfg.write.audit_log, &protected)?.is_empty() {
+        ws.invalidate();
+    }
+    // by the name in one form: a folder of macOS can have another than git
+    let in_git: std::collections::HashMap<String, String> =
+        git_names(root, &["ls-files", "-z", "--", "."])?.into_iter().map(|f| (nfc(&f).into_owned(), f)).collect();
+    let may = |f: &&String| in_git.contains_key(&*nfc(f)) && crate::commit::takes(&cfg, f) && crate::txn::protected(f, &protected).is_none();
     let w = cfg.wiki.as_ref();
     let mut plan = crate::txn::Plan::default();
     if let (Some(ours), Some(log)) = (ours, w.and_then(|w| w.log.as_ref()).filter(may)) {
-        let base = git(root, &["merge-base", ours, up])?;
-        // (no such file in that commit: no line)
-        let at = |commit: &str| git(root, &["cat-file", "blob", &format!("{commit}:./{log}")]).unwrap_or_default();
-        crate::wiki::log_again(ws, &mut plan, log, &crate::wiki::Logs { ours: at(ours), theirs: at(up), base: at(&base) })?;
+        // a commit without the file has no line; a log that cannot be read is an
+        // error, or its lines would be taken for deleted. None: it is not text
+        let at = |commit: &str| file_in(root, commit, log).map(|b| String::from_utf8(b.unwrap_or_default()).ok());
+        let base = merge_base(root, ours, up)?.map_or(Ok(Some(String::new())), |b| at(&b))?;
+        if let (Some(ours), Some(theirs), Some(base), Some(merged)) = (at(ours)?, at(up)?, base, at("HEAD")?) {
+            crate::wiki::log_again(ws, &mut plan, log, &crate::wiki::Logs { ours, theirs, base, merged })?;
+        }
     }
     if let Some(index) = w.and_then(|w| w.index.as_ref()).filter(may) {
         // a workspace that does not load is for the check to report
@@ -468,11 +477,11 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let before = git(&root, &["rev-parse", "HEAD"])?;
     // errors this PC already had are not the merge's fault
     let check_errors = |ws: &Workspace| -> (Value, Vec<String>) {
-        ws.invalidate();
         let v = crate::tools::check(ws).unwrap_or_else(|e| json!({"ok": false, "errors": [e]}));
         let errs = errors_of(&v);
         (v, errs)
     };
+    ws.invalidate();
     let known = if incoming > 0 { check_errors(ws).1 } else { Vec::new() };
     if incoming > 0 {
         note_same(&root, &changed_and_same(&root)?.1)?;
@@ -515,6 +524,8 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         });
         return Ok(report);
     }
+    crate::txn::fault::run("sync_rebased");
+    // (once: reading the folder again takes long on a hard disk)
     ws.invalidate();
     let wiki = wiki_again(ws, &up, (incoming > 0).then_some(before.as_str()), &left, &mut report);
     // this commit is checked, and only this one may be pushed

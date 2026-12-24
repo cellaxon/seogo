@@ -285,6 +285,23 @@ pub(crate) fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<st
     Ok(out)
 }
 
+/// A file of the workspace as a commit has it; None when it does not have it.
+pub(crate) fn file_in(root: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
+    let there = tree_blobs(root, commit, &[path])?.into_values().next();
+    there.map(|(_, blob)| git_run(root, &["cat-file", "blob", &blob], &[])).transpose()
+}
+
+/// The commit two others have in common; None when there is none.
+pub(crate) fn merge_base(root: &Path, a: &str, b: &str) -> Result<Option<String>, String> {
+    let args = ["merge-base", a, b];
+    let out = git_output(root, &args, &[], None, timeout(&args)).map_err(|e| format!("git merge-base: {e}"))?;
+    match out.code {
+        Some(0) => Ok(Some(String::from_utf8_lossy(&out.stdout).trim().to_string())),
+        Some(1) => Ok(None),
+        _ => Err(format!("git merge-base failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
+    }
+}
+
 /// What a person has in progress in git, if anything.
 pub(crate) fn git_busy(root: &Path) -> Result<Option<&'static str>, String> {
     let gd = root.join(git(root, &["rev-parse", "--git-dir"])?);
