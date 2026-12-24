@@ -408,7 +408,7 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
             let known: Vec<String> = ws.snapshot().map(|s| s.graph.load_errors.clone()).unwrap_or_default();
             let r = plan.apply(&ctx, || {
                 ws.recheck();
-                no_new_errors(&known, &*ws.refresh()?.0?)
+                no_new_errors(&known, &*ws.refresh()?.0.map_err(crate::store::plain)?)
             });
             ws.recheck();
             r?

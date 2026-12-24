@@ -133,6 +133,7 @@ answers `invalid_argument` (unknown field).
 
 No setting to remove and nothing to convert. What 0.4.1 adds to the files is read over: `_checked` in the resource registry and
 `before_lf` in the audit log. 0.4.0 does not ask for `expect_sha`, so it writes over a checked description, and the check then stays on the new text.
+To go back to 0.3.1, go on with the next section; 0.3.1 reads over the two in the same way.
 It also leaves registered files of a kind with `local_only = false` to `git add` again.
 
 ### Going back from 0.4.0 to 0.3.1

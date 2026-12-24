@@ -123,7 +123,7 @@ impl Workspace {
     /// loaded as they are now.
     pub(crate) fn trouble(&self) -> Option<String> {
         let settings = || self.read_config().err();
-        self.loaded().and_then(Result::err).or_else(settings).map(|e| e.trim_start_matches(super::UNREADABLE).to_string())
+        self.loaded().and_then(Result::err).or_else(settings).map(super::plain)
     }
 
     fn checked(&self) -> Result<Arc<Snapshot>, String> {

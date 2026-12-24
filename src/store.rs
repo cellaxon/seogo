@@ -53,6 +53,11 @@ pub(crate) fn unreadable(e: String) -> String {
     if e.starts_with(UNREADABLE) { e } else { format!("{UNREADABLE}{e}") }
 }
 
+/// The error itself: of a write that is checked, it is the write that is wrong.
+pub(crate) fn plain(e: String) -> String {
+    e.strip_prefix(UNREADABLE).map_or(e.clone(), String::from)
+}
+
 type Cached<K, V> = Mutex<Option<(K, V)>>;
 
 pub struct Workspace {
