@@ -619,10 +619,20 @@ fn log_lines_say_when_and_who() {
     let west = last();
     assert_eq!(west.1, "create [Psi](pages/psi.md) (tester)");
     offset(14);
-    for (i, (actor, shown)) in
-        [("", ""), (" \n ", ""), ("Kim (PC A)", " (Kim (PC A))"), ("a](b)\r\n- [c`<!--", " (a (b) - c !--)"), ("\u{d55c}\u{ae00}", " (\u{d55c}\u{ae00})")]
-            .into_iter()
-            .enumerate()
+    // 61 Korean letters, each of two parts; and 60 of them in one part each
+    let letters = "\u{ac00}".repeat(60);
+    let (long, cut, whole) = ("\u{1100}\u{1161}".repeat(61), format!(" ({letters}\u{2026})"), format!(" ({})", "\u{ac00}".repeat(30)));
+    for (i, (actor, shown)) in [
+        ("", ""),
+        (" \n ", ""),
+        ("Kim (PC A)", " (Kim (PC A))"),
+        ("a](b)\r\n- [c`<!--", " (a (b) - c !--)"),
+        ("\u{d55c}\u{ae00}", " (\u{d55c}\u{ae00})"),
+        (&long, &cut),
+        (&long[..180], &whole),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let n = fx.read("wiki/log.md").lines().count();
         wiki::page_update(&fx.ws, "psi", &format!("# Psi\n\nText {i}.\n"), &opts(&by(actor))).unwrap();
@@ -630,14 +640,30 @@ fn log_lines_say_when_and_who() {
     }
     assert!(last().0[..13] > west.0[..13], "{west:?} {:?}", last());
     assert!(fx.read("wiki/log.md").contains(old), "older lines stay");
-    // the code of a dry run holds for the write some minutes (here: hours) later
-    let code = |h: i32| {
+    // the code of a dry run holds for the write some minutes (here: hours, of one
+    // day) later, also right after another write to the log and to the same page
+    let (h, later) = if (seogo::util::now_secs() / 3600) % 24 < 12 { (3, 7) } else { (-7, -3) };
+    offset(h);
+    wiki::page_update(&fx.ws, "gamma", "# Gamma\n\nOne.\n", &opts(&by("tester"))).unwrap();
+    let before = fx.read("wiki/log.md");
+    let code = |h: i32, actor: &str, what: &str| {
         offset(h);
-        let who = by("tester");
+        let who = by(actor);
         let o = wiki::WriteOpts { caller: &who, dry_run: true, confirm: None };
-        wiki::page_archive(&fx.ws, "gamma", "old", &o).unwrap()["confirm"].as_str().unwrap().to_string()
+        let r = match what {
+            "move" => wiki::page_move(&fx.ws, "gamma", &wiki::PageMove { dir: Some("moved"), ..Default::default() }, &o),
+            "update" => wiki::page_update(&fx.ws, "gamma", "# Gamma\n\nTwo.\n", &o),
+            reason => wiki::page_archive(&fx.ws, "gamma", reason, &o),
+        };
+        r.unwrap()["confirm"].as_str().unwrap().to_string()
     };
-    assert_eq!(code(3), code(7));
+    for what in ["old", "update", "move"] {
+        assert_eq!(code(h, "tester", what), code(later, "tester", what), "{what}");
+    }
+    // who moves a page is in the code, as before
+    assert_ne!(code(h, "tester", "move"), code(h, "other", "move"));
+    assert_eq!(code(h, "tester", "old"), code(h, "other", "old"));
+    assert_eq!(fx.read("wiki/log.md"), before);
     wiki::page_archive(&fx.ws, "gamma", "old", &opts(&by("tester"))).unwrap();
     assert_eq!(last().1, "archive [Gamma](pages/gamma.md) (tester): old");
     for slug in ["alpha", "psi"] {

@@ -564,6 +564,9 @@ fn relative(from_dir: &str, to: &str) -> String {
     parts.join("/")
 }
 
+/// Longest name in a line of the log (characters).
+const MAX_NAME: usize = 60;
+
 /// Append "- <date> <time> <verb> [label](link) (<actor>)<rest>" to the log; the
 /// link is relative to the log's own folder. Older lines have no time and no actor.
 fn log_line(plan: &mut Plan, ws: &Workspace, cfg: &Config, by: &Caller, verb: &str, page: (&str, &str), rest: &str) -> Result<(), String> {
@@ -575,13 +578,20 @@ fn log_line(plan: &mut Plan, ws: &Workspace, cfg: &Config, by: &Caller, verb: &s
     let (label, path) = page;
     let label = label.replace(['[', ']', '\n'], " ");
     let when = util::this_minute(cfg.settings.utc_offset_hours);
-    // no link, code or comment in a name, and one line
+    // no link, code or comment in a name, one line, and not a long one (the audit
+    // log has the whole name); NFC, so that no Korean letter is cut in the middle
     let who = by.actor.replace(['[', ']', '`', '<', '>'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    let who = if who.is_empty() { who } else { format!(" ({who})") };
+    let who = util::nfc(&who);
+    let short: String = who.chars().take(MAX_NAME).collect();
+    let who = match short.len() {
+        0 => String::new(),
+        n if n < who.len() => format!(" ({}\u{2026})", short.trim_end()),
+        _ => format!(" ({short})"),
+    };
     let line = format!("- {when} {verb} [{label}]({}){who}{rest}", relative(dir_of(log), path));
-    // the approved dry run is some minutes older than the write
-    plan.volatile(when);
-    plan.append_line(root, log, &line)
+    // the approved dry run is some minutes older than the write. The page itself
+    // is in its code, and for a move who does it
+    plan.append_timed_line(root, log, &line, if verb == "move" { &by.actor } else { "" })
 }
 
 /// A YAML scalar that is always read back as the same string.

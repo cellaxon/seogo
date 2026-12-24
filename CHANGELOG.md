@@ -47,8 +47,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 ### The wiki log says when and who
 
 - A new line in the wiki log has the time and the name of who wrote: `- 2026-01-02 08:19 update [Title](path) (who)`. The time
-  follows `settings.utc_offset_hours`; without a name there are no brackets. A line of a move has the name in the same place and no
-  longer the room (the audit log has it). Lines that are there stay as they are.
+  follows `settings.utc_offset_hours`. That is 0 (UTC) unless you set it: in Korea set 9. Without a name there are no
+  parentheses, and a name longer than 60 characters is cut. A line of a move has the name in the same place and no longer the
+  room; the audit log has it, and whole names. Lines that are there stay as they are. After a `seogo sync` the lines need not be
+  in order of time. The log is for people and its form can change; programs read the audit log.
 - `wiki_lint` does not take lines of the log for claims.
 
 ### Fixed
