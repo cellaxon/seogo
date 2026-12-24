@@ -180,6 +180,38 @@ fn a_choice_counts_when_the_clock_is_behind() {
     assert!(now().is_empty(), "{:?}", now());
 }
 
+/// One photo with a time far ahead does not take the others there.
+#[test]
+fn a_time_far_ahead_stays_with_its_file() {
+    let fx = photos();
+    let photo = |id: &str, at: &str| reg(id, at, &format!("media/{id}.png")).replace("portrait", "photo");
+    fx.write(REGISTRY, &(photo("r-1", "2099-01-01T10:00:00.000Z") + &photo("r-2", "2026-01-05T10:00:00.000Z")));
+    change(&fx, &["r-1".into(), "r-2".into()], json!({"scene": "sea"}), None).unwrap();
+    let last: Vec<Value> = fx.read(REGISTRY).lines().skip(2).map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!((&last[0]["id"], &last[0]["recorded"]), (&json!("r-1"), &json!("2099-01-01T10:00:00.001Z")), "{last:?}");
+    assert!(last[1]["id"] == "r-2" && last[1]["recorded"].as_str().unwrap() < "2099" && last[1]["date"].as_str().unwrap() < "2099", "{last:?}");
+}
+
+/// A list may write the names in other capitals than the disk: the write is
+/// still what its preview showed.
+#[cfg(windows)]
+#[test]
+fn a_list_with_other_capitals_is_written_as_it_was_shown() {
+    let fx = photos();
+    let catalog = "\n[[resources.catalogs]]\nname = \"old\"\nfile = \"list.json\"\nitems = \"photos[]\"\n\n[wiki]\n";
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("\n[wiki]\n", catalog, 1));
+    for i in 0..4 {
+        fx.write(&format!("media/{i}.png"), &i.to_string());
+    }
+    fx.write("list.json", &json!({"photos": (0..4).map(|i| json!({"path": format!("MEDIA/{i}.PNG")})).collect::<Vec<_>>()}).to_string());
+    for left in (0..4).rev() {
+        let run = |dry_run| served(|| many(&fx, Some("0001"), From::Catalog("old"), json!({}), Duration::ZERO, dry_run).unwrap());
+        let shown = run(true);
+        let v = run(false);
+        assert_eq!((&v["registered"], &v["left"], &v["first"]), (&json!(1), &json!(left), &shown["first"]), "{v}");
+    }
+}
+
 /// One that lost in a merge does not come back when the one after it goes.
 #[test]
 fn a_portrait_that_lost_does_not_come_back() {
