@@ -104,6 +104,7 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     }
     let mut attention = failed(root, &runs, now, within);
     attention.extend(look_at(&left, &git, now));
+    attention.extend(mirror(root));
     out["attention"] = json!(attention);
     out["repository"] = json!(repository);
     out["commits"] = json!(git.commits.take());
@@ -385,6 +386,7 @@ struct InGit {
 }
 
 struct Uncommitted {
+    kept_out: Vec<String>,
     /// With when seogo first wrote each of them.
     files: BTreeMap<String, Option<i64>>,
     writes: usize,
@@ -449,7 +451,7 @@ fn in_git(ws: &Workspace, entries: &[Value], from: i64, within: impl Fn(i64) -> 
             let writes = entries.iter().filter(|e| !own(e) && of(e)).count();
             let files: BTreeMap<_, _> = u.files.iter().map(|(p, t)| (p.clone(), secs(t))).collect();
             let oldest = files.values().flatten().min().copied();
-            out.uncommitted = Some(Uncommitted { files, writes, oldest });
+            out.uncommitted = Some(Uncommitted { files, kept_out: u.kept_out, writes, oldest });
         }
         Err(e) => {
             unknown.add("uncommitted", "error", e);
@@ -497,6 +499,7 @@ const WHY: &[(&str, &str)] = &[
     ("changed by someone else after seogo wrote it", "changed_after"),
     ("had uncommitted changes before seogo wrote it", "changed_before"),
     ("other content is staged for it in the index", "staged"),
+    (commit::KEPT_OUT, "kept_out"),
 ];
 
 /// A file of `.seogo/local`; null when there is none.
@@ -525,7 +528,7 @@ fn left_out(root: &Path, cfg: &Config, state: &Value, runs: &[Run], uncommitted:
     }
     for (path, s) in &commit::commit_skipped(root) {
         // someone may have committed it since
-        let now = uncommitted.is_none_or(|u| u.files.contains_key(path));
+        let now = uncommitted.is_none_or(|u| u.files.contains_key(path) || u.kept_out.contains(path));
         add(path, &s["why"], &s["first"], now);
     }
     let mut files: Vec<Value> = files.into_values().collect();
@@ -555,6 +558,19 @@ fn only_line_ends(root: &Path, path: &str, noted: &Value) -> bool {
     head.get(path).is_some_and(|(_, blob)| git::starts_with_head(root, path, &starts, &now, blob).unwrap_or(false))
 }
 
+/// What the last run of the mirror left undone.
+fn mirror(root: &Path) -> Vec<Value> {
+    let Some(last) = crate::setup::last_mirror(root) else { return Vec::new() };
+    let mut out = Vec::new();
+    if let Some(e) = last["error"].as_str() {
+        out.push(json!({"code": "mirror_failed", "count": last["left"].as_u64().unwrap_or(0).max(1), "time": last["time"], "detail": e}));
+    }
+    if last["differ"].as_u64().is_some_and(|n| n > 0) {
+        out.push(json!({"code": "mirror_differ", "count": last["differ"], "time": last["time"]}));
+    }
+    out
+}
+
 /// What a person should look at, besides the runs that failed. Each has a `count`.
 fn look_at(left: &[Value], git: &InGit, now: i64) -> Vec<Value> {
     let mut out = Vec::new();
@@ -565,9 +581,13 @@ fn look_at(left: &[Value], git: &InGit, now: i64) -> Vec<Value> {
             out.push(json!({"code": "skipped_suspect", "suspect": kind, "count": paths.len(), "paths": paths}));
         }
     }
-    let others: Vec<&Value> = left.iter().filter(|f| f["suspect"].is_null()).map(|f| &f["path"]).collect();
-    if !others.is_empty() {
-        out.push(json!({"code": "skipped", "count": others.len(), "paths": others}));
+    // left out on purpose, or because somebody else changed them
+    for code in ["skipped", "kept_out"] {
+        let these = left.iter().filter(|f| f["suspect"].is_null() && (f["why"] == "kept_out") == (code == "kept_out"));
+        let paths: Vec<&Value> = these.map(|f| &f["path"]).collect();
+        if !paths.is_empty() {
+            out.push(json!({"code": code, "count": paths.len(), "paths": paths}));
+        }
     }
     // those that are left out are named above
     let files = git.uncommitted.iter().flat_map(|u| &u.files).filter(|(p, _)| !left.iter().any(|f| f["path"] == p.as_str()));

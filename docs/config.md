@@ -800,7 +800,7 @@ names = { scene = "scenes" }
 | `mode` | string | `"link"` | `link` (register an existing workspace file) or `copy` (copy into `store`). |
 | `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
-| `local_only` | bool | `false` | Files may live outside git. (Parsed; currently informational.) |
+| `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. Without it nothing is looked at. It makes no rule: see below. |
 | `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
 | `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. A name cannot begin with `_`, and none that seogo writes itself (`id`, `path`, `kind`, `status` ...); what seogo adds later begins with `_`. |
 | `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
@@ -816,6 +816,20 @@ registers up to 500 files in one write and, when a server does it, reads for at 
 on with them. Left out, with the reason and their number in `skipped`: files that are registered or were archived, a second
 file with the same content, links, hidden files and protected paths. `dry_run` shows all this first.
 
+**In git or not.** A few portraits and references are small and belong in git (`local_only = false`). Thousands of photos do not
+(`local_only = true`): git keeps every version for ever, and every clone gets them all. What keeps them out is a rule for their folder in
+`.seogo/setup.toml`; a rule on the folder is one line in `.gitignore`, a rule on the `kind` is one for each photo.
+
+```toml
+[[resources.tracking]]
+path = "media/photos/**"
+store = "exclude"
+```
+
+Files that are not in git do not come to other PCs and are in no backup of the repository: use the [mirror](#seogosetuptoml)
+or a backup of your own. The mirror folder can be on another drive or a network share. A file that git has already stays there until
+a person takes it out with `git rm --cached`, and older commits keep it.
+
 When two PCs each chose a file of a `single` kind and are then merged, the one chosen last counts, and at the same time the
 one with the greater id. The others count as archived; `seogo check` names them until `resource_delete` writes it down.
 
@@ -826,10 +840,12 @@ mode = "copy"
 store = "{_path}/portrait/{file}"
 owner_types = ["person"]
 single = true
+local_only = false
 
 [[resources.kinds]]
 name = "photo"
 owner_types = ["person"]
+local_only = true
 fields = ["scene", "fullbody", "best"]
 owner_fields = ["name", "team"]
 ```
@@ -1076,7 +1092,7 @@ ignored yet; `seogo doctor` reports excluded files that are committed.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. |
+| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on; `seogo sync` then ends with exit code 1, and `seogo doctor` and `seogo summary` say so. |
 
 ---
 
