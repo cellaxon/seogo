@@ -511,9 +511,8 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
         Ok((out, left))
     })?;
     let mut v = accept::op(ws, || write_many(ws, m, &read, left, skipped.clone(), o))?;
-    let cfg = ws.config()?;
     let files: Vec<&str> = read.iter().map(|r| r.file.rel.as_str()).collect();
-    if let Some(note) = kind_of(&cfg, m.kind).ok().and_then(|(_, k)| crate::ingit::note(&ws.root, k, &files)) {
+    if let Some(note) = crate::ingit::note(ws, m.kind, &files) {
         v["git"] = json!(note);
     }
     Ok(v)

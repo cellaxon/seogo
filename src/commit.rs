@@ -33,6 +33,9 @@ pub(crate) const NOT_IN_PATHS: &str = "not in commit.paths";
 /// Why a file of a kind with `local_only = true` is left out.
 pub(crate) const KEPT_OUT: &str = "its kind stays out of git (local_only), and no rule excludes it";
 
+/// How many of these the answer of a commit names.
+const KEPT_OUT_NAMED: usize = 3;
+
 /// Names of the indexes seogo makes for its git commands, in `.seogo/local`.
 const OWN_INDEX: &str = "commit-index";
 /// How long one that a stopped seogo left is kept.
@@ -679,6 +682,8 @@ pub(crate) struct Uncommitted {
     /// Path -> when seogo first wrote it since the last commit (RFC 3339;
     /// None = not known).
     pub files: std::collections::BTreeMap<String, Option<String>>,
+    /// Changed as well, but they stay out of git: they wait for no commit.
+    pub kept_out: Vec<String>,
     /// Why there may be more files than that.
     pub note: Option<String>,
 }
@@ -700,7 +705,15 @@ pub(crate) fn uncommitted(ws: &Workspace) -> Result<Uncommitted, String> {
     };
     let noted = since.files;
     let candidates: Vec<String> = noted.keys().filter(|p| commits(ws, &cfg, p)).cloned().collect();
-    let changed = git_changed(&ws.root, &candidates)?;
+    let mut changed = git_changed(&ws.root, &candidates)?;
+    let kept_out = if changed.is_empty() { Default::default() } else { crate::ingit::kept_out(ws)? };
+    let mut kept: Vec<String> = changed.iter().filter(|p| kept_out.contains(*p)).cloned().collect();
+    if !kept.is_empty() {
+        let paths: Vec<&str> = kept.iter().map(String::as_str).collect();
+        let (index, head) = (index_blobs(&ws.root, &paths, &[])?, tree_blobs(&ws.root, "HEAD", &paths).unwrap_or_default());
+        kept.retain(|p| !index.contains_key(p) && !head.contains_key(p));
+        changed.retain(|p| !kept.contains(p));
+    }
     let mut out: std::collections::BTreeMap<String, Option<String>> =
         noted.into_iter().filter(|(p, _)| changed.contains(p)).map(|(p, n)| (p, n.first)).collect();
     // entries of a sqlite store, by the time in the entry itself
@@ -714,7 +727,7 @@ pub(crate) fn uncommitted(ws: &Workspace) -> Result<Uncommitted, String> {
             (p, when)
         }));
     }
-    Ok(Uncommitted { files: out, note })
+    Ok(Uncommitted { files: out, kept_out: kept, note })
 }
 
 /// Which files of the audit log a commit takes.
@@ -751,6 +764,17 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
             // already committed, reverted, or ignored by git: nothing to do
             continue;
         }
+        let in_index = |(index, head): &(_, _)| -> bool {
+            let has = |m: &std::collections::HashMap<String, Entry>| m.contains_key(path);
+            has(index) || has(head)
+        };
+        let hold = json!({"starts": starts, "before": starts.first(), "after": after, "gap": gap});
+        // (before it is read: they stay in the list as long as no rule excludes them)
+        if kept_out.contains(path) && !staged_before.as_ref().is_some_and(in_index) {
+            skipped.push(json!({"path": path, "why": KEPT_OUT}));
+            pending.insert(path.clone(), hold);
+            continue;
+        }
         let data = match std::fs::read(root.join(path)) {
             Ok(d) => Some(d),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -762,13 +786,7 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
             _ => Ok(false),
         };
         let between = Some("changed by someone else between two seogo writes");
-        let in_index = |(index, head): &(_, _)| -> bool {
-            let has = |m: &std::collections::HashMap<String, Entry>| m.contains_key(path);
-            has(index) || has(head)
-        };
-        let why = if kept_out.contains(path) && !staged_before.as_ref().is_some_and(in_index) {
-            Some(KEPT_OUT)
-        } else if *gap && !in_git {
+        let why = if *gap && !in_git {
             between
         } else if &now != after {
             if *gap { between } else { Some("changed by someone else after seogo wrote it") }
@@ -786,7 +804,7 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
             Some(w) => {
                 skipped.push(json!({"path": path, "why": w}));
                 // keep trying while the difference is still uncommitted
-                pending.insert(path.clone(), json!({"starts": starts, "before": starts.first(), "after": after, "gap": gap}));
+                pending.insert(path.clone(), hold);
             }
             None => include.push((path.clone(), data)),
         }
@@ -931,6 +949,19 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     }
     let include_paths: Vec<&String> = include.iter().map(|(p, _)| p).collect();
     let mut report = json!({"ok": true, "dry_run": dry_run, "files": include_paths, "skipped": skipped, "message": msg, "pushed": false});
+    // the same reason for all of them: a few names and how many more
+    let mut kept = 0;
+    let shown: Vec<&Value> = skipped
+        .iter()
+        .filter(|s| {
+            kept += usize::from(s["why"] == KEPT_OUT);
+            s["why"] != KEPT_OUT || kept <= KEPT_OUT_NAMED
+        })
+        .collect();
+    report["skipped"] = json!(shown);
+    if kept > KEPT_OUT_NAMED {
+        report["more_kept_out"] = json!(kept - KEPT_OUT_NAMED);
+    }
     if !notes.is_empty() {
         report["notes"] = json!(notes);
     }

@@ -385,6 +385,7 @@ struct InGit {
 }
 
 struct Uncommitted {
+    kept_out: Vec<String>,
     /// With when seogo first wrote each of them.
     files: BTreeMap<String, Option<i64>>,
     writes: usize,
@@ -449,7 +450,7 @@ fn in_git(ws: &Workspace, entries: &[Value], from: i64, within: impl Fn(i64) -> 
             let writes = entries.iter().filter(|e| !own(e) && of(e)).count();
             let files: BTreeMap<_, _> = u.files.iter().map(|(p, t)| (p.clone(), secs(t))).collect();
             let oldest = files.values().flatten().min().copied();
-            out.uncommitted = Some(Uncommitted { files, writes, oldest });
+            out.uncommitted = Some(Uncommitted { files, kept_out: u.kept_out, writes, oldest });
         }
         Err(e) => {
             unknown.add("uncommitted", "error", e);
@@ -526,7 +527,7 @@ fn left_out(root: &Path, cfg: &Config, state: &Value, runs: &[Run], uncommitted:
     }
     for (path, s) in &commit::commit_skipped(root) {
         // someone may have committed it since
-        let now = uncommitted.is_none_or(|u| u.files.contains_key(path));
+        let now = uncommitted.is_none_or(|u| u.files.contains_key(path) || u.kept_out.contains(path));
         add(path, &s["why"], &s["first"], now);
     }
     let mut files: Vec<Value> = files.into_values().collect();

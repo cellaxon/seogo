@@ -59,6 +59,13 @@ fn look<'a>(root: &Path, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>
             _ => {}
         }
     }
+    // git may have it with other capitals than the disk
+    if !w.open.is_empty() && cfg!(any(windows, target_os = "macos")) {
+        let all: HashSet<String> = git::git_names(root, &["ls-files", "-z"])?.iter().map(|p| p.to_lowercase()).collect();
+        let (tracked, open) = w.open.into_iter().partition(|p| all.contains(&p.to_lowercase()));
+        w.open = open;
+        w.tracked.extend::<Vec<&str>>(tracked);
+    }
     if !w.open.is_empty() {
         let kinds = files.iter().map(|(p, k)| (p.to_string(), k.name.clone())).collect();
         (w.waiting, w.open) = crate::setup::have_a_rule(root, kinds, w.open);
@@ -75,9 +82,12 @@ impl Wrong<'_> {
     fn texts(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(first) = self.open.first() {
-            let folder = first.rsplit_once('/').map_or("<folder>", |(dir, _)| dir);
+            let dir = |p: &'_ str| p.rsplit_once('/').map_or("<folder>", |(dir, _)| dir).to_string();
+            let folder = dir(first);
+            let folders = self.open.iter().map(|p| dir(p)).collect::<HashSet<_>>().len();
+            let lie = if folders > 1 { format!(" (in {folders} folders: a path like \"people/*/photos/**\" takes them all)") } else { String::new() };
             out.push(format!(
-                "{} file(s) with local_only = true are not excluded from git: {}. `seogo commit` leaves them out, `git add` would not. Add a rule to .seogo/setup.toml for their folder (or one above it that holds nothing else): [[resources.tracking]] path = \"{folder}/**\", store = \"exclude\"; then `seogo setup --apply`",
+                "{} file(s) with local_only = true are not excluded from git: {}{lie}. `seogo commit` leaves them out, `git add` would not. Add a rule to .seogo/setup.toml for their folder (or one above it that holds nothing else): [[resources.tracking]] path = \"{folder}/**\", store = \"exclude\"; then `seogo setup --apply`",
                 self.open.len(),
                 some(&self.open)
             ));
@@ -131,14 +141,16 @@ fn wanted<'a>(rc: &'a ResourcesConfig, kind: &str) -> Option<&'a ResourceKind> {
     rc.kinds.iter().find(|k| k.name == kind && k.local_only.is_some())
 }
 
-/// For the answer of a registration; None also when git cannot say it.
-pub(crate) fn note(root: &Path, kind: &ResourceKind, files: &[&str]) -> Option<String> {
-    kind.local_only?;
+/// For the answer of a registration, which is done: whatever cannot be found
+/// out here is only left out of the answer.
+pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String> {
+    let cfg = ws.config().ok()?;
+    let kind = wanted(cfg.resources.as_ref()?, kind)?;
     let files: Vec<(&str, &ResourceKind)> = files.iter().map(|p| (*p, kind)).collect();
     if files.is_empty() {
         return None;
     }
-    let texts = git::within(LIMIT, || look(root, &files)).ok()?.texts();
+    let texts = git::within(LIMIT, || look(&ws.root, &files)).ok()?.texts();
     (!texts.is_empty()).then(|| texts.join(". "))
 }
 

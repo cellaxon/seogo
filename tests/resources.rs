@@ -749,6 +749,14 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     let w = git_warnings(&fx);
     assert!(w.len() == 1 && w[0].contains("1 file(s) with local_only = true are not excluded from git: people/0001-ada/extra/one.png"), "{w:?}");
 
+    // doctor sees nothing that waits for a commit, and says what to do
+    let items = seogo::setup::doctor(&fx.ws)["items"].clone();
+    let detail = |name: &str| items.as_array().unwrap().iter().find(|i| i["check"] == name).map(|i| i["detail"].as_str().unwrap().to_string());
+    assert!(!detail("uncommitted").unwrap().contains("one.png"), "{items}");
+    assert!(detail("commit skipped").unwrap().contains("left no file out"), "{items}");
+    let kept = detail("kept out of git").unwrap();
+    assert!(kept.contains("Add a rule to .seogo/setup.toml") && kept.contains("local_only = false"), "{kept}");
+
     // the rule is written, but git does not have it: no second one is wanted
     for rule in ["path = \"people/0001-ada/extra/**\"", "kind = \"extra\""] {
         fx.write(".seogo/setup.toml", &format!("[[resources.tracking]]\n{rule}\nstore = \"exclude\"\n"));
@@ -767,6 +775,35 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     fx.write("inbox/two.png", "two");
     assert!(extra(&fx, "inbox/two.png")["git"].is_null());
     assert!(!git(&fx, &["ls-files"]).contains("/extra/"));
+}
+
+/// Many of them are named with a few and their number, and are not read.
+#[test]
+fn many_files_left_out_are_counted() {
+    let fx = in_git();
+    for i in 0..7 {
+        fx.write(&format!("inbox/{i}.png"), &i.to_string());
+        extra(&fx, &format!("inbox/{i}.png"));
+    }
+    // nothing asks what is in them any more
+    fx.write("people/0001-ada/extra/0.png", "changed by hand");
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert_eq!((c["skipped"].as_array().unwrap().len(), &c["more_kept_out"]), (3, &json!(4)), "{c}");
+    assert!(c["skipped"].as_array().unwrap().iter().all(|s| s["why"].as_str().unwrap().contains("local_only")), "{c}");
+    assert_eq!(write::commit_skipped(fx.root()).len(), 7);
+}
+
+/// On a disk that takes any case git may have other capitals.
+#[cfg(windows)]
+#[test]
+fn a_file_that_git_has_with_other_capitals_is_in_git() {
+    let fx = in_git();
+    fx.write("Media/A.PNG", "a");
+    git(&fx, &["add", "-A"]);
+    git(&fx, &["commit", "-qm", "photo"]);
+    std::fs::rename(fx.root().join("Media/A.PNG"), fx.root().join("Media/a.png")).unwrap();
+    let r = photo(&fx, "0001", "Media/a.png", json!({})).unwrap();
+    assert!(r["git"].as_str().unwrap().contains("in git already"), "{r}");
 }
 
 /// Someone who changes their mind gets the file into the next commit.
@@ -797,8 +834,12 @@ fn files_that_git_treats_otherwise_are_named() {
         let r = many(&fx, Some("0001"), From::Files("media/new"), json!({}), LONG, dry_run).unwrap();
         assert!(r["git"].as_str().unwrap().contains("2 file(s) with local_only = true are not excluded"), "{r}");
     }
+    // of several folders one path for all is better than one rule each
+    fx.write("media/more/c.png", "c");
+    photo(&fx, "0001", "media/more/c.png", json!({})).unwrap();
+    assert!(git_warnings(&fx).iter().any(|w| w.contains("(in 2 folders")), "{:?}", git_warnings(&fx));
     // belongs in git, but a rule catches it
-    fx.write(".gitignore", "/.seogo/local/\n/inbox/\n/media/new/**\nportrait/\n");
+    fx.write(".gitignore", "/.seogo/local/\n/inbox/\n/media/new/**\n/media/more/**\nportrait/\n");
     fx.write("inbox/face.png", "face");
     let r = portrait(&fx, "0001", "inbox/face.png");
     assert!(r["git"].as_str().unwrap().contains("local_only = false are excluded from git"), "{r}");

@@ -800,9 +800,7 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
     let mut v = accept::op(ws, || register(ws, a, fields, o))?;
     // without the lock: git may be busy
-    let cfg = ws.config()?;
-    let kind = cfg.resources.iter().flat_map(|r| &r.kinds).find(|k| k.name == a.kind);
-    if let Some(note) = v["path"].as_str().zip(kind).and_then(|(rel, k)| crate::ingit::note(&ws.root, k, &[rel])) {
+    if let Some(note) = v["path"].as_str().and_then(|rel| crate::ingit::note(ws, a.kind, &[rel])) {
         v["git"] = json!(note);
     }
     Ok(v)
