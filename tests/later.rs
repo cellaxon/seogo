@@ -259,11 +259,14 @@ fn stopping_a_server_without_its_log_does_not_hide_what_is_left() {
 #[test]
 fn a_server_that_does_not_listen_yet_was_not_told_to_stop() {
     let fx = early();
+    // the token file is there from an earlier start
+    drop(serve(&fx));
     let _lock = instance_lock(&fx);
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     std::fs::write(state_file(&fx, "json"), json!({"port": port}).to_string()).unwrap();
     let (code, v, err) = run(&fx, &["flush", "--stop"], "");
-    assert!(code == 1 && format!("{v} {err}").contains("Stop the server"), "{code} {v} {err}");
+    let said = format!("{v} {err}");
+    assert!(code == 1 && said.contains("Stop the server") && said.contains("it is starting or stopping"), "{code} {said}");
 }
 
 /// A command saves what a killed server left, longer than a new server waits: that
