@@ -242,8 +242,37 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Interactive seogo.toml generator.
-    Init,
+    /// Write seogo.toml for this folder. Asks what the options do not answer.
+    Init {
+        /// What this folder is.
+        #[arg(long, value_parser = ["notes", "personas", "wiki"])]
+        preset: Option<String>,
+        /// With personas: put in a first person and a first room.
+        #[arg(long, value_parser = ["yes", "no"])]
+        starter: Option<String>,
+        /// Language of the first person.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::languages()))]
+        lang: Option<String>,
+        /// Who may write: nobody, agents memories only, or everything.
+        #[arg(long, value_parser = ["read-only", "memory", "full"])]
+        access: Option<String>,
+        /// Asked something about themselves that is not written down, people decide and remember it, ask you, or say that they do
+        /// not know. For real people: unknown.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::PERSONAL))]
+        personal: Option<String>,
+        /// Rooms that may write, comma-separated ("" = none); each needs its token.
+        #[arg(long)]
+        rooms: Option<String>,
+        /// Ask the owner before deletes and full replaces.
+        #[arg(long, value_parser = ["yes", "no"])]
+        confirm: Option<String>,
+        /// Where memories are kept.
+        #[arg(long, value_parser = ["markdown", "sqlite"])]
+        memory: Option<String>,
+        /// Port of the HTTP server.
+        #[arg(long, value_parser = clap::value_parser!(u16))]
+        port: Option<u16>,
+    },
     /// Print the OS command for autostart at login.
     Service {
         #[arg(value_parser = ["install", "uninstall"])]
@@ -752,8 +781,9 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
-        Cmd::Init => {
-            server::init_interactive(&root_of(&ws_arg))?;
+        Cmd::Init { preset, starter, lang, access, personal, rooms, confirm, memory, port } => {
+            let port = port.map(|p| p.to_string());
+            server::init_interactive(&root_of(&ws_arg), &server::InitOptions { preset, starter, lang, access, personal, rooms, confirm, memory, port })?;
             Ok(0)
         }
         Cmd::Service { action } => {

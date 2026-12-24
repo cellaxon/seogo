@@ -630,6 +630,10 @@ fn cli_refuses_unknown_options_and_calls_tools() {
 #[test]
 fn design_tool_table_matches_the_server() {
     let fx = common::fixture();
+    // a tool that no room may use is not listed
+    let config = fx.read("seogo.toml").replace("\"resource\", \"wiki\"]", "\"resource\", \"wiki\", \"workspace\"]");
+    assert!(config.contains("\"workspace\""));
+    fx.write("seogo.toml", &config);
     let mut s = Stdio1::start(&fx);
     let mut have: Vec<String> = tool_list(&mut s).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     have.sort();

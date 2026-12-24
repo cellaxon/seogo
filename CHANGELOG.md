@@ -4,6 +4,22 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### A first person
+
+- `seogo init` puts a first person (Seorangi, a librarian cat), a first room and a few rules into a folder that has no people,
+  in English or Korean, when you want them. New people and rooms can then be made with the write tools. In an empty folder
+  `personas` is now the proposed answer to "What is this folder?".
+- The questions of `seogo init` can be answered with options (`--preset`, `--starter`, `--lang`, `--access`, `--personal`, `--rooms`,
+  `--confirm`, `--memory`, `--port`). A script that pipes answers into `seogo init` for `personas` meets new questions, the
+  language, the first person and personal details: use the options instead. An unknown layout or memory backend is now an error.
+- `seogo init` asks what people do when they are asked something about themselves that is not written down: decide and remember
+  it, ask you, or say that they do not know. The answer is a rule for every room (`rules/personal`). See
+  [config.md](docs/config.md#persona).
+- `seogo init` asks again after a wrong answer, writes the time zone of the PC into `utc_offset_hours` (it was 0), and with
+  `--rooms` lets the first room write too.
+- Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
+- `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
+
 ### Memories without an owner
 
 - `seogo check`, `workspace_check` and `seogo doctor` warn about active memories whose owner is not there any more, e.g. because
@@ -48,8 +64,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 ### Setting up in a conversation
 
 - New tool `workspace_guide` and command `seogo guide`: the steps an agent follows to set the workspace up together with the
-  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
-  `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
+  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `about`,
+  `daily`, `where`, `check`, `connect`, `person`, `room`, `members`, `rules`, `memory`, `personal`, `keeper`, `care`, `nightly`
+  and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
 
 ### A world that everybody shares
 
@@ -89,6 +106,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `[persona] keeper` names the person who answers questions about the workspace and changes it for the user. The card of the
   rooms with `keeper = true` in their case says who it is. `seogo doctor` says when the person is missing, resting or gone;
   the one who leads the room does it until then. See [config.md](docs/config.md#the-keeper).
+- New tool `workspace_keeper` hands the job over. It is the only tool that writes `seogo.toml`, and only this value. It needs a
+  role with the new group `workspace`; without one it is not listed. The keeper cannot be ended before somebody took over.
 
 ### A room says who leads it and which rules it follows
 

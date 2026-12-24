@@ -249,7 +249,7 @@ then fill a new one from the export folder. So run `seogo sync` on them first.
 
 `[commit] paths` does not have to list the export folder: it is committed anyway, and the commit
 answer (`memory_export.auto_included`), the sync answer (`notes`) and `seogo doctor` say so. The
-list still holds for every other file. To keep memory out of git, ignore the folder in `.gitignore`
+list still holds for every other file but `seogo.toml` after `workspace_keeper` (`auto_included`, `notes`). To keep memory out of git, ignore the folder in `.gitignore`
 (`/memory-export/`): seogo never adds ignored files. A clone then has no memory. Files that are
 already committed stay in git (and keep being updated) until `git rm -r --cached memory-export`, and
 stay in its history after that.
@@ -685,6 +685,7 @@ or writes the connection's room may not do, are not listed.
 | `node_update` | `id, type?, fields?, docs?, replace?` | changed files, resolved target | yes |
 | `node_end` | `id, type?, reason, purge?` | archived (default) or purged | yes |
 | `node_restore` | `id, type?, fields?` | reopened | yes |
+| `workspace_keeper` | `id` | another keeper (`[persona] keeper`) | yes |
 | `node_suspend` | `id, type?, reason?` | dormant | yes |
 | `node_resume` | `id, type?, reason?` | active again | yes |
 | `resource_register` | `id (owner), kind, path or source, text? (description)` | metadata | yes |

@@ -1,0 +1,190 @@
+# ---------------------------------------------------------------- people
+
+# A person is a line in people.jsonl (name, role, rooms) and a folder with two texts:
+# PROFILE.md: only what every answer needs, short (voice, character, what never to do).
+# NOTES.md: everything else; agents read it when an answer needs it.
+[[types]]
+name = "person"
+label = "{emoji} [{role}] {name}"
+aliases = ["name", "aliases", "folder"]
+require_all_sources = true
+default_docs = ["PROFILE.md"]
+
+[[types.sources]]
+kind = "events"
+path = "people.jsonl"
+key = "id"
+order = "date"
+no_future = true
+event_id = "event"
+recorded = "recorded"
+create = ["join"]
+update = ["change"]
+end = ["leave"]
+reopen = ["return"]
+suspend = ["pause"]
+resume = ["resume"]
+ended_value = "left"
+exclude_fields = ["reason"]
+
+[types.sources.write]
+create = "join"
+update = "change"
+end = "leave"
+reopen = "return"
+suspend = "pause"
+resume = "resume"
+id_width = 4
+folder_field = "folder"
+folder = "{id}-{slug}"
+folder_root = "people"
+required = ["name", "emoji", "role", "slug"]
+
+[types.sources.write.fields]
+name = { max_len = 80 }
+emoji = { max_len = 16 }
+role = { max_len = 80 }
+team = { max_len = 80 }
+aliases = { list = true, max_len = 80 }
+# the rooms this person is in, by id
+rooms = { list = true, pattern = '^\d{2}$' }
+
+[[types.sources]]
+kind = "dirs"
+pattern = "people/[0-9]*-*"
+id = { from = "name", pattern = '^(\d{4})-' }
+docs = ["PROFILE.md", "NOTES.md"]
+# one line each, to choose who speaks
+[[types.sources.extract]]
+field = "language"
+doc = "PROFILE.md"
+pattern = '^- @LANGUAGE@:[ \t]*(\S.*)$'
+[[types.sources.extract]]
+field = "voice"
+doc = "PROFILE.md"
+pattern = '^- @VOICE@:[ \t]*(\S.*)$'
+
+# Agents answer as these people. `enabled = false` turns that off.
+# `keeper`: who answers questions about this folder and changes it for you. Hand it over with
+# the tool workspace_keeper, or write another id here.
+[persona]
+types = ["person"]
+keeper = "0001"
+
+# ---------------------------------------------------------------- rooms
+
+# `first`: who answers when a message calls nobody. `rules`: the rules this room follows
+# besides those of every room.
+[[types]]
+name = "room"
+label = "{name}"
+aliases = ["name", "folder"]
+require_all_sources = true
+default_docs = ["ROOM.md"]
+
+[[types.sources]]
+kind = "events"
+path = "rooms.jsonl"
+key = "id"
+order = "date"
+no_future = true
+event_id = "event"
+recorded = "recorded"
+create = ["open"]
+update = ["change"]
+end = ["close"]
+reopen = ["reopen"]
+ended_value = "closed"
+exclude_fields = ["reason"]
+
+[types.sources.write]
+create = "open"
+update = "change"
+end = "close"
+reopen = "reopen"
+id_width = 2
+folder_field = "folder"
+folder = "{id}-{slug}"
+folder_root = "rooms"
+required = ["name", "purpose", "slug"]
+
+[types.sources.write.fields]
+name = { max_len = 80 }
+purpose = { max_len = 200 }
+first = { list = true, pattern = '^\d{4}$' }
+rules = { list = true, pattern = '^[a-z0-9-]+$' }
+# the room where you ask about this folder: its card says who the keeper is
+desk = { type = "bool" }
+
+[[types.sources]]
+kind = "dirs"
+pattern = "rooms/[0-9]*-*"
+id = { from = "name", pattern = '^(\d{2})-' }
+docs = ["ROOM.md"]
+
+[[relations]]
+kind = "field"
+name = "in_room"
+from = "person"
+to = "room"
+field = "rooms"
+from_where = { field = "status", eq = "active" }
+
+# ---------------------------------------------------------------- rules
+
+# One folder each. `common` and `personal` are for every room (`rules` of the bundle "session"), the
+# others for the rooms that name them. `personal`: what people do when they are asked something about
+# themselves that is not written down.
+[[types]]
+name = "rule"
+label = "{heading}"
+aliases = ["heading"]
+default_docs = ["RULE.md"]
+[[types.sources]]
+kind = "dirs"
+pattern = "rules/*"
+docs = ["RULE.md"]
+[[types.sources.extract]]
+field = "heading"
+doc = "RULE.md"
+pattern = '^## (.+)$'
+
+# ---------------------------------------------------------------- bundles
+
+# What an agent gets to prepare a room: context_bundle(name="session", id=<room>).
+[[bundles]]
+name = "session"
+description = "The rules of a room, the room and its people"
+target = "room"
+wrap = "room"
+# the rooms with `desk`: the card says who the keeper is
+[[bundles.cases]]
+when = { field = "desk", eq = true }
+keeper = true
+rules = ["common", "personal"]
+rules_from = "rules"
+[[bundles.cases]]
+rules = ["common", "personal"]
+rules_from = "rules"
+
+[[bundles]]
+name = "room"
+description = "The room and its people, without the rules"
+target = "room"
+warn_member_bytes = 4000
+[[bundles.cases]]
+members = ["<-in_room"]
+target_doc = "ROOM.md"
+docs = ["PROFILE.md"]
+docs_on_demand = [{ name = "NOTES.md", about = "@NOTES@" }]
+lead_from = "first"
+item_heading = "# {emoji} [{role}] {name}"
+require_docs = true
+memories = true
+
+# ---------------------------------------------------------------- pictures
+
+[resources]
+registry = "resources.jsonl"
+kinds = [{ name = "avatar", mode = "link", owner_types = ["person"] }]
+
