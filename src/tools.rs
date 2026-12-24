@@ -800,6 +800,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             Ok(_) => {}
             Err(e) => errors.push(e),
         }
+        warnings.extend(crate::calllog::phase("check.git_resources", || crate::ingit::problems(&s, &ws.root)));
     }
     if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() || !s.cfg.hooks.on_conflict.is_empty() {
         warnings.push(format!(

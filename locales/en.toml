@@ -24,6 +24,9 @@ kept_aside = "Answered writes that are not in the files, because someone else ch
 suspect_generated = "Left out of the commits, probably by mistake: {paths}. seogo writes this file itself. Look at its changes."
 suspect_line_ends = "Left out of the commits, probably by mistake: {paths}. Only the line ends differ from what seogo wrote."
 skipped = "Files left out of the commits, because they were changed outside seogo: {n}."
+kept_out = "Files that are not to go into git, but no rule excludes them: {n}. They are not committed; `seogo check` names the rule that is missing."
+mirror_failed = "The mirror of the files that are not in git is not complete, last run {time}: {detail}. Commits and pushes are not affected; `seogo mirror` runs it again and names the files."
+mirror_differ = "Files that differ here and in the mirror: {n}. None is overwritten; `seogo mirror` names them."
 not_committed = "Files waiting for a commit for more than a day: {n}, the oldest since {time}."
 not_pushed = "Commits that are only on this PC: {n}."
 no_upstream = "Nothing is pushed: there is a remote, but this branch is not connected to it. Tell the person who looks after git."
@@ -90,6 +93,7 @@ changed_between = "someone else changed it between two writes of seogo"
 changed_after = "someone else changed it after seogo wrote it"
 changed_before = "it had uncommitted changes before seogo wrote it"
 staged = "other content is staged for it"
+kept_out = "its kind stays out of git, but .gitignore has no rule for it"
 
 [code]
 conflict = "changed meanwhile"

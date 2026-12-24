@@ -96,7 +96,9 @@ pub(crate) fn settled(ws: &Workspace, path: &str) -> String {
         && let (Ok(p), Ok(root)) = (p.canonicalize(), ws.root.canonicalize())
         && let Ok(real) = p.strip_prefix(&root)
     {
-        return real.to_string_lossy().replace('\\', "/");
+        let real = real.to_string_lossy().replace('\\', "/");
+        // macOS may keep accents and Hangul in parts; git gives other PCs whole letters
+        return if cfg!(target_os = "macos") { nfc(&real).into_owned() } else { real };
     }
     rel
 }
@@ -467,6 +469,13 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
         let mut found = find(ws, &s, kind, m, &protected, &mut skipped)?;
         found.retain(|f| not_known(&known, &f.rel, &mut skipped));
         let over = || stop.is_some_and(|stop| std::time::Instant::now() >= stop);
+        // what was read is known by the name on the disk
+        for f in &mut found {
+            if over() {
+                break;
+            }
+            f.rel = settled(ws, &f.rel);
+        }
         // first those that were read before, and last those that may turn out to
         // be there already, so that every call gets on
         let sizes: HashSet<String> = s.graph.of_type(&rc.node_type).map(|(_, n)| n.get_str("bytes")).collect();
@@ -486,6 +495,7 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
         let mut left = found.len();
         let mut begun = false;
         for mut file in found {
+            file.rel = settled(ws, &file.rel);
             let before = read_before(&ws.root.join(&file.rel));
             // a preview read these: the write after it is of the same files, and
             // does not go on to others. Reads at least one, so that every call gets on
@@ -494,7 +504,6 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
                 break;
             }
             left -= 1;
-            file.rel = settled(ws, &file.rel);
             if !not_known(&known, &file.rel, &mut skipped) || !seen.insert(nfc(&file.rel).into_owned()) {
                 continue;
             }
@@ -515,7 +524,12 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
         }
         Ok((out, left))
     })?;
-    accept::op_on_all(ws, || write_many(ws, m, &read, left, skipped.clone(), o))
+    let mut v = accept::op_on_all(ws, || write_many(ws, m, &read, left, skipped.clone(), o))?;
+    let files: Vec<&str> = read.iter().map(|r| r.file.rel.as_str()).collect();
+    if let Some(note) = crate::ingit::note(ws, m.kind, &files) {
+        v["git"] = json!(note);
+    }
+    Ok(v)
 }
 
 const SAME: &str = "a file with the same content is registered already";

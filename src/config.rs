@@ -259,9 +259,10 @@ pub struct ResourceKind {
     pub store: Option<String>,
     #[serde(default)]
     pub owner_types: Vec<String>,
-    /// Files may live outside git (reported as missing on other machines).
+    /// true: the files stay out of git; false: they belong in it; None: nobody
+    /// said ([`crate::ingit`] tells when git does something else).
     #[serde(default)]
-    pub local_only: bool,
+    pub local_only: Option<bool>,
     /// An owner has one of these at a time, e.g. a portrait: a new one archives
     /// the one before.
     #[serde(default)]

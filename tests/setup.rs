@@ -315,6 +315,230 @@ fn mirror_copies_excluded_files_both_ways_and_never_overwrites() {
     assert!(!mirror.join("media/keep/c.jpg").exists() && !mirror.join("media/notes.md").exists(), "only excluded files");
 }
 
+/// `seogo mirror` with a config folder of its own, which names this mirror.
+fn mirrored(fx: &common::Fx, mirror: &Path, args: &[&str]) -> serde_json::Value {
+    let cfgdir = fx.dir.path().join("cfg");
+    let seogo = |args: &[&str]| {
+        let mut all = vec!["--workspace", fx.root().to_str().unwrap()];
+        all.extend_from_slice(args);
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&all).env("SEOGO_CONFIG_DIR", &cfgdir).output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))
+    };
+    let local = std::path::PathBuf::from(seogo(&["check"])["local_config"].as_str().unwrap());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", mirror.to_string_lossy().replace('\\', "/"))).unwrap();
+    seogo(&[&["mirror"], args].concat())
+}
+
+/// Thousands of photos are not read in every sync: the same size and time are
+/// enough, and what was compared once is remembered.
+#[test]
+fn mirror_reads_only_what_may_have_changed() {
+    use std::time::{Duration, SystemTime};
+    let fx = common::fixture();
+    with_setup(&fx, "[resources.mirror]\nenabled = true\n");
+    let mirror = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&mirror).unwrap();
+    let run = |compare: bool| {
+        let v = mirrored(&fx, &mirror, if compare { &["--compare"][..] } else { &[] });
+        (v["to_mirror"].as_array().unwrap().len(), v["compared"].as_u64().unwrap(), v["differ"].clone())
+    };
+    let none = serde_json::json!([]);
+    let base = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_001);
+    let time = |p: &Path, t: SystemTime| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+    let (here, there) = (fx.root().join("media/a.jpg"), mirror.join("media/a.jpg"));
+    time(&here, base);
+    assert_eq!(run(false), (4, 0, none.clone()));
+    let kept = std::fs::metadata(&there).unwrap().modified().unwrap();
+    assert_eq!(kept, base, "a copy has the time of its file");
+    assert_eq!(run(false), (0, 0, none.clone()));
+    // a place with times in steps of two seconds, seen for the first time
+    let forget = || std::fs::remove_file(fx.root().join(".seogo/local/mirror-seen.json")).unwrap();
+    time(&there, base + Duration::from_secs(1));
+    forget();
+    assert_eq!(run(false), (0, 0, none.clone()));
+    // one that gives files a time of its own: compared once, then remembered
+    time(&there, base + Duration::from_secs(5_000_000));
+    assert_eq!(run(false), (0, 1, none.clone()));
+    assert_eq!(run(false), (0, 0, none.clone()));
+    // touched here again: compared again
+    time(&here, base + Duration::from_secs(60));
+    assert_eq!(run(false), (0, 1, none.clone()));
+    // other content of the same size: read, named every time, never overwritten
+    std::fs::write(&there, "other").unwrap();
+    time(&there, base + Duration::from_secs(7_000_000));
+    let differ = serde_json::json!(["media/a.jpg"]);
+    assert_eq!(run(false), (0, 1, differ.clone()));
+    assert_eq!(run(false), (0, 0, differ.clone()), "known, not read again");
+    // of another size: known without reading
+    std::fs::write(&there, "longer than before").unwrap();
+    assert_eq!(run(false), (0, 0, differ.clone()));
+    // changed after that: read, although the time says that it is the same
+    std::fs::write(&there, "other").unwrap();
+    time(&there, base + Duration::from_secs(60));
+    assert_eq!(run(false), (0, 1, differ.clone()));
+    // a copy that lost its content and kept size and time is found only by
+    // reading all, and named from then on
+    std::fs::write(&there, "photo").unwrap();
+    time(&there, base + Duration::from_secs(61));
+    assert_eq!(run(false), (0, 1, none.clone()));
+    std::fs::write(&there, "other").unwrap();
+    time(&there, base + Duration::from_secs(61));
+    assert_eq!(run(false), (0, 0, none.clone()));
+    assert_eq!(run(true), (0, 4, differ.clone()));
+    assert_eq!(run(false), (0, 0, differ));
+    // somebody put it right
+    std::fs::write(&there, "photo").unwrap();
+    assert_eq!(run(false), (0, 1, none));
+    std::fs::write(&there, "other").unwrap();
+    assert_eq!((fx.read("media/a.jpg"), std::fs::read_to_string(&there).unwrap()), ("photo".into(), "other".into()));
+}
+
+/// A workspace whose photos are all excluded, and its mirror.
+fn with_photos() -> (common::Fx, setup::Setup, std::path::PathBuf) {
+    let fx = common::fixture();
+    fx.write(
+        ".seogo/setup.toml",
+        "schema_version = 1\n[[resources.tracking]]\npath = \"photos/**\"\nstore = \"exclude\"\n[resources.mirror]\nenabled = true\n",
+    );
+    let nas = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&nas).unwrap();
+    let s = setup::load(fx.root()).unwrap().unwrap();
+    (fx, s, nas)
+}
+
+/// For a file that is not in git the mirror may have the only copy: one that
+/// was changed during the copy is not taken for a copy of what it is now.
+#[test]
+fn a_file_changed_while_it_is_copied_is_copied_again() {
+    use seogo::txn::fault;
+    let (fx, s, nas) = with_photos();
+    let run = || setup::mirror_in(&fx.ws, &s, &nas, false, false).unwrap();
+    let (here, there) = (fx.root().join("photos/a.jpg"), nas.join("photos/a.jpg"));
+    fx.write("photos/a.jpg", "before");
+    fx.write("photos/b.jpg", "b");
+    // the same size: only the time tells
+    let file = here.clone();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_millis(500);
+    fault::on("mirror_copied", move || {
+        std::fs::write(&file, "after!").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+    });
+    let v = run();
+    assert_eq!((&v["to_mirror"], &v["left_count"]), (&serde_json::json!(["photos/b.jpg"]), &serde_json::json!(1)), "{v}");
+    assert!(v["left"][0]["why"].as_str().unwrap().contains("changed while") && v["error"].as_str().unwrap().contains("1 file(s)"), "{v}");
+    assert!(!there.exists() && std::fs::read_dir(nas.join("photos")).unwrap().count() == 1);
+    let v = run();
+    assert_eq!((&v["to_mirror"], v.get("left")), (&serde_json::json!(["photos/a.jpg"]), None), "{v}");
+    assert_eq!(std::fs::read_to_string(&there).unwrap(), "after!");
+    // changed right after the copy: read, however near the times are
+    std::fs::write(&here, "newer!").unwrap();
+    std::fs::File::options().write(true).open(&here).unwrap().set_modified(later + std::time::Duration::from_millis(500)).unwrap();
+    assert_eq!(run()["differ"], serde_json::json!(["photos/a.jpg"]));
+}
+
+/// What a copy left behind that was cut off is no photo.
+#[test]
+fn half_copies_do_not_travel() {
+    let (fx, s, nas) = with_photos();
+    std::fs::create_dir_all(nas.join("photos")).unwrap();
+    for name in [".a.jpg.seogo-tmp", ".a.jpg.0011aabb.seogo-tmp"] {
+        std::fs::write(nas.join("photos").join(name), "half").unwrap();
+        fx.write(&format!("photos/{}", name.replace("a.jpg", "b.jpg")), "half");
+    }
+    let v = setup::mirror_in(&fx.ws, &s, &nas, false, false).unwrap();
+    assert_eq!((&v["to_mirror"], &v["from_mirror"]), (&serde_json::json!([]), &serde_json::json!([])), "{v}");
+}
+
+/// Copies that were cut off do not pile up. Another PC may be writing one
+/// right now, so only those go that this PC has known for a day and that have
+/// not grown, and only names that seogo makes.
+#[test]
+fn half_copies_go_after_a_day() {
+    let (fx, s, nas) = with_photos();
+    fx.write("photos/a.jpg", "a");
+    std::fs::create_dir_all(nas.join("photos")).unwrap();
+    let ours = "photos/.a.jpg.0011aabb.seogo-tmp";
+    let grows = "photos/.b.jpg.0011aabb.seogo-tmp";
+    let others = ["photos/.a.jpg.seogo-tmp", "photos/.c.jpg.0011AABB.seogo-tmp", "photos/a.jpg.0011aabb.seogo-tmp.txt"];
+    for name in [&[ours, grows], &others[..]].concat() {
+        std::fs::write(nas.join(name), "half").unwrap();
+    }
+    fx.write(ours, "half");
+    let run = |dry| setup::mirror_in(&fx.ws, &s, &nas, dry, false).unwrap();
+    for _ in 0..2 {
+        assert!(run(false)["half_copies_deleted"].is_null());
+    }
+    let seen = fx.root().join(".seogo/local/mirror-seen.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&seen).unwrap()).unwrap();
+    let half = v["half"].as_object_mut().unwrap();
+    assert_eq!(half.len(), 3, "{half:?}");
+    for first in half.values_mut() {
+        first[0] = serde_json::json!(first[0].as_i64().unwrap() - 86_400);
+    }
+    std::fs::write(&seen, v.to_string()).unwrap();
+    std::fs::write(nas.join(grows), "more than half").unwrap();
+    assert!(run(true)["half_copies_deleted"].is_null() && nas.join(ours).exists());
+    assert_eq!(run(false)["half_copies_deleted"], 2);
+    assert!(!nas.join(ours).exists() && !fx.root().join(ours).exists());
+    for name in [&[grows], &others[..]].concat() {
+        assert!(nas.join(name).exists(), "{name}");
+    }
+}
+
+/// A photo without the right to write has a copy as well.
+#[test]
+fn a_read_only_file_is_copied() {
+    let (fx, s, nas) = with_photos();
+    fx.write("photos/a.jpg", "a");
+    let file = fx.root().join("photos/a.jpg");
+    let before = std::fs::metadata(&file).unwrap().permissions();
+    let mut mode = before.clone();
+    mode.set_readonly(true);
+    std::fs::set_permissions(&file, mode.clone()).unwrap();
+    let v = setup::mirror_in(&fx.ws, &s, &nas, false, false).unwrap();
+    assert_eq!((&v["to_mirror"], v.get("error")), (&serde_json::json!(["photos/a.jpg"]), None), "{v}");
+    let there = nas.join("photos/a.jpg");
+    assert!(std::fs::metadata(&there).unwrap().permissions().readonly());
+    // (so that the folders of the test can be deleted)
+    for p in [file, there] {
+        std::fs::set_permissions(p, before.clone()).unwrap();
+    }
+}
+
+/// A file another program has open holds up only itself, and what was read of
+/// the others stays known.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_read_is_left_and_the_others_go_on() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (fx, s, nas) = with_photos();
+    std::fs::create_dir_all(nas.join("photos")).unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    for i in 0..6 {
+        fx.write(&format!("photos/{i}.jpg"), &i.to_string());
+        if i < 4 {
+            let there = nas.join(format!("photos/{i}.jpg"));
+            std::fs::write(&there, i.to_string()).unwrap();
+            std::fs::File::options().write(true).open(there).unwrap().set_modified(old).unwrap();
+        }
+    }
+    let run = || setup::mirror_in(&fx.ws, &s, &nas, false, false).unwrap();
+    let hold = |i: usize| std::fs::OpenOptions::new().read(true).share_mode(0).open(fx.root().join(format!("photos/{i}.jpg"))).unwrap();
+    let held = [hold(0), hold(4)];
+    let v = run();
+    assert_eq!(
+        (&v["to_mirror"], &v["compared"], &v["left_count"]),
+        (&serde_json::json!(["photos/5.jpg"]), &serde_json::json!(3), &serde_json::json!(2)),
+        "{v}"
+    );
+    assert_eq!((&v["left"][0]["path"], &v["left"][1]["path"]), (&serde_json::json!("photos/0.jpg"), &serde_json::json!("photos/4.jpg")), "{v}");
+    assert_eq!(run()["compared"], 0);
+    drop(held);
+    let v = run();
+    assert_eq!((&v["to_mirror"], &v["compared"], v.get("error")), (&serde_json::json!(["photos/4.jpg"]), &serde_json::json!(1), None), "{v}");
+}
+
 /// `--plan`: an agent shows the plan in a chat and carries out exactly that one.
 #[test]
 fn a_plan_is_carried_out_by_its_code_only_while_it_is_the_same() {

@@ -2,7 +2,7 @@
 
 Times are UTC+9. Only what was written on this PC is counted.
 
-**To look at: 7**
+**To look at: 10**
 
 There may be more. Not known: memory, failed commits and syncs.
 
@@ -11,6 +11,9 @@ There may be more. Not known: memory, failed commits and syncs.
 - Answered writes that are not in the files, because someone else changed the same lines: 1. Their text is kept. `seogo call write_resolve` shows and settles them.
 - Left out of the commits, probably by mistake: `wiki/log.md`. seogo writes this file itself. Look at its changes.
 - Files left out of the commits, because they were changed outside seogo: 1.
+- Files that are not to go into git, but no rule excludes them: 3. They are not committed; `seogo check` names the rule that is missing.
+- The mirror of the files that are not in git is not complete, last run 01-05 23:50: `1 file(s) were left`. Commits and pushes are not affected; `seogo mirror` runs it again and names the files.
+- Files that differ here and in the mirror: 2. None is overwritten; `seogo mirror` names them.
 - Files waiting for a commit for more than a day: 21, the oldest since 01-04 12:00.
 - Commits that are only on this PC: 7.
 

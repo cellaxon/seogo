@@ -44,7 +44,13 @@ fn repository() -> (common::Fx, tempfile::TempDir) {
 
 /// Writes that a process answered before it was gone.
 fn answered(fx: &common::Fx, paths: &[&str]) -> Arc<Saver> {
-    let ws = Arc::new(seogo::store::Workspace::open(fx.root(), None).unwrap());
+    let s = answered_in(fx.root(), paths);
+    assert_eq!(accept_place::mark(fx.root()).unwrap().is_some(), !paths.is_empty());
+    s
+}
+
+fn answered_in(root: &Path, paths: &[&str]) -> Arc<Saver> {
+    let ws = Arc::new(seogo::store::Workspace::open(root, None).unwrap());
     let s = Saver::start(&ws, Settings { quiet: LONG, max_delay: LONG, dir: None }, true).unwrap();
     for p in paths {
         let w = Accept {
@@ -64,7 +70,6 @@ fn answered(fx: &common::Fx, paths: &[&str]) -> Arc<Saver> {
         s.accept(s.number(), w).unwrap();
     }
     s.stop(&ws, Duration::ZERO);
-    assert_eq!(accept_place::mark(fx.root()).unwrap().is_some(), !paths.is_empty());
     s
 }
 
@@ -93,6 +98,49 @@ fn commit_and_sync_save_first_what_a_stopped_server_answered() {
     let (code, r, err) = run(&fx, &["sync", "--push", "--yes"], "");
     assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r} {err}");
     assert!(git(far.path(), &["ls-tree", "-r", "--name-only", "main"]).contains(OTHER));
+}
+
+/// The mirror runs last in a sync. What was answered since the commit is saved
+/// before it: it would bring back an older file of that name. What cannot be saved
+/// is in the report, and the mirror waits for the next run.
+#[test]
+fn the_mirror_of_a_sync_comes_after_every_answered_write() {
+    let (fx, _far) = repository();
+    fx.write(
+        ".seogo/setup.toml",
+        "schema_version = 1\n[[resources.tracking]]\npath = \"photos/**\"\nstore = \"exclude\"\n[resources.mirror]\nenabled = true\n",
+    );
+    fx.write(".gitignore", "/.seogo/local/\n/photos/\n");
+    git(fx.root(), &["add", "-A"]);
+    git(fx.root(), &["commit", "-q", "-m", "photos"]);
+    let nas = fx.dir.path().join("nas");
+    std::fs::create_dir_all(nas.join("photos")).unwrap();
+    std::fs::write(nas.join("photos/a.txt"), "an older one").unwrap();
+    let local = seogo::local::path(fx.root());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", nas.to_string_lossy().replace('\\', "/"))).unwrap();
+    let sync = |paths: &'static [&'static str]| {
+        let root = fx.root().to_path_buf();
+        seogo::txn::fault::on("sync_mirror", move || drop(answered_in(&root, paths)));
+        let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+        seogo::sync::sync(&ws, false).unwrap()
+    };
+    let r = sync(&["photos/a.txt", "photos/b.txt"]);
+    let m = &r["mirror"];
+    assert!(r["ok"] == true && m["error"].is_null() && !marked(&fx), "{r}");
+    assert_eq!((&m["to_mirror"], &m["from_mirror"], &m["differ"]), (&json!(["photos/b.txt"]), &json!([]), &json!(["photos/a.txt"])), "{r}");
+    assert_eq!(fx.read("photos/a.txt"), "# photos/a.txt\n");
+
+    // a folder is where one should go
+    std::fs::create_dir_all(fx.root().join("photos/c.txt/x")).unwrap();
+    std::fs::write(nas.join("photos/d.txt"), "from another PC").unwrap();
+    let r = sync(&["photos/c.txt"]);
+    assert!(r["ok"] == true && r["mirror"]["error"].as_str().unwrap().contains("not in the files yet"), "{r}");
+    assert!(r["warnings"].to_string().contains("the mirror is not complete") && !there(&fx, "photos/d.txt"), "{r}");
+    std::fs::remove_dir_all(fx.root().join("photos/c.txt")).unwrap();
+    let r = sync(&[]);
+    assert!(r["mirror"]["error"].is_null() && there(&fx, "photos/c.txt") && there(&fx, "photos/d.txt"), "{r}");
+    assert!(nas.join("photos/c.txt").is_file());
 }
 
 #[test]
