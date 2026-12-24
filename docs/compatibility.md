@@ -89,6 +89,7 @@ Added after 0.3.1 (0.3.1 refuses them):
 | `file_find`, `file_read` | MCP tools | n/a |
 | `[[resources.catalogs]]` | `seogo.toml` | yes |
 | `where`, `pick` in `resource_list` | MCP tool arguments | n/a |
+| `not_in_bundles` in a `sections` source | `seogo.toml` | yes |
 | `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their

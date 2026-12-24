@@ -29,6 +29,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
 
+### A rule that no room gets is named
+
+- `seogo check`, `workspace_check` and `seogo doctor` warn about a section with an anchor (`{#id}`) of a type of rules when no
+  bundle has it. Before, a new rule that nobody added to a bundle never reached a room prepared with seogo, and nothing
+  said so. `not_in_bundles` of the `sections` source names the ones left out on purpose. See
+  [config.md](docs/config.md#typessources).
+
 ### A wiki on two PCs
 
 - Two PCs that both write wiki pages can share them with `seogo sync` without a conflict in the wiki log and index:
@@ -69,6 +76,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
+  `ids=[...]`, and `--people` for the command line.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
   the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
   when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files
