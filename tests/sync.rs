@@ -385,6 +385,75 @@ fn the_summary_says_why_a_push_failed() {
     assert!(failed["push"] == true && failed["detail"].as_str().unwrap().contains("gone.git"), "{failed}");
 }
 
+/// The mirror may have the only copy of a photo. When it is not complete the
+/// push is still done, but the exit code, the runs, the summary and doctor say
+/// it; and no longer once it is.
+#[test]
+fn a_mirror_that_is_not_complete_is_seen_everywhere() {
+    let (fx, _b, _t) = two_pcs();
+    let root = fx.root();
+    let cfg = fx.dir.path().join("cfg");
+    let seogo = |args: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+        let o = c.env("SEOGO_CONFIG_DIR", &cfg).args(["--workspace", root.to_str().unwrap()]).args(args).stdin(std::process::Stdio::null()).output().unwrap();
+        let v = serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
+        (o.status.code().unwrap(), v)
+    };
+    fx.write(
+        ".seogo/setup.toml",
+        "schema_version = 1\n[[resources.tracking]]\npath = \"photos/**\"\nstore = \"exclude\"\n[resources.mirror]\nenabled = true\n",
+    );
+    std::fs::write(root.join(".gitignore"), "/.seogo/local/\n/photos/\n").unwrap();
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-q", "-m", "photos"]);
+    fx.write("photos/a.jpg", "a");
+    let nas = fx.dir.path().join("nas");
+    let local = PathBuf::from(seogo(&["check"]).1["local_config"].as_str().unwrap());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", nas.to_string_lossy().replace('\\', "/"))).unwrap();
+
+    let look = || {
+        let run = std::fs::read_to_string(root.join(".seogo/local/runs.jsonl")).unwrap();
+        let run: serde_json::Value = serde_json::from_str(run.lines().last().unwrap()).unwrap();
+        let summary = seogo(&["summary", "--days", "1", "--format", "json"]).1;
+        let codes = summary["attention"].as_array().unwrap().iter().filter_map(|a| a["code"].as_str().filter(|c| c.starts_with("mirror"))).map(String::from);
+        let doctor = seogo(&["doctor"]).1;
+        let item = doctor["items"].as_array().unwrap().iter().find(|i| i["check"] == "mirror").unwrap().clone();
+        (run, codes.collect::<Vec<_>>(), item)
+    };
+
+    // the folder is not there
+    let (exit, r) = seogo(&["sync", "--push", "--yes"]);
+    assert!(exit == 1 && r["ok"] == true && r["push"]["pushed"] == true, "{exit} {r}");
+    assert!(r["warnings"].to_string().contains("the mirror is not complete"), "{r}");
+    let (run, codes, item) = look();
+    assert!(run["ok"] == true && run["mirror"]["ok"] == false && run["mirror"]["error"].as_str().unwrap().contains("not reachable"), "{run}");
+    assert!(codes == ["mirror_failed"] && item["status"] == "warn", "{codes:?} {item}");
+
+    // it is there, but the file in it is another one
+    std::fs::create_dir_all(nas.join("photos")).unwrap();
+    std::fs::write(nas.join("photos/a.jpg"), "other").unwrap();
+    let (exit, r) = seogo(&["sync"]);
+    assert_eq!((exit, &r["mirror"]["differ"]), (0, &json!(["photos/a.jpg"])), "{r}");
+    let (run, codes, item) = look();
+    assert_eq!(run["mirror"], json!({"ok": true, "left": 0, "differ": 1}));
+    assert!(codes == ["mirror_differ"] && item["detail"].as_str().unwrap().contains("1 file(s) differ"), "{codes:?} {item}");
+
+    // a file in the place of the folder: this one is left, and has no copy
+    std::fs::remove_dir_all(nas.join("photos")).unwrap();
+    std::fs::write(nas.join("photos"), "a file").unwrap();
+    let (exit, r) = seogo(&["sync"]);
+    assert!(exit == 1 && r["mirror"]["left_count"] == 1, "{exit} {r}");
+    let (run, codes, item) = look();
+    assert!(run["mirror"]["left"] == 1 && codes == ["mirror_failed"], "{run} {codes:?}");
+    assert!(item["detail"].as_str().unwrap().contains("it is not complete"), "{item}");
+
+    std::fs::remove_file(nas.join("photos")).unwrap();
+    assert_eq!(seogo(&["sync"]).0, 0);
+    let (run, codes, item) = look();
+    assert!(run["mirror"]["ok"] == true && codes.is_empty() && item["status"] == "ok", "{run} {codes:?} {item}");
+}
+
 /// A person's uncommitted edit of .gitattributes is never swept into the
 /// block commit; a rename is reported by its new name; memory lock files
 /// never show up in git.

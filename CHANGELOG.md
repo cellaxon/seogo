@@ -80,7 +80,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo mirror`, and with it `seogo sync`, no longer reads every file on both sides each time: the same size and time, or a pair
   that was compared before, is enough. `seogo mirror --compare` reads all of them. A copy keeps the time of its file.
 - One file that `seogo mirror` cannot read, or that changes while it is copied, no longer stops it: it is named in `left`, the
-  answer has an `error` (exit code 1), and the next run tries it again. What a copy left behind that was cut off is not copied.
+  answer has an `error` (exit code 1), and the next run tries it again. What a copy left behind that was cut off is not copied, and is
+  deleted a day after this PC first saw it.
+- **`seogo sync` ends with exit code 1 when its mirror is not complete**, although `ok` stays `true` for the commits and the push:
+  look at `mirror.error` or `warnings`. `runs.jsonl`, `seogo summary` and `seogo doctor` say it too. Before, only the answer did.
 
 ### Lists in the fields of a node
 

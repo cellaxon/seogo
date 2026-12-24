@@ -1096,7 +1096,7 @@ ignored yet; `seogo doctor` reports excluded files that are committed.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on. |
+| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on; `seogo sync` then ends with exit code 1, and `seogo doctor` and `seogo summary` say so. |
 
 ---
 

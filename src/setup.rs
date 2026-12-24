@@ -287,7 +287,13 @@ pub fn version_at_least(have: &str, want: &str) -> bool {
 /// Every file under `root` (relative, '/'), skipping .git, per-PC state and
 /// folders named in `skip`.
 fn files(root: &Path, skip: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
+    walk(root, skip).0
+}
+
+/// [`files`], and apart from them those that seogo was still writing when it
+/// was stopped.
+fn walk(root: &Path, skip: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut out, mut half) = (Vec::new(), Vec::new());
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -302,18 +308,23 @@ fn files(root: &Path, skip: &[String]) -> Vec<String> {
             }
             if ft.is_dir() {
                 stack.push(e.path());
-            } else if ft.is_file() && !is_half(&e.file_name().to_string_lossy()) {
-                out.push(rel);
+            } else if ft.is_file() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') && name.ends_with(HALF) { half.push(rel) } else { out.push(rel) }
             }
         }
     }
     out.sort();
-    out
+    (out, half)
 }
 
-/// A file seogo was still writing when it was stopped (see [`copy_new`]).
-fn is_half(name: &str) -> bool {
-    name.starts_with('.') && name.ends_with(".seogo-tmp")
+/// The end of the name of a file that is not whole yet.
+const HALF: &str = ".seogo-tmp";
+
+/// Whether [`copy_new`] made this name: `.<name>.<8 hex digits>.seogo-tmp`.
+fn is_half_copy(name: &str) -> bool {
+    let id = name.strip_prefix('.').and_then(|n| n.strip_suffix(HALF)).and_then(|n| n.rsplit_once('.'));
+    id.is_some_and(|(name, id)| !name.is_empty() && id.len() == 8 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
 
 struct Rules<'a> {
@@ -584,6 +595,34 @@ pub fn mirror_dir(root: &Path) -> Result<Option<PathBuf>, String> {
 /// overwrites: a file that differs on both sides is reported. Files with the
 /// same size and time count as the same ([`Seen`]) unless `compare` is set.
 pub fn mirror(ws: &Workspace, dry_run: bool, compare: bool) -> Result<Value, String> {
+    let r = mirror_now(ws, dry_run, compare);
+    if !dry_run {
+        note_mirror(&ws.root, &r);
+    }
+    r
+}
+
+const LAST_MIRROR: &str = "mirror-last.json";
+
+/// Note how the last run ended, for `seogo doctor` and `seogo summary`: nobody
+/// may be there to see it. Without a mirror on this PC there is nothing to note.
+pub(crate) fn note_mirror(root: &Path, r: &Result<Value, String>) {
+    let (error, left, differ) = match r {
+        Ok(v) if v["compared"].is_null() => return,
+        Ok(v) => (v["error"].clone(), v["left_count"].as_u64().unwrap_or(0), v["differ"].as_array().map_or(0, Vec::len)),
+        Err(e) => (json!(e), 0, 0),
+    };
+    let text = json!({"time": crate::util::now_rfc3339(), "error": error, "left": left, "differ": differ}).to_string();
+    let _ = crate::txn::local_folder(root, &[], true).and_then(|d| crate::util::replace_file(&d.join(LAST_MIRROR), text.as_bytes()));
+}
+
+/// {time, error, left, differ} of the last run, when the mirror is on and this PC has a folder for it.
+pub(crate) fn last_mirror(root: &Path) -> Option<Value> {
+    let on = load(root).ok()??.resources.mirror.is_some_and(|m| m.enabled) && !matches!(mirror_dir(root), Ok(None));
+    on.then(|| std::fs::read(crate::txn::local_dir(root).join(LAST_MIRROR)).ok()).flatten().and_then(|t| serde_json::from_slice(&t).ok())
+}
+
+fn mirror_now(ws: &Workspace, dry_run: bool, compare: bool) -> Result<Value, String> {
     let setup = load(&ws.root)?.ok_or(format!("no {SETUP_FILE}"))?;
     if !setup.resources.mirror.as_ref().is_some_and(|m| m.enabled) {
         return Ok(json!({"enabled": false}));
@@ -658,7 +697,9 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
     }
     let cfg = ws.config()?;
     let protected = crate::write::protected_paths(ws, &cfg);
-    let there = if gone.is_none() { files(dir, &[]) } else { Vec::new() };
+    let (there, half) = if gone.is_none() { walk(dir, &[]) } else { Default::default() };
+    let cleared =
+        if dry_run || gone.is_some() { 0 } else { clear_half_copies(&ws.root, dir, half, there.iter().chain(local.iter().map(|(rel, ..)| rel)), &mut seen) };
     for rel in there {
         let size = std::fs::metadata(dir.join(&rel)).map(|m| m.len()).unwrap_or(0);
         if rules.store_of(&rel, size).0 != "exclude" || ws.root.join(&rel).exists() {
@@ -699,10 +740,44 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
         v["left"] = json!(left);
         v["left_count"] = json!(n);
     }
+    if cleared > 0 {
+        v["half_copies_deleted"] = json!(cleared);
+    }
     if !errors.is_empty() {
         v["error"] = json!(errors.join("; "));
     }
     Ok(v)
+}
+
+/// Delete what copies left behind that were cut off, on both sides: names that
+/// [`copy_new`] made, a day after this PC first saw them, when they have not
+/// grown. Another PC may be copying to the mirror right now, and neither the
+/// time of such a file (a copy gets that of its source) nor the clock of a
+/// network drive says since when.
+fn clear_half_copies<'a>(root: &Path, dir: &Path, there: Vec<String>, files: impl Iterator<Item = &'a String>, seen: &mut Seen) -> usize {
+    const DAY: i64 = 86_400;
+    // here only next to the files that are copied
+    let folders: std::collections::BTreeSet<&str> = files.map(|f| f.rsplit_once('/').map_or("", |(dir, _)| dir)).collect();
+    let names = |folder: &&str| -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(root.join(folder)) else { return Vec::new() };
+        let files = entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
+        files.map(|e| crate::util::rel(root, &e.path())).collect()
+    };
+    let here = folders.iter().flat_map(names).map(|rel| ("here", root.join(&rel), rel));
+    let there = there.into_iter().map(|rel| ("mirror", dir.join(&rel), rel));
+    let now = crate::util::now_secs();
+    let mut deleted = 0;
+    for (side, path, rel) in here.chain(there).filter(|(.., rel)| is_half_copy(rel.rsplit('/').next().unwrap_or(rel))) {
+        let Ok(size) = std::fs::symlink_metadata(&path).map(|m| m.len()) else { continue };
+        let key = format!("{side}/{rel}");
+        let first = seen.half_before.get(&key).filter(|(_, before)| *before == size).map_or(now, |(first, _)| (*first).min(now));
+        if now - first >= DAY && std::fs::remove_file(&path).is_ok() {
+            deleted += 1;
+        } else {
+            seen.half.insert(key, (first, size));
+        }
+    }
+    deleted
 }
 
 /// Most files that [`mirror`] names with why they were left.
@@ -744,6 +819,9 @@ struct Seen {
     /// until somebody changes one of them.
     differed: std::collections::HashMap<String, (Stamp, Stamp)>,
     differ: std::collections::BTreeMap<String, (Stamp, Stamp)>,
+    /// Half copies: when this PC first saw them (seconds since 1970), and their size.
+    half_before: std::collections::HashMap<String, (i64, u64)>,
+    half: std::collections::HashMap<String, (i64, u64)>,
 }
 
 impl Seen {
@@ -753,8 +831,12 @@ impl Seen {
         let mirror = crate::util::display_path(mirror);
         let path = crate::txn::local_folder(root, &[], false).map(|d| d.join(Self::FILE));
         let v: Value = path.ok().and_then(|p| std::fs::read(p).ok()).and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
-        let list = |name: &str| if v["mirror"] == mirror.as_str() { serde_json::from_value(v[name].clone()).unwrap_or_default() } else { Default::default() };
-        Seen { before: list("files"), differed: list("differ"), mirror, ..Default::default() }
+        if v["mirror"] != mirror.as_str() {
+            return Seen { mirror, ..Default::default() };
+        }
+        let list = |name: &str| serde_json::from_value(v[name].clone()).unwrap_or_default();
+        let half_before = serde_json::from_value(v["half"].clone()).unwrap_or_default();
+        Seen { before: list("files"), differed: list("differ"), half_before, mirror, ..Default::default() }
     }
 
     /// Whether the two have the same content, if that is known without reading.
@@ -780,6 +862,7 @@ impl Seen {
 
     /// The same for all that were not looked at.
     fn keep_all(&mut self) {
+        self.half = std::mem::take(&mut self.half_before);
         let all: Vec<String> = self.before.keys().chain(self.differed.keys()).cloned().collect();
         for rel in all.iter().filter(|r| !self.now.contains_key(*r) && !self.differ.contains_key(*r)).collect::<Vec<_>>() {
             self.keep(rel);
@@ -787,7 +870,7 @@ impl Seen {
     }
 
     fn save(self, root: &Path) -> Result<(), String> {
-        let text = json!({"mirror": self.mirror, "files": self.now, "differ": self.differ}).to_string();
+        let text = json!({"mirror": self.mirror, "files": self.now, "differ": self.differ, "half": self.half}).to_string();
         crate::util::replace_file(&crate::txn::local_folder(root, &[], true)?.join(Self::FILE), text.as_bytes())
     }
 }
@@ -1698,7 +1781,20 @@ fn storage_items(ws: &Workspace, setup: &Setup, items: &mut Vec<Value>) {
     }
     if setup.resources.mirror.as_ref().is_some_and(|m| m.enabled) {
         items.push(match mirror_dir(&ws.root) {
-            Ok(Some(d)) if d.is_dir() => item("mirror", "ok", crate::util::display_path(&d)),
+            Ok(Some(d)) if d.is_dir() => {
+                let last = last_mirror(&ws.root).unwrap_or_default();
+                let mut wrong: Vec<String> = last["error"].as_str().map(|e| format!("it is not complete: {e}")).into_iter().collect();
+                if let Some(n) = last["differ"].as_u64().filter(|n| *n > 0) {
+                    wrong.push(format!("{n} file(s) differ on the two sides, and none is overwritten: delete the wrong one"));
+                }
+                let dir = crate::util::display_path(&d);
+                if wrong.is_empty() {
+                    item("mirror", "ok", dir)
+                } else {
+                    let time = last["time"].as_str().unwrap_or("?");
+                    item("mirror", "warn", format!("{dir}, last run {time}: {}. `seogo mirror` runs it again and names the files", wrong.join("; ")))
+                }
+            }
             Ok(Some(d)) => item("mirror", "warn", format!("{} is not reachable", crate::util::display_path(&d))),
             Ok(None) => item("mirror", "info", format!("no [mirror] path in {}", crate::util::display_path(&crate::local::path(&ws.root)))),
             Err(e) => item("mirror", "error", e),

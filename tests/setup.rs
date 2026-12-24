@@ -450,6 +450,42 @@ fn half_copies_do_not_travel() {
     assert_eq!((&v["to_mirror"], &v["from_mirror"]), (&serde_json::json!([]), &serde_json::json!([])), "{v}");
 }
 
+/// Copies that were cut off do not pile up. Another PC may be writing one
+/// right now, so only those go that this PC has known for a day and that have
+/// not grown, and only names that seogo makes.
+#[test]
+fn half_copies_go_after_a_day() {
+    let (fx, s, nas) = with_photos();
+    fx.write("photos/a.jpg", "a");
+    std::fs::create_dir_all(nas.join("photos")).unwrap();
+    let ours = "photos/.a.jpg.0011aabb.seogo-tmp";
+    let grows = "photos/.b.jpg.0011aabb.seogo-tmp";
+    let others = ["photos/.a.jpg.seogo-tmp", "photos/.c.jpg.0011AABB.seogo-tmp", "photos/a.jpg.0011aabb.seogo-tmp.txt"];
+    for name in [&[ours, grows], &others[..]].concat() {
+        std::fs::write(nas.join(name), "half").unwrap();
+    }
+    fx.write(ours, "half");
+    let run = |dry| setup::mirror_in(&fx.ws, &s, &nas, dry, false).unwrap();
+    for _ in 0..2 {
+        assert!(run(false)["half_copies_deleted"].is_null());
+    }
+    let seen = fx.root().join(".seogo/local/mirror-seen.json");
+    let mut v: serde_json::Value = serde_json::from_slice(&std::fs::read(&seen).unwrap()).unwrap();
+    let half = v["half"].as_object_mut().unwrap();
+    assert_eq!(half.len(), 3, "{half:?}");
+    for first in half.values_mut() {
+        first[0] = serde_json::json!(first[0].as_i64().unwrap() - 86_400);
+    }
+    std::fs::write(&seen, v.to_string()).unwrap();
+    std::fs::write(nas.join(grows), "more than half").unwrap();
+    assert!(run(true)["half_copies_deleted"].is_null() && nas.join(ours).exists());
+    assert_eq!(run(false)["half_copies_deleted"], 2);
+    assert!(!nas.join(ours).exists() && !fx.root().join(ours).exists());
+    for name in [&[grows], &others[..]].concat() {
+        assert!(nas.join(name).exists(), "{name}");
+    }
+}
+
 /// A photo without the right to write has a copy as well.
 #[test]
 fn a_read_only_file_is_copied() {

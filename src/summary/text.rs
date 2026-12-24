@@ -147,6 +147,7 @@ impl Text {
                 };
                 s + " " + &since
             }
+            "mirror_failed" => self.say(&what, &[time(), ("detail", code(&value_str(&a["detail"])))]),
             _ => self.say(&what, &[time(), ("n", number(&a["count"]).to_string())]),
         }
     }

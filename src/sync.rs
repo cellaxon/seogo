@@ -612,7 +612,17 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         && setup.resources.mirror.as_ref().is_some_and(|m| m.enabled)
     {
         let mirror = take_over(&root, &report["commit"]).and_then(|_lock| crate::setup::mirror(ws, false, false));
+        if mirror.is_err() {
+            crate::setup::note_mirror(&root, &mirror);
+        }
         report["mirror"] = mirror.unwrap_or_else(|e| json!({"error": e}));
+        // the commits are done and can be pushed, but not everything is
+        if let Some(e) = report["mirror"]["error"].as_str() {
+            let text = format!("the mirror is not complete: {e}. The commits are not affected; `seogo mirror` runs it again");
+            if let Some(w) = report["warnings"].as_array_mut() {
+                w.push(json!(text));
+            }
+        }
     }
     add_plan(ws, &mut report, &head, &up);
     Ok(report)

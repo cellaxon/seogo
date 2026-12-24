@@ -114,6 +114,14 @@ fn outcome(r: &Result<Value, String>, commits: Vec<Value>) -> Map<String, Value>
     if let Some(files) = v["conflicts"].as_array() {
         name(&mut out, "rebase_conflicts", &files.iter().collect::<Vec<_>>());
     }
+    let m = &v["mirror"];
+    if !m["error"].is_null() || !m["compared"].is_null() {
+        let differ = m["differ"].as_array().map_or(0, Vec::len);
+        out["mirror"] = json!({"ok": m["error"].is_null(), "left": m["left_count"].as_u64().unwrap_or(0), "differ": differ});
+        if let Some(e) = m["error"].as_str() {
+            out["mirror"]["error"] = json!(short(e));
+        }
+    }
     if !ok {
         let why = [&v["push"]["error"], &v["error"], &v["message"]].into_iter().find_map(Value::as_str);
         out["error"] = json!(short(why.unwrap_or("it did not say why")));
