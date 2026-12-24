@@ -254,6 +254,11 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     }
     let _l1 = memory::exclusive_presence(&fk, &fp)?;
     let _l2 = memory::exclusive_presence(&tk, &tp)?;
+    // a killed server may have answered entries that are not in the source yet.
+    // No server has it now, so none is added after this
+    if let Some(root) = workspace_of(&sp) {
+        crate::accept_place::none_wait(&root)?;
+    }
     // every entry of both stores must read: a file that does not parse would
     // otherwise be left out and, on the target, deleted
     let (items, bad) = src.all_checked()?;

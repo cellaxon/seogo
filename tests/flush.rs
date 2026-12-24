@@ -152,6 +152,27 @@ fn the_mirror_of_a_sync_comes_after_every_answered_write() {
     assert!(nas.join("photos/g.txt").is_file() && !nas.join("photos/f.txt").exists() && !there(&fx, "photos/e.txt"), "{r}");
 }
 
+/// Memories that a killed server answered are in its log only.
+#[test]
+fn memories_are_not_copied_without_those_that_wait() {
+    let fx = common::fixture();
+    let to = tempfile::tempdir().unwrap();
+    let store = |p: &Path| format!("markdown:{}", p.display());
+    let (from, to) = (store(&fx.root().join("memories")), to.path().join("copy"));
+    let first = hr(&fx, json!({"id": "0001", "text": "Saved before."}));
+    assert_eq!(call(&fx, "memory_add", &first, &["--direct"]).0, 0);
+    answered(&fx, &["memories/0001/waits.md"]);
+    let export = |more: &[&str]| run(&fx, &[&["export", "--to", &store(&to)], more].concat(), "");
+    for r in [export(&[]), export(&["--dry-run"]), run(&fx, &["migrate", "--from", &from, "--to", &store(&to)], "")] {
+        assert!(r.0 != 0 && r.2.contains("run `seogo flush` first") && !to.join("0001").exists(), "{r:?}");
+    }
+    // (the text of the test is no memory: only the refusal is looked at)
+    assert_eq!(run(&fx, &["flush"], "").0, 0);
+    std::fs::remove_file(fx.root().join("memories/0001/waits.md")).unwrap();
+    let r = export(&[]);
+    assert!(r.0 == 0 && r.1["verified"] == true && r.1["source_entries"] == 1, "{r:?}");
+}
+
 #[test]
 fn what_cannot_be_saved_stops_the_sync_before_the_pull() {
     let (fx, far) = repository();

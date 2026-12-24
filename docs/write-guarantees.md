@@ -111,6 +111,8 @@ start. It allows one HTTP server per workspace and says nothing about who writes
 write to is inside a workspace, so an entry added meanwhile waits and is not
 lost. The store they only read from is not locked: an entry added to it after it
 was read is not in the copy. Both also take the presence lock of the stores.
+With answered writes that are not in the files yet, of the workspace of either
+store, they stop and name `seogo flush`.
 
 ## Writes that are answered first
 
