@@ -65,6 +65,11 @@ fn the_room_names_its_rules() {
     assert!(text.contains("## Photos") && text.contains("are not there: nothing."), "{text}");
     let w = warnings(&wrong);
     assert!(w.iter().any(|w| w.starts_with("room 01: `rules` names the rule \"nothing\"")), "{w:?}");
+    // nor does a part of a name bring in another rule
+    let part = fx("rules = [\"Photo\"]", |c| c);
+    let text = ask(&part).text;
+    assert!(!text.contains("## Photos") && text.contains("are not there: Photo."), "{text}");
+    assert!(warnings(&part).iter().any(|w| w.contains("names the rule \"Photo\"")), "{:?}", warnings(&part));
     // in full where a room asks for it, a line elsewhere
     let demand = |c: String| c.replace("rules_from = \"rules\"", "rules_from = \"rules\"\nrules_on_demand = [\"Photos\"]");
     assert!(ask(&fx("rules = []", demand)).text.contains("- Photos: "));
@@ -99,6 +104,17 @@ fn a_closed_room_is_not_listed() {
     assert!(rooms().contains(&"01".to_string()) && rooms().contains(&"02".to_string()), "{:?}", rooms());
     fx.write("rooms.jsonl", &(open("01") + &open("02") + "{\"date\": \"2026-01-02\", \"op\": \"close\", \"id\": \"01\"}\n"));
     assert!(!rooms().contains(&"01".to_string()) && rooms().contains(&"02".to_string()), "{:?}", rooms());
-    // who names it still gets it
-    assert!(ask(&fx).text.contains("# Dev room"));
+    // who names it still gets it, and reads that it is closed
+    let text = ask(&fx).text;
+    assert!(text.contains("# Dev room") && text.contains("This room is closed."), "{text}");
+    // another room has its name now: the name means the open one
+    fx.write("rooms/02-ops.md", &fx.read("rooms/02-ops.md").replace("- Room name: Ops", "- Room name: Dev"));
+    let dev = || {
+        let req = bundle::Request { name: "session", target: "Dev", ..Default::default() };
+        tools::bundle_chosen(&fx.ws, &req, &Ask { message: Some("How is the weather?"), pick: None }).map(|c| c.text)
+    };
+    let text = dev().unwrap();
+    assert!(text.contains("# Ops room") && !text.contains("This room is closed."), "{text}");
+    fx.write("rooms.jsonl", &(open("01") + &open("02")));
+    assert!(dev().unwrap_err().contains("Dev"));
 }

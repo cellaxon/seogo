@@ -1,23 +1,18 @@
 name: ci
+# A branch with a pull request is checked once: as the pull request. The leak
+# check runs on every push (leakcheck.yml).
 on:
   push:
+    branches: [main, async-writes-main]
   pull_request:
 permissions:
   contents: read
+# A new commit in a pull request ends the run of the one before. A push has a
+# group of its own, so nothing ends it.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
-  leakcheck:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: "3.12"
-      - run: python scripts/leakcheck.py
-      - run: python scripts/leakcheck.py --history
-      - run: python scripts/test_leakcheck.py
-      - run: python scripts/test_bench.py
   lint:
     runs-on: ubuntu-latest
     steps:
