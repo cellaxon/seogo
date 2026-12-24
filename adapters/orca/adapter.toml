@@ -1,0 +1,56 @@
+# How `seogo setup --connect orca=<bot>` connects a bot. This file is part of
+# the seogo program: a workspace cannot change what runs or which file is
+# written. Placeholders: {target} (the bot), {url} (the address of the server
+# with its token, never shown).
+client = "orca"
+title = "Orca"
+# what a target of this program is called
+target = "bot"
+# the name of its command on Linux, where `orca` can be the screen reader; `orca` when this one is missing
+linux = "orca-ide"
+# without this folder the program is not here, whatever else is called `orca`
+present = "~/.orca/bots"
+# the instructions of a target; the first paragraph says what the bot is for
+file = "~/.orca/bots/{target}/SOUL.md"
+
+# the targets: where the list is in the answer, and the field with the name
+[targets]
+command = ["orca", "bot", "list", "--json"]
+at = "result.bots"
+name = "name"
+id = "id"
+
+[tools]
+command = ["orca", "bot", "tools", "--bot", "{target}", "--json"]
+at = "result.own"
+name = "name"
+url = "detail"
+add = ["orca", "bot", "tools", "add", "{url}", "--name", "seogo", "--bot", "{target}"]
+remove = ["orca", "bot", "tools", "rm", "seogo", "--bot", "{target}"]
+
+[chats]
+command = ["orca", "bot", "chats", "--bot", "{target}", "--json"]
+at = "result.chats"
+name = "title"
+# fields that are true for the main chat, and for one that takes no messages any more
+main = "home"
+closed = "closed"
+# chats that no person opened: the runs of an automation
+skip = ' run \d+$'
+# {title} is the name of the room, {hello} the first message
+open = ["orca", "orchestration", "send", "--to", "bot:{target}", "--chat", "new", "--type", "handoff", "--subject", "{title}", "--body", "{hello}"]
+
+# the daily commit with its report, as a job of the client
+[nightly]
+command = ["orca", "automations", "list", "--json"]
+at = "result.automations"
+name = "name"
+id = "id"
+text = "prompt"
+# where the id of the target is
+target = "bot.botId"
+create = ["orca", "automations", "create", "--name", "{name}", "--bot", "{target}", "--trigger", "daily", "--time", "{time}", "--results-to", "chat", "--prompt", "{text}"]
+edit = ["orca", "automations", "edit", "{id}", "--prompt", "{text}"]
+# added to `edit` when another time was chosen
+retime = ["--trigger", "daily", "--time", "{time}"]
+remove = ["orca", "automations", "remove", "{id}"]

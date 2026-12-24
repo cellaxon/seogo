@@ -95,7 +95,7 @@ Nothing is missing. Ask what the user wants to do.
    - `fields`: {fields}
    - `docs`: a text for each of {docs}
 4. Show the name, the people and the document, and ask. After a yes, make the same call without `dry_run`. Then call `workspace_check`.
-5. Tell the user how to use it: open a chat whose title is exactly the name of the room, unless there is one already.
+5. A chat belongs to the room when its title is exactly the name of the room. Offer to open one: run `seogo setup --open-chat "<name of the room>"`, say what it would do, and after a yes run the command that `next` names. When no agent program is connected with seogo, the user opens the chat.
 <!-- with-room -->
 Writes here belong to a room: also give `room`, the name of the room you are in, and its `room_token` when the preparation of the room holds one. When a token is missing, say so and stop; do not ask for it.
 <!-- by-hand -->
@@ -111,16 +111,17 @@ This workspace has no such kind of node. `seogo.toml` says what it holds; see ht
 2. Tell the user in plain words what each action marked "would" does, one line each. The commands of `clients` and `schedule` come from the folder: look at them well when somebody else made it.
 3. After a yes, run the command that `next` in the answer names (`seogo setup --apply --plan <code>`). When it says that the plan is another one now, show the new one and ask again.
 4. Run `seogo doctor` and tell the user what still needs attention.
-5. To connect another agent, take the example for its program from https://github.com/cellaxon/seogo/tree/main/adapters. A step that needs a token, or an address that holds one, is for the user in a terminal of their own: say which command to run there and where its output goes. It never comes into the chat.
-6. An agent that was just connected may show the new tools only in a new chat.
+5. An action marked "choose" means that no agent program is connected yet. Ask the user which of the `targets` should answer from this folder, and in which language its instructions should be. Then run `seogo setup --connect "<client>=<name>" --lang <en or ko>`, show that plan and go on with step 3. When there are several `rooms`, ask which one the main chat is and add `--home-room "<room>"`. When the user wants none, use `--connect none`: then nobody asks again.
+6. To connect another agent, take the example for its program from https://github.com/cellaxon/seogo/tree/main/adapters. A step that needs a token, or an address that holds one, is for the user in a terminal of their own: say which command to run there and where its output goes. It never comes into the chat.
+7. An agent that was just connected may show the new tools only in a new chat.
 <!-- nightly -->
 ## Commit every day
 
 It needs a git repository. seogo commits only the files it wrote itself.
 
-1. Ask at what time, and whether the commits should also be pushed to the remote. Pushing sends them away from this PC: do it only when the user asked for it.
+1. Ask at what time, and whether the commits should also be pushed to the remote. Pushing sends them away from this PC, and with them every other commit of this branch that is not on the remote yet, also those people made. Say so, and do it only when the user asked for it.
 2. Commit only: in `seogo.toml` set `[commit.schedule]` with `enabled = true` and `at = "23:30"`, and in `.seogo/setup.toml` set `[schedule]` with `commit_at = "23:30"` and `runner = "server"`. The server has to run at that time. It notices the change within a minute and needs no restart.
-3. With push, or with a summary for the user every day: a scheduled job of the agent's program or of the system runs `seogo commit`, then `seogo sync --push --yes`, then `seogo summary`, the last one also when the others failed. Then leave `[commit.schedule]` off, so that nothing runs twice. See https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md
+3. With push, or with a summary for the user every day: when an agent program is connected with seogo, run `seogo setup --nightly push` (or `commit`, without a push), show the plan, and after a yes run the command that `next` names. Without one, a scheduled job of the agent's program or of the system runs `seogo commit`, then `seogo sync --push --yes`, then `seogo summary`, the last one also when the others failed. Then leave `[commit.schedule]` off, so that nothing runs twice. See https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md
 4. Show the change, ask, make it, and run `seogo doctor`.
 <!-- other-pc -->
 ## Use the workspace on another PC
@@ -322,4 +323,4 @@ Another name or role, a pause or leaving: do it as the files that are there show
 <!-- change.person -->
 With a new name, also change it in the heading of the card and of the details, and in `aliases` when there are some. A person's memories stay with them.
 <!-- change.room -->
-After a new name the title of its chat has to be changed, too. Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.
+After a new name the title of its chat has to be changed, too: the user does that in the agent's program. Until then `seogo doctor` names it only when both are nearly the same. Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.
