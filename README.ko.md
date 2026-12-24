@@ -4,7 +4,7 @@
 
 **seogo는 AI 에이전트 팀이 매 세션을 같은 맥락에서 시작하고 배운 것을 남길 수 있게, 규칙·인물·기억·자료를 평범한 파일로 보관하고 내어 주는 공용 서고다.**
 
-> 상태: 정식 출시 전(0.3). 인터페이스가 아직 바뀔 수 있습니다.
+> 상태: 정식 출시 전(0.x). 인터페이스가 아직 바뀔 수 있습니다.
 
 Orca를 쓰시나요? [Orca에서 시작하기](#orca에서-시작하기)로 가세요.
 
@@ -93,7 +93,8 @@ claude mcp add --scope project --transport http seogo 'http://127.0.0.1:47891/mc
 프로젝트의 룸과 워크스페이스는
 [`.seogo/client.toml`](docs/clients/client-toml.md)에 적습니다.
 
-**5. 내 폴더에 쓰기** (`seogo init`이 몇 가지를 묻고 `seogo.toml`을 씁니다. 기본값은 읽기 전용)
+**5. 내 폴더에 쓰기** (`seogo init`이 몇 가지를 묻고 `seogo.toml`을 씁니다. 누가 쓸 수 있는지도
+묻습니다. 첫 인물을 넣으면 모두 쓰는 것을, 넣지 않으면 읽기 전용을 권합니다)
 
 ```sh
 cd my-notes
@@ -102,7 +103,8 @@ seogo check                       # loads everything and runs the checks
 ```
 
 어떤 파일을 읽을지는 설정이 정합니다. `init`은 세 가지 틀 가운데 하나를 씁니다. `notes`는
-`notes/**/*.md`를, `personas`는 `people/*` 폴더를(`init`이 첫 인물을 넣으면 `rooms/`와 `rules/`도), `wiki`는 `wiki/**/*.md`를 읽습니다. 파일이 다른
+`notes/**/*.md`를, `wiki`는 `wiki/**/*.md`를 읽습니다. `personas`는 `init`이 첫 인물을 넣으면 목록 `people.jsonl`과 `rooms.jsonl`,
+폴더 `people/`, `rooms/`, `rules/`, `memories/`를 읽고, 넣지 않으면 `people/*`만 읽습니다. 파일이 다른
 곳에 있으면 `seogo.toml`의 `pattern`(위키는 `pages`)을 고치세요. `seogo check`는 하나도 읽지 못한
 종류마다 경고하고 어디를 찾았는지 알려 줍니다. 노트의 id는 파일 이름이라, 여러 폴더에 이름이 같은
 파일이 있으면(`docs/a/index.md`, `docs/b/index.md`) 경고 없이 한 노드로 합쳐집니다. `pattern`을
@@ -111,13 +113,13 @@ seogo check                       # loads everything and runs the checks
 [examples/team](examples/team/seogo.toml)의 `[[bundles]]`를 가져와 시작하세요
 ([레퍼런스](docs/config.md#bundles)).
 
-**6. 에이전트에게 알리기** — `.seogo/setup.toml`에 `[agents]`를 넣고
+**6. 에이전트에게 알리기** — `.seogo/setup.toml`에 `[agents]`를 넣고(`seogo init`이 넣어 줍니다)
 `seogo setup --apply`를 실행하면 워크스페이스의 `AGENTS.md`에 모든 에이전트가 따를
 seogo 규칙(룸 준비, 도구와 쓰기 권한, 승인, 서버 장애, 기억)이 들어가고, 이후 버전은
 아무도 고치지 않은 절만 갱신합니다. `seogo doctor`는 바뀐 도구 이름을 알려 줍니다.
 [docs/agents-md.md](docs/agents-md.md)를 보세요.
 
-**7. 에이전트의 도움 받기** (0.4.0부터) — 연결한 에이전트에게 워크스페이스 세팅을 도와 달라고
+**7. 에이전트의 도움 받기** — 연결한 에이전트에게 워크스페이스 세팅을 도와 달라고
 하세요. `workspace_guide` 도구(또는 `seogo guide`)가 무엇이 빠졌는지, 인물과 방을 함께
 어떻게 추가하는지 알려 줍니다. 한 번에 하나씩 묻고, 바꾸기 전에 먼저 확인받습니다.
 
@@ -126,17 +128,15 @@ seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의
 
 ## Orca에서 시작하기
 
-아무것도 없는 상태에서 팀의 인물에게 첫 답을 받기까지입니다. seogo 0.3.1과 지어낸 예제 팀을 씁니다.
-[Orca](https://github.com/stablyai/orca)는 봇을 돌리고, seogo는 봇에게 인물과 그 인물이 아는 것을 줍니다.
+아무것도 없는 상태에서 첫 대화까지입니다. 위에서 아래로 따라 하면 됩니다. seogo 0.4.0 이상이 필요합니다.
+[Orca](https://github.com/stablyai/orca)는 봇을 돌리고, seogo는 봇에게 인물과 방, 그리고 그들이 아는 것을 줍니다.
 다른 클라이언트는 [빠른 시작](#빠른-시작)을 보세요.
 
-**1. 봇을 추가합니다.** Orca의 사이드바 **Bots**에서 **+**를 누르고 **새 봇**을 고른 뒤, 빈 봇으로
-시작하는 것을 고릅니다. 이름은 `helper`로 하고, 어디에서 도는지 적힌 줄을 확인한 뒤 **생성**을 누릅니다
+**1. 봇을 추가합니다.** Orca의 사이드바 **Bots**에서 **+**를 누르고 **새 봇**을 고른 뒤, 템플릿 없이 처음부터 만드는
+것을 고릅니다. 이름은 `helper`로 합니다. 누구이고 무엇을 하는지 적는 칸에 "내 프로젝트를 돕는다."처럼 한 문장을
+적습니다. 이 컴퓨터에서 도는지 확인하고 **생성**을 누릅니다
 ([Orca의 안내](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx), 영어).
-팀 폴더를 Orca에 프로젝트로 추가하지 않아도 됩니다. 폴더의 위치는 5번에서 봇에게 알려 줍니다.
-
-아래의 `orca` 명령은 Orca 안의 터미널에서 실행합니다. 다른 터미널에는 이 명령이 없을 수 있고, Linux에서는
-이름이 `orca-ide`입니다(`orca`는 화면 낭독기일 수 있습니다). `orca bot list`를 실행하면 봇의 이름이 나옵니다.
+아직 말을 걸지 않아도 됩니다.
 
 **2. seogo를 설치합니다.** Windows(PowerShell):
 
@@ -153,70 +153,72 @@ curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh
 macOS와 Linux에서는 설치 프로그램이 `PATH`에 넣으라는 줄을 출력할 수 있습니다. 그 줄을 셸 설정 파일에
 넣습니다(macOS의 기본 셸인 zsh는 `~/.zshrc`, bash는 `~/.profile`이나 `~/.bashrc`). macOS용 파일은 시험하지 않았습니다.
 
-그다음 새 터미널을 열어야 명령을 찾습니다. 0.3.1 이상이 나와야 합니다.
+이제 **Orca 안에서** 새 터미널을 열고, 다음 단계도 거기서 합니다. 0.4.0 이상이 나와야 합니다.
 
 ```sh
 seogo --version
 ```
 
-**3. 팀을 가져와 서버를 켭니다.** PowerShell과 sh에서 똑같이 됩니다.
+터미널이 `seogo`를 찾지 못하면 Orca를 껐다가 다시 켜고 새 터미널을 엽니다. 이미 켜져 있던 프로그램은 바뀐 `PATH`를
+모를 수 있습니다.
+
+**3. 팀의 폴더를 만듭니다.**
 
 ```sh
-git clone --depth 1 --branch v0.3.1 https://github.com/cellaxon/seogo
-cp -r seogo/examples/team my-team
+mkdir my-team
 cd my-team
-seogo check
+seogo init
+```
+
+`init`이 몇 가지를 묻습니다. 그때마다 Enter를 누르면 권하는 답으로 정해집니다. 그러면 첫 인물 서랑이가 들어옵니다.
+폴더를 돌보고 인물과 방을 함께 만들어 주는 사서 고양이입니다. 연결한 에이전트가 이 폴더에 쓸 수도 있게 됩니다.
+
+**4. 봇을 연결합니다.** 같은 폴더에서 실행합니다.
+
+```sh
+seogo setup --apply
+```
+
+이 폴더의 인물로 답할 봇(`helper`의 번호를 적습니다), 봇에게 줄 안내의 언어(`ko`의 번호), 매일 할 일(Enter: 없음)을
+차례로 묻습니다. 그다음 할 일을 모두 보여 줍니다. `y`를 적으면 그대로 합니다. 봇은 seogo 도구를 받고, 봇의 지침에는
+표시가 붙은 구역 하나가 들어갑니다.
+
+Windows에서는 seogo 서버도 지금 켜지고, 로그인할 때마다 켜집니다. macOS와 Linux에서는 터미널을 하나 더 열어
+`my-team`에서 직접 켜고 그대로 둡니다(`seogo service install`은 로그인할 때마다 켜는 명령을 출력합니다).
+
+```sh
 seogo serve --http
 ```
 
-`seogo check`에서 `"ok": true`가 나와야 합니다. 마지막 줄이 서버이므로 이 터미널은 열어 둡니다. 터미널을 하나 더 열어 `my-team`에서 `seogo status`를 실행하면 `"ok":true`가 나옵니다.
-나중에 `seogo service install`을 실행하면 로그인할 때마다 서버를 켜는 명령을 출력합니다.
+이제 `my-team`에서 `seogo status`를 실행하면 `"ok":true`가 나와야 합니다.
 
-**4. 봇에게 seogo 도구를 줍니다.** Orca 안의 터미널을 열고 `my-team`에서 합니다. 주소에 비밀 토큰이 들어 있는데,
-이렇게 하면 직접 복사하지 않아도 됩니다. Windows(PowerShell):
+**5. 인사합니다.** 사이드바에서 봇을 고르고 **새 채팅**을 열어 "안녕?"이라고 적습니다. (4번보다 먼저 열려 있던 채팅에는
+도구가 없을 수 있습니다.) 답이 이름표로 시작하면 잘 된 것입니다.
 
-```powershell
-orca bot tools add (seogo token) --name seogo --bot helper
-```
+> **🐱 [사서] 서랑이**: 안녕. 여기 아직 텅 비었는데, 몇 가지만 물어봐도 될까?
 
-macOS / Linux:
-
-```sh
-orca bot tools add "$(seogo token)" --name seogo --bot helper
-```
-
-**5. 봇에게 인물로 답하라고 알려 줍니다.** `~/.orca/bots/helper/SOUL.md`를 편집기로 열어 첫 문단 아래에 이 글을
-붙여 넣습니다. `<folder>`는 `my-team`의 전체 경로로 바꿉니다. Windows에서도 `/`로 적습니다. `<id>`는 그대로 둡니다.
-
-```markdown
-## 답하기 전에 (seogo)
-
-나는 여기서 일반 비서가 아니다. 언제나 `<folder>` 폴더의 인물 한 명으로 답한다. 인사, 한 줄 질문, 작업 보고도 같다.
-
-1. **준비가 먼저다.** 이 채팅에 방의 자료가 아직 없으면, 맨 처음 할 일은 seogo 도구 `context_bundle`을 name `session`, id `Build`로 부르는 것이다. 채팅 제목이 다른 방의 이름이면 그 이름을 id로 쓴다.
-2. **그다음에 말한다.** 주인이 부른 사람이 답하고, 부른 사람이 없으면 팀장이 답한다. 모든 답은 자료에 적힌 그 사람의 이름표로 시작한다. 예: `**🦊 [Build/Lead] Ada Example**:` 그 사람의 말투로, 주인이 쓰는 언어로 답한다.
-3. **도구가 없거나 실패하면** 그렇다고 알리고 `seogo --workspace "<folder>" bundle session --room <id> --direct`를 대신 실행한다. `<id>`는 1번에서 정한 id다.
-4. **사람이나 방을 바꿀 때는** 그 폴더의 파일을 내 파일 도구로, 이미 있는 것과 같은 모양으로 고친다. 새 방은 `seogo.toml`에도 번호를 더한다. `node_` 도구는 쓰지 않고 토큰을 묻지 않는다. 바뀔 내용을 먼저 보여 주고 좋다는 답을 기다린다. 고친 뒤에는 오류가 없을 때까지 `workspace_check`를 부른다.
-```
-
-**6. 인사합니다.** 봇의 **홈 채팅**에서 "안녕! 뭐부터 하면 좋을까?"라고 말합니다. 답이 인물의 이름표로
-시작하면 잘 된 것입니다.
-
-> **🦊 [Build/Lead] Ada Example**: 안녕하세요! 먼저 무엇을 만들지 한 줄로 알려 주세요.
+좋다고 하세요. 이곳을 무엇에 쓸지, 인물들이 어떤 세계에 사는지, 당신은 누구인지, 또 누가 있으면 좋을지를 한 번에
+하나씩, 많아야 여섯 가지 묻습니다. 건너뛰어도 되고 "알아서 해 줘"라고 해도 됩니다. 먼저 요약을 보여 주고, 좋다고 한
+뒤에만 적습니다.
 
 | 안 되면 | 볼 것 |
 |---|---|
-| 봇에게 seogo 도구가 보이지 않음 | `orca bot tools --bot helper`에 `seogo`가 있어야 합니다(토큰이 나올 수 있으니 출력을 남에게 보이지 마세요). 그다음 새 채팅을 엽니다. 열려 있던 채팅에는 없을 수 있습니다. |
-| seogo가 실패한다고 답함 | `my-team`에서 `seogo status`를 봅니다. `"running":false`이면 `seogo serve --http`를 다시 실행합니다. |
-| 이름표 없이 답함 | 5번의 글이 `SOUL.md`에 있는지, 그 안의 경로가 맞는지 봅니다. 그다음 새 채팅을 엽니다. |
+| `seogo setup`이 봇을 묻지 않음 | 같은 터미널에서 `orca bot list`에 `helper`가 나와야 합니다(Linux에서 Orca 밖의 터미널이면 명령이 `orca-ide`입니다). 그다음 `seogo setup --apply --connect "orca=helper"`를 실행합니다. |
+| 봇에게 seogo 도구가 보이지 않음 | 새 채팅을 엽니다. 그래도 없으면 `orca bot tools --bot helper`에 `seogo`가 있는지 봅니다(비밀 토큰이 나올 수 있으니 출력을 남에게 보이지 마세요). |
+| seogo가 실패한다고 답함 | `my-team`에서 `seogo status`를 봅니다. `"running":false`이면 `seogo serve --http`를 실행합니다. |
+| 이름표 없이 답함 | `my-team`에서 `seogo doctor`를 실행하면 봇의 지침에 구역이 있는지 알려 줍니다. 그다음 새 채팅을 엽니다. |
 
-**7. 이제 말로 부탁합니다.** 봇이 바꿀 내용을 보여 주고 좋다는 답을 기다립니다.
+**6. 이제 말로 부탁합니다.** 봇이 바꿀 내용을 보여 주고 좋다는 답을 기다립니다.
 
-- "Build 팀에 디자이너 소라를 추가해 줘. 다정하게 말하고, 한 번에 하나씩 묻는 사람이야."
-- "Design 방을 새로 만들고 소라를 그 방 팀장으로 옮겨 줘."
+- "디자이너 소라를 추가해 줘. 다정하게 말하고, 한 번에 하나씩 묻는 사람이야."
+- "디자인 방을 새로 만들고 소라가 이끌게 해 줘."
 
-그러면 제목이 `Design`인 채팅은 그 방의 채팅이 됩니다. 더 자세한 것은 [Orca에서 seogo 쓰기](docs/clients/orca.md)(쓰기
-권한, 매일 커밋), [모든 설정](docs/config.md), [내 폴더에 쓰기](#빠른-시작)(빠른 시작의 5번)에 있습니다. 문서는 영어입니다.
+**다른 방의 채팅.** 홈 채팅은 첫 방의 채팅입니다. `디자인` 방의 채팅은 **새 채팅**을 열고 탭의 이름을 방 이름과 똑같이
+`디자인`으로 바꾸면 됩니다. 그래도 첫 방의 인물로 답하면 seogo가 채팅을 열게 합니다:
+`seogo setup --apply --open-chat "디자인"`.
+
+더 자세한 것은 [Orca에서 seogo 쓰기](docs/clients/orca.md)(매일 커밋, 연결 끊기, 손으로 하는 법)와
+[모든 설정](docs/config.md)에 있습니다. 문서는 영어입니다.
 
 ## 하는 일
 
@@ -237,7 +239,7 @@ orca bot tools add "$(seogo token)" --name seogo --bot helper
   `seogo sync`가 항목별 파일로 내보내 함께 커밋하고, 새로 clone한 폴더는 그 파일로 DB를 다시 만듭니다.
   첫 커밋 때 모든 기억이 git에 들어갑니다. 넣지 않으려면 내보내기 폴더를 `.gitignore`에 적으세요.
 - **검색과 관계** — 전문 검색, 별칭, `node_related` 탐색, 구조화된 필터.
-- **안전한 쓰기** — 기본값은 읽기 전용. diff를 보여 주는 dry run, 허용 목록, 여러 파일을
+- **안전한 쓰기** — 설정에서 허락하지 않으면 읽기 전용. diff를 보여 주는 dry run, 허용 목록, 여러 파일을
   묶는 원자적 트랜잭션, 충돌 감지, 감사 로그, 삭제 대신 보관.
 - **코드가 아니라 설정** — 노드 타입, 폴더 구조, 관계, 검사, 번들, 템플릿을 `seogo.toml`에서
   정의합니다.
@@ -257,7 +259,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   get <id>   search <text>   aliases
   import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
   memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
-  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]   (--plan: from 0.4.0)
+  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```
 
