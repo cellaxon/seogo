@@ -644,11 +644,13 @@ fn run(cli: Cli) -> Result<i32, String> {
                 let ws = workspace()?;
                 let mut r = seogo::sync::sync(&ws, dry_run)?;
                 let ok = r["ok"] == true;
-                if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
-                    if let Some(code) = &plan {
-                        seogo::sync::push_shown(&ws, &mut r, code);
-                        return Ok(r);
-                    }
+                if ok
+                    && push
+                    && !dry_run
+                    && let Some(code) = &plan
+                {
+                    seogo::sync::push_shown(&ws, &mut r, code);
+                } else if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
                     let how = "a scheduled job passes --yes; in a chat show `push_plan`, then pass --plan with its code";
                     let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")), how)?;
                     if go {

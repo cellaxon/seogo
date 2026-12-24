@@ -613,51 +613,90 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         let mirror = take_over(&root, &report["commit"]).and_then(|_lock| crate::setup::mirror(ws, false));
         report["mirror"] = mirror.unwrap_or_else(|e| json!({"error": e}));
     }
-    if let Some(p) = push_plan(ws, &head, &up)? {
-        report["push_plan"] = p;
-    }
+    add_plan(ws, &mut report, &head, &up);
     Ok(report)
 }
 
 /// Most commits a push plan names.
 const SHOWN: usize = 20;
 
+/// Put what a push of `head` would send where into the report of a sync. The
+/// sync is done without it, so a plan that cannot be made is a warning.
+fn add_plan(ws: &Workspace, report: &mut Value, head: &str, up: &str) {
+    match push_plan(ws, head, up) {
+        Ok(Some(p)) => report["push_plan"] = p,
+        Ok(None) => {}
+        Err(e) => {
+            if let Some(w) = report["warnings"].as_array_mut() {
+                w.push(json!(format!("what a push would send cannot be shown: {}", crate::runs::plain_addresses(&e))));
+            }
+        }
+    }
+}
+
 /// What a push of `head` sends where, and its code. None: nothing to push.
 fn push_plan(ws: &Workspace, head: &str, up: &str) -> Result<Option<Value>, String> {
+    if crate::txn::fault::hit("push_plan") {
+        return Err("injected failure".into());
+    }
     let n = count(&ws.root, &format!("{up}..{head}"))?;
     if n == 0 {
         return Ok(None);
     }
-    let code = push_code(ws, head, up)?;
+    let target = Target::now(&ws.root, up)?;
+    let code = target.code(head);
+    let settings = ws.config()?.settings.clone();
+    let hide = |t: &str| crate::tools::hide_secrets(t.to_string(), &settings);
     let log = git(&ws.root, &["log", &format!("--max-count={SHOWN}"), "--format=%h %s", &format!("{up}..{head}")])?;
-    let (_, url) = push_url(&ws.root)?;
-    Ok(Some(json!({
-        "plan": code, "to": up, "remote": url, "commits": n, "newest": log.lines().collect::<Vec<_>>(),
-        "next": format!("show the person who owns this workspace what goes where; after a yes run `seogo sync --push --plan {code}`"),
-    })))
+    let mut hidden = 0;
+    let newest: Vec<String> = log
+        .lines()
+        .map(|l| {
+            // the id stays, so that the commit can be looked at
+            let (id, title) = l.split_once(' ').unwrap_or((l, ""));
+            let (title, h) = hide(title);
+            hidden += h;
+            format!("{id} {title}")
+        })
+        .collect();
+    let mut next = format!("show the person who owns this workspace what goes where; after a yes run `seogo sync --push --plan {code}`");
+    if n > SHOWN as u64 {
+        next.push_str(&format!(". `newest` has only the last {SHOWN} of the {n} commits: say so"));
+    }
+    if hidden > 0 {
+        next.push_str(&format!(". The titles of {hidden} commit(s) look like a secret and are not shown: look at those commits before a push"));
+    }
+    let remotes: Vec<String> = target.urls.iter().map(|u| hide(u).0).collect();
+    Ok(Some(json!({"plan": code, "to": up, "remotes": remotes, "commits": n, "newest": newest, "next": next})))
 }
 
-/// Where a push goes: the address as it is, and without a name or password in it.
-fn push_url(root: &std::path::Path) -> Result<(String, String), String> {
-    let (remote, ..) = upstream(root)?;
-    let url = git(root, &["remote", "get-url", "--push", &remote])?;
-    let shown = match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let host = rest.split('/').next().unwrap_or(rest);
-            let user = host.rfind('@').map_or(0, |i| i + 1);
-            format!("{scheme}://{}", &rest[user..])
-        }
-        None => url.clone(),
-    };
-    Ok((url, shown))
+/// Where a push goes, and what is there.
+struct Target {
+    folder: String,
+    up: String,
+    /// Every address git pushes to, without a name, a password or a token.
+    urls: Vec<String>,
+    there: String,
 }
 
-/// The code of a push: this folder, where it goes, what is there and the
-/// newest commit, whose id stands for all before it.
-fn push_code(ws: &Workspace, commit: &str, up: &str) -> Result<String, String> {
-    let there = git(&ws.root, &["rev-parse", up])?;
-    let plan = json!([crate::util::display_path(&ws.root), up, push_url(&ws.root)?.0, there, commit]);
-    Ok(crate::txn::sha256(plan.to_string().as_bytes())[..32].to_string())
+impl Target {
+    fn now(root: &std::path::Path, up: &str) -> Result<Target, String> {
+        let (remote, ..) = upstream(root)?;
+        // a remote can have several, and a push goes to all of them
+        let urls = git(root, &["remote", "get-url", "--push", "--all", &remote])?;
+        Ok(Target {
+            folder: crate::util::display_path(root),
+            up: up.into(),
+            urls: urls.lines().map(crate::runs::plain_addresses).collect(),
+            there: git(root, &["rev-parse", up])?,
+        })
+    }
+
+    /// The code of a push there. The id of its newest commit stands for all before it.
+    fn code(&self, commit: &str) -> String {
+        let plan = json!([self.folder, self.up, self.urls, self.there, commit]);
+        crate::txn::sha256(plan.to_string().as_bytes())[..32].to_string()
+    }
 }
 
 /// `seogo sync --push --plan <code>`: push exactly what was shown. Commits made
@@ -670,21 +709,20 @@ pub fn push_shown(ws: &Workspace, report: &mut Value, code: &str) {
         return push_into(ws, report);
     };
     let shown = || -> Result<Option<String>, String> {
-        for c in git(&ws.root, &["rev-list", &format!("{up}..{head}")])?.lines() {
-            if push_code(ws, c, &up)? == code {
-                return Ok(Some(c.to_string()));
-            }
-        }
-        Ok(None)
+        let target = Target::now(&ws.root, &up)?;
+        let ids = git(&ws.root, &["rev-list", &format!("{up}..{head}")])?;
+        Ok(ids.lines().find(|c| target.code(c) == code).map(String::from))
     };
+    if report["ok"] == true && report["outgoing"] == 0 {
+        report["push"] = json!({"pushed": false, "commits": 0, "note": "nothing to push"});
+        return;
+    }
     match shown() {
         Ok(Some(commit)) => {
             push_commit(ws, report, &commit, &up);
             // what came after it is a plan of its own
-            if report["ok"] == true
-                && let Ok(Some(p)) = push_plan(ws, &head, &up)
-            {
-                report["push_plan"] = p;
+            if report["ok"] == true {
+                add_plan(ws, report, &head, &up);
             }
         }
         Ok(None) => {
@@ -692,10 +730,7 @@ pub fn push_shown(ws: &Workspace, report: &mut Value, code: &str) {
             report["push"] = json!({"pushed": false, "error": "this is not the push of that code: something changed since, or the code is wrong"});
             report["message"] = json!("nothing was pushed; show the new `push_plan`");
         }
-        Err(e) => {
-            report["ok"] = json!(false);
-            report["push"] = json!({"pushed": false, "error": e});
-        }
+        Err(e) => note_push(report, Err(e)),
     }
 }
 
@@ -745,7 +780,7 @@ fn note_push(report: &mut Value, pushed: Result<Value, String>) {
         }
         Err(e) => {
             report["ok"] = json!(false);
-            report["push"] = json!({"pushed": false, "error": e});
+            report["push"] = json!({"pushed": false, "error": crate::runs::plain_addresses(&e)});
             report["message"] = json!("the push failed (see push.error); the commits stay on this PC. When the remote has new commits, sync again");
         }
     }
