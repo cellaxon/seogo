@@ -22,7 +22,7 @@ Checks (all files except LICENSE texts and Cargo.lock):
   * Hangul text outside tests/fixtures/ (the project is English; fixtures may use
     fake CJK names for search tests). Exact exceptions: the Korean README README.ko.md,
     the Korean text in locales/ko.toml and locales/guide.ko.md, the Korean files that
-    `seogo init` writes (locales/init/ko), the Korean sections of adapters/orca, and the one language-switch line of
+    `seogo init` writes (locales/init/ko), the Korean texts of adapters/orca, and the one language-switch line of
     README.md. Every other rule still applies to these files.
   * the organisation name outside the repository URL
   * client / agent product names in the core (src/, tests/, Cargo.toml): the
@@ -69,7 +69,8 @@ HANGUL_OK_FILES = (
     "locales/init/ko/personal/invent.md",
     "locales/init/ko/personal/ask.md",
     "locales/init/ko/personal/unknown.md",
-    # the section that `seogo setup --connect` writes in Korean
+    # what `seogo setup --connect` and `--open-chat` write in Korean
+    "adapters/orca/hello.ko.md",
     "adapters/orca/people.ko.md",
     "adapters/orca/plain.ko.md",
 )

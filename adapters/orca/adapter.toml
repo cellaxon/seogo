@@ -26,3 +26,15 @@ name = "name"
 url = "detail"
 add = ["orca", "bot", "tools", "add", "{url}", "--name", "seogo", "--bot", "{target}"]
 remove = ["orca", "bot", "tools", "rm", "seogo", "--bot", "{target}"]
+
+[chats]
+command = ["orca", "bot", "chats", "--bot", "{target}", "--json"]
+at = "result.chats"
+name = "title"
+# fields that are true for the main chat, and for one that takes no messages any more
+main = "home"
+closed = "closed"
+# chats that no person opened: the runs of an automation
+skip = ' run \d+$'
+# {title} is the name of the room, {hello} the first message
+open = ["orca", "orchestration", "send", "--to", "bot:{target}", "--chat", "new", "--type", "handoff", "--subject", "{title}", "--body", "{hello}"]

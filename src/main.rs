@@ -248,6 +248,9 @@ enum Cmd {
         /// With --connect: its instructions say it in the user's own words; write no section.
         #[arg(long, requires = "connect")]
         own_text: bool,
+        /// Open a chat for this room, with its name as the title, unless there is one.
+        #[arg(long, value_name = "ROOM")]
+        open_chat: Option<String>,
     },
     /// Check this PC against .seogo/setup.toml and the workspace (never changes anything, never runs setup.toml commands).
     Doctor,
@@ -746,12 +749,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
-        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text } => {
+        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
             let run = |argv: &[String]| connect::run(&ws.root, argv);
             let host = connect::Host { home: connect::home(), run: &run };
-            let mut ask = connect::Ask { connect, home_room, lang, own_text };
+            let mut ask = connect::Ask { connect, home_room, lang, own_text, open_chat };
             if let Some(code) = code {
                 let r = seogo::setup::setup_connected(&ws, Go::Code(&code), recheck, &ask, &host)?;
                 print(&r);
@@ -763,7 +766,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 && std::io::IsTerminal::is_terminal(&std::io::stdin())
                 && let Some(a) = connect::questions(&ws, &*ws.config()?, &host, &mut prompt)?
             {
-                ask = a;
+                ask = connect::Ask { open_chat: ask.open_chat, ..a };
             }
             // the plan runs nothing; the commands it lists run only after confirmation
             let plan = seogo::setup::setup_connected(&ws, Go::Plan, recheck, &ask, &host)?;
@@ -788,7 +791,10 @@ fn run(cli: Cli) -> Result<i32, String> {
         }
         Cmd::Doctor => {
             let v = workspace()
-                .map(|ws| seogo::setup::doctor(&ws))
+                .map(|ws| {
+                    let run = |argv: &[String]| seogo::connect::run(&ws.root, argv);
+                    seogo::setup::doctor_connected(&ws, &seogo::connect::Host { home: seogo::connect::home(), run: &run })
+                })
                 .unwrap_or_else(|e| serde_json::json!({"ok": false, "items": [{"check": "workspace", "status": "error", "detail": e}]}));
             print(&v);
             Ok(if v["ok"] == true { 0 } else { 1 })
