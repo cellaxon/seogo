@@ -1,0 +1,26 @@
+# How `seogo setup --connect orca=<bot>` connects a bot. This file is part of
+# the seogo program: a workspace cannot change what runs or which file is
+# written. Placeholders: {target} (the bot), {url} (the address of the server
+# with its token, never shown).
+client = "orca"
+title = "Orca"
+# what a target of this program is called
+target = "bot"
+# without this folder the program is not here, whatever else is called `orca`
+present = "~/.orca/bots"
+# the instructions of a target; the first paragraph says what the bot is for
+file = "~/.orca/bots/{target}/SOUL.md"
+
+# the targets: where the list is in the answer, and the field with the name
+[targets]
+command = ["orca", "bot", "list", "--json"]
+at = "result.bots"
+name = "name"
+
+[tools]
+command = ["orca", "bot", "tools", "--bot", "{target}", "--json"]
+at = "result.own"
+name = "name"
+url = "detail"
+add = ["orca", "bot", "tools", "add", "{url}", "--name", "seogo", "--bot", "{target}"]
+remove = ["orca", "bot", "tools", "rm", "seogo", "--bot", "{target}"]
