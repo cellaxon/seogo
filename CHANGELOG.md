@@ -20,6 +20,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
 - `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
 
+### Memories without an owner
+
+- `seogo check`, `workspace_check` and `seogo doctor` warn about active memories whose owner is not there any more, e.g. because
+  its id was changed, and say how to get them back. Before, they were missing from every bundle and nothing said so.
+
 ### Push what was shown
 
 - `seogo sync` says under `push_plan` what a push would send where, with a code. `seogo sync --push --plan <code>` pushes exactly
