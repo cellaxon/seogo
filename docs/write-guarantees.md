@@ -158,7 +158,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   log, when somebody removed it after a kill in that moment, a line of the wiki log or of a resource may be added twice; whole files are compared.)
 - **A power failure:** other than with writes that are answered when they are made, names are flushed too, not only texts. A test
   replays what a disk can hold after a failure at any call of a server (`tests/power.rs`): with the rules of Linux, and
-  with those that NTFS is said to have. **It was never tried with a real power failure (not verified),** and a disk that says it
+  with those that NTFS is said to have. On macOS neither this test nor a count of the flushes was run. **It was never tried with a real power failure (not verified),** and a disk that says it
   flushed and did not is beyond it. When a saved file is what it was before after such a restart, either the power took the
   new one or a person put the old one back. seogo cannot tell, so the file stays and its text is kept aside like a conflict.
 - **Every tool sees it at once,** also `file_read`, `file_find` and the lists of `[[resources.catalogs]]`: they show the file with

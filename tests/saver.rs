@@ -12,7 +12,7 @@ use seogo::txn::{self, fault};
 use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const LONG: Duration = Duration::from_secs(3600);
@@ -382,6 +382,17 @@ fn a_file_each_round() {
     });
 }
 
+/// The flushes of the first transaction after the write "0", with its answers.
+fn count_flushes(s: &Saver) -> std::sync::mpsc::Receiver<Option<u64>> {
+    let (to, counted) = std::sync::mpsc::channel();
+    // on the thread that saves
+    s.when_saved("0", move || {
+        fault::on("save_begin", seogo::calllog::begin);
+        fault::on("save_answers", move || to.send(seogo::calllog::finish()["disk.sync"]["n"].as_u64()).unwrap());
+    });
+    counted
+}
+
 /// How often saving ten new pages flushes to disk. Each flush protects something
 /// (docs/write-guarantees.md): one less may be a write that a power failure takes,
 /// one more is time on a hard disk.
@@ -393,12 +404,7 @@ fn a_batch_flushes_each_folder_once() {
     let ws = workspace(root);
     let s = Saver::start(&ws, later(), true).unwrap();
     s.accept(0, write("0", vec![put("pages/0.md", None, "0")])).unwrap();
-    let (to, counted) = std::sync::mpsc::channel();
-    // on the thread that saves, from the beginning of a transaction to its answers
-    s.when_saved("0", move || {
-        fault::on("save_begin", seogo::calllog::begin);
-        fault::on("save_answers", move || to.send(seogo::calllog::finish()["disk.sync"]["n"].as_u64()).unwrap());
-    });
+    let counted = count_flushes(&s);
     assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
     for n in 1..=10 {
         s.accept(s.number(), write(&n.to_string(), vec![put(&format!("pages/{n}.md"), None, "p")])).unwrap();
@@ -408,6 +414,74 @@ fn a_batch_flushes_each_folder_once() {
     // the journal three times, the audit log, ten new files, their names, ten answers
     let expected = if cfg!(windows) { 36 } else { 33 };
     assert_eq!(counted.recv().unwrap(), Some(expected));
+    s.stop(&ws, PATIENCE);
+}
+
+/// Not only one folder: each whose names change is flushed once, also one above a
+/// new folder and one that lost a file.
+#[test]
+fn every_folder_of_a_batch_is_flushed() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    for name in ["gone/x.md", "old/y.md"] {
+        std::fs::create_dir_all(root.join(name).parent().unwrap()).unwrap();
+        std::fs::write(root.join(name), "old").unwrap();
+    }
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("0", vec![put("0.md", None, "0")])).unwrap();
+    let counted = count_flushes(&s);
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    let files = [put("a/b/new.md", None, "new"), FileOp::Remove { path: "gone/x.md".into(), before: "old".into() }, put("old/y.md", Some("old"), "new")];
+    for (n, f) in files.into_iter().enumerate() {
+        s.accept(s.number(), write(&format!("w{n}"), vec![f])).unwrap();
+    }
+    let r = s.flush(&ws, PATIENCE);
+    assert!(r["ok"] == true && r["saved"] == 3, "{r}");
+    // two new texts and two copies of old ones; the folders a/b, a, the one above, gone, old
+    assert_eq!(counted.recv().unwrap(), Some(if cfg!(windows) { 15 } else { 24 }));
+    s.stop(&ws, PATIENCE);
+}
+
+/// Two writes fail one by one, then a third needs both: they are one from then on.
+/// What was noted about the later one must not have it tried without a pause.
+#[test]
+fn writes_that_became_one_are_not_tried_without_end() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let ws = workspace(root);
+    let s = Saver::start(&ws, later(), true).unwrap();
+    s.accept(0, write("0", vec![put("0.md", None, "0")])).unwrap();
+    let (fails, looks) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(0)));
+    let (to_fail, count) = (fails.clone(), looks.clone());
+    fn counted(n: Arc<AtomicUsize>) {
+        fault::on("save_look", move || {
+            n.fetch_add(1, Ordering::SeqCst);
+            counted(n);
+        });
+    }
+    s.when_saved("0", move || {
+        counted(count);
+        fails_while(to_fail);
+    });
+    assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
+    s.accept(s.number(), write("y", vec![put("y.md", None, "y")])).unwrap();
+    s.accept(s.number(), write("x", vec![put("x.md", None, "x")])).unwrap();
+    let ops = |r: &Value| r["failed"].as_array().unwrap().iter().map(|f| f["op"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let r = s.flush(&ws, PATIENCE);
+    assert_eq!(ops(&r), ["x", "y"], "{r}");
+    s.accept(s.number(), write("both", vec![put("y.md", Some("y"), "Y"), put("x.md", Some("x"), "X")])).unwrap();
+    let r = s.flush(&ws, PATIENCE);
+    let before = looks.load(Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(3));
+    let tried = looks.load(Ordering::SeqCst) - before;
+    assert!(tried < 5, "{tried} times in 3 s: {r}");
+    assert_eq!(ops(&r), ["y"], "{r}");
+    fails.store(false, Ordering::SeqCst);
+    let r = s.flush(&ws, PATIENCE);
+    assert!(r["ok"] == true && text(root, "x.md").unwrap() == "X", "{r}");
     s.stop(&ws, PATIENCE);
 }
 
@@ -470,6 +544,9 @@ fn flushes_of_others_do_not_keep_one_waiting() {
             over.store(true, Ordering::SeqCst);
             let took = begun.elapsed();
             assert!(r["ok"] == false && took < Duration::from_secs(15) && (all || took > Duration::from_secs(6)), "{all} {took:?} {r}");
+            // later ones fail too, but that is not why
+            let failed: Vec<&Value> = r["failed"].as_array().unwrap().iter().map(|f| &f["op"]).collect();
+            assert_eq!(failed, [if all { "" } else { "2" }], "{r}");
         });
         // the reason is gone: the next one does not count what failed before
         if all {

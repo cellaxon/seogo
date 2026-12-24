@@ -1227,9 +1227,13 @@ impl Saver {
         let upto = self.state().shown;
         let waiting = ws.waiting();
         let groups = {
-            let s = self.state();
+            let mut s = self.state();
             let now = Instant::now();
-            let (records, mut others): (Vec<Group>, Vec<Group>) = groups(&waiting).into_iter().partition(|g| g.iter().any(|w| is_record(w)));
+            let groups = groups(&waiting);
+            // a later write can make one group of two: what was noted about the second is
+            // about nobody any more, and would be due for ever
+            s.trouble.retain(|k, _| k.is_empty() || groups.iter().any(|g| g[0].op == *k));
+            let (records, mut others): (Vec<Group>, Vec<Group>) = groups.into_iter().partition(|g| g.iter().any(|w| is_record(w)));
             let due = |g: &Group| {
                 s.trouble.get(&g[0].op).is_none_or(|t| t.next <= now)
                     && only.is_none_or(|only| g.iter().flat_map(|w| &w.files).any(|f| only.contains_key(f.path())))
@@ -1618,6 +1622,8 @@ impl Saver {
         let before = s.aside;
         // how long something is in the way for this flush, not for one before it
         let lasts = |t: &Trouble| t.since.max(begun).elapsed();
+        // what is in the way of all writes, or of one that this is about
+        let mine = |s: &State, op: &str| op.is_empty() || s.queue.range(..=upto).any(|(_, i)| i.write.op == op);
         let still = |s: &State, wrote: Instant| {
             // files do not count when saving fails again and again, or this would never end
             let fails = s.trouble.get("").is_some_and(|t| t.failures(begun) >= FAILURES);
@@ -1642,8 +1648,8 @@ impl Saver {
             } else if s.tried >= upto {
                 // everything left of this flush has failed again and again, for 7 s at
                 // least: others that begin have it tried more often
-                let mut mine = s.trouble.iter().filter(|(op, _)| op.is_empty() || s.queue.range(..=upto).any(|(_, i)| i.write.op == **op)).peekable();
-                if mine.peek().is_some() && mine.all(|(_, t)| lasts(t) > Duration::from_secs(7) && (t.open || t.failures(begun) >= 4)) {
+                let mut of = s.trouble.iter().filter(|(op, _)| mine(&s, op)).peekable();
+                if of.peek().is_some() && of.all(|(_, t)| lasts(t) > Duration::from_secs(7) && (t.open || t.failures(begun) >= 4)) {
                     break;
                 }
             }
@@ -1654,7 +1660,7 @@ impl Saver {
             }
         }
         going &= now > 0;
-        let failed: Vec<Value> = s.trouble.iter().map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();
+        let failed: Vec<Value> = s.trouble.iter().filter(|(op, _)| mine(&s, op)).map(|(op, t)| json!({"op": op, "path": t.path, "error": t.error})).collect();
         let kept = s.aside - before;
         drop(s);
         let mut out = json!({"ok": now == 0, "saved": all - now, "left": now});
