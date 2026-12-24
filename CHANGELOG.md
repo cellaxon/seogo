@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased (0.4.1)
+
+### Fixed
+
+- Two files (or folders) of one source whose names give the same id became one node, and one hid the other without a word. `seogo check`,
+  `workspace_check`, `seogo doctor` and the answer of `node_get` now name both places. Several sources that make one node on purpose are not named.
+
 ## Unreleased (0.4.0)
 
 In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:

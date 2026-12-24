@@ -52,6 +52,47 @@ fn writes_carry_an_event_id_and_recorded_time_that_stay_off_the_node() {
     }
 }
 
+/// Two files of one source whose names give the same id are one node. Nothing
+/// is lost on disk, but one hides the other: `check` names both. Several
+/// sources that make one node are how a type is meant to be put together.
+#[test]
+fn two_files_of_one_source_with_the_same_name_are_told() {
+    let fx = common::fixture();
+    let dups = |fx: &common::Fx| {
+        tools::check(&fx.ws).unwrap()["duplicate_ids"].as_array().unwrap().iter().map(|d| d.as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(dups(&fx), [""; 0], "the people come from a log and from folders");
+    let cfg = fx.read("seogo.toml");
+    let of = |source: &str| {
+        fx.write("seogo.toml", &format!("{cfg}\n[[types]]\nname = \"topic\"\n[[types.sources]]\n{source}\n"));
+        fx.ws.invalidate();
+    };
+    fx.write("topics/a/tea.md", "Green.\n");
+    fx.write("topics/b/tea.md", "Black.\n");
+    fx.write("topics/b/milk.md", "White.\n");
+    // a file that two patterns find is one file
+    of("kind = \"files\"\npattern = [\"topics/*/*.md\", \"topics/a/*.md\"]\nid = { from = \"stem\" }");
+    let d = dups(&fx);
+    assert!(d.len() == 1 && d[0].contains("topic \"tea\"") && d[0].contains("topics/a/tea.md") && d[0].contains("topics/b/tea.md"), "{d:?}");
+    let c = tools::check(&fx.ws).unwrap();
+    assert!(c["ok"] == true && c["warnings"].to_string().contains("topics/b/tea.md"), "{c}");
+    assert!(tools::get(&fx.ws, "tea", Some("topic"), &[], &[]).unwrap()["warning"].as_str().unwrap().contains("topics/b/tea.md"));
+    // folders too
+    fx.write("groups/x/red/ABOUT.md", "1\n");
+    fx.write("groups/y/red/ABOUT.md", "2\n");
+    of("kind = \"dirs\"\npattern = \"groups/*/*\"\ndocs = [\"ABOUT.md\"]");
+    let d = dups(&fx);
+    assert!(d.len() == 1 && d[0].contains("groups/x/red") && d[0].contains("groups/y/red"), "{d:?}");
+    // of many a few are named
+    for i in 0..9 {
+        fx.write(&format!("topics/a/t{i}.md"), "x\n");
+        fx.write(&format!("topics/b/t{i}.md"), "x\n");
+    }
+    of("kind = \"files\"\npattern = \"topics/*/*.md\"\nid = { from = \"stem\" }");
+    let c = tools::check(&fx.ws).unwrap();
+    assert!(c["duplicate_ids"].as_array().unwrap().len() == 5 && c["warnings"].to_string().contains("5 more files or folders"), "{c}");
+}
+
 #[test]
 fn replay_sorts_by_date_then_recorded_then_event_id() {
     let fx = common::fixture();

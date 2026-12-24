@@ -120,6 +120,10 @@ documents become fields; the file text becomes one doc.
 | `detail` | array of globs | `[]` | Extra docs, relative to the folder (e.g. `"memory/*.md"`). |
 | `extract` | array of tables | `[]` | Regex fields; `doc` names the doc to read. |
 
+Two files or folders of one `files` or `dirs` source that give the same id become one node: where they differ, only the first is seen. `workspace_check`
+(`warnings`, `duplicate_ids`), `seogo doctor` and the node itself name both places, for at most five ids of a source. Give the source an `id`
+that tells them apart, e.g. `{ from = "path" }`, or rename one. Several sources with the same id are one node on purpose.
+
 **`kind = "records"`**: one node per record in a JSONL, JSON, TOML or YAML file.
 
 | key | type | default | meaning |

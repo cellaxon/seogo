@@ -117,7 +117,8 @@ pub struct Graph {
     /// with the same `{#anchor}`, or the same title without one). The first
     /// section keeps the id; every later one becomes its own node
     /// `<id>@<line>` so no text is merged away. One message per repeat
-    /// (also in `warnings`).
+    /// (also in `warnings`). Also the files of one source that give the same id
+    /// ([`Places`]): those are one node.
     pub duplicates: Vec<String>,
     /// Files, folders, records and sections taken as a node or a part of one.
     read: usize,
@@ -494,11 +495,56 @@ fn system_fields(rel_path: &str, name: &str, stem: &str) -> Map<String, Value> {
     m
 }
 
+/// Where the files or folders of one source lie, by the id each gives.
+#[derive(Default)]
+struct Places {
+    of: HashMap<String, String>,
+    /// Id, the first place and another one.
+    twice: Vec<(String, String, String)>,
+}
+
+impl Places {
+    fn add(&mut self, id: &str, place: &str) {
+        match self.of.get(id) {
+            None => {
+                self.of.insert(id.to_string(), place.to_string());
+            }
+            // (two patterns may find the same file)
+            Some(first) if first != place => self.twice.push((id.to_string(), first.clone(), place.to_string())),
+            Some(_) => {}
+        }
+    }
+
+    /// Several sources make one node on purpose. Two files of one source do so
+    /// only because their names give the same id, and one hides the other.
+    fn tell(self, ty: &str, g: &mut Graph) {
+        const NAMED: usize = 5;
+        for (id, first, other) in self.twice.iter().take(NAMED) {
+            let msg = format!(
+                "{ty} {id:?} is in two places, {first} and {other}, and both became one node: where they differ, only the first is seen. Rename one of them, or give the source an `id` that tells them apart"
+            );
+            g.warnings.push(msg.clone());
+            g.duplicates.push(msg.clone());
+            if let Some(i) = g.node(ty, id) {
+                let note = g.notes.entry(i).or_default();
+                if !note.is_empty() {
+                    note.push_str("; ");
+                }
+                note.push_str(&msg);
+            }
+        }
+        if self.twice.len() > NAMED {
+            g.warnings.push(format!("{ty}: {} more files or folders have an id that another one of the same source has", self.twice.len() - NAMED));
+        }
+    }
+}
+
 fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<(), String> {
     let ex = &cfg.settings.exclude;
     let start = g.nodes.len();
     for (si, src) in t.sources.iter().enumerate() {
         let before = g.read;
+        let mut from = Places::default();
         match src {
             SourceDef::Files { pattern, id, doc, extract } => {
                 let extracts = compile_extracts(extract)?;
@@ -516,6 +562,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                         for (ex, re, all) in &extracts {
                             apply_extract(&mut fields, &ex.field, re, *all, &text);
                         }
+                        from.add(&nid, &r);
                         upsert(g, &t.name, nid, fields, vec![Doc::of(doc, r, page)]);
                     }
                 }
@@ -544,6 +591,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                             let text = ex.doc.as_ref().and_then(|d| list.iter().find(|x| &x.name == d)).map(Doc::text).unwrap_or_default();
                             apply_extract(&mut fields, &ex.field, re, *all, &text);
                         }
+                        from.add(&nid, &r);
                         upsert(g, &t.name, nid, fields, list);
                     }
                 }
@@ -657,6 +705,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                 }
             }
         }
+        from.tell(&t.name, g);
         if g.read == before {
             g.unread.push((t.name.clone(), si));
         }
