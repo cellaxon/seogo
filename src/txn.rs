@@ -40,6 +40,9 @@ pub struct Plan {
     /// would also leave out other text of the same minute, and only until that
     /// minute is over.
     timed: std::collections::BTreeMap<String, (Vec<u8>, String)>,
+    /// (type, id) of who leaves with this write: somebody else must keep the
+    /// workspace by the time it is written.
+    pub(crate) leaving: Option<(String, String)>,
 }
 
 pub struct Context<'a> {
@@ -135,8 +138,15 @@ pub fn protected(rel: &str, extra: &[String]) -> Option<String> {
     {
         return Some(first.clone());
     }
+    listed(rel, extra)
+}
+
+/// The path of `extra` that this file is, or is in.
+pub(crate) fn listed(rel: &str, extra: &[String]) -> Option<String> {
+    let segments = |p: &str| -> Vec<String> { p.replace('\\', "/").split('/').filter(|s| !s.is_empty() && *s != ".").map(|s| s.to_lowercase()).collect() };
+    let parts = segments(rel);
     for e in extra {
-        let seg: Vec<String> = e.replace('\\', "/").split('/').filter(|s| !s.is_empty() && *s != ".").map(|s| s.to_lowercase()).collect();
+        let seg = segments(e);
         if !seg.is_empty() && parts.starts_with(&seg) {
             return Some(e.clone());
         }

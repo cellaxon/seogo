@@ -58,18 +58,36 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
     let body = match topic {
         "person" | "room" => {
             let renamed = say(l, &format!("change.{topic}"), &[]);
-            format!("{}\n\n{}", create(&*ws.config()?, l, topic), say(l, "change", &[("renamed", &renamed)]))
+            let cfg = ws.config()?;
+            format!("{}\n\n{}", create(&cfg, l, topic), change(&cfg, l, topic, &renamed))
         }
         "where" => places(ws, l)?,
         "members" => members(&*ws.config()?, l),
         "rules" => rules(ws, l)?,
-        "memory" if !ws.config()?.memory.as_ref().is_some_and(|m| !m.read_only) => say(l, "memory.none", &[]),
+        "memory" if !remembers(&*ws.config()?) => say(l, "memory.none", &[]),
         "personal" => personal(ws, l)?,
         "keeper" => keeper(ws, l)?,
         "care" => say(l, "care", &[("version", env!("CARGO_PKG_VERSION"))]),
         t => say(l, t, &[]),
     };
-    Ok(format!("{start}\n\n{body}\n"))
+    let room = if with_room(&*ws.config()?, topic) { format!("\n\n{}", say(l, "with-room", &[])) } else { String::new() };
+    Ok(format!("{start}\n\n{body}{room}\n"))
+}
+
+/// Whether memories can be written here.
+fn remembers(cfg: &Config) -> bool {
+    cfg.memory.as_ref().is_some_and(|m| !m.read_only)
+}
+
+/// Whether the writes of this topic need the room and its token.
+fn with_room(cfg: &Config, topic: &str) -> bool {
+    let writes = match topic {
+        "person" | "room" | "members" | "rules" | "keeper" => cfg.write.enabled,
+        "memory" => remembers(cfg),
+        "personal" => cfg.write.enabled || remembers(cfg),
+        _ => false,
+    };
+    writes && (cfg.permissions.require_room || !cfg.permissions.rooms.is_empty())
 }
 
 fn person_type(cfg: &Config) -> Option<&TypeDef> {
@@ -276,9 +294,11 @@ fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
         Some(t) => say(l, "personal.add", &[("where", &files_of(t))]),
         None => say(l, "personal.no-rules", &[]),
     };
+    let kept = remembers(&s.cfg);
     let texts: Vec<String> =
-        crate::starter::personal_rules(l).iter().map(|(answer, text)| format!("`{answer}`:\n\n```markdown\n{}\n```", text.trim_end())).collect();
-    Ok(say(l, "personal", &[("now", &now), ("how", &how), ("texts", &texts.join("\n\n"))]))
+        crate::starter::personal_rules(l, kept).iter().map(|(answer, text)| format!("`{answer}`:\n\n```markdown\n{}\n```", text.trim_end())).collect();
+    let memories = say(l, if kept { "personal.kept" } else { "personal.not-kept" }, &[]);
+    Ok(say(l, "personal", &[("now", &now), ("how", &how), ("memories", &memories), ("texts", &texts.join("\n\n"))]))
 }
 
 /// How to change what one person, one room or every room goes by.
@@ -291,12 +311,22 @@ fn rules(ws: &Workspace, l: &str) -> Result<String, String> {
     let attached = match (cases.iter().find_map(|c| c.rules_from.as_deref()), ty) {
         (Some(field), Some(t)) => {
             let s = ws.snapshot()?;
-            let names = s.graph.of_type(&t.name).map(|(_, n)| n.id.clone()).filter(|id| !every.contains(id));
-            say(l, "rules.attached", &[("field", field), ("names", &quoted(names))])
+            let names = quoted(s.graph.of_type(&t.name).map(|(_, n)| n.id.clone()).filter(|id| !every.contains(id)));
+            let room = room_type(&cfg);
+            let tool = cfg.write.enabled && room.and_then(log_of).is_some_and(|e| e.write.is_some());
+            let at = room.map(files_of).unwrap_or_default();
+            say(l, if tool { "rules.attached" } else { "rules.attached-file" }, &[("field", field), ("names", &names), ("where", &at)])
         }
         _ => say(l, "rules.attached-none", &[]),
     };
-    Ok(say(l, "rules", &[("common", &common), ("attached", &attached)]))
+    let person = person_type(&cfg);
+    let tool = person.is_some_and(|t| cfg.write.enabled && cfg.write.docs.get(&t.name).is_some_and(|d| !d.is_empty()));
+    let person = say(l, if tool { "rules.person" } else { "rules.person-file" }, &[("where", &person.map(files_of).unwrap_or_default())]);
+    let new = match ty {
+        Some(t) => say(l, "rules.new", &[("where", &files_of(t))]),
+        None => say(l, "personal.no-rules", &[]),
+    };
+    Ok(say(l, "rules", &[("person", &person), ("common", &common), ("attached", &attached), ("new", &new)]))
 }
 
 /// The keeper's label, when somebody is chosen and works now.
@@ -347,6 +377,35 @@ fn create(cfg: &Config, l: &str, topic: &str) -> String {
         .collect();
     let docs: Vec<String> = docs.iter().map(|d| format!("`{d}`")).collect();
     let docs = if docs.is_empty() { "-".to_string() } else { docs.join(", ") };
-    let how = say(l, topic, &[("type", &t.name), ("fields", &fields.join(", ")), ("docs", &docs)]);
-    if cfg.permissions.require_room || !cfg.permissions.rooms.is_empty() { format!("{how}\n\n{}", say(l, "with-room", &[])) } else { how }
+    say(l, topic, &[("type", &t.name), ("fields", &fields.join(", ")), ("docs", &docs)])
+}
+
+/// The event log of a type that the write tools add to.
+fn log_of(t: &TypeDef) -> Option<&crate::config::EventsDef> {
+    t.sources.iter().find_map(|s| match s {
+        SourceDef::Events(e) => Some(&**e),
+        _ => None,
+    })
+}
+
+/// How to change, rest or end a node, by the tools or by hand.
+fn change(cfg: &Config, l: &str, topic: &str, renamed: &str) -> String {
+    let Some(t) = (if topic == "person" { person_type(cfg) } else { room_type(cfg) }) else { return String::new() };
+    let log = log_of(t);
+    if cfg.write.enabled && log.is_some_and(|e| e.write.is_some()) {
+        return say(l, "change", &[("renamed", renamed)]);
+    }
+    let how = match log {
+        Some(e) => {
+            let ops = |list: &[String]| quoted(list.iter().take(1).cloned());
+            let words: Vec<String> = [("change.log-update", &e.update), ("change.log-suspend", &e.suspend), ("change.log-end", &e.end)]
+                .into_iter()
+                .filter(|(_, list)| !list.is_empty())
+                .map(|(part, list)| say(l, part, &[("op", &ops(list))]))
+                .collect();
+            say(l, "change.log", &[("file", &e.path), ("field", &e.op), ("ops", &words.join(", "))])
+        }
+        None => say(l, "change.files", &[]),
+    };
+    say(l, "change.by-hand", &[("where", &files_of(t)), ("how", &how), ("renamed", renamed)])
 }

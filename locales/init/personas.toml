@@ -113,6 +113,8 @@ name = { max_len = 80 }
 purpose = { max_len = 200 }
 first = { list = true, pattern = '^\d{4}$' }
 rules = { list = true, pattern = '^[a-z0-9-]+$' }
+# the room where you ask about this folder: its card says who the keeper is
+desk = { type = "bool" }
 
 [[types.sources]]
 kind = "dirs"
@@ -155,9 +157,9 @@ name = "session"
 description = "The rules of a room, the room and its people"
 target = "room"
 wrap = "room"
-# the first room: its card says who the keeper is
+# the rooms with `desk`: the card says who the keeper is
 [[bundles.cases]]
-when = { field = "id", eq = "01" }
+when = { field = "desk", eq = true }
 keeper = true
 rules = ["common", "personal"]
 rules_from = "rules"
