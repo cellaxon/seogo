@@ -388,16 +388,21 @@ enum MemCmd {
     },
 }
 
+/// The stack of a command. The main thread has 1 MB on Windows, and 8 MB
+/// elsewhere: too little there for all the options in a debug build.
+const STACK: usize = 8 << 20;
+
 fn main() {
-    let cli = Cli::parse();
-    let code = match run(cli) {
+    let work = || match run(Cli::parse()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("error: {e}");
             1
         }
     };
-    std::process::exit(code);
+    let command = std::thread::Builder::new().name("main".into()).stack_size(STACK).spawn(work).expect("a thread for the command");
+    // (101: what a panic of the main thread exits with; its message is printed already)
+    std::process::exit(command.join().unwrap_or(101));
 }
 
 fn root_of(cli_ws: &Option<PathBuf>) -> PathBuf {
