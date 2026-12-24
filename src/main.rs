@@ -754,8 +754,8 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
-            let run = |argv: &[String]| connect::run(&ws.root, argv);
-            let host = connect::Host { home: connect::home(), run: &run };
+            let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
+            let host = connect::Host::new(connect::home(), &run);
             let mut ask = connect::Ask { connect, home_room, lang, own_text };
             if let Some(code) = code {
                 let r = seogo::setup::setup_connected(&ws, Go::Code(&code), recheck, &ask, &host)?;

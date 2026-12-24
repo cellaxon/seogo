@@ -1186,13 +1186,17 @@ when nothing was chosen yet. An agent that sets up a PC gets the list in the ans
 runs the command again with `--connect`. After that `seogo setup` keeps the section and the tools current without the options.
 
 - **The section** stands between marker comments, before the first `## ` heading that has a text before it, and the rest of
-  the file keeps every byte. A section that nobody edited is replaced when its text or a value changes. An edited one stays, and
+  the file stays as it is. (Taking the section out again leaves the file as it was; only one that had no `## ` heading and no line
+  end at its end can keep an empty line.) A section that nobody edited is replaced when its text or a value changes. An edited one stays, and
   the plan shows the difference. The text before the last change is kept next to the record below (`....before.md`).
 - **Nothing is written** when the file has a text of its own about this (`context_bundle` or the folder), when it answers from
   another folder that is still there, or when the file or a folder on the way is a link.
+- **What could not be looked at is not called done.** When the client does not answer, `--connect none` takes nothing back, says so
+  and keeps the choice: run it again when the client is there. A command that lists something may take 5 seconds; after one that
+  took longer the client is not asked again in this run.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
-  quote, a backtick, `<`, `>`, `$` or a line break is refused.
+  quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
 - **Connect only a folder you trust.** The connected agent reads the rooms and people of the folder and acts on them with its own rights, also
   on texts that come with a later `git pull`.
 
