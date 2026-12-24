@@ -26,6 +26,8 @@ pub struct Entry {
     pub page: Option<String>,
     /// Words that only this write has.
     pub marker: String,
+    /// How many lines of the registry it makes with them.
+    pub lines: usize,
     pub said: Said,
     /// The answer, or the last error.
     pub answer: Value,
@@ -110,6 +112,11 @@ fn aside(root: &Path) -> HashMap<String, String> {
     out
 }
 
+/// The first file a write was about, as the audit log names it.
+fn audited_id<'a>(by_request: &HashMap<&str, Vec<&'a Value>>, request: &str) -> &'a str {
+    by_request.get(request).and_then(|e| e.first()).and_then(|e| e["targets"][0].as_str()).unwrap_or("-")
+}
+
 fn sha(text: &str) -> String {
     seogo::txn::sha256(text.as_bytes())
 }
@@ -152,7 +159,13 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
                 files.iter().filter(|(p, _)| p.starts_with("wiki/") && *p != "wiki/log.md" && *p != "wiki/index.md").map(|(_, t)| t.matches(m).count()).sum()
             }
             t if t.starts_with("node_") => people.iter().filter(|l| l.contains(m)).count(),
-            t if t.starts_with("resource_") => resources.iter().filter(|l| l.contains(m)).count(),
+            t if t.starts_with("resource_") => {
+                let n = resources.iter().filter(|l| l.contains(m)).count();
+                if n % e.lines != 0 {
+                    bad.push(format!("HALF of {t} {} ({m}): {n} lines of {}", e.request, e.lines));
+                }
+                n / e.lines
+            }
             t => panic!("{t}"),
         };
         let audited = by_request.get(e.request.as_str()).map_or(0, Vec::len);
@@ -175,6 +188,17 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
                     n if n < want => bad.push(format!("LOST {what}: {} {}", e.answer, if audited > 0 { "though it is in the audit log" } else { "" })),
                     n if n > want => bad.push(format!("TWICE {what}: {n} times, {want} expected")),
                     _ => {}
+                }
+                // the files of an owner that gave way to this one
+                if let Some(old) = e.answer["archived"].as_array() {
+                    let id = audited_id(&by_request, &e.request);
+                    let n = resources.iter().filter(|l| l.contains(&format!("\"{id} was chosen\""))).count();
+                    if n != old.len() * want {
+                        bad.push(format!("LINES {what}: {n} files archived, {} expected", old.len() * want));
+                    }
+                }
+                if e.answer["registered"].as_u64().is_some_and(|n| n != e.lines as u64) {
+                    bad.push(format!("HALF of {what}: {}", e.answer));
                 }
                 if audited != want {
                     bad.push(format!("AUDIT {what}: {audited} entries, {want} expected"));
@@ -242,9 +266,16 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
     // the lists have a line for each write and none more
     let of = |pre: &str| audit.iter().filter(|e| e["tool"].as_str().unwrap().starts_with(pre)).count();
     let by_hand = ledger.edits.iter().filter(|e| e.path == "people.jsonl").count();
+    // one for each file it is about; those that gave way are looked at above
+    let (gave_way, of_files) = resources.iter().partition::<Vec<&str>, _>(|l| l.contains(" was chosen\""));
+    let named = |e: &Value| e["targets"].as_array().map_or(0, Vec::len);
+    let files_named: usize = audit.iter().filter(|e| e["tool"].as_str().unwrap().starts_with("resource_")).map(named).sum();
+    if gave_way.iter().any(|l| !l.contains("\"op\":\"archive\"") && !l.contains("\"op\": \"archive\"")) {
+        bad.push("LINES resources.jsonl: one that is no archive gave way".into());
+    }
     for (name, have, want) in [
         ("people.jsonl", people.len(), before.people + of("node_") + by_hand),
-        ("resources.jsonl", resources.len(), of("resource_")),
+        ("resources.jsonl", of_files.len(), files_named),
         ("wiki/log.md", log.len(), of("wiki_") + before.others),
     ] {
         if have != want {
@@ -317,8 +348,7 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
 
 impl Ledger {
     pub fn save(&self, file: &Path) {
-        let e =
-            |e: &Entry| json!({"request": e.request, "tool": e.tool, "page": e.page, "marker": e.marker, "said": format!("{:?}", e.said), "answer": e.answer});
+        let e = |e: &Entry| json!({"request": e.request, "tool": e.tool, "page": e.page, "marker": e.marker, "lines": e.lines, "said": format!("{:?}", e.said), "answer": e.answer});
         let p = |e: &Edit| json!({"path": e.path, "marker": e.marker});
         let all: Vec<String> = self.entries.iter().map(e).chain(self.edits.iter().map(p)).map(|v| v.to_string()).collect();
         std::fs::write(file, all.join("\n")).unwrap();

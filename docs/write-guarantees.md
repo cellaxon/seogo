@@ -130,9 +130,9 @@ answered with `saved` too when the log cannot take it at the moment.
 | `wiki_page_create`<br>`wiki_page_update`<br>`wiki_page_move`<br>`wiki_page_archive`<br>`wiki_ingest` | `accepted` |
 | `node_create`<br>`node_update`<br>`node_suspend`<br>`node_resume`<br>`node_end`<br>`node_restore` | `accepted` |
 | `node_end` (purge) | `saved` |
-| `resource_register` (a link)<br>`resource_register` (a text of up to 1 MiB) | `accepted` |
+| `resource_register` (a link)<br>`resource_register` (a folder, a pattern or a catalog)<br>`resource_register` (a text of up to 1 MiB) | `accepted` |
 | `resource_register` (another file) | `saved` |
-| `resource_update` (a text of up to 1 MiB, or only its description) | `accepted` |
+| `resource_update` (a text of up to 1 MiB, or only values)<br>`resource_update` (several, `ids`) | `accepted` |
 | `resource_update` (another file) | `saved` |
 | `resource_delete` | `accepted` |
 | `resource_delete` (purge) | `saved` |

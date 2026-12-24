@@ -7,6 +7,7 @@ mod running;
 use running::*;
 use seogo::perms::Caller;
 use seogo::requests::{self, Request, Start};
+use seogo::resources::{self, Change, From, Many};
 use seogo::saver::{PATIENCE, Saver, Settings};
 use seogo::store::Workspace;
 use seogo::txn::fault;
@@ -838,4 +839,215 @@ fn a_record_is_kept_when_its_empty_folder_was_just_swept_away() {
     let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&common::hr())));
     assert!(v["undo_note"].is_null(), "{v}");
     r.undo(&v["request_id"]);
+}
+
+// ------------------------------------------------------------------ photos
+
+/// A portrait that counts and photos with values.
+fn photos(mode: Mode) -> Room {
+    let kinds = r#"kinds = [
+  { name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["person"], single = true },
+  { name = "photo", mode = "link", owner_types = ["person"], local_only = true, fields = ["scene"] },
+"#;
+    room_with(mode, true, |c| c.replacen("kinds = [\n", kinds, 1))
+}
+
+impl Room {
+    fn portrait(&self, source: &str) -> Value {
+        let c = common::hr();
+        let a = RegisterArgs { owner: "0001", kind: "portrait", path: None, source: Some(source), description: "" };
+        self.once(|ws| write::resource_register(ws, &a, &node_opts(&c, "resource_register")))
+    }
+
+    fn change(&self, ids: &[String], fields: Value, status: Option<&str>) -> Value {
+        let (c, fields) = (common::hr(), obj(fields));
+        let change = Change { ids, fields: &fields, status, ..Default::default() };
+        self.once(|ws| write::resource_change(ws, &change, &node_opts(&c, "resource_update")))
+    }
+
+    /// Id -> (status, scene, file there), of every registered file.
+    fn registered(&self) -> BTreeMap<String, (String, String, bool)> {
+        let v = write::resource_list(&self.ws, None, None, Some("all")).unwrap();
+        let s = |r: &Value, k: &str| r[k].as_str().unwrap_or_default().to_string();
+        v["resources"].as_array().unwrap().iter().map(|r| (s(r, "id"), (s(r, "status"), s(r, "scene"), r["exists"] == true))).collect()
+    }
+
+    /// The write goes back, is done again and goes back again; also as another
+    /// process reads it from the files.
+    #[track_caller]
+    fn back_and_forth(&self, write: &Value, before: &BTreeMap<String, (String, String, bool)>) {
+        let after = self.registered();
+        let made = |id: &str| !before.contains_key(id);
+        let mut id = write["request_id"].clone();
+        for back in [true, false, true] {
+            let u = self.undo(&id);
+            assert_eq!(u["ok"], true, "{u}");
+            let is = self.registered();
+            assert_eq!(is.len(), after.len());
+            for (id, now) in &is {
+                // what was made is archived, and its file stays
+                let want = if !back {
+                    after[id].clone()
+                } else if made(id) {
+                    ("archived".into(), after[id].1.clone(), after[id].2)
+                } else {
+                    before[id].clone()
+                };
+                assert_eq!(*now, want, "{:?} {id}, back: {back}", self.mode);
+            }
+            id = u["request_id"].clone();
+        }
+        let is = self.registered();
+        self.flush();
+        let fresh = Room { ws: Arc::new(Workspace::open(self.fx.root(), None).unwrap()), saver: None, mode: AtOnce, fx: common::fixture() };
+        assert_eq!(fresh.registered(), is);
+        assert!(seogo::saver::conflicts(self.fx.root()).is_empty());
+    }
+}
+
+const ALL: [Mode; 3] = [AtOnce, Waits, Saved];
+
+#[test]
+fn a_new_portrait_goes_back_to_the_one_before() {
+    for mode in ALL {
+        let r = photos(mode);
+        let a = r.portrait("inbox/plan.txt");
+        let one = r.registered();
+        let b = r.portrait("inbox/other.txt");
+        assert_eq!(b["archived"], json!([a["id"]]), "{b}");
+        assert!(mode == AtOnce || b["status"] == "accepted", "{b}");
+        r.back_and_forth(&b, &one);
+        // an old one chosen again, by its id
+        let before = r.registered();
+        let ids = [b["id"].as_str().unwrap().to_string()];
+        let again = r.change(&ids, json!({}), Some("active"));
+        assert_eq!(again["archived"], json!([a["id"]]), "{again}");
+        r.back_and_forth(&again, &before);
+        // a picture is saved before the answer, whatever waits
+        std::fs::write(r.fx.root().join("inbox/face.png"), [0x89, 0xff, 1]).unwrap();
+        let before = r.registered();
+        let p = r.portrait("inbox/face.png");
+        assert!(mode == AtOnce || p["status"] == "saved", "{p}");
+        r.back_and_forth(&p, &before);
+    }
+}
+
+/// An owner has one portrait: an undo does not put a second one beside it.
+#[test]
+fn an_undo_brings_no_portrait_back_beside_a_newer_one() {
+    for mode in ALL {
+        let r = photos(mode);
+        let a = r.portrait("inbox/plan.txt");
+        let c = common::hr();
+        let gone = r.once(|ws| write::resource_delete(ws, a["id"].as_str().unwrap(), "old", false, &node_opts(&c, "resource_delete")));
+        let b = r.portrait("inbox/other.txt");
+        let is = r.registered();
+        let e = r.try_undo(&gone["request_id"]).unwrap_err();
+        assert!(e.contains(&format!("{} is the portrait of 0001 by now", b["id"].as_str().unwrap())) && e.contains("nothing was changed"), "{e}");
+        assert_eq!(r.registered(), is);
+        r.undo(&b["request_id"]);
+        r.undo(&gone["request_id"]);
+        assert_eq!(r.registered()[a["id"].as_str().unwrap()].0, "active");
+    }
+}
+
+/// A whole folder is one write, however many files it has: one undo.
+#[test]
+fn five_hundred_photos_go_back_with_one_undo() {
+    std::thread::scope(|t| {
+        for mode in ALL {
+            t.spawn(move || {
+                common::isolate_state();
+                let r = photos(mode);
+                std::fs::create_dir_all(r.fx.root().join("media")).unwrap();
+                for i in 0..501 {
+                    std::fs::write(r.fx.root().join(format!("media/{i:03}.png")), format!("photo {i}")).unwrap();
+                }
+                let (c, fields) = (common::hr(), obj(json!({"scene": "cafe"})));
+                let m = Many { owner: Some("0001"), kind: "photo", from: From::Files("media"), description: "", fields: &fields };
+                let register = || r.once(|ws| resources::register_many(ws, &m, &node_opts(&c, "resource_register"), LONG));
+                let before = r.registered();
+                let v = register();
+                assert_eq!((&v["registered"], &v["left"]), (&json!(500), &json!(1)), "{v}");
+                assert!(mode == AtOnce || v["status"] == "accepted", "{v}");
+                r.back_and_forth(&v, &before);
+                let what = r.recent().iter().find(|w| w["id"] == v["request_id"]).unwrap()["what"].as_str().unwrap().to_string();
+                assert!(what.contains("497 more") && what.len() < 300, "{what}");
+                // what an undo archived is not registered again by the same call
+                let v = register();
+                assert_eq!((&v["registered"], &v["left"]), (&json!(1), &json!(0)), "{v}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_change_of_several_photos_goes_back_whole() {
+    for mode in ALL {
+        let r = photos(mode);
+        for i in 0..3 {
+            r.fx.write(&format!("media/{i}.png"), &format!("photo {i}"));
+        }
+        let (c, fields) = (common::hr(), obj(json!({"scene": "cafe"})));
+        let m = Many { owner: Some("0001"), kind: "photo", from: From::Files("media"), description: "", fields: &fields };
+        r.once(|ws| resources::register_many(ws, &m, &node_opts(&c, "resource_register"), LONG));
+        let ids: Vec<String> = r.registered().into_keys().collect();
+        r.once(|ws| write::resource_delete(ws, &ids[0], "blurred", false, &node_opts(&c, "resource_delete")));
+        r.change(&ids[1..2], json!({"scene": "sea"}), None);
+        // one of them is archived, and they have different values
+        let before = r.registered();
+        let v = r.change(&ids, json!({"scene": "park"}), Some("active"));
+        assert!(r.registered().values().all(|f| f.0 == "active" && f.1 == "park"), "{v}");
+        r.back_and_forth(&v, &before);
+    }
+}
+
+/// The registry is read by time. A PC whose clock was ahead wrote its last line.
+#[test]
+fn an_undo_counts_when_a_clock_was_ahead() {
+    for mode in ALL {
+        let r = photos(mode);
+        r.fx.write("media/1.png", "photo");
+        let line = json!({"date": "2093-01-05", "recorded": "2093-01-05T10:00:00.000Z", "op": "register", "id": "r-ahead", "owner": "0001", "owner_type": "person", "kind": "photo", "path": "media/1.png", "sha256": "", "bytes": 5, "mime": "image/png", "description": "", "mode": "link", "scene": "cafe"});
+        r.fx.write("resources.jsonl", &format!("{line}\n"));
+        let before = r.registered();
+        let v = r.change(&["r-ahead".into()], json!({"scene": "sea"}), None);
+        assert_eq!(r.registered()["r-ahead"].1, "sea");
+        r.back_and_forth(&v, &before);
+    }
+}
+
+/// The code of a write is the same from call to call, though its lines have the
+/// time and new ids in them, and one approval is enough.
+#[test]
+fn a_write_of_photos_keeps_its_code() {
+    for mode in ALL {
+        let gated = "confirm = [\"resource_register\", \"resource_update\"]";
+        let r = photos(mode);
+        r.fx.write("seogo.toml", &r.fx.read("seogo.toml").replace("confirm = []", gated));
+        for i in 0..3 {
+            r.fx.write(&format!("media/{i}.png"), &format!("photo {i}"));
+        }
+        let (c, fields) = (common::hr(), obj(json!({"scene": "cafe"})));
+        let approved = |tool: &'static str, f: &dyn Fn(&Workspace, &Opts) -> Result<Value, String>| {
+            let ask = |code: Option<&str>| r.try_once(|ws| f(ws, &Opts { confirm: code, ..node_opts(&c, tool) })).unwrap();
+            let v = ask(None);
+            std::thread::sleep(Duration::from_millis(5));
+            assert!(v["confirm"].is_string() && v["registered"].is_null() && v["confirm"] == ask(None)["confirm"], "{v}");
+            let code = v["confirm"].as_str().unwrap();
+            seogo::approval::approve(r.fx.root(), code).unwrap();
+            let v = ask(Some(code));
+            assert_eq!(v["ok"], true, "{v}");
+        };
+        let m = Many { owner: Some("0001"), kind: "photo", from: From::Files("media"), description: "", fields: &fields };
+        approved("resource_register", &|ws, o| resources::register_many(ws, &m, o, LONG));
+        let ids: Vec<String> = r.registered().into_keys().collect();
+        assert_eq!(ids.len(), 3);
+        let sea = obj(json!({"scene": "sea"}));
+        approved("resource_update", &|ws, o| write::resource_change(ws, &Change { ids: &ids, fields: &sea, ..Default::default() }, o));
+        let portrait = |source| RegisterArgs { owner: "0001", kind: "portrait", path: None, source: Some(source), description: "" };
+        approved("resource_register", &|ws, o| write::resource_register(ws, &portrait("inbox/plan.txt"), o));
+        approved("resource_register", &|ws, o| write::resource_register(ws, &portrait("inbox/other.txt"), o));
+        assert_eq!(r.registered().values().filter(|f| f.0 == "active").count(), 4);
+    }
 }

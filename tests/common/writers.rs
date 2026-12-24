@@ -33,6 +33,12 @@ impl Rng {
     }
 }
 
+/// Photos of people: one that counts, and folders of them.
+const KINDS: &str = r#"kinds = [
+  { name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["person"], single = true },
+  { name = "photo", mode = "link", owner_types = ["person"], local_only = true, fields = ["scene"] },
+"#;
+
 pub struct World {
     pub fx: common::Fx,
     pub state: PathBuf,
@@ -69,6 +75,7 @@ impl World {
         for i in 0..4 {
             fx.write(&format!("wiki/pages/shared-{i}.md"), &format!("# Shared {i}\n\nFirst.\n\nMiddle.\n\nLast.\n"));
         }
+        fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", KINDS, 1));
         let cfg = fx.ws.config().unwrap();
         let token = seogo::server::load_or_create_token(&cfg.server.token_file).unwrap();
         let room_token = seogo::perms::issue_room_token(&cfg, "HR").unwrap();
@@ -204,10 +211,17 @@ impl World {
             tool: tool.into(),
             page: tool.starts_with("wiki_").then(|| args["title"].as_str().or(args["id"].as_str()).unwrap().into()),
             marker: marker.into(),
+            lines: self.lines(args),
             said,
             answer,
         });
         Some(ok)
+    }
+
+    /// How many files a write of resources is about.
+    fn lines(&self, args: &Value) -> usize {
+        let folder = |p: &str| std::fs::read_dir(self.fx.root().join(p)).map_or(1, Iterator::count);
+        args["ids"].as_array().map(Vec::len).or(args["path"].as_str().map(folder)).unwrap_or(1)
     }
 
     /// Send a write until somebody says what came of it.
@@ -385,6 +399,7 @@ pub fn client(w: &World, n: usize, seed: u64) {
     let mut rng = Rng(seed ^ (n as u64 + 1) << 32);
     let (mut entries, mut people, mut kept) = (Vec::<String>::new(), Vec::<String>::new(), Vec::<String>::new());
     let mut pages: Vec<(String, String)> = Vec::new();
+    let mut portraits = Vec::<String>::new();
     let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
     while !w.over.load(Ordering::SeqCst) {
         let m = w.mark();
@@ -451,7 +466,34 @@ pub fn client(w: &World, n: usize, seed: u64) {
                     }
                 }
             }
-            86..92 => {
+            86..88 => {
+                // a folder of photos in one write, and then a change of all of them
+                let of = 2 + r.below(5);
+                for i in 0..of {
+                    w.fx.write(&format!("media/{m}/{i}.png"), &format!("{m} {i}"));
+                }
+                let args = json!({"id": "0001", "kind": "photo", "path": format!("media/{m}"), "fields": {"scene": "cafe"}, "text": m});
+                if w.write(n, r, "resource_register", args, &m).is_some() && r.chance(60) {
+                    let Some(v) = w.read("resource_list", json!({"kind": "photo", "where": {"description": m}})) else { continue };
+                    let ids: Vec<&Value> = v["resources"].as_array().unwrap().iter().map(|p| &p["id"]).collect();
+                    let m = w.mark();
+                    w.write(n, r, "resource_update", json!({"ids": ids, "fields": {"scene": m}}), &m);
+                }
+            }
+            88..90 => {
+                // one takes the place of the one before, or an old one comes back
+                if portraits.len() > 1 && r.chance(40) {
+                    let id = r.pick(&portraits).clone();
+                    w.write(n, r, "resource_update", json!({"id": id, "status": "active", "text": m}), &m);
+                } else {
+                    w.fx.write(&format!("inbox/{m}.txt"), &m);
+                    let args = json!({"id": "0001", "kind": "portrait", "source": format!("inbox/{m}.txt"), "text": m});
+                    if let Some(v) = w.write(n, r, "resource_register", args, &m) {
+                        portraits.push(text(&v["id"]));
+                    }
+                }
+            }
+            90..92 => {
                 w.fx.write(&format!("inbox/{m}.txt"), &m);
                 let args = json!({"id": "0001", "kind": "file", "source": format!("inbox/{m}.txt"), "text": m});
                 if let Some(v) = w.write(n, r, "resource_register", args, &m) {

@@ -306,11 +306,18 @@ fn every_write_tool_answers_when_the_documents_say() {
     ask("node_restore", json!({"id": "0005"}));
     ask("node_end (purge)", json!({"id": "02", "type": "room", "reason": "gone", "purge": true}));
     ask("resource_register (a link)", json!({"id": "0001", "kind": "avatar", "path": "people/0001-ada/NOTES.md", "text": "x"}));
+    for i in 0..3 {
+        fx.write(&format!("media/{i}.png"), &format!("photo {i}"));
+    }
+    ask("resource_register (a folder, a pattern or a catalog)", json!({"id": "0001", "kind": "avatar", "path": "media", "text": "x"}));
+    let photos = call(&fx, "resource_list", &json!({"kind": "avatar"}), &[]).1;
+    let ids: Vec<&Value> = photos["resources"].as_array().unwrap().iter().map(|r| &r["id"]).collect();
+    ask("resource_update (several, ids)", json!({"ids": ids, "text": "y"}));
     let r = ask("resource_register (a text of up to 1 MiB)", json!({"id": "0001", "kind": "file", "source": "inbox/plan.txt", "text": "x"}));
     ask("resource_register (another file)", json!({"id": "0001", "kind": "file", "source": "inbox/image.png", "text": "x"}));
     let big = ask("resource_register (another file)", json!({"id": "0001", "kind": "file", "source": "inbox/big.txt", "text": "x"}));
-    ask("resource_update (a text of up to 1 MiB, or only its description)", json!({"id": r["id"], "text": "y"}));
-    ask("resource_update (a text of up to 1 MiB, or only its description)", json!({"id": r["id"], "replace_with": "people/0001-ada/NOTES.md"}));
+    ask("resource_update (a text of up to 1 MiB, or only values)", json!({"id": r["id"], "text": "y"}));
+    ask("resource_update (a text of up to 1 MiB, or only values)", json!({"id": r["id"], "replace_with": "people/0001-ada/NOTES.md"}));
     ask("resource_update (another file)", json!({"id": r["id"], "replace_with": "inbox/image.png"}));
     ask("resource_delete", json!({"id": r["id"], "reason": "old"}));
     ask("resource_delete (purge)", json!({"id": big["id"], "reason": "old", "purge": true}));
@@ -625,6 +632,71 @@ fn a_document_that_git_gave_other_line_ends_is_no_conflict() {
     fx.write(&page, &crlf("# Notes\n\nBy hand.\n"));
     let f = s.flush(&ws, PATIENCE);
     assert_eq!((&f["set_aside"], fx.read(&page)), (&json!(1), crlf("# Notes\n\nBy hand.\n")), "{f}");
+}
+
+/// The server is killed as soon as it has answered. The next one has the photos,
+/// once, and answers the same request as before.
+#[test]
+fn photos_are_there_after_a_kill_right_after_the_answer() {
+    common::isolate_state();
+    let run = |later: bool| {
+        let fx = if later { early() } else { fixture(true) };
+        let kinds = r#"kinds = [
+  { name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["person"], single = true },
+  { name = "photo", mode = "link", owner_types = ["person"], fields = ["scene"] },
+"#;
+        fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", kinds, 1));
+        for i in 0..500 {
+            fx.write(&format!("media/{i:03}.png"), &format!("photo {i}"));
+        }
+        fx.write("media/none.txt", "no picture");
+        fx.write("inbox/one.txt", "One.");
+        fx.write("inbox/two.txt", "Two.");
+        let mut lines = 0;
+        let mut killed = |tool: &str, args: Value, adds: usize| {
+            let mut args = hr(&fx, args);
+            args["request_id"] = json!(format!("photos-{adds}-{lines}"));
+            let (server, _) = serve(&fx);
+            let (code, v, err) = call(&fx, tool, &args, &[]);
+            drop(server);
+            assert_eq!((code, v["status"].as_str()), (0, later.then_some("accepted")), "{v} {err}");
+            let (_server, _) = serve(&fx);
+            let (code, mut again, err) = call(&fx, tool, &args, &[]);
+            assert_eq!((code, again.as_object_mut().unwrap().remove("repeated")), (0, Some(json!(true))), "{again} {err}");
+            assert_eq!(again, v);
+            call(&fx, "workspace_flush", &json!({}), &[]);
+            lines += adds;
+            let registry = fx.read("resources.jsonl");
+            assert_eq!(registry.lines().count(), lines, "{tool}");
+            assert_eq!(registry.lines().collect::<BTreeSet<_>>().len(), lines, "{tool}");
+            v
+        };
+        // as many as one write takes, and each is answered in the time a request has
+        let v = killed("resource_register", json!({"id": "0001", "kind": "photo", "path": "media", "fields": {"scene": "cafe"}, "text": "x"}), 500);
+        assert_eq!((&v["registered"], &v["left"]), (&json!(500), &json!(0)), "{v}");
+        let ids: Vec<String> = fx.read("resources.jsonl").lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].as_str().unwrap().into()).collect();
+        let w = killed("resource_update", json!({"ids": ids, "fields": {"scene": "sea"}}), 500);
+        killed("workspace_undo", json!({"id": w["request_id"]}), 500);
+        let u = killed("workspace_undo", json!({"id": v["request_id"]}), 500);
+        killed("workspace_undo", json!({"id": u["request_id"]}), 500);
+        // the audit log names the list once for each write
+        let audit = fx.read(&fx.ws.config().unwrap().write.audit_log);
+        for e in audit.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()) {
+            assert_eq!(e["files"].as_array().unwrap().len(), 1, "{}", e["tool"]);
+        }
+        let a = killed("resource_register", json!({"id": "0001", "kind": "portrait", "source": "inbox/one.txt", "text": "x"}), 1);
+        let b = killed("resource_register", json!({"id": "0001", "kind": "portrait", "source": "inbox/two.txt", "text": "x"}), 2);
+        assert_eq!(b["archived"], json!([a["id"]]), "{b}");
+        let u = killed("workspace_undo", json!({"id": b["request_id"]}), 2);
+        assert_eq!(u["ok"], true, "{u}");
+        let ws = Workspace::open(fx.root(), None).unwrap();
+        let active = write::resource_list(&ws, None, Some("portrait"), None).unwrap();
+        assert_eq!((&active["count"], &active["resources"][0]["id"]), (&json!(1), &a["id"]));
+    };
+    std::thread::scope(|t| {
+        t.spawn(|| run(false));
+        run(true);
+    });
 }
 
 /// Nobody can tell then whether a number is taken: another PC may have used it.

@@ -10,6 +10,7 @@ use crate::store::{Prepared, Snapshot, Workspace, Written};
 use crate::txn::{self, Context, Plan};
 use crate::util::{self, value_str};
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub use crate::commit::{commit, commit_skipped};
@@ -973,6 +974,8 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
     let reason = format!("undo of {}", r.id);
     let mut gates = Vec::new();
     let mut wanted = Vec::new();
+    // the lines of the registry, also without their times, are added at once
+    let (mut lines, mut same, mut taken) = (Vec::new(), Vec::new(), None);
     for n in &r.nodes {
         let made = n.before.is_none();
         let mut gate = if r.group == "resource" { "resource_update" } else { "node_update" };
@@ -993,7 +996,6 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
         if let Some(rc) = cfg.resources.as_ref().filter(|rc| rc.node_type == n.ty) {
             status = n.before.as_ref().map_or("archived".to_string(), |b| b.status.clone());
             let (date, at) = resources::after(s, [&n.id]);
-            plan.volatile(at.clone());
             let mut e = obj_of(json!({"date": date, "recorded": at, "op": if made { "archive" } else { "update" }, "id": n.id}));
             if made {
                 gate = "resource_delete";
@@ -1001,14 +1003,17 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
             } else {
                 if status != n.after.status {
                     if status == "active" {
-                        free_path(s, &rc.node_type, n, r)?;
+                        let node = s.graph.node(&n.ty, &n.id).map(|i| &s.graph.nodes[i]);
+                        node.map_or(Ok(()), |node| taken.get_or_insert_with(|| Taken::new(s, rc, r)).free(node))?;
                     }
                     // 0.3.1 and earlier read it the same way
                     e.insert("status".into(), json!(status));
                 }
                 e.extend(back.clone());
             }
-            add_event(ws, &mut plan, &rc.registry, &event_line(&e))?;
+            lines.push(event_line(&e));
+            e.insert("recorded".into(), json!(""));
+            same.push(event_line(&e));
         } else {
             let ev = events_of(type_def(cfg, &n.ty)?).ok_or_else(|| format!("type {} has no event log any more", n.ty))?;
             let w = ev.write.as_ref().ok_or_else(|| format!("type {}: events.write is not configured", n.ty))?;
@@ -1056,6 +1061,9 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
         gates.push(gate);
         wanted.push((n, status, back));
     }
+    if let Some(rc) = cfg.resources.as_ref().filter(|_| !lines.is_empty()) {
+        add_timed_events(ws, &mut plan, &rc.registry, &lines, &same.join("\n"))?;
+    }
     // the logs are read in the order of their dates and times, and another PC
     // may have added lines: look at what comes of it
     let base = accept::base().ok_or("a write runs inside accept::op")?;
@@ -1077,25 +1085,41 @@ fn obj_of(v: Value) -> Map<String, Value> {
     if let Value::Object(o) = v { o } else { Map::new() }
 }
 
-/// No other resource took the path of this one meanwhile.
-fn free_path(s: &Snapshot, ty: &str, n: &crate::undo::NodeRec, r: &crate::undo::Record) -> Result<(), String> {
-    let Some(i) = s.graph.node(ty, &n.id) else { return Ok(()) };
-    let node = &s.graph.nodes[i];
-    let path = node.get_str("path");
-    let single = s.cfg.resources.iter().flat_map(|rc| &rc.kinds).any(|k| k.single && k.name == node.get_str("kind"));
-    for (_, x) in s.graph.of_type(ty).filter(|(_, x)| x.id != n.id && x.get_str("status") == "active") {
-        // what this undo archives makes room
-        if r.nodes.iter().any(|m| m.id == x.id && m.before.as_ref().is_none_or(|b| b.status != "active")) {
-            continue;
+/// What the active resources have: their paths, and of a `single` kind the owner.
+/// None of those that an undo archives: they make room.
+struct Taken {
+    paths: HashMap<String, String>,
+    owners: HashMap<[String; 3], String>,
+}
+
+fn whose(n: &Node) -> [String; 3] {
+    ["kind", "owner_type", "owner"].map(|k| n.get_str(k))
+}
+
+impl Taken {
+    fn new(s: &Snapshot, rc: &crate::config::ResourcesConfig, r: &crate::undo::Record) -> Taken {
+        let go: HashSet<&str> = r.nodes.iter().filter(|m| m.before.as_ref().is_none_or(|b| b.status != "active")).map(|m| m.id.as_str()).collect();
+        let mut t = Taken { paths: HashMap::new(), owners: HashMap::new() };
+        for (_, n) in s.graph.of_type(&rc.node_type).filter(|(_, n)| n.get_str("status") == "active" && !go.contains(n.id.as_str())) {
+            t.paths.insert(n.get_str("path"), n.id.clone());
+            if rc.kinds.iter().any(|k| k.single && k.name == n.get_str("kind")) {
+                t.owners.insert(whose(n), n.id.clone());
+            }
         }
-        if x.get_str("path") == path {
-            return Err(format!("cannot undo: {path} is registered again as {}", x.id));
+        t
+    }
+
+    /// Whether this one can be active again.
+    fn free(&self, n: &Node) -> Result<(), String> {
+        let path = n.get_str("path");
+        if let Some(x) = self.paths.get(&path) {
+            return Err(format!("cannot undo: {path} is registered again as {x}"));
         }
-        if single && ["kind", "owner", "owner_type"].iter().all(|k| x.get_str(k) == node.get_str(k)) {
-            return Err(format!("cannot undo: {} is the {} of {} by now", x.id, x.get_str("kind"), x.get_str("owner")));
+        match self.owners.get(&whose(n)) {
+            Some(x) => Err(format!("cannot undo: {x} is the {} of {} by now", n.get_str("kind"), n.get_str("owner"))),
+            None => Ok(()),
         }
     }
-    Ok(())
 }
 
 // ------------------------------------------------------------------ resources

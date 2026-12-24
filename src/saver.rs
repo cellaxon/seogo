@@ -1980,15 +1980,19 @@ impl<'a> Draft<'a> {
         Draft { root, cfg, files: Default::default(), entries: Vec::new(), index_of: None, same: Default::default(), merged: Default::default() }
     }
 
-    /// Change a file for the write with this audit entry.
+    /// Change a file for the write with this audit entry, which names each file
+    /// once: from what it was to what this write leaves ([`lost_lines`]).
     fn change(&mut self, entry: usize, rel: &str, after: Text) -> Result<(), String> {
         let now = self.file(rel)?;
         if *now != after {
             let hash = |t: &Text| t.as_ref().map(|t| txn::sha256(t));
             let file = json!({"path": rel, "before": hash(now), "after": hash(&after)});
             *now = after;
-            if let Some(f) = self.entries[entry]["files"].as_array_mut() {
-                f.push(file);
+            if let Some(files) = self.entries[entry]["files"].as_array_mut() {
+                match files.iter_mut().find(|f| f["path"] == rel) {
+                    Some(f) => f["after"] = file["after"].clone(),
+                    None => files.push(file),
+                }
             }
         }
         Ok(())
@@ -2082,7 +2086,8 @@ impl<'a> Draft<'a> {
             }
             let entry = self.entries.len();
             self.entries.push(e);
-            for f in &w.files {
+            let mut files = w.files.iter().peekable();
+            while let Some(f) = files.next() {
                 let rel = f.path();
                 if self.same.contains(rel) {
                     continue;
@@ -2100,6 +2105,10 @@ impl<'a> Draft<'a> {
                     FileOp::Line { line, replace, .. } => {
                         let mut t = self.file(rel)?.clone().unwrap_or_default();
                         add_line(&mut t, line, replace);
+                        // the lines of many files at once are one change of the list
+                        while let Some(FileOp::Line { line, replace, .. }) = files.next_if(|f| matches!(f, FileOp::Line { path, .. } if path == rel)) {
+                            add_line(&mut t, line, replace);
+                        }
                         Some(t)
                     }
                     FileOp::Derive { path } => {
