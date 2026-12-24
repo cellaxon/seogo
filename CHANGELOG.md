@@ -44,6 +44,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
+  the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
+  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.

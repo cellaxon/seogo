@@ -73,11 +73,15 @@ pub struct Section {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Part {
+    /// Free text, exactly as in the file.
     Text(String),
-    Section(Section),
+    /// A section, and its lines (markers included) exactly as in the file.
+    /// None: seogo writes it anew.
+    Section(Section, Option<String>),
 }
 
-/// A file split into free text and marked sections (newlines normalized).
+/// A file split into free text and marked sections. What seogo does not
+/// replace keeps every byte, line ends included.
 #[derive(Debug, Clone)]
 pub struct Doc {
     parts: Vec<Part>,
@@ -85,15 +89,17 @@ pub struct Doc {
 
 impl Doc {
     pub fn parse(text: &str) -> Result<Doc, String> {
-        let text = text.replace("\r\n", "\n");
         let mut parts = Vec::new();
         let mut free = String::new();
+        // the open section as it is in the file
+        let mut raw = String::new();
         // (id, version, sha, body lines, line of the begin marker)
         type Open<'a> = (String, u32, Option<String>, Vec<&'a str>, usize);
         let mut open: Option<Open> = None;
         let mut seen = std::collections::HashSet::new();
         for (n, line) in text.split_inclusive('\n').enumerate() {
-            let bare = line.trim_end_matches('\n');
+            let bare = line.strip_suffix('\n').map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
+            raw.push_str(line);
             if let Some(c) = BEGIN.captures(bare) {
                 if let Some((id, ..)) = &open {
                     return Err(format!("line {}: a section begins inside section {id}", n + 1));
@@ -106,6 +112,7 @@ impl Doc {
                 if !free.is_empty() {
                     parts.push(Part::Text(std::mem::take(&mut free)));
                 }
+                raw = line.to_string();
                 open = Some((id, v, c.get(3).map(|m| m.as_str().to_string()), Vec::new(), n + 1));
             } else if let Some(c) = END.captures(bare) {
                 let Some((id, v, sha, body, _)) = open.take() else {
@@ -114,7 +121,7 @@ impl Doc {
                 if c[1] != id {
                     return Err(format!("line {}: section {id} ends as {}", n + 1, &c[1]));
                 }
-                parts.push(Part::Section(Section { id, v, sha, body: body.join("\n") }));
+                parts.push(Part::Section(Section { id, v, sha, body: body.join("\n") }, Some(std::mem::take(&mut raw))));
                 // the end marker's newline belongs to the section
             } else if let Some((.., body, _)) = open.as_mut() {
                 body.push(bare);
@@ -135,7 +142,7 @@ impl Doc {
 
     pub fn sections(&self) -> impl Iterator<Item = &Section> {
         self.parts.iter().filter_map(|p| match p {
-            Part::Section(s) => Some(s),
+            Part::Section(s, _) => Some(s),
             Part::Text(_) => None,
         })
     }
@@ -144,24 +151,26 @@ impl Doc {
         self.sections().find(|s| s.id == id)
     }
 
-    /// The text with '\n' newlines; sections carry their sha.
-    pub fn render(&self) -> String {
-        let mut out = String::new();
-        for p in &self.parts {
-            match p {
-                Part::Text(t) => out.push_str(t),
-                Part::Section(s) => {
-                    let sha = s.sha.clone().unwrap_or_else(|| sha(&s.body));
-                    out.push_str(&format!("<!-- seogo:agents begin id={} v={} sha={sha} -->\n", s.id, s.v));
-                    if !s.body.is_empty() {
-                        out.push_str(&s.body);
-                        out.push('\n');
-                    }
-                    out.push_str(&format!("<!-- seogo:agents end id={} -->\n", s.id));
-                }
-            }
-        }
-        out
+    /// The text of the file. A section seogo writes anew gets its sha and the
+    /// line ends `eol`.
+    fn render(&self, eol: &str) -> String {
+        self.parts
+            .iter()
+            .map(|p| match p {
+                Part::Text(t) | Part::Section(_, Some(t)) => t.clone(),
+                Part::Section(s, None) => s.render(eol),
+            })
+            .collect()
+    }
+}
+
+impl Section {
+    /// The section between its markers, with the sha of its body.
+    fn render(&self, eol: &str) -> String {
+        let body = if self.body.is_empty() { String::new() } else { format!("{}\n", self.body) };
+        let text =
+            format!("<!-- seogo:agents begin id={} v={} sha={} -->\n{body}<!-- seogo:agents end id={} -->\n", self.id, self.v, sha(&self.body), self.id);
+        text.replace('\n', eol)
     }
 }
 
@@ -184,12 +193,19 @@ fn same_body(a: &str, b: &str) -> bool {
 
 /// The template's sections, in order.
 pub fn template() -> Doc {
-    Doc::parse(TEMPLATE).expect("templates/AGENTS.md has valid markers")
+    // (a checkout may have written the template with CRLF)
+    Doc::parse(&TEMPLATE.replace("\r\n", "\n")).expect("templates/AGENTS.md has valid markers")
 }
 
 /// The whole template with section hashes, for a new file.
 pub fn render_template() -> String {
-    template().render()
+    let mut doc = template();
+    for p in &mut doc.parts {
+        if let Part::Section(_, raw) = p {
+            *raw = None;
+        }
+    }
+    doc.render("\n")
 }
 
 /// What to do with one template section in a file.
@@ -238,7 +254,8 @@ pub struct SectionPlan {
 pub struct Plan {
     pub exists: bool,
     pub sections: Vec<SectionPlan>,
-    /// The new file content (with the file's newline style), when anything changes.
+    /// The new file content, when anything changes. Only the sections seogo
+    /// adds or replaces differ from the file, line ends included.
     pub new_text: Option<String>,
 }
 
@@ -297,30 +314,18 @@ pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
     let tpl = template();
     let Some(text) = text else {
         let sections = tpl.sections().map(|s| SectionPlan { id: s.id.clone(), status: Status::Missing, have: None, want: Some(s.v), diff: None }).collect();
-        return Ok(Plan { exists: false, sections, new_text: Some(tpl.render()) });
+        return Ok(Plan { exists: false, sections, new_text: Some(render_template()) });
     };
-    let crlf = text.contains("\r\n");
     let bom = text.starts_with('\u{feff}');
-    let mut doc = Doc::parse(text.trim_start_matches('\u{feff}'))?;
+    let mut doc = Doc::parse(text.strip_prefix('\u{feff}').unwrap_or(text))?;
+    let eol = crate::txn::line_end(text.as_bytes());
     let mut plans = Vec::new();
+    let mut missing = Vec::new();
     let mut changed = false;
     for t in tpl.sections() {
         let Some(cur) = doc.section(&t.id).cloned() else {
             plans.push(SectionPlan { id: t.id.clone(), status: Status::Missing, have: None, want: Some(t.v), diff: None });
-            // appended after a blank line, in template order
-            match doc.parts.last_mut() {
-                None => {}
-                Some(Part::Text(s)) => {
-                    if !s.ends_with('\n') {
-                        s.push('\n');
-                    }
-                    if !s.ends_with("\n\n") {
-                        s.push('\n');
-                    }
-                }
-                Some(Part::Section(_)) => doc.parts.push(Part::Text("\n".into())),
-            }
-            doc.parts.push(Part::Section(Section { sha: None, ..t.clone() }));
+            missing.push(t);
             changed = true;
             continue;
         };
@@ -330,12 +335,12 @@ pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
         } else if same_body(&cur.body, &t.body) {
             if cur.v != t.v || !untouched {
                 // same text, old marker: refresh the marker only
-                set_section(&mut doc, Section { sha: None, ..t.clone() });
+                set_section(&mut doc, t.clone());
                 changed = true;
             }
             (Status::Current, None)
         } else if untouched {
-            set_section(&mut doc, Section { sha: None, ..t.clone() });
+            set_section(&mut doc, t.clone());
             changed = true;
             (Status::Outdated, None)
         } else {
@@ -349,9 +354,16 @@ pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
         }
     }
     let new_text = changed.then(|| {
-        let mut out = doc.render();
-        if crlf {
-            out = out.replace('\n', "\r\n");
+        let mut out = doc.render(eol);
+        // appended after a blank line, in template order
+        for s in missing {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push_str(eol);
+            }
+            if !out.is_empty() && !out.ends_with("\n\n") && !out.ends_with("\n\r\n") {
+                out.push_str(eol);
+            }
+            out.push_str(&s.render(eol));
         }
         if bom {
             out.insert(0, '\u{feff}');
@@ -361,12 +373,13 @@ pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
     Ok(Plan { exists: true, sections: plans, new_text })
 }
 
+/// Replace a section by one that seogo writes anew.
 fn set_section(doc: &mut Doc, new: Section) {
     for p in &mut doc.parts {
-        if let Part::Section(s) = p
+        if let Part::Section(s, raw) = p
             && s.id == new.id
         {
-            *s = new;
+            (*s, *raw) = (new, None);
             return;
         }
     }
