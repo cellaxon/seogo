@@ -17,7 +17,9 @@
 //! Safety nets: a lost or overflowing event queue, a watch error, or a
 //! watched folder that is removed or replaced triggers a full check and a new
 //! watch. Every [`crate::idle::Settings::full_check`] everything is checked,
-//! whatever was reported, so a missed event is made good by then. When no watch can
+//! whatever was reported, so a missed event is made good by then. Files that
+//! could not be loaded are tried again after a few seconds, then less often:
+//! nothing reports that another program let go of one. When no watch can
 //! be set up the workspace falls back to checking on every call, as before,
 //! and tries again now and then. seogo's own writes are put into the snapshot
 //! by the writing call ([`crate::store::Workspace::wrote`]), so the next read
@@ -162,8 +164,9 @@ impl IdleJob for Watch {
         }
         let first = self.pending.lock().unwrap_or_else(|e| e.into_inner()).first;
         let own = *self.own_write.lock().unwrap_or_else(|e| e.into_inner());
-        let since = first.into_iter().chain(own).min();
-        Waiting { count: self.pending() + usize::from(own.is_some()), since, urgent: self.waiters.load(Ordering::SeqCst) > 0 }
+        let again = self.ws.upgrade().and_then(|ws| ws.failed()).filter(|f| f.due()).map(|f| f.at);
+        let since = first.into_iter().chain(own).chain(again).min();
+        Waiting { count: self.pending() + usize::from(own.is_some()) + usize::from(again.is_some()), since, urgent: self.waiters.load(Ordering::SeqCst) > 0 }
     }
 
     fn run(&self, reason: Reason) {
@@ -454,7 +457,8 @@ impl Watch {
             (p.generation, p.paths.clone(), p.rescan || p.rewatch || p.dropped > 0)
         };
         let n = self.pending();
-        all |= reason == Reason::Periodic || self.last_full.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= self.sched.settings.full_check;
+        let again = ws.failed().is_some_and(|f| f.due());
+        all |= again || reason == Reason::Periodic || self.last_full.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= self.sched.settings.full_check;
         let roots = self.roots.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let ts = crate::util::now_rfc3339();
         let start = Instant::now();
@@ -483,6 +487,9 @@ impl Watch {
         }
         if let Some(log) = &self.log {
             let mut e = json!({"ts": ts, "event": "apply", "job": self.name(), "reason": reason.as_str(), "pending_changes": n, "checked": if all { "all" } else { "paths" }, "paths_looked_at": ws.paths_looked_at(), "reloaded": reloaded, "files_read": if reloaded { ws.files_read() } else { 0 }, "ms": ms, "pid": std::process::id(), "workspace": crate::util::display_path(&ws.root), "steps": steps});
+            if again {
+                e["again"] = json!(true);
+            }
             if let Some(err) = error {
                 e["error"] = crate::calllog::error_entry("load", &err, &[]);
             }

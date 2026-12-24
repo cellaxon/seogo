@@ -1249,7 +1249,8 @@ Now:
   has a mistake: a server that had loaded the workspace before answers reads from that, with the writes it answered since, and
   every such answer has `"snapshot_stale": true` and `"snapshot_error"`, which names the file and where it is named (a text has `snapshot_error=...` in
   its last line). Writes and `workspace_check` are refused with the code `unreadable` until it is put right; the next change of
-  the file or of `seogo.toml` loads the workspace again. A file that is away for a moment, because somebody puts a new one in its place, is looked for again for half a second first.
+  the file or of `seogo.toml` loads the workspace again. seogo also tries again by itself, after 3 seconds and then less often, up to once a
+  minute (on a slow disk at most half of the time): nothing reports that another program let go of a file. A file that is away for a moment, because somebody puts a new one in its place, is looked for again for half a second first.
 - **A lookup that finds nothing looks again.** `not_found` while changes wait may only mean that
   the file is new. The server then applies the waiting changes at once (reason `lookup` in the
   call log), waits for them at most 5 s and repeats the lookup. If they still wait after that, the

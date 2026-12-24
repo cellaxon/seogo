@@ -102,6 +102,8 @@ pub struct Workspace {
     publish: Mutex<()>,
     /// seogo wrote since the last check.
     self_dirty: std::sync::atomic::AtomicBool,
+    /// Since when the files cannot be loaded, and when they are tried again.
+    failed: Mutex<Option<publish::Failed>>,
     /// The audit log up to here is in the snapshots of this process: writes
     /// other processes noted after it may be missing.
     audit_seen: Mutex<crate::audit::Seen>,
@@ -143,6 +145,7 @@ impl Workspace {
             saver: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
+            failed: Mutex::new(None),
             audit_seen: Default::default(),
             watch: std::sync::OnceLock::new(),
             scheduler: std::sync::OnceLock::new(),

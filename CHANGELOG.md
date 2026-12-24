@@ -31,6 +31,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   of everything the server had loaded, and each read was refused as `invalid_argument` with a hint about the tool's input, until a whole reload
   had succeeded. Now reads go on with what was loaded before and say so (`snapshot_stale`, `snapshot_error`), a file that is away for a moment is
   looked for again, and the error (`unreadable`) says which file is missing and where it is named. Writes wait until it is put right.
+- A file that another program held while a server loaded the workspace kept every write refused after it was free again, until somebody changed
+  a file. The server now tries again by itself, after 3 seconds and then less often.
 - Two files (or folders) of one source whose names give the same id became one node, and one hid the other without a word. `seogo check`,
   `workspace_check`, `seogo doctor` and the answer of `node_get` now name both places. Several sources that make one node on purpose are not named.
 - `seogo commit` left out what seogo wrote into a file with both kinds of line end (LF and CRLF), every time again, although a person had committed

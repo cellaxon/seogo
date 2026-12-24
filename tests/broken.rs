@@ -153,3 +153,58 @@ fn a_file_that_is_away_for_a_moment_is_read_again() {
         assert!(ws.snapshot().is_ok(), "{:?}", ws.snapshot().err());
     });
 }
+
+/// Another program holds a file for a while and lets it go without a change:
+/// nothing reports that, so the server has to look again by itself.
+#[cfg(windows)]
+fn a_file_is_held(asynchronous: bool) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let fx = fixture(asynchronous);
+    let (_s, port) = serve(&fx);
+    let token = token(&fx);
+    let notes = "people/0001-ada/NOTES.md";
+    get(&fx, "0001");
+    fx.write(notes, "# Notes\n\nHeld for a while.\n");
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(fx.root().join(notes)).unwrap();
+    until(&fx, "the file cannot be read", |v| v["snapshot_error"].is_string());
+    let add = hr(&fx, json!({"id": "0001", "text": "x"}));
+    assert_eq!(direct(&fx, port, &token, "memory_add", &add)["error"]["code"], "unreadable");
+    // calls keep coming, and it is still held when it is tried again
+    let end = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < end {
+        assert!(get(&fx, "0001")["snapshot_error"].is_string());
+    }
+    drop(held);
+    let v = until(&fx, "it is read again", |v| v.get("snapshot_error").is_none() && v.get("snapshot_stale").is_none());
+    assert!(v.to_string().contains("Held for a while."), "{v}");
+    let v = direct(&fx, port, &token, "memory_add", &add);
+    assert!(v.get("error").is_none(), "{v}");
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_was_held_is_read_when_it_is_free() {
+    a_file_is_held(false);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_file_that_was_held_is_read_when_it_is_free_and_answered() {
+    a_file_is_held(true);
+}
+
+/// Without a watcher each call looks: it finds a file that is free again, and
+/// does not read everything on every call while it is not.
+#[cfg(windows)]
+#[test]
+fn a_call_tries_a_held_file_again_after_a_pause() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let fx = common::fixture();
+    let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(fx.root().join("people/0001-ada/NOTES.md")).unwrap();
+    assert!(ws.snapshot().is_err());
+    assert!((0..5).all(|_| !ws.refresh().unwrap().1), "every call reads everything");
+    drop(held);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(ws.snapshot().is_ok(), "{:?}", ws.snapshot().err());
+}

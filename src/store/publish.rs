@@ -93,6 +93,31 @@ pub fn fresh<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
+/// The first and the longest pause between two tries to load files that could
+/// not be loaded. A file that another program held looks the same afterwards,
+/// and no event says that it is free.
+const AGAIN: (Duration, Duration) = (Duration::from_secs(3), Duration::from_secs(60));
+
+/// Files that could not be loaded.
+#[derive(Clone, Copy)]
+pub(crate) struct Failed {
+    /// The last try ended then.
+    pub at: Instant,
+    pause: Duration,
+}
+
+impl Failed {
+    /// After a try that took `took`: a slow disk gets at least as long a rest.
+    fn after(before: Option<Failed>, took: Duration) -> Failed {
+        let pause = before.map_or(AGAIN.0, |b| (b.pause * 2).min(AGAIN.1));
+        Failed { at: Instant::now(), pause: pause.max(took) }
+    }
+
+    pub fn due(&self) -> bool {
+        self.at.elapsed() >= self.pause
+    }
+}
+
 impl Workspace {
     /// The current snapshot.
     ///
@@ -117,6 +142,11 @@ impl Workspace {
     /// last good one.
     pub(crate) fn shown(&self) -> Option<Arc<Snapshot>> {
         self.loaded().and_then(Result::ok).or_else(|| lock(&self.good).clone())
+    }
+
+    /// The files could not be loaded.
+    pub(crate) fn failed(&self) -> Option<Failed> {
+        *lock(&self.failed)
     }
 
     /// Why reads get an older state than the files have, when they cannot be
@@ -176,8 +206,20 @@ impl Workspace {
     fn refresh_locked(&self, seen: Option<Seen>) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
         let before = self.saver().and_then(|_| self.loaded());
         // the check and the reload look at each file once
+        let start = Instant::now();
         let (r, looked) = inputs::look_once(|| self.refresh_looking(seen));
         self.looked.store(looked, Ordering::SeqCst);
+        match &r {
+            Ok((Ok(_), _)) => *lock(&self.failed) = None,
+            Ok((Err(_), false)) => {}
+            Ok((Err(_), true)) | Err(_) => {
+                let mut failed = lock(&self.failed);
+                // (calls without a watcher may ask for it any time)
+                if failed.is_none_or(|f| f.due()) {
+                    *failed = Some(Failed::after(*failed, start.elapsed()));
+                }
+            }
+        }
         if let (Ok((now, true)), Some(s)) = (&r, self.saver()) {
             // seogo's own writes were checked: they bring no new error
             let broken = match (now, &before) {
@@ -271,6 +313,8 @@ impl Workspace {
             && !inputs::expired()
             && let Some((s, r)) = lock(&self.cache).as_ref()
             && *s == sig
+            // what could not be read may be free by now, and looks the same
+            && (r.is_ok() || lock(&self.failed).is_some_and(|f| !f.due()))
         {
             let r = r.clone();
             *lock(&self.last) = last;
