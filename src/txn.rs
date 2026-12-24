@@ -216,6 +216,13 @@ pub(crate) fn line_end(text: &[u8]) -> &'static str {
     if last.is_some_and(|i| text[..i].ends_with(b"\r")) { "\r\n" } else { "\n" }
 }
 
+/// Whether two contents are the same, or the same text with other line ends:
+/// `git checkout` may have written it with those.
+pub(crate) fn same_text(a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
+    let text = |t: Option<&[u8]>| t.and_then(|t| std::str::from_utf8(t).ok()).map(|t| t.replace("\r\n", "\n"));
+    a == b || text(a).is_some_and(|a| text(b).is_some_and(|b| a == b))
+}
+
 /// What to write for a whole `text` into a file that says `now`; see [`Plan::put_text`].
 pub(crate) fn as_text(now: Option<Vec<u8>>, text: &str) -> Vec<u8> {
     let Some(now) = now else { return text.as_bytes().to_vec() };

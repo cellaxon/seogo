@@ -11,6 +11,7 @@
 
 pub mod text;
 
+use crate::accept_log::Accept;
 use crate::config::Config;
 use crate::store::Workspace;
 use crate::util::{self, value_str};
@@ -64,8 +65,14 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     if !root.join(log).is_file() {
         unknown.add("audit", "no_audit_log", format!("there is no audit log ({log}) on this PC"));
     }
+    // before the audit log: a write that is saved meanwhile is in one of them
+    let (waiting, answered) = unknown.or("waiting", waiting(root, now));
     let entries = unknown.or("audit", entries(&root.join(log)));
-    let part: Vec<&Value> = entries.iter().filter(|e| at(e).is_some_and(within)).collect();
+    // it counts for the day it was answered on, also when it is saved after the
+    // summary of that day
+    let saved: HashSet<&str> = entries.iter().filter_map(|e| e["op"].as_str()).collect();
+    let answered = answered.iter().filter(|e| e["op"].as_str().is_none_or(|op| !saved.contains(op)));
+    let part: Vec<&Value> = entries.iter().chain(answered).filter(|e| at(e).is_some_and(within)).collect();
     let wrote: Vec<&str> = part.iter().filter(|e| !own(e)).filter_map(|e| e["tool"].as_str()).collect();
     if unknown.has("audit") {
         for k in ["writes", "pages", "memory", "other"] {
@@ -103,7 +110,6 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
         u["count"] = json!(most);
     }
     // as they are now, whatever time this is about
-    let waiting = unknown.or("waiting", waiting(root, now));
     out["waiting"] = if unknown.has("waiting") { Value::Null } else { waiting };
     let kept = unknown.or("kept_aside", kept_aside(root));
     out["kept_aside"] = if unknown.has("kept_aside") { Value::Null } else { json!(kept) };
@@ -259,12 +265,13 @@ fn database(ws: &Workspace, within: impl Fn(i64) -> bool) -> Result<Value, Strin
 // ------------------------------------------------------------------ answered writes
 
 /// Writes that were answered and are not in the files yet. `late`: they should
-/// be, or no server is there that will save them.
-fn waiting(root: &Path, now: i64) -> Result<Value, String> {
+/// be, or no server is there that will save them. Also what the audit log will
+/// say of each.
+fn waiting(root: &Path, now: i64) -> Result<(Value, Vec<Value>), String> {
     if let Some(damaged) = saver::damaged_note(root) {
         return Err(damaged);
     }
-    let Some(mark) = accept_place::mark(root)? else { return Ok(json!({"writes": 0, "oldest": null, "late": false})) };
+    let Some(mark) = accept_place::mark(root)? else { return Ok((json!({"writes": 0, "oldest": null, "late": false}), Vec::new())) };
     let log = accept_log::read(&mark.log)?;
     if let Some((file, n)) = log.damaged.first() {
         return Err(format!("{n} damaged line(s) in {}", util::display_path(file)));
@@ -272,7 +279,9 @@ fn waiting(root: &Path, now: i64) -> Result<Value, String> {
     let left = || log.writes.iter().filter(|w| w.done.is_none());
     let oldest = left().filter_map(|w| util::rfc3339_secs(&w.write.at)).min();
     let late = oldest.is_some_and(|t| !accept_place::owned(&mark) || now - t > saver::late_after(root));
-    Ok(json!({"writes": left().count(), "oldest": oldest.map(|t| util::rfc3339(t * 1000)), "late": late}))
+    let entry = |w: &Accept| json!({"op": w.op, "accepted_at": w.at, "room": w.room, "tool": w.tool, "targets": w.targets});
+    let entries = left().map(|w| entry(&w.write)).collect();
+    Ok((json!({"writes": left().count(), "oldest": oldest.map(|t| util::rfc3339(t * 1000)), "late": late}), entries))
 }
 
 /// Answered writes that are not in the files because someone else changed the

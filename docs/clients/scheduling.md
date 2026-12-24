@@ -122,8 +122,9 @@ Then come the writes of each room, new and changed pages, memory entries, answer
   written, and `seogo memory add` leaves no call log without a server).
 - The last 24 hours fit a job that runs at the same time every day. For one that does not, make the summary after midnight with
   `--date` of the day before.
-- With `[accept] mode = "async"` a write is in the audit log when it is saved, and counts for the time of its answer. Those that wait are only in
-  `waiting` (`writes`, `oldest`, `late`). A slow write is one whose answer took long, not its saving.
+- With `[accept] mode = "async"` a write is in the audit log when it is saved, and counts for the time of its answer. Those that wait
+  count too, so that a write that is saved after the summary is in the one of its day. How many they are now is in `waiting`
+  (`writes`, `oldest`, `late`). A slow write is one whose answer took long, not its saving.
 - It counts what was written on this PC, by its audit log; only the commits are also those pulled from other PCs. Failed commits are known from the
   [notes of their runs](../server-outage.md#the-runs-of-commit-and-sync), failed writes from the
   [call log](../config.md#call-log-per-pc), which has the calls of servers in the last 14 days.

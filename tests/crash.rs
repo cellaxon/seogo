@@ -15,16 +15,23 @@
 //! log), when that is to be on another disk. A chain that fails keeps its folder
 //! and says its seed; a chain of that seed makes the same choices, though not at
 //! the same microsecond.
+//!
+//! `many_kills_during_syncs` is the same (and takes the same variables) in a git
+//! repository: `seogo sync --push` runs in a process of its own all the time and
+//! is killed too, and another PC pushes pages of its own.
 
 mod common;
 #[path = "common/ledger.rs"]
 mod ledger;
+#[path = "common/other_pc.rs"]
+mod other_pc;
 #[path = "common/running.rs"]
 mod running;
 #[path = "common/writers.rs"]
 mod writers;
 
 use ledger::{Before, Counts, Edit, Entry, Ledger, Said};
+use other_pc::OtherPc;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,11 +63,15 @@ const CLIENTS: usize = 4;
 struct Kills(BTreeMap<String, usize>);
 
 /// One workspace: `kills` times a server is killed. Returns what was compared.
-fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path, Before, &Ledger)) -> Result<(Kills, Counts, usize), String> {
+fn chain(seed: u64, kills: usize, state: Option<&Path>, syncs: bool, then: impl FnOnce(&Path, Before, &Ledger)) -> Result<(Kills, Counts, usize), String> {
     let w = World::new(state);
-    let before = Before { people: w.fx.read("people.jsonl").lines().count() };
+    let mut before = Before { people: w.fx.read("people.jsonl").lines().count(), synced: syncs, ..Default::default() };
+    // with the line ends of Git for Windows in every second one
+    let other = syncs.then(|| OtherPc::new(&w, seed.is_multiple_of(2)));
     let mut rng = Rng(seed);
     let mut how = Kills::default();
+    // a sync takes some seconds
+    let slower = if syncs { 5 } else { 1 };
     let mut last = None;
     std::thread::scope(|t| {
         // a panic of this thread must not leave the others waiting for a server
@@ -77,7 +88,8 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
                 t.spawn(move || client(w, n, seed))
             })
             .collect();
-        let person = {
+        // (a sync refuses to rebase over what a person did not commit)
+        let person = other.is_none().then(|| {
             let w = &w;
             t.spawn(move || {
                 let mut rng = Rng(seed ^ 0xed17);
@@ -88,12 +100,16 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
                     }
                 }
             })
-        };
+        });
+        if let Some(o) = &other {
+            t.spawn(|| o.syncs(&w, seed));
+            t.spawn(|| o.pushes(&w, seed));
+        }
         for _ in 0..kills {
             let kind = rng.below(100);
             // half at a step of the work, some while it starts, the others whenever
             let point = (kind < 50).then(|| *rng.pick(&POINTS));
-            let after = if point.is_some() { rng.below(700) } else { 0 };
+            let after = if point.is_some() { rng.below(700 * slower) } else { 0 };
             let (mut s, port) = w.start(&mut rng, point.map(|p| format!("{p}@{after}")).as_deref(), &[]);
             let name = if kind >= 85 {
                 std::thread::sleep(Duration::from_millis(rng.below(500)));
@@ -103,7 +119,7 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
                 if up {
                     w.port.store(port.into(), Ordering::SeqCst);
                 }
-                let end = Instant::now() + Duration::from_millis(if point.is_some() { 6000 } else { 100 + rng.below(1500) });
+                let end = Instant::now() + Duration::from_millis(if point.is_some() { 6000 * slower } else { 100 + rng.below(1500 * slower) });
                 while Instant::now() < end && s.0.try_wait().unwrap().is_none() {
                     std::thread::sleep(Duration::from_millis(5));
                 }
@@ -117,7 +133,7 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
             drop(s);
             *how.0.entry(name).or_default() += 1;
             // what happens while no server runs
-            for _ in 0..rng.below(3) {
+            for _ in 0..if syncs { 0 } else { rng.below(3) } {
                 w.edit(&mut rng);
             }
             if rng.chance(35) {
@@ -135,7 +151,9 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
         }
         let [start, none] = [&w.longest[0], &w.longest[1]].map(|n| n.load(Ordering::SeqCst));
         println!("seed {seed}: a server answered after {start} ms at most, a client waited {none} ms at most for one");
-        person.join().unwrap();
+        if let Some(p) = person {
+            p.join().unwrap();
+        }
         // the command, as a person runs it: it waits as long as saving gets on
         let begun = Instant::now();
         let o = w.command().arg("flush").stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
@@ -158,6 +176,11 @@ fn chain(seed: u64, kills: usize, state: Option<&Path>, then: impl FnOnce(&Path,
     let (c, f) = run(&["flush"]);
     if c != Some(0) {
         bad.push(format!("flush: {f}"));
+    }
+    if let Some(o) = &other {
+        bad.extend(o.end(&w, &run));
+        before.others = o.pushed();
+        println!("seed {seed}: {}", o.said());
     }
     let (counts, found) = ledger::check(w.fx.root(), before, &ledger);
     bad.extend(found);
@@ -203,7 +226,9 @@ fn number(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
-fn chains(seed: u64, chains: usize, kills: usize, parallel: usize) {
+fn chains(syncs: bool) {
+    let (seed, chains) = (number("SEOGO_CRASH_SEED", 1000) as u64, number("SEOGO_CRASH_CHAINS", 30));
+    let (kills, parallel) = (number("SEOGO_CRASH_KILLS", 10), number("SEOGO_CRASH_PARALLEL", 3));
     common::isolate_state();
     let state = std::env::var_os("SEOGO_CRASH_STATE").map(PathBuf::from);
     let next = AtomicUsize::new(0);
@@ -218,7 +243,7 @@ fn chains(seed: u64, chains: usize, kills: usize, parallel: usize) {
                         return;
                     }
                     let seed = seed + n as u64;
-                    let r = std::panic::catch_unwind(|| chain(seed, kills, state.as_deref(), |_, _, _| ()));
+                    let r = std::panic::catch_unwind(|| chain(seed, kills, state.as_deref(), syncs, |_, _, _| ()));
                     let r = r.unwrap_or_else(|_| Err(format!("seed {seed}: the test itself failed, see above")));
                     let mut a = all.lock().unwrap();
                     match r {
@@ -254,7 +279,7 @@ fn chains(seed: u64, chains: usize, kills: usize, parallel: usize) {
 #[test]
 fn a_few_kills_lose_nothing() {
     common::isolate_state();
-    let r = chain(1, 4, None, |root, before, ledger| {
+    let r = chain(1, 4, None, false, |root, before, ledger| {
         let tmp = tempfile::tempdir().unwrap();
         let mut n = 0;
         let mut found = |what: &str, spoil: &dyn Fn(&Path, &mut Ledger)| {
@@ -329,5 +354,11 @@ fn copy_all(from: &Path, to: &Path) {
 #[test]
 #[ignore = "takes minutes"]
 fn many_kills_lose_nothing() {
-    chains(number("SEOGO_CRASH_SEED", 1000) as u64, number("SEOGO_CRASH_CHAINS", 30), number("SEOGO_CRASH_KILLS", 10), number("SEOGO_CRASH_PARALLEL", 3));
+    chains(false);
+}
+
+#[test]
+#[ignore = "takes minutes"]
+fn many_kills_during_syncs_lose_nothing() {
+    chains(true);
 }

@@ -31,7 +31,7 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
   Until then `/health` and `seogo doctor` say `starting`.
 - `seogo flush`, `commit` and `sync` wait for as long as saving gets on, also when one transaction takes minutes on a hard disk, and say
   once a minute how much is left.
-- `seogo summary` says how many answered writes wait, and lists under what to look at those that should be saved by now and those that were
+- `seogo summary` counts an answered write on the day of its answer, says how many wait, and lists under what to look at those that should be saved by now and those that were
   kept aside. The wiki log has the time of the answer, not of the saving.
 - On Linux and macOS saving flushes each folder once for a whole batch, not once for each file: ten new pages take 33 flushes to disk instead of 81 (counted on Linux; nothing was measured or tested on macOS).
 - `seogo call write_resolve` without `keep` only looks, so it saves nothing first.
@@ -248,6 +248,10 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - `seogo sync` says what to do when git was ended in the middle of a rebase and left its lock: `--abort` and `--continue`,
   which it named, both fail then.
 - On Linux and macOS, a rebase finishes when `seogo sync` itself is ended, as on Windows.
+- A request that was sent again with its `request_id` and could not start within 5 seconds was told that it "will not be written later", also when
+  nobody had looked yet whether the first try counts. Now it says so only when that is known.
+- A write or read that came while `seogo sync` put files away for a moment could fail with "cannot find the file" of a page it had nothing to
+  do with. The folders are read once more then.
 
 ## 0.3.1 (2026-12-24)
 

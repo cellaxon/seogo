@@ -77,6 +77,9 @@ pub struct Inputs {
     /// listings as they are on disk where such a path was put in or left out.
     laid: HashSet<PathBuf>,
     raw: HashMap<ListKey, Vec<PathBuf>>,
+    /// A file that was found went away before it was read: git puts away files
+    /// for a moment during a rebase.
+    pub(crate) vanished: bool,
     /// Files read from disk (the others came from the load before).
     pub(crate) read: usize,
 }
@@ -296,6 +299,8 @@ impl Load {
         }
         self.new.read += 1;
         let r = read_now(path).map(Page::new);
+        let found = |i: &Inputs| i.present.get(path) == Some(&true) || i.lists.values().any(|l| l.iter().any(|p| p == path));
+        self.new.vanished |= r.is_err() && !path.exists() && found(&self.new);
         if stamp.1 == u64::MAX {
             self.new.present.insert(path.to_path_buf(), false);
         } else {
@@ -347,6 +352,9 @@ impl Load {
             self.new.raw.insert(key.clone(), raw);
         }
         self.new.lists.insert(key, all.clone());
+        if !all.is_empty() {
+            crate::txn::fault::run("load_listed");
+        }
         Ok(all)
     }
 }

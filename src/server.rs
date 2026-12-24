@@ -1829,6 +1829,9 @@ impl Seogo {
         let tool = name.clone();
         let queued = std::time::Instant::now();
         let gate = (!read_only).then(|| crate::accept::Gate::new(self.accept));
+        if let Some(g) = &gate {
+            g.may_repeat(request.arguments.as_ref().is_some_and(|a| a.get("request_id").is_some_and(|id| !id.is_null())));
+        }
         let worker_gate = gate.clone();
         let mut worker = tokio::task::spawn_blocking(move || {
             let waited = queued.elapsed();

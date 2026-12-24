@@ -161,10 +161,26 @@ impl Workspace {
 
     /// Load everything from disk (unchanged files from the last load), with the
     /// waiting writes on top. With [`Reuse`] only what changed is looked at.
+    /// Without it, when a file that was found is gone, the folders are read once more.
     pub(super) fn load(&self, cfg: &Arc<Config>, reuse: Option<Reuse>) -> Result<Arc<Snapshot>, String> {
+        let all = reuse.is_none();
+        let (r, read) = self.load_once(cfg, reuse);
+        let (r, read) = if all && r.is_err() && read.vanished && !inputs::expired() {
+            inputs::look_again();
+            self.load_once(cfg, None)
+        } else {
+            (r, read)
+        };
+        if !inputs::expired() {
+            *lock(&self.inputs) = read;
+        }
+        r
+    }
+
+    fn load_once(&self, cfg: &Arc<Config>, reuse: Option<Reuse>) -> (Result<Arc<Snapshot>, String>, Arc<Inputs>) {
         let last = lock(&self.inputs).clone();
         let (touched, memories) = reuse.map_or((None, None), |r| (Some(r.touched), r.memories));
-        let (r, read) = self.build(cfg, inputs::From::Disk(last, self.waiting_changes(), touched), || {
+        self.build(cfg, inputs::From::Disk(last, self.waiting_changes(), touched), || {
             crate::calllog::phase("load.memory", || {
                 if let Some((all, dir)) = memories
                     && inputs::keep(&dir)
@@ -176,11 +192,7 @@ impl Workspace {
                     None => Vec::new(),
                 }))
             })
-        });
-        if !inputs::expired() {
-            *lock(&self.inputs) = read;
-        }
-        r
+        })
     }
 
     fn build(

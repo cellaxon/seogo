@@ -203,6 +203,9 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
         clear(&mut file).map_err(cannot)?;
         append(&mut file, &json!({"at": util::now_secs(), "tool": r.tool, "hash": r.hash, "date": date})).map_err(cannot)?;
     }
+    if let Some(g) = accept::gate().filter(|_| !unfinished) {
+        g.may_repeat(false);
+    }
     CURRENT.with(|c| *c.borrow_mut() = Some((r.id.clone(), r.hash.clone())));
     Ok(Start::Run(Ticket { file, id: r.id.clone(), date, unfinished }))
 }

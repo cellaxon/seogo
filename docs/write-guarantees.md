@@ -172,7 +172,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   `updated` days the later one counts. This does not wait for the 10 minutes: when the server notices a change of a file that waits
   (a wiki page or a memory entry), it saves the writes of that file, and only those, once nobody has changed it for `[idle] quiet_ms`, at the latest `max_delay_ms` after it noticed. Until then
   reads show seogo's text. When both changed the same lines, when the page
-  was deleted, or when it is another kind of file, the file stays (no conflict marks are written into it), and the write is kept in `.seogo/local/conflicts/<op>/`: `base` (what it started
+  was deleted, or when it is another kind of file (other line ends alone, as git writes them, are no change of any file), the file stays (no conflict marks are written into it), and the write is kept in `.seogo/local/conflicts/<op>/`: `base` (what it started
   from), `seogo` (what it wanted), `person` (what the file said), and `info.json`. Writes that
   build on each other, and all files of one write, are kept together: a page move moves nothing when one page it changes cannot be put together. `seogo check`, `seogo doctor` and `seogo sync`
   mention it, `context_bundle` starts with a line about it, `wiki_page_get` of such a page has `conflict`, and the local config's
@@ -261,7 +261,7 @@ by then ends with the error code `not_accepted`:
   freed or the disk answers a moment later. Send the same request again, with the same `request_id`.
 
 When seogo cannot even look whether an earlier try with that number counts, because answered writes that a killed server left
-cannot be saved now, the message says "this request was not started" instead. The earlier try may
+cannot be saved now or the 5 seconds were over before, the message says "this request was not started" instead. The earlier try may
 still be saved then: use the same number, not a new one.
 
 Once a write is accepted it can no longer end this way: it is written, or it
