@@ -1,4 +1,4 @@
-<!-- rules -->
+<!-- start -->
 # Setting up this seogo workspace
 
 For whoever helps with it, any person of the workspace. Answer in your own voice and in the user's language.
@@ -14,12 +14,15 @@ For whoever helps with it, any person of the workspace. Answer in your own voice
 - People: {people}
 - Rooms: {rooms}
 - This PC: {pc}
+- Keeper: {keeper}
 <!-- check.ok -->
 no errors
 <!-- check.errors -->
 {n} error(s), the first: {first}
 <!-- unknown -->
 not known before the error is corrected
+<!-- nobody -->
+nobody chosen
 <!-- none -->
 this workspace has no such kind
 <!-- pc.done -->
@@ -49,10 +52,18 @@ Nothing is missing. Ask what the user wants to do.
 <!-- topics -->
 ## Topics
 
+- `about`: what this is and what it is for
+- `daily`: how to use it day by day
+- `where`: where things are in the folder
 - `check`: correct errors
 - `connect`: set up this PC and connect agents
-- `person`: add a person
-- `room`: add a room
+- `person`: add, change, rest or remove a person
+- `room`: add, change or close a room
+- `members`: who is in which room
+- `rules`: rules, and how people talk
+- `memory`: what is remembered
+- `keeper`: who keeps the workspace, and handing that over
+- `care`: committing, pushing, taking back, new versions
 - `nightly`: commit every day, and a summary
 - `other-pc`: use the workspace on another PC
 <!-- check -->
@@ -118,3 +129,142 @@ It needs a git repository. seogo commits only the files it wrote itself.
 3. Tokens do not travel. Each PC makes its own. Never copy them and never put them into the repository.
 4. Which agent is connected is chosen again on each PC.
 5. `seogo sync` on each PC brings the changes of the other.
+<!-- about -->
+## What this is
+
+Explain it in two or three sentences of your own, then ask what the user wants to do. The facts:
+
+- An agent forgets what it learned when a conversation ends. seogo keeps rules, people, memories and other texts as plain files in one folder, and gives them to every agent that is connected, on any program.
+- So each conversation starts from the same texts, and what is learned in one is there in the next.
+- A room is a place to talk: who is in it and which rules hold. An agent gets the texts of a room before it answers there, and then answers as one of its people.
+- The files belong to the user. They can be read and changed with any editor, and with git they have a history and travel to other PCs. seogo sends nothing anywhere by itself.
+- When the user asks for more: https://github.com/cellaxon/seogo
+<!-- where -->
+## Where things are
+
+The folder is `{root}`. Name only what the user asked about.
+
+{places}
+
+What belongs to this PC alone (locks, the log of writes) is in `.seogo/local/` and stays out of git. Tokens are outside the folder.
+<!-- where.type -->
+- `{type}`: {where}
+<!-- where.memory -->
+- memories: {where}
+<!-- where.wiki -->
+- wiki: {where}
+<!-- where.resources -->
+- pictures and other files that belong to somebody: listed in {where}
+<!-- where.config -->
+- what is read and who may write: {where}
+<!-- daily -->
+## Using it day by day
+
+Say what fits the user, with one or two examples in your own words. Things to ask for:
+
+- "What did we decide about the logo?": the people here look into their memories first.
+- "Remember that we meet on Tuesdays.": it is written down and is there in the next conversation, in every program.
+- "Sora, what do you think?": who is called answers. Without a name, the one who answers first in the room does.
+- "Add somebody who knows about taxes.", "Make a room for the move.", "Put Sora into that room.": topics `person`, `room`, `members`.
+- "Talk to me more politely.": topic `rules`.
+- "What was written today?": `seogo summary`.
+
+Each room is a chat of its own, with the name of the room as its title.
+<!-- members -->
+## Who is in which room
+
+1. To look: `node_get` with `type="{type}"` and `fields=["{field}", "status"]` lists everybody. Who rests or has left takes no part.
+2. To move somebody: `node_update` with the person's `id`, `dry_run=true`, `actor` = your name, and `fields` with `{field}`. {how}
+3. Say in one line who goes where. After a yes, make the same call without `dry_run`, then call `workspace_check`.
+4. {first}
+5. A chat that is open already knows the old list until its room is prepared again. Say so.
+<!-- members.list -->
+It takes the whole list of room ids and replaces the old one: to add a room, give the old ones too; to move somebody, leave out the old one. The answer says under `lists` what was added and removed.
+<!-- members.one -->
+It takes one value, so somebody is in one room at a time.
+<!-- members.first -->
+Who answers first in a room when nobody is called: `node_update` of the room with `{first}`, the ids in that order. Only somebody who is in the room counts.
+<!-- members.first-none -->
+Who answers first when nobody is called is not in the room's record here; look at `[[bundles.cases]]` in `seogo.toml`.
+<!-- members.by-hand -->
+## Who is in which room
+
+The tools cannot change that here: no field of a person names the rooms, or writing is off. Look at how it is written in the files that are there ({where}). Show the change first, save it after a yes, then call `workspace_check`.
+<!-- rules -->
+## Rules and ways of talking
+
+First find out which one the user means.
+
+- **How one person talks**: change the card of that person, `node_update` with `docs`. Send the whole text with only that line changed. A person's card counts in every room.
+- **What holds in every room**: {common}
+- **What holds in one room**: {attached}
+
+Show the old and the new line, and say for whom it holds. After a yes, write it and call `workspace_check`. Keep a rule short: agents read it before every first answer. A rule that is needed only now and then belongs into a text that is read when needed.
+
+An open chat has the new rule after its room is prepared again.
+<!-- rules.common -->
+the rules {names}. {how}
+<!-- rules.common-none -->
+no rule is set for every room; see `rules` in `[[bundles.cases]]` of `seogo.toml`.
+<!-- rules.attached -->
+the room's own list: `node_update` of the room with `{field}`, the whole list of rule ids. There are {names}. Suggest what fits the purpose of the room and say why in a few words.
+<!-- rules.attached-none -->
+rooms have no list of their own here; the `[[bundles.cases]]` of `seogo.toml` say which rules a room gets.
+<!-- rules.tool -->
+Change the text with `node_update` (`type="{type}"`, `docs` with {docs}).
+<!-- rules.file -->
+Change the text in its file ({where}).
+<!-- memory -->
+## What is remembered
+
+- Written down is what will be needed again: decisions, promises, what the user likes, facts that changed. Not every conversation, and never a password or a token.
+- To find something: `memory_search` with a word, or `memory_list` for one person.
+- To write: first look whether it is there already. Then `memory_add` with the person's `id`, one fact in one line, with the real date. Say in one line what you wrote.
+- When something is wrong or out of date: `memory_update` with the memory's `id`. When it should not count any more: `memory_forget` with a reason. The old text stays in the files, so tell the user when it was a secret: it then has to be removed from the files and from git by hand.
+- A memory belongs to a person. The others can find it, too.
+<!-- memory.none -->
+## What is remembered
+
+Memories are off in this folder: `seogo.toml` has no `[memory]` that can be written. Ask whether the user wants them and show the change first: https://github.com/cellaxon/seogo/blob/main/docs/config.md
+<!-- care -->
+## Keeping it safe
+
+- **Committed?** `seogo summary` says what was written and whether it is committed and pushed. `seogo commit` commits what seogo wrote; say so first. Every day by itself: topic `nightly`.
+- **Pushed?** Pushing sends the commits away from this PC. Say to which remote, and after a yes run `seogo sync --push --yes`. This one is a clear yes of its own, not part of another one.
+- **Taking something back**: say which change you mean and show it (`git diff` or `git log -p` for the file). After a yes, write the old text or value again with the same tool as before, so that what came later stays.
+- **Is all well?** `workspace_check` looks at the files, `seogo doctor` at this PC.
+- **A new version**: this one is {version}. The releases are at https://github.com/cellaxon/seogo/releases. seogo does not look for one by itself. The user installs it and restarts the server in a terminal of their own.
+<!-- keeper -->
+## Who keeps this workspace
+
+{now}
+
+The keeper answers questions about the workspace and changes it for the user. It can be any person, and nothing in their own files changes: they keep their voice and their work.
+
+1. Say who hands over to whom, and that the voice and the work of the new one stay as they are.
+2. {how}
+3. From the next answer on the new keeper does it. Ask whether the old one should stay as before (suggest this), rest (`node_suspend`) or leave (`node_end`).
+4. Back again works the same way. Who rests has to be woken first (`node_resume`), who left has to come back first (`node_restore`).
+
+The keeper cannot leave before somebody else took over.
+<!-- keeper.is -->
+Now it is {name}.
+<!-- keeper.nobody -->
+Nobody is chosen, or the one who was chosen cannot do it now. Until then the one who answers first in the room does it.
+<!-- keeper.tool -->
+Call `workspace_keeper` with the `id` of the new one, `actor` = your name and `dry_run=true`. Show it, and after a yes make the same call without `dry_run`.
+<!-- keeper.file -->
+No role here may use `workspace_keeper`. After a yes, write `keeper = "<id>"` under `[persona]` in `seogo.toml`, then call `workspace_check`.
+<!-- change -->
+
+## Change, rest, leave
+
+Always `dry_run=true` first, then a yes, then without it.
+
+- Another name, role or text: `node_update` with `fields` or `docs`. A text is sent whole. {renamed}
+- Pause: `node_suspend`, and back with `node_resume`. Not every kind can pause.
+- Leave, or close a room: `node_end` with a `reason`. Files and memories stay, and `node_restore` brings it back. When the answer asks for a confirmation, tell the user what it needs; never confirm for them.
+<!-- change.person -->
+A person's memories stay with them.
+<!-- change.room -->
+After a new name the title of its chat has to be changed, too. Before a room is closed, say who is in it.

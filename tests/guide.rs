@@ -126,6 +126,8 @@ fn a_topic_names_the_fields_and_files_of_this_workspace() {
     let fx = common::fixture();
     let person = en(&fx, Some("person"));
     assert!(person.contains("`type=\"person\"`") && person.contains("`team`, `lead`, `tag`, `name`, `slug`"), "{person}");
+    // a folder that keeps its rooms in files: how is seen there
+    assert!(en(&fx, Some("rules")).contains("no list of their own") && en(&fx, Some("keeper")).contains("Nobody is chosen"));
     assert!(person.contains("`PROFILE.md`, `NOTES.md`") && !person.contains("The tools cannot"), "{person}");
     // rooms are plain files here: the tools cannot add one
     let room = en(&fx, Some("room"));
@@ -137,6 +139,53 @@ fn a_topic_names_the_fields_and_files_of_this_workspace() {
     let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
     assert!(guide(&ws, Some("person"), Some("en")).unwrap().contains("The tools cannot create a `person` here"));
     assert!(guide(&fx.ws, Some("nothing"), None).unwrap_err().contains("other-pc"));
+}
+
+/// The topics about daily use name the paths, fields and rules of the folder that `seogo init` makes.
+#[test]
+fn the_topics_fit_a_new_folder() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let some = |s: &str| Some(s.to_string());
+    let o = seogo::server::InitOptions { preset: some("personas"), starter: some("yes"), access: some("full"), port: some("47999"), ..Default::default() };
+    for lang in guide::languages() {
+        let root = d.path().join(lang);
+        std::fs::create_dir(&root).unwrap();
+        let o = seogo::server::InitOptions { lang: some(lang), ..clone(&o) };
+        seogo::server::init_options(&root, &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+        let ws = seogo::store::Workspace::open(&root, None).unwrap();
+        let name = seogo::starter::Starter::new(lang).unwrap().name().to_string();
+        for (topic, parts) in [
+            ("where", vec!["`people.jsonl`, `people/[0-9]*-*`", "`rules/*`", "`memories`", "`seogo.toml`"]),
+            ("members", vec!["`rooms`", "`lists`", "`first`"]),
+            ("rules", vec!["`common`", "`records`, `talk`, `work`", "`RULE.md`", "`rules`"]),
+            ("memory", vec!["`memory_add`"]),
+            ("keeper", vec![name.as_str(), "`workspace_keeper`"]),
+            ("care", vec![env!("CARGO_PKG_VERSION")]),
+            ("person", vec!["`node_suspend`"]),
+        ] {
+            let text = guide(&ws, Some(topic), Some(lang)).unwrap();
+            for part in parts {
+                assert!(text.contains(part), "{lang} {topic} {part}: {text}");
+            }
+        }
+        assert!(guide(&ws, None, Some(lang)).unwrap().contains(&format!("{name} (0001)")));
+    }
+}
+
+fn clone(o: &seogo::server::InitOptions) -> seogo::server::InitOptions {
+    seogo::server::InitOptions { preset: o.preset.clone(), starter: o.starter.clone(), access: o.access.clone(), port: o.port.clone(), ..Default::default() }
+}
+
+/// The help is the same whoever keeps the folder: no text knows the first person.
+#[test]
+fn no_text_names_the_first_person() {
+    for lang in guide::languages() {
+        let name = seogo::starter::Starter::new(lang).unwrap().name().to_string();
+        for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md"), seogo::agents::TEMPLATE] {
+            assert!(!text.contains(&name), "{name}");
+        }
+    }
 }
 
 /// The rules that keep a setup in a chat safe are in every text.
