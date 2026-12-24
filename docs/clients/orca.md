@@ -3,6 +3,9 @@
 Orca is the first adapter. Orca bots call MCP tools; chats (rooms) keep their
 own history, and Orca automations run commands on a schedule.
 
+For the first time, from a new bot to its first answer, follow
+[Start in Orca](../../README.md#start-in-orca). This page has the rest.
+
 ## Connect
 
 ```sh
