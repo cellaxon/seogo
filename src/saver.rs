@@ -2306,7 +2306,21 @@ mod tests {
             let wrote = r["wrote_ms"].as_u64().unwrap_or(0);
             assert!(r["going"] == true && r["upto"] == 1 && (1300..5000).contains(&wrote), "{r}");
         }
-        s.state().trouble.clear();
+        // a lock of git is waited for from when saving met it, not from the beginning
+        let locked = |before: Duration| {
+            s.state().trouble.clear();
+            s.trouble(&[], INDEX_LOCKED.into(), true);
+            let mut state = s.state();
+            let t = state.trouble.get_mut("").unwrap();
+            (t.since, t.next) = (t.since - before, t.next + long);
+        };
+        locked(secs(31));
+        let r = part(Further { wrote: secs(1), ..further });
+        assert!(r["ok"] == false && r["going"].is_null(), "{r}");
+        locked(secs(0));
+        // it was gone at the next look
+        let r = s.flush_part(&ws, secs(10), None, None, Some(Further { wrote: secs(1), ..further }));
+        assert_eq!(r["ok"], true, "{r}");
         assert_eq!(s.flush(&ws, PATIENCE)["ok"], true);
         s.stop(&ws, PATIENCE);
     }
