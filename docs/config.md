@@ -541,6 +541,49 @@ rules_on_demand = [
   file in the type's `docs`.
 - An older seogo refuses these settings; see [compatibility.md](compatibility.md#mixed-versions).
 
+#### A world
+
+People who share a workspace also share a background: where they live and work, and who the user is there. Without it
+somebody makes up a home in another town than the rest. This background is called the **world**. It can be a company, a
+school, a family or a village you made up. seogo has no setting for it and does not know what is in it: the world is a node
+that has memories, like a person, and a rule that says when to read them. The facts are not part of a room's text. An
+agent reads them when it needs them, so a new fact counts in every room at once and no room has to be prepared again.
+
+1. The items of the world, each with an id of your choice, and the right to have memories:
+
+   ```toml
+   [[types]]
+   name = "world"
+   label = "{name}"
+   [[types.sources]]
+   kind = "inline"
+   records = [{ id = "world", name = "Reedwater, a village of glass houses" }, { id = "user", name = "The user" }]
+
+   [memory]
+   read_only = false
+   owner_types = ["person", "world"]
+   ```
+
+2. The rule. Copy the section `## World {#world}` of [examples/team/RULES.md](../examples/team/RULES.md) and put the name of your
+   world where the example has its own. The name matters: without it an agent does not see that "Where is our
+   company?" is about the world. Then add `"world"` to `rules` of the bundle with `wrap`.
+3. The first facts: tell them to an agent, or `seogo memory add --owner world --text "..." --room <room> --actor <who>`.
+
+In a workspace that is in use, do the same in this order: the type and `owner_types`, the first facts, then the rule and its name in
+`rules`. So no room is sent to an empty world. `seogo check` warns when the rule is there and no bundle shows it.
+
+- **Another name**: change `name` in the record and the name in the rule. Keep the `id`: the facts belong to it, and `check` does
+  not notice facts whose id is gone.
+- **Remove it**: take `"world"` out of `rules`, delete the section, then the type and its name in `owner_types`. The facts stay in the
+  memory store and nobody is told to read them. To archive them, call `memory_forget` for each before you delete the type.
+- One call reads all items: `node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`. For
+  another item add a record, and its id to `owner` in the rule. The answer has 50 facts at most and says under `next` how to go
+  on.
+- The items are not people: they are members of no bundle, so nobody answers as them and no message calls them.
+- Keep the rule in `rules`, not in `rules_on_demand`: it is what tells an agent to look.
+- Where memory is read-only, leave the line about writing out of the rule.
+- No setting here is new, so seogo 0.3.1 reads such a workspace too.
+
 ### `[persona]`
 
 In a workspace with people (personas) an agent should answer as one of them, always: also a short question, a check or a
@@ -1148,13 +1191,17 @@ when nothing was chosen yet. An agent that sets up a PC gets the list in the ans
 runs the command again with `--connect`. After that `seogo setup` keeps the section and the tools current without the options.
 
 - **The section** stands between marker comments, before the first `## ` heading that has a text before it, and the rest of
-  the file keeps every byte. A section that nobody edited is replaced when its text or a value changes. An edited one stays, and
+  the file stays as it is. (Taking the section out again leaves the file as it was; only one that had no `## ` heading and no line
+  end at its end can keep an empty line.) A section that nobody edited is replaced when its text or a value changes. An edited one stays, and
   the plan shows the difference. The text before the last change is kept next to the record below (`....before.md`).
 - **Nothing is written** when the file has a text of its own about this (`context_bundle` or the folder), when it answers from
   another folder that is still there, or when the file or a folder on the way is a link.
+- **What could not be looked at is not called done.** When the client does not answer, `--connect none` takes nothing back, says so
+  and keeps the choice: run it again when the client is there. A command that lists something may take 5 seconds; after one that
+  took longer the client is not asked again in this run.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
-  quote, a backtick, `<`, `>`, `$` or a line break is refused.
+  quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
 - **`seogo doctor`** looks at the connections with the commands that list something: are the tools there with the address of this
   workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title), which
   rooms have no chat. When the client does not answer, it says that it cannot tell.

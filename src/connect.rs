@@ -18,6 +18,8 @@ use crate::store::Workspace;
 use crate::{persona, util};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -26,7 +28,9 @@ mod embedded;
 
 /// The version of the section; raise it when its text changes.
 const SECTION_VERSION: u32 = 1;
+/// For a command that changes something, and for one that only lists.
 const TIMEOUT: Duration = Duration::from_secs(30);
+const LIST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longest name of a room, a bundle or a target, in characters.
 const MAX_NAME: usize = 64;
 /// Largest instructions file read.
@@ -129,26 +133,51 @@ pub fn languages() -> impl Iterator<Item = &'static str> {
     embedded::ADAPTERS[0].texts.iter().map(|t| t.lang)
 }
 
+/// How a command of a client is run: its words, and how long it may take.
+pub type Run<'a> = &'a dyn Fn(&[String], Duration) -> Result<String, String>;
+
 /// Where the clients of this PC are: the user's folder, and how to run one of
 /// their commands (for tests, which never touch the real ones).
 pub struct Host<'a> {
     pub home: PathBuf,
-    pub run: &'a dyn Fn(&[String]) -> Result<String, String>,
+    run: Run<'a>,
+    /// The programs that did not answer in time: they are not asked again.
+    silent: RefCell<BTreeSet<String>>,
 }
 
-/// The user's folder.
+impl<'a> Host<'a> {
+    pub fn new(home: PathBuf, run: Run<'a>) -> Host<'a> {
+        Host { home, run, silent: RefCell::default() }
+    }
+
+    fn run(&self, argv: &[String], timeout: Duration) -> Result<String, String> {
+        let prog = argv.first().cloned().unwrap_or_default();
+        if self.silent.borrow().contains(&prog) {
+            return Err(format!("{prog} did not answer in time before; it was not asked again"));
+        }
+        let r = (self.run)(argv, timeout);
+        if r.as_ref().is_err_and(|e| e.contains(crate::child::STOPPED)) {
+            self.silent.borrow_mut().insert(prog);
+        }
+        r
+    }
+}
+
+/// The user's folder. (Windows programs go by USERPROFILE; a shell there may
+/// have another HOME.)
 pub fn home() -> PathBuf {
-    PathBuf::from(crate::perms::expand("~/"))
+    let profile = std::env::var_os("USERPROFILE").filter(|p| cfg!(windows) && !p.is_empty());
+    profile.map_or_else(|| PathBuf::from(crate::perms::expand("~/")), PathBuf::from)
 }
 
 /// Run a command of an adapter outside the workspace, so nothing in there is
 /// taken for the client. The answer is its standard output.
-pub fn run(workspace: &Path, argv: &[String]) -> Result<String, String> {
+pub fn run(workspace: &Path, argv: &[String], timeout: Duration) -> Result<String, String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
     let exe = find_program(Some(workspace), prog).ok_or_else(|| format!("{prog}: not installed on this PC"))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).current_dir(home());
-    let out = util::run_command(cmd, TIMEOUT).map_err(|e| format!("{prog}: {e}"))?;
+    let out = util::run_command(cmd, timeout).map_err(|e| format!("{prog}: {e}"))?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     if out.code == Some(0) {
         return Ok(text);
@@ -276,6 +305,8 @@ impl Ask {
 #[derive(Debug, Clone)]
 enum Act {
     Record(Record),
+    /// Forget the connections of which every step was done.
+    Forget(Vec<Of>),
     /// Commands with `{url}` still in them.
     Run(Vec<Vec<String>>),
     Write {
@@ -289,8 +320,13 @@ enum Act {
     },
 }
 
+/// A client and a target.
+type Of = (String, String);
+
 #[derive(Debug, Clone)]
 struct Step {
+    /// The connection it belongs to.
+    of: Option<Of>,
     shown: Value,
     act: Option<Act>,
     /// Somebody edited the section.
@@ -306,7 +342,7 @@ pub struct Plan {
 
 impl Plan {
     fn say(&mut self, step: impl Into<String>, status: &str, detail: impl Into<String>) {
-        self.steps.push(Step { shown: json!({"step": step.into(), "status": status, "detail": detail.into()}), act: None, edited: false });
+        self.steps.push(Step { shown: json!({"step": step.into(), "status": status, "detail": detail.into()}), act: None, edited: false, of: None });
     }
 
     fn would(&mut self, step: impl Into<String>, detail: impl Into<String>, more: Value, act: Act) {
@@ -314,18 +350,42 @@ impl Plan {
         for (k, v) in more.as_object().into_iter().flatten() {
             shown[k] = v.clone();
         }
-        self.steps.push(Step { shown, act: Some(act), edited: false });
+        self.steps.push(Step { shown, act: Some(act), edited: false, of: None });
+    }
+
+    /// The steps from `first` on belong to a connection. True when one of them cannot be done.
+    fn belong(&mut self, first: usize, c: &Connection) -> bool {
+        self.steps[first..].iter_mut().for_each(|s| s.of = Some(of(c)));
+        self.steps[first..].iter().any(|s| s.shown["status"] == "failed")
+    }
+
+    /// Nothing from `first` on is done, as one of these steps cannot be.
+    fn hold(&mut self, first: usize, why: &str) {
+        for s in self.steps[first..].iter_mut().filter(|s| s.act.is_some()) {
+            s.act = None;
+            s.shown = json!({"step": s.shown["step"], "status": "skipped", "detail": why});
+        }
     }
 
     /// The steps as actions of `seogo setup`; with `apply` those that are to be done are done.
     pub fn actions(&self, ws: &Workspace, cfg: &Config, host: &Host, apply: bool) -> Vec<Value> {
         let mut out = Vec::new();
+        let mut failed = BTreeSet::new();
+        let mut kept = true;
         for s in &self.steps {
             let mut v = s.shown.clone();
             if let Some(act) = s.act.as_ref().filter(|_| apply) {
-                let (status, detail) = match carry_out(ws, cfg, host, act) {
-                    Ok(d) => ("done", d),
-                    Err(e) => ("failed", crate::calllog::scrub(&e, &crate::setup::secrets(cfg))),
+                let (status, detail) = match act {
+                    // what is not noted could not be found again
+                    _ if !kept => ("skipped", "the choice could not be kept on this PC".into()),
+                    _ => match carry_out(ws, cfg, host, act, &failed) {
+                        Ok(d) => ("done", d),
+                        Err(e) => {
+                            kept &= !matches!(act, Act::Record(_));
+                            failed.extend(s.of.clone());
+                            ("failed", crate::calllog::scrub(&e, &crate::setup::secrets(cfg)))
+                        }
+                    },
                 };
                 v = json!({"step": v["step"], "status": status, "detail": detail});
             }
@@ -335,18 +395,32 @@ impl Plan {
     }
 }
 
-fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act) -> Result<String, String> {
+fn write_record(root: &Path, r: &Record) -> Result<String, String> {
+    let p = record_path(root);
+    crate::perms::write_private(&p, toml::to_string(r).map_err(|e| e.to_string())?.as_bytes())?;
+    Ok(format!("kept in {}", util::display_path(&p)))
+}
+
+fn of(c: &Connection) -> Of {
+    (c.client.clone(), c.target.clone())
+}
+
+/// `failed`: the connections of which a step was not done.
+fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTreeSet<Of>) -> Result<String, String> {
     match act {
-        Act::Record(r) => {
-            let p = record_path(&ws.root);
-            crate::perms::write_private(&p, toml::to_string(r).map_err(|e| e.to_string())?.as_bytes())?;
-            Ok(format!("kept in {}", util::display_path(&p)))
+        Act::Record(r) => write_record(&ws.root, r),
+        Act::Forget(done) => {
+            let mut r = record(&ws.root)?.ok_or("the choice of this PC is gone")?;
+            r.connections.retain(|c| failed.contains(&of(c)) || !done.contains(&of(c)));
+            r.none = r.connections.is_empty();
+            let said = write_record(&ws.root, &r)?;
+            if r.none { Ok(said) } else { Err(still_connected(&r.connections)) }
         }
         Act::Run(cmds) => {
             let token = crate::server::load_or_create_token(&cfg.server.token_file)?;
             for c in cmds {
                 let c: Vec<String> = c.iter().map(|a| a.replace("{url}", &url(cfg, &token))).collect();
-                (host.run)(&c)?;
+                host.run(&c, TIMEOUT)?;
             }
             Ok("done (address not shown)".into())
         }
@@ -397,13 +471,29 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
         if ask.more() {
             return Err("--connect none goes with no other option about connections".into());
         }
-        let new = Record { schema_version: 1, none: true, connections: Vec::new() };
+        let (mut free, mut left) = (Vec::new(), Vec::new());
         for c in &rec.connections {
-            if let Some(a) = all.iter().find(|a| a.client == c.client) {
-                disconnect(&mut out, ws, cfg, host, a, c);
+            let first = out.steps.len();
+            match all.iter().find(|a| a.client == c.client) {
+                Some(a) => disconnect(&mut out, ws, cfg, host, a, c),
+                None => out.say(format!("connect {}", c.client), "failed", "this seogo has no adapter for it, so it cannot take it back"),
+            }
+            if out.belong(first, c) {
+                out.hold(first, "nothing is taken back before everything can be looked at");
+                left.push(c.clone());
+            } else {
+                free.push(of(c));
             }
         }
-        keep(&mut out, &old, new, "no connection; `seogo setup` does not ask again".into());
+        let detail = "no connection; `seogo setup` does not ask again";
+        if rec.connections.is_empty() {
+            keep(&mut out, &old, Record { schema_version: 1, none: true, connections: Vec::new() }, detail.into());
+        } else if free.is_empty() {
+            out.say("connections", "failed", still_connected(&left));
+        } else {
+            let detail = if left.is_empty() { detail.to_string() } else { still_connected(&left) };
+            out.would("connections", detail, json!({"connections": left}), Act::Forget(free));
+        }
         return Ok(out);
     }
     let known = || all.iter().map(|a| format!("{}=<{}>", a.client, a.target)).collect::<Vec<_>>().join(", ");
@@ -447,12 +537,19 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
         Some(x) => *x = c.clone(),
         None => new.connections.push(c.clone()),
     }
+    let first = out.steps.len();
     let detail = format!(
         "remember {} {target:?} on this PC. From then on the texts of this folder, also those that come with a later `git pull`, tell this {} how to act: connect only a folder you trust",
         a.title, a.target
     );
     keep(&mut out, &old, new, detail);
     connection(&mut out, ws, cfg, host, a, &c)?;
+    // the last step is the section: a bot without it would have the tools and not know what for
+    let last = &out.steps.last().expect("just added").shown;
+    if before.is_none() && (last["status"] == "failed" || last["status"] == "manual" && last["diff"].is_null()) {
+        out.hold(first, "not connected: the instructions cannot get their section yet");
+        return Ok(out);
+    }
     if let Some(old) = before.filter(|b| b.nightly.is_some() && (b.nightly != c.nightly || b.lang != c.lang)) {
         change_job(&mut out, ws, host, a, old, &c)?;
     }
@@ -469,6 +566,11 @@ fn keep(out: &mut Plan, old: &Option<Record>, new: Record, detail: String) {
         let shown = json!({"connections": new.connections});
         out.would("connections", detail, shown, Act::Record(new));
     }
+}
+
+fn still_connected(left: &[Connection]) -> String {
+    let names: Vec<String> = left.iter().map(|c| format!("{} {}", c.client, c.target)).collect();
+    format!("still connected, because not everything could be taken back: {}; run `seogo setup --connect none` again", names.join(", "))
 }
 
 fn is_here(host: &Host, a: &Adapter) -> bool {
@@ -499,7 +601,7 @@ fn offer(out: &mut Plan, a: &Adapter, host: &Host) {
 /// The entries of a list a command prints.
 fn list(host: &Host, command: &[String], at: &str, target: &str) -> Result<Vec<Value>, String> {
     let argv: Vec<String> = command.iter().map(|a| a.replace("{target}", target)).collect();
-    let text = (host.run)(&argv)?;
+    let text = host.run(&argv, LIST_TIMEOUT)?;
     let v: Value = serde_json::from_str(text.trim()).map_err(|_| format!("`{}` did not print JSON", argv.join(" ")))?;
     let found = at.split('.').try_fold(&v, |v, k| v.get(k)).and_then(Value::as_array);
     found.cloned().ok_or_else(|| format!("`{}` answered without {at}", argv.join(" ")))
@@ -522,13 +624,16 @@ fn safe_target(name: &str) -> bool {
 }
 
 /// A value of the workspace that goes into the section: a name, not a text.
+/// (PowerShell takes curly quotation marks for the straight ones.)
 fn plain_value(what: &str, value: &str, max: usize) -> Result<(), String> {
     let bad = |c: char| {
-        c.is_control() || matches!(c, '`' | '"' | '<' | '>' | '$' | '{' | '}' | '\u{2028}' | '\u{2029}') || crate::txn::alias_name(&c.to_string()).is_some()
+        c.is_control()
+            || matches!(c, '`' | '"' | '<' | '>' | '$' | '{' | '}' | '\u{2028}' | '\u{2029}' | '\u{201C}'..='\u{201F}')
+            || crate::txn::alias_name(&c.to_string()).is_some()
     };
     if value.trim().is_empty() || value.contains(bad) || value.chars().count() > max {
         return Err(format!(
-            "the {what} {value:?} cannot be part of the instructions: it must be one line of at most {max} characters without ` \" < > $ {{ }}"
+            "the {what} {value:?} cannot be part of the instructions: it must be one line of at most {max} characters without ` \" < > $ {{ }} or curly quotation marks"
         ));
     }
     Ok(())
@@ -586,7 +691,10 @@ fn section(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection) -> Result<
             let label = util::value_str(&room["label"]);
             let bundle = persona::bundles(cfg).first().map(|b| b.name.clone()).ok_or("no bundle prepares a room")?;
             plain_value("room", &label, MAX_NAME)?;
-            plain_value("bundle", &bundle, MAX_NAME)?;
+            // part of a command, without quotation marks
+            if bundle.chars().count() > MAX_NAME || bundle.starts_with('-') || !bundle.chars().all(|c| c.is_alphanumeric() || "-_".contains(c)) {
+                return Err(format!("the bundle {bundle:?} cannot be part of the instructions: its name may have letters, digits, - and _ only"));
+            }
             fill(texts.people, &[("workspace", &workspace), ("home", &label), ("bundle", &bundle)])
         }
     };
@@ -813,21 +921,38 @@ fn change_job(out: &mut Plan, ws: &Workspace, host: &Host, a: &Adapter, old: &Co
 fn disconnect(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) {
     let step = |what: &str| format!("{} {} {what}", c.client, c.target);
     if !safe_target(&c.target) {
+        out.say(step("tools"), "failed", format!("{}: {:?} cannot be a {}", util::display_path(&record_path(&ws.root)), c.target, a.target));
         return;
     }
     if let Err(e) = change_job(out, ws, host, a, c, &Connection { nightly: None, ..c.clone() }) {
         out.say(step("nightly"), "manual", e);
     }
-    if matches!(tools(cfg, host, a, c), Ok(Registered::Yes)) {
-        let cmd: Vec<String> = a.tools.remove.iter().map(|x| x.replace("{target}", &c.target)).collect();
-        let shown = json!({"commands": [cmd.join(" ")]});
-        out.would(step("tools"), "remove the tools of this workspace", shown, Act::Run(vec![cmd]));
+    match tools(cfg, host, a, c) {
+        Err(e) => {
+            out.say(step("tools"), "failed", format!("cannot tell whether they are registered: {}", crate::calllog::scrub(&e, &crate::setup::secrets(cfg))))
+        }
+        Ok(Registered::Yes) => {
+            let cmd: Vec<String> = a.tools.remove.iter().map(|x| x.replace("{target}", &c.target)).collect();
+            let shown = json!({"commands": [cmd.join(" ")]});
+            out.would(step("tools"), "remove the tools of this workspace", shown, Act::Run(vec![cmd]));
+        }
+        Ok(_) => {}
     }
     let path = in_home(host, &a.file.replace("{target}", &c.target));
     let id = section_id(&ws.root);
-    let Ok(text) = read_instructions(&host.home, &path) else { return };
-    let Some(s) = Doc::parse(&text).ok().and_then(|d| d.section(&id).cloned()) else { return };
     let step = step(&path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return;
+    }
+    let text = match read_instructions(&host.home, &path) {
+        Ok(t) => t,
+        Err(e) => return out.say(step, "failed", e),
+    };
+    let s = match Doc::parse(text.strip_prefix('\u{feff}').unwrap_or(&text)) {
+        Ok(d) => d.section(&id).cloned(),
+        Err(e) => return out.say(step, "failed", format!("seogo cannot read its section markers: {e}; correct them by hand")),
+    };
+    let Some(s) = s else { return };
     match agents::without_section(&text, &id) {
         Ok(new) if untouched(&s) => {
             let diff = shown_text(cfg, &crate::txn::line_diff(Some(text.as_bytes()), Some(new.as_bytes())).text);
@@ -881,8 +1006,12 @@ fn letters(s: &str) -> Vec<char> {
 }
 
 /// Whether two names differ only in how they are written, or in one letter.
+/// (Not in a digit: "Team 1" and "Team 2" are two names.)
 fn alike(a: &str, b: &str) -> bool {
     let (a, b) = (letters(a), letters(b));
+    if !a.iter().filter(|c| c.is_numeric()).eq(b.iter().filter(|c| c.is_numeric())) {
+        return false;
+    }
     if a == b {
         return !a.is_empty();
     }
@@ -894,6 +1023,12 @@ fn alike(a: &str, b: &str) -> bool {
     let same = short.iter().zip(long.iter()).take_while(|(x, y)| x == y).count();
     let rest = &long[same + 1..];
     if short.len() == long.len() { short[same + 1..] == *rest } else { short[same..] == *rest }
+}
+
+/// The room a chat with this title belongs to, by its name, id or another name of it.
+fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Option<String> {
+    let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
+    crate::bundle::resolve_exact(g, title, &types).ok().map(|i| g.nodes[i].id.clone())
 }
 
 /// Open a chat for a room, unless there is one. The title comes from the room.
@@ -915,9 +1050,10 @@ fn open_chat(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adap
             return Ok(());
         }
     };
-    if there.iter().any(|x| !x.main && x.title == title) {
-        out.say(step, "ok", "a chat with this title is open");
-    } else if let Some(x) = there.iter().find(|x| !x.main && alike(&x.title, &title)) {
+    let others: Vec<(&Chat, Option<String>)> = there.iter().filter(|x| !x.main).map(|x| (x, room_of(cfg, &s.graph, &x.title))).collect();
+    if let Some((x, _)) = others.iter().find(|(x, r)| x.title == title || r.as_ref() == Some(&id)) {
+        out.say(step, "ok", format!("the chat {:?} of this room is open", x.title));
+    } else if let Some((x, _)) = others.iter().find(|(x, r)| r.is_none() && alike(&x.title, &title)) {
         out.say(step, "manual", format!("a chat {:?} is open; if it is meant for this room, give it the title {title:?}. Nothing was opened", x.title));
     } else {
         let hello = fill(texts(a, c).hello, &[("room", &title)]);
@@ -983,13 +1119,11 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
 fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], items: &mut Vec<Value>) {
     let Ok(s) = ws.snapshot() else { return };
     let rooms = persona::rooms(cfg, &s.graph);
-    let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
-    let room_of = |title: &str| crate::bundle::resolve_exact(&s.graph, title, &types).ok().map(|i| s.graph.nodes[i].id.clone());
     let check = format!("{} {} chats", c.client, c.target);
     let mut found: std::collections::BTreeSet<String> = c.home_room.iter().cloned().collect();
     let (mut wrong, mut none) = (Vec::new(), 0);
     for x in chats.iter().filter(|x| !x.main) {
-        if let Some(id) = room_of(&x.title) {
+        if let Some(id) = room_of(cfg, &s.graph, &x.title) {
             found.insert(id);
         } else if let Some(r) = rooms.iter().find(|r| alike(&x.title, &util::value_str(&r["label"]))) {
             wrong.push(format!("{:?} is not the name of the room {:?}", x.title, util::value_str(&r["label"])));

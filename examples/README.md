@@ -39,7 +39,8 @@ A small team with rooms, modelled on the test fixture:
   table against the people whose `team` points at the room (`consistent_with`).
 - `RULES.md`: `##` sections become `rule` nodes; the `session` bundle prints them
   before the `room` bundle. `Photos` is only named there, with the call that reads it.
-- `memories/`: a Markdown memory store, one file per entry.
+- `memories/`: a Markdown memory store, one file per entry. `memories/world` holds the
+  [world](../docs/config.md#a-world): what everybody here knows.
 - `.seogo/setup.toml`: per-PC setup checked by `seogo doctor`, with storage rules
   (`*.mp4` and photos under `media/photos/` stay out of git, `avatar/` folders stay
   in git) and the mirror switched on. Its one client only runs `git --version`.

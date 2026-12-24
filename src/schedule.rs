@@ -113,7 +113,10 @@ pub fn tick_with(ws: &Workspace, now_secs: i64, hooks: &HooksConfig) -> Option<V
         Err(e) => json!({"ok": false, "error": e}),
     };
     let _ = state_path(&ws.root, true).and_then(|sp| util::replace_file(&sp, json!({"last_day": day, "result": result}).to_string().as_bytes()));
-    let entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
+    let mut entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
+    if result["index_from_head"].is_string() {
+        entry["result"]["index_from_head"] = result["index_from_head"].clone();
+    }
     let _ = crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry);
     spawn_hook(&ws.root, hooks.on_commit.clone(), "SEOGO_COMMIT_RESULT", result.to_string());
     Some(result)
