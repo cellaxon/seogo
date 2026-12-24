@@ -41,9 +41,10 @@ user_default = "사용자"
 world_memory = "이 세계: {world}"
 user_memory = "이 세계에서 사용자의 역할: {user}"
 call_memory = "사용자를 부르는 말: {call}"
-# in that line: nothing was asked yet, or `seogo init` asked about the world, the user and personal details
+# in that line: nothing is settled yet, or `seogo init` settled some of `interview_parts`
 interview_open = ["아직 하지 않음", "여기 아직 텅 비었는데, 몇 가지만 물어봐도 될까?"]
-interview_rest = ["아직 하지 않음(`seogo init`에서 답한 세계관, 사용자, 개인적인 것의 방식은 정해졌으니 다시 묻지 않는다)", "아직 사람이 거의 없는데, 몇 가지만 물어봐도 될까?"]
+interview_parts = ["세계관", "사용자", "개인적인 것의 방식"]
+interview_rest = ["아직 하지 않음(`seogo init`에서 정한 것은 다시 묻지 않는다: @PARTS@)", "아직 사람이 거의 없는데, 몇 가지만 물어봐도 될까?"]
 # in that line, where each write needs the token of a room
 interview_token = " 쓸 때는 방 준비 글에 있는 `room`과 `room_token`도 함께 넣는다. 준비 글에 토큰이 없으면 이 줄을 고치지 않고, 인터뷰를 권하지도 않고, 그 말도 하지 않는다."
 # the last line of the first room, for whoever answers there; the topic `interview` of the guide has the questions

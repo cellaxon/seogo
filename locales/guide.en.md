@@ -82,7 +82,7 @@ Nothing is missing. Ask what the user wants to do.
 
 Set this folder up together with the user, in a conversation. Ask in your own voice: the text below is what to ask, not what to say.
 
-{limit}- Before the first question call `{look}` and look at the rule `personal`. Here already: {here}. An interview may have stopped halfway, or `seogo init` asked some of it: do not ask what is settled already, go on with the next question. People other than you who are here already are the answer to question 4, and rooms besides the first one to question 5: name them and never suggest them again. Where a memory says what the world is, it is settled; suggest no other one.
+{limit}- Here already: {here}. {facts} Look at the rule `personal`, too. An interview may have stopped halfway, or `seogo init` asked some of it: do not ask what is settled already, go on with the next question. People other than you who are here already are the answer to question 4, and rooms besides the first one to question 5: name them and never suggest them again. Where a memory says what the world is, it is settled; suggest no other one. The ids of these memories, when one has to change: `{look}`.
 - One question at a time, always with one suggestion, and say that it may be skipped. Six questions at most.
 - Write nothing before the yes to the summary, not even with `dry_run`; "write it down at once" of the rule about the world waits for it here. What is written later is only what the user said or chose.
 - "You decide": ask no more and fill what is left with your suggestions. This answer has only the summary and the question whether it is right. Leaving it to you is not yet a yes to writing: write in the next answer, after the user saw the summary and agreed.
@@ -97,7 +97,7 @@ Set this folder up together with the user, in a conversation. Ask in your own vo
 
 Show a summary of one screen and ask whether it is right. It has only what the user said or chose: what you suggested and they did not take is not in it (they wanted one person: one person is in it). After "you decide" your suggestions count as chosen. Change what the user wants and show it again. That one yes is for everything below: write it all in this order, without showing each part again with `dry_run`.
 
-- Give every write your name as `actor` and a `request_id` of its own that was never used before: `interview-<date and time>-<what it is>`. When an answer got lost, make the same call again with the same `request_id`: then nothing is written twice.
+- Give every write your name as `actor` and a `request_id` of its own that was never used before: `interview-{stamp}-<what it is>`, with this number as it is. When an answer got lost, make the same call again with the same `request_id`: then nothing is written twice.
 {replace}
 {steps}
 
@@ -106,6 +106,10 @@ Before you say that it is done, go through the summary: is every item written do
 ### The samples
 
 {samples}
+<!-- interview.facts -->
+Written down already about this world and the user: {facts}.
+<!-- interview.no-facts -->
+Nothing is written down about the world or the user yet.
 <!-- interview.questions -->
 1. What this place is for: work, learning, stories and play, or something else.
 2. What world the people live in: show the samples below with number, kind, name and line, and suggest the one that fits the first answer. The user can also tell their own, or change one.

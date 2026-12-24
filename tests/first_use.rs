@@ -668,3 +668,37 @@ fn init_takes_back_what_it_wrote_when_it_fails() {
     std::fs::remove_dir(d.path().join(".gitignore")).unwrap();
     init_with_options(d.path(), &starter("en"), "").unwrap();
 }
+
+/// The line that offers the interview says only what is settled, and the topic
+/// says what is written down already.
+#[test]
+fn only_what_is_settled_is_not_asked_again() {
+    let some = |s: &str| Some(s.to_string());
+    let made = |o: server::InitOptions, answers: &str| {
+        let d = tempfile::tempdir().unwrap();
+        init_with_options(d.path(), &o, answers).unwrap();
+        let ws = clean(d.path());
+        let text = std::fs::read_to_string(d.path().join("rooms/01-home/ROOM.md")).unwrap();
+        let line = text.lines().find(|l| l.contains("offers left")).unwrap().to_string();
+        let guide = seogo::guide::guide(&ws, Some("interview"), Some("en")).unwrap();
+        (line, guide)
+    };
+    let open = server::InitOptions { personal: None, ..starter("en") };
+    let (line, guide) = made(open.clone(), "later\n");
+    assert!(line.contains("not done yet, offers left") && guide.contains("Nothing is written down about the world or the user"), "{line}");
+    // the answer about personal details says nothing about the world
+    let (line, _) = made(starter("en"), "");
+    assert!(line.contains("settled (personal details)"), "{line}");
+    let (line, guide) = made(server::InitOptions { user: some("the {owner}"), ..open.clone() }, "");
+    assert!(line.contains("settled (who the user is)") && guide.contains("the {owner}"), "{line}{guide}");
+    // everything here and now, then the world left out
+    let (line, guide) = made(open.clone(), "now\n2\n\n\n\n\n\n");
+    let world = seogo::starter::worlds("en").unwrap().swap_remove(1);
+    assert!(line.contains("settled (the world, who the user is, personal details)"), "{line}");
+    assert!(guide.contains(&world.name) && world.facts.iter().all(|f| guide.contains(&format!("\"{f}\""))), "{guide}");
+    let (line, _) = made(open, "now\n\n\n\n\n\n\n");
+    assert!(line.contains("settled (personal details)"), "{line}");
+    // the ids of the writes have the time in them
+    let stamp = guide.split_once("`interview-").unwrap().1.split('-').next().unwrap();
+    assert!(stamp.len() == 14 && stamp.chars().all(|c| c.is_ascii_digit()), "{stamp}");
+}

@@ -994,9 +994,11 @@ fn shown_job(cmd: &[String], text: &str) -> Value {
 }
 
 /// Whether a folder was moved or removed. One on a drive that is not
-/// connected, or one that may not be looked at, is not gone.
+/// connected, or one that may not be looked at, is not gone. (The place where a
+/// drive is mounted stays there without it, and is empty.)
 fn folder_is_gone(folder: &Path) -> bool {
-    std::fs::metadata(folder).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && folder.parent().is_some_and(Path::is_dir)
+    std::fs::metadata(folder).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && folder.parent().is_some_and(|above| std::fs::read_dir(above).is_ok_and(|mut all| all.next().is_some()))
 }
 
 /// The jobs for folders that are not there. They are removed only when a job

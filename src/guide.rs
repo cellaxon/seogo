@@ -386,6 +386,20 @@ fn here(cfg: &Config, g: &Graph, kind: &str) -> String {
     if first.is_empty() { String::new() } else { format!("{kind} {}{more}", first.join(", ")) }
 }
 
+/// What the memories say about the world and the user: the same ones as [`LOOK`].
+fn facts(cfg: &Config, g: &Graph) -> String {
+    const MOST: usize = 30;
+    let Some(kind) = cfg.memory.as_ref().map(|m| m.node_type.as_str()) else { return String::new() };
+    let about = |n: &crate::graph::Node| ["world", "user"].contains(&n.get_str("owner").as_str()) && n.get_str("status") == "active";
+    let line = |n: &crate::graph::Node| {
+        let text = n.docs.iter().find(|d| d.name == "text").map(|d| d.text.as_str()).unwrap_or_default();
+        format!("\"{}\"", text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect::<String>())
+    };
+    let all: Vec<String> = g.of_type(kind).filter(|(_, n)| about(n)).map(|(_, n)| line(n)).collect();
+    let more = if all.len() > MOST { ", ..." } else { "" };
+    format!("{}{more}", all.into_iter().take(MOST).collect::<Vec<_>>().join(", "))
+}
+
 /// The questions of the first conversation, and in which order the answers are
 /// written down. Where the tools may not write everything it says what is left.
 fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
@@ -406,9 +420,17 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     let types = persona::people_types(&cfg).into_iter().chain(room_type(&cfg).map(|t| t.name.clone()));
     let here = types.map(|t| here(&cfg, &s.graph, &t)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
     let here = if here.is_empty() { "-".to_string() } else { here };
+    let facts = match facts(&cfg, &s.graph) {
+        f if f.is_empty() => say(l, "interview.no-facts", &[]),
+        f => say(l, "interview.facts", &[("facts", &f)]),
+    };
+    // in the text, because a date alone would be the same for a second interview that day
+    let stamp: String = util::now_rfc3339().chars().filter(char::is_ascii_digit).take(14).collect();
     let values = [
         ("limit", limit.as_str()),
         ("here", &here),
+        ("facts", &facts),
+        ("stamp", &stamp),
         ("look", LOOK),
         ("questions", &questions),
         ("replace", &replace),

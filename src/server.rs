@@ -2744,7 +2744,13 @@ fn init_rest(s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), 
     s.world = init_world(s, o, q, ask)?;
     let personal = if ask { None } else { o.personal.clone().or_else(|| Some("unknown".into())) };
     s.personal = init_personal(s, &personal, q)?;
-    s.asked = given || (ask && !q.ended);
+    // only what there is an answer to: what was skipped may be asked again
+    let some = |texts: [&String; 2]| texts.iter().any(|t| !t.trim().is_empty());
+    s.settled = [
+        o.world.is_some() || some([&s.world.kind, &s.world.name]),
+        o.user.is_some() || o.call.is_some() || some([&s.world.user, &s.world.call]),
+        o.personal.is_some() || (ask && !q.ended),
+    ];
     Ok(())
 }
 

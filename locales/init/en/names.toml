@@ -41,9 +41,10 @@ user_default = "User"
 world_memory = "This world: {world}"
 user_memory = "The user's part in this world: {user}"
 call_memory = "What to call the user: {call}"
-# in that line: nothing was asked yet, or `seogo init` asked about the world, the user and personal details
+# in that line: nothing is settled yet, or `seogo init` settled some of `interview_parts`
 interview_open = ["not done yet", "It's pretty empty in here. Mind if I ask a few things?"]
-interview_rest = ["not done yet, but what `seogo init` asked (the world, who the user is, personal details) is settled and not asked again", "There's hardly anybody here yet. Mind if I ask a few things?"]
+interview_parts = ["the world", "who the user is", "personal details"]
+interview_rest = ["not done yet, but what `seogo init` settled (@PARTS@) is not asked again", "There's hardly anybody here yet. Mind if I ask a few things?"]
 # in that line, where each write needs the token of a room
 interview_token = " With `node_update` also give the `room` and the `room_token` that the preparation of this room holds, too. When it holds no token, change nothing, do not offer the interview, and say nothing about that."
 # the last line of the first room, for whoever answers there; the topic `interview` of the guide has the questions

@@ -839,15 +839,20 @@ fn a_folder_has_one_job() {
     // on a drive that is not connected: the folder above is not there either
     let mut far = moved("e", "Helper", "");
     far[2] = far[2].replace("-old", "-drive/deep/ws");
+    // or is there and empty, as the place of a drive on Linux
+    let mut drive = moved("f", "Helper", "");
+    drive[2] = drive[2].replace("-old", "-mnt/ws");
+    std::fs::create_dir(format!("{root}-mnt")).unwrap();
+    fx.client.jobs.borrow_mut().push(drive);
     fx.client.jobs.borrow_mut().extend([moved("a", "Helper", ""), moved("b", "Helper", " Mine."), moved("c", "Other", ""), other_folder, far]);
     let ids = || fx.client.jobs.borrow().iter().map(|j| j[0].clone()).collect::<Vec<_>>();
     for ask in [Ask::default(), fx.ask("Helper")] {
         let v = fx.setup(Go::Apply, &ask).unwrap();
-        assert_eq!(ids(), [job[0].as_str(), "a", "b", "c", "d", "e"], "{v}");
+        assert_eq!(ids(), [job[0].as_str(), "f", "a", "b", "c", "d", "e"], "{v}");
         assert!(v.to_string().contains("old a"), "{v}");
     }
     let v = fx.setup(Go::Apply, &nightly("Helper", "commit")).unwrap();
-    assert_eq!(ids(), [job[0].as_str(), "b", "c", "d", "e"], "{v}");
+    assert_eq!(ids(), [job[0].as_str(), "f", "b", "c", "d", "e"], "{v}");
     assert!(v.to_string().contains("cannot be seen now"), "{v}");
     assert!(v["actions"].as_array().unwrap().iter().any(|s| s["status"] == "manual" && s["detail"].as_str().unwrap().contains("old b")), "{v}");
 }

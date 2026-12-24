@@ -111,6 +111,7 @@ struct Names {
     /// What the line says is settled, and how it asks.
     interview_open: [String; 2],
     interview_rest: [String; 2],
+    interview_parts: [String; 3],
     interview_token: String,
 }
 
@@ -209,8 +210,8 @@ pub struct Starter {
     pub writes: bool,
     /// Each write needs the token of a room.
     pub tokens: bool,
-    /// The world, the user and the personal details were asked for already.
-    pub asked: bool,
+    /// What `init` settled: the world, who the user is, the personal details.
+    pub settled: [bool; 3],
 }
 
 pub fn languages() -> impl Iterator<Item = &'static str> {
@@ -250,7 +251,7 @@ impl Starter {
             .find(|t| t.code == language)
             .ok_or_else(|| format!("unknown language {language} (known: {})", languages().collect::<Vec<_>>().join(", ")))?;
         let names = toml::from_str(texts.names).map_err(|e| format!("locales/init/{language}/names.toml: {e}"))?;
-        Ok(Starter { texts, names, personal: "unknown", remembers: true, writes: true, tokens: false, asked: false, world: World::default() })
+        Ok(Starter { texts, names, personal: "unknown", remembers: true, writes: true, tokens: false, settled: [false; 3], world: World::default() })
     }
 
     pub fn name(&self) -> &str {
@@ -346,9 +347,11 @@ impl Starter {
         let now = util::now_rfc3339();
         let mut home = fill(t.room, &n.room);
         if self.writes {
-            let [state, offer] = if self.asked { &n.interview_rest } else { &n.interview_open };
+            let parts: Vec<&str> = n.interview_parts.iter().zip(self.settled).filter(|(_, s)| *s).map(|(p, _)| p.as_str()).collect();
+            let [state, offer] = if parts.is_empty() { &n.interview_open } else { &n.interview_rest };
+            let state = state.replace("@PARTS@", &parts.join(", "));
             let token = if self.tokens { n.interview_token.as_str() } else { "" };
-            let line = n.interview.trim().replace("@STATE@", state).replace("@OFFER@", offer).replace("@TOKEN@", token);
+            let line = n.interview.trim().replace("@STATE@", &state).replace("@OFFER@", offer).replace("@TOKEN@", token);
             home.extend(format!("{line}\n").into_bytes());
         }
         let mut out = vec![

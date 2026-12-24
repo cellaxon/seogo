@@ -1227,7 +1227,7 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   `failed` and the old choice stays noted. Without an id, every job for this folder is looked at (by the end of its name and the folder in its
   text). When there are several, none is removed: the step is `failed` and names them.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
-  it, and the folder above is there. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
+  it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
