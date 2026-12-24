@@ -290,6 +290,68 @@ pub fn names(g: &Graph, list: &[usize]) -> String {
     list.iter().map(|i| format!("{} ({})", g.nodes[*i].label, g.nodes[*i].id)).collect::<Vec<_>>().join(", ")
 }
 
+/// Who keeps the workspace: the person of `[persona] keeper` when they work
+/// now, else why not. None: nobody was chosen.
+pub fn keeper(cfg: &Config, g: &Graph) -> Option<Result<usize, String>> {
+    let id = cfg.persona.keeper.as_deref()?;
+    let Some(i) = types(cfg).iter().find_map(|t| g.node(t, id)) else {
+        return Some(Err(format!("nobody has the id {id:?}")));
+    };
+    let n = &g.nodes[i];
+    Some(match (working(cfg, n), ended(cfg, n)) {
+        (true, _) => Ok(i),
+        (_, true) => Err(format!("{} ({id}) has left", n.label)),
+        _ => Err(format!("{} ({id}) is resting", n.label)),
+    })
+}
+
+/// The line of a card about the keeper, in the rooms whose case asks for it.
+/// While nobody keeps the workspace, the one who leads the room does.
+fn keeper_line(cfg: &Config, g: &Graph, bundle: &str, target: &Node, all: &[usize]) -> Option<String> {
+    let (t, cases) = bundle::chain(cfg, g, bundle, &target.id).ok()?;
+    if !cases.iter().any(|c| c.keeper) {
+        return None;
+    }
+    let case = cases.last()?;
+    let i = match keeper(cfg, g) {
+        Some(Ok(i)) => i,
+        _ => *leads(cfg, g, case, t, all).ok()?.first()?,
+    };
+    let mut line = format!("Questions about this workspace and changes to it (people, rooms, rules) are for: {}", names(g, &[i]));
+    if !all.contains(&i) {
+        let q = |s: &str| Value::from(s).to_string();
+        let docs = case.docs.iter().map(|d| q(d)).collect::<Vec<_>>().join(", ");
+        line.push_str(&format!(
+            ". They are not in this room, so load their texts before you write as them: node_get(id={}, type={}, docs=[{docs}])",
+            q(&g.nodes[i].id),
+            q(&g.nodes[i].ty)
+        ));
+    }
+    Some(line)
+}
+
+/// What `doctor` says about the keeper: a status and a text.
+pub fn keeper_problem(cfg: &Config, g: &Graph) -> Option<(&'static str, String)> {
+    let list = bundles(cfg);
+    if list.is_empty() || !has_people(cfg, Some(g)) {
+        return None;
+    }
+    let shown = cfg.bundles.iter().flat_map(|b| &b.cases).any(|c| c.keeper);
+    let case = "`keeper = true` in the `[[bundles.cases]]` of the room where the user asks for changes";
+    match keeper(cfg, g) {
+        Some(Err(why)) => Some(("warn", format!("`[persona] keeper`: {why}; until somebody else is chosen, the one who answers first in the room does it"))),
+        Some(Ok(_)) if !shown => Some(("info", format!("no room says who keeps this workspace; put {case}"))),
+        Some(Ok(_)) => None,
+        None => Some((
+            "info",
+            format!(
+                "nobody is chosen to answer questions about this workspace and to change it for the user; put `keeper = \"<id>\"` in `[persona]`{}",
+                if shown { String::new() } else { format!(" and {case}") }
+            ),
+        )),
+    }
+}
+
 /// How to look up what the texts of the speakers do not have.
 pub fn more(cfg: &Config, g: &Graph, case: &CaseDef, chosen: &[usize]) -> Option<String> {
     let first = &g.nodes[*chosen.first()?];
@@ -358,7 +420,8 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         "next" => Some(next.clone()),
         _ => None,
     });
-    let mut notes: String = s.notes.iter().map(|n| format!("\n- {n}")).collect();
+    let keeper = keeper_line(cfg, g, bundle, target, s.all);
+    let mut notes: String = keeper.iter().chain(s.notes).map(|n| format!("\n- {n}")).collect();
     if let Some(c) = s.choice {
         if !c.maybe.is_empty() {
             notes.push_str(&format!("\n- Perhaps the message means: {}. If so, load their texts with ids.", names(&c.maybe)));

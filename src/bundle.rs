@@ -249,7 +249,7 @@ pub fn member_sizes(cfg: &Config, g: &Graph, name: &str, t: usize) -> Result<Opt
 
 /// The target of a bundle and the case of it and of each bundle it wraps,
 /// the innermost last.
-fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), String> {
+pub(crate) fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), String> {
     let mut b = find(cfg, name)?;
     let mut t = resolve(g, target, std::slice::from_ref(&b.target))?;
     let mut cases = vec![pick_case(b, &g.nodes[t])?];
