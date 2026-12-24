@@ -811,6 +811,7 @@ fn a_log_behind_a_filter_keeps_its_lines() {
     git(fx.root(), &["add", "--renormalize", "."]);
     git(fx.root(), &["add", "-A"]);
     git(fx.root(), &["commit", "-q", "-m", "a filter"]);
+    wiki_new(&fx.ws, "zero"); // (makes the log)
     share(&fx.ws);
     // (a first sync without A's `.gitattributes` would make another one)
     git(&b, &["pull", "-q", "--rebase"]);
@@ -826,7 +827,7 @@ fn a_log_behind_a_filter_keeps_its_lines() {
     wiki_new(&wb, "three");
     round(&fx.ws, &wb);
     let log = text_at(&wb, WIKI_LOG);
-    for page in ["one", "two", "three"] {
+    for page in ["zero", "one", "two", "three"] {
         assert_eq!(log.matches(&format!("create [{page}]")).count(), 1, "{log}");
     }
 }
