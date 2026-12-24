@@ -230,6 +230,11 @@ impl Text {
     }
 
     fn calls(&self, v: &Value, out: &mut Vec<String>) {
+        match v["calls"]["why"].as_str() {
+            Some("off") => out.push(format!("- {}", self.say("calls_off", &[]))),
+            Some("not_logged") => out.push(format!("- {}", self.say("calls_not_logged", &[]))),
+            _ => {}
+        }
         if let Some(failed) = v["failures"].as_array() {
             // by the kind of error; the tools are in the JSON
             let mut kinds: BTreeMap<String, u64> = BTreeMap::new();

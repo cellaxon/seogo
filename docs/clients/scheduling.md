@@ -100,9 +100,11 @@ Then come the writes of each room, new and changed pages, memory entries, commit
 
 - `--format json` gives the same as codes and numbers. Each entry of `attention` has a `code` and a `count`. Later versions may add codes and
   fields: pass over those you do not know. The exit code is 0 whenever there is a summary; look at `attention` and `unknown` for problems.
-- What cannot be read is `null` and under "Not known" (`unknown`, each with a code in `why`), never shown as 0. This is also so for the time
-  before the first [note of a run](../server-outage.md#the-runs-of-commit-and-sync), and when the call log is off.
-- Without a repository (`repository`: `false`) and without a remote (`push.why`: `no_repository`, `no_remote`) there is nothing to warn of.
+- What cannot be read is under "Not known" (`unknown`, see the table below). A value named there is `null`, or has only a part of what there is.
+- Some values are `null` and not in `unknown`, because it is known why, and a warning every day would help nobody: `commits` and
+  `uncommitted` when `repository` is `false`; `push.upstream`, with the reason in `push.why` (`no_repository`, `no_remote`, `no_upstream`,
+  `detached`); `failures` and `slow`, with the reason in `calls.why`: `off` (`SEOGO_LOG=off`), or `not_logged` (nothing but `memory_add` was
+  written, and `seogo memory add` leaves no call log without a server).
 - The last 24 hours fit a job that runs at the same time every day. For one that does not, make the summary after midnight with
   `--date` of the day before.
 - It counts what was written on this PC, by its audit log; only the commits are also those pulled from other PCs. Failed commits are known from the
@@ -113,3 +115,16 @@ Then come the writes of each room, new and changed pages, memory entries, commit
   a half minutes on a disk that is busy; what is missing then is under "Not known".
 - **Language:** `--lang en` or `ko`, else the environment variable `SEOGO_LANG`, else English. The sentences are in `locales/`; a new
   language is one more file. Errors of git stay as they are.
+
+Each entry of `unknown` has `what`, `why` and `detail` (a sentence in English); some also have `time` or `count`.
+
+| `what` | Values that are not known | `why`, besides `error` (only `detail` says it) |
+|---|---|---|
+| `audit` | `writes`, `pages`, `memory`, `other` | `no_audit_log`: this PC has none |
+| `memory` | `memory`, of an SQLite store | |
+| `runs` | failed commits and syncs in `attention` | `no_runs`: no run was noted yet. Someone who commits only with git has this every day, until `seogo commit` ran once. `noted_since`: only runs since `time` are noted |
+| `commits` | `commits` | |
+| `uncommitted` | `uncommitted` | `no_audit_log`; `log_replaced`: the audit log is another one than at the last commit, so only a part is counted |
+| `push` | `push` | |
+| `skipped` | `skipped` | `only_first_named`: a run left out `count` files, and only the first are named |
+| `calls` | `calls`, `failures`, `slow` | `calls_since`: the call log goes back `count` days; `no_calls`: there were writes, but no call of this workspace is in the log (e.g. the server writes its log to another folder, or has it off) |

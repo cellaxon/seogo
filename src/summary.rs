@@ -6,7 +6,7 @@
 //! is JSON with codes and numbers; [`text`] makes the sentences.
 //!
 //! What cannot be read is `null` and named in `unknown`, so that it does not look
-//! like nothing. What is known not to be there (no repository, no remote) is said
+//! like nothing. What is known not to be there (no repository, no remote, no call log) is said
 //! in its own place, not in `unknown`: that would be a warning every day.
 
 pub mod text;
@@ -66,7 +66,7 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     }
     let entries = unknown.or("audit", entries(&root.join(log)));
     let part: Vec<&Value> = entries.iter().filter(|e| at(e).is_some_and(within)).collect();
-    let wrote = part.iter().any(|e| !own(e));
+    let wrote: Vec<&str> = part.iter().filter(|e| !own(e)).filter_map(|e| e["tool"].as_str()).collect();
     if unknown.has("audit") {
         for k in ["writes", "pages", "memory", "other"] {
             out[k] = Value::Null;
@@ -89,12 +89,13 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     } else {
         InGit { push: no_push("no_repository"), ..Default::default() }
     };
-    for (file, what) in [("commit-state.json", "skipped"), ("commit-failed.json", "runs")] {
-        if let Err(e) = local_json(root, file) {
-            unknown.add(what, "error", e);
-        }
+    if let Err(e) = local_json(root, "commit-failed.json") {
+        unknown.add("runs", "error", e);
     }
-    let left = git::within(GIT_LIMIT / 4, || left_out(root, &cfg, &runs, git.uncommitted.as_ref(), within));
+    let state = local_json(root, "commit-state.json");
+    let state_known = state.is_ok();
+    let state = unknown.or("skipped", state);
+    let left = git::within(GIT_LIMIT / 4, || left_out(root, &cfg, &state, &runs, git.uncommitted.as_ref(), within));
     // a note of a run names only the first files
     let cut = |r: &&Run| r.skipped_count > r.skipped.len() && r.skipped.iter().all(|s| s["why"] != commit::NOT_IN_PATHS);
     if let Some(most) = runs.iter().filter(|r| r.is_in(within)).filter(cut).map(|r| r.skipped_count).max().filter(|n| *n > left.len()) {
@@ -107,14 +108,14 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     out["repository"] = json!(repository);
     out["commits"] = json!(git.commits.take());
     out["uncommitted"] = git.uncommitted.map_or(Value::Null, |u| json!({"files": u.files.len(), "writes": u.writes, "oldest": u.oldest.map(time)}));
-    out["skipped"] = json!(left);
+    out["skipped"] = if state_known { json!(left) } else { Value::Null };
     out["push"] = git.push;
-    out["failures"] = Value::Null;
-    out["slow"] = Value::Null;
+    for k in ["calls", "failures", "slow"] {
+        out[k] = Value::Null;
+    }
     match calllog::default_dir() {
-        None => {
-            unknown.add("calls", "calls_off", "the call log is off".into());
-        }
+        // someone chose that
+        None => out["calls"] = json!({"why": "off"}),
         Some(_) if from < now - calllog::KEEP_DAYS * DAY => {
             let u = unknown.add("calls", "calls_since", format!("the call log goes back {} days", calllog::KEEP_DAYS));
             u["count"] = json!(calllog::KEEP_DAYS);
@@ -123,10 +124,14 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
             Err(e) => {
                 unknown.add("calls", "error", e);
             }
-            Ok(None) if wrote => {
+            Ok(c) if !c.logged && wrote.iter().any(|t| is_logged(t)) => {
                 unknown.add("calls", "no_calls", "there is no call log of this time".into());
             }
-            Ok(found) => (out["failures"], out["slow"]) = found.unwrap_or_else(|| (json!([]), json!({"writes": 0, "of": 0, "max_ms": 0}))),
+            Ok(c) if !c.logged && !wrote.is_empty() => out["calls"] = json!({"why": "not_logged"}),
+            Ok(c) => {
+                out["calls"] = json!({"why": null});
+                (out["failures"], out["slow"]) = (c.failures, c.slow);
+            }
         },
     }
     out["unknown"] = json!(unknown.0);
@@ -504,8 +509,7 @@ fn local_json(root: &Path, name: &str) -> Result<Value, String> {
 }
 
 /// Files that are left out now, and those the runs of this time left out.
-fn left_out(root: &Path, cfg: &Config, runs: &[Run], uncommitted: Option<&Uncommitted>, within: impl Fn(i64) -> bool + Copy) -> Vec<Value> {
-    let state = local_json(root, "commit-state.json").unwrap_or_default();
+fn left_out(root: &Path, cfg: &Config, state: &Value, runs: &[Run], uncommitted: Option<&Uncommitted>, within: impl Fn(i64) -> bool + Copy) -> Vec<Value> {
     let mut files: BTreeMap<String, Value> = BTreeMap::new();
     let mut add = |path: &str, why: &Value, first: &Value, now: bool| {
         let why = value_str(why);
@@ -583,25 +587,41 @@ fn look_at(left: &[Value], git: &InGit, now: i64) -> Vec<Value> {
 
 // ------------------------------------------------------------------ call log
 
-/// Writes through a server that failed, by tool and error, and slow ones. None:
-/// there is no log of this time.
-fn calls(dir: &Path, root: &Path, from: i64, to: i64) -> Result<Option<(Value, Value)>, String> {
+/// Whether a write with this tool is always in the call log. `seogo memory add`
+/// does its work without a log when no server runs, and the audit log has it as
+/// `memory_add`, like that of a server; every other write is a logged call.
+fn is_logged(tool: &str) -> bool {
+    ["wiki_", "node_", "resource_"].iter().any(|p| tool.starts_with(p)) || matches!(tool, "memory_update" | "memory_forget")
+}
+
+struct Calls {
+    /// There is a write call of this workspace in this time, or shortly before
+    /// it: a call begins before its write is in the audit log.
+    logged: bool,
+    failures: Value,
+    slow: Value,
+}
+
+/// Writes through a server that failed, by tool and error, and slow ones.
+fn calls(dir: &Path, root: &Path, from: i64, to: i64) -> Result<Calls, String> {
     let here = util::display_path(root);
     let same = |w: &str| if cfg!(windows) { w.eq_ignore_ascii_case(&here) } else { w == here };
-    let days = util::rfc3339(from * 1000)[..10].to_string()..=util::rfc3339(to * 1000)[..10].to_string();
+    let before = from - 600;
+    let mut logged = false;
+    let days = util::rfc3339(before * 1000)[..10].to_string()..=util::rfc3339(to * 1000)[..10].to_string();
     let mut failed: BTreeMap<(String, String), usize> = BTreeMap::new();
     let (mut all, mut slow, mut max) = (0, 0, 0.0_f64);
-    let files: Vec<_> = calllog::files(dir).into_iter().filter(|f| days.contains(&f.0)).collect();
-    if files.is_empty() {
-        return Ok(None);
-    }
-    for (_, _, file, _) in files {
+    for (_, _, file, _) in calllog::files(dir).into_iter().filter(|f| days.contains(&f.0)) {
         let text = crate::audit::text(&file)?;
         // only a finished call of a write tool has `wrote`
         for l in text.lines().filter(|l| l.contains("\"wrote\"")) {
             let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
-            let when = v["ts"].as_str().and_then(util::rfc3339_secs).is_some_and(|t| from <= t && t < to);
-            if !when || !v["wrote"].is_boolean() || !v["workspace"].as_str().is_some_and(same) || v["args"]["dry_run"] == true {
+            let Some(t) = v["ts"].as_str().and_then(util::rfc3339_secs).filter(|t| before <= *t && *t < to) else { continue };
+            if !v["wrote"].is_boolean() || !v["workspace"].as_str().is_some_and(same) || v["args"]["dry_run"] == true {
+                continue;
+            }
+            logged = true;
+            if t < from {
                 continue;
             }
             all += 1;
@@ -616,7 +636,7 @@ fn calls(dir: &Path, root: &Path, from: i64, to: i64) -> Result<Option<(Value, V
     let mut failed: Vec<_> = failed.into_iter().collect();
     failed.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     let failed: Vec<Value> = failed.into_iter().map(|((tool, code), n)| json!({"tool": tool, "code": code, "count": n})).collect();
-    Ok(Some((json!(failed), json!({"writes": slow, "of": all, "max_ms": max.round() as u64}))))
+    Ok(Calls { logged, failures: json!(failed), slow: json!({"writes": slow, "of": all, "max_ms": max.round() as u64}) })
 }
 
 #[cfg(test)]

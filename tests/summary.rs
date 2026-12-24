@@ -190,6 +190,29 @@ fn commits_that_go_nowhere_are_said() {
     assert_eq!(look(), (json!("no_remote"), String::new()));
 }
 
+/// A call log that someone turned off is no warning, and no "none" either.
+#[test]
+fn a_call_log_that_is_off_is_said_once() {
+    let fx = repository();
+    known_for_days(&fx);
+    remember(&fx);
+    let off = [("SEOGO_LOG", "off")];
+    let v: Value = serde_json::from_str(&seogo_with(&fx, &["summary", "--format", "json"], &off).1).unwrap();
+    assert_eq!((&v["calls"], &v["failures"], &v["slow"], &v["unknown"]), (&json!({"why": "off"}), &Value::Null, &Value::Null, &json!([])), "{v}");
+    let text = seogo_with(&fx, &["summary"], &off).1;
+    assert!(text.contains("**Nothing to look at.**") && text.contains("because the call log is turned off"), "{text}");
+    assert!(!text.contains("Writes that failed: none"), "{text}");
+}
+
+#[test]
+fn left_out_files_are_not_none_when_the_state_cannot_be_read() {
+    let fx = repository();
+    assert_eq!(last(&fx, 1)["skipped"], json!([]));
+    fx.write(".seogo/local/commit-state.json", "{");
+    let v = last(&fx, 1);
+    assert_eq!((&v["skipped"], why_unknown(&v, "skipped")), (&Value::Null, vec!["error"]), "{v}");
+}
+
 /// The nightly push failed. A sync without `--push` does not make up for it.
 #[test]
 fn a_failed_push_is_over_only_when_something_pushed() {
@@ -388,7 +411,7 @@ fn the_nightly_job_ends_with_a_summary() {
     let v = look();
     assert_eq!(state(), before, "a summary changes nothing");
     assert_eq!((&v["uncommitted"]["files"], &v["uncommitted"]["writes"], &v["push"]["outgoing"]), (&json!(1), &json!(1), &json!(0)), "{v}");
-    assert_eq!((why_unknown(&v, "runs"), why_unknown(&v, "calls")), (vec!["no_runs"], vec!["no_calls"]), "{v}");
+    assert_eq!((why_unknown(&v, "runs"), &v["calls"]["why"]), (vec!["no_runs"], &json!("not_logged")), "{v}");
 
     known_for_days(&fx);
     assert!(seogo(&fx, &["commit"]).0);
@@ -442,9 +465,19 @@ fn failed_and_slow_writes_come_from_the_call_log() {
     let v = summary::collect(&fx.ws, summary::period(None, None, 0, util::now_secs()).unwrap()).unwrap();
     assert_eq!(v["failures"], json!([{"tool": "wiki_page_update", "code": "conflict", "count": 2}]), "{v}");
     assert_eq!(v["slow"], json!({"writes": 1, "of": 4, "max_ms": 12346}), "{v}");
-    // writes, but no log of them: not shown as none that failed
+    assert_eq!(v["calls"], json!({"why": null}));
+    // no log of the writes is not shown as none that failed. `seogo memory add`
+    // leaves none without a server: that is no warning every day
     let before = ago(5 * 86_400);
     write(fx.root(), &before, "Dev", "memory_add", &["0001"]);
     let v = day(&fx, &before[..10]);
+    assert_eq!((&v["failures"], &v["calls"]["why"], why_unknown(&v, "calls")), (&Value::Null, &json!("not_logged"), vec![]), "{v}");
+    assert!(!summary::text::markdown(&v, "en").contains("Writes that failed: none"));
+    // but a write that is always logged; the log has only calls of another workspace
+    let elsewhere = json!({"ts": before, "tool": "node_update", "ms": 1.0, "ok": true, "wrote": true, "workspace": "another workspace"});
+    std::fs::write(dir.join(format!("calls-{}.jsonl", &before[..10])), elsewhere.to_string() + "\n").unwrap();
+    write(fx.root(), &before, "Dev", "node_update", &["0001"]);
+    let v = day(&fx, &before[..10]);
+    assert!(v["calls"].is_null(), "{v}");
     assert_eq!((&v["failures"], &v["slow"], why_unknown(&v, "calls")), (&Value::Null, &Value::Null, vec!["no_calls"]), "{v}");
 }

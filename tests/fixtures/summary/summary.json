@@ -36,6 +36,7 @@
     {"path": "wiki/plan.md", "why": "other", "text": "a reason of a later version", "first": "2026-01-05T04:21:00.000Z", "now": false, "suspect": null}
   ],
   "push": {"upstream": "origin/main", "why": null, "outgoing": 7, "last": "2026-01-03T14:34:00.000Z"},
+  "calls": {"why": null},
   "failures": [
     {"tool": "wiki_page_update", "code": "conflict", "count": 1},
     {"tool": "wiki_page_create", "code": "conflict", "count": 1},
