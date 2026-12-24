@@ -284,6 +284,65 @@ fn recovery_keeps_a_later_command_line_write() {
     assert_eq!(file_text(&db, "a").as_deref(), Some("cli later"));
 }
 
+/// A server answered and was ended before it wrote to the database. A copy of
+/// the store has that entry too, and a target that is replaced does not get
+/// its old one back at the next start.
+#[test]
+fn a_migrate_takes_what_an_ended_server_left() {
+    use seogo::migrate::migrate;
+    let d = tempfile::tempdir().unwrap();
+    let left = |name: &str, text: &str| {
+        let db = d.path().join(name).join("m.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        insert(&file(&db), &item(&format!("{name}-1"), "p1", "Written.", "2026-12-22T00:00:00.000Z"));
+        let s = MemSqliteStore::open(&db).unwrap();
+        insert(&s, &item(&format!("{name}-2"), "p1", text, "2026-12-22T00:00:01.000Z"));
+        s.abandon();
+        db
+    };
+    let spec = |db: &Path| format!("sqlite:{}", db.display());
+    let texts = |db: &Path| -> Vec<String> { file(db).all().unwrap().into_iter().map(|m| m.text).collect() };
+    let (from, to) = (left("from", "Answered."), left("to", "Replaced."));
+
+    // the preview counts it and writes nothing
+    let copy = format!("markdown:{}", d.path().join("copy").display());
+    let r = migrate(&spec(&from), &copy, false, false, true, &[]).unwrap();
+    assert_eq!((&r["source_entries"], texts(&from).len(), pending_files(&from).len()), (&json!(2), 1, 1), "{r}");
+    let r = migrate(&spec(&from), &copy, false, false, false, &[]).unwrap();
+    assert_eq!((&r["source_entries"], &r["target_entries_after"], &r["verified"]), (&json!(2), &json!(2), &json!(true)), "{r}");
+
+    let r = migrate(&copy, &spec(&to), false, true, true, &[]).unwrap();
+    assert_eq!(r["target_entries_before"], 2, "{r}");
+    migrate(&copy, &spec(&to), false, true, false, &[]).unwrap();
+    drop(MemSqliteStore::open(&to).unwrap());
+    let mut now = texts(&to);
+    now.sort();
+    assert_eq!(now, ["Answered.", "Written."]);
+}
+
+/// What cannot be read is not left out without a word. A last line that was
+/// cut short is of a write that nobody was told about.
+#[test]
+fn a_migrate_stops_at_a_pending_file_it_cannot_read() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("m.db");
+    let s = MemSqliteStore::open(&db).unwrap();
+    insert(&s, &item("a", "p1", "Answered.", "2026-12-22T00:00:01.000Z"));
+    s.abandon();
+    let p = pending_files(&db).remove(0);
+    let good = std::fs::read_to_string(&p).unwrap();
+    let to = format!("markdown:{}", d.path().join("copy").display());
+    let run = |dry| seogo::migrate::migrate(&format!("sqlite:{}", db.display()), &to, false, false, dry, &[]);
+    std::fs::write(&p, format!("{{\"id\": \n{good}")).unwrap();
+    for dry in [true, false] {
+        let e = run(dry).unwrap_err();
+        assert!(e.contains("line 1 could not be read; nothing changed"), "{e}");
+    }
+    assert!(p.is_file() && file(&db).all().unwrap().is_empty());
+    std::fs::write(&p, format!("{good}{{\"id\": ")).unwrap();
+    assert_eq!(run(false).unwrap()["source_entries"], 1);
+}
+
 // ------------------------------------------------------------ the real server
 
 const EXE: &str = env!("CARGO_BIN_EXE_seogo");

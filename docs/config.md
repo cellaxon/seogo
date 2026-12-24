@@ -878,7 +878,7 @@ owner_fields = ["name", "team"]
 | `pages` | glob or list | required | Wiki pages. |
 | `page_dir` | string | none | Folder for new pages (`<slug>.md`). None: pages cannot be created. |
 | `raw_dir` | string | none | Folder for ingested raw sources. None: ingest is disabled. |
-| `index` | string | none | Generated index page. |
+| `index` | string | none | Generated index page. A file there that seogo did not make stays as it is, and `seogo check` says so. |
 | `log` | string | none | Append-only log page. seogo adds a line per write: `- 2026-01-02 08:19 update [Title](path) (who)`. It is for people, and its form can change: programs read the audit log. After a `seogo sync` the lines need not be in order of time. |
 | `read_only` | bool | `true` | Wiki writes need `false` here and `[write] enabled = true`. |
 | `stale_days` | integer | `365` | Pages older than this (frontmatter `updated`, else file time) are reported as stale. |
