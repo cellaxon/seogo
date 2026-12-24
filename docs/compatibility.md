@@ -113,8 +113,9 @@ answers `invalid_argument` (unknown field).
 
 ### Going back from 0.4.0 to 0.3.1
 
-The workspace files keep their formats. When the local config has neither `[accept]` nor `on_conflict` in `[hooks]`, install
-0.3.1 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
+The workspace files keep their formats. **0.3.1 reads nothing in a workspace whose `seogo.toml` has `[files]` or
+`[[resources.catalogs]]`:** remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
+`[accept]` nor `on_conflict` in `[hooks]`, then install 0.3.1 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
 is still installed**:
 
 1. Run `seogo flush --stop`. With another exit code than 0 do not go back: the error names the writes that are not in the files.
