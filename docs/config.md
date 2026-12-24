@@ -322,7 +322,8 @@ docs and memories.
 | `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode while nobody is named (e.g. a generated index); with a card `include` gets one at any time. |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
 | `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
-| `rule_type` | string | `"rule"` | Node type of `rules` and `rules_on_demand`. |
+| `rules_from` | string | none | Field of the target that names more rules, shown after `rules` ([what a room says itself](#what-a-room-says-itself)). |
+| `rule_type` | string | `"rule"` | Node type of `rules`, `rules_on_demand` and the names in `rules_from`. |
 | `target_doc` | string | `"body"` | Doc of the target shown first. |
 | `docs` | array of strings | `[]` | Member docs, in order. |
 | `docs_on_demand` | array of strings or tables | `[]` | Member docs that are only named in each member's part, the same way. `include` loads them in full. |
@@ -343,6 +344,8 @@ docs and memories.
 | `people` | string | `"basic"` | With a card and nobody named: `basic` gives a line about each member ([basics](#the-card-of-a-room)), `full` the texts of all of them. |
 | `max_basics` | integer | `12` | With more members than this only those of `lead_where` get a line. |
 | `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. They speak when a message calls nobody. |
+| `lead_from` | string | none | Field of the target that names who leads it, in this order. It wins over `lead_where` ([what a room says itself](#what-a-room-says-itself)). |
+| `keeper` | bool | `false` | The card says who [keeps the workspace](#the-keeper). |
 | `pick_random` | integer | none | When a message calls nobody, this many members at random speak instead (1 to 20). |
 | `warn_bytes`, `warn_member_bytes` | integer | the bundle's | Replace those of the bundle for the targets of this case. |
 
@@ -391,7 +394,7 @@ prepares the room and brings the texts of the person who answers. The first that
 1. `ids`: the people the caller names. `pick=N` adds N members at random.
 2. The people the message calls.
 3. `pick=N`, or `pick_random` of the case: members at random who work now.
-4. The members of `lead_where`.
+4. The members whom the room itself names (`lead_from`), else those of `lead_where`.
 5. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
 
 Without `ids`, `for` and `pick` there are only basics.
@@ -477,6 +480,36 @@ one 1. The `parts` always add up to the whole text:
 `members` is another cut of the same text: how much of it belongs to each member. For a `pick`
 bundle the size is that of the text without chosen members; give `--people` to measure with them.
 
+#### What a room says itself
+
+Rooms that differ only in who answers first and which rules they follow need no case of their own. Two settings name a field of
+the target, and each room has its own value there: a list or one name.
+
+```toml
+[[bundles.cases]]            # of the bundle "room"
+members = ["<-in_room"]
+lead_from = "first"
+
+[[bundles.cases]]            # of the bundle "session", which wraps "room"
+rules = ["common"]           # every room
+rules_from = "rules"         # and what this room asks for
+```
+
+```json
+{"date": "2026-01-05", "op": "open", "id": "02", "name": "Design", "first": ["0003"], "rules": ["work", "records"]}
+```
+
+- `lead_from`: ids or aliases of members, in the case that has the `members`. When none of them is in the room and works now, `lead_where` counts.
+- `rules_from`: ids, or whole titles or aliases, of rules; a part of a title is no name here. A rule that is in `rules` too is shown once. One that is also in `rules_on_demand` is shown in full. `rules_from`
+  needs `wrap`, like `rules`.
+- A name that is no rule does not keep the room from being prepared: the text says which one is missing. `seogo check` warns
+  about it, and about somebody in `lead_from` who is not in the room.
+- List the rules that only some rooms take in `not_in_bundles` of their source: a rule that no room asks for at the moment is then
+  no warning.
+- A target that was ended through its event log (a closed room) is not in the `rooms` of `workspace_types`, and `seogo check`
+  does not render its bundles. `context_bundle` still gives it to somebody who names it, and the card says that it is closed. A name
+  that an open room has too means the open one.
+
 #### Read when needed
 
 `rules` and `docs` are printed in full. A rule or doc that few answers need can move to
@@ -508,6 +541,49 @@ rules_on_demand = [
   file in the type's `docs`.
 - An older seogo refuses these settings; see [compatibility.md](compatibility.md#mixed-versions).
 
+#### A world
+
+People who share a workspace also share a background: where they live and work, and who the user is there. Without it
+somebody makes up a home in another town than the rest. This background is called the **world**. It can be a company, a
+school, a family or a village you made up. seogo has no setting for it and does not know what is in it: the world is a node
+that has memories, like a person, and a rule that says when to read them. The facts are not part of a room's text. An
+agent reads them when it needs them, so a new fact counts in every room at once and no room has to be prepared again.
+
+1. The items of the world, each with an id of your choice, and the right to have memories:
+
+   ```toml
+   [[types]]
+   name = "world"
+   label = "{name}"
+   [[types.sources]]
+   kind = "inline"
+   records = [{ id = "world", name = "Reedwater, a village of glass houses" }, { id = "user", name = "The user" }]
+
+   [memory]
+   read_only = false
+   owner_types = ["person", "world"]
+   ```
+
+2. The rule. Copy the section `## World {#world}` of [examples/team/RULES.md](../examples/team/RULES.md) and put the name of your
+   world where the example has its own. The name matters: without it an agent does not see that "Where is our
+   company?" is about the world. Then add `"world"` to `rules` of the bundle with `wrap`.
+3. The first facts: tell them to an agent, or `seogo memory add --owner world --text "..." --room <room> --actor <who>`.
+
+In a workspace that is in use, do the same in this order: the type and `owner_types`, the first facts, then the rule and its name in
+`rules`. So no room is sent to an empty world. `seogo check` warns when the rule is there and no bundle shows it.
+
+- **Another name**: change `name` in the record and the name in the rule. Keep the `id`: the facts belong to it. When it
+  is gone, `check` [warns](#memory) and says how to get them back.
+- **Remove it**: take `"world"` out of `rules`, delete the section, then the type and its name in `owner_types`. The facts stay in the
+  memory store and nobody is told to read them. `seogo check` warns about them until you archive each with `memory_forget`.
+- One call reads all items: `node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`. For
+  another item add a record, and its id to `owner` in the rule. The answer has 50 facts at most and says under `next` how to go
+  on.
+- The items are not people: they are members of no bundle, so nobody answers as them and no message calls them.
+- Keep the rule in `rules`, not in `rules_on_demand`: it is what tells an agent to look.
+- Where memory is read-only, leave the line about writing out of the rule.
+- No setting here is new, so seogo 0.3.1 reads such a workspace too.
+
 ### `[persona]`
 
 In a workspace with people (personas) an agent should answer as one of them, always: also a short question, a check or a
@@ -529,16 +605,70 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 | `basics` | array of strings | `["role", "language", "voice"]` | Fields that say in a few words who somebody is ([basics](#the-card-of-a-room)). |
 | `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. `prepare` stays as it is. |
 | `card` | string | seogo's own | Replaces the lines of the [card](#the-card-of-a-room). |
+| `keeper` | string | none | The id of the person who answers questions about the workspace and changes it for the user ([keeper](#the-keeper)). |
 
 - Nothing is said while no person is active (for a type with an event log: `active_value`).
 - When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),
   `seogo doctor` asks for `types`, or for `enabled = false`.
 - When seogo found the types by itself, `seogo doctor` names them. Are they not people you want to hear from (staff records,
   products with memories)? Set `enabled = false`.
-- `seogo init` writes `types` for a workspace of personas.
+- `seogo init` writes `types` for a workspace of personas. In a folder without people it also puts in a first person (Seorangi,
+  a librarian cat), a first room and its rules, as plain files that are yours to change or delete: `people.jsonl` and `people/`,
+  `rooms.jsonl` and `rooms/`, `rules/` (`common` and `personal` for every room; `work`, `records` and `talk` for the rooms that name them),
+  `templates/` for new people and rooms, and `resources.jsonl` with the picture. This person is the first
+  [keeper](#the-keeper). No later version writes these files again.
+- `rules/personal` is the answer to one question of `seogo init` (`--personal`): what people do when they are asked something about
+  themselves that is not written down. `invent`: they decide on something that fits their profile, answer, and keep it as a memory
+  with the tag `personal`, without saying so. `ask`: they ask you first. `unknown`: they say that they do not know. `invent` is for
+  made-up people and needs memories that can be written; for real people take `unknown`. Change the text of the rule to change it;
+  for single rooms only, take it out of `rules` of the bundle "session" and name it in `rules` of these rooms. With
+  `[memory] allowed_tags`, put `personal` in that list. A folder that had people before gets the rule by hand: a rule like the others,
+  named in `rules` of the bundle for a room.
+- In a folder where nothing can be written down (`--access read-only`) `rules/personal` and `rules/records` say so instead. When you
+  turn writing on later, replace both texts: `seogo guide personal` has those of the first, and for the second write what is worth
+  keeping.
+- The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
+  you close the first room, set it for another one (`node_update`).
+- Every question of `seogo init` has an option (`seogo init --help`), e.g.
+  `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
+  proposed answer, but writing stays off unless `--access` turns it on.
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
   version ([compatibility.md](compatibility.md#mixed-versions)), and raise `min_seogo` with it. Without the table nothing
   changes for them.
+
+#### The keeper
+
+One of the people can keep the workspace: they answer questions about it, and add people, rooms and rules when the user asks.
+The value is an id, so a new name changes nothing.
+
+```toml
+[persona]
+keeper = "0001"
+
+[[bundles.cases]]                        # of the bundle that is asked for, or of the one it wraps
+when = { field = "id", eq = "01" }       # the room where the user asks for changes
+keeper = true
+members = ["<-in_room"]                  # and all else this room needs: see below
+docs = ["PROFILE.md"]
+
+[[bundles.cases]]                        # the other rooms
+members = ["<-in_room"]
+docs = ["PROFILE.md"]
+```
+
+- A room gets the first case that fits and nothing of the others. So when the room has a case already, add the one line
+  `keeper = true` to it; a new case repeats everything of the one the room had before (`members`, `docs`, `rules`, ...).
+- The card of that room then says who it is, also when they are not in the room, and how to load their texts.
+- While nobody is chosen, or the person has left or is resting, the card names the one who leads the room (`lead_from`,
+  `lead_where`). `seogo doctor` says so.
+- It gives no right to write: that is a matter of [roles](#permissions).
+- The tool `workspace_keeper` hands the job over. It changes only this value in `seogo.toml` and keeps comments and order; when it
+  cannot be sure of that, it writes nothing and says which line to change by hand. The new keeper must work now.
+  `seogo commit` takes this change also when `[commit] paths` does not list the file, so that the other PCs get it.
+- The tool needs a role with the group `workspace`, and is not listed when no role has it. In a workspace with
+  `[[permissions.rooms]]` it always needs the token of such a room, whatever `default_role` may do.
+- The keeper cannot be ended (`node_end`) before somebody else took over. `node_suspend` works, and its answer says that nobody
+  keeps the workspace then.
 
 ### `[memory]`
 
@@ -557,6 +687,12 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 | `archived_heading` | string | `"Archived"` | Same, for archived entries. |
 | `import` | table | see below | How `seogo import` reads legacy memory files. |
 | `sqlite_sync` | string | `"idle"` | sqlite backend in a server: `idle` (the server works on a copy of the database in memory and writes its changes to the file when idle, timed by this PC's [`[idle]`](#local-config) settings, and at shutdown) or `immediate` (every read and write uses the file). Command-line tools always use the file. See [DESIGN.md 2.9](DESIGN.md#29-memory-store-and-backends). |
+
+A memory belongs to the id of its owner. When no node of `owner_types` has that id any more (it was changed, the node was deleted, the
+type was taken out of `owner_types`), the memory is still stored, but no bundle shows it. `seogo check`, `workspace_check` and
+`seogo doctor` warn about active ones, with their number and ids (`lost_memories` in the JSON); it is never an error. Give the owner
+its old id again, or move each entry: `memory_add` to the right owner, then `memory_forget` the old one. Somebody who left is still
+there, so their memories do not count.
 
 `[memory.import]`:
 
@@ -578,7 +714,7 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries (under a lock next to the file). A path inside the workspace is refused when the config loads, and a file that does not parse or holds a value that is not a token is never rewritten. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:
@@ -586,7 +722,7 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 | key | type | default | meaning |
 |---|---|---|---|
 | `name` | string | required | Role name. |
-| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`. |
+| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`, `workspace` (only [`workspace_keeper`](#the-keeper)). |
 | `types` | array of strings | `[]` (all) | Node types this role may write with persona tools. |
 
 `[[permissions.rooms]]`:
@@ -789,7 +925,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. |
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
 | `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
 | `schedule` | table | none | Daily commit run by the HTTP server (below). |
 
@@ -1126,7 +1262,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
-| `SEOGO_LANG` | `seogo summary`, `seogo guide` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). |
+| `SEOGO_LANG` | `seogo summary`, `seogo guide`, `seogo init` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). For `init` the proposed language of the first person; without it that of the PC. |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |

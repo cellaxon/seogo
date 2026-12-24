@@ -274,13 +274,18 @@ fn every_write_tool_answers_when_the_documents_say() {
         .replace("docs = { person = [\"PROFILE.md\", \"NOTES.md\"] }", "docs = { person = [\"PROFILE.md\", \"NOTES.md\"] }\npurge = [\"room\"]");
     let more = "groups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"]\ntypes = [\"person\"";
     assert!(cfg.contains(more));
-    fx.write("seogo.toml", &cfg.replace(more, &format!("{more}, \"room\"")));
+    let cfg = cfg.replace(more, &format!("{}, \"room\"", more.replace("\"wiki\"", "\"wiki\", \"workspace\"")));
+    fx.write("seogo.toml", &cfg);
     let (_s, _) = serve(&fx);
     let mut tried: BTreeSet<String> = BTreeSet::new();
     let mut ask = |what: &str, args: Value| {
         let tool = what.split(' ').next().unwrap();
-        let (code, v, err) = call(&fx, tool, &hr(&fx, args), &[]);
         let want = said.get(what).unwrap_or_else(|| panic!("{what} is not in the table"));
+        // such a write waits for those before it, on a busy disk longer than a request may
+        if want == "saved" {
+            call(&fx, "workspace_flush", &json!({}), &[]);
+        }
+        let (code, v, err) = call(&fx, tool, &hr(&fx, args), &[]);
         assert_eq!((code, v["status"].as_str(), v["saved"].as_bool()), (0, Some(want.as_str()), Some(want == "saved")), "{what}: {v} {err}");
         tried.insert(what.into());
         v
@@ -309,6 +314,7 @@ fn every_write_tool_answers_when_the_documents_say() {
     ask("resource_update (another file)", json!({"id": r["id"], "replace_with": "inbox/image.png"}));
     ask("resource_delete", json!({"id": r["id"], "reason": "old"}));
     ask("resource_delete (purge)", json!({"id": big["id"], "reason": "old", "purge": true}));
+    ask("workspace_keeper", json!({"id": "0002"}));
     for (how, args) in [("write_resolve (`seogo` or `text`)", json!({"keep": "seogo"})), ("write_resolve (`person`)", json!({"keep": "person"}))] {
         call(&fx, "wiki_page_update", &hr(&fx, json!({"id": "Gamma", "text": format!("# Gamma\n\nOurs, {how}.\n")})), &[]);
         fx.write("wiki/pages/gamma.md", "# Gamma\n\nTheirs.\n");

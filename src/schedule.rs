@@ -126,7 +126,10 @@ pub fn tick_with(ws: &Workspace, now_secs: i64, hooks: &HooksConfig) -> Option<V
         json!({"last_day": state["last_day"], "tried_day": day, "tried_at": now_secs, "result": result})
     };
     let _ = state_path(&ws.root, true).and_then(|sp| util::replace_file(&sp, state.to_string().as_bytes()));
-    let entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
+    let mut entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
+    if result["index_from_head"].is_string() {
+        entry["result"]["index_from_head"] = result["index_from_head"].clone();
+    }
     let _ = crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry);
     // one word about a failure that lasts
     if !again || result["ok"] == true {

@@ -273,6 +273,7 @@ fn chains(syncs: bool) {
     let kills: usize = a.0.0.values().sum();
     println!("{kills} kills in chains that are right: {:?}\n{:?}, {} answers repeated, {:.0?}", a.0.0, a.1, a.2, start.elapsed());
     assert!(a.3.is_empty(), "{} of {chains} chains failed:\n{}", a.3.len(), a.3.join("\n"));
+    assert!(!syncs || other_pc::WORKED.load(Ordering::SeqCst) > 0, "no sync worked beside a server");
 }
 
 /// A few kills; and the comparison would find a mistake of each kind.

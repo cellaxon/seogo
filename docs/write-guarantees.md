@@ -121,7 +121,7 @@ latest 30 minutes after it was answered, when it is asked to (`seogo flush`), an
 commit, a sync, a migration or its own end.
 
 `accepted`: the answer comes when the write is in the log. `saved`: it comes when the files are written, because the
-log takes only text, no big files, and nothing that is to be gone for good. A write that would be `accepted` is made at once and
+log takes only text, no big files, and nothing that is to be gone for good; the config is changed at once too. A write that would be `accepted` is made at once and
 answered with `saved` too when the log cannot take it at the moment.
 
 | tool | answer |
@@ -136,6 +136,7 @@ answered with `saved` too when the log cannot take it at the moment.
 | `resource_update` (another file) | `saved` |
 | `resource_delete` | `accepted` |
 | `resource_delete` (purge) | `saved` |
+| `workspace_keeper` | `saved` |
 | `write_resolve` (`seogo` or `text`) | `accepted` |
 | `write_resolve` (`person`) | `saved` |
 

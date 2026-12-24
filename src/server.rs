@@ -8,6 +8,7 @@
 
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
+use crate::starter::{self, Starter};
 use crate::store::Workspace;
 use crate::{catalog, files, tools, wiki, write};
 use rmcp::{
@@ -137,7 +138,7 @@ pub struct Empty {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideReq {
-    /// check, connect, person, room, nightly or other-pc; none: what is there and what to do next.
+    /// about, daily, where, check, connect, person, room, members, rules, memory, personal, keeper, care, nightly or other-pc; none: what is there and what to do next.
     pub topic: Option<String>,
     /// Language the user speaks (en, ko).
     pub lang: Option<String>,
@@ -393,6 +394,13 @@ write_req! {
         /// Effective date (YYYY-MM-DD) when the change took effect earlier; default today.
         #[serde(default)]
         pub date: Option<String>,
+    }
+}
+
+write_req! {
+    pub struct KeeperReq {
+        /// The new keeper: exact id or alias of a person who works now.
+        pub id: String,
     }
 }
 
@@ -851,6 +859,7 @@ fn write_group(tool: &str) -> &'static str {
         "memory" => "memory",
         "resource" => "resource",
         "wiki" | "write" => "wiki",
+        "workspace" => perms::WORKSPACE,
         _ => "persona",
     }
 }
@@ -1060,9 +1069,11 @@ impl Seogo {
             "resource" => cfg.resources.is_some() && (!write_tool || cfg.write.enabled),
             "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (w.any_writable() && cfg.write.enabled)),
             "node" => !write_tool || cfg.write.enabled,
-            "file" => cfg.files.as_ref().is_some_and(|f| !f.roots.is_empty()),
             // where every answered write is in the files there is nothing to save
             _ if name == crate::saver::FLUSH => self.ws.saver().is_some() || self.ws.starts_later().is_some(),
+            // listed only where some role may use it
+            "workspace" => !write_tool || (cfg.write.enabled && cfg.permissions.roles.iter().any(|r| r.groups.iter().any(|g| g == perms::WORKSPACE))),
+            "file" => cfg.files.as_ref().is_some_and(|f| !f.roots.is_empty()),
             _ if name == crate::resolve::TOOL => {
                 self.ws.saver().is_some() || self.ws.starts_later().is_some() || !crate::saver::conflicts(&self.ws.root).is_empty()
             }
@@ -1121,7 +1132,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "How to set this workspace up with the user, step by step: what comes next, or how to add a person or a room, connect agents, commit every day. Call it when the user asks for help with setup. Changes nothing.",
+        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as people, rooms, rules, memory, the keeper, connecting agents, committing. Call it when the user asks what seogo is, or wants to set up or change something. Changes nothing.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {
@@ -1417,6 +1428,16 @@ impl Seogo {
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
         let o = Self::opts(&c, "node_end", r.dry_run, &r.confirm, &r.date);
         self.wrote(&c, "node_end", r.diff, write::node_delete(&self.ws, &r.id, Some(&ty), &r.reason, r.purge, &o))
+    }
+
+    #[tool(
+        description = "Hand over the job of the keeper: the person who answers questions about this workspace and changes it for the user. Changes only `[persona] keeper` in seogo.toml. Use dry_run first and show the user who hands over to whom.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    fn workspace_keeper(&self, Parameters(r): Parameters<KeeperReq>) -> Result<String, String> {
+        let c = self.auth(perms::WORKSPACE, None, &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, crate::keeper::TOOL, r.dry_run, &r.confirm, &None);
+        self.wrote(&c, crate::keeper::TOOL, r.diff, crate::keeper::set(&self.ws, &r.id, &o))
     }
 
     #[tool(
@@ -2531,13 +2552,34 @@ pub struct InitAnswers {
     pub confirm: bool,
     pub memory_backend: String,
     pub port: u16,
+    /// The time zone of the dates in this workspace.
+    pub utc_offset_hours: i32,
+    /// With the preset `personas`: the first person and room.
+    pub starter: Option<Starter>,
+}
+
+/// Answers given as options of `seogo init`; only the others are asked for.
+#[derive(Default, Clone)]
+pub struct InitOptions {
+    pub preset: Option<String>,
+    pub starter: Option<String>,
+    pub lang: Option<String>,
+    pub access: Option<String>,
+    pub personal: Option<String>,
+    pub rooms: Option<String>,
+    pub confirm: Option<String>,
+    pub memory: Option<String>,
+    pub port: Option<String>,
 }
 
 /// Generate a starter configuration from answers.
 pub fn render_init(a: &InitAnswers) -> String {
-    let mut s =
-        String::from("# seogo configuration (generated by `seogo init`). See docs/config.md.\nschema_version = 1\n\n[settings]\nutc_offset_hours = 0\n\n");
+    let mut s = format!(
+        "# seogo configuration (generated by `seogo init`). See docs/config.md.\nschema_version = 1\n\n[settings]\n# the time zone for dates, as this PC had it\nutc_offset_hours = {}\n\n",
+        a.utc_offset_hours
+    );
     match a.preset.as_str() {
+        "personas" if a.starter.is_some() => s.push_str(&a.starter.as_ref().map(Starter::config).unwrap_or_default()),
         "personas" => s.push_str(
             "[[types]]\nname = \"person\"\nlabel = \"{name}\"\naliases = [\"name\", \"_name\"]\ndefault_docs = [\"PROFILE.md\"]\n[[types.sources]]\nkind = \"dirs\"\npattern = \"people/*\"\n# PROFILE.md: only what every answer needs, short (voice, character, what never to do).\n# NOTES.md: everything else (background, interests, past work); agents read it when an answer needs it.\ndocs = [\"PROFILE.md\", \"NOTES.md\"]\nid = { from = \"name\" }\n[[types.sources.extract]]\nfield = \"name\"\ndoc = \"PROFILE.md\"\npattern = '^# (.+)$'\n# One line each, to choose who speaks: \"- Role: ...\" and \"- Voice: ...\" in PROFILE.md.\n[[types.sources.extract]]\nfield = \"role\"\ndoc = \"PROFILE.md\"\npattern = '^- Role:\\s*(.+)$'\n[[types.sources.extract]]\nfield = \"voice\"\ndoc = \"PROFILE.md\"\npattern = '^- Voice:\\s*(.+)$'\n\n# Agents answer as these people. `enabled = false` turns that off.\n[persona]\ntypes = [\"person\"]\n\n",
         ),
@@ -2560,7 +2602,12 @@ pub fn render_init(a: &InitAnswers) -> String {
             if a.memory_backend == "sqlite" { "memory.db" } else { "memories" }
         ));
     }
-    if a.access == "full" {
+    if a.starter.is_some() {
+        s.push_str(&format!(
+            "[write]\nenabled = {}\ndocs = {{ person = [\"PROFILE.md\", \"NOTES.md\"], room = [\"ROOM.md\"], rule = [\"RULE.md\"] }}\n[write.templates.person]\n\"PROFILE.md\" = \"templates/person/PROFILE.md\"\n\"NOTES.md\" = \"templates/person/NOTES.md\"\n[write.templates.room]\n\"ROOM.md\" = \"templates/room/ROOM.md\"\n\n",
+            a.access == "full"
+        ));
+    } else if a.access == "full" {
         s.push_str("[write]\nenabled = true\n");
         if a.preset == "personas" {
             s.push_str("docs = { person = [\"PROFILE.md\", \"NOTES.md\"] }\n");
@@ -2582,7 +2629,9 @@ pub fn render_init(a: &InitAnswers) -> String {
     if a.confirm {
         s.push_str("confirm = [\"node_update:replace\", \"node_end\", \"node_end:purge\", \"resource_delete:purge\", \"wiki_page_archive\"]\n");
     }
-    s.push_str("\n[[permissions.roles]]\nname = \"reader\"\ngroups = [\"read\"]\n\n[[permissions.roles]]\nname = \"member\"\ngroups = [\"read\", \"memory\"]\n\n[[permissions.roles]]\nname = \"editor\"\ngroups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"]\n");
+    s.push_str("\n[[permissions.roles]]\nname = \"reader\"\ngroups = [\"read\"]\n\n[[permissions.roles]]\nname = \"member\"\ngroups = [\"read\", \"memory\"]\n\n[[permissions.roles]]\nname = \"editor\"\ngroups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"");
+    // hands over the job of the keeper; only a first person makes one
+    s.push_str(if a.starter.is_some() { ", \"workspace\"]\n" } else { "]\n" });
     for (room, role) in &a.rooms {
         s.push_str(&format!("\n[[permissions.rooms]]\nroom = \"{}\"\nrole = \"{role}\"\n", room.replace('"', "")));
     }
@@ -2603,90 +2652,254 @@ fn render_setup(a: &InitAnswers) -> String {
     )
 }
 
-fn ask(input: &mut dyn BufRead, output: &mut dyn std::io::Write, q: &str, default: &str) -> String {
-    let _ = write!(output, "{q} [{default}]: ");
-    let _ = output.flush();
-    let mut line = String::new();
-    let _ = input.read_line(&mut line);
-    let t = line.trim();
-    if t.is_empty() { default.to_string() } else { t.to_string() }
+/// The questions of `seogo init`.
+struct Questions<'a> {
+    input: &'a mut dyn BufRead,
+    output: &'a mut dyn std::io::Write,
+    /// The input is over: nobody answers any more.
+    ended: bool,
+}
+
+impl Questions<'_> {
+    fn say(&mut self, text: &str) {
+        let _ = writeln!(self.output, "{text}");
+    }
+
+    /// The option when it was given, else what a person answers.
+    fn ask(&mut self, given: &Option<String>, q: &str, default: &str) -> String {
+        if let Some(v) = given {
+            return v.trim().to_string();
+        }
+        let _ = write!(self.output, "{q} [{default}]: ");
+        let _ = self.output.flush();
+        let mut line = String::new();
+        self.ended = self.input.read_line(&mut line).unwrap_or(0) == 0;
+        let t = line.trim();
+        if t.is_empty() { default.to_string() } else { t.to_string() }
+    }
+
+    /// [`Questions::ask`] until `read` takes the answer. A wrong option is an
+    /// error at once, and so is a wrong answer when nobody gives another one.
+    fn until<T>(&mut self, given: &Option<String>, q: &str, default: &str, read: impl Fn(String) -> Result<T, String>) -> Result<T, String> {
+        let mut wrong: Option<String> = None;
+        loop {
+            let answer = self.ask(given, q, default);
+            if let Some(e) = wrong.filter(|_| self.ended) {
+                return Err(e);
+            }
+            match read(answer) {
+                Err(e) if given.is_none() => {
+                    self.say(&e);
+                    wrong = Some(e);
+                }
+                r => return r,
+            }
+        }
+    }
+
+    fn choose(&mut self, given: &Option<String>, what: &str, q: &str, default: &str, known: &[&str]) -> Result<String, String> {
+        self.until(given, q, default, |a| one_of(what, a, known))
+    }
+
+    fn yes(&mut self, given: &Option<String>, q: &str, default: &str) -> Result<bool, String> {
+        self.until(given, &format!("{q} yes|no"), default, |a| match a.to_lowercase().as_str() {
+            "yes" | "y" => Ok(true),
+            "no" | "n" => Ok(false),
+            other => Err(format!("answer yes or no, not {other:?}: {q}")),
+        })
+    }
+}
+
+fn one_of(what: &str, value: String, known: &[&str]) -> Result<String, String> {
+    if known.contains(&value.as_str()) { Ok(value) } else { Err(format!("unknown {what} {value} (known: {})", known.join(", "))) }
 }
 
 pub fn init_with(dir: &Path, input: &mut dyn BufRead, output: &mut dyn std::io::Write) -> Result<PathBuf, String> {
+    init_options(dir, &InitOptions::default(), input, output)
+}
+
+/// `seogo init`: ask what the options leave open, then write. `seogo.toml` comes
+/// last, and what was written before a failure is taken back: `init` refuses a
+/// folder that has a `seogo.toml`, so it must be there only when all is there.
+pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output: &mut dyn std::io::Write) -> Result<PathBuf, String> {
     let path = dir.join("seogo.toml");
     if path.exists() {
         return Err(format!("{} already exists; edit it instead", path.display()));
     }
-    let _ = writeln!(output, "seogo init: answers can be changed later in seogo.toml.");
-    let preset = ask(input, output, "What is this folder? notes | personas | wiki", "notes");
-    let _ = writeln!(
-        output,
-        "Who may write?\n  read-only : nobody (safest default)\n  memory    : agents may add memories\n  full      : memories, nodes, resources and wiki (with roles)"
-    );
-    let access = ask(input, output, "access", "read-only");
-    if !matches!(access.as_str(), "read-only" | "memory" | "full") {
-        return Err(format!("unknown access level {access}"));
-    }
-    if preset == "wiki" && access == "memory" {
-        return Err("the wiki preset has no memory store: choose read-only or full".into());
-    }
-    let mut rooms = Vec::new();
-    let mut confirm = false;
-    if access == "full" {
-        let _ = writeln!(output, "Write access is granted per room (chat, client or agent) with a room token.");
-        let r = ask(input, output, "Rooms that may write (comma-separated, empty = none)", "");
-        for room in r.split(',').map(str::trim).filter(|x| !x.is_empty()) {
-            rooms.push((room.to_string(), "editor".to_string()));
-        }
-        confirm = ask(input, output, "Require owner confirmation for deletes and full replaces? yes|no", "yes") == "yes";
-    }
-    let memory_backend =
-        if access == "read-only" || preset == "wiki" { "markdown".to_string() } else { ask(input, output, "Memory backend: markdown | sqlite", "markdown") };
-    let port: u16 = ask(input, output, "HTTP port", "47821").parse().map_err(|_| "port must be a number".to_string())?;
-    let answers = InitAnswers { preset, access, rooms, confirm, memory_backend, port };
+    let mut q = Questions { input, output, ended: false };
+    let answers = init_answers(dir, o, &mut q)?;
     let text = render_init(&answers);
     let cfg: crate::config::Config = toml::from_str(&text).map_err(|e| format!("generated config is invalid: {e}"))?;
     cfg.validate()?;
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
-    let _ = writeln!(output, "wrote {}", path.display());
+
+    let mut new = starter::New::default();
+    let said = match init_write(dir, &answers, &text, cfg.settings.utc_offset_hours, &mut new) {
+        Ok(said) => said,
+        Err(e) => {
+            new.undo();
+            return Err(e);
+        }
+    };
+    said.iter().for_each(|l| q.say(l));
+    q.say("Next: seogo check   then   seogo setup --apply   (shows what it does on this PC and asks first)");
+    q.say("Then connect an agent: seogo token prints the MCP URL (with --room <name>: the token of a room that may write)");
+    Ok(path)
+}
+
+fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAnswers, String> {
+    q.say("seogo init: answers can be changed later in seogo.toml.");
+    let empty = starter::is_empty(dir);
+    let proposed = if empty { "personas" } else { "notes" };
+    let preset = q.choose(&o.preset, "preset", "What is this folder? notes | personas | wiki", proposed, &["notes", "personas", "wiki"])?;
+    let mut starter = if preset == "personas" { init_starter(dir, o, q)? } else { None };
+    q.say(
+        "Who may write?\n  read-only : nobody (safest)\n  memory    : agents may add memories\n  full      : memories, nodes, resources and wiki (with roles)",
+    );
+    if let Some(s) = &starter {
+        q.say(&format!("With full, {} can add people and rooms for you. So can every other agent that is connected to this server.", s.name()));
+    }
+    let access = q.until(&o.access, "access", if starter.is_some() { "full" } else { "read-only" }, |a| {
+        if preset == "wiki" && a == "memory" {
+            return Err("the wiki preset has no memory store: choose read-only or full".into());
+        }
+        one_of("access level", a, &["read-only", "memory", "full"])
+    })?;
+    // writing is never turned on when there was nobody to say so
+    let access = if q.ended && o.access.is_none() { "read-only".to_string() } else { access };
+    match &mut starter {
+        Some(s) => {
+            s.remembers = access != "read-only";
+            s.personal = init_personal(s, o, q)?;
+        }
+        None if o.personal.is_some() => {
+            return Err("--personal writes a rule for the first person and all who come after, and here nobody is put in; `seogo guide personal` says how to add the rule by hand".into());
+        }
+        None => {}
+    }
+    let mut rooms = Vec::new();
+    let mut confirm = false;
+    // a first person comes with few questions: the usual answers, unless an option says otherwise
+    let usual = |given: &Option<String>, answer: &str| given.clone().or_else(|| starter.as_ref().map(|_| answer.to_string()));
+    if access == "full" {
+        if starter.is_none() {
+            q.say("Write access is granted per room (chat, client or agent) with a room token.");
+        }
+        let r = q.until(&usual(&o.rooms, ""), "Rooms that may write (names, comma-separated; empty = none)", "", |a| match a.to_lowercase().as_str() {
+            "yes" | "y" | "no" | "n" => Err(format!("give the names of the rooms, not {a:?}")),
+            _ => Ok(a),
+        })?;
+        for room in r.split(',').map(str::trim).filter(|x| !x.is_empty()) {
+            rooms.push((room.to_string(), "editor".to_string()));
+        }
+        // the keeper is asked for changes in the first room
+        if let Some(home) = starter.as_ref().map(Starter::room).filter(|h| !rooms.is_empty() && !rooms.iter().any(|(r, _)| r == h)) {
+            rooms.insert(0, (home.to_string(), "editor".to_string()));
+        }
+        confirm = q.yes(&usual(&o.confirm, "yes"), "Require owner confirmation for deletes and full replaces?", "yes")?;
+    }
+    let memory_backend = if access == "read-only" || preset == "wiki" {
+        "markdown".to_string()
+    } else {
+        q.choose(&usual(&o.memory, "markdown"), "memory backend", "Memory backend: markdown | sqlite", "markdown", &["markdown", "sqlite"])?
+    };
+    let port = q.until(&o.port, "HTTP port", "47821", |a| a.parse::<u16>().map_err(|_| format!("port must be a number up to 65535, not {a:?}")))?;
+    let utc_offset_hours = crate::pc::utc_offset_hours().unwrap_or(0);
+    Ok(InitAnswers { preset, access, rooms, confirm, memory_backend, port, utc_offset_hours, starter })
+}
+
+/// The first person for a folder that has none, when it is wanted.
+fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option<Starter>, String> {
+    let there = starter::in_the_way(dir);
+    if !there.is_empty() {
+        let why = format!("a first person needs a folder without {}", there.join(", "));
+        if o.starter.as_deref().is_some_and(|v| matches!(v.trim().to_lowercase().as_str(), "yes" | "y")) {
+            return Err(why);
+        }
+        q.say(&format!("No first person is put in: {why}."));
+        return Ok(None);
+    }
+    let known: Vec<&str> = starter::languages().collect();
+    let default = crate::summary::text::language(crate::pc::language().as_deref());
+    let s = q.until(&o.lang, &format!("Language of the first person: {}", known.join(" | ")), default, |a| Starter::new(&a))?;
+    let want = q.yes(&o.starter, &format!("Put in {}, a librarian cat who shows you around, with a first room and its rules?", s.name()), "yes")?;
+    Ok(want.then_some(s))
+}
+
+/// What people do when they are asked something about themselves that is not
+/// written down. What nobody can write down would be something else next time,
+/// so without memories nothing is made up; nor when nobody answered the question.
+fn init_personal(s: &Starter, o: &InitOptions, q: &mut Questions) -> Result<&'static str, String> {
+    const WHY: &str = "nothing can be written down here, and a made-up answer would be another one next time";
+    let answer = if o.personal.is_none() && !s.remembers {
+        q.say(&format!("People will say that they do not know personal details that are not written down: {WHY}."));
+        "unknown".to_string()
+    } else {
+        if o.personal.is_none() {
+            q.say(s.question());
+        }
+        let a = q.choose(&o.personal, "answer", "personal", "invent", &starter::PERSONAL)?;
+        if q.ended && o.personal.is_none() { "unknown".to_string() } else { a }
+    };
+    if answer == "invent" && !s.remembers {
+        return Err(format!("invent needs access memory or full: {WHY}"));
+    }
+    Ok(starter::PERSONAL.into_iter().find(|p| *p == answer).unwrap_or("unknown"))
+}
+
+/// Write the files of `init`; returns what to say about them.
+fn init_write(dir: &Path, a: &InitAnswers, config: &str, utc_offset_hours: i32, new: &mut starter::New) -> Result<Vec<String>, String> {
+    let mut said = Vec::new();
+    if let Some(s) = &a.starter {
+        let files = s.files(&crate::util::today(utc_offset_hours));
+        for (rel, data) in &files {
+            new.file(dir, rel, data)?;
+        }
+        said.push(format!("wrote {}, the first room and the rules ({} files in people, rooms, rules and templates)", s.name(), files.len()));
+    }
     let setup = dir.join(crate::setup::SETUP_FILE);
     if setup.exists() {
-        let _ = writeln!(output, "kept {}", setup.display());
+        said.push(format!("kept {}", setup.display()));
     } else {
-        let e = |e: std::io::Error| format!("{}: {e}", setup.display());
-        std::fs::create_dir_all(dir.join(".seogo")).map_err(e)?;
-        crate::util::write_new_file(&setup, render_setup(&answers).as_bytes()).map_err(e)?;
-        let _ = writeln!(output, "wrote {}", setup.display());
+        new.file(dir, crate::setup::SETUP_FILE, render_setup(a).as_bytes())?;
+        said.push(format!("wrote {}", setup.display()));
     }
     if ensure_gitignore(dir)? {
-        let _ = writeln!(output, "added .seogo/local/ to .gitignore (per-PC state: locks, journals, audit log)");
+        said.push("added .seogo/local/ to .gitignore (per-PC state: locks, journals, audit log)".into());
     }
-    let _ = writeln!(output, "Next: seogo check   then   seogo setup --apply   (shows what it does on this PC and asks first)");
-    let _ = writeln!(output, "Then connect an agent: seogo token prints the MCP URL (with --room <name>: the token of a room that may write)");
-    Ok(path)
+    new.file(dir, "seogo.toml", config.as_bytes())?;
+    said.push(format!("wrote {}", dir.join("seogo.toml").display()));
+    Ok(said)
 }
 
 /// Make sure `.gitignore` ignores the per-PC state folder. Returns true when it was added.
 pub fn ensure_gitignore(dir: &Path) -> Result<bool, String> {
     let p = dir.join(".gitignore");
-    let text = std::fs::read_to_string(&p).unwrap_or_default();
+    let failed = |e: std::io::Error| format!("{}: {e}", p.display());
+    let old = match std::fs::read(&p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(failed(e)),
+    };
+    if old.starts_with(b"\xff\xfe") || old.starts_with(b"\xfe\xff") {
+        return Err(format!("{}: this file is UTF-16, which git does not read; save it as UTF-8 and try again", p.display()));
+    }
+    // in whatever encoding: what is there stays byte for byte
+    let text = String::from_utf8_lossy(&old);
     if text.lines().any(|l| matches!(l.trim(), ".seogo/local/" | "/.seogo/local/" | ".seogo/local" | "/.seogo/local" | ".seogo/" | "/.seogo/")) {
         return Ok(false);
     }
-    let mut out = text;
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
-    }
-    out.push_str("# seogo per-PC state (locks, journals, audit log, approvals)\n/.seogo/local/\n");
-    std::fs::write(&p, out).map_err(|e| format!("{}: {e}", p.display()))?;
+    let start = if old.is_empty() || old.ends_with(b"\n") { "" } else { "\n" };
+    let mut f = std::fs::OpenOptions::new().append(true).create(true).open(&p).map_err(failed)?;
+    std::io::Write::write_all(&mut f, format!("{start}# seogo per-PC state (locks, journals, audit log, approvals)\n/.seogo/local/\n").as_bytes())
+        .map_err(failed)?;
     Ok(true)
 }
 
-pub fn init_interactive(dir: &Path) -> Result<(), String> {
+pub fn init_interactive(dir: &Path, options: &InitOptions) -> Result<(), String> {
     let stdin = std::io::stdin();
     let mut lock = stdin.lock();
     let mut out = std::io::stdout();
-    init_with(dir, &mut lock, &mut out).map(|_| ())
+    init_options(dir, options, &mut lock, &mut out).map(|_| ())
 }
 
 /// The process ends: wait for the last lines of the call log.

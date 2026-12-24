@@ -34,6 +34,7 @@ WRITE_TOOLS = {
     "node_create", "node_update", "node_end", "node_restore", "node_suspend", "node_resume",
     "resource_register", "resource_update", "resource_delete",
     "wiki_page_create", "wiki_page_update", "wiki_page_archive", "wiki_page_move", "wiki_ingest",
+    "workspace_keeper",
 }
 TRANSPORTS = {"http": "server (http)", "http cli": "command line, through the server", "http stdio": "stdio server, through the server", "stdio": "server (stdio)", "call": "command line, on its own"}
 

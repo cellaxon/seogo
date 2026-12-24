@@ -12,6 +12,13 @@ use std::time::{Duration, Instant};
 /// Steps of a sync at which a kill leaves something else.
 const POINTS: [&str; 7] = ["commit_before_add", "commit_before_commit", "commit_after_commit", "sync_committed", "sync_rebase", "sync_rebased", "sync_checked"];
 
+/// Syncs that worked beside a server, in all chains: on a busy disk one takes a
+/// minute, and in a short chain each may meet a kill or a push of the other PC.
+pub static WORKED: AtomicUsize = AtomicUsize::new(0);
+
+/// Runs the command line: its exit code and what it said.
+type Run<'a> = &'a dyn Fn(&[&str]) -> (Option<i32>, String);
+
 pub struct OtherPc {
     dir: PathBuf,
     pushed: AtomicUsize,
@@ -158,7 +165,7 @@ impl OtherPc {
     }
 
     /// The server has ended: a sync as a person runs it has to work, and then both have all.
-    pub fn end(&self, w: &World, run: &dyn Fn(&[&str]) -> (Option<i32>, String)) -> Vec<String> {
+    pub fn end(&self, w: &World, run: Run) -> Vec<String> {
         let mut bad = std::mem::take(&mut *self.bad.lock().unwrap());
         let begun = Instant::now();
         // a git of a sync that was killed may still be at work
@@ -189,9 +196,7 @@ impl OtherPc {
                 bad.push(format!("OTHER {name}: {index} times in the index, {log} in the log"));
             }
         }
-        if self.syncs[0].load(Ordering::SeqCst) == 0 {
-            bad.push(format!("no sync worked while the server ran: {}", self.said()));
-        }
+        WORKED.fetch_add(self.syncs[0].load(Ordering::SeqCst), Ordering::SeqCst);
         bad
     }
 }

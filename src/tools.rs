@@ -576,7 +576,10 @@ fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
 /// `not_in_bundles` of the source names the ones left out on purpose.
 fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<String> {
     use crate::config::SourceDef;
-    let shown = bundle::shown_rules(cfg, g);
+    let by_config = bundle::shown_rules(cfg, g);
+    // a rule that only a room asks for may be in `not_in_bundles`: rooms come and go
+    let mut shown = bundle::attached_rules(cfg, g);
+    shown.extend(&by_config);
     let mut out = Vec::new();
     for t in &cfg.types {
         // a type no bundle takes rules from holds something else
@@ -603,6 +606,9 @@ fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
                 all.push((id, anchored && !repeated, line, line + body.lines().count() - 1, is_shown));
             }
             let covered = |s: &(String, bool, usize, usize, bool)| all.iter().any(|o| o.4 && o.2 <= s.2 && s.3 <= o.3);
+            let by_bundle = |s: &(String, bool, usize, usize, bool)| {
+                all.iter().any(|o| o.2 <= s.2 && s.3 <= o.3 && g.node(&t.name, &o.0).is_some_and(|i| by_config.contains(&i)))
+            };
             let missing: Vec<String> = all
                 .iter()
                 .filter(|s| s.1 && !by_seogo(s.2) && !covered(s) && !not_in_bundles.contains(&s.0))
@@ -621,13 +627,54 @@ fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
             for id in not_in_bundles {
                 match all.iter().find(|s| &s.0 == id) {
                     None => out.push(format!("type {:?}: not_in_bundles names {id:?}, but {path} has no such section; correct or remove it", t.name)),
-                    Some(s) if covered(s) => out.push(format!("type {:?}: not_in_bundles names {id:?}, but a bundle shows it; remove it there", t.name)),
+                    Some(s) if covered(s) && by_bundle(s) => {
+                        out.push(format!("type {:?}: not_in_bundles names {id:?}, but a bundle shows it; remove it there", t.name))
+                    }
                     Some(_) => {}
                 }
             }
         }
     }
     out
+}
+
+/// Most owners, and entries of one, that [`lost_memories`] names.
+const LOST_OWNERS: usize = 5;
+const LOST_ENTRIES: usize = 3;
+
+/// Active memories whose owner is no node any more, e.g. after its id was
+/// changed: they are stored, but no bundle shows them. Somebody who left is
+/// still a node. Archived ones are not in use, so they do not count.
+fn lost_memories(cfg: &crate::config::Config, g: &Graph) -> Option<String> {
+    let m = cfg.memory.as_ref()?;
+    let mut lost: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
+    for (_, n) in g.of_type(&m.node_type).filter(|(_, n)| n.get_str("status") == crate::memory::ACTIVE) {
+        let owner = n.get_str("owner");
+        if !m.owner_types.iter().any(|t| g.node(t, &owner).is_some()) {
+            lost.entry(owner).or_default().push(&n.id);
+        }
+    }
+    let total: usize = lost.values().map(Vec::len).sum();
+    if total == 0 {
+        return None;
+    }
+    let more = |all: usize, shown: usize| if all > shown { format!(" and {} more", all - shown) } else { String::new() };
+    let owners: Vec<String> = lost
+        .iter()
+        .take(LOST_OWNERS)
+        .map(|(owner, ids)| {
+            // the type was taken out of the setting, or never was in it
+            let other = g.nodes.iter().find(|n| &n.id == owner && n.ty != m.node_type);
+            let why = other.map(|n| format!(", a {} whose type is not in memory.owner_types", n.ty)).unwrap_or_default();
+            format!("{owner:?}{why} ({}: {}{})", ids.len(), ids[..ids.len().min(LOST_ENTRIES)].join(", "), more(ids.len(), LOST_ENTRIES))
+        })
+        .collect();
+    Some(format!(
+        "memory: {total} active {} an owner that is not there, so no bundle shows them; owners: {}{}. Give the owner its old id again (or put its type into memory.owner_types). To move an entry, add its text, date and tags to the right owner with memory_add, then archive the old one with memory_forget; archive also what nobody needs. `seogo memory list` shows the texts",
+        if total == 1 { "entry has" } else { "entries have" },
+        owners.join("; "),
+        more(lost.len(), LOST_OWNERS)
+    ))
 }
 
 pub fn check(ws: &Workspace) -> Result<Value, String> {
@@ -649,7 +696,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         for b in &s.cfg.bundles {
             // by limit: a case may have its own
             let mut sizes: std::collections::BTreeMap<usize, std::collections::BTreeMap<usize, usize>> = Default::default();
-            for (i, n) in g.of_type(&b.target) {
+            for (i, n) in g.of_type(&b.target).filter(|(_, n)| !crate::persona::ended(&s.cfg, n)) {
                 if let Ok(Some((warn, list))) = bundle::member_sizes(&s.cfg, g, &b.name, i) {
                     // somebody in several rooms: where their texts are largest
                     let sizes = sizes.entry(warn).or_default();
@@ -698,6 +745,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
     let unlisted = unlisted_rules(&ws.root, &s.cfg, g);
     warnings.extend(unlisted.iter().cloned());
+    let lost = lost_memories(&s.cfg, g);
+    warnings.extend(lost.iter().cloned());
+    warnings.extend(bundle::target_problems(&s.cfg, g));
     warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(ws, r)));
     warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
     let long = crate::persona::long_instructions(&crate::server::instructions(&s.cfg, Some(g)));
@@ -780,6 +830,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     if !unlisted.is_empty() {
         out["unlisted_rules"] = json!(unlisted);
+    }
+    if let Some(w) = lost {
+        out["lost_memories"] = json!(w);
     }
     Ok(out)
 }

@@ -32,10 +32,15 @@ thread_local! {
 
 /// A commit was made. It is noted at once, because the answer of a run that
 /// fails after it (e.g. in `git fetch`) does not name it.
-pub(crate) fn made(commit: &str, files: usize) {
+/// `index_from_head`: why it could not use a copy of the person's index.
+pub(crate) fn made(commit: &str, files: usize, index_from_head: Option<&str>) {
     MADE.with_borrow_mut(|m| {
         if let Some(m) = m {
-            m.push(json!({"commit": commit, "files": files}));
+            let mut c = json!({"commit": commit, "files": files});
+            if let Some(why) = index_from_head {
+                c["index_from_head"] = json!(short(why));
+            }
+            m.push(c);
         }
     });
 }
