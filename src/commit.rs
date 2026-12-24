@@ -574,7 +574,8 @@ const MAX_STARTS: usize = 1000;
 struct Noted {
     /// The content before each write of seogo since the last change of someone
     /// else. If HEAD has one of them, everything since then is seogo's: what
-    /// was in the file before is committed (or gone).
+    /// was in the file before is committed (or gone). One with CRLF is there a
+    /// second time, as [`crate::git::LF`].
     starts: Vec<Option<String>>,
     /// The content seogo last wrote.
     after: Option<String>,
@@ -650,6 +651,7 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
     for e in &new {
         for f in e["files"].as_array().into_iter().flatten() {
             let (before, after) = (text_of(&f["before"]), text_of(&f["after"]));
+            let lf = f["before_lf"].as_str().map(|h| Some(format!("{}{h}", crate::git::LF)));
             match files.entry(value_str(&f["path"])) {
                 std::collections::btree_map::Entry::Occupied(mut x) => {
                     let x: &mut Noted = x.get_mut();
@@ -658,18 +660,21 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
                         x.gap = true;
                         x.starts.clear();
                     }
-                    if !x.starts.contains(&before) {
-                        x.starts.push(before);
+                    for h in std::iter::once(before).chain(lf) {
+                        if !x.starts.contains(&h) {
+                            x.starts.push(h);
+                        }
                     }
-                    // the first is what HEAD has when nobody else wrote the file;
-                    // without one of the others a page can only be left out
-                    if x.starts.len() > MAX_STARTS {
-                        x.starts.remove(1);
+                    // the first (maybe in two forms) is what HEAD has when nobody else
+                    // wrote the file; without one of the others a page can only be left out
+                    while x.starts.len() > MAX_STARTS {
+                        x.starts.remove(2);
                     }
                     x.after = after;
                 }
                 std::collections::btree_map::Entry::Vacant(x) => {
-                    x.insert(Noted { starts: vec![before], after, gap: false, first: text_of(&e["time"]) });
+                    let starts = std::iter::once(before).chain(lf).collect();
+                    x.insert(Noted { starts, after, gap: false, first: text_of(&e["time"]) });
                 }
             }
         }

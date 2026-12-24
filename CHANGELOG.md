@@ -8,6 +8,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - Two files (or folders) of one source whose names give the same id became one node, and one hid the other without a word. `seogo check`,
   `workspace_check`, `seogo doctor` and the answer of `node_get` now name both places. Several sources that make one node on purpose are not named.
+- `seogo commit` left out what seogo wrote into a file with both kinds of line end (LF and CRLF), every time again, although a person had committed
+  the file and git called it clean (with `core.autocrlf = true`, the default of Git for Windows). The audit log notes one more hash for such a
+  file (`before_lf`). What was written before this version is taken once the file is committed by hand.
 
 ## Unreleased (0.4.0)
 

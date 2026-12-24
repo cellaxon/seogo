@@ -107,7 +107,8 @@ pub(crate) fn git_names(root: &Path, args: &[&str]) -> Result<Vec<String>, Strin
 /// checkout` writes it. They differ under `core.autocrlf=true` (the Git for
 /// Windows default) or other filters: a file seogo wrote with LF and
 /// committed stays LF on disk while checkout would give CRLF, and both mean
-/// "unchanged since HEAD" to git.
+/// "unchanged since HEAD" to git. One with both kinds of line end is neither:
+/// its hash with LF alone ([`LF`]) counts where git stores it like that.
 pub(crate) fn matches_head(root: &Path, path: &str, contents: &[Option<String>]) -> bool {
     // `./`: relative to the workspace, also in a subfolder of the repository
     let spec = format!("HEAD:./{path}");
@@ -117,10 +118,24 @@ pub(crate) fn matches_head(root: &Path, path: &str, contents: &[Option<String>])
     if contents.iter().all(Option::is_none) {
         return false;
     }
-    if contents.contains(&Some(txn::sha256(&raw))) {
+    let blob = txn::sha256(&raw);
+    if contents.contains(&Some(blob.clone())) {
+        return true;
+    }
+    if contents.contains(&Some(format!("{LF}{blob}"))) && stores_lf(root, path) {
         return true;
     }
     git_run(root, &["cat-file", "--filters", &spec], &[]).is_ok_and(|f| contents.contains(&Some(txn::sha256(&f))))
+}
+
+/// Before the hash of a content whose CRLFs were taken as LF.
+pub(crate) const LF: &str = "lf:";
+
+/// Whether git turns the CRLFs of this file into LF, by its settings and attributes.
+fn stores_lf(root: &Path, path: &str) -> bool {
+    let blob = |text: &[u8]| expected_blob(root, path, Some(text)).ok().flatten();
+    let lf = blob(b"a\nb\n");
+    lf.is_some() && blob(b"a\r\nb\n") == lf
 }
 
 /// The same for a file that has only become longer since HEAD (a log), whatever
