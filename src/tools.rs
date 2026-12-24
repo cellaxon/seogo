@@ -653,6 +653,45 @@ fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
     out
 }
 
+/// Most owners, and entries of one, that [`lost_memories`] names.
+const LOST_OWNERS: usize = 5;
+const LOST_ENTRIES: usize = 3;
+
+/// Active memories whose owner is no node any more, e.g. after its id was
+/// changed: they are stored, but no bundle shows them. Somebody who left is
+/// still a node. Archived ones are not in use, so they do not count.
+fn lost_memories(cfg: &crate::config::Config, g: &Graph) -> Option<String> {
+    let m = cfg.memory.as_ref()?;
+    let mut lost: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
+    for (_, n) in g.of_type(&m.node_type).filter(|(_, n)| n.get_str("status") == crate::memory::ACTIVE) {
+        let owner = n.get_str("owner");
+        if !m.owner_types.iter().any(|t| g.node(t, &owner).is_some()) {
+            lost.entry(owner).or_default().push(&n.id);
+        }
+    }
+    let total: usize = lost.values().map(Vec::len).sum();
+    if total == 0 {
+        return None;
+    }
+    let more = |all: usize, shown: usize| if all > shown { format!(" and {} more", all - shown) } else { String::new() };
+    let owners: Vec<String> = lost
+        .iter()
+        .take(LOST_OWNERS)
+        .map(|(owner, ids)| {
+            // the type was taken out of the setting, or never was in it
+            let other = g.nodes.iter().find(|n| &n.id == owner && n.ty != m.node_type);
+            let why = other.map(|n| format!(", a {} whose type is not in memory.owner_types", n.ty)).unwrap_or_default();
+            format!("{owner:?}{why} ({}: {}{})", ids.len(), ids[..ids.len().min(LOST_ENTRIES)].join(", "), more(ids.len(), LOST_ENTRIES))
+        })
+        .collect();
+    Some(format!(
+        "memory: {total} active {} an owner that is not there, so no bundle shows them; owners: {}{}. Give the owner its old id again (or put its type into memory.owner_types). To move an entry, add its text, date and tags to the right owner with memory_add, then archive the old one with memory_forget; archive also what nobody needs. `seogo memory list` shows the texts",
+        if total == 1 { "entry has" } else { "entries have" },
+        owners.join("; "),
+        more(lost.len(), LOST_OWNERS)
+    ))
+}
+
 pub fn check(ws: &Workspace) -> Result<Value, String> {
     // a check looks at the files as they are now, not at a snapshot a watcher
     // has not updated yet
@@ -714,6 +753,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
     let unlisted = unlisted_rules(&ws.root, &s.cfg, g);
     warnings.extend(unlisted.iter().cloned());
+    let lost = lost_memories(&s.cfg, g);
+    warnings.extend(lost.iter().cloned());
     warnings.extend(bundle::target_problems(&s.cfg, g));
     warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(&ws.root, r)));
     warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
@@ -797,6 +838,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     if !unlisted.is_empty() {
         out["unlisted_rules"] = json!(unlisted);
+    }
+    if let Some(w) = lost {
+        out["lost_memories"] = json!(w);
     }
     Ok(out)
 }
