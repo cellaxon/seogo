@@ -55,7 +55,8 @@ Chats that are not listed get `default_role` (for example read + memory).
 
 ## Daily commit
 
-Use an Orca automation instead of the built-in scheduler (keep
+`seogo setup --nightly commit` makes an automation of the connected bot that commits at 23:30 and posts the summary in its Home
+Chat; `--nightly push` also pushes. By hand, use an Orca automation instead of the built-in scheduler (keep
 `[commit.schedule]` off):
 
 ```

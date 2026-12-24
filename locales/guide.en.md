@@ -121,7 +121,7 @@ It needs a git repository. seogo commits only the files it wrote itself.
 
 1. Ask at what time, and whether the commits should also be pushed to the remote. Pushing sends them away from this PC: do it only when the user asked for it.
 2. Commit only: in `seogo.toml` set `[commit.schedule]` with `enabled = true` and `at = "23:30"`, and in `.seogo/setup.toml` set `[schedule]` with `commit_at = "23:30"` and `runner = "server"`. The server has to run at that time. It notices the change within a minute and needs no restart.
-3. With push, or with a summary for the user every day: a scheduled job of the agent's program or of the system runs `seogo commit`, then `seogo sync --push --yes`, then `seogo summary`, the last one also when the others failed. Then leave `[commit.schedule]` off, so that nothing runs twice. See https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md
+3. With push, or with a summary for the user every day: when an agent program is connected with seogo, run `seogo setup --nightly push` (or `commit`, without a push), show the plan, and after a yes run the command that `next` names. Without one, a scheduled job of the agent's program or of the system runs `seogo commit`, then `seogo sync --push --yes`, then `seogo summary`, the last one also when the others failed. Then leave `[commit.schedule]` off, so that nothing runs twice. See https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md
 4. Show the change, ask, make it, and run `seogo doctor`.
 <!-- other-pc -->
 ## Use the workspace on another PC

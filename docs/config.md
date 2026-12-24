@@ -1130,7 +1130,11 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--home-room <room>` | The room its main chat belongs to, by name or id. Needed only when the workspace has several rooms. |
 | `--lang en\|ko` | The language of the section. Default: `SEOGO_LANG`, else `en`. |
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
-| `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. Works without `--connect` when one connection is there. |
+| `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
+| `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. Refused while `[commit.schedule]` or `[schedule]` commits the folder already. A job that somebody edited is neither changed nor removed. |
+| `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
+
+With one connection the other options work without `--connect`.
 
 They are part of the plan like every other step: without `--apply` nothing changes, and the plan shows the difference in the
 file and the commands (the address with the token as `<token>`). `seogo setup --apply` on a terminal asks which one to connect
