@@ -247,3 +247,126 @@ fn every_text_begins_with_the_rules() {
         }
     }
 }
+
+/// A folder of `seogo init` and a second person, with some pictures that wait.
+fn with_pictures(root: &std::path::Path, lang: &str) -> seogo::store::Workspace {
+    let some = |s: &str| Some(s.to_string());
+    let o = seogo::server::InitOptions {
+        preset: some("personas"),
+        starter: some("yes"),
+        lang: some(lang),
+        access: some("full"),
+        port: some("47999"),
+        ..Default::default()
+    };
+    seogo::server::init_options(root, &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+    let log = root.join("people.jsonl");
+    let join = "{\"date\": \"2026-01-02\", \"op\": \"join\", \"id\": \"0002\", \"folder\": \"0002-mira\", \"name\": \"Mira\", \"role\": \"baker\", \"rooms\": [\"01\"]}\n";
+    std::fs::write(&log, std::fs::read_to_string(&log).unwrap() + join).unwrap();
+    std::fs::create_dir_all(root.join("people/0002-mira")).unwrap();
+    for doc in ["PROFILE.md", "NOTES.md"] {
+        std::fs::write(root.join("people/0002-mira").join(doc), "# Mira\n").unwrap();
+    }
+    std::fs::create_dir_all(root.join("photos/mira")).unwrap();
+    for n in 1..=14 {
+        std::fs::write(root.join(format!("photos/mira/{n:02}.png")), format!("picture {n}")).unwrap();
+    }
+    seogo::store::Workspace::open(root, None).unwrap()
+}
+
+fn git(root: &std::path::Path, args: &[&str]) {
+    assert!(std::process::Command::new("git").arg("-C").arg(root).args(args).status().unwrap().success());
+}
+
+/// Each step is read from the folder: nothing else remembers how far it got.
+#[test]
+fn pictures_go_on_where_the_folder_is() {
+    use seogo::write::{self, Opts, RegisterArgs};
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let ws = with_pictures(d.path(), "en");
+    let text = || guide(&ws, Some("photos"), Some("en")).unwrap();
+    let next = || text().split("**Next:** ").nth(1).unwrap().lines().next().unwrap().to_string();
+    let c = common::hr();
+    let o = |tool| Opts { caller: &c, tool, dry_run: false, confirm: None, date: None };
+    let add = |kind: &str, source: Option<&str>, path: Option<&str>| {
+        let a = RegisterArgs { owner: "0002", kind, path, source, description: "" };
+        write::resource_register(&ws, &a, &o("resource_register")).unwrap()
+    };
+    // the first person came with a portrait
+    let now = text();
+    assert!(now.contains("- Portrait: 1 of 2 people have one. Without: [baker] Mira (0002)\n"), "{now}");
+    assert!(now.contains("- Not registered yet: `photos/mira`: 14 files, 131 B (01.png, 02.png,") && now.contains("12.png and 2 more)"), "{now}");
+    assert_eq!(next(), "the portrait of [baker] Mira (0002).");
+    assert!(now.contains("in no git repository") && !now.contains('{'), "{now}");
+    add("portrait", Some("photos/mira/03.png"), None);
+    assert!(text().contains("- Portrait: everybody has one\n"));
+    assert_eq!(next(), "the extra photos that are not registered yet.");
+
+    // in git: asked before the first one, until the answer is in the settings
+    git(d.path(), &["init", "-q"]);
+    assert!(text().contains("Before the first ones ask once") && text().contains("path = \"photos/**\""), "{}", text());
+    let settings = std::fs::read_to_string(d.path().join("seogo.toml")).unwrap();
+    let with = |answer: &str| {
+        std::fs::write(d.path().join("seogo.toml"), settings.replace("fields = [\"scene\"] }", &format!("fields = [\"scene\"], local_only = {answer} }}")))
+            .unwrap();
+    };
+    with("false");
+    assert!(text().contains("They go into git") && !text().contains("ask once"));
+    with("true");
+    assert!(text().contains("They stay out of git") && !text().contains("ask once"));
+    add("photo", None, Some("photos/mira/01.png"));
+    assert!(next().starts_with("git treats files otherwise") && text().contains("- Git: 1 file(s) with local_only = true are not excluded"), "{}", text());
+    std::fs::write(d.path().join(".gitignore"), "/.seogo/local/\n/photos/**\n").unwrap();
+    assert!(next().starts_with("references of") && text().contains("- Extra photos: 1, of 1 people\n"), "{}", text());
+
+    // a file that is not on this PC, and writing that is off
+    std::fs::remove_file(d.path().join("photos/mira/01.png")).unwrap();
+    assert!(text().contains("- Registered, but not on this PC: photos/mira/01.png\n"), "{}", text());
+    std::fs::write(d.path().join("seogo.toml"), settings.replace("[write]\nenabled = true", "[write]\nenabled = false")).unwrap();
+    assert!(next().starts_with("writing is off here"), "{}", text());
+}
+
+/// A folder that has no place for the pictures gets the settings, and only those that it lacks.
+#[test]
+fn pictures_begin_with_the_settings() {
+    let fx = common::fixture();
+    let text = en(&fx, Some("photos"));
+    let toml = |text: &str| text.split("```").nth(1).unwrap().trim_start_matches("toml").to_string();
+    for kind in ["portrait", "reference", "photo"] {
+        assert!(toml(&text).contains(&format!("name = \"{kind}\"")), "{kind}: {text}");
+    }
+    // what it names works as it is
+    let entries = toml(&text);
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", &format!("kinds = [\n{entries}"), 1));
+    let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    assert_eq!(seogo::tools::check(&ws).unwrap()["errors"], serde_json::json!([]));
+    let text = guide(&ws, Some("photos"), Some("en")).unwrap();
+    assert!(text.contains("**Next:** the portrait of") && !text.contains("```"), "{text}");
+}
+
+/// The rules about people come with every state, in every language.
+#[test]
+fn pictures_of_real_people_and_minors() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    for (lang, real, minor) in
+        [("en", "A real person: only pictures the user already has", "looks like a minor"), ("ko", "\u{c2e4}\u{c81c} ", "\u{bbf8}\u{c131}\u{b144}\u{c790}")]
+    {
+        let root = d.path().join(lang);
+        std::fs::create_dir(&root).unwrap();
+        let ws = with_pictures(&root, lang);
+        let text = guide(&ws, Some("photos"), Some(lang)).unwrap();
+        assert!(text.contains(real) && text.contains(minor), "{text}");
+        assert!(text.len() < 8000, "{lang}: {} bytes", text.len());
+    }
+}
+
+/// An agent sees the topics in the description of the tool: one that is not named there is not found.
+#[test]
+fn the_tool_names_every_topic() {
+    let schema = serde_json::to_string(&schemars::schema_for!(seogo::server::GuideReq)).unwrap();
+    for t in guide::TOPICS {
+        assert!(schema.contains(t), "{t}: {schema}");
+    }
+}

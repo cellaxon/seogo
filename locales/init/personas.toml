@@ -186,5 +186,12 @@ memories = true
 
 [resources]
 registry = "resources.jsonl"
-kinds = [{ name = "avatar", mode = "link", owner_types = ["person"] }]
+kinds = [
+  # the one picture that shows a person; a new one archives the one before
+  { name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["person"], single = true, local_only = false },
+  # what new pictures are made after: the face, the whole body
+  { name = "reference", mode = "copy", store = "{_path}/reference/{file}", owner_types = ["person"], local_only = false },
+  # all others. `local_only` says whether they go into git: `seogo guide photos` asks for it
+  { name = "photo", mode = "link", owner_types = ["person"], fields = ["scene"] },
+]
 

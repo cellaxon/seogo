@@ -263,6 +263,55 @@ fn in_folder(ws: &Workspace, protected: &[String], pattern: &str) -> Result<Vec<
     Ok(out)
 }
 
+/// Images of a folder that are not registered.
+pub(crate) struct Waiting {
+    pub folder: String,
+    pub count: usize,
+    pub bytes: u64,
+    /// The names of the first ones.
+    pub first: Vec<String>,
+}
+
+/// The folder that holds the folders of the photos: `media/photos` of
+/// `media/photos/ada/1.webp`, by most of the files.
+pub(crate) fn photo_folder(files: impl Iterator<Item = String>) -> String {
+    let mut n: BTreeMap<String, usize> = BTreeMap::new();
+    for f in files {
+        let mut up = f.rsplitn(3, '/').skip(2);
+        if let Some(dir) = up.next() {
+            *n.entry(dir.to_string()).or_default() += 1;
+        }
+    }
+    n.into_iter().max_by_key(|(_, n)| *n).map_or_else(|| "photos".to_string(), |(dir, _)| dir)
+}
+
+/// What lies in the photo folder and is not registered, for each folder in it.
+pub(crate) fn waiting(ws: &Workspace, s: &Snapshot, rc: &ResourcesConfig, folder: &str) -> Vec<Waiting> {
+    let known = known(s, rc);
+    let mut out: Vec<Waiting> = Vec::new();
+    // no such folder: nothing waits
+    for rel in in_folder(ws, &write::protected_paths(ws, &s.cfg), folder).unwrap_or_default() {
+        if known.contains_key(nfc(&rel).as_ref()) {
+            continue;
+        }
+        let (dir, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
+        if out.last().is_none_or(|w| w.folder != dir) {
+            out.push(Waiting { folder: dir.to_string(), count: 0, bytes: 0, first: Vec::new() });
+        }
+        if let Some(w) = out.last_mut() {
+            w.count += 1;
+            w.bytes += std::fs::metadata(ws.root.join(&rel)).map_or(0, |m| m.len());
+            if w.first.len() < WAITING_NAMED {
+                w.first.push(name.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// How many files of a folder are named: enough to choose one by its number.
+const WAITING_NAMED: usize = 12;
+
 /// A path of a list, as the registry writes it.
 fn relative(root: &Path, path: &str) -> Option<String> {
     let path = path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/");
@@ -468,6 +517,7 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
     let recorded = util::now_rfc3339();
     let (mut ids, mut lines, mut same) = (Vec::new(), Vec::new(), Vec::new());
     let mut first: Vec<&str> = Vec::new();
+    let mut bytes = 0;
     for r in files {
         let rel = r.file.rel.as_str();
         if !not_known(&known, rel, &mut skipped) {
@@ -488,12 +538,13 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
         let id = format!("r-{}", util::ulid());
         lines.push(line(&id, &recorded));
         same.push(line("", ""));
+        bytes += r.bytes;
         ids.push(id);
         if first.len() < NAMED {
             first.push(rel);
         }
     }
-    let n = ids.len();
+    let (n, total) = (ids.len(), bytes);
     let mut v = if n == 0 {
         json!({"ok": true, "changed": [], "note": "nothing to register"})
     } else {
@@ -503,6 +554,9 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
     };
     let written = v["ok"] == true;
     v[if written { "registered" } else { "would_register" }] = json!(n);
+    if n > 0 {
+        v["size"] = json!(util::size_text(total));
+    }
     v["first"] = json!(first);
     v["left"] = json!(left);
     if left > 0 {
