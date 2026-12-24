@@ -690,7 +690,7 @@ value up in `[maps.NAME]`.
 
 Committed with the workspace; holds no secrets and no absolute paths. `seogo doctor` checks a
 PC against it (and never changes anything); `seogo setup` shows the plan and `seogo setup
---apply` carries it out after confirmation. Without this file `doctor` only checks the
+--apply` carries it out after confirmation. `seogo init` writes a first one. Without this file `doctor` only checks the
 workspace.
 
 Trust: the commands in this file (`clients`, `schedule`) come from the repository, so
@@ -717,7 +717,7 @@ recorded steps again.
 | key | type | default | meaning |
 |---|---|---|---|
 | `port` | integer | none | Must equal `[server] port` of `seogo.toml` when set. |
-| `autostart` | bool | `false` | Start the HTTP server at login (Windows Task Scheduler, a task for the current user that needs no administrator rights and opens no console window; an existing task with the name is kept, so a task registered by 0.1.0 has to be removed and registered again to drop its console window; elsewhere `seogo service install` prints the command). |
+| `autostart` | bool | `false` | Start the HTTP server at login, and with `seogo setup --apply` at once when none runs (Windows Task Scheduler, a task for the current user that needs no administrator rights and opens no console window; an existing task with the name is kept, so a task registered by 0.1.0 has to be removed and registered again to drop its console window; elsewhere `seogo service install` prints the command). |
 
 `[[clients]]`: seogo knows no client by name; everything is argv lists (see `adapters/`).
 

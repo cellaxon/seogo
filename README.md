@@ -91,16 +91,19 @@ it (from the running server, or straight from the files) — ideal for a
 session-start hook. A project's room and workspace go in
 [`.seogo/client.toml`](docs/clients/client-toml.md).
 
-**5. Use your own folder** (`seogo init` asks a few questions and writes `seogo.toml`;
-read-only by default)
+**5. Use your own folder** (`seogo init` asks a few questions and writes `seogo.toml` and
+`.seogo/setup.toml`; read-only by default)
 
 ```sh
 cd my-notes
 seogo init
 seogo check                       # loads everything and runs the checks
+seogo setup --apply               # shows what it does on this PC, asks, then does it
 ```
 
-The config says which files are read. `init` writes one of three layouts: `notes` reads
+`seogo setup --apply` creates the tokens, writes seogo's rules for agents into `AGENTS.md` and, on
+Windows, starts the server now and at every login (elsewhere `seogo service install` prints the
+commands). The config says which files are read. `init` writes one of three layouts: `notes` reads
 `notes/**/*.md`, `personas` reads the folders `people/*`, `wiki` reads `wiki/**/*.md`. If your
 files are elsewhere, change `pattern` (for a wiki, `pages`) in `seogo.toml`; `seogo check` warns
 about every type for which it read nothing and says where it looked. A note's id is its file
@@ -109,8 +112,8 @@ become one node without a warning: when you widen `pattern`, change the `id` lin
 source to `id = { from = "path" }`. `init` defines no bundle: take the `[[bundles]]` of
 [examples/team](examples/team/seogo.toml) as a start ([reference](docs/config.md#bundles)).
 
-**6. Tell the agents** — add `[agents]` to `.seogo/setup.toml` and run
-`seogo setup --apply`: the workspace's `AGENTS.md` gets seogo's rules for every
+**6. Tell the agents** — with `[agents]` in `.seogo/setup.toml` (`seogo init` writes it)
+`seogo setup --apply` gives the workspace's `AGENTS.md` seogo's rules for every
 agent (preparing a room, tools and write rights, approvals, server failures,
 memory), and later versions update the sections nobody edited. `seogo doctor`
 flags tool names that changed. See [docs/agents-md.md](docs/agents-md.md).

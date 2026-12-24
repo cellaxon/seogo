@@ -166,7 +166,7 @@ pub fn sha256_file(path: &Path, max: u64) -> Result<(String, u64), String> {
 }
 
 /// How the last line of a text that has one ends.
-fn line_end(text: &[u8]) -> &'static str {
+pub(crate) fn line_end(text: &[u8]) -> &'static str {
     let last = text.iter().rposition(|b| *b == b'\n');
     if last.is_some_and(|i| text[..i].ends_with(b"\r")) { "\r\n" } else { "\n" }
 }

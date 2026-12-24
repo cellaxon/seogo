@@ -537,17 +537,18 @@ fn ensure_some(ws: &Workspace, dry_run: bool, only: Option<&[String]>) -> Result
     let setup = load(&ws.root)?;
     let (ignore, attrs) = blocks(ws, &cfg, setup.as_ref());
     let want = |f: &str| only.is_none_or(|o| o.iter().any(|x| x == f));
+    let wiki = crate::gitfiles::wiki_files(&cfg);
     let mut changed = Vec::new();
     // without setup.toml .gitignore is managed only for a sqlite memory store
     // (its database must not be committed); else it keeps the init line
     if (setup.is_some() || cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite"))
         && want(".gitignore")
-        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", &ignore, dry_run)?
+        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", |t| crate::gitfiles::with_block(t, &ignore), dry_run)?
     {
         changed.push((".gitignore".to_string(), t));
     }
     if want(".gitattributes")
-        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitattributes", &attrs, dry_run)?
+        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitattributes", |t| crate::gitfiles::with_blocks(t, &attrs, &wiki), dry_run)?
     {
         changed.push((".gitattributes".to_string(), t));
     }
@@ -698,6 +699,51 @@ fn autostart(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
         Some((task.check(), vec![task.install()]))
     } else {
         None
+    }
+}
+
+/// Start the server now: the logon task runs only at the next login.
+fn server_action(ws: &Workspace, cfg: &Config, v: &Vars, apply: bool, actions: &mut Vec<Value>) {
+    if autostart(v).is_none() {
+        return;
+    }
+    let on = !matches!(crate::server::running(ws), crate::server::Running::No);
+    let start: Vec<String> = ["schtasks", "/Run", "/TN", &v.task].iter().map(|a| a.to_string()).collect();
+    let detail = if on { "running".to_string() } else { format!("start it now: {}", start.join(" ")) };
+    act(actions, apply, "server", !on, detail, &mut || start_server(ws, cfg, &start, Duration::from_secs(60)));
+}
+
+/// Run `start` and wait until the server of this workspace answers. A program
+/// that already has the port is named instead: the server would end at once.
+pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], wait: Duration) -> Result<String, String> {
+    let port = cfg.server.port;
+    let answers = || {
+        let token = crate::client::read_token(&cfg.server.token_file)?;
+        let r = crate::client::get_with_token(port, &token, &format!("/health/{token}"), Duration::from_millis(300), Duration::from_secs(10));
+        matches!(r, Ok((200, _))).then(|| format!("answers on port {port}"))
+    };
+    if let Some(ok) = answers() {
+        return Ok(ok);
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+        return Err(format!(
+            "port {port} is used by another program (or by seogo for another folder); stop it, or change `port` in seogo.toml and {SETUP_FILE}"
+        ));
+    }
+    run_all(&ws.root, &[start.to_vec()])?;
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if let Some(ok) = answers() {
+            return Ok(ok);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(format!(
+                "started, but nothing answers on port {port} after {} s. A large folder may need longer: look with `seogo status`. If it does not come, `seogo serve --http` in a terminal says why",
+                wait.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
     }
 }
 
@@ -1579,7 +1625,9 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
         );
     }
     if setup.server.autostart && autostart(&v).is_none() {
-        actions.push(json!({"step": "autostart", "status": "manual", "detail": "run the commands from `seogo service install`"}));
+        actions.push(
+            json!({"step": "autostart", "status": "manual", "detail": "run the commands that `seogo service install` prints; they also start the server now"}),
+        );
     }
     // commands: shown in the plan, run only with --apply
     let mut state = load_state(&ws.root);
@@ -1613,6 +1661,10 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     }
     if state_changed {
         save_state(&ws.root, &state)?;
+    }
+    // after the step that registers its task
+    if setup.server.autostart {
+        server_action(ws, &cfg, &v, apply, &mut actions);
     }
     if let Some(sc) = &setup.schedule {
         match sc.runner.as_str() {

@@ -32,9 +32,23 @@ fn init_generates_valid_configs() {
             assert!(cfg.permissions.require_room && cfg.permissions.confirm.contains(&"node_end".to_string()));
         }
         assert_eq!(cfg.schema_version, Some(seogo::config::SCHEMA_VERSION));
+        // `seogo setup` works right after `seogo init`
+        let s = seogo::setup::load(d.path()).unwrap().expect("init writes .seogo/setup.toml");
+        assert!(s.server.autostart && s.server.port == Some(47999) && s.agents.is_some());
+        assert_eq!(s.rooms, cfg.permissions.rooms.iter().map(|r| r.room.clone()).collect::<Vec<_>>(), "each room that writes gets a token");
         assert!(std::fs::read_to_string(d.path().join(".gitignore")).unwrap().contains("/.seogo/local/"), "per-PC state is ignored");
         assert!(server::init_with(d.path(), &mut std::io::Cursor::new(Vec::new()), &mut Vec::new()).is_err(), "never overwrites");
     }
+}
+
+/// A setup.toml that is already there (a folder taken over from another PC) is kept.
+#[test]
+fn init_keeps_a_setup_file() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join(".seogo")).unwrap();
+    std::fs::write(d.path().join(".seogo/setup.toml"), "schema_version = 1\n").unwrap();
+    server::init_with(d.path(), &mut std::io::Cursor::new(Vec::new()), &mut Vec::new()).unwrap();
+    assert_eq!(std::fs::read_to_string(d.path().join(".seogo/setup.toml")).unwrap(), "schema_version = 1\n");
 }
 
 #[test]
