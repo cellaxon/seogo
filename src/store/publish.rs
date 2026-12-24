@@ -62,6 +62,25 @@ pub(crate) type Prepared = (Arc<Snapshot>, Arc<Snapshot>);
 thread_local! {
     /// Set while a write tool runs: its snapshots are always checked.
     static FRESH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while a read tool of a server runs.
+    static GOING_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` for a reader: while the workspace cannot be loaded it gets what was
+/// loaded before. Not inside [`fresh`], and never for a write.
+pub(crate) fn going_on<T>(f: impl FnOnce() -> T) -> T {
+    struct Back(bool);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            GOING_ON.with(|x| x.set(self.0));
+        }
+    }
+    let _back = Back(GOING_ON.with(|x| x.replace(true)));
+    f()
+}
+
+pub(super) fn goes_on() -> bool {
+    GOING_ON.with(|x| x.get()) && !FRESH.with(|x| x.get())
 }
 
 /// Run `f` with snapshots that are checked against the files first, even
@@ -87,6 +106,27 @@ impl Workspace {
         if let Some(s) = crate::accept::base() {
             return Ok(s);
         }
+        let r = self.checked();
+        match &r {
+            Err(_) if goes_on() => self.shown().map_or(r, Ok),
+            _ => r,
+        }
+    }
+
+    /// What reads see: the loaded snapshot, or while there is only an error the
+    /// last good one.
+    pub(crate) fn shown(&self) -> Option<Arc<Snapshot>> {
+        self.loaded().and_then(Result::ok).or_else(|| lock(&self.good).clone())
+    }
+
+    /// Why reads get an older state than the files have, when they cannot be
+    /// loaded as they are now.
+    pub(crate) fn trouble(&self) -> Option<String> {
+        let settings = || self.read_config().err();
+        self.loaded().and_then(Result::err).or_else(settings).map(|e| e.trim_start_matches(super::UNREADABLE).to_string())
+    }
+
+    fn checked(&self) -> Result<Arc<Snapshot>, String> {
         self.show_accepted();
         if !FRESH.with(|f| f.get())
             && self.watch.get().is_some_and(|w| w.active())
@@ -296,7 +336,15 @@ impl Workspace {
                 from = upto;
             }
             if publishing.is_some() {
+                r = r.map_err(super::unreadable);
+                // a reader finds one of the two at any moment
+                if r.is_err() {
+                    self.keep_good(from);
+                }
                 *lock(&self.cache) = Some((sig, r.clone()));
+                if r.is_ok() {
+                    *lock(&self.good) = None;
+                }
                 let mut own = lock(&self.own);
                 own.published = from;
                 own.reload_from = None;
@@ -307,6 +355,25 @@ impl Workspace {
         r
     }
 
+    /// Before a failed reload is put in place that read the writes up to number
+    /// `from`: keep the snapshot that is shown, with those writes.
+    fn keep_good(&self, from: u64) {
+        let good = self.shown().map(|s| {
+            let (files, memories) = {
+                let own = lock(&self.own);
+                let new = || own.between(own.published, from);
+                let files: Vec<String> = new().flat_map(|w| w.files.iter().map(|(p, _)| p).chain(&w.accepted)).cloned().collect();
+                (files, new().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
+            };
+            if files.is_empty() && memories.is_empty() {
+                return s;
+            }
+            let files = files.into_iter().filter_map(|p| Some((self.root.join(&p), self.read_file(&p).ok()?))).collect();
+            self.view(&s, &s.cfg, files, &memories).unwrap_or(s)
+        });
+        *lock(&self.good) = good;
+    }
+
     /// A file as it is now. One that cannot be read (another program has it open)
     /// is not gone: it is what this process wrote (`known`), or what the snapshot
     /// in place has of it. None: nobody knows, so the reload counts.
@@ -315,7 +382,7 @@ impl Workspace {
             // the next check reads everything again
             self.self_dirty.store(true, Ordering::SeqCst);
             known.cloned().or_else(|| {
-                let shown = self.loaded()?.ok()?;
+                let shown = self.shown()?;
                 Some(Some(shown.inputs.text(&self.root.join(rel))?.as_bytes().to_vec()))
             })
         })
@@ -352,7 +419,7 @@ impl Workspace {
             _ => self.refresh()?.0?,
         };
         let cfg = self.config()?;
-        let base = if Arc::ptr_eq(&cfg, &loaded.cfg) { loaded.clone() } else { self.view(&loaded, &cfg, Changes::new(), &[])? };
+        let base = if Arc::ptr_eq(&cfg, &loaded.cfg) { loaded.clone() } else { self.view(&loaded, &cfg, Changes::new(), &[]).map_err(super::unreadable)? };
         Ok((loaded, base))
     }
 
@@ -477,6 +544,19 @@ impl Workspace {
         }
         let Some((sig, now)) = lock(&self.cache).clone() else { return };
         let alone = memories.is_empty() && lock(&self.own).published + 1 == upto;
+        if now.is_err()
+            && let Some(s) = lock(&self.good).clone()
+            && let Ok(s) = self.view(&s, &s.cfg, files.clone(), &memories)
+        {
+            // reads go on with the last good one: it has this write too
+            *lock(&self.good) = Some(s);
+            if prepared.is_none() {
+                let mut own = lock(&self.own);
+                own.published = upto;
+                own.trim();
+                return;
+            }
+        }
         let new = match (now, prepared) {
             (Ok(s), Some((from, new))) if alone && Arc::ptr_eq(&s, &from) => Ok(new),
             (Ok(s), prepared) => self.view(&s, &s.cfg, files, &memories).or_else(|e| prepared.map(|p| p.1).ok_or(e)),
@@ -485,6 +565,7 @@ impl Workspace {
         };
         if let Ok(s) = new {
             *lock(&self.cache) = Some((sig, Ok(s)));
+            *lock(&self.good) = None;
             let mut own = lock(&self.own);
             own.published = upto;
             own.trim();
@@ -498,7 +579,7 @@ impl Workspace {
         let waiting = lock(&self.waiting).clone();
         if waiting.derived().any(|p| p == rel) {
             // made from all the others: it is what the loaded graph says
-            let s = crate::accept::base().or_else(|| self.loaded().and_then(Result::ok));
+            let s = crate::accept::base().or_else(|| self.shown());
             if let Some(t) = s.and_then(|s| s.inputs.text(&self.root.join(rel))) {
                 // with the line ends it will have
                 return Ok(Some(crate::txn::as_text(crate::txn::Plan::read(&self.root, rel)?, &t)));
@@ -699,7 +780,7 @@ impl Workspace {
     pub fn let_go(&self, idle: Duration) -> usize {
         let last = lock(&self.inputs).clone();
         // a write made in memory may be ahead of the last load
-        let shown = self.loaded().and_then(Result::ok).map(|s| s.inputs.clone());
+        let shown = self.shown().map(|s| s.inputs.clone());
         last.let_go(idle) + shown.map_or(0, |i| i.let_go(idle))
     }
 

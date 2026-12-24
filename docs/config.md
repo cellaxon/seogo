@@ -1245,6 +1245,11 @@ Now:
   `"snapshot_stale": true`, `"pending_changes"` (paths seen; some may turn out to change nothing)
   and `"snapshot_loaded_at"`; a text answer (a bundle) ends with
   `<!-- seogo: snapshot_stale pending_changes=N snapshot_loaded_at=... -->`.
+- **Reads go on when the files cannot be loaded.** A file that `seogo.toml` names is not there, `seogo.toml` itself is missing or
+  has a mistake: a server that had loaded the workspace before answers reads from that, with the writes it answered since, and
+  every such answer has `"snapshot_stale": true` and `"snapshot_error"`, which names the file and where it is named (a text has `snapshot_error=...` in
+  its last line). Writes and `workspace_check` are refused with the code `unreadable` until it is put right; the next change of
+  the file or of `seogo.toml` loads the workspace again. A file that is away for a moment, because somebody puts a new one in its place, is looked for again for half a second first.
 - **A lookup that finds nothing looks again.** `not_found` while changes wait may only mean that
   the file is new. The server then applies the waiting changes at once (reason `lookup` in the
   call log), waits for them at most 5 s and repeats the lookup. If they still wait after that, the

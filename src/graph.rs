@@ -599,7 +599,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             SourceDef::Records { path, key, pointer, filter } => {
                 let rf = Filter::parse(filter.as_ref())?;
                 let full = root.join(path);
-                let text = read_text(&full)?;
+                let text = read_text(&full).map_err(|e| no_file(t, path, &full, e))?;
                 let records: Vec<Value> = if path.ends_with(".jsonl") {
                     text.lines()
                         .filter(|l| !l.trim().is_empty())
@@ -637,7 +637,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             }
             SourceDef::Sections { path, levels, .. } => {
                 let full = root.join(path);
-                let text = read_text(&full)?;
+                let text = read_text(&full).map_err(|e| no_file(t, path, &full, e))?;
                 let mut secs = Vec::new();
                 for (raw, level, body, line) in split_sections(&text, levels) {
                     // `## Title {#anchor}`: the anchor is a stable id that survives
@@ -698,7 +698,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                 }
             }
             SourceDef::Events(ev) => {
-                let (records, problems) = replay(cfg, root, ev)?;
+                let (records, problems) = replay(cfg, root, ev).map_err(|e| no_file(t, &ev.path, &root.join(&ev.path), e))?;
                 g.load_errors.extend(problems);
                 for (k, fields) in records {
                     upsert(g, &t.name, k, fields, Vec::new());
@@ -927,6 +927,18 @@ pub fn split_sections(text: &str, levels: &[usize]) -> Vec<(String, usize, Strin
         out.push((h, l, body.join("\n") + "\n", at));
     }
     out
+}
+
+/// In the error about a file that is not there.
+pub(crate) const NO_FILE: &str = "there is no such file";
+
+/// The error of reading a file that a source names. When it is not there, that
+/// is a matter of the settings, and the error says of which.
+fn no_file(t: &TypeDef, path: &str, full: &Path, e: String) -> String {
+    if crate::inputs::expired() || crate::inputs::is_file(full) {
+        return e;
+    }
+    format!("{path}: {NO_FILE}. seogo.toml names it in the sources of type {}: make the file, or correct seogo.toml", t.name)
 }
 
 /// Replayed records: (key, fields) in first-seen order.

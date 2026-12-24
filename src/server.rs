@@ -9,7 +9,7 @@
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::starter::{self, Starter};
-use crate::store::Workspace;
+use crate::store::{Workspace, going_on};
 use crate::{catalog, files, pictures, resources, tools, wiki, write};
 use rmcp::{
     ServerHandler,
@@ -710,7 +710,12 @@ fn ok(v: Value) -> Result<String, String> {
 pub fn error_json(message: &str) -> String {
     let m = message.to_lowercase();
     let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
-    let (code, hint) = if message.starts_with(crate::accept::NOT_ACCEPTED) {
+    let (code, hint) = if message.starts_with(crate::store::UNREADABLE) {
+        (
+            "unreadable",
+            "nothing is wrong with the request, and it wrote nothing: put right what the message names, or wait when somebody is changing it, then ask again",
+        )
+    } else if message.starts_with(crate::accept::NOT_ACCEPTED) {
         ("not_accepted", "this try writes nothing, now or later: send the same request again, with the same request_id")
     } else if message.starts_with("cannot undo") {
         if message.contains(crate::undo::AGAIN) {
@@ -1059,7 +1064,7 @@ impl Seogo {
     }
 
     fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
-        let cfg = self.ws.config()?;
+        let cfg = self.ws.config().map_err(crate::store::unreadable)?;
         perms::authorize(
             &cfg,
             &perms::Request { group, node_type, room: who.room.as_deref(), room_token: who.room_token.as_deref(), actor: who.actor.as_deref(), write },
@@ -1773,7 +1778,7 @@ const LOOKUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// When the loaded snapshot was read.
 fn loaded_at(ws: &Workspace) -> String {
-    ws.loaded().and_then(|r| r.ok()).map(|s| s.loaded_at.clone()).unwrap_or_default()
+    ws.shown().map(|s| s.loaded_at.clone()).unwrap_or_default()
 }
 
 /// After a lookup that found nothing in the snapshot loaded at `before`:
@@ -1796,6 +1801,12 @@ fn is_not_found_result(res: &rmcp::model::CallToolResult) -> bool {
     res.is_error == Some(true) && res.content.first().and_then(|c| c.as_text()).is_some_and(|t| crate::calllog::error_of(&t.text).0 == "not_found")
 }
 
+/// A text of an older state, with the line that says so.
+fn stale_text(text: &str, waiting: usize, loaded_at: &str, why: Option<&String>) -> String {
+    let why = why.map(|w| format!(" snapshot_error={}", w.replace("--", "- -").replace(['\n', '\r'], " "))).unwrap_or_default();
+    format!("{}\n<!-- seogo: snapshot_stale pending_changes={waiting} snapshot_loaded_at={loaded_at}{why} -->\n", text.trim_end())
+}
+
 fn stale_hint(waiting: usize) -> String {
     format!(
         "{waiting} file change(s) are not loaded yet, so it may exist: retry in a moment, or run `seogo get` or `seogo bundle ... --direct`, which read the files"
@@ -1811,12 +1822,12 @@ impl Seogo {
     /// may change nothing) and `snapshot_loaded_at` in a JSON object, or a
     /// last `<!-- seogo: snapshot_stale ... -->` line in text. So does a
     /// `not_found` error, with a hint to retry; other errors do not depend on
-    /// the files and stay as they are.
-    fn mark_stale(&self, mut res: rmcp::model::CallToolResult) -> rmcp::model::CallToolResult {
-        let Some(w) = self.ws.watcher().filter(|w| w.active()) else { return res };
-        let n = w.pending();
+    /// the files and stay as they are. `snapshot_error` says why, when the files
+    /// cannot be loaded as they are now.
+    fn mark_stale(&self, mut res: rmcp::model::CallToolResult, why: Option<&String>) -> rmcp::model::CallToolResult {
+        let n = self.ws.watcher().filter(|w| w.active()).map_or(0, |w| w.pending());
         let failed = res.is_error == Some(true);
-        if n == 0 || (failed && !is_not_found_result(&res)) || res.content.len() != 1 {
+        if (n == 0 && why.is_none()) || (failed && !is_not_found_result(&res)) || res.content.len() != 1 {
             return res;
         }
         let Some(t) = res.content[0].as_text() else { return res };
@@ -1824,14 +1835,17 @@ impl Seogo {
         let text = match serde_json::from_str::<Value>(&t.text) {
             Ok(Value::Object(mut o)) => {
                 if failed && let Some(e) = o.get_mut("error") {
-                    e["hint"] = json!(stale_hint(n));
+                    e["hint"] = json!(why.map_or_else(|| stale_hint(n), |w| format!("it may exist: the files cannot be loaded as they are now ({w})")));
+                }
+                if let Some(w) = why {
+                    o.insert("snapshot_error".into(), json!(w));
                 }
                 o.insert("snapshot_stale".into(), json!(true));
                 o.insert("pending_changes".into(), json!(n));
                 o.insert("snapshot_loaded_at".into(), json!(loaded_at));
                 Value::Object(o).to_string()
             }
-            _ => format!("{}\n<!-- seogo: snapshot_stale pending_changes={n} snapshot_loaded_at={loaded_at} -->\n", t.text.trim_end()),
+            _ => stale_text(&t.text, n, &loaded_at, why),
         };
         res.content = vec![rmcp::model::ContentBlock::text(text)];
         res
@@ -1981,14 +1995,15 @@ impl Seogo {
         // background work (applying outside changes) waits while calls run
         let _busy = self.ws.scheduler().call_guard();
         let name = request.name.to_string();
-        let bound_role = self.bound_role(&context.extensions);
-        if self.tool_router.get(&name).is_none() || !self.visible(&name, bound_role.as_deref()) {
+        // (what may be written is asked again with the settings as they are)
+        let bound_role = going_on(|| self.bound_role(&context.extensions));
+        if self.tool_router.get(&name).is_none() || !going_on(|| self.visible(&name, bound_role.as_deref())) {
             // an unknown tool is a protocol error; the structured error rides in `data`
             let msg = format!("tool {name} is not available here (not configured, or not allowed for this connection)");
             let data = serde_json::from_str::<Value>(&error_json(&msg)).ok();
             return Err(rmcp::ErrorData::invalid_params(msg, data));
         }
-        let bound = match self.bound_identity(&context.extensions) {
+        let bound = match going_on(|| self.bound_identity(&context.extensions)) {
             Ok(b) => b,
             Err(e) => return Ok(tool_error(&e)),
         };
@@ -2021,6 +2036,9 @@ impl Seogo {
             g.may_repeat(request.arguments.as_ref().is_some_and(|a| a.get("request_id").is_some_and(|id| !id.is_null())));
         }
         let worker_gate = gate.clone();
+        // why the answer is of an older state, asked where files may be read
+        let trouble = Arc::new(std::sync::OnceLock::new());
+        let told = trouble.clone();
         let mut worker = tokio::task::spawn_blocking(move || {
             let waited = queued.elapsed();
             if phases.is_some() {
@@ -2037,17 +2055,20 @@ impl Seogo {
             let again = (read_only && !on_disk).then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
             let r = match worker_gate {
                 Some(g) => crate::accept::within(g, || this.write_once(request, context, &handle)),
-                None => handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context))),
+                None => going_on(|| handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context)))),
             };
             // "not found" while changes wait may only mean the file is new:
             // apply them first (bounded), then look again
             let r = match again {
                 Some((request, context, before)) if r.as_ref().is_ok_and(is_not_found) && changed_since(&this.ws, &before) => {
-                    handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context)))
+                    going_on(|| handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context))))
                 }
                 _ => r,
             };
             READ_WHO.with(|w| *w.borrow_mut() = None);
+            if !on_disk && let Some(why) = this.ws.trouble().filter(|_| this.ws.shown().is_some()) {
+                let _ = told.set(why);
+            }
             if let Some(slot) = phases {
                 let mut steps = crate::calllog::finish();
                 steps["wait.thread"] = json!({"ms": (waited.as_secs_f64() * 10_000.0).round() / 10.0, "n": 1});
@@ -2086,7 +2107,7 @@ impl Seogo {
                 Ok(tool_error(&format!("invalid arguments: {}", text.trim_start_matches("failed to deserialize parameters:").trim())))
             }
             Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if !on_disk && (read_only || is_not_found_result(&res)) => {
-                Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res)))
+                Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res, trouble.get())))
             }
             Ok(r) => r,
             Err(e) if e.is_panic() => {
@@ -2619,7 +2640,8 @@ fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>
     let (Some(name), Some(target)) = (q.get("name"), q.get("target")) else {
         return (StatusCode::BAD_REQUEST, "name and target are required".into());
     };
-    let render = || tools::bundle(ws, name, target, &csv(q.get("people")), &csv(q.get("include")));
+    let render = || going_on(|| tools::bundle(ws, name, target, &csv(q.get("people")), &csv(q.get("include"))));
+    let waiting = || ws.watcher().filter(|w| w.active()).map_or(0, |w| w.pending());
     let before = loaded_at(ws);
     let mut r = render();
     // as in `run_tool`: a new room's file may be among the waiting changes
@@ -2627,8 +2649,11 @@ fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>
         r = render();
     }
     match r {
-        Ok(t) => (StatusCode::OK, t),
-        Err(e) => match ws.watcher().filter(|w| w.active()).map_or(0, |w| w.pending()) {
+        Ok(t) => match ws.trouble() {
+            Some(why) => (StatusCode::OK, stale_text(&t, waiting(), &loaded_at(ws), Some(&why))),
+            None => (StatusCode::OK, t),
+        },
+        Err(e) => match waiting() {
             0 => (StatusCode::UNPROCESSABLE_ENTITY, e),
             n => (StatusCode::UNPROCESSABLE_ENTITY, format!("{e} ({})", stale_hint(n))),
         },
