@@ -151,7 +151,7 @@ fn the_topics_fit_a_new_folder() {
     for lang in guide::languages() {
         let root = d.path().join(lang);
         std::fs::create_dir(&root).unwrap();
-        let o = seogo::server::InitOptions { lang: some(lang), ..clone(&o) };
+        let o = seogo::server::InitOptions { lang: some(lang), ..o.clone() };
         seogo::server::init_options(&root, &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
         let ws = seogo::store::Workspace::open(&root, None).unwrap();
         let name = seogo::starter::Starter::new(lang).unwrap().name().to_string();
@@ -171,10 +171,6 @@ fn the_topics_fit_a_new_folder() {
         }
         assert!(guide(&ws, None, Some(lang)).unwrap().contains(&format!("{name} (0001)")));
     }
-}
-
-fn clone(o: &seogo::server::InitOptions) -> seogo::server::InitOptions {
-    seogo::server::InitOptions { preset: o.preset.clone(), starter: o.starter.clone(), access: o.access.clone(), port: o.port.clone(), ..Default::default() }
 }
 
 /// The help is the same whoever keeps the folder: no text knows the first person.

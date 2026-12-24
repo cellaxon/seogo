@@ -1076,7 +1076,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "How to set this workspace up with the user, step by step: what comes next, or how to add a person or a room, connect agents, commit every day. Call it when the user asks for help with setup. Changes nothing.",
+        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as people, rooms, rules, memory, the keeper, connecting agents, committing. Call it when the user asks what seogo is, or wants to set up or change something. Changes nothing.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {
