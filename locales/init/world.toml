@@ -1,0 +1,15 @@
+# ---------------------------------------------------------------- the world
+
+# The background everybody shares: the world these people live in, and the user. Each line of
+# `records` is one part of it; for another one add a line here and its id to the text in
+# rules/world. What is known about each part is in its memories.
+[[types]]
+name = "world"
+label = "{name}"
+[[types.sources]]
+kind = "inline"
+records = [
+  { id = "world", name = @NAME@ },
+  { id = "user", name = @USER@ },
+]
+

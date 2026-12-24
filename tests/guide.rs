@@ -8,6 +8,10 @@ fn en(fx: &common::Fx, topic: Option<&str>) -> String {
     guide(&fx.ws, topic, Some("en")).unwrap()
 }
 
+fn en_of(ws: &seogo::store::Workspace, topic: &str) -> String {
+    guide(ws, Some(topic), Some("en")).unwrap()
+}
+
 /// The `{names}` of each part of a text.
 fn placeholders(text: &str) -> Vec<BTreeSet<String>> {
     let re = regex::Regex::new(r"\{([a-z]+)\}").unwrap();
@@ -23,19 +27,27 @@ fn every_language_has_the_same_parts() {
     }
     assert_eq!(en, guide::parts("ko"));
     assert_eq!(placeholders(include_str!("../locales/guide.en.md")), placeholders(include_str!("../locales/guide.ko.md")));
+    // whatever else stands in braces would be taken out of the text without a word
+    let odd = regex::Regex::new(r"\{[^a-z}][^}]*\}|\{[a-z]*[^a-z}][^}]*\}").unwrap();
+    for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md")] {
+        assert!(odd.find(text).is_none(), "{:?}", odd.find(text));
+    }
 }
 
 #[test]
 fn one_thing_comes_next() {
-    assert_eq!(next(true, true, Some(0), Some(0), false), Some("check"));
-    assert_eq!(next(false, true, Some(0), Some(0), false), Some("connect"));
+    assert_eq!(next(true, true, false, Some(0), Some(0), false), Some("check"));
+    assert_eq!(next(false, true, false, Some(0), Some(0), false), Some("connect"));
+    // then what a room still offers, whoever is there already
+    assert_eq!(next(false, true, true, Some(1), Some(1), false), Some("connect"));
+    assert_eq!(next(false, false, true, Some(3), Some(1), true), Some("interview"));
     // the one person is the one seogo came with
-    assert_eq!(next(false, false, Some(1), Some(1), false), Some("person"));
-    assert_eq!(next(false, false, Some(2), Some(0), false), Some("room"));
-    assert_eq!(next(false, false, Some(2), Some(1), false), Some("nightly"));
-    assert_eq!(next(false, false, Some(2), Some(1), true), None);
+    assert_eq!(next(false, false, false, Some(1), Some(1), false), Some("person"));
+    assert_eq!(next(false, false, false, Some(2), Some(0), false), Some("room"));
+    assert_eq!(next(false, false, false, Some(2), Some(1), false), Some("nightly"));
+    assert_eq!(next(false, false, false, Some(2), Some(1), true), None);
     // a workspace of notes has neither people nor rooms
-    assert_eq!(next(false, false, None, None, true), None);
+    assert_eq!(next(false, false, false, None, None, true), None);
 }
 
 #[test]
@@ -161,7 +173,19 @@ fn the_topics_fit_a_new_folder() {
             ("where", vec!["`people.jsonl`, `people/[0-9]*-*`", "`rules/*`", "`memories`", "`seogo.toml`"]),
             ("members", vec!["`rooms`", "`lists`", "`first`"]),
             ("rules", vec!["`common`", "`records`, `talk`, `work`", "`RULE.md`", "`rules`"]),
-            ("memory", vec!["`memory_add`"]),
+            ("memory", vec!["`memory_add`", "docs/config.md#a-world"]),
+            (
+                "interview",
+                vec![
+                    r#"`node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`"#,
+                    "`request_id`",
+                    "`node_update`",
+                    "`invent`",
+                    "`ROOM.md`",
+                    "\n5. **",
+                ],
+            ),
+            ("world", vec!["`node_update`", "`RULE.md`", "(id=\"world\"", "id=\"user\"", "\n5. **"]),
             ("personal", vec!["`personal`", "`invent`", "`ask`", "`unknown`", "tag=\"personal\"", "`RULE.md`", "\n## "]),
             ("care", vec!["`push_plan`"]),
             ("keeper", vec![name.as_str(), "`workspace_keeper`"]),
@@ -174,6 +198,9 @@ fn the_topics_fit_a_new_folder() {
             }
         }
         assert!(guide(&ws, None, Some(lang)).unwrap().contains(&format!("{name} (0001)")));
+        // who is there already is named, so nobody is suggested a second time
+        let text = guide(&ws, Some("interview"), Some(lang)).unwrap();
+        assert!(text.split_once("; room ").is_some_and(|(before, _)| before.ends_with(&name)), "{lang}: {text}");
     }
 }
 
@@ -200,26 +227,75 @@ fn the_topics_fit_what_may_be_written() {
             seogo::server::init_options(&root, &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
             let ws = seogo::store::Workspace::open(&root, None).unwrap();
             let text = |topic: &str| guide(&ws, Some(topic), Some(lang)).unwrap();
-            for topic in ["person", "room", "members", "rules", "keeper", "memory", "personal"] {
+            for topic in ["person", "room", "members", "rules", "keeper", "memory", "personal", "interview", "world"] {
                 let (text, what) = (text(topic), format!("{lang} {access} {rooms:?} {topic}"));
-                let memory = matches!(topic, "memory" | "personal");
+                let memory = matches!(topic, "memory" | "personal" | "interview" | "world");
                 for tool in ["`node_update`", "`node_suspend`", "`node_end`", "`node_restore`"] {
                     assert!(access == "full" || !text.contains(tool), "{what} {tool}: {text}");
                 }
                 assert!(access != "read-only" || !text.contains("`memory_") && !text.contains("memory_add("), "{what}: {text}");
                 assert_eq!(text.contains("`room_token`"), rooms.is_some(), "{what}: {text}");
                 assert!(!memory || access == "read-only" || text.contains("memory_add"), "{what}: {text}");
+                if topic == "interview" && access == "memory" {
+                    // only what becomes a memory is asked and written
+                    assert!(
+                        text.contains("\n2. ") && !text.contains("`invent`") && !text.contains("node_create") && !text.contains("`ROOM.md`"),
+                        "{what}: {text}"
+                    );
+                    assert!(text.contains("`rules/*`") && text.contains("memory_forget"), "{what}: {text}");
+                }
                 assert!(!text.contains('{') || memory, "{what}: a place that was not filled in: {text}");
             }
+            // rights and tokens go by the name of a room
+            assert_eq!(text("room").contains("`[[permissions.rooms]]`"), rooms.is_some(), "{}", text("room"));
             if access == "read-only" {
                 for (topic, part) in
                     [("person", "`leave`"), ("person", "`people.jsonl`"), ("room", "`close`"), ("rules", "`rooms.jsonl`"), ("rules", "`rules/*`")]
                 {
                     assert!(text(topic).contains(part), "{lang} {topic} {part}: {}", text(topic));
                 }
+                // the way back, and the time that puts a line after those of the same day
+                for (topic, part) in [("person", "`resume`"), ("person", "`return`"), ("person", "`recorded`"), ("room", "`reopen`"), ("room", "`recorded`")] {
+                    assert!(text(topic).contains(part), "{lang} {topic} {part}: {}", text(topic));
+                }
                 assert!(!text("personal").contains("`invent`:") && text("personal").contains("`unknown`:"));
             }
         }
+    }
+}
+
+/// Where rules are sections of a file, a new one is found only by an id in its heading.
+#[test]
+fn a_rule_that_is_a_section_gets_an_id() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let kept = include_str!("../examples/team/RULES.md");
+    std::fs::write(d.path().join("seogo.toml"), include_str!("../examples/team/seogo.toml")).unwrap();
+    std::fs::write(d.path().join("RULES.md"), kept).unwrap();
+    std::fs::write(d.path().join("people.jsonl"), include_str!("../examples/team/people.jsonl")).unwrap();
+    std::fs::write(d.path().join("resources.jsonl"), "").unwrap();
+    let ws = seogo::store::Workspace::open(d.path(), None).unwrap();
+    for lang in guide::languages() {
+        let text = |topic: &str| guide(&ws, Some(topic), Some(lang)).unwrap();
+        assert!(text("personal").contains("`{#personal}`"), "{}", text("personal"));
+        assert!(text("rules").contains("`{#<id>}`"), "{}", text("rules"));
+    }
+    std::fs::write(d.path().join("RULES.md"), format!("{kept}\n## Personal details {{#personal}}\n\nAsk.\n")).unwrap();
+    let ws = seogo::store::Workspace::open(d.path(), None).unwrap();
+    assert!(!en_of(&ws, "personal").contains("no such rule yet"), "{}", en_of(&ws, "personal"));
+}
+
+/// A folder that was there before: the samples are shown, and where a world
+/// has no place yet the topics send to the document and not to a tool.
+#[test]
+fn a_folder_without_a_world_gets_the_samples() {
+    let fx = common::fixture();
+    for topic in ["world", "interview"] {
+        let text = en(&fx, Some(topic));
+        for w in seogo::starter::worlds("en").unwrap() {
+            assert!(text.contains(&w.name) && w.people.iter().all(|p| text.contains(&p.name)), "{topic} {}: {text}", w.id);
+        }
+        assert!(text.contains("docs/config.md#a-world") && !text.contains("(id=\"world\""), "{topic}: {text}");
     }
 }
 
