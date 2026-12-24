@@ -386,6 +386,13 @@ pub(crate) fn takes(cfg: &Config, path: &str) -> bool {
     globs.is_empty() || globs.iter().filter_map(|p| util::glob_regex(p).ok()).any(|g| g.is_match(path))
 }
 
+/// Whether a file that seogo wrote belongs into its commits: `[commit] paths`
+/// has it, or it is the config. Of that seogo writes only who the keeper is
+/// ([`crate::keeper`]), and left out it would stop every sync.
+fn commits(ws: &Workspace, cfg: &Config, path: &str) -> bool {
+    takes(cfg, path) || ws.config_path.strip_prefix(&ws.root).is_ok_and(|r| r.to_string_lossy().replace('\\', "/") == path)
+}
+
 fn commit_state_path(root: &Path) -> std::path::PathBuf {
     txn::local_dir(root).join("commit-state.json")
 }
@@ -625,8 +632,7 @@ pub(crate) fn uncommitted(ws: &Workspace) -> Result<Uncommitted, String> {
         None
     };
     let noted = since.files;
-    let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
-    let candidates: Vec<String> = noted.keys().filter(|p| globs.is_empty() || globs.iter().any(|g| g.is_match(p))).cloned().collect();
+    let candidates: Vec<String> = noted.keys().filter(|p| commits(ws, &cfg, p)).cloned().collect();
     let changed = git_changed(&ws.root, &candidates)?;
     let mut out: std::collections::BTreeMap<String, Option<String>> =
         noted.into_iter().filter(|(p, _)| changed.contains(p)).map(|(p, n)| (p, n.first)).collect();
@@ -655,8 +661,9 @@ struct Chosen {
 
 /// Of the files seogo wrote (`latest`), those that git has as changed, that
 /// still say what seogo wrote, and that hold nothing of someone else.
-fn choose(root: &Path, globs: &[regex::Regex], in_git: bool, latest: &std::collections::BTreeMap<String, Noted>) -> Result<Chosen, String> {
-    let candidates: Vec<String> = latest.keys().filter(|p| globs.is_empty() || globs.iter().any(|g| g.is_match(p))).cloned().collect();
+fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections::BTreeMap<String, Noted>) -> Result<Chosen, String> {
+    let root = &*ws.root;
+    let candidates: Vec<String> = latest.keys().filter(|p| commits(ws, cfg, p)).cloned().collect();
     let changed = if in_git { git_changed(root, &candidates)? } else { Default::default() };
     let mut include = Vec::new();
     let mut skipped = Vec::new();
@@ -807,7 +814,6 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     let mut notes: Vec<String> = recovered.iter().map(|r| format!("recovered an interrupted write: {r}")).collect();
     notes.extend(waiting);
     notes.extend(since.notes.iter().cloned());
-    let globs: Vec<regex::Regex> = cfg.commit.paths.iter().filter_map(|p| util::glob_regex(p).ok()).collect();
     let mut summary: Vec<String> = new
         .iter()
         .map(|e| {
@@ -830,7 +836,12 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
             return Ok(json!({"ok": false, "dry_run": dry_run, "error": error, "memory_export": {"error": e}}));
         }
     };
-    let Chosen { mut include, mut skipped, pending } = choose(&ws.root, &globs, in_git, latest)?;
+    let Chosen { mut include, mut skipped, pending } = choose(ws, cfg, in_git, latest)?;
+    let own = include
+        .iter()
+        .map(|(p, _)| p)
+        .find(|p| !takes(cfg, p))
+        .map(|p| format!("{p} is committed although [commit] paths does not list it: {} changed who keeps this workspace", crate::keeper::TOOL));
     // the exported entry files: compared with the store, not the audit log
     skipped.extend(memory.skipped);
     if !memory.files.is_empty() {
@@ -848,6 +859,9 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     let mut report = json!({"ok": true, "dry_run": dry_run, "files": include_paths, "skipped": skipped, "message": msg, "pushed": false});
     if !notes.is_empty() {
         report["notes"] = json!(notes);
+    }
+    if let Some(note) = own {
+        report["auto_included"] = json!(note);
     }
     if let Some(m) = memory.report {
         report["memory_export"] = m;

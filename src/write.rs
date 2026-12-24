@@ -104,6 +104,13 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     if !moved.is_empty() {
         return Err(accept::changed(moved));
     }
+    if let Some(i) = plan.leaving.as_ref().and_then(|(ty, id)| base.graph.node(ty, id))
+        && let Some(keeper) = crate::keeper::on_disk(ws)
+    {
+        let mut cfg = (*base.cfg).clone();
+        cfg.persona.keeper = keeper;
+        not_the_keeper(&cfg, &base.graph, i)?;
+    }
     let after = crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
         .map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
     Ok((loaded, after))
@@ -542,6 +549,7 @@ fn lifecycle_once(
             };
             if which == "end" {
                 not_the_keeper(cfg, &s.graph, i)?;
+                plan.leaving = Some((n.ty.clone(), n.id.clone()));
             }
             check_event_fields(ev, w, &fields)?;
             lists = list_changes(w, n, &fields);
@@ -673,6 +681,7 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
                 return Err(format!("{} nodes come from an event log and are never purged; archive them instead", n.ty));
             }
             let mut plan = Plan::default();
+            plan.leaving = Some((n.ty.clone(), n.id.clone()));
             for d in &n.docs {
                 if !d.path.is_empty() {
                     plan.put(&ws.root, &d.path, None)?;
