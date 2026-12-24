@@ -537,17 +537,18 @@ fn ensure_some(ws: &Workspace, dry_run: bool, only: Option<&[String]>) -> Result
     let setup = load(&ws.root)?;
     let (ignore, attrs) = blocks(ws, &cfg, setup.as_ref());
     let want = |f: &str| only.is_none_or(|o| o.iter().any(|x| x == f));
+    let wiki = crate::gitfiles::wiki_files(&cfg);
     let mut changed = Vec::new();
     // without setup.toml .gitignore is managed only for a sqlite memory store
     // (its database must not be committed); else it keeps the init line
     if (setup.is_some() || cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite"))
         && want(".gitignore")
-        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", &ignore, dry_run)?
+        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", |t| crate::gitfiles::with_block(t, &ignore), dry_run)?
     {
         changed.push((".gitignore".to_string(), t));
     }
     if want(".gitattributes")
-        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitattributes", &attrs, dry_run)?
+        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitattributes", |t| crate::gitfiles::with_blocks(t, &attrs, &wiki), dry_run)?
     {
         changed.push((".gitattributes".to_string(), t));
     }

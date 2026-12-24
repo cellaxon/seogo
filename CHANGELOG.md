@@ -29,6 +29,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
 
+### A wiki on two PCs
+
+- Two PCs that both write wiki pages can share them with `seogo sync` without a conflict in the wiki log and index:
+  git keeps the lines of both, and sync then puts right what a merge by lines gets wrong, in a commit of its own
+  (`wiki_commit`). The first sync adds a second block to `.gitattributes` for this. A rule you have there for one of the two
+  files stays, and seogo adds none for it. Update seogo on all PCs: 0.3.1 and older leave the block alone and merge by it
+  too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
+  and a log line can be there twice. Two equal log lines of two PCs become one.
+
 ### A summary for people
 
 - New command `seogo summary`: what each room wrote in the last 24 hours (`--days`, `--date`), new and changed pages, memory
@@ -55,7 +64,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
   the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
-  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section.
+  when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files
+  that already have such a `sha` are safe too: seogo replaces a section only when its text is one that an earlier seogo
+  shipped. A section from a newer seogo is left alone.
 - On Linux, a lock seogo let go could live on for a moment when seogo started a program (git, a hook) at the same time: the
   next write waited for nobody, and `seogo migrate` could say that a store is in use when no server ran. Locks now end when
   they are let go.

@@ -10,9 +10,10 @@
 //! ```
 //!
 //! `v` is the section's template version; `sha` is written by seogo and is
-//! the hash of the body it wrote, so a later seogo can tell an untouched
-//! section (replaced by a newer version) from an edited one (reported with a
-//! diff, never replaced). Text outside the markers is never changed. The
+//! the hash of the body it wrote. A section is replaced only when its text is
+//! one an earlier seogo shipped ([`SHIPPED`]); any other text is an edit
+//! (reported with a diff, never replaced), also when the `sha` fits: up to
+//! 0.3.1 seogo wrote that for edited sections too. Text outside the markers is never changed. The
 //! `values` section holds the workspace's own values and is written once.
 //!
 //! The current tool names come from the server's tool router; [`TOOL_RENAMES`]
@@ -50,6 +51,18 @@ pub const TOOL_RENAMES: &[(&str, &str, &str)] = &[
     ("check", "workspace_check", ""),
     ("node_replace", "node_update", "with replace=true"),
     ("node_delete", "node_end", ""),
+];
+
+/// The sections of earlier releases: (id, version, [`sha`] of the text). When
+/// the text of a template section changes, raise its `v` and add the one it had.
+pub const SHIPPED: &[(&str, u32, &str)] = &[
+    ("room-prep", 1, "b1e1498e3b02"),
+    ("room-prep", 2, "ff5914bbdd3c"),
+    ("tools", 1, "0ff8e4c3251b"),
+    ("tools", 2, "1b8c79781a57"),
+    ("tools", 3, "349264f34c51"),
+    ("outage", 1, "48f6bf278522"),
+    ("outage", 2, "efb090d14556"),
 ];
 
 /// Prefixes of tool names: an unknown name with one of them is reported.
@@ -214,10 +227,12 @@ pub enum Status {
     Missing,
     /// Same as this seogo's template.
     Current,
-    /// Untouched since seogo wrote it, and the template has changed: replaced.
+    /// The text of an earlier seogo, and the template has changed: replaced.
     Outdated,
     /// Edited by hand: left alone, the diff to the template is shown.
     Modified,
+    /// Of a newer seogo than this one: left alone.
+    Newer,
     /// The workspace's own values: written once, never replaced.
     Values,
     /// In the file, but this seogo's template has no such section: left alone.
@@ -231,6 +246,7 @@ impl Status {
             Status::Current => "current",
             Status::Outdated => "outdated",
             Status::Modified => "modified",
+            Status::Newer => "newer",
             Status::Values => "values",
             Status::Retired => "retired",
         }
@@ -290,7 +306,12 @@ impl Plan {
         if !self.exists {
             bits.push("create the file from the template".to_string());
         }
-        for (st, what) in [(Status::Missing, "add"), (Status::Outdated, "update"), (Status::Modified, "edited by hand, left alone (diff shown)")] {
+        for (st, what) in [
+            (Status::Missing, "add"),
+            (Status::Outdated, "update"),
+            (Status::Modified, "edited by hand, left alone (diff shown)"),
+            (Status::Newer, "from a newer seogo, left alone"),
+        ] {
             let ids: Vec<String> = self.sections.iter().filter(|s| s.status == st).map(fmt_section).collect();
             if !ids.is_empty() && (self.exists || st != Status::Missing) {
                 bits.push(format!("{what}: {}", ids.join(", ")));
@@ -328,17 +349,19 @@ pub fn plan_text(text: Option<&str>) -> Result<Plan, String> {
             changed = true;
             continue;
         };
-        let untouched = cur.sha.as_deref().is_some_and(|s| s == sha(&cur.body));
+        let now = sha(&cur.body);
         let (status, diff) = if t.id == VALUES_SECTION {
             (Status::Values, None)
+        } else if cur.v > t.v {
+            (Status::Newer, None)
         } else if same_body(&cur.body, &t.body) {
-            if cur.v != t.v || !untouched {
+            if cur.v != t.v || cur.sha.as_ref() != Some(&now) {
                 // same text, old marker: refresh the marker only
                 set_section(&mut doc, t.clone());
                 changed = true;
             }
             (Status::Current, None)
-        } else if untouched {
+        } else if SHIPPED.contains(&(t.id.as_str(), cur.v, now.as_str())) {
             set_section(&mut doc, t.clone());
             changed = true;
             (Status::Outdated, None)
@@ -535,6 +558,10 @@ pub fn doctor_items(root: &Path, file: &str, managed: bool, tools: &[String]) ->
             }
             if !edited.is_empty() {
                 items.push(item("info", format!("sections edited by hand (kept; `seogo setup` shows the difference): {}", edited.join(", "))));
+            }
+            if p.count(Status::Newer) > 0 {
+                let newer: Vec<String> = p.sections.iter().filter(|s| s.status == Status::Newer).map(|s| s.id.clone()).collect();
+                items.push(item("info", format!("sections from a newer seogo (kept; upgrade this one): {}", newer.join(", "))));
             }
             if !retired.is_empty() {
                 items.push(item("info", format!("sections this seogo no longer ships (kept): {}", retired.join(", "))));

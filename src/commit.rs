@@ -380,6 +380,12 @@ fn staged_as_written(index: Option<&Entry>, head: Option<&Entry>, want: Option<S
     }
 }
 
+/// Whether `[commit] paths` has this file.
+pub(crate) fn takes(cfg: &Config, path: &str) -> bool {
+    let globs = &cfg.commit.paths;
+    globs.is_empty() || globs.iter().filter_map(|p| util::glob_regex(p).ok()).any(|g| g.is_match(path))
+}
+
 fn commit_state_path(root: &Path) -> std::path::PathBuf {
     txn::local_dir(root).join("commit-state.json")
 }
