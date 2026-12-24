@@ -98,11 +98,30 @@ impl Text {
 
     fn names(&self, names: Vec<String>) -> String {
         let more = names.len().saturating_sub(MAX_NAMES);
-        let mut shown: Vec<String> = names.into_iter().take(MAX_NAMES).collect();
-        if more > 0 {
-            shown.push(self.n("more", more as u64));
+        let shown = names.into_iter().take(MAX_NAMES).collect::<Vec<_>>().join(", ");
+        if more > 0 { self.say("more", &[("list", shown), ("n", more.to_string())]) } else { shown }
+    }
+
+    /// Which parts are not known, each once.
+    fn not_known(&self, unknown: &[Value]) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for u in unknown {
+            let part = self.word("source", &value_str(&u["what"]));
+            if !parts.contains(&part) {
+                parts.push(part);
+            }
         }
-        shown.join(", ")
+        parts.join(", ")
+    }
+
+    /// Why one part is not known: seogo's own reasons in this language, an error as it is.
+    fn why_unknown(&self, u: &Value) -> String {
+        let name = format!("unknown.{}", value_str(&u["why"]));
+        if self.sentences.contains_key(&name) {
+            self.say(&name, &[("time", self.time(&u["time"])), ("n", number(&u["count"]).to_string())])
+        } else {
+            code(&value_str(&u["detail"]))
+        }
     }
 
     fn look_at(&self, a: &Value) -> String {
@@ -113,17 +132,19 @@ impl Text {
                 let paths = list(&a["paths"]).iter().map(|p| code(&value_str(p))).collect();
                 self.say(&format!("suspect_{}", value_str(&a["suspect"])), &[("paths", self.names(paths))])
             }
-            "commit_failed" | "sync_failed" | "commit_unfinished" | "sync_unfinished" => {
+            "commit_failed" | "sync_failed" | "commit_unfinished" | "sync_unfinished" | "commit_running" | "sync_running" => {
                 let mut s = self.say(&what, &[time(), ("detail", code(&value_str(&a["detail"])))]);
                 if number(&a["count"]) > 1 {
                     s += " ";
                     s += &self.say("times", &[("n", number(&a["count"]).to_string()), ("last", self.time(&a["last"]))]);
                 }
-                s += " ";
-                s + &match &a["worked_later"] {
+                let since = match &a["worked_later"] {
+                    // it may still work
+                    Value::Null if what.ends_with("_running") => return s,
                     Value::Null => self.say("not_since", &[]),
                     t => self.say("worked_later", &[("time", self.time(t))]),
-                }
+                };
+                s + " " + &since
             }
             _ => self.say(&what, &[time(), ("n", number(&a["count"]).to_string())]),
         }
@@ -168,6 +189,10 @@ impl Text {
     }
 
     fn git(&self, v: &Value, out: &mut Vec<String>) {
+        if v["repository"] == false {
+            out.push(format!("- {}", self.say("no_repository", &[])));
+            return;
+        }
         let commits = list(&v["commits"]);
         if !commits.is_empty() {
             let times = commits.iter().rev().take(MAX_NAMES).rev().map(|c| self.time(&c["time"])).collect::<Vec<_>>().join(", ");
@@ -180,7 +205,9 @@ impl Text {
             out.push(format!("- {}", self.say(if number(&u["files"]) == 0 { "all_committed" } else { "uncommitted" }, &[n("files"), n("writes")])));
         }
         let p = &v["push"];
-        if p.is_object() {
+        if p["why"] == "no_remote" {
+            out.push(format!("- {}", self.say("no_remote", &[])));
+        } else if p["upstream"].is_string() {
             let last = if p["last"].is_null() { self.say("no_push", &[]) } else { self.say("last_push", &[("time", self.time(&p["last"]))]) };
             out.push(format!("- {}, {last}", self.n("unpushed", number(&p["outgoing"]))));
         }
@@ -197,7 +224,7 @@ impl Text {
             out.push(format!("  - {} {}: {why}{since}", self.time(&f["first"]), code(&value_str(&f["path"]))));
         }
         if left.len() > MAX_LINES {
-            out.push(format!("  - {}", self.n("more", (left.len() - MAX_LINES) as u64)));
+            out.push(format!("  - {}", self.n("more_files", (left.len() - MAX_LINES) as u64)));
         }
     }
 
@@ -231,16 +258,23 @@ pub fn markdown(v: &Value, language: &str) -> String {
     let offset = format!("{:+}", t.utc_offset_hours);
     let mut out = vec![format!("**{title}**\n"), format!("{}\n", t.say("zone", &[("offset", offset)]))];
 
-    let attention = list(&v["attention"]);
+    // many read only this: "nothing" is said only when everything is known
+    let (attention, unknown) = (list(&v["attention"]), list(&v["unknown"]));
+    let not_known = [("list", t.not_known(unknown))];
     if attention.is_empty() {
-        out.push(format!("**{}**\n", t.say("nothing", &[])));
+        out.push(format!("**{}**\n", if unknown.is_empty() { t.say("nothing", &[]) } else { t.say("nothing_known", &not_known) }));
     } else {
         out.push(format!("**{}**\n", t.n("attention", attention.len() as u64)));
+        if !unknown.is_empty() {
+            out.push(format!("{}\n", t.say("maybe_more", &not_known)));
+        }
         out.extend(attention.iter().map(|a| format!("- {}", t.look_at(a))));
         out.push(String::new());
     }
 
-    out.push(format!("**{}**", t.n("writes", number(&v["writes"]["total"]))));
+    if v["writes"].is_object() {
+        out.push(format!("**{}**", t.n("writes", number(&v["writes"]["total"]))));
+    }
     let rooms = list(&v["writes"]["rooms"]);
     if rooms.is_empty() {
         out.push(String::new())
@@ -256,10 +290,9 @@ pub fn markdown(v: &Value, language: &str) -> String {
     }
     t.git(v, &mut out);
     t.calls(v, &mut out);
-    let unknown = list(&v["unknown"]);
     if !unknown.is_empty() {
-        out.push(format!("- **{}**", t.say("unknown", &[])));
-        out.extend(unknown.iter().map(|u| format!("  - {}: {}", t.word("source", &value_str(&u["what"])), code(&value_str(&u["detail"])))));
+        out.push(format!("- **{}**", t.say("not_known", &[])));
+        out.extend(unknown.iter().map(|u| format!("  - {}: {}", t.word("source", &value_str(&u["what"])), t.why_unknown(u))));
     }
     out.join("\n") + "\n"
 }

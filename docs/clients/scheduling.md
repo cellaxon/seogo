@@ -80,27 +80,36 @@ seogo --workspace /path/to/workspace summary --date 2026-01-05 --lang ko
 ```
 
 Run it as the last step of the nightly job, **also when the commit or the sync failed**, and post its text as it is. It
-begins with what someone should look at:
+begins with what someone should look at. "Nothing to look at" is there only when everything could be read; otherwise the first line says
+what is not known.
 
 | `code` | When |
 |---|---|
 | `commit_failed`, `sync_failed` | a run failed, with the error, how often, and when it worked again |
-| `commit_unfinished`, `sync_unfinished` | a run began more than an hour ago and did not end |
+| `commit_unfinished`, `sync_unfinished` | a run began more than an hour ago and did not end: it was stopped |
+| `commit_running`, `sync_running` | a run began less than an hour ago and has not ended: it still runs, or it was stopped |
 | `skipped_suspect` | a file is left out of the commits, probably by mistake: seogo writes it itself (the wiki index and log), or only its line ends differ from what seogo wrote |
-| `skipped` | files left out because someone changed them |
-| `not_committed` | files that wait for a commit for more than a day |
-| `not_pushed` | commits that are only on this PC |
+| `skipped` | files left out because they were changed outside seogo |
+| `not_committed` | other files that wait for a commit for more than a day |
+| `not_pushed` | commits that are only on this PC. A job that only commits has this every day: use `seogo sync --push --yes` |
+| `no_upstream` | the repository has a remote, but the branch is not connected to it, so nothing is pushed |
+| `detached` | no branch is checked out, so nothing can be committed or pushed |
 
 Then come the writes of each room, new and changed pages, memory entries, commits, what is not committed and not pushed **now**
 (also with `--date`), and writes that failed or took 10 seconds or longer.
 
-- `--format json` gives the same as codes and numbers. `waiting` and `kept_aside` are always `null` in this version. The exit
-  code is 0 whenever there is a summary; look at `attention` for problems.
-- What cannot be read is under "Not known" (`unknown`), never shown as 0.
-- It counts what was written on this PC, by its audit log. Failed commits are known from the
+- `--format json` gives the same as codes and numbers. Each entry of `attention` has a `code` and a `count`. Later versions may add codes and
+  fields: pass over those you do not know. The exit code is 0 whenever there is a summary; look at `attention` and `unknown` for problems.
+- What cannot be read is `null` and under "Not known" (`unknown`, each with a code in `why`), never shown as 0. This is also so for the time
+  before the first [note of a run](../server-outage.md#the-runs-of-commit-and-sync), and when the call log is off.
+- Without a repository (`repository`: `false`) and without a remote (`push.why`: `no_repository`, `no_remote`) there is nothing to warn of.
+- The last 24 hours fit a job that runs at the same time every day. For one that does not, make the summary after midnight with
+  `--date` of the day before.
+- It counts what was written on this PC, by its audit log; only the commits are also those pulled from other PCs. Failed commits are known from the
   [notes of their runs](../server-outage.md#the-runs-of-commit-and-sync), failed writes from the
   [call log](../config.md#call-log-per-pc), which has the calls of servers in the last 14 days.
-- It changes nothing, takes no lock and needs no server. Usually it takes a second or two. All git commands together get at most 2 and
+- It changes nothing, takes no lock and needs no server. (Opening an SQLite memory store takes in entry files that git brought, as
+  every command does that reads it.) Usually it takes a second or two. All git commands together get at most 2 and
   a half minutes on a disk that is busy; what is missing then is under "Not known".
 - **Language:** `--lang en` or `ko`, else the environment variable `SEOGO_LANG`, else English. The sentences are in `locales/`; a new
   language is one more file. Errors of git stay as they are.

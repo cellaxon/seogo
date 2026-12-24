@@ -46,6 +46,7 @@ report: run `seogo --workspace <workspace> summary` and post its text to the own
 ```
 
 [`seogo summary`](scheduling.md#what-a-person-reads-the-next-day-seogo-summary) also tells of a commit that failed.
+With a remote, let the command be `sync --push --yes`: else the summary says every day that the commits are only on this PC.
 
 ## Limits and fallbacks
 

@@ -4,9 +4,11 @@ Times are UTC+9. Only what was written on this PC is counted.
 
 **To look at: 5**
 
+There may be more. Not known: memory, failed commits and syncs.
+
 - 01-05 23:30: the commit failed: `git read-tree 1a2b3c: stopped after 120s`. 2 times, the last at 01-05 23:50. It has not worked since.
 - Left out of the commits, probably by mistake: `wiki/log.md`. seogo writes this file itself. Look at its changes.
-- Files left out of the commits, because someone changed them: 1.
+- Files left out of the commits, because they were changed outside seogo: 1.
 - Files waiting for a commit for more than a day: 21, the oldest since 01-04 12:00.
 - Commits that are only on this PC: 7.
 
@@ -23,7 +25,7 @@ Times are UTC+9. Only what was written on this PC is counted.
   - Changed: `wiki/plan.md` (4)
   - Moved: `wiki/old.md` → `wiki/new.md`
 - Memory: owners 12, entries added 38, changed 0, archived 1
-- Commits by seogo: 2 (01-05 13:21, 01-05 15:44)
+- Commits by seogo, with those of other PCs: 2 (01-05 13:21, 01-05 15:44)
 - Not committed now: files 21, writes 40
 - Not pushed now: commits 7, last push 01-03 23:34
 - **Left out of the commits: 2**
@@ -33,3 +35,5 @@ Times are UTC+9. Only what was written on this PC is counted.
 - Slow writes: 49 of 67 took 10 seconds or longer, the longest 145 seconds
 - **Not known**
   - memory: `the disk is full`
+  - failed commits and syncs: noted since 01-05 10:00; failures before that are not known
+  - failed commits and syncs: `commit-failed.json: it is empty`

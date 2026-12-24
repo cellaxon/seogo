@@ -5,8 +5,9 @@
 //! about commits and syncs ([`crate::runs`]), the call log and git. The result
 //! is JSON with codes and numbers; [`text`] makes the sentences.
 //!
-//! What cannot be read is named in `unknown`, so that it does not look like
-//! nothing.
+//! What cannot be read is `null` and named in `unknown`, so that it does not look
+//! like nothing. What is known not to be there (no repository, no remote) is said
+//! in its own place, not in `unknown`: that would be a warning every day.
 
 pub mod text;
 
@@ -23,7 +24,8 @@ use std::time::Duration;
 /// can take minutes, and a summary without git is better than none.
 const GIT_LIMIT: Duration = Duration::from_secs(120);
 const DAY: i64 = 86_400;
-/// A run without an end that began longer ago was stopped.
+/// A run without an end that began longer ago was stopped; before that it may
+/// still run.
 const STILL_RUNS: i64 = 3600;
 /// Most left out files that are compared by their line ends.
 const MAX_COMPARED: usize = 20;
@@ -60,58 +62,94 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
 
     let log = &cfg.write.audit_log;
     if !root.join(log).is_file() {
-        unknown.add("audit", format!("there is no audit log ({log}) on this PC"));
+        unknown.add("audit", "no_audit_log", format!("there is no audit log ({log}) on this PC"));
     }
     let entries = unknown.or("audit", entries(&root.join(log)));
     let part: Vec<&Value> = entries.iter().filter(|e| at(e).is_some_and(within)).collect();
-    written(&part, &mut out);
+    let wrote = part.iter().any(|e| !own(e));
+    if unknown.has("audit") {
+        for k in ["writes", "pages", "memory", "other"] {
+            out[k] = Value::Null;
+        }
+    } else {
+        written(&part, &mut out);
+    }
     if cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite") {
         // its entries are not in the audit log
         out["memory"] = unknown.or("memory", database(ws, within));
     }
 
+    let repository = is_repository(root);
     let runs = all_runs(root, &entries, &mut unknown);
-    let mut git = git::within(GIT_LIMIT, || in_git(ws, &cfg, &entries, from, within, &mut unknown));
+    if repository {
+        noted_since(&cfg, &runs, &entries, from, &mut unknown);
+    }
+    let mut git = if repository {
+        git::within(GIT_LIMIT, || in_git(ws, &entries, from, within, &mut unknown))
+    } else {
+        InGit { push: no_push("no_repository"), ..Default::default() }
+    };
+    for (file, what) in [("commit-state.json", "skipped"), ("commit-failed.json", "runs")] {
+        if let Err(e) = local_json(root, file) {
+            unknown.add(what, "error", e);
+        }
+    }
     let left = git::within(GIT_LIMIT / 4, || left_out(root, &cfg, &runs, git.uncommitted.as_ref(), within));
     // a note of a run names only the first files
     let cut = |r: &&Run| r.skipped_count > r.skipped.len() && r.skipped.iter().all(|s| s["why"] != commit::NOT_IN_PATHS);
-    if let Some(most) = runs.iter().filter(|r| within(r.at)).filter(cut).map(|r| r.skipped_count).max().filter(|n| *n > left.len()) {
-        unknown.add("skipped", format!("one run left out {most} files; its note names only the first of them"));
+    if let Some(most) = runs.iter().filter(|r| r.is_in(within)).filter(cut).map(|r| r.skipped_count).max().filter(|n| *n > left.len()) {
+        let u = unknown.add("skipped", "only_first_named", format!("one run left out {most} files; its note names only the first of them"));
+        u["count"] = json!(most);
     }
     let mut attention = failed(root, &runs, now, within);
     attention.extend(look_at(&left, &git, now));
     out["attention"] = json!(attention);
-    out["commits"] = json!(std::mem::take(&mut git.commits));
+    out["repository"] = json!(repository);
+    out["commits"] = json!(git.commits.take());
     out["uncommitted"] = git.uncommitted.map_or(Value::Null, |u| json!({"files": u.files.len(), "writes": u.writes, "oldest": u.oldest.map(time)}));
     out["skipped"] = json!(left);
     out["push"] = git.push;
-    let calls = match calllog::default_dir() {
-        None => Err("the call log is off".to_string()),
-        Some(_) if from < now - calllog::KEEP_DAYS * DAY => Err(format!("the call log goes back {} days", calllog::KEEP_DAYS)),
-        Some(dir) => Ok(calls(&dir, root, from, to)),
-    };
-    let (failures, slow) = unknown.or("calls", calls);
-    out["failures"] = failures;
-    out["slow"] = slow;
-    // writes that are answered and not in the files yet, and writes that were
-    // kept aside: this version has neither
-    out["waiting"] = Value::Null;
-    out["kept_aside"] = Value::Null;
+    out["failures"] = Value::Null;
+    out["slow"] = Value::Null;
+    match calllog::default_dir() {
+        None => {
+            unknown.add("calls", "calls_off", "the call log is off".into());
+        }
+        Some(_) if from < now - calllog::KEEP_DAYS * DAY => {
+            let u = unknown.add("calls", "calls_since", format!("the call log goes back {} days", calllog::KEEP_DAYS));
+            u["count"] = json!(calllog::KEEP_DAYS);
+        }
+        Some(dir) => match calls(&dir, root, from, to) {
+            Err(e) => {
+                unknown.add("calls", "error", e);
+            }
+            Ok(None) if wrote => {
+                unknown.add("calls", "no_calls", "there is no call log of this time".into());
+            }
+            Ok(found) => (out["failures"], out["slow"]) = found.unwrap_or_else(|| (json!([]), json!({"writes": 0, "of": 0, "max_ms": 0}))),
+        },
+    }
     out["unknown"] = json!(unknown.0);
     Ok(out)
 }
 
-/// What could not be read: `{what, detail}`.
+/// What could not be read: `{what, why, detail}`. `why` is a code, for which the
+/// text has a sentence, or `error` when only `detail` says it.
 #[derive(Default)]
 struct Unknown(Vec<Value>);
 
 impl Unknown {
-    fn add(&mut self, what: &str, detail: String) {
-        self.0.push(json!({"what": what, "detail": detail}));
+    fn add(&mut self, what: &str, why: &str, detail: String) -> &mut Value {
+        self.0.push(json!({"what": what, "why": why, "detail": detail}));
+        let last = self.0.len() - 1;
+        &mut self.0[last]
+    }
+    fn has(&self, what: &str) -> bool {
+        self.0.iter().any(|u| u["what"] == what)
     }
     fn or<T: Default>(&mut self, what: &str, r: Result<T, String>) -> T {
         r.unwrap_or_else(|e| {
-            self.add(what, e);
+            self.add(what, "error", e);
             T::default()
         })
     }
@@ -207,7 +245,10 @@ fn database(ws: &Workspace, within: impl Fn(i64) -> bool) -> Result<Value, Strin
 /// A commit or a sync, of a person, of a nightly job or of the server.
 struct Run {
     sync: bool,
+    /// The daily commit of a server, which is in the audit log.
+    daily: bool,
     at: i64,
+    ended: Option<i64>,
     /// None: it did not end, or not yet.
     ok: Option<bool>,
     error: String,
@@ -216,27 +257,63 @@ struct Run {
     skipped_count: usize,
 }
 
+impl Run {
+    /// A run belongs to the time in which it began and to that in which it ended.
+    /// One without an end has no other moment than when it is sure that it was
+    /// stopped: the summary right after it says that it may still run, and the
+    /// one of the next night, which begins after it, that it was stopped.
+    fn is_in(&self, within: impl Fn(i64) -> bool) -> bool {
+        within(self.at) || within(self.ended.unwrap_or(self.at + STILL_RUNS))
+    }
+}
+
 fn all_runs(root: &Path, entries: &[Value], unknown: &mut Unknown) -> Vec<Run> {
     let noted = unknown.or("runs", runs::read(root));
-    let mut all: Vec<Run> = noted.iter().filter_map(|r| run(r, r["cmd"] == "sync", &r["time"])).collect();
+    let mut all: Vec<Run> = noted.iter().filter_map(|r| run(r, r["cmd"] == "sync", &r["time"], &r["ended"])).collect();
     // the daily commit of a server
     let daily = entries.iter().filter(|e| e["tool"] == "scheduled_commit");
-    all.extend(daily.filter_map(|e| run(&e["result"], false, &e["time"])));
+    all.extend(daily.filter_map(|e| run(&e["result"], false, &e["time"], &e["time"])));
     all.sort_by_key(|r| r.at);
-    if noted.is_empty() && all.is_empty() && root.join(".git").exists() && !unknown.0.iter().any(|u| u["what"] == "runs") {
-        unknown.add("runs", "no commit or sync was noted on this PC yet".into());
-    }
     all
 }
 
-fn run(v: &Value, sync: bool, time: &Value) -> Option<Run> {
+/// Versions before the notes left none, and old notes go away: a failure before
+/// the first note is not known, when there was something to commit by then.
+fn noted_since(cfg: &Config, runs: &[Run], entries: &[Value], from: i64, unknown: &mut Unknown) {
+    let first = runs.iter().filter(|r| !r.daily).map(|r| r.at).min();
+    // a server commits here, and nobody else: that is in the audit log
+    let by_server = first.is_none() && cfg.commit.schedule.is_some() && runs.iter().any(|r| r.at >= from);
+    if by_server || unknown.has("runs") || first.is_some_and(|t| t <= from) {
+        return;
+    }
+    if entries.iter().filter_map(at).any(|t| first.is_none_or(|first| t < first)) {
+        match first.map(|t| util::rfc3339(t * 1000)) {
+            None => {
+                unknown.add("runs", "no_runs", "no commit or sync was noted on this PC yet".into());
+            }
+            Some(t) => unknown.add("runs", "noted_since", format!("commits and syncs are noted since {t}"))["time"] = json!(t),
+        }
+    }
+}
+
+fn run(v: &Value, sync: bool, time: &Value, ended: &Value) -> Option<Run> {
     let skipped = v["skipped"].as_array().cloned().unwrap_or_default();
     let skipped_count = v["skipped_count"].as_u64().map_or(skipped.len(), |n| n as usize);
-    Some(Run { sync, at: util::rfc3339_secs(time.as_str()?)?, ok: v["ok"].as_bool(), error: value_str(&v["error"]), skipped, skipped_count })
+    let secs = |t: &Value| t.as_str().and_then(util::rfc3339_secs);
+    Some(Run {
+        sync,
+        daily: time == ended && v["id"].is_null(),
+        at: secs(time)?,
+        ended: secs(ended),
+        ok: v["ok"].as_bool(),
+        error: value_str(&v["error"]),
+        skipped,
+        skipped_count,
+    })
 }
 
 /// Runs that failed or did not end: the same error is said once.
-fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool) -> Vec<Value> {
+fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool + Copy) -> Vec<Value> {
     struct Same<'a> {
         code: &'a str,
         error: &'a str,
@@ -246,9 +323,10 @@ fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool) -> 
         worked: Option<i64>,
     }
     let mut out: Vec<Same> = Vec::new();
-    let part = runs.iter().filter(|r| within(r.at));
-    for r in part.filter(|r| r.ok == Some(false) || r.ok.is_none() && r.at < now - STILL_RUNS) {
+    for r in runs.iter().filter(|r| r.ok != Some(true) && r.is_in(within)) {
         let code = match (r.ok, r.sync) {
+            (None, true) if r.at >= now - STILL_RUNS => "sync_running",
+            (None, false) if r.at >= now - STILL_RUNS => "commit_running",
             (None, true) => "sync_unfinished",
             (None, false) => "commit_unfinished",
             (_, true) => "sync_failed",
@@ -275,7 +353,7 @@ fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool) -> 
         let error = value_str(&f["error"]);
         let last = f["last"].as_str().and_then(util::rfc3339_secs);
         // (the server notes its commit a moment after it)
-        let known = |last: i64| runs.iter().any(|r| r.ok == Some(false) && r.at <= last + 60);
+        let known = |last: i64| runs.iter().any(|r| r.ok == Some(false) && r.at <= last + 60 && r.ended.is_some_and(|e| last <= e + 60));
         if last.is_some_and(|t| within(t) && !known(t)) {
             out.push(json!({"code": "commit_failed", "time": f["first"], "detail": error, "count": f["count"], "last": f["last"], "worked_later": null}));
         }
@@ -287,29 +365,62 @@ fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool) -> 
 
 #[derive(Default)]
 struct InGit {
-    commits: Vec<Value>,
+    /// None: not known, or no repository. The same for the others.
+    commits: Option<Vec<Value>>,
     uncommitted: Option<Uncommitted>,
     push: Value,
-    /// Commits that are not pushed.
-    outgoing: usize,
 }
 
 struct Uncommitted {
-    files: BTreeSet<String>,
+    /// With when seogo first wrote each of them.
+    files: BTreeMap<String, Option<i64>>,
     writes: usize,
     oldest: Option<i64>,
 }
 
+/// Whether the workspace is in a git repository. Asked without git, whose errors
+/// are in the language of the person: that there is none is no error here.
+fn is_repository(root: &Path) -> bool {
+    let full = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    std::env::var_os("GIT_DIR").is_some() || full.ancestors().any(|p| p.join(".git").exists())
+}
+
+/// Nothing is pushed from here, and why: `no_repository`, `no_remote`,
+/// `no_upstream` (there is a remote, but the branch is not connected to it) or
+/// `detached` (no branch is checked out).
+fn no_push(why: &str) -> Value {
+    json!({"upstream": null, "why": why, "outgoing": null, "last": null})
+}
+
+/// Where the commits go; the error says that it is not known.
+fn push(root: &Path) -> Result<Value, String> {
+    let ask = |args: &[&str]| match git::git(root, args) {
+        Err(e) if e.contains(crate::child::STOPPED) => Err(e),
+        r => Ok(r.ok()),
+    };
+    if ask(&["symbolic-ref", "-q", "HEAD"])?.is_none() {
+        return Ok(no_push("detached"));
+    }
+    let Some(up) = ask(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])? else {
+        let remotes = git::git(root, &["remote"])?;
+        return Ok(no_push(if remotes.is_empty() { "no_remote" } else { "no_upstream" }));
+    };
+    let (n, last) = pushes(root, &up)?;
+    Ok(json!({"upstream": up, "why": null, "outgoing": n, "last": last}))
+}
+
 /// What git knows, the quick questions first.
-fn in_git(ws: &Workspace, cfg: &Config, entries: &[Value], from: i64, within: impl Fn(i64) -> bool, unknown: &mut Unknown) -> InGit {
+fn in_git(ws: &Workspace, entries: &[Value], from: i64, within: impl Fn(i64) -> bool, unknown: &mut Unknown) -> InGit {
     let mut out = InGit::default();
     let root = &ws.root;
-    let ask = |args: &[&str]| git::git(root, args);
-    if let Err(e) = ask(&["rev-parse", "--git-dir"]) {
-        unknown.add("commits", e);
+    if let Err(e) = git::git(root, &["rev-parse", "--git-dir"]) {
+        for what in ["commits", "push", "uncommitted"] {
+            unknown.add(what, "error", e.clone());
+        }
         return out;
     }
-    out.commits = unknown.or("commits", commits(root, from, within));
+    out.commits = unknown.or("commits", commits(root, from, within).map(Some));
+    out.push = unknown.or("push", push(root));
     match ask(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) {
         Ok(up) => match pushes(root, &up) {
             Ok((n, last)) => {
@@ -324,8 +435,10 @@ fn in_git(ws: &Workspace, cfg: &Config, entries: &[Value], from: i64, within: im
     }
     match commit::uncommitted(ws) {
         Ok(u) => {
-            if let Some(note) = u.note.filter(|_| root.join(&cfg.write.audit_log).is_file()) {
-                unknown.add("uncommitted", note);
+            if let Some(note) = u.note {
+                // no log, or one that was replaced
+                let why = if unknown.has("audit") { "no_audit_log" } else { "log_replaced" };
+                unknown.add("uncommitted", why, note);
             }
             let secs = |t: &Option<String>| t.as_deref().and_then(util::rfc3339_secs);
             let of = |e: &Value| {
@@ -333,15 +446,18 @@ fn in_git(ws: &Workspace, cfg: &Config, entries: &[Value], from: i64, within: im
                 files.filter_map(|f| u.files.get(f["path"].as_str()?)).any(|first| e["time"].as_str().and_then(util::rfc3339_secs) >= secs(first))
             };
             let writes = entries.iter().filter(|e| !own(e) && of(e)).count();
-            let oldest = u.files.values().filter_map(secs).min();
-            out.uncommitted = Some(Uncommitted { files: u.files.into_keys().collect(), writes, oldest });
+            let files: BTreeMap<_, _> = u.files.iter().map(|(p, t)| (p.clone(), secs(t))).collect();
+            let oldest = files.values().flatten().min().copied();
+            out.uncommitted = Some(Uncommitted { files, writes, oldest });
         }
-        Err(e) => unknown.add("uncommitted", e),
+        Err(e) => {
+            unknown.add("uncommitted", "error", e);
+        }
     }
     out
 }
 
-/// The commits of `seogo commit`, oldest first, by the author's time: a rebase
+/// The commits of `seogo commit`, also those pulled from other PCs, oldest first, by the author's time: a rebase
 /// keeps it. From git alone: a rebase gives the commits that a note of a run
 /// names new ids, so one that is not found is not lost.
 fn commits(root: &Path, from: i64, within: impl Fn(i64) -> bool) -> Result<Vec<Value>, String> {
@@ -382,10 +498,18 @@ const WHY: &[(&str, &str)] = &[
     ("other content is staged for it in the index", "staged"),
 ];
 
+/// A file of `.seogo/local`; null when there is none.
+fn local_json(root: &Path, name: &str) -> Result<Value, String> {
+    match std::fs::read(txn::local_dir(root).join(name)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => Err(format!("{name}: {e}")),
+        Ok(t) => serde_json::from_slice(&t).map_err(|e| format!("{name}: {e}")),
+    }
+}
+
 /// Files that are left out now, and those the runs of this time left out.
-fn left_out(root: &Path, cfg: &Config, runs: &[Run], uncommitted: Option<&Uncommitted>, within: impl Fn(i64) -> bool) -> Vec<Value> {
-    let state = std::fs::read(txn::local_dir(root).join("commit-state.json")).ok();
-    let state: Value = state.and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+fn left_out(root: &Path, cfg: &Config, runs: &[Run], uncommitted: Option<&Uncommitted>, within: impl Fn(i64) -> bool + Copy) -> Vec<Value> {
+    let state = local_json(root, "commit-state.json").unwrap_or_default();
     let mut files: BTreeMap<String, Value> = BTreeMap::new();
     let mut add = |path: &str, why: &Value, first: &Value, now: bool| {
         let why = value_str(why);
@@ -394,14 +518,14 @@ fn left_out(root: &Path, cfg: &Config, runs: &[Run], uncommitted: Option<&Uncomm
             files.insert(path.into(), json!({"path": path, "why": code, "text": why, "first": first, "now": now, "suspect": null}));
         }
     };
-    for r in runs.iter().filter(|r| within(r.at)) {
+    for r in runs.iter().filter(|r| r.is_in(within)) {
         for s in &r.skipped {
             add(&value_str(&s["path"]), &s["why"], &json!(util::rfc3339(r.at * 1000)), false);
         }
     }
     for (path, s) in &commit::commit_skipped(root) {
         // someone may have committed it since
-        let now = uncommitted.is_none_or(|u| u.files.contains(path));
+        let now = uncommitted.is_none_or(|u| u.files.contains_key(path));
         add(path, &s["why"], &s["first"], now);
     }
     let mut files: Vec<Value> = files.into_values().collect();
@@ -431,42 +555,52 @@ fn only_line_ends(root: &Path, path: &str, noted: &Value) -> bool {
     head.get(path).is_some_and(|(_, blob)| git::starts_with_head(root, path, &starts, &now, blob).unwrap_or(false))
 }
 
-/// What a person should look at, besides the runs that failed.
+/// What a person should look at, besides the runs that failed. Each has a `count`.
 fn look_at(left: &[Value], git: &InGit, now: i64) -> Vec<Value> {
     let mut out = Vec::new();
     let left: Vec<&Value> = left.iter().filter(|f| f["now"] == true).collect();
     for kind in ["generated", "line_ends"] {
         let paths: Vec<&Value> = left.iter().filter(|f| f["suspect"] == kind).map(|f| &f["path"]).collect();
         if !paths.is_empty() {
-            out.push(json!({"code": "skipped_suspect", "suspect": kind, "paths": paths}));
+            out.push(json!({"code": "skipped_suspect", "suspect": kind, "count": paths.len(), "paths": paths}));
         }
     }
-    let others = left.iter().filter(|f| f["suspect"].is_null()).count();
-    if others > 0 {
-        out.push(json!({"code": "skipped", "count": others}));
+    let others: Vec<&Value> = left.iter().filter(|f| f["suspect"].is_null()).map(|f| &f["path"]).collect();
+    if !others.is_empty() {
+        out.push(json!({"code": "skipped", "count": others.len(), "paths": others}));
     }
-    if let Some(u) = &git.uncommitted
-        && let Some(t) = u.oldest.filter(|t| *t < now - DAY)
-    {
-        out.push(json!({"code": "not_committed", "count": u.files.len(), "time": util::rfc3339(t * 1000)}));
+    // those that are left out are named above
+    let files = git.uncommitted.iter().flat_map(|u| &u.files).filter(|(p, _)| !left.iter().any(|f| f["path"] == p.as_str()));
+    let old: Vec<i64> = files.filter_map(|(_, t)| *t).filter(|t| *t < now - DAY).collect();
+    if let Some(t) = old.iter().min() {
+        out.push(json!({"code": "not_committed", "count": old.len(), "time": util::rfc3339(t * 1000)}));
     }
-    if git.outgoing > 0 {
-        out.push(json!({"code": "not_pushed", "count": git.outgoing}));
+    match git.push["why"].as_str() {
+        Some(why @ ("no_upstream" | "detached")) => out.push(json!({"code": why, "count": 1})),
+        _ => match git.push["outgoing"].as_u64().unwrap_or(0) {
+            0 => {}
+            n => out.push(json!({"code": "not_pushed", "count": n})),
+        },
     }
     out
 }
 
 // ------------------------------------------------------------------ call log
 
-/// Writes through a server that failed, by tool and error, and slow ones.
-fn calls(dir: &Path, root: &Path, from: i64, to: i64) -> (Value, Value) {
+/// Writes through a server that failed, by tool and error, and slow ones. None:
+/// there is no log of this time.
+fn calls(dir: &Path, root: &Path, from: i64, to: i64) -> Result<Option<(Value, Value)>, String> {
     let here = util::display_path(root);
     let same = |w: &str| if cfg!(windows) { w.eq_ignore_ascii_case(&here) } else { w == here };
     let days = util::rfc3339(from * 1000)[..10].to_string()..=util::rfc3339(to * 1000)[..10].to_string();
     let mut failed: BTreeMap<(String, String), usize> = BTreeMap::new();
     let (mut all, mut slow, mut max) = (0, 0, 0.0_f64);
-    for (_, _, file, _) in calllog::files(dir).into_iter().filter(|f| days.contains(&f.0)) {
-        let Ok(text) = crate::audit::text(&file) else { continue };
+    let files: Vec<_> = calllog::files(dir).into_iter().filter(|f| days.contains(&f.0)).collect();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    for (_, _, file, _) in files {
+        let text = crate::audit::text(&file)?;
         // only a finished call of a write tool has `wrote`
         for l in text.lines().filter(|l| l.contains("\"wrote\"")) {
             let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
@@ -486,7 +620,7 @@ fn calls(dir: &Path, root: &Path, from: i64, to: i64) -> (Value, Value) {
     let mut failed: Vec<_> = failed.into_iter().collect();
     failed.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     let failed: Vec<Value> = failed.into_iter().map(|((tool, code), n)| json!({"tool": tool, "code": code, "count": n})).collect();
-    (json!(failed), json!({"writes": slow, "of": all, "max_ms": max.round() as u64}))
+    Ok(Some((json!(failed), json!({"writes": slow, "of": all, "max_ms": max.round() as u64}))))
 }
 
 #[cfg(test)]

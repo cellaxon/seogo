@@ -24,17 +24,57 @@ fn day(fx: &common::Fx, date: &str) -> Value {
     summary::collect(&fx.ws, summary::period(Some(date), None, 0, util::now_secs()).unwrap()).unwrap()
 }
 
+/// The last `days` days, as they are now.
+fn last(fx: &common::Fx, days: u32) -> Value {
+    summary::collect(&fx.ws, summary::period(None, Some(days), 0, util::now_secs()).unwrap()).unwrap()
+}
+
+fn ago(secs: i64) -> String {
+    util::rfc3339((util::now_secs() - secs) * 1000)
+}
+
+/// A commit that began then; without an end it was stopped, or still runs.
+fn began(fx: &common::Fx, secs_ago: i64, ended: bool) {
+    let (id, time) = (format!("r{secs_ago}"), ago(secs_ago));
+    let note = |state: &str| json!({"id": id, "time": time, "cmd": "commit", "state": state, "ok": if ended { json!(true) } else { Value::Null }});
+    txn::append_audit(fx.root(), ".seogo/local/runs.jsonl", &note("start")).unwrap();
+    if ended {
+        txn::append_audit(fx.root(), ".seogo/local/runs.jsonl", &note("end")).unwrap();
+    }
+}
+
+/// A PC on which seogo has worked for some days: its logs are there.
+fn known_for_days(fx: &common::Fx) {
+    began(fx, 3 * 86_400, true);
+    std::fs::create_dir_all(fx.dir.path().join("logs")).unwrap();
+    std::fs::write(fx.dir.path().join("logs").join(format!("calls-{}.jsonl", &util::now_rfc3339()[..10])), "").unwrap();
+}
+
+fn remember(fx: &common::Fx) {
+    let m = tools::memory_add(&fx.ws, tools::NewMemory { owner: "0001", text: "Worth a backup.", source: "t", ..Default::default() }).unwrap();
+    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0001", &[m["item"]["id"].as_str().unwrap()], &Default::default()).unwrap();
+}
+
+/// Why each thing of `what` is not known.
+fn why_unknown<'a>(v: &'a Value, what: &str) -> Vec<&'a str> {
+    v["unknown"].as_array().unwrap().iter().filter(|u| u["what"] == what).map(|u| u["why"].as_str().unwrap()).collect()
+}
+
 fn codes(v: &Value) -> Vec<&str> {
     v["attention"].as_array().unwrap().iter().map(|a| a["code"].as_str().unwrap()).collect()
 }
 
 /// A command as a nightly job runs it, with its own state folders.
 fn seogo(fx: &common::Fx, args: &[&str]) -> (bool, String) {
+    seogo_with(fx, args, &[])
+}
+
+fn seogo_with(fx: &common::Fx, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
     for (k, d) in [("SEOGO_CONFIG_DIR", "config"), ("SEOGO_STATE_DIR", "state"), ("SEOGO_LOG_DIR", "logs")] {
         c.env(k, fx.dir.path().join(d));
     }
-    c.env_remove("SEOGO_LANG").arg("--workspace").arg(fx.root()).args(args).stdin(std::process::Stdio::null());
+    c.env_remove("SEOGO_LANG").envs(env.iter().copied()).arg("--workspace").arg(fx.root()).args(args).stdin(std::process::Stdio::null());
     let o = c.output().unwrap();
     (o.status.success(), String::from_utf8(o.stdout).unwrap() + &String::from_utf8_lossy(&o.stderr))
 }
@@ -47,6 +87,107 @@ fn the_text_in_each_language() {
     for l in summary::text::languages() {
         pretty(&summary::text::markdown(&v, l), &read(&format!("{l}.md")));
     }
+}
+
+/// Many read only the first lines. "Nothing" is there only when all is known.
+#[test]
+fn nothing_to_look_at_is_said_only_when_everything_is_known() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/summary/summary.json");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    v["attention"] = json!([]);
+    let bold = |v: &Value| -> String {
+        let text = summary::text::markdown(v, "en");
+        text.lines().filter(|l| l.starts_with("**")).nth(1).unwrap().to_string()
+    };
+    let all = v["unknown"].take();
+    for u in all.as_array().unwrap() {
+        v["unknown"] = json!([u]);
+        let part = if u["what"] == "runs" { "failed commits and syncs" } else { "memory" };
+        assert_eq!(bold(&v), format!("**No problem was found, but this is not known: {part}.**"));
+    }
+    v["unknown"] = json!([]);
+    assert_eq!(bold(&v), "**Nothing to look at.**");
+}
+
+/// The disk is so busy that git does not answer in time.
+#[test]
+fn a_git_that_does_not_answer_is_said_first() {
+    let fx = repository();
+    known_for_days(&fx);
+    remember(&fx);
+    let ask = |args: &[&str]| seogo_with(&fx, args, &[("SEOGO_TEST_GIT_SECS", "status 0")]).1;
+    let v: Value = serde_json::from_str(&ask(&["summary", "--format", "json"])).unwrap();
+    assert_eq!((codes(&v), why_unknown(&v, "uncommitted")), (vec![], vec!["error"]), "{v}");
+    assert!(v["uncommitted"].is_null() && v["push"]["outgoing"] == 0, "{v}");
+    let text = ask(&["summary"]);
+    assert!(text.contains("**No problem was found, but this is not known: files not committed.**"), "{text}");
+    assert!(!text.contains("Nothing to look at"), "{text}");
+    // no git command at all answers: each part is named
+    let v = seogo_with(&fx, &["summary", "--format", "json"], &[("SEOGO_TEST_GIT_SECS", "rev-parse 0")]).1;
+    let v: Value = serde_json::from_str(&v).unwrap();
+    for what in ["commits", "push", "uncommitted"] {
+        assert_eq!(why_unknown(&v, what), ["error"], "{v}");
+    }
+    assert!(v["commits"].is_null() && v["push"].is_null(), "{v}");
+}
+
+/// The nightly commit was killed at 23:33, and the summary is made at 23:35 of
+/// this night and of the next one, in which the run did not begin any more.
+#[test]
+fn a_killed_commit_is_seen_in_that_night_and_the_next() {
+    let day = 86_400;
+    for (secs_ago, code) in [(300, "commit_running"), (3900, "commit_unfinished"), (day + 300, "commit_unfinished")] {
+        let fx = repository();
+        began(&fx, 3 * day, true);
+        began(&fx, secs_ago, false);
+        let v = last(&fx, 1);
+        assert_eq!(codes(&v), [code], "{secs_ago}: {v}");
+        assert!(!summary::text::markdown(&v, "en").contains("Nothing to look at"), "{v}");
+    }
+    // and not for ever
+    let fx = repository();
+    began(&fx, 3 * day, true);
+    began(&fx, day + 3900, false);
+    assert_eq!(codes(&last(&fx, 1)), Vec::<&str>::new());
+}
+
+/// Commits were not noted before this version: whether one failed is not known.
+#[test]
+fn the_time_before_the_first_note_is_not_known() {
+    let fx = repository();
+    let a = fx.root();
+    // a new workspace: there was nothing to commit
+    assert_eq!(why_unknown(&last(&fx, 7), "runs"), Vec::<&str>::new());
+    write(a, &ago(3 * 86_400), "Dev", "memory_add", &["0001"]);
+    assert_eq!(why_unknown(&last(&fx, 7), "runs"), ["no_runs"]);
+    began(&fx, 86_400 + 600, true);
+    let v = last(&fx, 7);
+    assert_eq!((codes(&v), why_unknown(&v, "runs")), (vec![], vec!["noted_since"]), "{v}");
+    let (en, ko) = (summary::text::markdown(&v, "en"), summary::text::markdown(&v, "ko"));
+    assert!(en.contains("this is not known: failed commits and syncs") && !en.contains("Nothing to look at"), "{en}");
+    assert_ne!(en.lines().nth(4), ko.lines().nth(4));
+    // since then everything is noted
+    assert_eq!(why_unknown(&last(&fx, 1), "runs"), Vec::<&str>::new());
+}
+
+/// Why nothing is pushed: a choice, or something a person should look at.
+#[test]
+fn commits_that_go_nowhere_are_said() {
+    let fx = repository();
+    let a = fx.root();
+    known_for_days(&fx);
+    let look = || {
+        let v = last(&fx, 1);
+        (v["push"]["why"].clone(), codes(&v).join(" "))
+    };
+    assert_eq!(look(), (Value::Null, String::new()));
+    git(a, &["branch", "--unset-upstream"]);
+    assert_eq!(look(), (json!("no_upstream"), "no_upstream".into()));
+    git(a, &["checkout", "-q", "--detach"]);
+    assert_eq!(look(), (json!("detached"), "detached".into()));
+    git(a, &["checkout", "-q", "main"]);
+    git(a, &["remote", "remove", "origin"]);
+    assert_eq!(look(), (json!("no_remote"), String::new()));
 }
 
 /// The first line that differs says more than two whole texts.
@@ -91,9 +232,13 @@ fn writes_are_counted_by_room_and_page() {
     assert_eq!(v["pages"]["changed"], json!([{"path": "wiki/pages/beta.md", "writes": 2}]));
     assert_eq!(v["pages"]["moved"], json!([{"from": "wiki/pages/gamma.md", "to": "wiki/pages/new.md"}]));
     assert_eq!(v["memory"], json!({"added": 3, "updated": 0, "archived": 0, "owners": 2, "in_rooms": true}));
-    // no repository: said, not shown as nothing
-    assert!(v["uncommitted"].is_null() && v["push"].is_null(), "{v}");
-    assert!(v["unknown"].as_array().unwrap().iter().any(|u| u["what"] == "commits"), "{v}");
+    // no repository: known, and no warning every day
+    assert_eq!((&v["repository"], &v["push"]["why"]), (&json!(false), &json!("no_repository")), "{v}");
+    assert!(v["uncommitted"].is_null() && v["commits"].is_null(), "{v}");
+    for what in ["commits", "uncommitted", "push", "runs"] {
+        assert_eq!(why_unknown(&v, what), Vec::<&str>::new(), "{v}");
+    }
+    assert!(summary::text::markdown(&v, "en").contains("in no git repository"));
 }
 
 /// The commit of the night ran into the time limit. The next one worked, and the
@@ -128,7 +273,8 @@ fn a_failed_night_is_seen_after_a_commit_that_works() {
     let v = day(&fx, "2026-01-05");
     assert_eq!(v["attention"][0]["worked_later"], "2026-01-06T01:41:00.000Z", "{v}");
     assert!(v["attention"][1]["worked_later"].is_null(), "{v}");
-    assert_eq!(codes(&day(&fx, "2026-01-06")), Vec::<&str>::new());
+    // it was sure on the next day that the sync was stopped
+    assert_eq!(codes(&day(&fx, "2026-01-06")), ["sync_unfinished"]);
     // a note names only the first files it left out: said, not taken for all
     let left = json!({"ok": true, "skipped": [{"path": "a.md", "why": "w"}], "skipped_count": 3});
     run("5", "commit", "2026-01-08T01:41:00.000Z", Some(("2026-01-08T01:42:00.000Z", left)));
@@ -189,8 +335,8 @@ fn a_left_out_file_that_seogo_wrote_is_probably_a_mistake() {
         json!([theirs, "changed_before", null, true]),
     ];
     assert_eq!(why, want, "{v}");
-    assert_eq!(codes(&v), ["skipped_suspect", "skipped_suspect", "skipped", "not_committed", "not_pushed"], "{v}");
-    assert_eq!(v["attention"][0]["paths"], json!([log]));
+    assert_eq!(codes(&v), ["skipped_suspect", "skipped_suspect", "skipped", "not_pushed"], "{v}");
+    assert_eq!((&v["attention"][0]["paths"], &v["attention"][0]["count"]), (&json!([log]), &json!(1)));
     assert_eq!(v["uncommitted"]["files"], 4, "{v}");
     // a person commits them: nothing is left out any more
     git(a, &["add", "-A"]);
@@ -206,8 +352,7 @@ fn the_nightly_job_ends_with_a_summary() {
     let fx = repository();
     let a = fx.root();
     let look = || -> Value { serde_json::from_str(&seogo(&fx, &["summary", "--format", "json"]).1).unwrap() };
-    let m = tools::memory_add(&fx.ws, tools::NewMemory { owner: "0001", text: "Worth a backup.", source: "t", ..Default::default() }).unwrap();
-    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0001", &[m["item"]["id"].as_str().unwrap()], &Default::default()).unwrap();
+    remember(&fx);
     let state = || {
         let mut all: Vec<_> = std::fs::read_dir(a.join(".seogo/local")).unwrap().map(|e| e.unwrap().file_name()).collect();
         all.sort();
@@ -217,8 +362,9 @@ fn the_nightly_job_ends_with_a_summary() {
     let v = look();
     assert_eq!(state(), before, "a summary changes nothing");
     assert_eq!((&v["uncommitted"]["files"], &v["uncommitted"]["writes"], &v["push"]["outgoing"]), (&json!(1), &json!(1), &json!(0)), "{v}");
-    assert!(v["unknown"].as_array().unwrap().iter().any(|u| u["what"] == "runs"), "{v}");
+    assert_eq!((why_unknown(&v, "runs"), why_unknown(&v, "calls")), (vec!["no_runs"], vec!["no_calls"]), "{v}");
 
+    known_for_days(&fx);
     assert!(seogo(&fx, &["commit"]).0);
     let v = look();
     assert_eq!((&v["uncommitted"]["files"], &v["commits"][0]["files"]), (&json!(0), &json!(1)), "{v}");
@@ -270,4 +416,9 @@ fn failed_and_slow_writes_come_from_the_call_log() {
     let v = summary::collect(&fx.ws, summary::period(None, None, 0, util::now_secs()).unwrap()).unwrap();
     assert_eq!(v["failures"], json!([{"tool": "wiki_page_update", "code": "conflict", "count": 2}]), "{v}");
     assert_eq!(v["slow"], json!({"writes": 1, "of": 4, "max_ms": 12346}), "{v}");
+    // writes, but no log of them: not shown as none that failed
+    let before = ago(5 * 86_400);
+    write(fx.root(), &before, "Dev", "memory_add", &["0001"]);
+    let v = day(&fx, &before[..10]);
+    assert_eq!((&v["failures"], &v["slow"], why_unknown(&v, "calls")), (&Value::Null, &Value::Null, vec!["no_calls"]), "{v}");
 }
