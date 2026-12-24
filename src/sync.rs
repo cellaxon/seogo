@@ -12,7 +12,7 @@
 //! and the new errors are reported. Pushing is a separate step that the caller confirms (`push`).
 //! Tags are never pushed.
 
-use crate::git::{git, git_busy, git_env, git_names, rebasing, status_paths};
+use crate::git::{changed_and_same, git, git_busy, git_env, git_names, note_same, rebasing};
 use crate::store::Workspace;
 use serde_json::{Value, json};
 
@@ -33,9 +33,7 @@ fn count(root: &std::path::Path, range: &str) -> Result<u64, String> {
 
 /// Tracked files of the workspace with uncommitted changes (staged or not).
 fn dirty(root: &std::path::Path) -> Result<Vec<String>, String> {
-    let mut v: Vec<String> = status_paths(root, &["status", "--porcelain=v1", "-z", "--untracked-files=no", "--", "."])?.into_iter().collect();
-    v.sort();
-    Ok(v)
+    Ok(changed_and_same(root)?.0)
 }
 
 /// What is in the workspace and in no commit.
@@ -433,6 +431,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     };
     let known = if incoming > 0 { check_errors(ws).1 } else { Vec::new() };
     if incoming > 0 {
+        note_same(&root, &changed_and_same(&root)?.1)?;
         note_pull(ws, &up)?;
     }
     crate::txn::fault::run("sync_rebase");

@@ -411,7 +411,8 @@ upstream:
    committed, stashed or changed, and are listed under `dirty` (new files also under
    `untracked`). If the remote has new commits and tracked files are changed, the sync stops
    here (`ok: false`), because a rebase needs a clean tree; if not, it goes on and the commits
-   can be pushed;
+   can be pushed. A file that differs from git only in its line ends (`core.autocrlf=true`) is
+   not changed: there is nothing to commit, and git's index is told so before the rebase;
 4. rebase onto the upstream branch if it has new commits; on a conflict the rebase is aborted,
    HEAD is left as it was and the conflicting files are listed. git gets 30 minutes for this
    (5 for other commands): ended in the middle it leaves some files new and some old. Should that

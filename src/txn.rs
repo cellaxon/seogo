@@ -165,6 +165,12 @@ pub fn sha256_file(path: &Path, max: u64) -> Result<(String, u64), String> {
     Ok((h.finalize().iter().map(|b| format!("{b:02x}")).collect(), total))
 }
 
+/// How the last line of a text that has one ends.
+fn line_end(text: &[u8]) -> &'static str {
+    let last = text.iter().rposition(|b| *b == b'\n');
+    if last.is_some_and(|i| text[..i].ends_with(b"\r")) { "\r\n" } else { "\n" }
+}
+
 impl Plan {
     pub fn read(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
         let p = safe_path(root, rel)?;
@@ -189,6 +195,21 @@ impl Plan {
         Ok(())
     }
 
+    /// [`Plan::put`] for a text that seogo writes as a whole. The file keeps the
+    /// line ends it has (`git checkout` may have written it with CRLF), and a
+    /// text that differs only in them changes nothing: git would name the file
+    /// as changed and have nothing to commit.
+    pub fn put_text(&mut self, root: &Path, rel: &str, text: &str) -> Result<(), String> {
+        let after = match self.content(root, rel)? {
+            Some(now) => {
+                let text = text.replace("\r\n", "\n");
+                if std::str::from_utf8(&now).is_ok_and(|n| n.replace("\r\n", "\n") == text) { now } else { text.replace('\n', line_end(&now)).into_bytes() }
+            }
+            None => text.as_bytes().to_vec(),
+        };
+        self.put(root, rel, Some(after))
+    }
+
     /// Current planned content of a file.
     pub fn content(&self, root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
         match self.files.iter().find(|f| f.rel == rel) {
@@ -201,8 +222,7 @@ impl Plan {
     /// written it with CRLF, and a file with both is like nothing git writes.
     pub fn append_line(&mut self, root: &Path, rel: &str, line: &str) -> Result<(), String> {
         let mut cur = self.content(root, rel)?.unwrap_or_default();
-        let last = cur.iter().rposition(|b| *b == b'\n');
-        let end: &[u8] = if last.is_some_and(|i| cur[..i].ends_with(b"\r")) { b"\r\n" } else { b"\n" };
+        let end = line_end(&cur).as_bytes();
         if !cur.is_empty() && !cur.ends_with(b"\n") {
             cur.extend_from_slice(end);
         }
