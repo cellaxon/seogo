@@ -345,6 +345,7 @@ docs and memories.
 | `max_basics` | integer | `12` | With more members than this only those of `lead_where` get a line. |
 | `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. They speak when a message calls nobody. |
 | `lead_from` | string | none | Field of the target that names who leads it, in this order. It wins over `lead_where` ([what a room says itself](#what-a-room-says-itself)). |
+| `keeper` | bool | `false` | The card says who [keeps the workspace](#the-keeper). |
 | `pick_random` | integer | none | When a message calls nobody, this many members at random speak instead (1 to 20). |
 | `warn_bytes`, `warn_member_bytes` | integer | the bundle's | Replace those of the bundle for the targets of this case. |
 
@@ -561,6 +562,7 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 | `basics` | array of strings | `["role", "language", "voice"]` | Fields that say in a few words who somebody is ([basics](#the-card-of-a-room)). |
 | `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. `prepare` stays as it is. |
 | `card` | string | seogo's own | Replaces the lines of the [card](#the-card-of-a-room). |
+| `keeper` | string | none | The id of the person who answers questions about the workspace and changes it for the user ([keeper](#the-keeper)). |
 
 - Nothing is said while no person is active (for a type with an event log: `active_value`).
 - When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),
@@ -571,6 +573,33 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
   version ([compatibility.md](compatibility.md#mixed-versions)), and raise `min_seogo` with it. Without the table nothing
   changes for them.
+
+#### The keeper
+
+One of the people can keep the workspace: they answer questions about it, and add people, rooms and rules when the user asks.
+The value is an id, so a new name changes nothing.
+
+```toml
+[persona]
+keeper = "0001"
+
+[[bundles.cases]]                        # of the bundle that is asked for, or of the one it wraps
+when = { field = "id", eq = "01" }       # the room where the user asks for changes
+keeper = true
+members = ["<-in_room"]                  # and all else this room needs: see below
+docs = ["PROFILE.md"]
+
+[[bundles.cases]]                        # the other rooms
+members = ["<-in_room"]
+docs = ["PROFILE.md"]
+```
+
+- A room gets the first case that fits and nothing of the others. So when the room has a case already, add the one line
+  `keeper = true` to it; a new case repeats everything of the one the room had before (`members`, `docs`, `rules`, ...).
+- The card of that room then says who it is, also when they are not in the room, and how to load their texts.
+- While nobody is chosen, or the person has left or is resting, the card names the one who leads the room (`lead_from`,
+  `lead_where`). `seogo doctor` says so.
+- It gives no right to write: that is a matter of [roles](#permissions).
 
 ### `[memory]`
 
