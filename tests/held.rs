@@ -209,6 +209,23 @@ mod open_elsewhere {
         clean(root);
     }
 
+    /// A PC that stands still during a look: the time to wait is over, but the
+    /// file was closed meanwhile, so the write is done and not refused.
+    #[test]
+    fn a_file_closed_during_the_last_look_is_written() {
+        let d = folder();
+        let root = d.path();
+        let opened = open(&root.join("a.md")).unwrap();
+        txn::fault::on("txn_waits", move || {
+            // longer than a write waits
+            std::thread::sleep(Duration::from_millis(2500));
+            drop(opened);
+        });
+        write(root, &[("a.md", Some("seogo\n"))]).unwrap();
+        assert_eq!(read(root, "a.md"), "seogo\n");
+        clean(root);
+    }
+
     /// Open for 3 seconds, or for good: only the writes to this file fail.
     #[test]
     fn a_file_that_stays_open_stops_only_its_own_writes() {
