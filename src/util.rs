@@ -278,7 +278,7 @@ pub fn rfc3339_of(t: SystemTime) -> String {
     rfc3339(t.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64)
 }
 
-fn rfc3339(millis: i64) -> String {
+pub(crate) fn rfc3339(millis: i64) -> String {
     let secs = millis.div_euclid(1000);
     let (y, m, d) = civil(secs.div_euclid(86400));
     let s = secs.rem_euclid(86400);

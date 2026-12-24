@@ -41,15 +41,21 @@ pub(crate) fn made(commit: &str, files: usize) {
 }
 
 /// Do the work of a command and note when it began and how it ended. A dry run
-/// is not noted. A note that cannot be written is said on stderr and stops
+/// is not noted. `push`: for a sync, whether it was to push too. A note that cannot be written is said on stderr and stops
 /// nothing.
-pub fn noted(root: &Path, cmd: &str, dry_run: bool, work: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+pub fn noted(root: &Path, cmd: &str, dry_run: bool, push: Option<bool>, work: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
     // no notes in a folder that is no workspace (a wrong path)
     if dry_run || !(root.join("seogo.toml").is_file() || root.join(".seogo").is_dir()) {
         return work();
     }
     let id = util::ulid();
-    let line = |state: &str| json!({"id": id, "time": util::now_rfc3339(), "cmd": cmd, "state": state, "seogo": env!("CARGO_PKG_VERSION")});
+    let line = |state: &str| {
+        let mut l = json!({"id": id, "time": util::now_rfc3339(), "cmd": cmd, "state": state, "seogo": env!("CARGO_PKG_VERSION")});
+        if let Some(push) = push {
+            l["push"] = json!(push);
+        }
+        l
+    };
     let began = std::time::Instant::now();
     add(root, line("start"));
     MADE.set(Some(Vec::new()));
@@ -218,7 +224,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::write(root.join("seogo.toml"), "").unwrap();
-        let run = || noted(root, "commit", false, || Ok(json!({"ok": true})));
+        let run = || noted(root, "commit", false, None, || Ok(json!({"ok": true})));
         run().unwrap();
         let file = root.join(FILE);
         let filler = json!({"filler": "x".repeat(MAX_BYTES as usize)}).to_string() + "\n";

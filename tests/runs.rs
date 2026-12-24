@@ -2,33 +2,13 @@
 //! at night can still be seen after the next run that works.
 
 mod common;
+#[path = "common/repository.rs"]
+mod repository;
 
+use repository::{git, repository};
 use seogo::{runs, tools};
 use serde_json::{Value, json};
 use std::path::Path;
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let o = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
-    String::from_utf8_lossy(&o.stdout).trim().to_string()
-}
-
-/// The fixture workspace in a repository whose remote is a folder.
-fn repository() -> common::Fx {
-    let fx = common::fixture();
-    let (a, remote) = (fx.root(), fx.dir.path().join("remote.git"));
-    git(fx.dir.path(), &["init", "-q", "--bare", "-b", "main", remote.to_str().unwrap()]);
-    git(a, &["init", "-q", "-b", "main"]);
-    for (k, v) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
-        git(a, &["config", k, v]);
-    }
-    fx.write(".gitignore", "/.seogo/local/\n");
-    git(a, &["add", "-A"]);
-    git(a, &["commit", "-q", "-m", "init"]);
-    git(a, &["remote", "add", "origin", remote.to_str().unwrap()]);
-    git(a, &["push", "-q", "-u", "origin", "main"]);
-    fx
-}
 
 fn remember(fx: &common::Fx, text: &str) {
     let v = tools::memory_add(&fx.ws, tools::NewMemory { owner: "0001", text, source: "t", ..Default::default() }).unwrap();
@@ -91,8 +71,9 @@ fn a_sync_notes_whether_it_pushed() {
     std::fs::rename(&away, &remote).unwrap();
     assert!(seogo(a, &["sync", "--push", "--yes"]));
     let r = runs::read(a).unwrap();
-    let said: Vec<_> = r.iter().map(|r| json!([r["cmd"], r["ok"], r["pushed"]])).collect();
-    assert_eq!(said, [json!(["sync", true, false]), json!(["sync", false, null]), json!(["sync", true, true])], "{r:?}");
+    let said: Vec<_> = r.iter().map(|r| json!([r["cmd"], r["ok"], r["push"], r["pushed"]])).collect();
+    let want = [json!(["sync", true, false, false]), json!(["sync", false, true, null]), json!(["sync", true, true, true])];
+    assert_eq!(said, want, "{r:?}");
     assert!(r[0]["outgoing"].as_u64().unwrap() > 0 && r[2]["outgoing"] == 0, "{r:?}");
     assert!(r[1]["error"].as_str().unwrap().contains("git fetch"), "{}", r[1]);
     // the commit was made before the fetch failed
@@ -137,9 +118,9 @@ fn a_commit_that_cannot_read_the_settings_is_noted() {
 fn a_run_that_was_ended_in_the_middle_has_only_its_start() {
     let fx = common::fixture();
     let a = fx.root();
-    let stopped = std::panic::catch_unwind(|| runs::noted(a, "commit", false, || panic!("ended")));
+    let stopped = std::panic::catch_unwind(|| runs::noted(a, "commit", false, None, || panic!("ended")));
     assert!(stopped.is_err());
-    runs::noted(a, "commit", false, || Ok::<Value, String>(json!({"ok": true}))).unwrap();
+    runs::noted(a, "commit", false, None, || Ok::<Value, String>(json!({"ok": true}))).unwrap();
     let r = runs::read(a).unwrap();
     assert_eq!((&r[0]["state"], &r[1]["state"]), (&json!("start"), &json!("end")), "{r:?}");
     assert!(r[0]["ok"].is_null() && r[0]["ended"].is_null(), "{r:?}");
