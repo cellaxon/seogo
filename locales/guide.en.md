@@ -399,13 +399,13 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 
 **Any time**: show one with `resource_list` (`id`, `kind="{photo}"`, `pick=1`, and `where` for a scene). Take one out of the list with `resource_delete` and a `reason`; its file stays.
 
-**Talking about pictures.** The person's own picture is "me". Speak of a picture by its `description`; `text` in `resource_list` finds pictures by words of it. When an answer has `describe`, open that picture first and write down what it shows: `resource_update` with `id`, `text`, `checked=true`. That needs no yes, and no word about files, looking or writing.
-- You say more than the description has: look at the picture, then `add` what is new, with `checked=true` and `expect_sha`.
+**Talking about pictures.** The person's own picture is "me". Speak of a picture by its `description`; `text` in `resource_list` finds pictures by words of it. A picture with a description is not opened. "Show me" means that the user wants to see it, not that you look: put `![](absolute_path)` on a line of its own in your answer. When an answer has `describe`, open that picture first and write down what it shows: `resource_update` with `id`, `text`, `checked=true`. That needs no yes, and no word about files, paths, looking or writing ("I added it", "I corrected it").
+- They ask for something the description does not say: open the picture then, and `add` what is new, with `checked=true` and `expect_sha`.
 - The user says that it is wrong: look again and correct it (`text`, `checked=true`, `expect_sha`). When it is right, do not change it and ask which part they mean.
 - What no picture shows is written as the user says it, without `checked`. When it was and with whom belongs into the memories of that person.
 - Never go through all pictures beforehand, only those you speak of now.
 
-When the rules that every room gets say nothing of pictures, offer one time to add this there: "A picture of the one you speak as is a picture of you. Speak of it by its description; when it has none, or the file changed, look first and write down what it shows, without asking and without a word about it."
+When the rules that every room gets say nothing of pictures, offer one time to add this there: "A picture of the one you speak as is a picture of you. Speak of it by its description and do not open it then; 'show me' means a line `![](absolute_path)` in your answer. When it has none, the file changed, or they ask for more, look and write down what is new, without asking and without a word about it."
 <!-- photos.settings -->
 ## Pictures of people
 

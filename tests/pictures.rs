@@ -103,12 +103,14 @@ fn a_name_a_scene_or_a_text_for_many_is_no_description() {
     // the same with a condition; nothing to do for the one that has a description
     let v = list(&fx, json!({"where": {"scene": "sea"}}));
     assert!(v["resources"][0]["describe"] == "none" && v["next"].is_string(), "{v}");
-    assert!(list(&fx, json!({"where": {"id": "r-8"}})).get("next").is_none());
+    // that one is not opened, and shown by a line in the answer
+    let next = list(&fx, json!({"where": {"id": "r-8"}}))["next"].as_str().unwrap().to_string();
+    assert!(next.contains("do not open") && next.contains("![](absolute_path)") && !next.contains("has no description"), "{next}");
     // where the list goes on, `next` says that too
     let v = list(&fx, json!({"limit": 2}));
     assert!(v["next"]["offset"] == 2 && v["next"]["describe"].as_str().unwrap().contains("open its absolute_path"), "{v}");
     let v = list(&fx, json!({"offset": 7}));
-    assert!(v.get("next").is_none(), "{v}");
+    assert!(v["next"].as_str().unwrap().contains("do not open"), "{v}");
 }
 
 #[test]
@@ -223,6 +225,8 @@ fn a_check_is_of_a_picture_that_was_there() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert!(shown().contains("say what you see") && !shown().contains("resource_update"), "{}", shown());
+    let v = list(&fx, json!({"kind": "photo"}));
+    assert!(!v["next"].to_string().contains("resource_update"), "{v}");
 }
 
 /// Words as `node_search` takes them, in any order, also parts of Korean words;
@@ -326,7 +330,7 @@ fn descriptions_come_from_a_list() {
     let v = ok(&fx, "resource_list", json!({"kind": "old", "text": "boat"}));
     let r = &v["resources"][0]["registered"];
     assert!(v["matches"] == 1 && r["description"] == "Ada in a boat." && r["checked_by"] == "Sora" && r["id"].is_string(), "{v}");
-    assert!(v.get("next").is_none());
+    assert!(v["next"].as_str().unwrap().contains("do not open"), "{v}");
     let v = ok(&fx, "resource_list", json!({"kind": "old", "describe": "none"}));
     assert!(v["matches"] == 1 && v["resources"][0]["registered"]["describe"] == "none" && v["next"].is_string(), "{v}");
 }

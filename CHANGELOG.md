@@ -8,7 +8,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - **A registered picture has a description that agents write when they first look at it**, with the day and who looked (`checked`, `checked_by`).
   `resource_list` says which pictures have none or changed since (`describe`), and how to go on (`next`), so an agent neither guesses from a file name
-  nor opens the same picture each time. `resource_update` has `add`, `checked` and `expect_sha`; a checked description is not
+  nor opens the same picture each time. A picture with a description is shown by a line in the answer, without opening it, and `next` says so also in a folder with older rules. `resource_update` has `add`, `checked` and `expect_sha`; a checked description is not
   written over unread, and `history = true` shows the ones before. See [config.md](docs/config.md#resources).
 - **Pictures are found by words**: `text` in `resource_list`, and `describe` for those without a description. This works also on a PC that has the
   registry but not the photos.

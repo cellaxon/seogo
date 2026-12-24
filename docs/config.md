@@ -838,7 +838,7 @@ that the fields do have. So the registry is the list of photos, and no script ha
 | `describe` | `none`: there is no description. `changed`: the file is not the one the description is of. A list compares the size, `pick` also reads the files it draws (20 MiB together). Left out when there is nothing to do. |
 | `checked`, `checked_by` | When and by whom the picture was looked at for its description. A kind's own `fields` of these names win. |
 | `description_sha` | Names this description, for `expect_sha`. |
-| `next` | What to do about those with `describe`; when the list goes on, it is in `next.describe`. It depends on whether something may be written here. |
+| `next` | What to do about those with `describe`, and that the others are not opened: to show one, a line `![](absolute_path)` in the answer is enough. When the list goes on, it is in `next.describe`. It depends on whether something may be written here. |
 
 `resource_update` writes it, one picture at a time: `text` (all of it) or `add` (behind it, as a new line), and `checked = true` when the writer
 looked at the file. Once a description is checked, a change needs `expect_sha`, so nobody writes over what they did not read. Without `checked` the

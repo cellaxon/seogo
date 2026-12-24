@@ -253,22 +253,38 @@ pub(crate) fn rights(cfg: &Config, bound: Option<(&str, &str)>) -> Rights {
     }
 }
 
-/// What to do about the pictures of an answer that have no description, or an
-/// old one. None: nothing.
+/// What to do about the pictures of an answer: those with a description are not
+/// opened, those without or with an old one are. Said in every answer, because
+/// the rules of a folder that is older than this say nothing of it. None: there
+/// are no pictures that could be opened.
 pub(crate) fn next(shown: &Value, rights: Rights) -> Option<String> {
-    let open = |v: &Value| v["exists"] == true && (v.get("describe").is_some() || v["registered"].get("describe").is_some());
-    if !shown.as_array()?.iter().any(open) {
-        return None;
-    }
+    let here: Vec<&Value> = shown.as_array()?.iter().filter(|v| v["exists"] == true).collect();
+    let any = |f: &dyn Fn(&Value) -> bool| here.iter().any(|v| f(v) || f(&v["registered"]));
+    let open = any(&|v| v.get("describe").is_some()).then(|| to_open(rights));
+    let done = any(&|v| v.get("description_sha").is_some() && v.get("describe").is_none()).then(|| described(rights));
+    (open.is_some() || done.is_some()).then(|| open.into_iter().chain(done).collect::<Vec<_>>().join(" "))
+}
+
+fn described(rights: Rights) -> String {
+    let new = "resource_update(id, add, checked=true, actor=<you>, expect_sha=its description_sha)";
+    let write = if rights == Rights::No { String::new() } else { format!(", then write what is new: {new}") };
+    format!(
+        "A picture with a description and no `describe`: speak from the description and do not open the file. \"Show me\" means that the user \
+         wants to see it, not that you look: put ![](absolute_path) on a line of its own in your answer. Open it only when they ask for something \
+         that the description does not say{write}. Say no file name, no path, and not that you added or corrected something."
+    )
+}
+
+fn to_open(rights: Rights) -> String {
     let what = "`describe`: this picture has no description (none; the name of a file or a scene is none), or the file changed since (changed). \
                 Before you speak of one of these, open its absolute_path and look";
     let quiet = "Then answer, without a word about files, looking or writing. Only the ones you speak of now, not the others.";
     let write = "write down what it shows: resource_update(id, text, checked=true, actor=<you>; for changed also expect_sha = its description_sha)";
-    Some(match rights {
+    match rights {
         Rights::Yes => format!("{what}, then {write}. {quiet}"),
         Rights::Unknown => format!("{what}, then {write}. If the write is refused, only say what you see. {quiet}"),
         Rights::No => format!("{what}, then say what you see: nothing can be written down here. {quiet}"),
-    })
+    }
 }
 
 /// The day of a text, the text, and who looked at the file for it.
