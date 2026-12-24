@@ -933,6 +933,20 @@ impl Seogo {
         self.auth("read", node_type, &who, false).map(|_| ())
     }
 
+    /// Say in the answer of a call that often comes first how a room is
+    /// prepared. Reads the config at most: before the files are loaded it
+    /// decides alone, as for the server instructions.
+    fn add_prepare(&self, v: &mut Value) {
+        let room = READ_WHO.with(|w| w.borrow().clone()).and_then(|w| w.room);
+        let text = match self.ws.loaded() {
+            Some(Ok(s)) => crate::persona::prepare(&s.cfg, Some(&s.graph), room.as_deref()),
+            _ => self.ws.config().ok().and_then(|cfg| crate::persona::prepare(&cfg, None, room.as_deref())),
+        };
+        if let Some(p) = text {
+            v["prepare"] = json!(p);
+        }
+    }
+
     fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
         let cfg = self.ws.config()?;
         perms::authorize(
@@ -1046,13 +1060,7 @@ impl Seogo {
     )]
     fn workspace_ping(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         let mut v = json!({"ok": true, "seogo": env!("CARGO_PKG_VERSION"), "time": crate::util::now_rfc3339()});
-        // only from what is loaded already: this answers without reading a file
-        if let Some(Ok(s)) = self.ws.loaded() {
-            let room = READ_WHO.with(|w| w.borrow().clone()).and_then(|w| w.room);
-            if let Some(p) = crate::persona::prepare(&s.cfg, &s.graph, room.as_deref()) {
-                v["prepare"] = json!(p);
-            }
-        }
+        self.add_prepare(&mut v);
         ok(v)
     }
 
@@ -1062,7 +1070,9 @@ impl Seogo {
     )]
     fn workspace_check(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        ok(tools::check(&self.ws).map_err(fail)?)
+        let mut v = tools::check(&self.ws).map_err(fail)?;
+        self.add_prepare(&mut v);
+        ok(v)
     }
 
     #[tool(

@@ -283,6 +283,14 @@ pub fn rule_node(g: &Graph, case: &CaseDef, name: &str) -> Result<usize, String>
     }
 }
 
+/// Every rule node that some bundle shows or names. Only a bundle with `wrap`
+/// renders its rules ([`render_marked`]).
+pub fn shown_rules(cfg: &Config, g: &Graph) -> std::collections::HashSet<usize> {
+    let cases = cfg.bundles.iter().filter(|b| b.wrap.is_some()).flat_map(|b| &b.cases);
+    let names = cases.flat_map(|c| c.rules.iter().chain(c.rules_on_demand.iter().map(|r| &r.name)).map(move |n| (c, n)));
+    names.filter_map(|(c, n)| rule_node(g, c, n).ok()).collect()
+}
+
 fn rules_text(g: &Graph, case: &CaseDef) -> Result<Rendered, String> {
     let find = |r: &str| rule_node(g, case, r);
     let mut out = Rendered::default();

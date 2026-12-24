@@ -107,7 +107,7 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     if !catalogs.is_empty() {
         v["catalogs"] = json!(catalogs);
     }
-    if let Some(p) = crate::persona::prepare(&s.cfg, &s.graph, None) {
+    if let Some(p) = crate::persona::prepare(&s.cfg, Some(&s.graph), None) {
         v["prepare"] = json!(p);
         v["rooms"] = json!(crate::persona::rooms(&s.cfg, &s.graph));
     }
@@ -502,22 +502,24 @@ fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
 }
 
 /// Rule sections with an anchor (`{#id}`) that no bundle shows: a rule
-/// somebody wrote and no room gets. Only files whose sections some bundle
+/// somebody wrote and no room gets. Only types with sections that some bundle
 /// shows are looked at, and a section inside a shown one is shown with it.
+/// The sections seogo wrote into an AGENTS.md are read there, not in a room.
 /// `not_in_bundles` of the source names the ones left out on purpose.
 fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<String> {
     use crate::config::SourceDef;
-    // only a bundle with `wrap` shows its rules
-    let mut shown: std::collections::HashSet<usize> = std::collections::HashSet::new();
-    for c in cfg.bundles.iter().filter(|b| b.wrap.is_some()).flat_map(|b| &b.cases) {
-        let names = c.rules.iter().chain(c.rules_on_demand.iter().map(|r| &r.name));
-        shown.extend(names.filter_map(|n| bundle::rule_node(g, c, n).ok()));
-    }
+    let shown = bundle::shown_rules(cfg, g);
     let mut out = Vec::new();
     for t in &cfg.types {
+        // a type no bundle takes rules from holds something else
+        if !shown.iter().any(|i| g.nodes[*i].ty == t.name) {
+            continue;
+        }
         for src in &t.sources {
             let SourceDef::Sections { path, levels, not_in_bundles } = src else { continue };
             let Ok(text) = crate::util::read_text(&root.join(path)) else { continue };
+            let marked = crate::agents::marked_lines(&text);
+            let by_seogo = |line: usize| marked.iter().any(|(from, to)| (*from..=*to).contains(&line));
             let mut secs = crate::graph::split_sections(&text, levels);
             secs.sort_by_key(|s| s.3);
             // (id, has an anchor, first line, last line, shown by a bundle)
@@ -532,15 +534,15 @@ fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
                 let is_shown = g.node(&t.name, &id).is_some_and(|i| shown.contains(&i));
                 all.push((id, anchored && !repeated, line, line + body.lines().count() - 1, is_shown));
             }
-            if !all.iter().any(|s| s.4) {
-                continue;
-            }
             let covered = |s: &(String, bool, usize, usize, bool)| all.iter().any(|o| o.4 && o.2 <= s.2 && s.3 <= o.3);
-            let missing: Vec<String> =
-                all.iter().filter(|s| s.1 && !covered(s) && !not_in_bundles.contains(&s.0)).map(|s| format!("{:?} (line {})", s.0, s.2)).collect();
+            let missing: Vec<String> = all
+                .iter()
+                .filter(|s| s.1 && !by_seogo(s.2) && !covered(s) && !not_in_bundles.contains(&s.0))
+                .map(|s| format!("{:?} (line {})", s.0, s.2))
+                .collect();
             if !missing.is_empty() {
                 out.push(format!(
-                    "{path}: no bundle shows the section{} {}, so a room prepared with seogo does not get {}; add {} to `rules` or `rules_on_demand` of a bundle with `wrap`, or to `not_in_bundles` of the type {:?} when that is on purpose",
+                    "{path}: no bundle has the section{} {} in its rules, so a room prepared with seogo does not get {}; add {} to `rules` or `rules_on_demand` of a bundle with `wrap`, or to `not_in_bundles` of the type {:?} when that is on purpose",
                     if missing.len() == 1 { "" } else { "s" },
                     missing.join(", "),
                     if missing.len() == 1 { "it" } else { "them" },
