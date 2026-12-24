@@ -513,7 +513,9 @@ Scheduler, cron, launchd templates in `adapters/os-scheduler/`), or a client's a
 | `[resources.mirror] enabled` | copy excluded files through a per-PC mirror folder during `seogo sync` |
 
 seogo knows no client by name: everything client-specific is an argv list in this file (examples
-in `adapters/`).
+in `adapters/`) or an `adapters/*/adapter.toml` that is compiled into the program (`seogo setup --connect`). The workspace never
+chooses what such an adapter writes or where: the choice is kept per PC in the config folder
+([connections](config.md#connections)).
 
 - setup.toml arrives with a clone or a pull, so its commands are untrusted until a person looks
   at them: `seogo doctor` and the `seogo setup` plan never run them (nor the OS scheduler

@@ -159,7 +159,10 @@ fn overview(ws: &Workspace, l: &str) -> Result<String, String> {
         &[],
     );
     let now = say(l, "now", &[("check", &checked), ("people", &number(people)), ("rooms", &number(rooms)), ("pc", &pc), ("keeper", &kept)]);
-    let nightly = cfg.commit.schedule.as_ref().is_some_and(|c| c.enabled) || set.as_ref().is_some_and(|s| s.schedule.is_some()) || commits_daily(ws);
+    let nightly = cfg.commit.schedule.as_ref().is_some_and(|c| c.enabled)
+        || set.as_ref().is_some_and(|s| s.schedule.is_some())
+        || crate::connect::record(&ws.root).is_ok_and(|r| r.is_some_and(|r| r.connections.iter().any(|c| c.nightly.is_some())))
+        || commits_daily(ws);
     Ok(format!("{now}\n\n{}", next_text(l, next(!errors.is_empty(), undone, offers_interview(cfg, g), people, rooms, nightly))))
 }
 

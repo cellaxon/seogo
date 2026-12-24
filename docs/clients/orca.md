@@ -8,6 +8,22 @@ For the first time, from a new bot to its first answer, follow
 
 ## Connect
 
+From 0.4.0 on one command does it, with the server running:
+
+```sh
+seogo setup --connect "orca=<bot>"              # shows the plan and a code
+seogo setup --apply --connect "orca=<bot>"      # asks, then registers the tools and adds the section
+```
+
+The bot gets the tools of the workspace and a section in `~/.orca/bots/<bot>/SOUL.md` that says which room a chat belongs to, to prepare
+the room before an answer, and what to do when a tool fails. Open a new chat after that: an open one may not see the tools. See
+[connections](../config.md#connections) for the options and what is never written.
+
+A chat for another room: `seogo setup --open-chat "<room>"` shows the plan, with `--apply` it opens a chat with exactly the name of the room.
+`seogo doctor` names chats whose title is nearly the name of a room.
+
+By hand:
+
 ```sh
 seogo --workspace <workspace> serve --http      # or: seogo service install (prints the login-start command)
 seogo --workspace <workspace> token             # prints http://127.0.0.1:<port>/mcp/<token>
@@ -19,7 +35,7 @@ part of the path. The server listens on 127.0.0.1 only.
 
 ## Session start
 
-Orca has no session-start hook for chats. Put the rule in the workspace's
+Orca has no session-start hook for chats. `seogo setup --connect` writes the rule into the bot's instructions. By hand, put it in the workspace's
 `AGENTS.md` (or the room file the chat reads): "call `context_bundle` with this
 room's name once at the start; if the tool fails, read the files as before".
 The room name is the chat title.
@@ -39,7 +55,8 @@ Chats that are not listed get `default_role` (for example read + memory).
 
 ## Daily commit
 
-Use an Orca automation instead of the built-in scheduler (keep
+`seogo setup --nightly commit` makes an automation of the connected bot that commits at 23:30 and posts the summary in its Home
+Chat; `--nightly push` also pushes. By hand, use an Orca automation instead of the built-in scheduler (keep
 `[commit.schedule]` off):
 
 ```

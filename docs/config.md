@@ -8,7 +8,7 @@ seogo reads three configuration files:
 | `.seogo/setup.toml` | workspace | yes | how a PC is set up: version, port, rooms, clients, schedule, storage rules |
 | local config | per user, outside the workspace | no | per-PC commands (hooks) and the mirror folder |
 
-All three are TOML. **Unknown keys are errors** in every table (`deny_unknown_fields`), so a
+All three are TOML. What `seogo setup --connect` chose is a fourth file, which seogo writes itself ([connections](#connections)). **Unknown keys are errors** in every table (`deny_unknown_fields`), so a
 typo fails the load instead of being ignored. When a file does not load, the error first says
 whether the workspace needs a newer seogo (`min_seogo` in `.seogo/setup.toml`). Paths inside the workspace are
 workspace-relative and use `/`.
@@ -16,7 +16,7 @@ workspace-relative and use `/`.
 Examples: [`examples/`](../examples/). Design background: [DESIGN.md](DESIGN.md).
 
 Contents: [seogo.toml](#seogotoml) · [.seogo/setup.toml](#seogosetuptoml) ·
-[local config](#local-config) · [.seogo/client.toml](#seogoclienttoml) ·
+[local config](#local-config) · [connections](#connections) · [.seogo/client.toml](#seogoclienttoml) ·
 [environment variables](#environment-variables)
 
 ---
@@ -1133,6 +1133,44 @@ when the server is idle. The second job is `memory_sync`: with the sqlite memory
 to the database file (see [DESIGN.md 2.9](DESIGN.md#29-memory-store-and-backends)). Its runs are
 in the call log as `"event": "apply"` with `"job": "memory_sync"`, the number of changes written,
 `ms`, `conflicts` and its steps.
+
+---
+
+## Connections
+
+`seogo setup --connect <client>=<name>` lets an agent program on this PC answer from this workspace. The clients it knows are
+part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<name>` is a bot: `--connect "orca=helper"`.
+
+| option | meaning |
+|---|---|
+| `--connect <client>=<name>` | Give this one the tools of the workspace and a section in its instructions. `none`: no connection. Takes back what an earlier one wrote, and `seogo setup` does not ask again. |
+| `--home-room <room>` | The room its main chat belongs to, by name or id. Needed only when the workspace has several rooms. |
+| `--lang en\|ko` | The language of the section. Default: `SEOGO_LANG`, else `en`. |
+| `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
+| `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
+| `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. Refused while `[commit.schedule]` or `[schedule]` commits the folder already. A job that somebody edited is neither changed nor removed. |
+| `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
+
+With one connection the other options work without `--connect`.
+
+They are part of the plan like every other step: without `--apply` nothing changes, and the plan shows the difference in the
+file and the commands (the address with the token as `<token>`). `seogo setup --apply` on a terminal asks which one to connect
+when nothing was chosen yet. An agent that sets up a PC gets the list in the answer (`"status": "choose"`), asks its user, and
+runs the command again with `--connect`. After that `seogo setup` keeps the section and the tools current without the options.
+
+- **The section** stands between marker comments, before the first `## ` heading that has a text before it, and the rest of
+  the file keeps every byte. A section that nobody edited is replaced when its text or a value changes. An edited one stays, and
+  the plan shows the difference. The text before the last change is kept next to the record below (`....before.md`).
+- **Nothing is written** when the file has a text of its own about this (`context_bundle` or the folder), when it answers from
+  another folder that is still there, or when the file or a folder on the way is a link.
+- **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
+  can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
+  quote, a backtick, `<`, `>`, `$` or a line break is refused.
+- **`seogo doctor`** looks at the connections with the commands that list something: are the tools there with the address of this
+  workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title), which
+  rooms have no chat. When the client does not answer, it says that it cannot tell.
+- **Connect only a folder you trust.** The connected agent reads the rooms and people of the folder and acts on them with its own rights, also
+  on texts that come with a later `git pull`.
 
 ---
 
