@@ -61,9 +61,10 @@ fn without_a_keeper_the_lead_does_it() {
     lead(&none);
     let (status, text) = doctor(&none).unwrap();
     assert!(status == "info" && text.contains("nobody is chosen"), "{status}: {text}");
-    let resting = fx(Some("0002"), true);
+    // somebody of another room: the file of room 01 lists its people
+    let resting = fx(Some("0003"), true);
     let log = resting.read("people.jsonl");
-    resting.write("people.jsonl", &format!("{}\n{{\"date\": \"2026-01-04\", \"op\": \"pause\", \"id\": \"0002\"}}\n", log.trim_end()));
+    resting.write("people.jsonl", &format!("{}\n{{\"date\": \"2026-01-04\", \"op\": \"pause\", \"id\": \"0003\"}}\n", log.trim_end()));
     for (fx, why) in [(resting, "is resting"), (fx(Some("0004"), true), "has left"), (fx(Some("9999"), true), "nobody has the id")] {
         lead(&fx);
         let (status, text) = doctor(&fx).unwrap();
