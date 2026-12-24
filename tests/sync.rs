@@ -242,6 +242,47 @@ fn cli_push_needs_confirmation() {
     assert_eq!(git(fx.root(), &["rev-list", "--count", "origin/main..HEAD"]), "0");
 }
 
+/// `--plan` pushes what was shown and nothing else: later commits stay, and
+/// a remote that moved on, a used code or a wrong one push nothing.
+#[test]
+fn a_push_is_the_one_that_was_shown() {
+    let (fx, b, _t) = two_pcs();
+    let b = Workspace::open(&b, None).unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["--workspace", fx.root().to_str().unwrap(), "sync"];
+        args.extend_from_slice(extra);
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&args).stdin(std::process::Stdio::null()).output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))
+    };
+    let left = || git(fx.root(), &["rev-list", "--count", "origin/main..HEAD"]);
+    let code = |r: &serde_json::Value| r["push_plan"]["plan"].as_str().unwrap_or_else(|| panic!("no plan: {r}")).to_string();
+    remember(&fx.ws, "0001", "Shown.");
+    let first = run(&[]);
+    assert_eq!(first["push_plan"]["commits"], first["outgoing"], "{first}");
+    let shown = git(fx.root(), &["rev-parse", "HEAD"]);
+    // the same state has the same code; a wrong one pushes nothing
+    assert_eq!(code(&run(&[])), code(&first));
+    let r = run(&["--push", "--plan", "0123456789abcdef0123456789abcdef"]);
+    assert!(r["ok"] == false && r["push"]["pushed"] == false && code(&r) == code(&first), "{r}");
+    // written since: it stays here, and is a plan of its own
+    remember(&fx.ws, "0001", "Not shown.");
+    let r = run(&["--push", "--plan", &code(&first)]);
+    assert_eq!((&r["ok"], &r["push"]["pushed"]), (&true.into(), &true.into()), "{r}");
+    assert_eq!(git(fx.root(), &["rev-parse", "origin/main"]), shown);
+    assert!(left() == "1" && r["push_plan"]["commits"] == 1, "{r}");
+    // the code is used up
+    assert_eq!(run(&["--push", "--plan", &code(&first)])["ok"], false);
+    // the other PC shared something: what would be pushed is another commit now
+    let old = code(&r);
+    remember(&b, "0002", "From the other PC.");
+    share(&b);
+    let r = run(&["--push", "--plan", &old]);
+    assert!(r["ok"] == false && code(&r) != old && left() == "1", "{r}");
+    assert_eq!(run(&["--push", "--plan", &code(&r)])["push"]["pushed"], true);
+    assert_eq!(left(), "0");
+    assert!(run(&[]).get("push_plan").is_none(), "nothing to push");
+}
+
 /// A person's uncommitted edit of .gitattributes is never swept into the
 /// block commit; a rename is reported by its new name; memory lock files
 /// never show up in git.
