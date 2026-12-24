@@ -2424,6 +2424,10 @@ mod tests {
             let wrote = r["wrote_ms"].as_u64().unwrap_or(0);
             assert!(r["going"] == true && r["upto"] == 1 && (1300..5000).contains(&wrote), "{r}");
         }
+        // the saver kept one aside between two parts: it was not saved
+        s.state().aside = 3;
+        let r = part(Further { begun: secs(1), wrote: secs(1), aside: 2, ..further });
+        assert!(r["set_aside"] == 1 && r["aside"] == 3, "{r}");
         // a lock of git is waited for from when saving met it, not from the beginning
         let locked = |before: Duration| {
             s.state().trouble.clear();

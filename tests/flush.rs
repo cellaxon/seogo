@@ -141,6 +141,15 @@ fn the_mirror_of_a_sync_comes_after_every_answered_write() {
     let r = sync(&[]);
     assert!(r["mirror"]["error"].is_null() && there(&fx, "photos/c.txt") && there(&fx, "photos/d.txt"), "{r}");
     assert!(nas.join("photos/c.txt").is_file());
+
+    // a mirror of its own leaves out what waits, on both sides
+    std::fs::write(nas.join("photos/e.txt"), "an older one").unwrap();
+    fx.write("photos/f.txt", "before the write");
+    fx.write("photos/g.txt", "nothing waits for it");
+    drop(answered_in(fx.root(), &["photos/e.txt", "photos/f.txt"]));
+    let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    let r = seogo::setup::mirror(&ws, false, false).unwrap();
+    assert!(nas.join("photos/g.txt").is_file() && !nas.join("photos/f.txt").exists() && !there(&fx, "photos/e.txt"), "{r}");
 }
 
 #[test]

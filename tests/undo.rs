@@ -829,13 +829,35 @@ fn a_registered_text_keeps_its_hash_when_git_changes_the_line_ends() {
     }
 }
 
+/// Lines of two would be a text whose hash nobody wrote down.
+#[test]
+fn a_registered_text_is_not_put_together_with_a_change_of_someone_else() {
+    let kind = "kinds = [\n  { name = \"source\", mode = \"copy\", store = \"wiki/raw/{file}\", owner_types = [\"person\"] },\n";
+    let r = room_with(Waits, true, |c| c.replacen("kinds = [\n", kind, 1));
+    let c = common::hr();
+    r.fx.write("inbox/one.md", "First.\n\nMiddle.\n\nLast.\n");
+    r.fx.write("inbox/two.md", "First.\n\nMiddle.\n\nThe end.\n");
+    let a = RegisterArgs { owner: "0001", kind: "source", path: None, source: Some("inbox/one.md"), description: "" };
+    let v = r.once(|ws| write::resource_register(ws, &a, &node_opts(&c, "resource_register")));
+    r.flush();
+    let id = v["id"].as_str().unwrap();
+    let page = write::resource_get(&r.ws, id).unwrap()["path"].as_str().unwrap().to_string();
+    r.once(|ws| write::resource_update(ws, id, None, Some("inbox/two.md"), &node_opts(&c, "resource_update")));
+    let theirs = "Begin.\n\nMiddle.\n\nLast.\n";
+    r.fx.write(&page, theirs);
+    let f = r.saver.as_ref().unwrap().flush(&r.ws, PATIENCE);
+    assert_eq!((r.fx.read(&page).as_str(), &f["conflicts"]), (theirs, &json!(1)), "{f}");
+}
+
 /// The sweep removes folders without records. The first write of a workspace
 /// may have made its folder at that moment.
 #[test]
 fn a_record_is_kept_when_its_empty_folder_was_just_swept_away() {
     let r = room(AtOnce);
     let folder = r.state("undo");
-    seogo::txn::fault::on("undo_folder", move || drop(std::fs::remove_dir(&folder)));
+    // between the look at the folder and the file in it
+    let sweep = move || std::fs::remove_dir(&folder).unwrap();
+    seogo::txn::fault::on("undo_folder", || seogo::txn::fault::on("private_file", sweep));
     let v = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&common::hr())));
     assert!(v["undo_note"].is_null(), "{v}");
     r.undo(&v["request_id"]);
@@ -999,7 +1021,27 @@ fn a_change_of_several_photos_goes_back_whole() {
         let v = r.change(&ids, json!({"scene": "park"}), Some("active"));
         assert!(r.registered().values().all(|f| f.0 == "active" && f.1 == "park"), "{v}");
         r.back_and_forth(&v, &before);
+        // one write is one change of the registry, however many lines it has
+        let audit = r.fx.read(&r.ws.config().unwrap().write.audit_log);
+        let of = audit.lines().find(|l| l.contains(v["request_id"].as_str().unwrap())).unwrap();
+        assert_eq!(of.matches("\"path\":\"resources.jsonl\"").count(), 1, "{of}");
     }
+}
+
+/// The hash of a file has to be the one of what it will say.
+#[test]
+fn a_file_that_an_answered_write_changes_is_not_registered_with_its_folder() {
+    let r = photos(Waits);
+    r.fx.write("wiki/pages/other.md", "# Other\n");
+    let page = r.once(|ws| wiki::page_update(ws, "Beta", "# Beta\n\nNew.\n", &o(&common::hr())))["changed"][0]["path"].clone();
+    let (c, none) = (common::hr(), Map::new());
+    let m = Many { owner: Some("0001"), kind: "photo", from: From::Files("wiki/pages/*.md"), description: "", fields: &none };
+    let register = || r.once(|ws| resources::register_many(ws, &m, &node_opts(&c, "resource_register"), LONG));
+    let v = register();
+    let why = v["skipped"].as_array().unwrap();
+    assert!(why.len() == 1 && why[0]["first"] == page && why[0]["count"] == 1 && why[0]["why"].as_str().unwrap().contains("not in the file yet"), "{v}");
+    r.flush();
+    assert_eq!(register()["registered"], 1);
 }
 
 /// The registry is read by time. A PC whose clock was ahead wrote its last line.

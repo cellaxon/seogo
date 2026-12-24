@@ -191,10 +191,13 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
                 }
                 // the files of an owner that gave way to this one
                 if let Some(old) = e.answer["archived"].as_array() {
-                    let id = audited_id(&by_request, &e.request);
-                    let n = resources.iter().filter(|l| l.contains(&format!("\"{id} was chosen\""))).count();
-                    if n != old.len() * want {
-                        bad.push(format!("LINES {what}: {n} files archived, {} expected", old.len() * want));
+                    // (chosen twice, it takes the place of others twice)
+                    let chosen = format!("\"{} was chosen\"", audited_id(&by_request, &e.request));
+                    let behind = resources.iter().skip_while(|l| !l.contains(m)).skip(1).take_while(|l| l.contains(&chosen));
+                    let ids: Vec<Value> = behind.map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].take()).collect();
+                    let expected = if want == 1 { old.as_slice() } else { &[] };
+                    if ids != expected {
+                        bad.push(format!("LINES {what}: {ids:?} archived, {expected:?} expected"));
                     }
                 }
                 if e.answer["registered"].as_u64().is_some_and(|n| n != e.lines as u64) {
@@ -221,6 +224,10 @@ pub fn check(root: &Path, before: Before, ledger: &Ledger) -> (Counts, Vec<Strin
                 }
             }
         }
+    }
+    let mut once = BTreeSet::new();
+    for l in resources.iter().filter(|l| !once.insert(**l)) {
+        bad.push(format!("TWICE a line of resources.jsonl: {l}"));
     }
     let known: BTreeSet<&str> = ledger.entries.iter().map(|e| e.request.as_str()).collect();
     for r in by_request.keys().filter(|r| !known.contains(*r)) {
