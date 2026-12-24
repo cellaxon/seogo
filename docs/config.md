@@ -575,7 +575,7 @@ In a workspace that is in use, do the same in this order: the type and `owner_ty
 - **Another name**: change `name` in the record and the name in the rule. Keep the `id`: the facts belong to it. When it
   is gone, `check` [warns](#memory) and says how to get them back.
 - **Remove it**: take `"world"` out of `rules`, delete the section, then the type and its name in `owner_types`. The facts stay in the
-  memory store and nobody is told to read them. `check` warns about them until you archive each with `memory_forget`.
+  memory store and nobody is told to read them. `seogo check` warns about them until you archive each with `memory_forget`.
 - One call reads all items: `node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`. For
   another item add a record, and its id to `owner` in the rule. The answer has 50 facts at most and says under `next` how to go
   on.
