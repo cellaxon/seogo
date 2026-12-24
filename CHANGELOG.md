@@ -82,11 +82,16 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `seogo setup --apply` works right after it. Before, it ended with "no .seogo/setup.toml". One that is there is kept.
 - `seogo setup --apply` starts the server when `autostart` is on and none runs (Windows). Before, it came only with the next
   login, and an agent connected until then found no server. A port that another program has is named.
+- `seogo setup` gives its plan a code, and `seogo setup --apply --plan <code>` carries out exactly that plan. An agent can so
+  show the plan in a chat and run what the person agreed to; `--yes` runs whatever the plan is by then. The plan also shows the
+  change of every `AGENTS.md` section it would replace, and the file the room tokens go to.
 
 ### Fixed
 
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
+- `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
+  arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only
   the sections it adds or replaces change. A section copied from the web page (without `sha`) and then edited got a `sha`
   when another section was updated, so a later version would have replaced the edited text. It now stays an edited section. Files
