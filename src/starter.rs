@@ -104,9 +104,12 @@ pub fn languages() -> impl Iterator<Item = &'static str> {
     LANGUAGES.iter().map(|t| t.code)
 }
 
-/// The rule for each answer of [`PERSONAL`], in a language or the first one.
-pub fn personal_rules(language: &str) -> &'static [(&'static str, &'static str)] {
-    &LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]).personal
+/// The rule for each answer of [`PERSONAL`] that this folder can have, in a
+/// language or the first one. `remembers`: memories can be written.
+pub fn personal_rules(language: &str, remembers: bool) -> Vec<(&'static str, &'static str)> {
+    let t = LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]);
+    let all: &[(&str, &str)] = if remembers { &t.personal } else { &t.closed };
+    all.iter().copied().filter(|(answer, _)| PERSONAL.contains(answer)).collect()
 }
 
 /// What is in the way of a first person in this folder.
