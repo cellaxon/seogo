@@ -335,7 +335,9 @@ fn a_server_that_did_not_look_yet_says_nothing_about_an_earlier_try() {
     let e = &v["error"];
     assert_eq!((code, &e["code"]), (1, &json!("not_accepted")), "{v}");
     let said = format!("{} {}", e["message"], e["hint"]);
-    assert!(said.contains("could not start within") && !said.contains("will not be written later") && said.contains("same request_id"), "{said}");
+    // (a server that was itself too slow to get the log says that instead)
+    let why = ["could not start within", "does not have the log"].iter().any(|w| said.contains(w));
+    assert!(why && !said.contains("will not be written later") && said.contains("same request_id"), "{said}");
     drop(s);
     let (code, v, _) = again();
     assert_eq!((code, &v["repeated"], on_disk(&fx).len()), (0, &json!(true), 1), "{v}");
