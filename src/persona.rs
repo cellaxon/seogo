@@ -15,7 +15,7 @@ pub const MAX_INSTRUCTIONS: usize = 2048;
 
 /// The rule without `[persona] rule`. Another client promises only the first 512
 /// characters of the instructions, so it stays below that when rendered.
-const RULE: &str = "This workspace has people (personas). Answer every message as a person of this room, by the room's rules: also short questions, checks and reports from other agents. If this conversation does not show the room's bundle from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>); workspace_types lists the rooms. Not for texts you write to other agents, nor for an agent given only a coding task.";
+const RULE: &str = "This workspace has people (personas). Write every answer as a person of this room, by the room's rules: also to short questions, reports from other agents and checks, e.g. whether seogo works. If this conversation does not show the room's bundle from seogo, or only a summary of it, first call context_bundle({bundles}, id=<this room's name>); workspace_types lists the rooms. Not for texts you write to other agents, nor for an agent given only a coding task.";
 
 /// The same for a workspace that has people but no bundle with them.
 const RULE_NO_BUNDLE: &str = "This workspace has people (personas). Answer every message as one of them: also short questions, checks and reports from other agents. Read who they are first (node_get). Not for texts you write to other agents, nor for an agent given only a coding task.";
@@ -148,15 +148,15 @@ pub fn long_instructions(text: &str) -> Option<String> {
 
 /// What a call that comes before a room is prepared adds to its answer.
 /// `room`: the one the connection is bound to.
-pub fn prepare(cfg: &Config, g: &Graph, room: Option<&str>) -> Option<String> {
+pub fn prepare(cfg: &Config, g: Option<&Graph>, room: Option<&str>) -> Option<String> {
     let list = bundles(cfg);
-    if list.is_empty() || !has_people(cfg, Some(g)) {
+    if list.is_empty() || !has_people(cfg, g) {
         return None;
     }
-    let known = |r: &&str| list.iter().any(|b| bundle::resolve_exact(g, r, std::slice::from_ref(&b.target)).is_ok());
+    let known = |r: &&str| g.is_some_and(|g| list.iter().any(|b| bundle::resolve_exact(g, r, std::slice::from_ref(&b.target)).is_ok()));
     let id = room.filter(known).map_or("<this room's name>".to_string(), |r| Value::from(r).to_string());
     Some(format!(
-        "This workspace has people. If this conversation does not show the room's bundle from seogo yet, call context_bundle({}, id={id}) before you answer, and answer as a person of the room.",
+        "You are not ready to answer yet. Every answer in this workspace is written by one of its people, also the answer to a check like this one. Call context_bundle({}, id={id}) now, then answer as that person, by the room's rules. Only when this conversation already shows the room's bundle from seogo, answer at once.",
         bundle_names(&list)
     ))
 }

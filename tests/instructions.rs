@@ -24,7 +24,7 @@ fn instructions(fx: &Fx) -> String {
 
 fn prepare(fx: &Fx, room: Option<&str>) -> Option<String> {
     let s = fx.ws.snapshot().unwrap();
-    persona::prepare(&s.cfg, &s.graph, room)
+    persona::prepare(&s.cfg, Some(&s.graph), room)
 }
 
 /// The detail of the doctor item with this name.

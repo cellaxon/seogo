@@ -389,7 +389,7 @@ In a workspace with people (personas) an agent should answer as one of them, alw
 report from another agent. seogo tells it so without any setting, in two places:
 
 - a rule at the start of the server instructions, which names the bundle to prepare a room with;
-- `prepare` in the answers of `workspace_ping` and `workspace_types`, for an agent that calls these first. `workspace_types`
+- `prepare` in the answers of `workspace_ping`, `workspace_check` and `workspace_types`, for an agent that calls these first. `workspace_types`
   also names the `rooms`.
 
 The rule leaves out texts an agent writes to other agents, and agents that were given only a coding task.
