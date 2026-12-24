@@ -168,8 +168,7 @@ impl Section {
     /// The section between its markers, with the sha of its body.
     fn render(&self, eol: &str) -> String {
         let body = if self.body.is_empty() { String::new() } else { format!("{}\n", self.body) };
-        let text =
-            format!("<!-- seogo:agents begin id={} v={} sha={} -->\n{body}<!-- seogo:agents end id={} -->\n", self.id, self.v, sha(&self.body), self.id);
+        let text = format!("<!-- seogo:agents begin id={} v={} sha={} -->\n{body}<!-- seogo:agents end id={} -->\n", self.id, self.v, sha(&self.body), self.id);
         text.replace('\n', eol)
     }
 }
