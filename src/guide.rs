@@ -386,11 +386,11 @@ fn here(cfg: &Config, g: &Graph, kind: &str) -> String {
     if first.is_empty() { String::new() } else { format!("{kind} {}{more}", first.join(", ")) }
 }
 
-/// What the memories say about the world and the user: the same ones as [`LOOK`].
-fn facts(cfg: &Config, g: &Graph) -> String {
+/// What the memories of these owners say. About the world and the user: the same ones as [`LOOK`].
+fn facts(cfg: &Config, g: &Graph, owners: &[&str]) -> String {
     const MOST: usize = 30;
     let Some(kind) = cfg.memory.as_ref().map(|m| m.node_type.as_str()) else { return String::new() };
-    let about = |n: &crate::graph::Node| ["world", "user"].contains(&n.get_str("owner").as_str()) && n.get_str("status") == "active";
+    let about = |n: &crate::graph::Node| owners.contains(&n.get_str("owner").as_str()) && n.get_str("status") == "active";
     let line = |n: &crate::graph::Node| {
         let text = n.docs.iter().find(|d| d.name == "text").map(|d| d.text.as_str()).unwrap_or_default();
         format!("\"{}\"", text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect::<String>())
@@ -414,13 +414,16 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     } else {
         (format!("{}\n\n", say(l, "interview.memory", &[])), String::new(), "-memory")
     };
-    let questions = say(l, &format!("interview.questions{kind}"), &[]);
     let steps = say(l, &format!("interview.steps{kind}"), &[("world", &world)]);
     let s = ws.snapshot()?;
+    // a list with the question in it gets it asked, whatever stands above the list
+    let settled = !facts(&cfg, &s.graph, &["world"]).is_empty();
+    let question = say(l, &if settled { "interview.world-settled".to_string() } else { format!("interview.world{kind}") }, &[]);
+    let questions = say(l, &format!("interview.questions{kind}"), &[("world", &question)]);
     let types = persona::people_types(&cfg).into_iter().chain(room_type(&cfg).map(|t| t.name.clone()));
     let here = types.map(|t| here(&cfg, &s.graph, &t)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
     let here = if here.is_empty() { "-".to_string() } else { here };
-    let facts = match facts(&cfg, &s.graph) {
+    let facts = match facts(&cfg, &s.graph, &["world", "user"]) {
         f if f.is_empty() => say(l, "interview.no-facts", &[]),
         f => say(l, "interview.facts", &[("facts", &f)]),
     };

@@ -683,19 +683,23 @@ fn only_what_is_settled_is_not_asked_again() {
         let guide = seogo::guide::guide(&ws, Some("interview"), Some("en")).unwrap();
         (line, guide)
     };
+    let asked = "\n2. What world the people live in: ";
     let open = server::InitOptions { personal: None, ..starter("en") };
     let (line, guide) = made(open.clone(), "later\n");
+    assert!(guide.contains(asked), "{guide}");
     assert!(line.contains("not done yet, offers left") && guide.contains("Nothing is written down about the world or the user"), "{line}");
     // the answer about personal details says nothing about the world
     let (line, _) = made(starter("en"), "");
     assert!(line.contains("settled (personal details)"), "{line}");
     let (line, guide) = made(server::InitOptions { user: some("the {owner}"), ..open.clone() }, "");
     assert!(line.contains("settled (who the user is)") && guide.contains("the {owner}"), "{line}{guide}");
+    assert!(guide.contains(asked), "only the user is known: {guide}");
     // everything here and now, then the world left out
     let (line, guide) = made(open.clone(), "now\n2\n\n\n\n\n\n");
     let world = seogo::starter::worlds("en").unwrap().swap_remove(1);
     assert!(line.contains("settled (the world, who the user is, personal details)"), "{line}");
     assert!(guide.contains(&world.name) && world.facts.iter().all(|f| guide.contains(&format!("\"{f}\""))), "{guide}");
+    assert!(!guide.contains(asked) && guide.contains("\n2. The world: not a question any more"), "{guide}");
     let (line, _) = made(open, "now\n\n\n\n\n\n\n");
     assert!(line.contains("settled (personal details)"), "{line}");
     // the ids of the writes have the time in them
