@@ -49,6 +49,8 @@ impl Pc {
         let listed = cfg.split_once("[commit]\n").unwrap().1.replacen("paths = [", &format!("paths = [\"{DIR}/**\", "), 1);
         fx.write("seogo.toml", &format!("{}[commit]\n{listed}", cfg.split_once("[commit]\n").unwrap().0));
         fx.write(".gitignore", "/.seogo/local/\n");
+        // whole, so that no sync has to make it again (the fixture leaves out a page)
+        fx.write("wiki/index.md", &format!("{}- [Gamma](pages/gamma.md)\n", fx.read("wiki/index.md")));
         fx.ws = Workspace::open(fx.root(), None).unwrap();
         let remote = fx.dir.path().join("remote.git");
         git(fx.dir.path(), &["init", "-q", "--bare", "-b", "main", "remote.git"]);

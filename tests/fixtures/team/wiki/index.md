@@ -4,4 +4,3 @@
 
 - [Alpha](pages/alpha.md)
 - [Beta](pages/beta.md)
-- [Gamma](pages/gamma.md)
