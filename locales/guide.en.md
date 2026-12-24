@@ -107,7 +107,7 @@ Before you say that it is done, go through the summary: is every item written do
 
 {samples}
 <!-- interview.facts -->
-Written down already about this world and the user: {facts}.
+Written down already about this world and the user: {facts}. Leave out every question whose answer is there (what this place is for, the world, who the user is, what to call them), and say in one line what is settled.
 <!-- interview.no-facts -->
 Nothing is written down about the world or the user yet.
 <!-- interview.questions -->
