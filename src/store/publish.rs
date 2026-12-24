@@ -8,7 +8,7 @@ use crate::inputs::{self, Changes};
 use crate::memory::MemoryItem;
 use crate::touched::{Touched, Watched};
 use crate::waiting::Waiting;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, TryLockError};
@@ -269,7 +269,12 @@ impl Workspace {
             let (upto, files, memories) = {
                 let own = lock(&self.own);
                 let late = || own.between(from, own.published);
-                let files: BTreeSet<String> = late().flat_map(|w| w.files.iter().map(|(p, _)| p).chain(&w.accepted).cloned()).collect();
+                // with what the last of them left there, where that is known
+                let known = |w: &Written| -> Vec<(String, Option<Option<Vec<u8>>>)> {
+                    let files = w.files.iter().map(|(p, now)| (p.clone(), Some(now.clone())));
+                    files.chain(w.accepted.iter().map(|p| (p.clone(), None))).collect()
+                };
+                let files: BTreeMap<_, _> = late().flat_map(known).collect();
                 (own.published, files, late().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
             };
             if upto > from {
@@ -279,7 +284,7 @@ impl Workspace {
                 }
                 r = match &r {
                     Ok(s) => {
-                        let now: Changes = files.iter().map(|p| (self.root.join(p), self.read_file(p).ok().flatten())).collect();
+                        let now: Changes = files.iter().filter_map(|(p, known)| Some((self.root.join(p), self.now_or(p, known.as_ref())?))).collect();
                         self.view(s, cfg, now, &memories)
                     }
                     // it may have seen half of a write
@@ -300,6 +305,20 @@ impl Workspace {
             }
         }
         r
+    }
+
+    /// A file as it is now. One that cannot be read (another program has it open)
+    /// is not gone: it is what this process wrote (`known`), or what the snapshot
+    /// in place has of it. None: nobody knows, so the reload counts.
+    fn now_or(&self, rel: &str, known: Option<&Option<Vec<u8>>>) -> Option<Option<Vec<u8>>> {
+        self.read_file(rel).ok().or_else(|| {
+            // the next check reads everything again
+            self.self_dirty.store(true, Ordering::SeqCst);
+            known.cloned().or_else(|| {
+                let shown = self.loaded()?.ok()?;
+                Some(Some(shown.inputs.text(&self.root.join(rel))?.as_bytes().to_vec()))
+            })
+        })
     }
 
     /// Have every write answered until now in the graph. It takes a moment only

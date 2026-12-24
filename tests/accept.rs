@@ -121,6 +121,38 @@ fn same_as_disk(fx: &Fx, ws: &Workspace) {
     assert_eq!(a.len(), b.len());
 }
 
+/// Another program has the file open when a reload that started before a write
+/// ends: the file is not gone, and neither is the write.
+#[cfg(windows)]
+#[test]
+fn a_file_that_cannot_be_read_is_not_gone() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let fx = fixture("markdown");
+    let (ws, w) = served(&fx);
+    ws.snapshot().unwrap();
+    pause_reload(&fx, &w, true);
+    let who = common::hr();
+    let o = seogo::write::Opts { caller: &who, tool: "node_update", dry_run: false, confirm: None, date: None };
+    seogo::write::node_update(&ws, "0001", None, Default::default(), json!({"NOTES.md": "just now\n"}).as_object().unwrap().clone(), &o).unwrap();
+    let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(fx.root().join("people/0001-ada/NOTES.md")).unwrap();
+    w.set_test_delay_end(0);
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(3) {
+        // a reload that cannot read it says so; none may show the workspace without it
+        if let Ok(s) = ws.snapshot() {
+            let ada = &s.graph.nodes[s.graph.node("person", "0001").unwrap()];
+            let notes = ada.docs.iter().find(|d| d.name == "NOTES.md").map(|d| d.text().to_string());
+            assert_eq!(notes.as_deref(), Some("just now\n"), "after {:?}", t.elapsed());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(open);
+    // the next change brings a reload that can read it
+    fx.write("rooms/02-ops.md", &(fx.read("rooms/02-ops.md") + "\nand again\n"));
+    finish_reload(&w);
+    same_as_disk(&fx, &ws);
+}
+
 /// A write that waits for nothing. The time the disk takes to flush files does
 /// not count: on a busy one a single flush can take seconds.
 fn quick<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> T {

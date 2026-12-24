@@ -15,6 +15,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   workspace in a folder of the same name got none, and `seogo setup` called it set up. The name now ends with a hash of the path, like the
   task of the server. A task with the old name counts for the workspace it commits and is not made twice. **Change to make:** run
   `seogo setup --apply` once on each PC with such a task; until then `seogo doctor` says `schedule` is not confirmed.
+- When another program had a file open at the moment a server read its own latest writes again, the server took the file for deleted and showed
+  the workspace without it until the next check. Now it shows what it wrote.
 
 ## Unreleased (0.4.0)
 
