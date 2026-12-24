@@ -509,7 +509,8 @@ fn an_approval_is_used_once(fx: &common::Fx) {
     let (ws, s) = open(fx.root(), true);
     let s = s.unwrap();
     let c = common::hr();
-    let update = |confirm: Option<&str>| wiki::page_update(&ws, "Delta Plan", "# Delta Plan\n\nNew.\n", &WriteOpts { caller: &c, dry_run: false, confirm });
+    // with a new title, which changes the index too
+    let update = |confirm: Option<&str>| wiki::page_update(&ws, "Delta Plan", "# New Plan\n\nNew.\n", &WriteOpts { caller: &c, dry_run: false, confirm });
     wiki::page_create(&ws, "Delta Plan", "Old.", None, &o(&c)).unwrap();
     let asked = update(None).unwrap();
     let code = asked["confirm"].as_str().unwrap().to_string();
@@ -528,7 +529,7 @@ fn an_approval_is_used_once(fx: &common::Fx) {
     let (ws, s) = open(fx.root(), true);
     assert!(!file.exists());
     assert_eq!(s.unwrap().flush(&ws, PATIENCE)["saved"], 1);
-    assert_eq!(fx.read("wiki/pages/delta-plan.md"), "# Delta Plan\n\nNew.\n");
+    assert_eq!(fx.read("wiki/pages/delta-plan.md"), "# New Plan\n\nNew.\n");
 }
 
 #[test]
