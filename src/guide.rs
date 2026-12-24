@@ -65,13 +65,13 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
 }
 
 fn person_type(cfg: &Config) -> Option<&TypeDef> {
-    let types = persona::types(cfg);
+    let types = persona::people_types(cfg);
     cfg.types.iter().find(|t| types.contains(&t.name))
 }
 
 /// What the bundles that prepare a room are for.
 fn room_type(cfg: &Config) -> Option<&TypeDef> {
-    let targets: Vec<&str> = persona::bundles(cfg).iter().map(|b| b.target.as_str()).collect();
+    let targets: Vec<&str> = persona::bundles_of(cfg, &persona::people_types(cfg)).iter().map(|b| b.target.as_str()).collect();
     cfg.types.iter().find(|t| targets.contains(&t.name.as_str()))
 }
 

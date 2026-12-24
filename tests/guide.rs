@@ -84,6 +84,18 @@ fn a_daily_commit_by_another_job_counts() {
     assert!(en(&fx, None).contains("Nothing is missing."));
 }
 
+/// `[persona] enabled = false` stops agents from answering as people; the people are still there.
+#[test]
+fn people_can_be_added_when_agents_do_not_answer_as_them() {
+    let fx = common::fixture();
+    let on = en(&fx, Some("person"));
+    fx.write("seogo.toml", &(fx.read("seogo.toml") + "\n[persona]\nenabled = false\n"));
+    let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    let fx = common::Fx { ws, ..fx };
+    assert_eq!(en(&fx, Some("person")), on);
+    assert!(en(&fx, None).contains("- People: 3\n") && en(&fx, Some("room")).contains("`rooms/*.md`"));
+}
+
 /// The commands and options that the texts name are there.
 #[test]
 fn the_texts_name_commands_that_exist() {

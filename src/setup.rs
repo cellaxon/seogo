@@ -1743,7 +1743,7 @@ pub fn apply_plan(ws: &Workspace, recheck: bool, code: &str) -> Result<Value, St
         Some(now) if now == code => setup_as(ws, &cfg, &setup, true, recheck),
         Some(_) => {
             plan["ok"] = json!(false);
-            plan["error"] = json!("this is not the plan of that code: something changed since, or the code is wrong. Nothing has run; show the new plan");
+            plan["error"] = json!("something changed since the plan was shown (or the code is of another plan). Nothing has run; show the new plan");
             Ok(plan)
         }
     }

@@ -46,9 +46,12 @@ fn member_types_of(cfg: &Config, bundles: &[BundleDef]) -> BTreeSet<String> {
 /// that own memories (either alone may be products, topics or pages). Empty
 /// when there are none or `[persona]` is off.
 pub fn types(cfg: &Config) -> Vec<String> {
-    if !cfg.persona.enabled {
-        return Vec::new();
-    }
+    if cfg.persona.enabled { people_types(cfg) } else { Vec::new() }
+}
+
+/// The types that hold people, also when `[persona]` is off: that only stops
+/// agents from answering as them.
+pub fn people_types(cfg: &Config) -> Vec<String> {
     if !cfg.persona.types.is_empty() {
         return cfg.persona.types.clone();
     }
@@ -94,7 +97,11 @@ fn has_people(cfg: &Config, g: Option<&Graph>) -> bool {
 /// The bundles to prepare a room with: they have cases, no other bundle
 /// wraps them, and people are members of them or of the one they wrap.
 pub(crate) fn bundles(cfg: &Config) -> Vec<&BundleDef> {
-    let types = types(cfg);
+    bundles_of(cfg, &types(cfg))
+}
+
+/// The bundles to call for a room whose members are of one of these types.
+pub(crate) fn bundles_of<'a>(cfg: &'a Config, types: &[String]) -> Vec<&'a BundleDef> {
     let has = |b: &BundleDef| {
         let mut cur = Some(b);
         while let Some(x) = cur {
