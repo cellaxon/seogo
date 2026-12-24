@@ -79,7 +79,18 @@ fn some(files: &[&str]) -> String {
 }
 
 impl Wrong<'_> {
-    fn texts(&self) -> Vec<String> {
+    fn waits(&self) -> Option<String> {
+        (!self.waiting.is_empty()).then(|| {
+            format!(
+                "{} file(s) with local_only = true have a rule in .seogo/setup.toml that is not in place yet: {}. The rule is enough, add no other; `seogo setup --apply` puts it in place (`seogo setup` shows before what it will do)",
+                self.waiting.len(),
+                some(&self.waiting)
+            )
+        })
+    }
+
+    /// What only waits for `seogo setup --apply` is not in it: see [`Self::waits`].
+    fn others(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(first) = self.open.first() {
             let dir = |p: &'_ str| p.rsplit_once('/').map_or("<folder>", |(dir, _)| dir).to_string();
@@ -90,13 +101,6 @@ impl Wrong<'_> {
                 "{} file(s) with local_only = true are not excluded from git: {}{lie}. `seogo commit` leaves them out, `git add` would not. Add a rule to .seogo/setup.toml for their folder (or one above it that holds nothing else): [[resources.tracking]] path = \"{folder}/**\", store = \"exclude\"; then `seogo setup --apply`",
                 self.open.len(),
                 some(&self.open)
-            ));
-        }
-        if !self.waiting.is_empty() {
-            out.push(format!(
-                "{} file(s) with local_only = true have a rule in .seogo/setup.toml that is not in place yet: {}. The rule is enough, add no other; `seogo setup --apply` puts it in place (`seogo setup` shows before what it will do)",
-                self.waiting.len(),
-                some(&self.waiting)
             ));
         }
         if !self.tracked.is_empty() {
@@ -119,7 +123,16 @@ impl Wrong<'_> {
 
 /// For `check`: all registered files in use. In a git repository only.
 pub(crate) fn problems(s: &Snapshot, root: &Path) -> Vec<String> {
-    let Some(rc) = &s.cfg.resources else { return Vec::new() };
+    let (waits, mut others) = found(s, root);
+    others.extend(waits.map(|(text, _)| text));
+    others
+}
+
+/// What only waits for `seogo setup --apply`, with the number of files, and
+/// everything else that is wrong.
+pub(crate) fn found(s: &Snapshot, root: &Path) -> (Option<(String, usize)>, Vec<String>) {
+    let nothing = (None, Vec::new());
+    let Some(rc) = &s.cfg.resources else { return nothing };
     let files: Vec<(String, &ResourceKind)> = s
         .graph
         .of_type(&rc.node_type)
@@ -128,11 +141,11 @@ pub(crate) fn problems(s: &Snapshot, root: &Path) -> Vec<String> {
         .collect();
     let files: Vec<(&str, &ResourceKind)> = files.iter().map(|(p, k)| (p.as_str(), *k)).filter(|(p, _)| crate::txn::plain_path(p).is_ok()).collect();
     if files.is_empty() {
-        return Vec::new();
+        return nothing;
     }
     match look(root, &files) {
-        Ok(w) => w.texts(),
-        Err(e) => vec![format!("could not ask git about the registered files: {e}")],
+        Ok(w) => (w.waits().map(|t| (t, w.waiting.len())), w.others()),
+        Err(e) => (None, vec![format!("could not ask git about the registered files: {e}")]),
     }
 }
 
@@ -150,7 +163,8 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
     if files.is_empty() {
         return None;
     }
-    let texts = git::within(LIMIT, || look(&ws.root, &files)).ok()?.texts();
+    let wrong = git::within(LIMIT, || look(&ws.root, &files)).ok()?;
+    let texts: Vec<String> = wrong.others().into_iter().chain(wrong.waits()).collect();
     (!texts.is_empty()).then(|| texts.join(". "))
 }
 

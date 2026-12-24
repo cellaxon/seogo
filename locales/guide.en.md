@@ -279,14 +279,14 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 
 **Next:** {next}
 
-One question at a time. "Skip" goes on to the next step or person; do not ask for that again in this chat. The user may stop at any time, or choose another step first. After each step ask for this topic again: it reads from the folder what is done and what is left.
+One question at a time. "Skip" goes on to the next step or person; do not ask for that again in this chat. The user may stop at any time, or choose another step first. After each step ask for this topic again: it reads from the folder what is done and what is left. Every call that writes has `actor` = your name, also with `dry_run`.
 
 **The files.** The user puts them into `{folder}/<name>/` of this workspace, one folder for each person. seogo makes no pictures and converts none.
 - Somebody made up: offer to write a description from their card, for the picture program that the user has, and name the paths of the references. The user puts the results into the folder.
 - A real person: only pictures the user already has. Do not suggest making any.
 - Never help with a revealing picture of somebody who looks like a minor.
 
-**Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `source` = the file, `actor` = your name. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.
+**Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `source` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.
 
 **References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `source`, and in `text` what it shows.
 
@@ -307,6 +307,8 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 ```
 
 A kind that already does one of these jobs keeps its name: give the one for portraits `single = true` instead of adding another. A list (`[[resources.catalogs]]`) with the same name needs another name first. Then call `workspace_check` and ask for this topic again.
+<!-- photos.git-apply -->
+the rule that keeps {n} files out is in `.seogo/setup.toml` already. What is left is that the user runs `seogo setup --apply` once in a terminal. Say it in one line and go on with the next step.
 <!-- photos.portraits -->
 - Portrait: {value}
 <!-- photos.references -->
@@ -344,13 +346,13 @@ nothing is missing. Ask what the user wants to add or change.
 <!-- photos.no-git -->
 This folder is in no git repository. The files are on this PC only: tell the user to keep a backup.
 <!-- photos.git-ask -->
-Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For no also add to `.seogo/setup.toml`: `[[resources.tracking]]` with `path = "{folder}/**"` and `store = "exclude"`. `seogo commit` leaves them out from then on; so that `git add` does too, the user runs `seogo setup --apply` in a terminal, which shows the change and asks.
+Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For no also add to `.seogo/setup.toml`: `[[resources.tracking]]` with `path = "{folder}/**"` and `store = "exclude"`. `seogo commit` leaves them out from then on; so that `git add` does too, the user runs `seogo setup --apply` in a terminal: it shows the change first and asks. Without `--apply` it only shows it; there is no other option for that.
 <!-- photos.git-out -->
 They stay out of git: they do not come to other PCs and need a backup of their own.
 <!-- photos.git-in -->
 They go into git with the next commit.
 <!-- photos.import -->
-5. A list that something else keeps ({lists}): `resource_register` with `from` = its name and `kind="{photo}"`, without `id`, registers what it names. Files and list stay as they are.
+5. A list that something else keeps ({lists}): `resource_register` with `catalog` = its name and `kind="{photo}"`, without `id`, registers what it names. Files and list stay as they are.
 <!-- keeper -->
 ## Who keeps this workspace
 

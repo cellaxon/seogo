@@ -317,6 +317,12 @@ fn pictures_go_on_where_the_folder_is() {
     assert!(text().contains("They stay out of git") && !text().contains("ask once"));
     add("photo", None, Some("photos/mira/01.png"));
     assert!(next().starts_with("git treats files otherwise") && text().contains("- Git: 1 file(s) with local_only = true are not excluded"), "{}", text());
+    // the rule is there: the user runs a command some time, and the next step comes
+    let setup = d.path().join(".seogo/setup.toml");
+    let before = std::fs::read_to_string(&setup).unwrap();
+    std::fs::write(&setup, before.clone() + "\n[[resources.tracking]]\npath = \"photos/**\"\nstore = \"exclude\"\n").unwrap();
+    assert!(!next().starts_with("git treats") && text().contains("- Git: the rule that keeps 1 files out is in"), "{}", text());
+    std::fs::write(&setup, before).unwrap();
     std::fs::write(d.path().join(".gitignore"), "/.seogo/local/\n/photos/**\n").unwrap();
     assert!(next().starts_with("references of") && text().contains("- Extra photos: 1, of 1 people\n"), "{}", text());
 

@@ -432,8 +432,10 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         now.push(("photos.waiting", say(l, "photos.folder", &[("folder", &w.folder), ("n", &n), ("size", &size), ("names", &some(w.first.clone(), w.count))])));
     }
     let in_git = crate::git::git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
-    let wrong = if in_git { crate::ingit::problems(&s, &ws.root) } else { Vec::new() };
+    let (waits, wrong) = if in_git { crate::ingit::found(&s, &ws.root) } else { (None, Vec::new()) };
     now.extend(wrong.iter().map(|w| ("photos.git-wrong", w.clone())));
+    // the user does it in a terminal, at any time: no step waits for it
+    now.extend(waits.map(|(_, n)| ("photos.git-wrong", say(l, "photos.git-apply", &[("n", &n.to_string())]))));
     let now: Vec<String> = now.iter().map(|(part, v)| say(l, part, &[("value", v)])).collect();
 
     let first = |list: &[usize]| list.first().map(|i| persona::names(g, &[*i]).trim().to_string()).unwrap_or_default();
