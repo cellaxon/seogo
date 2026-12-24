@@ -125,7 +125,7 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     let index = OwnIndex::new(&local);
     let env = [("GIT_INDEX_FILE", index.0.as_path())];
     let result = (|| {
-        git_env(root, &["read-tree", &old_head], &env)?;
+        fill_own_index(root, &prefix, &old_head, &paths, &index, &env)?;
         txn::fault::run("commit_before_add");
         for b in batches(&paths) {
             git_env(root, &[&["add", "-A", "--"], b.as_slice()].concat(), &env)?;
@@ -145,15 +145,15 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
             return Err(format!("{extra} appeared while the commit was built; nothing committed"));
         }
         let full: std::collections::HashSet<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
-        let raw = git_run(root, &["diff-index", "--cached", "--no-renames", "--name-only", "-z", &old_head], &env)?;
+        // the tree seogo's commit gets: what is in it, and how that commit is found afterwards
+        let tree = git_env(root, &["write-tree"], &env)?;
+        let raw = git_run(root, &["diff-tree", "-r", "--no-renames", "--name-only", "-z", &old_head, &tree], &[])?;
         if let Some(extra) = String::from_utf8_lossy(&raw).split('\0').find(|s| !s.is_empty() && !full.contains(*s)) {
             return Err(format!("{extra} (repository path) appeared while the commit was built; nothing committed"));
         }
         if git(root, &["rev-parse", "HEAD"])? != old_head {
             return Err("HEAD moved while the commit was built (another commit); nothing committed".into());
         }
-        // the tree seogo's commit gets: how that commit is found afterwards
-        let tree = git_env(root, &["write-tree"], &env)?;
         txn::fault::run("commit_before_commit");
         // the message goes on standard input: no file is written
         let action = held::begin(root, &old_head, msg, full.into_iter().collect())?;
@@ -188,6 +188,45 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     let what = held::finish(root, &ours).map_err(|e| format!("commit {ours} was made, but not checked: {e}"))?;
     let held = (!what.is_empty()).then(|| held::advice(&ours, &what));
     Ok(Committed { head: git(root, &["rev-parse", "--short", &ours])?, index_kept, held })
+}
+
+/// Fill seogo's index for a commit with `head`. It starts as a copy of the
+/// person's index, for the size and time git noted there for each file:
+/// `git commit` reads every file of the repository whose entry has none, which
+/// takes minutes on a busy hard disk. Whatever else the person's index has
+/// (staged content, conflicts) becomes as in `head`. When that does not work (no
+/// index yet, a broken one), the index is made from `head` alone.
+fn fill_own_index(root: &Path, prefix: &str, head: &str, paths: &[&str], index: &OwnIndex, env: &[(&str, &Path)]) -> Result<(), String> {
+    let from_copy = || -> Result<(), String> {
+        let real = root.join(git(root, &["rev-parse", "--git-path", "index"])?);
+        txn::fault::run("commit_index_copy");
+        std::fs::copy(&real, &index.0).map_err(|e| format!("{}: {e}", util::display_path(&real)))?;
+        git_env(root, &["read-tree", "--reset", head], env)?;
+        // the files to commit get new entries, without a time and without marks
+        // (skip-worktree, assume-unchanged): `git add` has to read them. An entry
+        // is replaced and not removed: it has the mode, which Windows files do not
+        let mut entries: String = tree_blobs(root, head, paths)?.iter().map(|(p, (mode, blob))| format!("{mode} {blob}\t{prefix}{p}\0")).collect();
+        // so do empty files: `git add -N` makes an entry for an empty file that is
+        // marked as not there, and `read-tree` keeps the mark where HEAD has an
+        // empty file as well. The commit would delete it
+        let empty = git_input(root, &["hash-object", "--stdin"], &[], Some(b""))?;
+        let empty = format!(" {} 0\t", String::from_utf8_lossy(&empty).trim());
+        let all = git_run(root, &["ls-files", "-s", "-z", "--full-name", "--", ":/"], env)?;
+        for e in String::from_utf8_lossy(&all).split('\0').filter(|e| e.contains(&empty)) {
+            entries.push_str(e);
+            entries.push('\0');
+        }
+        git_input(root, &["update-index", "-z", "--index-info"], env, Some(entries.as_bytes())).map(|_| ())
+    };
+    match from_copy() {
+        Err(e) if !e.contains(child::STOPPED) => {
+            for left in [index.0.clone(), index.0.with_extension("lock")] {
+                let _ = std::fs::remove_file(left);
+            }
+            git_env(root, &["read-tree", head], env).map(|_| ())
+        }
+        done => done,
+    }
 }
 
 /// After `git commit`: find seogo's own commit among the commits made since

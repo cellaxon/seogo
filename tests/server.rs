@@ -931,3 +931,175 @@ fn the_real_index_is_reset_under_the_index_lock() {
     assert_eq!(r["index_kept"], serde_json::json!(["people/0003-cy/NOTES.md"]), "{r}");
     assert!(fx.root().join(".git/index.lock").exists(), "not ours to remove");
 }
+
+/// A tracked file whose entry in the index is not new: its time is long past.
+fn tracked(fx: &common::Fx, rel: &str, text: &str) {
+    fx.write(rel, text);
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(fx.root().join(rel)).unwrap().set_modified(old).unwrap();
+    git(fx.root(), &["add", rel]);
+}
+
+/// The index without the entry of the file seogo commits: marks, modes, blobs, stages.
+fn others_staged(fx: &common::Fx) -> Vec<String> {
+    let all = git(fx.root(), &["ls-files", "-s", "-v"]);
+    all.lines().filter(|l| !l.ends_with("0001-ada/NOTES.md")).map(String::from).collect()
+}
+
+/// What the last commit changed.
+fn committed(fx: &common::Fx) -> String {
+    git(fx.root(), &["show", "--format=", "--name-status", "--no-renames", "HEAD"])
+}
+
+const NOTES: &str = "people/0001-ada/NOTES.md";
+
+/// A commit reads the files it is about, not every file of the repository: on a
+/// busy hard disk that took longer than a git command may.
+#[test]
+fn commit_reads_only_the_files_it_commits() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    // git runs this filter for each file whose content it reads
+    git(fx.root(), &["config", "filter.log.clean", "echo read >> .git/reads; cat"]);
+    fx.write(".gitattributes", "*.big filter=log\n");
+    tracked(&fx, "a.big", "a\n");
+    tracked(&fx, "docs/b.big", "b\n");
+    git(fx.root(), &["add", ".gitattributes"]);
+    git(fx.root(), &["commit", "-q", "-m", "two big files"]);
+    let reads = fx.root().join(".git/reads");
+    assert!(reads.exists(), "the filter runs");
+    std::fs::remove_file(&reads).unwrap();
+    notes(&fx, "0001", "seogo\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([NOTES]), "{r}");
+    assert!(!reads.exists(), "read: {}", std::fs::read_to_string(&reads).unwrap());
+    assert_eq!(git(fx.root(), &["status", "--porcelain"]), "");
+}
+
+/// What a person staged is not in seogo's commit, and stays staged.
+#[test]
+fn commit_leaves_what_a_person_staged() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    for f in ["changed.md", "gone.md", "unstaged.md", "mode.sh", "empty.md"] {
+        tracked(&fx, f, if f == "empty.md" { "" } else { "before\n" });
+    }
+    git(fx.root(), &["commit", "-q", "-m", "files"]);
+    fx.write("changed.md", "a person\n");
+    fx.write("new.md", "a person\n");
+    git(fx.root(), &["add", "changed.md", "new.md"]);
+    git(fx.root(), &["rm", "-q", "gone.md"]);
+    git(fx.root(), &["update-index", "--chmod=+x", "mode.sh"]);
+    fx.write("later.md", "a person\n");
+    git(fx.root(), &["add", "-N", "later.md"]);
+    // its entry has the content HEAD has, and still it is not staged
+    git(fx.root(), &["rm", "-q", "--cached", "empty.md"]);
+    git(fx.root(), &["add", "-N", "empty.md"]);
+    fx.write("unstaged.md", "a person\n");
+    let state = || (others_staged(&fx), git(fx.root(), &["diff", "--cached", "--name-status"]), git(fx.root(), &["status", "--porcelain"]));
+    let before = state();
+    notes(&fx, "0001", "seogo\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([NOTES]), "{r}");
+    assert_eq!(committed(&fx), format!("M\t{NOTES}"));
+    assert_eq!(state(), before);
+}
+
+/// Conflicts someone left in the index (no merge is in progress) are not
+/// committed, and stay.
+#[test]
+fn commit_leaves_conflicts_in_the_index() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    tracked(&fx, "both.md", "before\n");
+    git(fx.root(), &["commit", "-q", "-m", "file"]);
+    git(fx.root(), &["checkout", "-q", "-b", "other"]);
+    fx.write("both.md", "theirs\n");
+    git(fx.root(), &["commit", "-q", "-am", "theirs"]);
+    git(fx.root(), &["checkout", "-q", "work"]);
+    fx.write("both.md", "ours\n");
+    git(fx.root(), &["commit", "-q", "-am", "ours"]);
+    assert!(!Command::new("git").args(["merge", "-q", "other"]).current_dir(fx.root()).output().unwrap().status.success());
+    notes(&fx, "0001", "seogo\n");
+    let before = others_staged(&fx);
+    assert_eq!(before.iter().filter(|l| l.ends_with("both.md")).count(), 3, "{before:?}");
+    assert_eq!(write::commit(&fx.ws, false).unwrap()["error"], "a merge is in progress; not committing");
+    std::fs::remove_file(fx.root().join(".git/MERGE_HEAD")).unwrap();
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([NOTES]), "{r}");
+    assert_eq!(committed(&fx), format!("M\t{NOTES}"));
+    assert_eq!(others_staged(&fx), before);
+}
+
+/// The marks a person can put on an entry (`git update-index`): one on another
+/// file stays, and one on a file of the commit does not keep it out.
+#[test]
+fn commit_with_marks_in_the_index() {
+    for mark in ["assume-unchanged", "skip-worktree"] {
+        let fx = common::fixture();
+        git_repo(&fx);
+        tracked(&fx, "local.md", "before\n");
+        git(fx.root(), &["commit", "-q", "-m", "file"]);
+        git(fx.root(), &["update-index", &format!("--{mark}"), "local.md"]);
+        fx.write("local.md", "only on this PC\n");
+        let before = others_staged(&fx);
+        notes(&fx, "0001", "seogo\n");
+        // (`git status` does not name a marked file, so this one is marked after it)
+        let root = fx.root().to_path_buf();
+        seogo::txn::fault::on("commit_index_copy", move || {
+            git(&root, &["update-index", &format!("--{mark}"), NOTES]);
+        });
+        let r = write::commit(&fx.ws, false).unwrap();
+        assert_eq!(r["files"], serde_json::json!([NOTES]), "{mark}: {r}");
+        assert_eq!(committed(&fx), format!("M\t{NOTES}"), "{mark}");
+        assert_eq!(others_staged(&fx), before, "{mark}");
+        assert_eq!(fx.read("local.md"), "only on this PC\n");
+    }
+}
+
+/// The size and time the person's index has for a file are not taken as a sign
+/// that a file of the commit is unchanged.
+#[test]
+fn commit_takes_a_change_with_the_same_size_and_time() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    let p = fx.root().join(NOTES);
+    notes(&fx, "0001", "seogo one\n");
+    write::commit(&fx.ws, false).unwrap();
+    tracked(&fx, NOTES, &fx.read(NOTES));
+    let noted = std::fs::metadata(&p).unwrap();
+    notes(&fx, "0001", "seogo two\n");
+    assert_eq!(std::fs::metadata(&p).unwrap().len(), noted.len());
+    let time = noted.modified().unwrap();
+    seogo::txn::fault::on("commit_index_copy", move || {
+        std::fs::File::options().write(true).open(&p).unwrap().set_modified(time).unwrap();
+    });
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([NOTES]), "{r}");
+    assert!(git(fx.root(), &["show", &format!("HEAD:{NOTES}")]).contains("seogo two"));
+}
+
+/// The person's index is gone, or git cannot read it, when seogo copies it: the
+/// commit is made from HEAD alone.
+#[test]
+fn commit_without_a_usable_index() {
+    for broken in [None, Some("not an index")] {
+        let fx = common::fixture();
+        git_repo(&fx);
+        notes(&fx, "0001", "seogo\n");
+        let index = fx.root().join(".git/index");
+        let good = std::fs::read(&index).unwrap();
+        let i = index.clone();
+        seogo::txn::fault::on("commit_index_copy", move || match broken {
+            None => std::fs::remove_file(&i).unwrap(),
+            Some(text) => std::fs::write(&i, text).unwrap(),
+        });
+        let i = index.clone();
+        seogo::txn::fault::on("commit_before_add", move || std::fs::write(&i, &good).unwrap());
+        let r = write::commit(&fx.ws, false).unwrap();
+        assert_eq!(r["files"], serde_json::json!([NOTES]), "{broken:?}: {r}");
+        assert_eq!(committed(&fx), format!("M\t{NOTES}"), "{broken:?}");
+        assert_eq!(git(fx.root(), &["status", "--porcelain"]), "", "{broken:?}");
+        assert_eq!(common::own_indexes(fx.root()), Vec::<std::path::PathBuf>::new());
+    }
+}
