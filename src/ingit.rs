@@ -85,7 +85,11 @@ impl Wrong<'_> {
             let dir = |p: &'_ str| p.rsplit_once('/').map_or("<folder>", |(dir, _)| dir).to_string();
             let folder = dir(first);
             let folders = self.open.iter().map(|p| dir(p)).collect::<HashSet<_>>().len();
-            let lie = if folders > 1 { format!(" (in {folders} folders: a path like \"people/*/photos/**\" takes them all)") } else { String::new() };
+            let lie = if folders > 1 {
+                format!(" (in {folders} folders; where they are alike, one path such as \"people/*/photos/**\" is enough for them)")
+            } else {
+                String::new()
+            };
             out.push(format!(
                 "{} file(s) with local_only = true are not excluded from git: {}{lie}. `seogo commit` leaves them out, `git add` would not. Add a rule to .seogo/setup.toml for their folder (or one above it that holds nothing else): [[resources.tracking]] path = \"{folder}/**\", store = \"exclude\"; then `seogo setup --apply`",
                 self.open.len(),

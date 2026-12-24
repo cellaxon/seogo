@@ -717,7 +717,8 @@ fn run(cli: Cli) -> Result<i32, String> {
                 Ok(r)
             })?;
             print(&r);
-            Ok(if r["ok"] == true { 0 } else { 1 })
+            // (`ok` is about the commits and the push)
+            Ok(if r["ok"] == true && r["mirror"]["error"].is_null() { 0 } else { 1 })
         }
         Cmd::Summary { date, days, lang, format } => {
             let ws = workspace()?;

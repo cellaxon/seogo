@@ -778,6 +778,9 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     let period = seogo::summary::period(None, None, 0, seogo::util::now_secs()).unwrap();
     let v = seogo::summary::collect(&fx.ws, period).unwrap();
     assert!(v["skipped"][0]["why"] == "kept_out" && v["skipped"][0]["now"] == true, "{}", v["skipped"]);
+    // left out on purpose, not "changed outside seogo"
+    let codes: Vec<_> = v["attention"].as_array().unwrap().iter().filter(|a| a["code"] == "kept_out" || a["code"] == "skipped").collect();
+    assert!(codes.len() == 1 && codes[0]["code"] == "kept_out" && codes[0]["count"] == 1, "{codes:?}");
     let w = git_warnings(&fx);
     assert!(w.len() == 1 && w[0].contains("1 file(s) with local_only = true are not excluded from git: people/0001-ada/extra/one.png"), "{w:?}");
 

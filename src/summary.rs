@@ -104,6 +104,7 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     }
     let mut attention = failed(root, &runs, now, within);
     attention.extend(look_at(&left, &git, now));
+    attention.extend(mirror(root));
     out["attention"] = json!(attention);
     out["repository"] = json!(repository);
     out["commits"] = json!(git.commits.take());
@@ -557,6 +558,19 @@ fn only_line_ends(root: &Path, path: &str, noted: &Value) -> bool {
     head.get(path).is_some_and(|(_, blob)| git::starts_with_head(root, path, &starts, &now, blob).unwrap_or(false))
 }
 
+/// What the last run of the mirror left undone.
+fn mirror(root: &Path) -> Vec<Value> {
+    let Some(last) = crate::setup::last_mirror(root) else { return Vec::new() };
+    let mut out = Vec::new();
+    if let Some(e) = last["error"].as_str() {
+        out.push(json!({"code": "mirror_failed", "count": last["left"].as_u64().unwrap_or(0).max(1), "time": last["time"], "detail": e}));
+    }
+    if last["differ"].as_u64().is_some_and(|n| n > 0) {
+        out.push(json!({"code": "mirror_differ", "count": last["differ"], "time": last["time"]}));
+    }
+    out
+}
+
 /// What a person should look at, besides the runs that failed. Each has a `count`.
 fn look_at(left: &[Value], git: &InGit, now: i64) -> Vec<Value> {
     let mut out = Vec::new();
@@ -567,9 +581,13 @@ fn look_at(left: &[Value], git: &InGit, now: i64) -> Vec<Value> {
             out.push(json!({"code": "skipped_suspect", "suspect": kind, "count": paths.len(), "paths": paths}));
         }
     }
-    let others: Vec<&Value> = left.iter().filter(|f| f["suspect"].is_null()).map(|f| &f["path"]).collect();
-    if !others.is_empty() {
-        out.push(json!({"code": "skipped", "count": others.len(), "paths": others}));
+    // left out on purpose, or because somebody else changed them
+    for code in ["skipped", "kept_out"] {
+        let these = left.iter().filter(|f| f["suspect"].is_null() && (f["why"] == "kept_out") == (code == "kept_out"));
+        let paths: Vec<&Value> = these.map(|f| &f["path"]).collect();
+        if !paths.is_empty() {
+            out.push(json!({"code": code, "count": paths.len(), "paths": paths}));
+        }
     }
     // those that are left out are named above
     let files = git.uncommitted.iter().flat_map(|u| &u.files).filter(|(p, _)| !left.iter().any(|f| f["path"] == p.as_str()));
