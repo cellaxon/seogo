@@ -38,6 +38,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   too, but do not put the files right, so a page that was moved or archived can stay in the index until the next wiki write,
   and a log line can be there twice. Two equal log lines of two PCs become one.
 
+### A summary for people
+
+- New command `seogo summary`: what each room wrote in the last 24 hours (`--days`, `--date`), new and changed pages, memory
+  entries, commits, files left out and why, failed and slow writes, and whether everything is pushed. It begins with what someone
+  should look at, in English or Korean (`--lang ko`), or as JSON. See
+  [scheduling.md](docs/clients/scheduling.md#what-a-person-reads-the-next-day-seogo-summary).
+
 ### A failed nightly commit stays noted
 
 - `seogo commit` and `seogo sync` note on this PC when each run began and how it ended (`.seogo/local/runs.jsonl`): the
