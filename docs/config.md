@@ -1119,7 +1119,7 @@ when the command runs and never printed). Commands run in the workspace with a 6
 | key | type | default | meaning |
 |---|---|---|---|
 | `commit_at` | string | required | Local time `HH:MM`. |
-| `runner` | string | `"server"` | `server` (the HTTP server's `[commit.schedule]`, which must be enabled with the same `at`), `os` (the OS task scheduler; on Windows the task `seogo-commit-<folder>-<hash>`, before 0.4.1 without the hash) or `command` (`check`/`register` argv). |
+| `runner` | string | `"server"` | `server` (the HTTP server's `[commit.schedule]`, which must be enabled with the same `at`), `os` (the OS task scheduler; on Windows the task `seogo-commit-<folder>-<hash>`, before 0.4.0 without the hash) or `command` (`check`/`register` argv). |
 | `check` | array of strings | `[]` | `runner = "command"` only (then required). |
 | `register` | array of strings | `[]` | `runner = "command"` only (then required). |
 

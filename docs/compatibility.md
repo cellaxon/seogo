@@ -81,19 +81,19 @@ Added in 0.3.0 (0.2.1 refuses them):
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
 | `[requests]` | local config (per PC, outside the workspace) | no |
 
-Added in 0.4.0, in development (0.3.1 refuses them):
+Added in 0.4.0 (0.3.1 refuses them):
 
 | setting or argument | where | shared |
 |---|---|---|
 | `[accept]` | local config (per PC, outside the workspace) | no |
 | `on_conflict` in `[hooks]` | local config (per PC, outside the workspace) | no |
-| `workspace_flush`, `write_resolve`, `workspace_undo` | MCP tools | n/a |
+| `workspace_flush`, `write_resolve`, `workspace_undo`, `workspace_guide` | MCP tools | n/a |
 | `[files]` | `seogo.toml` | yes |
 | `file_find`, `file_read` | MCP tools | n/a |
 | `[[resources.catalogs]]` | `seogo.toml` | yes |
-| `where`, `pick` in `resource_list` | MCP tool arguments | n/a |
+| `where`, `pick`, `text`, `describe`, `history` in `resource_list` | MCP tool arguments | n/a |
 | `single`, `use`, `fields`, `owner_fields` in `[[resources.kinds]]` | `seogo.toml` | yes |
-| `fields`, `catalog` in `resource_register`; `ids`, `fields`, `status` in `resource_update` | MCP tool arguments | n/a |
+| `fields`, `catalog` in `resource_register`; `ids`, `fields`, `status`, `add`, `checked`, `expect_sha` in `resource_update` | MCP tool arguments | n/a |
 | `not_in_bundles` in a `sections` source | `seogo.toml` | yes |
 | `[persona]` | `seogo.toml` | yes |
 | `layout` in `[[bundles]]`, `people`, `max_basics` and `lead_where` in `[[bundles.cases]]` | `seogo.toml` | yes |
@@ -105,12 +105,6 @@ Added in 0.4.0, in development (0.3.1 refuses them):
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
 | `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
-
-Added in 0.4.1 (0.4.0 refuses them):
-
-| setting or argument | where | shared |
-|---|---|---|
-| `add`, `checked`, `expect_sha` in `resource_update`; `text`, `describe`, `history` in `resource_list` | MCP tool arguments | n/a |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
@@ -128,13 +122,6 @@ do not wait for a commit or sync of another process; two memory writes still nev
 A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server
 answers `invalid_argument` (unknown field).
-
-### Going back from 0.4.1 to 0.4.0
-
-No setting to remove and nothing to convert. What 0.4.1 adds to the files is read over: `_checked` in the resource registry and
-`before_lf` in the audit log. 0.4.0 does not ask for `expect_sha`, so it writes over a checked description, and the check then stays on the new text.
-To go back to 0.3.1, go on with the next section; 0.3.1 reads over the two in the same way.
-It also leaves registered files of a kind with `local_only = false` to `git add` again.
 
 ### Going back from 0.4.0 to 0.3.1
 
@@ -157,6 +144,11 @@ and name the folder of the waiting writes. They do not refuse memory writes. **D
 `.seogo/local/txn/accept-log`**, although the end of that error speaks of deleting a folder: install 0.4.0 again and start with step 1.
 To go back further, do this first and then the steps below.
 
+What 0.4.0 adds to the files is read over: `_checked` and the values of `fields` in the resource registry, and `before_lf` in the audit log. 0.3.1 does not
+ask for `expect_sha`, so it writes over a checked description, and after the next upgrade the check stands at the new text. `local_only` means nothing
+to it: `seogo commit` of 0.3.1 commits copied files of a kind with `local_only = true` unless git ignores them, and leaves registered files of a kind with
+`local_only = false` to `git add`.
+
 ### Going back from 0.3.1 to 0.3.0
 
 There is no setting to remove and nothing to convert: install 0.3.0 and restart the servers. Three things:
@@ -171,7 +163,7 @@ There is no setting to remove and nothing to convert: install 0.3.0 and restart 
 
 `.seogo/local/commit-failed.json` and files `commit-index-*` there can stay; 0.3.0 does not read them.
 
-The version after 0.3.1 also adds `runs.jsonl` and `runs.1.jsonl` there (the runs of commit and sync), and `mirror-seen.json` and `mirror-last.json` (what the mirror compared, and how its last run ended). Older versions do not read them; they can stay.
+0.4.0 also adds `runs.jsonl` and `runs.1.jsonl` there (the runs of commit and sync), and `mirror-seen.json` and `mirror-last.json` (what the mirror compared, and how its last run ended). Older versions do not read them; they can stay.
 
 ### Going back from 0.3.0 to 0.2.1
 

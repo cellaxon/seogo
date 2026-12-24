@@ -1070,7 +1070,7 @@ pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], wait: Durati
 fn os_schedule(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     if cfg!(windows) {
         // with the hash of the path, as the task of the server: two folders may
-        // have one name. Before 0.4.1 the name was the folder's alone
+        // have one name. Before 0.4.0 the name was the folder's alone
         let name = format!("seogo-commit-{}", v.task.trim_start_matches("seogo-"));
         let old = format!("seogo-commit-{}", v.name);
         let task = WindowsTask { name: &name, exe: &v.exe, workspace: &v.workspace, args: &["commit"], trigger: WindowsTrigger::Daily(&v.time) };

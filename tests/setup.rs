@@ -1011,7 +1011,7 @@ fn folders_of_one_name_have_a_daily_commit_each() {
     let (one, two) = (schedule("a"), schedule("b"));
     let name = |c: &[String]| c[1].split("<# task ").nth(1).unwrap().split(':').next().unwrap().to_string();
     assert!(name(&one).starts_with("seogo-commit-my_notes-") && name(&one) != name(&two), "{} {}", name(&one), name(&two));
-    // the task as 0.4.0 registered it for the first folder: PowerShell looks into this list instead of the real one
+    // the task as 0.3.1 registered it for the first folder: PowerShell looks into this list instead of the real one
     let ws = seogo::util::display_path(&dir.path().join("a").join("my notes").canonicalize().unwrap()).trim_start_matches("//?/").to_string();
     let there = |c: &[String], task: &str, ws: &str| {
         let script = c[0].split_once("-Command ").unwrap().1;
