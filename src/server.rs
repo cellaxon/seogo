@@ -2407,6 +2407,18 @@ pub fn render_init(a: &InitAnswers) -> String {
     s
 }
 
+/// The `.seogo/setup.toml` of a new workspace: `seogo setup` starts the server,
+/// creates the tokens of the rooms that write, and keeps AGENTS.md current.
+fn render_setup(a: &InitAnswers) -> String {
+    let rooms: Vec<toml::Value> = a.rooms.iter().map(|(r, _)| toml::Value::from(r.replace('"', ""))).collect();
+    format!(
+        "# How a PC is set up for this folder: `seogo setup` shows the plan, `seogo setup --apply` carries it out.\n# No secrets and no paths of one PC here. See docs/config.md.\nschema_version = 1\nmin_seogo = \"{}\"\n# rooms that need a token on every PC\nrooms = {}\n\n[server]\nport = {}\n# start the HTTP server at login\nautostart = true\n\n# keep seogo's sections of the agent instructions current\n[agents]\nfile = \"AGENTS.md\"\n",
+        env!("CARGO_PKG_VERSION"),
+        toml::Value::from(rooms),
+        a.port
+    )
+}
+
 fn ask(input: &mut dyn BufRead, output: &mut dyn std::io::Write, q: &str, default: &str) -> String {
     let _ = write!(output, "{q} [{default}]: ");
     let _ = output.flush();
@@ -2447,18 +2459,26 @@ pub fn init_with(dir: &Path, input: &mut dyn BufRead, output: &mut dyn std::io::
     let memory_backend =
         if access == "read-only" || preset == "wiki" { "markdown".to_string() } else { ask(input, output, "Memory backend: markdown | sqlite", "markdown") };
     let port: u16 = ask(input, output, "HTTP port", "47821").parse().map_err(|_| "port must be a number".to_string())?;
-    let text = render_init(&InitAnswers { preset, access, rooms: rooms.clone(), confirm, memory_backend, port });
+    let answers = InitAnswers { preset, access, rooms, confirm, memory_backend, port };
+    let text = render_init(&answers);
     let cfg: crate::config::Config = toml::from_str(&text).map_err(|e| format!("generated config is invalid: {e}"))?;
     cfg.validate()?;
     std::fs::write(&path, text).map_err(|e| e.to_string())?;
     let _ = writeln!(output, "wrote {}", path.display());
+    let setup = dir.join(crate::setup::SETUP_FILE);
+    if setup.exists() {
+        let _ = writeln!(output, "kept {}", setup.display());
+    } else {
+        let e = |e: std::io::Error| format!("{}: {e}", setup.display());
+        std::fs::create_dir_all(dir.join(".seogo")).map_err(e)?;
+        crate::util::write_new_file(&setup, render_setup(&answers).as_bytes()).map_err(e)?;
+        let _ = writeln!(output, "wrote {}", setup.display());
+    }
     if ensure_gitignore(dir)? {
         let _ = writeln!(output, "added .seogo/local/ to .gitignore (per-PC state: locks, journals, audit log)");
     }
-    if !rooms.is_empty() {
-        let _ = writeln!(output, "Issue room tokens with: seogo token --room <name>");
-    }
-    let _ = writeln!(output, "Next: seogo check   then   seogo serve --http   then   seogo token   (prints the MCP URL)");
+    let _ = writeln!(output, "Next: seogo check   then   seogo setup --apply   (shows what it does on this PC and asks first)");
+    let _ = writeln!(output, "Then connect an agent: seogo token prints the MCP URL (with --room <name>: the token of a room that may write)");
     Ok(path)
 }
 
