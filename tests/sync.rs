@@ -743,7 +743,8 @@ fn an_index_that_cannot_be_committed_is_not_pushed() {
 /// Write `text` to the log as a person does, and commit it.
 fn log_by_hand(ws: &Workspace, text: &str) {
     std::fs::write(ws.root.join(WIKI_LOG), text).unwrap();
-    git(&ws.root, &["commit", "-q", "-am", "the log by hand"]);
+    // (another message on each PC, or two such commits of one second are the same one)
+    git(&ws.root, &["commit", "-q", "-am", &format!("the log by hand in {}", ws.root.display())]);
 }
 
 /// What a person takes out of the log stays out, though git's merge by lines
@@ -811,6 +812,8 @@ fn a_log_behind_a_filter_keeps_its_lines() {
     git(fx.root(), &["add", "-A"]);
     git(fx.root(), &["commit", "-q", "-m", "a filter"]);
     share(&fx.ws);
+    // (a first sync without A's `.gitattributes` would make another one)
+    git(&b, &["pull", "-q", "--rebase"]);
     let wb = Workspace::open(&b, None).unwrap();
     share(&wb);
     assert!(!git(&b, &["cat-file", "blob", &format!("HEAD:{WIKI_LOG}")]).contains("# Log"));
