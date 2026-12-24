@@ -18,6 +18,7 @@ sync_running = "{time}: the sync began and has not ended yet. It still runs, or 
 times = "{n} times, the last at {last}."
 worked_later = "It worked at {time}."
 not_since = "It has not worked since."
+no_push_since = "No run of seogo has pushed since."
 suspect_generated = "Left out of the commits, probably by mistake: {paths}. seogo writes this file itself. Look at its changes."
 suspect_line_ends = "Left out of the commits, probably by mistake: {paths}. Only the line ends differ from what seogo wrote."
 skipped = "Files left out of the commits, because they were changed outside seogo: {n}."

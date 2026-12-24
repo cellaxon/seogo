@@ -85,7 +85,7 @@ what is not known.
 
 | `code` | When |
 |---|---|
-| `commit_failed`, `sync_failed` | a run failed, with the error, how often, and when it worked again |
+| `commit_failed`, `sync_failed` | a run failed, with the error, how often, and when it worked again. A failed `sync --push` worked again only when a later sync pushed, or had nothing left to push |
 | `commit_unfinished`, `sync_unfinished` | a run began more than an hour ago and did not end: it was stopped |
 | `commit_running`, `sync_running` | a run began less than an hour ago and has not ended: it still runs, or it was stopped |
 | `skipped_suspect` | a file is left out of the commits, probably by mistake: seogo writes it itself (the wiki index and log), or only its line ends differ from what seogo wrote |

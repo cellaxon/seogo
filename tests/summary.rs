@@ -190,6 +190,32 @@ fn commits_that_go_nowhere_are_said() {
     assert_eq!(look(), (json!("no_remote"), String::new()));
 }
 
+/// The nightly push failed. A sync without `--push` does not make up for it.
+#[test]
+fn a_failed_push_is_over_only_when_something_pushed() {
+    let fx = repository();
+    let run = |secs_ago: u64, push: bool, end: Value| {
+        let mut l = json!({"id": format!("p{secs_ago}"), "time": ago(secs_ago), "cmd": "sync", "state": "end", "push": push});
+        l.as_object_mut().unwrap().extend(end.as_object().unwrap().clone());
+        txn::append_audit(fx.root(), ".seogo/local/runs.jsonl", &l).unwrap();
+    };
+    let of = |push: bool| -> Value {
+        let v = last(&fx, 1);
+        v["attention"].as_array().unwrap().iter().find(|a| a["push"] == push).unwrap_or_else(|| panic!("{v}")).clone()
+    };
+    let refused = json!({"ok": false, "error": "refused", "pushed": false, "outgoing": 1});
+    run(5000, true, refused.clone());
+    // the same error of a sync that was not to push is another matter
+    run(4000, false, refused);
+    run(3000, false, json!({"ok": true, "pushed": false, "outgoing": 2}));
+    assert!(of(true)["worked_later"].is_null() && of(false)["worked_later"].is_string(), "{}", of(true));
+    let text = summary::text::markdown(&last(&fx, 1), "en");
+    assert!(text.contains("No run of seogo has pushed since."), "{text}");
+    run(2000, true, json!({"ok": true, "pushed": true, "outgoing": 0}));
+    assert!(of(true)["worked_later"].is_string(), "{}", of(true));
+    assert!(of(true)["worked_later"].as_str() > of(false)["worked_later"].as_str(), "{}", of(true));
+}
+
 /// The first line that differs says more than two whole texts.
 fn pretty(got: &str, want: &str) {
     for (g, w) in got.lines().zip(want.lines()) {

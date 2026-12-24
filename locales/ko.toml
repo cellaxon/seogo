@@ -18,6 +18,7 @@ sync_running = "{time}에 시작한 동기화가 아직 끝나지 않았습니�
 times = "모두 {n}번, 마지막은 {last}."
 worked_later = "{time}에 다시 성공했습니다."
 not_since = "그 뒤로 아직 성공하지 못했습니다."
+no_push_since = "그 뒤로 푸시까지 된 실행이 아직 없습니다."
 suspect_generated = "seogo가 잘못 뺀 것 같은 파일: {paths}. seogo가 직접 쓰는 파일입니다. 바뀐 내용을 확인해 주세요."
 suspect_line_ends = "seogo가 잘못 뺀 것 같은 파일: {paths}. 내용은 같고 줄바꿈 방식만 다릅니다."
 skipped = "seogo 밖에서 바뀌어 커밋에서 빠진 파일: {n}개. 직접 고친 파일일 수도 있습니다."

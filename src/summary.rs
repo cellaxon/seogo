@@ -249,6 +249,10 @@ struct Run {
     daily: bool,
     at: i64,
     ended: Option<i64>,
+    /// It was to push too.
+    push: bool,
+    /// When it ended, no commit was left that is only on this PC.
+    all_pushed: bool,
     /// None: it did not end, or not yet.
     ok: Option<bool>,
     error: String,
@@ -305,6 +309,8 @@ fn run(v: &Value, sync: bool, time: &Value, ended: &Value) -> Option<Run> {
         daily: time == ended && v["id"].is_null(),
         at: secs(time)?,
         ended: secs(ended),
+        push: v["push"] == true,
+        all_pushed: v["pushed"] == true || v["outgoing"] == 0,
         ok: v["ok"].as_bool(),
         error: value_str(&v["error"]),
         skipped,
@@ -316,6 +322,7 @@ fn run(v: &Value, sync: bool, time: &Value, ended: &Value) -> Option<Run> {
 fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool + Copy) -> Vec<Value> {
     struct Same<'a> {
         code: &'a str,
+        push: bool,
         error: &'a str,
         first: i64,
         count: u64,
@@ -332,21 +339,22 @@ fn failed(root: &Path, runs: &[Run], now: i64, within: impl Fn(i64) -> bool + Co
             (_, true) => "sync_failed",
             (_, false) => "commit_failed",
         };
-        // a sync commits too
-        let worked = runs.iter().find(|x| x.at > r.at && x.ok == Some(true) && (x.sync || !r.sync)).map(|x| x.at);
-        match out.iter_mut().find(|s| s.code == code && s.error == r.error) {
+        // a sync commits too; one that does not push does not make up for a push that failed
+        let makes_up = |x: &&Run| x.at > r.at && x.ok == Some(true) && (x.sync || !r.sync) && (x.all_pushed || !r.push);
+        let worked = runs.iter().find(makes_up).map(|x| x.at);
+        match out.iter_mut().find(|s| s.code == code && s.push == r.push && s.error == r.error) {
             Some(same) => {
                 same.count += 1;
                 same.last = r.at;
                 same.worked = worked;
             }
-            None => out.push(Same { code, error: &r.error, first: r.at, count: 1, last: r.at, worked }),
+            None => out.push(Same { code, push: r.push, error: &r.error, first: r.at, count: 1, last: r.at, worked }),
         }
     }
     let time = |t: i64| util::rfc3339(t * 1000);
     let mut out: Vec<Value> = out
         .into_iter()
-        .map(|s| json!({"code": s.code, "time": time(s.first), "detail": s.error, "count": s.count, "last": time(s.last), "worked_later": s.worked.map(time)}))
+        .map(|s| json!({"code": s.code, "push": s.push, "time": time(s.first), "detail": s.error, "count": s.count, "last": time(s.last), "worked_later": s.worked.map(time)}))
         .collect();
     // of a version that did not note its runs; the note is there until a commit works
     if let Some(f) = commit::last_failure(root) {

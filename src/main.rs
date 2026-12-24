@@ -628,12 +628,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
         }
         Cmd::Commit { dry_run } => {
-            let r = runs::noted(&root_of(&ws_arg), "commit", dry_run, || write::commit(&workspace()?, dry_run))?;
+            let r = runs::noted(&root_of(&ws_arg), "commit", dry_run, None, || write::commit(&workspace()?, dry_run))?;
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
         Cmd::Sync { dry_run, push, yes } => {
-            let r = runs::noted(&root_of(&ws_arg), "sync", dry_run, || {
+            let r = runs::noted(&root_of(&ws_arg), "sync", dry_run, Some(push), || {
                 let ws = workspace()?;
                 let mut r = seogo::sync::sync(&ws, dry_run)?;
                 let ok = r["ok"] == true;

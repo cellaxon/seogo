@@ -141,6 +141,7 @@ impl Text {
                 let since = match &a["worked_later"] {
                     // it may still work
                     Value::Null if what.ends_with("_running") => return s,
+                    Value::Null if a["push"] == true => self.say("no_push_since", &[]),
                     Value::Null => self.say("not_since", &[]),
                     t => self.say("worked_later", &[("time", self.time(t))]),
                 };
