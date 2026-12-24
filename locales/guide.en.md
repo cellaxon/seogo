@@ -82,8 +82,8 @@ Nothing is missing. Ask what the user wants to do.
 
 Set this folder up together with the user, in a conversation. Ask in your own voice: the text below is what to ask, not what to say.
 
-{limit}- One question at a time, always with one suggestion, and say that it may be skipped. Six questions at most.
-- Do not ask what is settled already. First look at the world (`node_get` with `type="memory"`, `filter={"owner": ["world", "user"], "status": "active"}`, `docs=["text"]`) and at the people and rooms that are there.
+{limit}- Before the first question call `{look}` and look at the people and rooms that are there. An interview may have stopped halfway: do not ask what is settled already, go on with the next question.
+- One question at a time, always with one suggestion, and say that it may be skipped. Six questions at most.
 - Write nothing while you ask, not even with `dry_run`. What is written later is only what the user said or chose.
 - "You decide": ask no more and fill what is left with your suggestions. This answer has only the summary and the question whether it is right. Leaving it to you is not yet a yes to writing: write in the next answer, after the user saw the summary and agreed.
 - When the user asks for something else in between, do that first, then ask whether to go on with the question where you stopped.

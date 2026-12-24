@@ -23,6 +23,11 @@ fn every_language_has_the_same_parts() {
     }
     assert_eq!(en, guide::parts("ko"));
     assert_eq!(placeholders(include_str!("../locales/guide.en.md")), placeholders(include_str!("../locales/guide.ko.md")));
+    // whatever else stands in braces would be taken out of the text without a word
+    let odd = regex::Regex::new(r"\{[^a-z}][^}]*\}|\{[a-z]*[^a-z}][^}]*\}").unwrap();
+    for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md")] {
+        assert!(odd.find(text).is_none(), "{:?}", odd.find(text));
+    }
 }
 
 #[test]
@@ -165,7 +170,17 @@ fn the_topics_fit_a_new_folder() {
             ("members", vec!["`rooms`", "`lists`", "`first`"]),
             ("rules", vec!["`common`", "`records`, `talk`, `work`", "`RULE.md`", "`rules`"]),
             ("memory", vec!["`memory_add`", "docs/config.md#a-world"]),
-            ("interview", vec!["`request_id`", "`node_update`", "`invent`", "`ROOM.md`", "\n5. **"]),
+            (
+                "interview",
+                vec![
+                    r#"`node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`"#,
+                    "`request_id`",
+                    "`node_update`",
+                    "`invent`",
+                    "`ROOM.md`",
+                    "\n5. **",
+                ],
+            ),
             ("world", vec!["`node_update`", "`RULE.md`", "(id=\"world\"", "id=\"user\"", "\n5. **"]),
             ("personal", vec!["`personal`", "`invent`", "`ask`", "`unknown`", "tag=\"personal\"", "`RULE.md`", "\n## "]),
             ("care", vec!["`push_plan`"]),

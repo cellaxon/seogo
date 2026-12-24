@@ -363,6 +363,10 @@ fn world(ws: &Workspace, l: &str) -> Result<String, String> {
     Ok(say(l, "world", &[("how", &world_steps(ws, l)?), ("samples", &samples(l)?)]))
 }
 
+/// Reads all that is known about the world and the user. (A value, because
+/// braces in a text of the guide are places to fill in.)
+const LOOK: &str = r#"node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])"#;
+
 /// The questions of the first conversation, and in which order the answers are
 /// written down. Where the tools may not write everything it says what is left.
 fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
@@ -371,7 +375,7 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
         return Ok(say(l, "interview.closed", &[]));
     }
     let limit = if cfg.write.enabled { String::new() } else { format!("{}\n\n", say(l, "interview.memory", &[])) };
-    Ok(say(l, "interview", &[("limit", &limit), ("world", &world_steps(ws, l)?), ("samples", &samples(l)?)]))
+    Ok(say(l, "interview", &[("limit", &limit), ("look", LOOK), ("world", &world_steps(ws, l)?), ("samples", &samples(l)?)]))
 }
 
 /// How to change what one person, one room or every room goes by.
