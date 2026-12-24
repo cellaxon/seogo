@@ -589,12 +589,16 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     // every bundle on every target must render; a text over its `warn_bytes` is a warning
     let mut large: Vec<String> = Vec::new();
+    let mut omits = std::collections::BTreeSet::new();
     crate::calllog::phase("check.bundles", || {
         for b in &s.cfg.bundles {
             for (i, n) in g.of_type(&b.target) {
                 let req = bundle::Request { name: &b.name, target: &n.id, people: &[], include: &[], recent_memories: None };
                 match bundle::render_marked(&s.cfg, g, &req) {
                     Ok(r) => {
+                        for d in &n.docs {
+                            omits.extend(bundle::omit_problem(&d.text).map(|p| format!("{} {} ({}): {p}; nothing is left out", n.ty, n.id, d.name)));
+                        }
                         if let Ok(Some(warn)) = bundle::warn_bytes(&s.cfg, g, &b.name, i)
                             && r.text.len() > warn
                         {
@@ -615,6 +619,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     errors.sort();
     let mut warnings = g.warnings.clone();
     warnings.extend(large.iter().cloned());
+    warnings.extend(omits);
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
     let unlisted = unlisted_rules(&ws.root, &s.cfg, g);

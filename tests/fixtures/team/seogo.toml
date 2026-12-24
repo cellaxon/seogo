@@ -115,6 +115,7 @@ item_heading = "# {tag} ({folder})"
 consistent_with = ["lists"]
 require_docs = true
 footer = "room ready"
+people = "full"
 memories = true
 [[bundles.cases]]
 when = { field = "id", eq = "home" }

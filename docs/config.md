@@ -302,6 +302,7 @@ docs and memories.
 | `description` | string | `""` | Shown to clients. |
 | `target` | string | required | Type of the target node. |
 | `wrap` | string | none | Another bundle rendered after this bundle's `rules`. Only a bundle with `wrap` renders `rules`. |
+| `layout` | string | `"card"` | `card`: with [people](#persona) as members the text starts with a [card](#the-card-of-a-room), then the target's doc, the rules, the members and `pick_docs`. `plain`: rules, target, members, without a card. Without people it is always `plain`. The bundle that is asked for decides, not the ones it wraps. |
 | `warn_bytes` | integer | none | `seogo check`, `workspace_check` and `seogo doctor` warn about each target whose text is larger than this many bytes ([sizes](#bundle-sizes)). It is never an error and never shortens the text. Without it there is no warning. |
 | `cases` | array of tables | required | The first case whose `when` matches the target is used. |
 
@@ -317,7 +318,7 @@ docs and memories.
 | `self_member` | bool | `false` | The target itself is a member. |
 | `member_where` | filter | none | Filter applied to members. |
 | `pick` | bool | `false` | Members must be named by the caller (`ids`; `--people` on the command line); otherwise only the target doc and `pick_docs` are returned. |
-| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode (e.g. a generated index). |
+| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode while nobody is named (e.g. a generated index); with a card `include` gets one at any time. |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
 | `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
 | `rule_type` | string | `"rule"` | Node type of `rules` and `rules_on_demand`. |
@@ -335,7 +336,47 @@ docs and memories.
 | `count_pattern` | string | none | Text that must appear in the target doc; `{n}` is the member count (e.g. `"Members: {n}"`). |
 | `consistent_with` | array of strings | `[]` | The member set must equal the set reached through these relations; otherwise the bundle fails ("regenerate needed"). |
 | `memories` | bool | `false` | Append each member's active memories. |
+| `people` | string | `"basic"` | With a card and nobody named: `basic` gives a line about each member ([basics](#the-card-of-a-room)), `full` the texts of all of them. |
+| `max_basics` | integer | `12` | With more members than this only those of `lead_where` get a line. |
+| `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. |
 | `warn_bytes` | integer | the bundle's | Replaces the bundle's `warn_bytes` for the targets of this case. |
+
+#### The card of a room
+
+In a workspace with [people](#persona) a bundle does not send everybody's texts. It gives what is needed to prepare the room; the
+texts of a person come when that person is going to speak. The answer starts with a short card:
+
+```text
+# Room card: Dev
+
+- Speakers: not chosen yet; 2 people are in this room (node_related(id="01", type="room", relation="<-in_room", related_type="person") lists them)
+- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"]). ...
+- Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
+- If this text ends with a "truncated" note, read every remaining part before you answer.
+- Not for texts to other agents, nor for agents given only a coding task.
+```
+
+Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
+files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
+active (for a type with an event log: `active_value`) are not in the basics and do not speak. Their texts come
+when `ids` names them, and the card says that they are only for reading.
+
+- **Basics** are one line for each member: label, id and the fields of `[persona] basics`, cut at 300 bytes. Only for choosing who
+  speaks. A field can be read from a document:
+  `extract = [{ field = "voice", doc = "PROFILE.md", pattern = '^- Voice:\s*(.+)$' }]`. A field that a person lacks is left out;
+  `seogo doctor` says when nobody has any of them.
+- **Large rooms** (more than `max_basics` members) show only those of `lead_where`. Without it the card says how many people there
+  are and how to look for one.
+- **One member**, or `people = "full"`: the texts come at once, for there is nobody to choose.
+- **A list inside the room's document** can be left out: put `<!-- seogo:omit begin -->` on the line before it and
+  `<!-- seogo:omit end -->` on the line after it. The card says how much is missing and how to read it. The check of members against
+  the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
+- **`pick_docs`** come while nobody is named in `ids`, a file over 8,000 bytes not even then: the card names it.
+  `include=["<file>"]` gets one at any time.
+- **`require_docs`** looks at the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
+- `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
+  told to look for it, and so do the lines about whom the card is not for and what was left out.
+- `layout = "plain"` gives the text of earlier versions.
 
 #### Bundle sizes
 
@@ -353,6 +394,8 @@ one 1. The `parts` always add up to the whole text:
 
 | part | what |
 |---|---|
+| `card` | The [card](#the-card-of-a-room). |
+| `people` | The [basics](#the-card-of-a-room) of the people. |
 | `rules` | Rule sections. |
 | `target` | The target's own doc. |
 | `pick_docs` | Files shown in pick mode. |
@@ -398,21 +441,24 @@ rules_on_demand = [
 ### `[persona]`
 
 In a workspace with people (personas) an agent should answer as one of them, always: also a short question, a check or a
-report from another agent. seogo tells it so without any setting, in two places:
+report from another agent. seogo tells it so without any setting, in three places:
 
 - a rule at the start of the server instructions, which names the bundle to prepare a room with;
 - `prepare` in the answers of `workspace_ping`, `workspace_check` and `workspace_types`, for an agent that calls these
   first. `workspace_types` also names the `rooms` (the first 50; `rooms_more` counts the others). Without a bundle that
-  has people there is nothing to call, and no `prepare`.
+  has people there is nothing to call, and no `prepare`;
+- the [card](#the-card-of-a-room) at the start of a bundle.
 
-Both leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
+The rule, `prepare` and the card leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
 rules say comes first, e.g. that nobody speaks as a person there; then the workspace's `instructions`, then this rule.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `true` | `false`: agents are told nothing about people. |
+| `enabled` | bool | `true` | `false`: agents are told nothing about people, and bundles have no card. |
 | `types` | array of strings | `[]` | The node types that are people. Empty: the types that are members of a bundle **and** own memories. |
+| `basics` | array of strings | `["role", "language", "voice"]` | Fields that say in a few words who somebody is ([basics](#the-card-of-a-room)). |
 | `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. `prepare` stays as it is. |
+| `card` | string | seogo's own | Replaces the lines of the [card](#the-card-of-a-room). |
 
 - Nothing is said while no person is active (for a type with an event log: `active_value`).
 - When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),

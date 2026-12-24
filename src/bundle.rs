@@ -40,6 +40,8 @@ pub fn render(cfg: &Config, g: &Graph, req: &Request) -> Result<String, String> 
 /// What a stretch of a bundle's text is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Part {
+    /// The card at the start of a room with people ([`crate::persona`]).
+    Card,
     /// Rule sections.
     Rules,
     /// The target's own doc.
@@ -48,6 +50,8 @@ pub enum Part {
     PickDocs,
     /// Member docs, with their headings.
     Docs,
+    /// The lines about who can speak.
+    People,
     /// Active memories.
     Memories,
     /// The lines that name rules and docs to read when needed.
@@ -57,14 +61,16 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 7] = [Part::Rules, Part::Target, Part::PickDocs, Part::Docs, Part::Memories, Part::OnDemand, Part::Layout];
+    pub const ALL: [Part; 9] = [Part::Card, Part::Rules, Part::Target, Part::People, Part::PickDocs, Part::Docs, Part::Memories, Part::OnDemand, Part::Layout];
 
     pub fn name(self) -> &'static str {
         match self {
+            Part::Card => "card",
             Part::Rules => "rules",
             Part::Target => "target",
             Part::PickDocs => "pick_docs",
             Part::Docs => "docs",
+            Part::People => "people",
             Part::Memories => "memories",
             Part::OnDemand => "on_demand",
             Part::Layout => "layout",
@@ -133,25 +139,59 @@ pub fn warn_bytes(cfg: &Config, g: &Graph, name: &str, t: usize) -> Result<Optio
 }
 
 pub fn render_marked(cfg: &Config, g: &Graph, req: &Request) -> Result<Rendered, String> {
-    render_depth(cfg, g, req, 0)
-}
-
-fn render_depth(cfg: &Config, g: &Graph, req: &Request, depth: usize) -> Result<Rendered, String> {
-    if depth > cfg.bundles.len() {
-        return Err(format!("bundle {}: wrap loop", req.name));
+    let (t, cases) = chain(cfg, g, req.name, req.target)?;
+    let (inner, outer) = cases.split_last().ok_or("a bundle without a case")?;
+    let mut rules = Rendered::default();
+    for case in outer {
+        let r = rules_text(g, case)?;
+        if !r.text.is_empty() {
+            rules.append(r);
+            rules.text.push('\n');
+        }
     }
-    let b = find(cfg, req.name)?;
-    let t = resolve(g, req.target, std::slice::from_ref(&b.target))?;
-    let case = pick_case(b, &g.nodes[t])?;
-    if let Some(inner) = &b.wrap {
-        let mut out = rules_text(g, case)?;
+    let r = render_case(cfg, g, t, inner, req, find(cfg, req.name)?)?;
+    let mut out = Rendered::default();
+    let Some(text) = r.card else {
+        out.append(rules);
+        out.append(r.target);
+        out.append(r.rest);
+        return Ok(out);
+    };
+    // what an answer needs first comes first: a long text arrives in parts
+    let mut card = Rendered::default();
+    card.block(Part::Card, "", None, &text);
+    let mut heading = Rendered::default();
+    if !rules.text.is_empty() {
+        heading.block(Part::Layout, "", None, "# Rules");
+    }
+    for mut part in [card, r.target, heading, rules, r.rest] {
+        if util::is_blank(&part.text) {
+            continue;
+        }
         if !out.text.is_empty() {
             out.text.push('\n');
         }
-        out.append(render_depth(cfg, g, &Request { name: inner, ..*req }, depth + 1)?);
-        return Ok(out);
+        part.end_line();
+        out.append(part);
     }
-    render_case(cfg, g, t, case, req)
+    Ok(out)
+}
+
+/// The target of a bundle and the case of it and of each bundle it wraps,
+/// the innermost last.
+fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), String> {
+    let mut b = find(cfg, name)?;
+    let mut t = resolve(g, target, std::slice::from_ref(&b.target))?;
+    let mut cases = vec![pick_case(b, &g.nodes[t])?];
+    while let Some(inner) = &b.wrap {
+        if cases.len() > cfg.bundles.len() {
+            return Err(format!("bundle {name}: wrap loop"));
+        }
+        b = find(cfg, inner)?;
+        t = resolve(g, target, std::slice::from_ref(&b.target))?;
+        cases.push(pick_case(b, &g.nodes[t])?);
+    }
+    Ok((t, cases))
 }
 
 pub fn find<'a>(cfg: &'a Config, name: &str) -> Result<&'a BundleDef, String> {
@@ -394,7 +434,19 @@ pub fn members(g: &Graph, t: usize, case: &CaseDef) -> Result<Vec<usize>, String
     Ok(out.into_iter().filter(|i| g.nodes[*i].matches(&f)).collect())
 }
 
-fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request) -> Result<Rendered, String> {
+/// Largest file of `pick_docs` a text with a card shows without being asked (bytes).
+pub const MAX_PICK_DOC: usize = 8_000;
+
+/// The text of a case: the target's doc, then the rest.
+struct CaseText {
+    target: Rendered,
+    rest: Rendered,
+    /// The card, in a room with people ([`crate::persona::card`]).
+    card: Option<String>,
+}
+
+/// `asked`: the bundle that was asked for (it may wrap the one of `case`).
+fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request, asked: &BundleDef) -> Result<CaseText, String> {
     let target = &g.nodes[t];
     let all = members(g, t, case)?;
     if !case.consistent_with.is_empty() {
@@ -422,13 +474,20 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
             return Err(format!("{}: member count line {want:?} not found", target.get_str("_path")));
         }
     }
+    let card = crate::persona::has_card(cfg, g, asked, &all);
     let types: Vec<String> = all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-    let chosen: Vec<usize> = if req.people.is_empty() {
-        if case.pick {
+    // a card is about the people who work now; the checks above see every member
+    let here: Vec<usize> = all.iter().copied().filter(|i| !card || crate::persona::working(cfg, &g.nodes[*i])).collect();
+    // with one member there is nobody to choose
+    let everyone = card && (case.people.as_deref() == Some("full") || here.len() == 1);
+    let chosen: Vec<usize> = if req.people.is_empty() && !everyone {
+        if case.pick && !card {
+            let mut head = Rendered::default();
+            head.block(Part::Target, "", None, target_text.trim_end_matches('\n'));
+            head.text.push_str("\n\n");
             let mut out = Rendered::default();
-            out.block(Part::Target, "", None, target_text.trim_end_matches('\n'));
             for p in &case.pick_docs {
-                out.block(Part::PickDocs, p, None, &format!("# {p}\n\n{}", g.files.get(p).map(|s| s.trim_end_matches('\n')).unwrap_or("(missing)")));
+                out.block(Part::PickDocs, p, None, &pick_doc(g, p));
             }
             let more = format!(
                 "<!-- {} members available. Call context_bundle again with the same name and id and ids=[...] to load the chosen ones (command line: --people). -->",
@@ -436,9 +495,11 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
             );
             out.block(Part::Layout, "", None, &more);
             out.text.push('\n');
-            return Ok(out);
+            return Ok(CaseText { target: head, rest: out, card: None });
         }
-        all.clone()
+        if card || case.pick { Vec::new() } else { all.clone() }
+    } else if req.people.is_empty() {
+        here.clone()
     } else {
         let mut v = Vec::new();
         for p in req.people {
@@ -454,7 +515,12 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
     };
     let mut docs = case.docs.clone();
     for inc in req.include {
-        let named = || case.docs_on_demand.iter().map(|d| &d.name);
+        // with a card, a file of `pick_docs` that was too long is there on request
+        let files = if card { case.pick_docs.as_slice() } else { &[] };
+        if files.contains(inc) {
+            continue;
+        }
+        let named = || case.docs_on_demand.iter().map(|d| &d.name).chain(files);
         if !case.optional_docs.contains(inc) && !named().any(|d| d == inc) {
             let allowed: Vec<&str> = case.optional_docs.iter().chain(named()).map(String::as_str).collect();
             return Err(format!("include {inc} not allowed here (allowed: {})", allowed.join(", ")));
@@ -464,19 +530,135 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
         }
     }
     let mut body = Rendered::default();
+    if card && here.iter().any(|i| !chosen.contains(i)) {
+        let text = crate::persona::people(cfg, g, case, &here)?;
+        if !text.is_empty() {
+            body.block(Part::People, "", None, &text);
+        }
+    }
     if !case.intro.is_empty() {
         body.block(Part::Layout, "", None, &case.intro);
     }
+    if !card || !chosen.is_empty() {
+        member_texts(cfg, g, case, req, &docs, &chosen, &mut body)?;
+    }
+    if card && case.require_docs && req.people.is_empty() && !case.pick && chosen.len() < all.len() {
+        // a missing doc fails the room, also while its person is only a line
+        member_texts(cfg, g, case, req, &case.docs, &all, &mut Rendered::default())?;
+    }
+    if !card || !body.text.is_empty() {
+        body.end_line();
+    }
+    if !case.footer.is_empty() {
+        body.mark(Part::Layout, "", None);
+        if !body.text.is_empty() {
+            body.text.push('\n');
+        }
+        body.text.push_str(&case.footer);
+        body.text.push('\n');
+    }
+    let mut head = Rendered::default();
+    head.mark(Part::Target, "", None);
+    if !card {
+        head.text = target_text;
+        head.text.push('\n');
+        return Ok(CaseText { target: head, rest: body, card: None });
+    }
+    let mut notes: Vec<String> = Vec::new();
+    // who left can be read about, but does not speak
+    let (speakers, left): (Vec<usize>, Vec<usize>) = chosen.iter().copied().partition(|i| here.contains(i));
+    if !left.is_empty() {
+        let who = |i: &usize| format!("{} ({}; status: {})", g.nodes[*i].label, g.nodes[*i].id, crate::persona::status(cfg, &g.nodes[*i]));
+        let list: Vec<String> = left.iter().map(who).collect();
+        notes.push(format!("Not active now: {}. Their texts are only for reading: do not answer as them.", list.join(", ")));
+    }
+    if chosen.is_empty() && docs.len() > case.docs.len() {
+        notes.push(format!("Not included, because nobody is named in ids: {}.", docs[case.docs.len()..].join(", ")));
+    }
+    let quoted = |s: &str| serde_json::Value::from(s).to_string();
+    let (text, omitted) = without_omitted(&target_text);
+    if omitted > 0 {
+        let (id, ty, doc) = (quoted(&target.id), quoted(&target.ty), quoted(&case.target_doc));
+        notes.push(format!("Left out of this room's document: {omitted} bytes it marks as not needed here. To read them: node_get(id={id}, type={ty}, docs=[{doc}]). To find a person in them: a name in ids, or node_get with type and filter."));
+    }
+    head.text = text;
+    head.text.push('\n');
+    // often a list of everyone: last, only to choose from, and only when it is short
+    for p in &case.pick_docs {
+        let asked = req.include.contains(p);
+        if !asked && !(case.pick && req.people.is_empty()) {
+            continue;
+        }
+        let text = pick_doc(g, p);
+        if text.len() > MAX_PICK_DOC && !asked {
+            notes.push(format!("Left out because it is long: {p} ({} bytes). To read it, add include=[{}].", text.len(), quoted(p)));
+            continue;
+        }
+        if !body.text.is_empty() {
+            body.end_line();
+            body.text.push('\n');
+        }
+        body.mark(Part::PickDocs, p, None);
+        body.text.push_str(&text);
+        body.text.push('\n');
+    }
+    let who = crate::persona::Speakers { case, here: &here, chosen: &speakers, named: !req.people.is_empty(), notes: &notes };
+    Ok(CaseText { target: head, rest: body, card: Some(crate::persona::card(cfg, g, req.name, target, &who)) })
+}
+
+/// The lines around a stretch of a target's doc that a text with a card leaves
+/// out, e.g. a list of everyone. Comments, so every version reads the file.
+const OMIT: [&str; 2] = ["<!-- seogo:omit begin -->", "<!-- seogo:omit end -->"];
+
+/// A text without its marked stretches and markers, and the bytes left out.
+/// Markers that do not pair change nothing ([`omit_problem`] names them).
+fn without_omitted(text: &str) -> (String, usize) {
+    if omit_problem(text).is_some() {
+        return (text.to_string(), 0);
+    }
+    let (mut out, mut inside, mut omitted) = (String::new(), false, 0);
+    for line in text.split_inclusive('\n') {
+        match line.trim() {
+            l if l == OMIT[0] => inside = true,
+            l if l == OMIT[1] => inside = false,
+            _ if inside => omitted += line.len(),
+            _ => out.push_str(line),
+        }
+    }
+    (out, omitted)
+}
+
+/// What is wrong with the `seogo:omit` markers of a text.
+pub fn omit_problem(text: &str) -> Option<String> {
+    let mut open = None;
+    for (n, line) in text.lines().enumerate() {
+        match (line.trim(), open) {
+            (l, None) if l == OMIT[0] => open = Some(n + 1),
+            (l, Some(_)) if l == OMIT[1] => open = None,
+            (l, _) if OMIT.contains(&l) => return Some(format!("line {}: `{l}` without its partner", n + 1)),
+            _ => {}
+        }
+    }
+    open.map(|n| format!("line {n}: `{}` without its partner", OMIT[0]))
+}
+
+/// A file of `pick_docs`, with its name as the heading.
+fn pick_doc(g: &Graph, path: &str) -> String {
+    format!("# {path}\n\n{}", g.files.get(path).map(|s| s.trim_end_matches('\n')).unwrap_or("(missing)"))
+}
+
+/// The members' docs and memories.
+fn member_texts(cfg: &Config, g: &Graph, case: &CaseDef, req: &Request, docs: &[String], chosen: &[usize], body: &mut Rendered) -> Result<(), String> {
     if case.summary {
         let mut s = String::from("| member | id | lead/status |\n|---|---|---|");
-        for &i in &chosen {
+        for &i in chosen {
             let n = &g.nodes[i];
             s.push_str(&format!("\n| {} | {} | {} |", n.label, n.id, n.get_str("status")));
         }
         body.block(Part::Layout, "", None, &s);
     }
     let mem_type = cfg.memory.as_ref().map(|m| (m.node_type.clone(), m.owner_relation.clone()));
-    for &i in &chosen {
+    for &i in chosen {
         let n = &g.nodes[i];
         body.block(Part::Layout, "", Some(i), &n.render_maps(&case.item_heading, &cfg.maps));
         let find_doc = |d: &str| {
@@ -486,7 +668,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
             }
             Ok(doc)
         };
-        for d in &docs {
+        for d in docs {
             let Some(doc) = find_doc(d)? else { continue };
             let heading = util::render_template(&case.doc_heading, |k| if k == "doc" { Some(d.clone()) } else { n.get(k).map(|v| util::value_str(&v)) });
             body.block(Part::Docs, d, Some(i), &heading);
@@ -528,17 +710,5 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
             }
         }
     }
-    body.end_line();
-    let mut out = Rendered::default();
-    out.mark(Part::Target, "", None);
-    out.text = target_text;
-    out.text.push('\n');
-    out.append(body);
-    if !case.footer.is_empty() {
-        out.mark(Part::Layout, "", None);
-        out.text.push('\n');
-        out.text.push_str(&case.footer);
-        out.text.push('\n');
-    }
-    Ok(out)
+    Ok(())
 }
