@@ -659,7 +659,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | Turn the daily commit on. |
+| `enabled` | bool | `false` | Turn the daily commit on. A running server notices the change within a minute (0.3.1 and older: after a restart). |
 | `at` | string | required | Local time `HH:MM`. |
 | `utc_offset_hours` | integer | `settings.utc_offset_hours` | Time zone of `at`. |
 | `window_minutes` | integer | `120` | A run missed by more than this (server was down) is skipped. |

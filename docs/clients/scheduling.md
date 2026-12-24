@@ -22,6 +22,8 @@ exactly one, so it does not run twice):
    on_commit = ["notify-send", "seogo commit done"]   # result JSON in $SEOGO_COMMIT_RESULT
    ```
 
+   A running server notices a change of these lines within a minute (0.3.1 and older: after a restart).
+
    The result goes to the audit log (`tool = "scheduled_commit"`). A run missed
    by more than `window_minutes` (default 120) while the server was down is skipped.
 

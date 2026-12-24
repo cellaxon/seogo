@@ -1387,7 +1387,7 @@ fn export_items(ws: &Workspace, cfg: &Config, m: &crate::config::MemoryConfig, i
 
 fn server_schedule(cfg: &Config, sc: &ScheduleSetup) -> Value {
     match &cfg.commit.schedule {
-        Some(s) if s.enabled && s.at == sc.commit_at => item("schedule", "ok", format!("the HTTP server commits daily at {}", sc.commit_at)),
+        Some(s) if s.enabled && s.at == sc.commit_at => item("schedule", "ok", format!("the HTTP server commits daily at {}, while it runs", sc.commit_at)),
         _ => item("schedule", "warn", format!("set [commit.schedule] enabled = true, at = \"{}\" in the workspace config", sc.commit_at)),
     }
 }

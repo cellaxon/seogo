@@ -18,6 +18,8 @@ For whoever helps with it, any person of the workspace. Answer in your own voice
 no errors
 <!-- check.errors -->
 {n} error(s), the first: {first}
+<!-- unknown -->
+not known before the error is corrected
 <!-- none -->
 this workspace has no such kind
 <!-- pc.done -->
@@ -39,7 +41,7 @@ Ask what this workspace is for and who should help there. Then add the first per
 <!-- next.room -->
 Ask what the user wants to talk about in a place of its own. Then add the first room.
 <!-- next.nightly -->
-Offer to commit every day what seogo wrote, so that nothing is lost.
+Offer to commit every day what seogo wrote, so that nothing is lost. Skip this when another job does it already or the user did not want it.
 <!-- next.done -->
 ## Next step
 
@@ -56,7 +58,7 @@ Nothing is missing. Ask what the user wants to do.
 <!-- check -->
 ## Correct errors
 
-1. Call `workspace_check` (or run `seogo check`). Take the first error only.
+1. Call `workspace_check` (or run `seogo check`). Take the first error only. An error in `.seogo/setup.toml` or a token file is not among them: `seogo doctor` names it.
 2. Say which file it is about and what you would change. After a yes, change it.
 3. Check again. Go on until there is no error, then with the warnings.
 <!-- person -->
@@ -71,7 +73,7 @@ Nothing is missing. Ask what the user wants to do.
    - `docs`: a text for each of {docs}
 4. Show the name, the role and the card, and ask whether that is right. Change what the user wants and show it again.
 5. After a yes, make the same call without `dry_run`. Then call `workspace_check`.
-6. Ask in which rooms they should be, and who answers first when nobody is named.
+6. Ask in which rooms they should be. This workspace's rooms show how that is written: do it the same way, after a yes.
 <!-- room -->
 ## Add a room
 
@@ -81,7 +83,9 @@ Nothing is missing. Ask what the user wants to do.
    - `fields`: {fields}
    - `docs`: a text for each of {docs}
 4. Show the name, the people and the document, and ask. After a yes, make the same call without `dry_run`. Then call `workspace_check`.
-5. Ask whether to open a chat for it. Its title must be exactly the name of the room. Do not open one when a chat with that title is there.
+5. Tell the user how to use it: open a chat whose title is exactly the name of the room, unless there is one already.
+<!-- with-room -->
+Writes here belong to a room: also give `room`, the name of the room you are in, and its `room_token` when the preparation of the room holds one. When a token is missing, say so and stop; do not ask for it.
 <!-- by-hand -->
 The tools cannot create a `{type}` here: `[write] enabled` is off in `seogo.toml`, or the type has no event log with `write`. Where the steps below call `node_create`, write files instead, like those that are there ({where}): show them first, save them after a yes.
 <!-- as-there -->
@@ -95,14 +99,15 @@ This workspace has no such kind of node. `seogo.toml` says what it holds; see ht
 2. Tell the user in plain words what each action marked "would" does, one line each. The commands of `clients` and `schedule` come from the folder: look at them well when somebody else made it.
 3. After a yes, run the command that `next` in the answer names (`seogo setup --apply --plan <code>`). When it says that the plan is another one now, show the new one and ask again.
 4. Run `seogo doctor` and tell the user what still needs attention.
-5. An agent that was just connected may show the new tools only in a new chat.
+5. To connect another agent, take the example for its program from https://github.com/cellaxon/seogo/tree/main/adapters. A step that needs a token, or an address that holds one, is for the user in a terminal of their own: say which command to run there and where its output goes. It never comes into the chat.
+6. An agent that was just connected may show the new tools only in a new chat.
 <!-- nightly -->
 ## Commit every day
 
 It needs a git repository. seogo commits only the files it wrote itself.
 
 1. Ask at what time, and whether the commits should also be pushed to the remote. Pushing sends them away from this PC: do it only when the user asked for it.
-2. Commit only: in `seogo.toml` set `[commit.schedule]` with `enabled = true` and `at = "23:30"`, and in `.seogo/setup.toml` set `[schedule]` with `commit_at = "23:30"` and `runner = "server"`. The server has to run at that time.
+2. Commit only: in `seogo.toml` set `[commit.schedule]` with `enabled = true` and `at = "23:30"`, and in `.seogo/setup.toml` set `[schedule]` with `commit_at = "23:30"` and `runner = "server"`. The server has to run at that time. It notices the change within a minute and needs no restart.
 3. With push, or with a summary for the user every day: a scheduled job of the agent's program or of the system runs `seogo commit`, then `seogo sync --push --yes`, then `seogo summary`, the last one also when the others failed. Then leave `[commit.schedule]` off, so that nothing runs twice. See https://github.com/cellaxon/seogo/blob/main/docs/clients/scheduling.md
 4. Show the change, ask, make it, and run `seogo doctor`.
 <!-- other-pc -->

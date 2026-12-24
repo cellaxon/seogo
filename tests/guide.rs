@@ -57,9 +57,55 @@ fn the_overview_says_what_is_there_and_what_comes_next() {
     // an error comes before everything else
     let broken = fx.read("people.jsonl") + "{\"date\": \"2026-01-04\", \"op\": \"hire\", \"id\": \"0009\"\n";
     fx.write("people.jsonl", &broken);
-    match guide(&fx.ws, None, Some("en")) {
-        Ok(text) => assert!(text.contains("topic `check`"), "{text}"),
-        Err(e) => assert!(e.contains("people.jsonl"), "{e}"),
+    let text = en(&fx, None);
+    assert!(text.contains("topic `check`") && text.contains("people.jsonl"), "{text}");
+}
+
+/// A setup.toml that cannot be read is an error to correct, not the end of the help.
+#[test]
+fn the_overview_survives_a_broken_setup_file() {
+    let fx = common::fixture();
+    fx.write(".seogo/setup.toml", "schema_version = \n");
+    let text = en(&fx, None);
+    assert!(text.contains("setup.toml") && text.contains("topic `check`") && text.contains("- People: not known"), "{text}");
+}
+
+/// Another job that runs `seogo commit`: the daily commit is not suggested again.
+#[test]
+fn a_daily_commit_by_another_job_counts() {
+    let fx = common::fixture();
+    let run = |id: u32, days: i64| {
+        let time = seogo::util::rfc3339_days_ago(days);
+        format!("{{\"id\":\"{id}\",\"time\":\"{time}\",\"cmd\":\"commit\",\"state\":\"start\"}}\n")
+    };
+    fx.write(".seogo/local/runs.jsonl", &(run(1, 40) + &run(2, 1)));
+    assert!(en(&fx, None).contains("topic `nightly`"), "one day is no habit");
+    fx.write(".seogo/local/runs.jsonl", &(run(1, 2) + &run(2, 1)));
+    assert!(en(&fx, None).contains("Nothing is missing."));
+}
+
+/// The commands and options that the texts name are there.
+#[test]
+fn the_texts_name_commands_that_exist() {
+    let seogo = |args: &[&str]| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(args).output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    let code = regex::Regex::new("`seogo ([a-z]+)([^`]*)`").unwrap();
+    let option = regex::Regex::new("--[a-z][a-z-]*").unwrap();
+    let mut seen = BTreeSet::new();
+    for text in [include_str!("../locales/guide.en.md"), include_str!("../locales/guide.ko.md")] {
+        for c in code.captures_iter(text) {
+            seen.insert((c[1].to_string(), option.find_iter(&c[2]).map(|o| o.as_str().to_string()).collect::<Vec<_>>()));
+        }
+    }
+    assert!(seen.len() > 5, "{seen:?}");
+    for (command, options) in seen {
+        let (ok, help) = seogo(&[&command, "--help"]);
+        assert!(ok, "no command {command}");
+        for o in options {
+            assert!(help.contains(&o), "seogo {command} has no {o}");
+        }
     }
 }
 

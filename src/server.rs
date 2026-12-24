@@ -2175,9 +2175,10 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                     }
                 }
             }));
-        if cfg.commit.schedule.as_ref().is_some_and(|s| s.enabled) {
-            crate::schedule::start(ws.clone(), hooks.clone());
-            eprintln!("seogo: daily commit scheduled at {}", cfg.commit.schedule.as_ref().unwrap().at);
+        // always: each tick reads the config, so a schedule turned on later runs too
+        crate::schedule::start(ws.clone(), hooks.clone());
+        if let Some(s) = cfg.commit.schedule.as_ref().filter(|s| s.enabled) {
+            eprintln!("seogo: daily commit scheduled at {}", s.at);
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
         eprintln!("seogo serving {} on http://127.0.0.1:{port}/mcp/<token> (token in {})", crate::util::display_path(&ws.root), perms::expand(&cfg.server.token_file));

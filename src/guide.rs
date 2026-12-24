@@ -77,24 +77,28 @@ fn room_type(cfg: &Config) -> Option<&TypeDef> {
 
 /// What there is, and the one thing to do next.
 fn overview(ws: &Workspace, l: &str) -> Result<String, String> {
-    let check = tools::check(ws)?;
-    let s = ws.snapshot()?;
+    let read = || -> Result<_, String> {
+        let (check, s, set) = (tools::check(ws)?, ws.snapshot()?, setup::load(&ws.root)?);
+        // `seogo init` writes the file; a workspace without it does not want it
+        let undone = set.as_ref().map_or(Ok(false), |set| setup::undone(ws, &s.cfg, set))?;
+        Ok((check, s, set, undone))
+    };
+    let (check, s, set, undone) = match read() {
+        Ok(all) => all,
+        // a file that cannot be read: this is when the steps to correct it are needed
+        Err(e) => {
+            let unknown = say(l, "unknown", &[]);
+            let now = say(l, "now", &[("check", &errors_text(l, 1, &e)), ("people", &unknown), ("rooms", &unknown), ("pc", &unknown)]);
+            return Ok(format!("{now}\n\n{}", next_text(l, Some("check"))));
+        }
+    };
     let (cfg, g) = (&s.cfg, &s.graph);
     let count = |t: Option<&TypeDef>| t.map(|t| working(cfg, g, t));
     let (people, rooms) = (count(person_type(cfg)), count(room_type(cfg)));
     let errors = check["errors"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let set = setup::load(&ws.root)?;
-    // `seogo init` writes the file; a workspace without it does not want it
-    let undone = match &set {
-        Some(set) => setup::undone(ws, cfg, set)?,
-        None => false,
-    };
     let checked = match errors.first() {
         None => say(l, "check.ok", &[]),
-        Some(e) => {
-            let first: String = util::value_str(e).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_CHARS).collect();
-            say(l, "check.errors", &[("n", &errors.len().to_string()), ("first", &first)])
-        }
+        Some(e) => errors_text(l, errors.len(), &util::value_str(e)),
     };
     let number = |n: Option<usize>| n.map_or_else(|| say(l, "none", &[]), |n| n.to_string());
     let pc = say(
@@ -109,15 +113,33 @@ fn overview(ws: &Workspace, l: &str) -> Result<String, String> {
         &[],
     );
     let now = say(l, "now", &[("check", &checked), ("people", &number(people)), ("rooms", &number(rooms)), ("pc", &pc)]);
-    let nightly = cfg.commit.schedule.as_ref().is_some_and(|c| c.enabled) || set.as_ref().is_some_and(|s| s.schedule.is_some());
-    let then = match next(!errors.is_empty(), undone, people, rooms, nightly) {
+    let nightly = cfg.commit.schedule.as_ref().is_some_and(|c| c.enabled) || set.as_ref().is_some_and(|s| s.schedule.is_some()) || commits_daily(ws);
+    Ok(format!("{now}\n\n{}", next_text(l, next(!errors.is_empty(), undone, people, rooms, nightly))))
+}
+
+fn errors_text(l: &str, n: usize, first: &str) -> String {
+    let first: String = first.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_CHARS).collect();
+    say(l, "check.errors", &[("n", &n.to_string()), ("first", &first)])
+}
+
+fn next_text(l: &str, topic: Option<&str>) -> String {
+    match topic {
         None => say(l, "next.done", &[]),
         Some(t) => {
             let how = format!("`workspace_guide(topic=\"{t}\")`, `seogo guide {t}`");
             say(l, "next", &[("next", &say(l, &format!("next.{t}"), &[])), ("topic", t), ("how", &how)])
         }
-    };
-    Ok(format!("{now}\n\n{then}"))
+    }
+}
+
+/// Whether another job commits: `seogo commit` ran on two days of the last
+/// week. seogo does not see a job of the system or of the agent's program.
+fn commits_daily(ws: &Workspace) -> bool {
+    let from = util::rfc3339_days_ago(7);
+    let runs = crate::runs::read(&ws.root).unwrap_or_default();
+    let days: std::collections::BTreeSet<&str> =
+        runs.iter().filter(|r| r["cmd"] == "commit").filter_map(|r| r["time"].as_str()).filter(|t| *t >= from.as_str()).filter_map(|t| t.get(..10)).collect();
+    days.len() >= 2
 }
 
 /// The topic that comes next. One person is the one seogo came with; one room
@@ -182,5 +204,6 @@ fn create(cfg: &Config, l: &str, topic: &str) -> String {
         .collect();
     let docs: Vec<String> = docs.iter().map(|d| format!("`{d}`")).collect();
     let docs = if docs.is_empty() { "-".to_string() } else { docs.join(", ") };
-    say(l, topic, &[("type", &t.name), ("fields", &fields.join(", ")), ("docs", &docs)])
+    let how = say(l, topic, &[("type", &t.name), ("fields", &fields.join(", ")), ("docs", &docs)]);
+    if cfg.permissions.require_room || !cfg.permissions.rooms.is_empty() { format!("{how}\n\n{}", say(l, "with-room", &[])) } else { how }
 }

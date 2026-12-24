@@ -88,6 +88,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while
+  `seogo doctor` said that it commits daily. It now notices within a minute.
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
 - `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
