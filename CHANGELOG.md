@@ -59,8 +59,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 ### Setting up in a conversation
 
 - New tool `workspace_guide` and command `seogo guide`: the steps an agent follows to set the workspace up together with the
-  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
-  `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
+  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `about`,
+  `daily`, `where`, `check`, `connect`, `person`, `room`, `members`, `rules`, `memory`, `personal`, `keeper`, `care`, `nightly`
+  and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
 
 ### A world that everybody shares
 
