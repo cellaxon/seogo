@@ -757,8 +757,8 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
-            let run = |argv: &[String]| connect::run(&ws.root, argv);
-            let host = connect::Host { home: connect::home(), run: &run };
+            let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
+            let host = connect::Host::new(connect::home(), &run);
             let mut ask = connect::Ask { connect, home_room, lang, own_text, open_chat };
             if let Some(code) = code {
                 let r = seogo::setup::setup_connected(&ws, Go::Code(&code), recheck, &ask, &host)?;
@@ -797,8 +797,8 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Doctor => {
             let v = workspace()
                 .map(|ws| {
-                    let run = |argv: &[String]| seogo::connect::run(&ws.root, argv);
-                    seogo::setup::doctor_connected(&ws, &seogo::connect::Host { home: seogo::connect::home(), run: &run })
+                    let run = |argv: &[String], timeout| seogo::connect::run(&ws.root, argv, timeout);
+                    seogo::setup::doctor_connected(&ws, &seogo::connect::Host::new(seogo::connect::home(), &run))
                 })
                 .unwrap_or_else(|e| serde_json::json!({"ok": false, "items": [{"check": "workspace", "status": "error", "detail": e}]}));
             print(&v);
