@@ -1017,6 +1017,11 @@ fn a_file_with_the_name_of_a_secret_is_not_committed() {
         "{id}: {c}"
     );
     assert!(!in_head(&fx, &id));
+    // nor while the registry cannot be asked, which holds up nothing else
+    fx.write("people/0009-new/draft.txt", "half\n");
+    assert!(fx.ws.snapshot().is_err() && write::resource_list(&fx.ws, None, None, None).is_err());
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert!(c["skipped"].as_array().unwrap().iter().any(|s| s["path"] == id.as_str()) && !in_head(&fx, &id), "{c}");
     assert_eq!([".env", "deploy.key", "a.png"].map(|n| in_head(&fx, &format!("media/ada/{n}"))), [false, false, true]);
 }
 

@@ -761,7 +761,9 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
     };
     let look = in_git && !changed.is_empty();
     let kept_out = if look { crate::ingit::kept_out(ws)? } else { Default::default() };
-    let secret = if look { crate::ingit::secret(ws)? } else { Default::default() };
+    // (a workspace that cannot be loaded holds up no commit: only what may be one waits)
+    let named: std::collections::HashSet<String> = changed.iter().filter(|p| crate::files::private(p)).cloned().collect();
+    let secret = if look && !named.is_empty() { crate::ingit::secret(ws).unwrap_or(named) } else { Default::default() };
     for (path, Noted { starts, after, gap, .. }) in latest {
         if !candidates.contains(path) {
             skipped.push(json!({"path": path, "why": NOT_IN_PATHS}));
