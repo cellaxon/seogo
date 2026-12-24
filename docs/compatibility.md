@@ -27,6 +27,13 @@ seogo is pre-1.0. Until 1.0:
 - `seogo check` output is JSON; fields are added, not renamed, within a minor
   version.
 
+## Development versions
+
+Between two releases, `Cargo.toml` on `main` has the next version with `-dev.<n>`, e.g. `0.4.0-dev.1`, so a program built from
+source is not taken for the release before it: `seogo --version`, `seogo status`, `seogo doctor` and the call log show it. It is newer
+than `0.3.1` and older than `0.4.0`: `min_seogo = "0.4.0"` asks for more than it is. Raise `<n>` for every build that is installed
+somewhere. Development versions get no tag and no release; the release workflow stops at one.
+
 ## Mixed versions
 
 A workspace is often served and checked by more than one seogo: several PCs
