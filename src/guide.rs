@@ -55,7 +55,10 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         return Err(format!("unknown topic {topic:?}; there are {}", TOPICS.join(", ")));
     }
     let body = match topic {
-        "person" | "room" => create(&ws.config()?, l, topic),
+        "person" | "room" => {
+            let cfg = ws.config()?;
+            create(&cfg, l, topic)
+        }
         t => say(l, t, &[]),
     };
     Ok(format!("{rules}\n\n{body}\n"))
