@@ -61,7 +61,7 @@ pick them by id.
 
 2. `seogo setup` shows the plan. For the agent file it lists each section as
    `missing`, `outdated`, `modified`, `current`, `newer`, `values` or `retired`, and
-   prints a diff for each modified one. Nothing is written.
+   prints a diff for each outdated or modified one. Nothing is written.
 3. `seogo setup --apply` (after you confirm, or with `--yes`):
    - no file: writes the whole template;
    - a file without seogo sections: appends them at the end, after your text;

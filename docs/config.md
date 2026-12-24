@@ -669,7 +669,11 @@ workspace.
 
 Trust: the commands in this file (`clients`, `schedule`) come from the repository, so
 `seogo doctor` and the `seogo setup` plan never run them. The plan lists every command;
-`seogo setup --apply` runs them only after you confirm on the terminal (or pass `--yes`). Read
+`seogo setup --apply` runs them only after you confirm on the terminal (or pass `--yes`). An agent
+that sets up a PC in a chat has no terminal and must not use `--yes`: it shows the plan, and after the person agreed it runs
+`seogo setup --apply --plan <code>` with the `plan` code of the answer. If the plan is another one by now
+(a command, or what seogo would write into a file), nothing runs and the new plan comes back. A script that a command
+starts is not part of the code: seogo sees the command, not what the script does. The code proves that the plan is the one shown, not that a person agreed. Read
 the commands before you confirm, especially after cloning a workspace you did not write. What
 `--apply` set up is recorded in `.seogo/local/setup-state.json` (per PC, keyed by the exact
 commands); a changed command shows up as a new step, and `seogo setup --recheck` checks
