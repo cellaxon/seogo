@@ -15,6 +15,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo init` asks what people do when they are asked something about themselves that is not written down: decide and remember
   it, ask you, or say that they do not know. The answer is a rule for every room (`rules/personal`). See
   [config.md](docs/config.md#persona).
+- `seogo init` asks again after a wrong answer, writes the time zone of the PC into `utc_offset_hours` (it was 0), and with
+  `--rooms` lets the first room write too.
+- Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
 - `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
 
 ### Connect a bot

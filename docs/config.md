@@ -581,6 +581,11 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
   for single rooms only, take it out of `rules` of the bundle "session" and name it in `rules` of these rooms. With
   `[memory] allowed_tags`, put `personal` in that list. A folder that had people before gets the rule by hand: a rule like the others,
   named in `rules` of the bundle for a room.
+- In a folder where nothing can be written down (`--access read-only`) `rules/personal` and `rules/records` say so instead. When you
+  turn writing on later, replace both texts: `seogo guide personal` has those of the first, and for the second write what is worth
+  keeping.
+- The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
+  you close the first room, set it for another one (`node_update`).
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.
   `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
   proposed answer, but writing stays off unless `--access` turns it on.
@@ -616,6 +621,7 @@ docs = ["PROFILE.md"]
 - It gives no right to write: that is a matter of [roles](#permissions).
 - The tool `workspace_keeper` hands the job over. It changes only this value in `seogo.toml` and keeps comments and order; when it
   cannot be sure of that, it writes nothing and says which line to change by hand. The new keeper must work now.
+  `seogo commit` takes this change also when `[commit] paths` does not list the file, so that the other PCs get it.
 - The tool needs a role with the group `workspace`, and is not listed when no role has it. In a workspace with
   `[[permissions.rooms]]` it always needs the token of such a room, whatever `default_role` may do.
 - The keeper cannot be ended (`node_end`) before somebody else took over. `node_suspend` works, and its answer says that nobody
@@ -867,7 +873,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. |
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
 | `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
 | `schedule` | table | none | Daily commit run by the HTTP server (below). |
 
@@ -1220,7 +1226,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
-| `SEOGO_LANG` | `seogo summary`, `seogo guide` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). |
+| `SEOGO_LANG` | `seogo summary`, `seogo guide`, `seogo init` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). For `init` the proposed language of the first person; without it that of the PC. |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |
