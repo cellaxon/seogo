@@ -191,7 +191,7 @@ fn commits_daily(ws: &Workspace) -> bool {
 /// Whether a room still offers the first interview: its document names the
 /// topic. Whoever did it or did not want it removed that line.
 fn offers_interview(cfg: &Config, g: &Graph) -> bool {
-    const CALL: &str = "workspace_guide(topic=\"interview\")";
+    const CALL: &str = "workspace_guide(topic=\"interview\"";
     cfg.write.enabled
         && room_type(cfg).is_some_and(|t| g.of_type(&t.name).any(|(_, n)| persona::working(cfg, n) && n.docs.iter().any(|d| d.text.contains(CALL))))
 }

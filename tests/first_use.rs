@@ -445,7 +445,7 @@ fn init_offers_worlds_to_choose_from() {
 #[test]
 fn the_first_room_offers_the_interview() {
     use serde_json::{Map, json};
-    let call = r#"workspace_guide(topic="interview")"#;
+    let call = r#"workspace_guide(topic="interview""#;
     for lang in seogo::starter::languages() {
         for access in ["read-only", "memory"] {
             let d = tempfile::tempdir().unwrap();
