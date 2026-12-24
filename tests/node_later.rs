@@ -252,6 +252,42 @@ fn every_tool_sees_an_answered_node_as_if_it_were_in_its_files() {
     assert!(call(&fx, "resource_get", &json!({"id": copy["id"]}), &[]).1["note"].is_null());
 }
 
+/// What a registration says of git is said again when the same request comes
+/// again, before and after the write is in the files.
+#[test]
+fn a_repeated_registration_says_the_same_of_git() {
+    let fx = early();
+    let kinds = "kinds = [\n  { name = \"photo\", mode = \"link\", owner_types = [\"person\"], local_only = true },\n  { name = \"face\", mode = \"copy\", store = \"faces/{file}\", owner_types = [\"person\"], single = true, local_only = true },\n";
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", kinds, 1));
+    for i in 0..3 {
+        fx.write(&format!("media/{i}.png"), &format!("photo {i}"));
+    }
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(fx.root()).status().unwrap().success());
+    let (_s, _) = serve(&fx);
+    let asked = [
+        ("one", json!({"id": "0001", "kind": "photo", "path": "media/0.png"})),
+        ("many", json!({"id": "0001", "kind": "photo", "path": "media"})),
+        ("copy", json!({"id": "0001", "kind": "face", "source": "inbox/plan.txt"})),
+    ];
+    let mut first = Vec::new();
+    for round in 0..3 {
+        for (i, (id, args)) in asked.iter().enumerate() {
+            let mut args = hr(&fx, args.clone());
+            args["request_id"] = json!(format!("photo-{id}-1"));
+            let (code, v, err) = call(&fx, "resource_register", &args, &[]);
+            assert!(code == 0 && (v["repeated"] == true) == (round > 0), "{id}, {round}: {v} {err}");
+            assert!(v["git"].as_str().is_some_and(|g| g.contains("local_only = true are not excluded")), "{id}, {round}: {v}");
+            if round == 0 {
+                first.push(v["git"].clone());
+            }
+            assert_eq!(v["git"], first[i]);
+        }
+        if round == 1 {
+            call(&fx, "workspace_flush", &json!({}), &[]);
+        }
+    }
+}
+
 /// docs/write-guarantees.md says of every tool that writes when it answers. Each
 /// line is tried on a server.
 #[test]

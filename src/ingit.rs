@@ -3,11 +3,12 @@
 //! wish. How that is done are the rules of `.seogo/setup.toml` and
 //! `.gitignore`; this only looks and tells, it changes nothing in git.
 
-use crate::config::{ResourceKind, ResourcesConfig};
+use crate::config::{Config, ResourceKind, ResourcesConfig};
 use crate::git;
+use crate::graph::Node;
 use crate::places;
 use crate::store::{Snapshot, Workspace};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 /// A write is not held up longer than this by a busy git.
@@ -27,9 +28,11 @@ struct Wrong<'a> {
     tracked: Vec<&'a str>,
     /// Wanted in git, but excluded.
     ignored: Vec<&'a str>,
-    /// Wanted in git, but only registered where they are: `seogo commit` takes
-    /// files that seogo wrote.
+    /// Wanted in git, but only registered where they are: the next `seogo commit`
+    /// takes them ([`absent`]).
     absent: Vec<&'a str>,
+    /// The same, but HEAD has them and the index does not.
+    taken_out: Vec<&'a str>,
     /// What to add to `.seogo/setup.toml` for the `open` ones.
     rules: Vec<String>,
 }
@@ -85,6 +88,12 @@ fn look<'a>(s: &Snapshot, ws: &Workspace, files: &[(&'a str, &ResourceKind)]) ->
         let (tracked, open) = w.open.into_iter().partition(there);
         w.open = open;
         w.tracked.extend::<Vec<&str>>(tracked);
+    }
+    if !w.absent.is_empty() {
+        // HEAD has it and the index does not: a person takes it out
+        let out = git::git_names(root, &["diff", "--cached", "--relative", "--no-renames", "--diff-filter=D", "--name-only", "-z"])?;
+        let out: HashSet<String> = out.iter().map(|p| crate::files::fold(p)).collect();
+        (w.taken_out, w.absent) = w.absent.into_iter().partition(|p| out.contains(&crate::files::fold(p)));
     }
     if !w.open.is_empty() {
         let kinds = files.iter().map(|(p, k)| (p.to_string(), k.name.clone())).collect();
@@ -142,7 +151,7 @@ impl Wrong<'_> {
         out
     }
 
-    fn told(&self) -> Vec<String> {
+    fn told(&self, cfg: &Config) -> Vec<String> {
         let mut out = Vec::new();
         if !self.tracked.is_empty() {
             out.push(format!(
@@ -151,12 +160,23 @@ impl Wrong<'_> {
                 some(&self.tracked)
             ));
         }
-        if let Some(first) = self.absent.first() {
+        let (secret, absent): (Vec<&str>, Vec<&str>) = self.absent.iter().partition(|p| crate::files::private(p));
+        if !secret.is_empty() {
+            out.push(format!("{} file(s) with local_only = false stay out of git: {}. `seogo commit` leaves them out: {SECRET}", secret.len(), some(&secret)));
+        }
+        let (taken, left): (Vec<&str>, Vec<&str>) = absent.iter().partition(|p| crate::commit::takes(cfg, p));
+        if !taken.is_empty() {
             out.push(format!(
-                "{} file(s) with local_only = false are not in git yet, so they are on this PC only: {}. `seogo commit` takes only files that seogo wrote; a person adds these with `git add -- \"{}\"` and `git commit`",
-                self.absent.len(),
-                some(&self.absent),
-                first.rsplit_once('/').map_or(*first, |(dir, _)| dir)
+                "{} file(s) with local_only = false are not in git yet, so they are on this PC only: {}. The next `seogo commit` takes those that are still what was registered",
+                taken.len(),
+                some(&taken)
+            ));
+        }
+        if !left.is_empty() {
+            out.push(format!(
+                "{} file(s) with local_only = false are not in git, so they are on this PC only: {}. `[commit] paths` in seogo.toml does not list them, so `seogo commit` leaves them out",
+                left.len(),
+                some(&left)
             ));
         }
         out
@@ -170,22 +190,65 @@ pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> Vec<String> {
 }
 
 pub(crate) fn found(s: &Snapshot, ws: &Workspace) -> Found {
-    let nothing = Found::default();
-    let Some(rc) = &s.cfg.resources else { return nothing };
-    let files: Vec<(String, &ResourceKind)> = s
-        .graph
-        .of_type(&rc.node_type)
-        .filter(|(_, n)| n.get_str("status") == "active")
-        .filter_map(|(_, n)| Some((n.get_str("path"), wanted(rc, &n.get_str("kind"))?)))
-        .collect();
-    let files: Vec<(&str, &ResourceKind)> = files.iter().map(|(p, k)| (p.as_str(), *k)).filter(|(p, _)| crate::txn::plain_path(p).is_ok()).collect();
+    let files = in_use(s, |_| true);
+    let files: Vec<(&str, &ResourceKind)> = files.iter().map(|(p, k, _)| (p.as_str(), *k)).collect();
     if files.is_empty() {
-        return nothing;
+        return Found::default();
     }
     match look(s, ws, &files) {
-        Ok(w) => Found { waits: w.waits().map(|t| (t, w.waiting.len())), wrong: w.wrong(), told: w.told() },
+        Ok(w) => Found { waits: w.waits().map(|t| (t, w.waiting.len())), wrong: w.wrong(), told: w.told(&s.cfg) },
         Err(e) => Found { told: vec![format!("could not ask git about the registered files: {e}")], ..Default::default() },
     }
+}
+
+/// The registered files in use whose kind says something of git.
+fn in_use(s: &Snapshot, which: impl Fn(&ResourceKind) -> bool) -> Vec<(String, &ResourceKind, &Node)> {
+    let Some(rc) = &s.cfg.resources else { return Vec::new() };
+    let of = |n: &'_ Node| wanted(rc, &n.get_str("kind")).filter(|k| which(k));
+    let active = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") == "active");
+    active.filter_map(|n| Some((n.get_str("path"), of(n)?, n))).filter(|(p, ..)| crate::txn::plain_path(p).is_ok()).collect()
+}
+
+/// Why a file is not put into git although it is registered.
+pub(crate) const SECRET: &str = "the name is one of files with secrets; when there is none in it, a person adds it with `git add`";
+
+/// A registered file that belongs in git, is on this PC and is not in git.
+pub(crate) struct Absent {
+    pub path: String,
+    /// HEAD has it: a person is taking it out.
+    pub taken_out: bool,
+    pub kind: String,
+    /// As it was registered.
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// Files that somebody registered where they are, of kinds with `local_only = false`:
+/// seogo did not write them, so no audit entry has `seogo commit` take them.
+pub(crate) fn absent(ws: &Workspace, cfg: &Config) -> Result<Vec<Absent>, String> {
+    let which = |k: &ResourceKind| k.local_only == Some(false) && k.mode == "link";
+    if !cfg.resources.iter().flat_map(|r| &r.kinds).any(which) {
+        return Ok(Vec::new());
+    }
+    let s = ws.snapshot()?;
+    let all = in_use(&s, which);
+    let files: Vec<(&str, &ResourceKind)> = all.iter().map(|(p, k, _)| (p.as_str(), *k)).collect();
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let w = look(&s, ws, &files)?;
+    let mut left: HashMap<&str, bool> = w.absent.into_iter().map(|p| (p, false)).chain(w.taken_out.into_iter().map(|p| (p, true))).collect();
+    let one = |(p, k, n): &(String, &ResourceKind, &Node)| {
+        // (two lines may name one file)
+        left.remove(p.as_str()).map(|taken_out| Absent {
+            path: p.clone(),
+            taken_out,
+            kind: k.name.clone(),
+            sha256: n.get_str("sha256"),
+            bytes: n.get_str("bytes").parse().unwrap_or(0),
+        })
+    };
+    Ok(all.iter().filter_map(one).collect())
 }
 
 /// The kind, if it says something of git.
@@ -193,7 +256,12 @@ fn wanted<'a>(rc: &'a ResourcesConfig, kind: &str) -> Option<&'a ResourceKind> {
     rc.kinds.iter().find(|k| k.name == kind && k.local_only.is_some())
 }
 
-/// For the answer of a registration, which is done: whatever cannot be found
+/// Whether [`note`] has anything to look at for this kind.
+pub(crate) fn asked(ws: &Workspace, kind: &str) -> bool {
+    ws.config().is_ok_and(|c| c.resources.as_ref().is_some_and(|rc| wanted(rc, kind).is_some()))
+}
+
+/// For the answer of a registration: whatever cannot be found
 /// out here is only left out of the answer.
 pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String> {
     let cfg = ws.config().ok()?;
@@ -204,7 +272,7 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
     }
     let s = ws.snapshot().ok()?;
     let w = git::within(LIMIT, || look(&s, ws, &files)).ok()?;
-    let texts: Vec<String> = w.wrong().into_iter().chain(w.told()).chain(w.waits()).collect();
+    let texts: Vec<String> = w.wrong().into_iter().chain(w.told(&s.cfg)).chain(w.waits()).collect();
     (!texts.is_empty()).then(|| texts.join(". "))
 }
 
@@ -218,4 +286,12 @@ pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
         .filter(|(_, n)| wanted(rc, &n.get_str("kind")).is_some_and(|k| k.local_only == Some(true)))
         .map(|(_, n)| n.get_str("path"))
         .collect())
+}
+
+/// The registered files with the name of one that holds secrets.
+pub(crate) fn secret(ws: &Workspace) -> Result<HashSet<String>, String> {
+    let cfg = ws.config()?;
+    let Some(rc) = &cfg.resources else { return Ok(HashSet::new()) };
+    let s = ws.snapshot()?;
+    Ok(s.graph.of_type(&rc.node_type).map(|(_, n)| n.get_str("path")).filter(|p| crate::files::private(p)).collect())
 }

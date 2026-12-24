@@ -539,7 +539,7 @@ fn part(cfg: &Config, f: &Found, text: Result<String, String>, r: &FileReadReq, 
         Err(why) if r.lines.is_some() || r.section.is_some() => return Err(Refused::argument(format!("{}: no text to read ({why})", f.rel))),
         Err(why) => {
             v["no_text"] = json!(why);
-            v["absolute_path"] = json!(util::display_path(&f.path).replace('\\', "/"));
+            v["absolute_path"] = json!(util::slash_path(&f.path));
             return Ok(Part::Now(v, 0, None));
         }
     };

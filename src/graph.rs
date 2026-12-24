@@ -117,7 +117,8 @@ pub struct Graph {
     /// with the same `{#anchor}`, or the same title without one). The first
     /// section keeps the id; every later one becomes its own node
     /// `<id>@<line>` so no text is merged away. One message per repeat
-    /// (also in `warnings`).
+    /// (also in `warnings`). Also the files of one source that give the same id
+    /// ([`Places`]): those are one node.
     pub duplicates: Vec<String>,
     /// Files, folders, records and sections taken as a node or a part of one.
     read: usize,
@@ -494,11 +495,56 @@ fn system_fields(rel_path: &str, name: &str, stem: &str) -> Map<String, Value> {
     m
 }
 
+/// Where the files or folders of one source lie, by the id each gives.
+#[derive(Default)]
+struct Places {
+    of: HashMap<String, String>,
+    /// Id, the first place and another one.
+    twice: Vec<(String, String, String)>,
+}
+
+impl Places {
+    fn add(&mut self, id: &str, place: &str) {
+        match self.of.get(id) {
+            None => {
+                self.of.insert(id.to_string(), place.to_string());
+            }
+            // (two patterns may find the same file)
+            Some(first) if first != place => self.twice.push((id.to_string(), first.clone(), place.to_string())),
+            Some(_) => {}
+        }
+    }
+
+    /// Several sources make one node on purpose. Two files of one source do so
+    /// only because their names give the same id, and one hides the other.
+    fn tell(self, ty: &str, g: &mut Graph) {
+        const NAMED: usize = 5;
+        for (id, first, other) in self.twice.iter().take(NAMED) {
+            let msg = format!(
+                "{ty} {id:?} is in two places, {first} and {other}, and both became one node: where they differ, only the first is seen. Rename one of them, or give the source an `id` that tells them apart"
+            );
+            g.warnings.push(msg.clone());
+            g.duplicates.push(msg.clone());
+            if let Some(i) = g.node(ty, id) {
+                let note = g.notes.entry(i).or_default();
+                if !note.is_empty() {
+                    note.push_str("; ");
+                }
+                note.push_str(&msg);
+            }
+        }
+        if self.twice.len() > NAMED {
+            g.warnings.push(format!("{ty}: {} more files or folders have an id that another one of the same source has", self.twice.len() - NAMED));
+        }
+    }
+}
+
 fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<(), String> {
     let ex = &cfg.settings.exclude;
     let start = g.nodes.len();
     for (si, src) in t.sources.iter().enumerate() {
         let before = g.read;
+        let mut from = Places::default();
         match src {
             SourceDef::Files { pattern, id, doc, extract } => {
                 let extracts = compile_extracts(extract)?;
@@ -516,6 +562,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                         for (ex, re, all) in &extracts {
                             apply_extract(&mut fields, &ex.field, re, *all, &text);
                         }
+                        from.add(&nid, &r);
                         upsert(g, &t.name, nid, fields, vec![Doc::of(doc, r, page)]);
                     }
                 }
@@ -544,6 +591,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                             let text = ex.doc.as_ref().and_then(|d| list.iter().find(|x| &x.name == d)).map(Doc::text).unwrap_or_default();
                             apply_extract(&mut fields, &ex.field, re, *all, &text);
                         }
+                        from.add(&nid, &r);
                         upsert(g, &t.name, nid, fields, list);
                     }
                 }
@@ -551,7 +599,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             SourceDef::Records { path, key, pointer, filter } => {
                 let rf = Filter::parse(filter.as_ref())?;
                 let full = root.join(path);
-                let text = read_text(&full)?;
+                let text = read_text(&full).map_err(|e| no_file(t, path, &full, e))?;
                 let records: Vec<Value> = if path.ends_with(".jsonl") {
                     text.lines()
                         .filter(|l| !l.trim().is_empty())
@@ -589,7 +637,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             }
             SourceDef::Sections { path, levels, .. } => {
                 let full = root.join(path);
-                let text = read_text(&full)?;
+                let text = read_text(&full).map_err(|e| no_file(t, path, &full, e))?;
                 let mut secs = Vec::new();
                 for (raw, level, body, line) in split_sections(&text, levels) {
                     // `## Title {#anchor}`: the anchor is a stable id that survives
@@ -650,13 +698,14 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                 }
             }
             SourceDef::Events(ev) => {
-                let (records, problems) = replay(cfg, root, ev)?;
+                let (records, problems) = replay(cfg, root, ev).map_err(|e| no_file(t, &ev.path, &root.join(&ev.path), e))?;
                 g.load_errors.extend(problems);
                 for (k, fields) in records {
                     upsert(g, &t.name, k, fields, Vec::new());
                 }
             }
         }
+        from.tell(&t.name, g);
         if g.read == before {
             g.unread.push((t.name.clone(), si));
         }
@@ -878,6 +927,18 @@ pub fn split_sections(text: &str, levels: &[usize]) -> Vec<(String, usize, Strin
         out.push((h, l, body.join("\n") + "\n", at));
     }
     out
+}
+
+/// In the error about a file that is not there.
+pub(crate) const NO_FILE: &str = "there is no such file";
+
+/// The error of reading a file that a source names. When it is not there, that
+/// is a matter of the settings, and the error says of which.
+fn no_file(t: &TypeDef, path: &str, full: &Path, e: String) -> String {
+    if crate::inputs::expired() || crate::inputs::is_file(full) {
+        return e;
+    }
+    format!("{path}: {NO_FILE}. seogo.toml names it in the sources of type {}: make the file, or correct seogo.toml", t.name)
 }
 
 /// Replayed records: (key, fields) in first-seen order.

@@ -194,6 +194,33 @@ pub(crate) fn listed(rel: &str, extra: &[String]) -> Option<String> {
     None
 }
 
+/// An entry of `files` in the audit log. `before_lf` is there when the text had
+/// CRLF: the hash of what git stores of it where it turns them into LF. A file
+/// with both kinds of line end is neither what HEAD has nor what a checkout
+/// writes, and only this says that it was committed ([`crate::git::matches_head`]).
+pub(crate) fn audit_file(rel: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> Value {
+    let mut v = json!({"path": rel, "before": before.map(sha256), "after": after.map(sha256)});
+    if let Some(lf) = before.and_then(with_lf) {
+        v["before_lf"] = json!(sha256(&lf));
+    }
+    v
+}
+
+/// The text with LF for its CRLFs. None when it has none, or when git takes it
+/// for no text and changes nothing: a NUL or a CR alone.
+fn with_lf(text: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len());
+    for (i, b) in text.iter().enumerate() {
+        match b {
+            0 => return None,
+            b'\r' if text.get(i + 1) == Some(&b'\n') => {}
+            b'\r' => return None,
+            b => out.push(*b),
+        }
+    }
+    (out.len() < text.len()).then_some(out)
+}
+
 /// SHA-256 of a file read in chunks, refusing files over `max` bytes.
 /// Returns (hash, size).
 pub fn sha256_file(path: &Path, max: u64) -> Result<(String, u64), String> {
@@ -376,7 +403,7 @@ impl Plan {
             return Err(format!("{rel} is not the config"));
         }
         let stamp = unique_stamp();
-        let files = json!([{"path": rel, "before": sha256(before), "after": sha256(after)}]);
+        let files = json!([audit_file(rel, Some(before), Some(after))]);
         let c = o.caller;
         append_audit(
             &ws.root,
@@ -543,10 +570,7 @@ impl Plan {
             return abort(&journal, e);
         }
         // audit first: if the log cannot be written nothing changes
-        let files: Vec<Value> = changed
-            .iter()
-            .map(|f| json!({"path": f.rel, "before": f.before.as_ref().map(|b| sha256(b)), "after": f.after.as_ref().map(|b| sha256(b))}))
-            .collect();
+        let files: Vec<Value> = changed.iter().map(|f| audit_file(&f.rel, f.before.as_deref(), f.after.as_deref())).collect();
         if let Err(e) = append_audits(ctx.root, ctx.audit_log, &entries(&stamp, &files), lasting) {
             // some of several entries may be there, also after a failed flush
             return match lasting.then(|| unaudit(ctx.root, ctx.audit_log, &stamp, &never(&stamp))) {

@@ -120,6 +120,10 @@ documents become fields; the file text becomes one doc.
 | `detail` | array of globs | `[]` | Extra docs, relative to the folder (e.g. `"memory/*.md"`). |
 | `extract` | array of tables | `[]` | Regex fields; `doc` names the doc to read. |
 
+Two files or folders of one `files` or `dirs` source that give the same id become one node: where they differ, only the first is seen. `workspace_check`
+(`warnings`, `duplicate_ids`), `seogo doctor` and the node itself name both places, for at most five ids of a source. Give the source an `id`
+that tells them apart, e.g. `{ from = "path" }`, or rename one. Several sources with the same id are one node on purpose.
+
 **`kind = "records"`**: one node per record in a JSONL, JSON, TOML or YAML file.
 
 | key | type | default | meaning |
@@ -815,16 +819,38 @@ names = { scene = "scenes" }
 | `mode` | string | `"link"` | `link` (register an existing workspace file) or `copy` (copy into `store`). |
 | `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
-| `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. It takes only files that seogo wrote: with `mode = "link"` a person adds the files (`git add`), and `seogo check` names those that are missing in git. Without it nothing is looked at. It makes no rule: see below. |
+| `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. Of a kind with `false` it also takes the files that are only registered (`mode = "link"`), and nothing that lies next to them; see below. Without it nothing is looked at. It makes no rule: see below. |
 | `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
 | `use` | string | by the name; for `portrait` also the first kind with `single` | What the [guide](#resources) for pictures uses the kind for: `portrait` (needs `single = true`), `reference`, or `photo` (needs `mode = "link"`). For kinds with names of your own, such as `face`. One kind for each. |
 | `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. A name cannot begin with `_`, and none that seogo writes itself (`id`, `path`, `kind`, `status` ...); what seogo adds later begins with `_`. |
 | `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
 
 `resource_list` with `kind` and `where` or `pick` finds files of that kind, or some at random, as it does in a catalog. `where`
-takes `path`, `owner`, `id`, `description`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
+takes `path`, `owner`, `id`, `description`, `checked`, `checked_by`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
 that the fields do have. So the registry is the list of photos, and no script has to keep one. With `pick` and without
 `id` the files of those who left or rest are not drawn.
+
+**What a picture shows** is its `description`, so that an agent speaks of a picture without opening it each time. A text that is only the name of the file, a value of
+`fields`, the name of the owner, or the same unchecked text on several files is none. For each picture `resource_list` answers:
+
+| in the answer | meaning |
+|---|---|
+| `describe` | `none`: there is no description. `changed`: the file is not the one the description is of. A list compares the size, `pick` also reads the files it draws (20 MiB together). Left out when there is nothing to do. |
+| `checked`, `checked_by` | When and by whom the picture was looked at for its description. A kind's own `fields` of these names win. |
+| `description_sha` | Names this description, for `expect_sha`. |
+| `next` | What to do about those with `describe`, and that the others are not opened: to show one, a line `![](absolute_path)` in the answer is enough. When the list goes on, it is in `next.describe`. It depends on whether something may be written here. |
+
+`resource_update` writes it, one picture at a time: `text` (all of it) or `add` (behind it, as a new line), and `checked = true` when the writer
+looked at the file. Once a description is checked, a change needs `expect_sha`, so nobody writes over what they did not read. Without `checked` the
+check stays as it was: that is for what the user says and no picture shows. The registry keeps every description there was; `history = true` tells the last 20 of each file (`descriptions`).
+
+`text` finds pictures: every word has to be in the description or a value of `fields`, as in `node_search`, also as a part of a word. `describe` takes
+only those with `none`, `changed` or `done` (a description of the file that is there). `matches` is their number; the answer has the first 10 unless
+`limit` says more. The descriptions are in the registry and come with git, so this works on a PC without the photos: they have `exists: false`.
+`node_search` names no registered files, only how many match, unless `type` asks for them.
+
+A catalog whose files are registered too has this under `registered`. When `resource_register` takes files from a catalog, it also takes `description`,
+`checked` (`YYYY-MM-DD`), `checked_by` and `checked_sha256` of an entry. The check only counts when the hash, if there is one, is that of the file; when it is not, the description comes along and the picture is `changed`. So is one whose file is replaced (`replace_with`). Files that are registered already stay as they are.
 
 **Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
 (`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog
@@ -843,6 +869,15 @@ and has to be applied again after new ones. Give a rule only for a folder that h
 path = "media/photos/**"
 store = "exclude"
 ```
+
+With `local_only = false` the next `seogo commit` takes registered files that git does not have yet, in commits of their own: at most 500 files and
+256 MB each, and none is begun after five minutes (`left`; the next run goes on). `registered` in its answer has their number, kinds, size and the first
+five names. It leaves out a file that is not the one that was registered any more, one that somebody staged, one that is excluded from git, and one that `[commit] paths` does not list. The name of a file with secrets (`.env`, `*.key`, `*token*` and the
+others that `file_read` refuses) keeps any registered file out, also a copied one, until a person adds it with `git add`.
+`--dry-run` tells what would be taken by the size of the files, without reading them.
+
+To take one out of git again, archive its registration (`resource_delete`) or list it in `.gitignore`. After `git rm --cached` alone it is left out only until
+that is committed; then it is a registered file that git does not have.
 
 Files that are not in git do not come to other PCs and are in no backup of the repository: use the [mirror](#seogosetuptoml)
 or a backup of your own. The mirror folder can be on another drive or a network share. A file that git has already stays there until
@@ -994,7 +1029,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. Registered files of a kind with [`local_only = false`](#resources) are taken when this list has them. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
 | `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
 | `schedule` | table | none | Daily commit run by the HTTP server (below). |
 
@@ -1084,7 +1119,7 @@ when the command runs and never printed). Commands run in the workspace with a 6
 | key | type | default | meaning |
 |---|---|---|---|
 | `commit_at` | string | required | Local time `HH:MM`. |
-| `runner` | string | `"server"` | `server` (the HTTP server's `[commit.schedule]`, which must be enabled with the same `at`), `os` (the OS task scheduler) or `command` (`check`/`register` argv). |
+| `runner` | string | `"server"` | `server` (the HTTP server's `[commit.schedule]`, which must be enabled with the same `at`), `os` (the OS task scheduler; on Windows the task `seogo-commit-<folder>-<hash>`, before 0.4.0 without the hash) or `command` (`check`/`register` argv). |
 | `check` | array of strings | `[]` | `runner = "command"` only (then required). |
 | `register` | array of strings | `[]` | `runner = "command"` only (then required). |
 
@@ -1214,6 +1249,12 @@ Now:
   `"snapshot_stale": true`, `"pending_changes"` (paths seen; some may turn out to change nothing)
   and `"snapshot_loaded_at"`; a text answer (a bundle) ends with
   `<!-- seogo: snapshot_stale pending_changes=N snapshot_loaded_at=... -->`.
+- **Reads go on when the files cannot be loaded.** A file that `seogo.toml` names is not there, `seogo.toml` itself is missing or
+  has a mistake: a server that had loaded the workspace before answers reads from that, with the writes it answered since, and
+  every such answer has `"snapshot_stale": true` and `"snapshot_error"`, which names the file and where it is named (a text has `snapshot_error=...` in
+  its last line). Writes and `workspace_check` are refused with the code `unreadable` until it is put right; the next change of
+  the file or of `seogo.toml` loads the workspace again. seogo also tries again by itself, after 3 seconds and then less often, up to once a
+  minute (on a slow disk at most half of the time): nothing reports that another program let go of a file. A file that is away for a moment, because somebody puts a new one in its place, is looked for again for half a second first.
 - **A lookup that finds nothing looks again.** `not_found` while changes wait may only mean that
   the file is new. The server then applies the waiting changes at once (reason `lookup` in the
   call log), waits for them at most 5 s and repeats the lookup. If they still wait after that, the

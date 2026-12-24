@@ -1069,9 +1069,12 @@ pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], wait: Durati
 
 fn os_schedule(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     if cfg!(windows) {
-        let name = format!("seogo-commit-{}", v.name);
+        // with the hash of the path, as the task of the server: two folders may
+        // have one name. Before 0.4.0 the name was the folder's alone
+        let name = format!("seogo-commit-{}", v.task.trim_start_matches("seogo-"));
+        let old = format!("seogo-commit-{}", v.name);
         let task = WindowsTask { name: &name, exe: &v.exe, workspace: &v.workspace, args: &["commit"], trigger: WindowsTrigger::Daily(&v.time) };
-        Some((task.check(), vec![task.install()]))
+        Some((task.check_with(&old), vec![task.install()]))
     } else {
         None
     }
@@ -1118,6 +1121,34 @@ impl WindowsTask<'_> {
         ["schtasks", "/Query", "/TN", self.name].iter().map(|a| a.to_string()).collect()
     }
 
+    /// Exit 0 when a task with this name exists, or one with the name `old` that
+    /// does the same for this workspace: another folder may have that name too.
+    pub fn check_with(&self, old: &str) -> Vec<String> {
+        let ps = |s: &str| format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))", crate::util::base64(s.as_bytes()));
+        let script = [
+            format!("$n = {}; $o = {}; $q = [char]34", ps(self.name), ps(old)),
+            format!("$g = {}", self.arguments()),
+            "if (Get-ScheduledTask -TaskPath '\\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -eq $n -or ($_.TaskName -eq $o -and @($_.Actions | Where-Object { $_.Arguments -eq $g }).Count) }) { exit 0 }".to_string(),
+            "exit 1".to_string(),
+        ];
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", &script.join("; ")].iter().map(|a| a.to_string()).collect()
+    }
+
+    /// The command line after the program, as a PowerShell expression (`$q` is a double quote).
+    fn arguments(&self) -> String {
+        let ps = |s: &str| format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))", crate::util::base64(s.as_bytes()));
+        // each argument in double quotes ($q, so no " reaches the command
+        // line of powershell.exe); a trailing backslash is doubled so it
+        // does not escape the closing quote
+        let arg = |s: &str| {
+            let trailing = s.len() - s.trim_end_matches('\\').len();
+            format!("$q + {} + $q", ps(&format!("{s}{}", "\\".repeat(trailing))))
+        };
+        let mut argv = vec![arg("--workspace"), arg(self.workspace)];
+        argv.extend(self.args.iter().map(|a| arg(a)));
+        argv.join(" + ' ' + ")
+    }
+
     /// The PowerShell script that registers the task (one line).
     pub fn script(&self) -> String {
         self.script_lines().join("; ")
@@ -1130,15 +1161,6 @@ impl WindowsTask<'_> {
         // no character of it (' and the curly quotes PowerShell also ends a
         // string at, `$`, `;`, newlines) is ever part of the script text.
         let ps = |s: &str| format!("([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{}')))", crate::util::base64(s.as_bytes()));
-        // each argument in double quotes ($q, so no " reaches the command
-        // line of powershell.exe); a trailing backslash is doubled so it
-        // does not escape the closing quote
-        let arg = |s: &str| {
-            let trailing = s.len() - s.trim_end_matches('\\').len();
-            format!("$q + {} + $q", ps(&format!("{s}{}", "\\".repeat(trailing))))
-        };
-        let mut argv = vec![arg("--workspace"), arg(self.workspace)];
-        argv.extend(self.args.iter().map(|a| arg(a)));
         let (trigger, limit) = match self.trigger {
             WindowsTrigger::Logon => ("-AtLogOn -User $u".to_string(), "([TimeSpan]::Zero)"),
             WindowsTrigger::Daily(at) => (format!("-Daily -At {}", ps(at)), "(New-TimeSpan -Hours 1)"),
@@ -1167,7 +1189,7 @@ impl WindowsTask<'_> {
             format!(
                 "$a = New-ScheduledTaskAction -Execute {} -Argument ({}) -WorkingDirectory {}",
                 ps(&self.program()),
-                argv.join(" + ' ' + "),
+                self.arguments(),
                 ps(self.workspace)
             ),
             format!("$t = New-ScheduledTaskTrigger {trigger}"),
@@ -1353,7 +1375,9 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
             // two sections with one id: the later one was kept apart under another id
             let dups: Vec<&str> = c["duplicate_ids"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
             if !dups.is_empty() {
-                items.push(item("duplicate ids", "warn", format!("{}; give each section its own anchor", dups.join("; "))));
+                // (two files with one id say themselves what to do)
+                let what = if dups.iter().any(|d| d.contains(" repeats the ")) { "; give each section its own anchor" } else { "" };
+                items.push(item("duplicate ids", "warn", format!("{}{what}", dups.join("; "))));
             }
             for w in c["large_bundles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("bundle size", "warn", w));

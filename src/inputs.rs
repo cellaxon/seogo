@@ -305,7 +305,8 @@ impl Load {
             self.new.present.insert(path.to_path_buf(), false);
         } else {
             let link = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
-            self.new.files.insert(path.to_path_buf(), Text { stamp, settled, link, text: r.clone() });
+            // (an error may pass without a change of the file: another program held it)
+            self.new.files.insert(path.to_path_buf(), Text { stamp, settled: settled && r.is_ok(), link, text: r.clone() });
         }
         r
     }

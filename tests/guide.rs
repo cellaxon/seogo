@@ -388,7 +388,7 @@ fn pictures_go_on_where_the_folder_is() {
             .unwrap();
     };
     with("false");
-    assert!(text().contains("`seogo commit` does not take them") && text().contains("git add -- \"photos\"") && !text().contains("ask once"));
+    assert!(text().contains("The next `seogo commit` takes them") && !text().contains("git add") && !text().contains("ask once"), "{}", text());
     with("true");
     assert!(text().contains("They stay out of git") && !text().contains("ask once"));
     add("photo", None, Some("photos/mira/01.png"));

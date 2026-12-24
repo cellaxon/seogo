@@ -625,6 +625,47 @@ fn a_log_git_wrote_with_crlf_is_committed_every_time() {
     }
 }
 
+/// A person adds lines with CRLF to a file with LF and commits it. git has it as
+/// LF and calls the folder clean, so what seogo writes after that is committed.
+#[test]
+fn a_committed_file_with_both_line_ends_is_committed_again() {
+    const DOC: &str = "people/0001-ada/NOTES.md";
+    let who = common::hr();
+    let o = write::Opts { caller: &who, tool: "node_update", dry_run: false, confirm: None, date: None };
+    let send =
+        |fx: &common::Fx, text: &str| write::node_update(&fx.ws, "0001", None, Map::new(), json!({"NOTES.md": text}).as_object().unwrap().clone(), &o).unwrap();
+    for committed in [true, false] {
+        let (fx, _b, _t) = two_pcs_crlf("true");
+        let a = fx.root();
+        let mixed = fx.read(DOC).replace("\r\n", "\n") + "- by hand\r\n";
+        assert!(mixed.replace("\r\n", "").contains('\n'), "both kinds");
+        fx.write(DOC, &mixed);
+        if committed {
+            git(a, &["commit", "-qam", "by hand"]);
+            assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
+        }
+        for round in ["one", "two"] {
+            send(&fx, &format!("{mixed}- {round}\n"));
+            let c = write::commit(&fx.ws, false).unwrap();
+            if committed {
+                assert_eq!(c["skipped"], json!([]), "{round}: {c}");
+                assert!(git(a, &["show", &format!("HEAD:{DOC}")]).contains(&format!("- {round}")));
+                assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
+            } else {
+                // what a person did not commit is never taken along
+                assert_eq!(c["skipped"][0]["path"], DOC, "{round}: {c}");
+            }
+        }
+    }
+    // where git keeps the line ends as they are, other ones are a change of a person
+    let (fx, _b, _t) = two_pcs_crlf("false");
+    let text = fx.read(DOC).replace("\r\n", "\n");
+    fx.write(DOC, &text.replace('\n', "\r\n"));
+    send(&fx, &format!("{text}- one\n"));
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(c["skipped"][0]["path"], DOC, "{c}");
+}
+
 const INDEX: &str = "wiki/index.md";
 
 /// `file` as git writes it with `core.autocrlf=true`.

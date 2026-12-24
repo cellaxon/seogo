@@ -5,6 +5,7 @@ use crate::bundle;
 use crate::config::{Config, EventWrite, EventsDef, FieldKind, FieldSpec, SourceDef, TypeDef};
 use crate::graph::Node;
 use crate::perms::{self, Caller};
+use crate::pictures;
 use crate::resources;
 use crate::store::{Prepared, Snapshot, Workspace, Written};
 use crate::txn::{self, Context, Plan};
@@ -407,7 +408,7 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
             let known: Vec<String> = ws.snapshot().map(|s| s.graph.load_errors.clone()).unwrap_or_default();
             let r = plan.apply(&ctx, || {
                 ws.recheck();
-                no_new_errors(&known, &*ws.refresh()?.0?)
+                no_new_errors(&known, &*ws.refresh()?.0.map_err(crate::store::plain)?)
             });
             ws.recheck();
             r?
@@ -1234,15 +1235,34 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 
 /// [`resource_register`] with values for the `fields` of the kind.
 pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    let mut v = accept::op_on_all(ws, || register(ws, a, fields, o))?;
-    // without the lock: git may be busy
-    if let Some(note) = v["path"].as_str().and_then(|rel| crate::ingit::note(ws, a.kind, &[rel])) {
-        v["git"] = json!(note);
-    }
-    Ok(v)
+    // without the lock, because git may be busy, and before the write: a request
+    // that is repeated gets the same answer
+    let git = crate::ingit::asked(ws, a.kind).then(|| place_of(ws, a)).flatten().and_then(|rel| crate::ingit::note(ws, a.kind, &[&rel]));
+    accept::op_on_all(ws, || register(ws, a, fields, git.as_deref(), o))
 }
 
-fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
+/// Where the file of a registration will be. None: it will be refused.
+fn place_of(ws: &Workspace, a: &RegisterArgs) -> Option<String> {
+    let s = ws.snapshot().ok()?;
+    let rc = s.cfg.resources.as_ref()?;
+    let kind = rc.kinds.iter().find(|k| k.name == a.kind)?;
+    if kind.mode == "link" {
+        return Some(resources::settled(ws, a.path?));
+    }
+    let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types).ok()?];
+    copied_to(kind, owner, a.source?, || Ok(txn::sha256(&read_import(ws, rc, a.source.unwrap_or_default())?))).ok()
+}
+
+/// Where a kind keeps the copy of a file.
+fn copied_to(kind: &crate::config::ResourceKind, owner: &Node, source: &str, hash: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    let file = Path::new(source).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
+    let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
+    // the ones before stay, and two PCs that each choose a "face.png" have two files
+    let file = if kind.single { resources::named_by_content(&file, &hash()?) } else { file };
+    Ok(util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) }))
+}
+
+fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: Option<&str>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -1276,12 +1296,8 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
         "copy" => {
             let src = a.source.ok_or("copy resources need `source`")?;
             let data = read_import(ws, rc, src)?;
-            let file = Path::new(src).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
-            let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
-            let place = |file: &str| util::render_template(tpl, |k| if k == "file" { Some(file.into()) } else { owner.get(k).map(|v| value_str(&v)) });
             let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
-            // the ones before stay, and two PCs that each choose a "face.png" have two files
-            let rel = place(&if kind.single { resources::named_by_content(&file, &hash) } else { file });
+            let rel = copied_to(kind, owner, src, || Ok(hash.clone()))?;
             if accept::read(ws, &rel)?.is_some_and(|there| !kind.single || there != data) {
                 return Err(format!("{rel} already exists"));
             }
@@ -1306,7 +1322,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
     plan.volatile(id.clone());
     plan.volatile(recorded.clone());
     let file = resources::File { rel: &rel, hash: &hash, bytes };
-    let ev = resources::register_event(kind, owner, &file, a.description, fields, &id, (&date, &recorded));
+    let ev = resources::register_event(kind, owner, &file, a.description, (fields, None), &id, (&date, &recorded));
     add_event(ws, &mut plan, &rc.registry, &ev)?;
     for old in &before {
         let ev = json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{id} was chosen")});
@@ -1320,6 +1336,9 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
     if !before.is_empty() {
         plan.says.insert("archived".into(), json!(before));
     }
+    if let Some(note) = git {
+        plan.says.insert("git".into(), json!(note));
+    }
     finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)
 }
 
@@ -1330,10 +1349,11 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
 
 /// Change one registered file, or some of them in the same way.
 pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
-    accept::op_on_all(ws, || change_resources(ws, c, o))
+    let seen = pictures::seen(ws, c)?;
+    accept::op_on_all(ws, || change_resources(ws, c, seen.clone(), o))
 }
 
-fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
+fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures::Seen>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -1351,10 +1371,12 @@ fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<V
     let mut before = Vec::new();
     let mut plan = records_plan();
     let mut ev = json!({"date": "", "recorded": "", "op": "update", "id": ""});
-    if let Some(d) = c.description {
-        ev["description"] = json!(d);
+    let known = pictures::Pictures::new(ws, &s, rc, 0);
+    let about = pictures::change(&known, &nodes, c, seen, &o.caller.actor, &today(cfg))?;
+    if let (Some(d), [_]) = (about.get("description"), &nodes[..]) {
+        plan.says.insert("description_sha".into(), json!(pictures::sha(&value_str(d))));
     }
-    for (k, v) in c.fields {
+    for (k, v) in about.iter().chain(c.fields) {
         ev[k] = v.clone();
     }
     if let Some(status) = c.status {
@@ -1370,6 +1392,11 @@ fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<V
         plan.put(ws, &n.get_str("path"), Some(data.clone()))?;
         ev["sha256"] = json!(txn::sha256(&data));
         ev["bytes"] = json!(data.len());
+        if about.get("description").is_none()
+            && let Some(note) = known.replaced(n)
+        {
+            ev[pictures::CHECKED] = note;
+        }
     }
     let mut events: Vec<Value> = Vec::new();
     for n in &nodes {
@@ -1462,6 +1489,7 @@ pub(crate) fn resource_page(
     let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let owner_id = owner.map(|o| bundle::resolve(&s.graph, o, &[]).map(|i| s.graph.nodes[i].id.clone())).transpose()?;
     let status = status.unwrap_or("active");
+    let pictures = pictures::Pictures::new(ws, &s, rc, 0);
     let mut out = Vec::new();
     for (_, n) in s.graph.of_type(&rc.node_type) {
         if owner_id.as_ref().is_some_and(|o| &n.get_str("owner") != o)
@@ -1470,7 +1498,7 @@ pub(crate) fn resource_page(
         {
             continue;
         }
-        out.push(if page.contains(&out.len()) { resource_json(ws, n, false) } else { Value::Null });
+        out.push(if page.contains(&out.len()) { resource_json(ws, n, &pictures, false) } else { Value::Null });
     }
     Ok(json!({"count": out.len(), "resources": out}))
 }
@@ -1479,7 +1507,7 @@ pub(crate) fn resource_page(
 pub(crate) const NOT_YET: &str = "answered, but not in its file yet. It is safe: do not write it again. Before you open or edit the file by its path, \
                                   call workspace_flush (`seogo flush` where there is no such tool)";
 
-fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
+fn resource_json(ws: &Workspace, n: &Node, pictures: &pictures::Pictures, verify: bool) -> Value {
     let mut v = json!({"id": n.id});
     for (k, x) in &n.fields {
         if !k.starts_with('_') {
@@ -1487,7 +1515,7 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
         }
     }
     let abs = ws.root.join(n.get_str("path"));
-    v["absolute_path"] = json!(abs.to_string_lossy().replace('\\', "/"));
+    v["absolute_path"] = json!(util::slash_path(&abs));
     // the file of an answered write may not be there yet
     let waiting = ws.waiting().has(&n.get_str("path")).then(|| ws.read_file(&n.get_str("path")).ok().flatten());
     let here = waiting.as_ref().map_or_else(|| abs.is_file(), Option::is_some);
@@ -1498,6 +1526,7 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     if !here {
         v["note"] = json!("missing on this PC (excluded from git or not synced yet; see `seogo doctor`)");
     }
+    pictures.tell(n, &mut v, here);
     if verify {
         verify_hash(ws, n, &mut v);
     }
@@ -1528,5 +1557,5 @@ pub fn resource_get(ws: &Workspace, id: &str) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
-    Ok(resource_json(ws, &s.graph.nodes[i], true))
+    Ok(resource_json(ws, &s.graph.nodes[i], &pictures::Pictures::new(ws, &s, rc, rc.max_bytes), true))
 }

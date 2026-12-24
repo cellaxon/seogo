@@ -991,6 +991,43 @@ fn windows_task_values_cannot_inject_commands() {
     assert!(out.contains("\nT=23:30"), "{out}");
 }
 
+/// Two folders with one name have a daily commit each. The task of an older
+/// seogo, which had the folder's name alone, counts for the folder it commits
+/// and for no other.
+#[cfg(windows)]
+#[test]
+fn folders_of_one_name_have_a_daily_commit_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let schedule = |place: &str| {
+        let root = dir.path().join(place).join("my notes");
+        std::fs::create_dir_all(root.join(".seogo")).unwrap();
+        std::fs::write(root.join("seogo.toml"), "schema_version = 1\n").unwrap();
+        std::fs::write(root.join(".seogo/setup.toml"), "schema_version = 1\n[schedule]\nrunner = \"os\"\ncommit_at = \"23:30\"\n").unwrap();
+        let ws = seogo::store::Workspace::open(&root, None).unwrap();
+        let plan = setup::setup(&ws, false).unwrap();
+        let step = plan["actions"].as_array().unwrap().iter().find(|a| a["step"] == "schedule").unwrap().clone();
+        step["commands"].as_array().unwrap().iter().map(|c| c.as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+    let (one, two) = (schedule("a"), schedule("b"));
+    let name = |c: &[String]| c[1].split("<# task ").nth(1).unwrap().split(':').next().unwrap().to_string();
+    assert!(name(&one).starts_with("seogo-commit-my_notes-") && name(&one) != name(&two), "{} {}", name(&one), name(&two));
+    // the task as 0.3.1 registered it for the first folder: PowerShell looks into this list instead of the real one
+    let ws = seogo::util::display_path(&dir.path().join("a").join("my notes").canonicalize().unwrap()).trim_start_matches("//?/").to_string();
+    let there = |c: &[String], task: &str, ws: &str| {
+        let script = c[0].split_once("-Command ").unwrap().1;
+        let list = format!(
+            "function Get-ScheduledTask {{ [pscustomobject]@{{ TaskName = '{task}'; Actions = @([pscustomobject]@{{ Arguments = '\"--workspace\" \"{ws}\" \"commit\"'.Replace('~', [string][char]34) }}) }} }}; "
+        );
+        // (a double quote does not get through a command line)
+        let list = list.replace("\"", "~");
+        std::process::Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &(list + script)]).status().unwrap().code()
+    };
+    assert_eq!(there(&one, "seogo-commit-my notes", &ws), Some(0), "the old one of this folder");
+    assert_eq!(there(&two, "seogo-commit-my notes", &ws), Some(1), "it commits the other folder");
+    assert_eq!(there(&two, &name(&two), "elsewhere"), Some(0));
+    assert_eq!(there(&one, "seogo-commit-else", &ws), Some(1));
+}
+
 /// Registers a real task as the user running the tests, starts nothing,
 /// and removes it again. Opt-in (it changes the Task Scheduler):
 /// `SEOGO_TEST_WINDOWS_TASK=1 cargo test windows_task_registers`.

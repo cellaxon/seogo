@@ -1988,8 +1988,7 @@ impl<'a> Draft<'a> {
     fn change(&mut self, entry: usize, rel: &str, after: Text) -> Result<(), String> {
         let now = self.file(rel)?;
         if *now != after {
-            let hash = |t: &Text| t.as_ref().map(|t| txn::sha256(t));
-            let file = json!({"path": rel, "before": hash(now), "after": hash(&after)});
+            let file = txn::audit_file(rel, now.as_deref(), after.as_deref());
             *now = after;
             if let Some(files) = self.entries[entry]["files"].as_array_mut() {
                 match files.iter_mut().find(|f| f["path"] == rel) {

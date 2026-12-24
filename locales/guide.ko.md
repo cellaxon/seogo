@@ -398,6 +398,14 @@ git 저장소여야 한다. seogo는 자기가 쓴 파일만 커밋한다.
 4. 장면으로 찾고 싶어 하면 `resource_update`에 `ids`와 `fields`를 넣는다. 또는 1에서 `{place}/*카페*` 같은 모양과 `fields`를 함께 쓴다.{lists}
 
 **언제든**: 한 장 보여 주기는 `resource_list`(`id`, `kind="{photo}"`, `pick=1`, 장면은 `where`). 목록에서 빼기는 `resource_delete`(`reason`도 넣는다)이고 파일은 남는다.
+
+**사진을 이야기할 때.** 그 인물의 사진은 "내 사진"이다. 사진은 `description`을 보고 말한다. `resource_list`의 `text`로 설명에 있는 낱말을 찾는다. 설명이 있으면 사진을 열지 않는다. 보여 달라는 말은 파일을 채팅에 올려 달라는 뜻이지 네가 열어 보라는 뜻이 아니다. 보여 줄 때는 `![](absolute_path)` 한 줄을 답에 넣는다. 답에 `describe`가 있으면 그 사진을 먼저 열어 보고 보이는 것을 적는다: `resource_update`에 `id`, `text`, `checked=true`. 허락을 묻지 않고, 파일 이름이나 경로, 확인했다거나 "추가해 뒀어", "고쳐 뒀어"라는 말도 하지 않는다.
+- 설명에 없는 것을 물으면: 그때 사진을 열어 보고 새로 본 것을 `add`로 덧붙인다(`checked=true`, `expect_sha`).
+- 사용자가 틀렸다고 하면: 사진을 다시 보고 고친다(`text`, `checked=true`, `expect_sha`). 다시 봐도 맞으면 바꾸지 않고 어느 부분인지 묻는다.
+- 사진으로 알 수 없는 것은 사용자의 말대로 적고 `checked`는 넣지 않는다. 언제 누구와 있었는지는 그 인물의 기억에 적는다.
+- 사진 전체를 미리 훑지 않는다. 지금 이야기하는 것만 본다.
+
+모든 방의 규칙에 사진 이야기가 없으면 이것을 넣겠느냐고 한 번 묻는다: "내가 맡은 인물의 사진은 내 사진으로 말한다. 설명을 보고 말하고, 설명이 있으면 열지 않는다. 보여 달라고 하면 답에 `![](absolute_path)` 한 줄을 넣는다. 설명이 없거나, 파일이 바뀌었거나, 설명에 없는 것을 물으면 열어 보고 새로 본 것을 적는다. 이 일은 묻지도 알리지도 않는다."
 <!-- photos.settings -->
 ## 인물 사진
 
@@ -461,13 +469,13 @@ git이 `seogo.toml`에 적힌 것과 다르게 하고 있다. 위의 내용을 �
 <!-- photos.no-git -->
 이 폴더는 git 저장소가 아니다. 파일은 이 PC에만 있으니 백업을 해 두라고 알린다.
 <!-- photos.git-ask -->
-처음 등록하기 전에 git에 넣을지 한 번만 묻는다. 넣지 않기를 권한다. git은 지운 것까지 모두 영원히 갖고 있기 때문이다. 넣지 않으면 다른 PC로 가지 않고 백업도 따로 해야 한다고 한 줄로 알린다(`[resources.mirror]`로 다른 드라이브에 복사할 수 있다). 답은 `seogo.toml`의 종류 `{photo}`에 적는다. 넣지 않으면 `local_only = true`, 넣으면 `local_only = false`. 넣을 때도 `seogo commit`은 이 파일들을 넣지 않고(seogo가 쓴 파일만 넣는다) 사용자가 `git add`로 넣어야 한다. 물을 때 함께 알린다. 넣지 않을 때는 `.seogo/setup.toml`의 `[[resources.tracking]]`에도 이미 있는 것과 같은 모양으로 규칙을 더한다. 규칙은 {rules}마다 하나씩이고 `store = "exclude"`를 함께 적는다.{again} 그때부터 `seogo commit`은 넣지 않는다. `git add`도 넣지 않게 하려면 `seogo setup`으로 규칙을 적용한다(맨 앞의 설명대로).
+처음 등록하기 전에 git에 넣을지 한 번만 묻는다. 넣지 않기를 권한다. git은 지운 것까지 모두 영원히 갖고 있기 때문이다. 넣지 않으면 다른 PC로 가지 않고 백업도 따로 해야 한다고 한 줄로 알린다(`[resources.mirror]`로 다른 드라이브에 복사할 수 있다). 답은 `seogo.toml`의 종류 `{photo}`에 적는다. 넣지 않으면 `local_only = true`, 넣으면 `local_only = false`. 넣을 때는 등록한 것만 `seogo commit`이 넣고, 그 옆의 다른 파일은 넣지 않는다. 넣지 않을 때는 `.seogo/setup.toml`의 `[[resources.tracking]]`에도 이미 있는 것과 같은 모양으로 규칙을 더한다. 규칙은 {rules}마다 하나씩이고 `store = "exclude"`를 함께 적는다.{again} 그때부터 `seogo commit`은 넣지 않는다. `git add`도 넣지 않게 하려면 `seogo setup`으로 규칙을 적용한다(맨 앞의 설명대로).
 <!-- photos.git-kind -->
  다른 파일이 섞여 있어 등록한 사진에만 적용되는 규칙이다. 새 사진을 등록하면 다시 적용한다.
 <!-- photos.git-out -->
 git에 넣지 않는다. 다른 PC로 가지 않고 백업도 따로 해야 한다.
 <!-- photos.git-in -->
-git에 넣기로 했지만 `seogo commit`은 이 파일들을 넣지 않는다. seogo가 쓴 파일만 넣기 때문이다. 등록한 뒤 사용자가 터미널에서 `git add -- "{dir}"`와 `git commit`을 실행해야 한다. 그 전에는 이 PC에만 있다. 그 전에 git에 들어갔다고 말하지 않는다.
+git에 넣기로 했다. 등록하면 다음 `seogo commit`이 넣는다(답의 `registered`). 그 전에는 이 PC에만 있다. 그 전에 git에 들어갔다고 말하지 않는다. 다시 빼려면 등록을 보관하거나(`resource_delete`) `.gitignore`에 적는다. `git rm --cached`만 하면 다음에 `seogo commit`이 다시 넣는다.
 <!-- photos.import -->
 5. 다른 프로그램이 만드는 목록({lists}): `resource_register`에 `catalog`=그 이름, `kind="{photo}"`를 넣고 `id` 없이 부르면 거기 적힌 것을 등록한다. 파일과 목록은 그대로다.
 <!-- keeper -->

@@ -53,8 +53,6 @@ not change without a version bump.
 
 - A separate `memory_write` group (add only) next to `memory` (add, update,
   forget), so ordinary rooms can record without archiving.
-- `seogo commit` also takes registered files of a kind with `local_only = false`
-  that seogo did not write. Today a person adds them with `git add`.
 - The guide for pictures: say at the start when the room may not use the
   resource tools, name more than 12 files of a folder, and say apart that git
   did not answer.

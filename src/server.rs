@@ -9,8 +9,8 @@
 use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::starter::{self, Starter};
-use crate::store::Workspace;
-use crate::{catalog, files, resources, tools, wiki, write};
+use crate::store::{Workspace, going_on};
+use crate::{catalog, files, pictures, resources, tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -491,6 +491,15 @@ write_req! {
         pub status: Option<String>,
         #[serde(default)]
         pub replace_with: Option<String>,
+        /// What is new in the picture's description, put behind it as a new line (instead of text).
+        #[serde(default)]
+        pub add: Option<String>,
+        /// true: you opened the picture and the description is of what it shows. Leave it out for what the user told you.
+        #[serde(default)]
+        pub checked: bool,
+        /// `description_sha` of the description you read; needed once a description is checked.
+        #[serde(default)]
+        pub expect_sha: Option<String>,
     }
 }
 
@@ -516,6 +525,15 @@ pub struct ResourceListReq {
     /// Conditions on the fields, e.g. {"scene": "cafe", "team": {"contains": "Dev"}}.
     #[serde(default, rename = "where")]
     pub filter: Option<Value>,
+    /// Words of the description or the fields: files that have all of them (`matches`), the first 10.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Only pictures without a description (none), whose file changed since (changed), or with a good one (done).
+    #[serde(default)]
+    pub describe: Option<String>,
+    /// true: also the descriptions that each file had before (`descriptions`).
+    #[serde(default)]
+    pub history: bool,
     /// This many files at random (1 to 20), not those picked lately.
     #[serde(default)]
     pub pick: Option<usize>,
@@ -692,7 +710,12 @@ fn ok(v: Value) -> Result<String, String> {
 pub fn error_json(message: &str) -> String {
     let m = message.to_lowercase();
     let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
-    let (code, hint) = if message.starts_with(crate::accept::NOT_ACCEPTED) {
+    let (code, hint) = if message.starts_with(crate::store::UNREADABLE) {
+        (
+            "unreadable",
+            "nothing is wrong with the request, and it wrote nothing: put right what the message names, or wait when somebody is changing it, then ask again",
+        )
+    } else if message.starts_with(crate::accept::NOT_ACCEPTED) {
         ("not_accepted", "this try writes nothing, now or later: send the same request again, with the same request_id")
     } else if message.starts_with("cannot undo") {
         if message.contains(crate::undo::AGAIN) {
@@ -1026,8 +1049,22 @@ impl Seogo {
         }
     }
 
-    fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
+    /// The descriptions from before of the files in an answer.
+    fn add_history(&self, v: &mut Value) -> Result<(), String> {
         let cfg = self.ws.config()?;
+        let (Some(rc), Some(files)) = (&cfg.resources, v["resources"].as_array_mut()) else { return Ok(()) };
+        let id = |f: &Value| f.get("id").or_else(|| f["registered"].get("id")).and_then(Value::as_str).map(String::from);
+        let before = pictures::history(&self.ws, rc, &files.iter().filter_map(id).collect())?;
+        for f in files.iter_mut().filter(|f| f.is_object()) {
+            if let Some(list) = id(f).and_then(|id| before.get(&id)) {
+                f["descriptions"] = list.clone();
+            }
+        }
+        Ok(())
+    }
+
+    fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
+        let cfg = self.ws.config().map_err(crate::store::unreadable)?;
         perms::authorize(
             &cfg,
             &perms::Request { group, node_type, room: who.room.as_deref(), room_token: who.room_token.as_deref(), actor: who.actor.as_deref(), write },
@@ -1564,7 +1601,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Change a resource's description (text) or fields, bring an archived one back (status), or replace its copied file.",
+        description = "Change a resource's description (text, or add) or fields, bring an archived one back (status), or replace its copied file. The description says what a picture shows: open the picture, then write with checked=true. When the user says that it is wrong, look again; when it is right after all, do not change it and ask which part they mean.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     fn resource_update(&self, Parameters(r): Parameters<ResourceUpdateReq>) -> Result<String, String> {
@@ -1577,6 +1614,9 @@ impl Seogo {
             replace_with: r.replace_with.as_deref(),
             fields: &r.fields,
             status: r.status.as_deref(),
+            add: r.add.as_deref(),
+            checked: r.checked,
+            expect_sha: r.expect_sha.as_deref(),
         };
         self.wrote(&c, "resource_update", r.diff, write::resource_change(&self.ws, &change, &o))
     }
@@ -1592,20 +1632,37 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), or some at random (pick). When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
+        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) in your answer. Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        let (from, limit) = (r.offset.unwrap_or(0), lim(r.limit, RESOURCES).map_err(fail)?);
-        let v = match catalog::of(&self.ws, &r).map_err(fail)? {
+        let (from, limit) = (r.offset.unwrap_or(0), lim(r.limit, catalog::limit(&r)).map_err(fail)?);
+        let mut v = match catalog::of(&self.ws, &r).map_err(fail)? {
             Some(v) => v,
             None => {
                 let page = from..from.saturating_add(limit);
                 write::resource_page(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref(), page).map_err(fail)?
             }
         };
-        ok(page_list(v, "resources", from, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
+        if r.history {
+            self.add_history(&mut v).map_err(fail)?;
+        }
+        let who = READ_WHO.with(|w| w.borrow().clone()).unwrap_or_default();
+        let rights = pictures::rights(&*self.ws.config()?, who.room.as_deref().zip(who.room_token.as_deref()));
+        let next = |v: &Value| pictures::next(&v["resources"], rights);
+        // counted with the answer
+        if let Some(text) = next(&v) {
+            v["next"] = json!(text);
+        }
+        let mut v = page_list(v, "resources", from, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list");
+        match next(&v) {
+            // `next` says there how the list goes on
+            Some(text) if v["next"].is_object() => v["next"]["describe"] = json!(text),
+            None if v["next"].is_string() => drop(v.as_object_mut().and_then(|o| o.remove("next"))),
+            _ => {}
+        }
+        ok(v)
     }
 
     #[tool(description = "One resource with hash verification.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
@@ -1721,7 +1778,7 @@ const LOOKUP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// When the loaded snapshot was read.
 fn loaded_at(ws: &Workspace) -> String {
-    ws.loaded().and_then(|r| r.ok()).map(|s| s.loaded_at.clone()).unwrap_or_default()
+    ws.shown().map(|s| s.loaded_at.clone()).unwrap_or_default()
 }
 
 /// After a lookup that found nothing in the snapshot loaded at `before`:
@@ -1744,6 +1801,12 @@ fn is_not_found_result(res: &rmcp::model::CallToolResult) -> bool {
     res.is_error == Some(true) && res.content.first().and_then(|c| c.as_text()).is_some_and(|t| crate::calllog::error_of(&t.text).0 == "not_found")
 }
 
+/// A text of an older state, with the line that says so.
+fn stale_text(text: &str, waiting: usize, loaded_at: &str, why: Option<&String>) -> String {
+    let why = why.map(|w| format!(" snapshot_error={}", w.replace("--", "- -").replace(['\n', '\r'], " "))).unwrap_or_default();
+    format!("{}\n<!-- seogo: snapshot_stale pending_changes={waiting} snapshot_loaded_at={loaded_at}{why} -->\n", text.trim_end())
+}
+
 fn stale_hint(waiting: usize) -> String {
     format!(
         "{waiting} file change(s) are not loaded yet, so it may exist: retry in a moment, or run `seogo get` or `seogo bundle ... --direct`, which read the files"
@@ -1759,12 +1822,12 @@ impl Seogo {
     /// may change nothing) and `snapshot_loaded_at` in a JSON object, or a
     /// last `<!-- seogo: snapshot_stale ... -->` line in text. So does a
     /// `not_found` error, with a hint to retry; other errors do not depend on
-    /// the files and stay as they are.
-    fn mark_stale(&self, mut res: rmcp::model::CallToolResult) -> rmcp::model::CallToolResult {
-        let Some(w) = self.ws.watcher().filter(|w| w.active()) else { return res };
-        let n = w.pending();
+    /// the files and stay as they are. `snapshot_error` says why, when the files
+    /// cannot be loaded as they are now.
+    fn mark_stale(&self, mut res: rmcp::model::CallToolResult, why: Option<&String>) -> rmcp::model::CallToolResult {
+        let n = self.ws.watcher().filter(|w| w.active()).map_or(0, |w| w.pending());
         let failed = res.is_error == Some(true);
-        if n == 0 || (failed && !is_not_found_result(&res)) || res.content.len() != 1 {
+        if (n == 0 && why.is_none()) || (failed && !is_not_found_result(&res)) || res.content.len() != 1 {
             return res;
         }
         let Some(t) = res.content[0].as_text() else { return res };
@@ -1772,14 +1835,17 @@ impl Seogo {
         let text = match serde_json::from_str::<Value>(&t.text) {
             Ok(Value::Object(mut o)) => {
                 if failed && let Some(e) = o.get_mut("error") {
-                    e["hint"] = json!(stale_hint(n));
+                    e["hint"] = json!(why.map_or_else(|| stale_hint(n), |w| format!("it may exist: the files cannot be loaded as they are now ({w})")));
+                }
+                if let Some(w) = why {
+                    o.insert("snapshot_error".into(), json!(w));
                 }
                 o.insert("snapshot_stale".into(), json!(true));
                 o.insert("pending_changes".into(), json!(n));
                 o.insert("snapshot_loaded_at".into(), json!(loaded_at));
                 Value::Object(o).to_string()
             }
-            _ => format!("{}\n<!-- seogo: snapshot_stale pending_changes={n} snapshot_loaded_at={loaded_at} -->\n", t.text.trim_end()),
+            _ => stale_text(&t.text, n, &loaded_at, why),
         };
         res.content = vec![rmcp::model::ContentBlock::text(text)];
         res
@@ -1929,14 +1995,15 @@ impl Seogo {
         // background work (applying outside changes) waits while calls run
         let _busy = self.ws.scheduler().call_guard();
         let name = request.name.to_string();
-        let bound_role = self.bound_role(&context.extensions);
-        if self.tool_router.get(&name).is_none() || !self.visible(&name, bound_role.as_deref()) {
+        // (what may be written is asked again with the settings as they are)
+        let bound_role = going_on(|| self.bound_role(&context.extensions));
+        if self.tool_router.get(&name).is_none() || !going_on(|| self.visible(&name, bound_role.as_deref())) {
             // an unknown tool is a protocol error; the structured error rides in `data`
             let msg = format!("tool {name} is not available here (not configured, or not allowed for this connection)");
             let data = serde_json::from_str::<Value>(&error_json(&msg)).ok();
             return Err(rmcp::ErrorData::invalid_params(msg, data));
         }
-        let bound = match self.bound_identity(&context.extensions) {
+        let bound = match going_on(|| self.bound_identity(&context.extensions)) {
             Ok(b) => b,
             Err(e) => return Ok(tool_error(&e)),
         };
@@ -1969,6 +2036,9 @@ impl Seogo {
             g.may_repeat(request.arguments.as_ref().is_some_and(|a| a.get("request_id").is_some_and(|id| !id.is_null())));
         }
         let worker_gate = gate.clone();
+        // why the answer is of an older state, asked where files may be read
+        let trouble = Arc::new(std::sync::OnceLock::new());
+        let told = trouble.clone();
         let mut worker = tokio::task::spawn_blocking(move || {
             let waited = queued.elapsed();
             if phases.is_some() {
@@ -1985,17 +2055,20 @@ impl Seogo {
             let again = (read_only && !on_disk).then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
             let r = match worker_gate {
                 Some(g) => crate::accept::within(g, || this.write_once(request, context, &handle)),
-                None => handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context))),
+                None => going_on(|| handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context)))),
             };
             // "not found" while changes wait may only mean the file is new:
             // apply them first (bounded), then look again
             let r = match again {
                 Some((request, context, before)) if r.as_ref().is_ok_and(is_not_found) && changed_since(&this.ws, &before) => {
-                    handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context)))
+                    going_on(|| handle.block_on(this.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(&this, request, context))))
                 }
                 _ => r,
             };
             READ_WHO.with(|w| *w.borrow_mut() = None);
+            if !on_disk && let Some(why) = this.ws.trouble().filter(|_| this.ws.shown().is_some()) {
+                let _ = told.set(why);
+            }
             if let Some(slot) = phases {
                 let mut steps = crate::calllog::finish();
                 steps["wait.thread"] = json!({"ms": (waited.as_secs_f64() * 10_000.0).round() / 10.0, "n": 1});
@@ -2034,7 +2107,7 @@ impl Seogo {
                 Ok(tool_error(&format!("invalid arguments: {}", text.trim_start_matches("failed to deserialize parameters:").trim())))
             }
             Ok(Ok(rmcp::model::CallToolResponse::Complete(res))) if !on_disk && (read_only || is_not_found_result(&res)) => {
-                Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res)))
+                Ok(rmcp::model::CallToolResponse::Complete(self.mark_stale(res, trouble.get())))
             }
             Ok(r) => r,
             Err(e) if e.is_panic() => {
@@ -2567,7 +2640,8 @@ fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>
     let (Some(name), Some(target)) = (q.get("name"), q.get("target")) else {
         return (StatusCode::BAD_REQUEST, "name and target are required".into());
     };
-    let render = || tools::bundle(ws, name, target, &csv(q.get("people")), &csv(q.get("include")));
+    let render = || going_on(|| tools::bundle(ws, name, target, &csv(q.get("people")), &csv(q.get("include"))));
+    let waiting = || ws.watcher().filter(|w| w.active()).map_or(0, |w| w.pending());
     let before = loaded_at(ws);
     let mut r = render();
     // as in `run_tool`: a new room's file may be among the waiting changes
@@ -2575,8 +2649,11 @@ fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>
         r = render();
     }
     match r {
-        Ok(t) => (StatusCode::OK, t),
-        Err(e) => match ws.watcher().filter(|w| w.active()).map_or(0, |w| w.pending()) {
+        Ok(t) => match ws.trouble() {
+            Some(why) => (StatusCode::OK, stale_text(&t, waiting(), &loaded_at(ws), Some(&why))),
+            None => (StatusCode::OK, t),
+        },
+        Err(e) => match waiting() {
             0 => (StatusCode::UNPROCESSABLE_ENTITY, e),
             n => (StatusCode::UNPROCESSABLE_ENTITY, format!("{e} ({})", stale_hint(n))),
         },

@@ -704,10 +704,9 @@ fn unlisted_tools_still_answer() {
         assert_eq!((&old["hash_ok"], &new["hash_ok"]), (&json!(ok), &json!(ok)), "{new}");
         for (k, v) in old.as_object().unwrap().iter().filter(|(k, _)| *k != "deprecated") {
             let there = if k == "exists" { &new["present"] } else { new.get(k).unwrap_or(&new["fields"][k]) };
-            // the old answer has the path as Windows itself writes long ones
-            let same = if k == "absolute_path" { v.as_str().unwrap().trim_start_matches("//?/") == there } else { v == there };
-            assert!(same, "{k}: {v} {there}");
+            assert_eq!(v, there, "{k}");
         }
+        assert!(!new["absolute_path"].as_str().unwrap().contains("//"), "{new}");
         assert!(std::path::Path::new(new["absolute_path"].as_str().unwrap()).is_file(), "{new}");
         assert!(old["deprecated"].as_str().unwrap().ends_with("use node_get with id"), "{old}");
     }

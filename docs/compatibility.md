@@ -81,19 +81,19 @@ Added in 0.3.0 (0.2.1 refuses them):
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
 | `[requests]` | local config (per PC, outside the workspace) | no |
 
-Added in 0.4.0, in development (0.3.1 refuses them):
+Added in 0.4.0 (0.3.1 refuses them):
 
 | setting or argument | where | shared |
 |---|---|---|
 | `[accept]` | local config (per PC, outside the workspace) | no |
 | `on_conflict` in `[hooks]` | local config (per PC, outside the workspace) | no |
-| `workspace_flush`, `write_resolve`, `workspace_undo` | MCP tools | n/a |
+| `workspace_flush`, `write_resolve`, `workspace_undo`, `workspace_guide` | MCP tools | n/a |
 | `[files]` | `seogo.toml` | yes |
 | `file_find`, `file_read` | MCP tools | n/a |
 | `[[resources.catalogs]]` | `seogo.toml` | yes |
-| `where`, `pick` in `resource_list` | MCP tool arguments | n/a |
+| `where`, `pick`, `text`, `describe`, `history` in `resource_list` | MCP tool arguments | n/a |
 | `single`, `use`, `fields`, `owner_fields` in `[[resources.kinds]]` | `seogo.toml` | yes |
-| `fields`, `catalog` in `resource_register`; `ids`, `fields`, `status` in `resource_update` | MCP tool arguments | n/a |
+| `fields`, `catalog` in `resource_register`; `ids`, `fields`, `status`, `add`, `checked`, `expect_sha` in `resource_update` | MCP tool arguments | n/a |
 | `not_in_bundles` in a `sections` source | `seogo.toml` | yes |
 | `[persona]` | `seogo.toml` | yes |
 | `layout` in `[[bundles]]`, `people`, `max_basics` and `lead_where` in `[[bundles.cases]]` | `seogo.toml` | yes |
@@ -127,7 +127,7 @@ answers `invalid_argument` (unknown field).
 
 The workspace files keep their formats. **0.3.1 reads nothing in a workspace whose `seogo.toml` has a setting that came
 after it:** `[files]`, `[[resources.catalogs]]`, `single`, `use`, `fields` and `owner_fields` of `[[resources.kinds]]`, `[persona]`, `list` of a field, `not_in_bundles` of a `sections` source, and of bundles `layout`,
-`people`, `max_basics`, `rules_from`, `lead_where`, `lead_from`, `keeper`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
+`people`, `max_basics`, `rules_from`, `lead_where`, `lead_from`, `keeper`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`; also the group `workspace` in `[[permissions.roles]]` and `workspace_keeper` in `confirm` of `[permissions]`. A folder made with `seogo init --preset personas` may have both. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
 `[accept]` nor `on_conflict` in `[hooks]`, then install 0.3.1 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
 is still installed**:
 
@@ -144,6 +144,11 @@ and name the folder of the waiting writes. They do not refuse memory writes. **D
 `.seogo/local/txn/accept-log`**, although the end of that error speaks of deleting a folder: install 0.4.0 again and start with step 1.
 To go back further, do this first and then the steps below.
 
+What 0.4.0 adds to the files is read over: `_checked` and the values of `fields` in the resource registry, and `before_lf` in the audit log. 0.3.1 does not
+ask for `expect_sha`, so it writes over a checked description, and after the next upgrade the check stands at the new text. `local_only` means nothing
+to it: `seogo commit` of 0.3.1 commits copied files of a kind with `local_only = true` unless git ignores them, and leaves registered files of a kind with
+`local_only = false` to `git add`.
+
 ### Going back from 0.3.1 to 0.3.0
 
 There is no setting to remove and nothing to convert: install 0.3.0 and restart the servers. Three things:
@@ -158,7 +163,7 @@ There is no setting to remove and nothing to convert: install 0.3.0 and restart 
 
 `.seogo/local/commit-failed.json` and files `commit-index-*` there can stay; 0.3.0 does not read them.
 
-The version after 0.3.1 also adds `runs.jsonl` and `runs.1.jsonl` there (the runs of commit and sync), and `mirror-seen.json` and `mirror-last.json` (what the mirror compared, and how its last run ended). Older versions do not read them; they can stay.
+0.4.0 also adds `runs.jsonl` and `runs.1.jsonl` there (the runs of commit and sync), and `mirror-seen.json` and `mirror-last.json` (what the mirror compared, and how its last run ended). Older versions do not read them; they can stay.
 
 ### Going back from 0.3.0 to 0.2.1
 

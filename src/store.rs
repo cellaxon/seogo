@@ -16,7 +16,7 @@ mod publish;
 use build::Last;
 use publish::Own;
 pub use publish::fresh;
-pub(crate) use publish::{Prepared, Written};
+pub(crate) use publish::{Prepared, Written, going_on};
 
 pub struct Snapshot {
     pub cfg: Arc<Config>,
@@ -42,12 +42,31 @@ pub struct Flushed {
     pub left: Option<serde_json::Value>,
 }
 
+/// How often, and after which time each, a file that is not there is looked for
+/// again: who replaces a file may remove it first.
+const AWAY: [std::time::Duration; 3] = [std::time::Duration::from_millis(50), std::time::Duration::from_millis(150), std::time::Duration::from_millis(300)];
+
+/// Begins the error of a request that needs the workspace while it cannot be loaded.
+pub(crate) const UNREADABLE: &str = "the workspace cannot be read: ";
+
+pub(crate) fn unreadable(e: String) -> String {
+    if e.starts_with(UNREADABLE) { e } else { format!("{UNREADABLE}{e}") }
+}
+
+/// The error itself: of a write that is checked, it is the write that is wrong.
+pub(crate) fn plain(e: String) -> String {
+    e.strip_prefix(UNREADABLE).map_or(e.clone(), String::from)
+}
+
 type Cached<K, V> = Mutex<Option<(K, V)>>;
 
 pub struct Workspace {
     pub root: PathBuf,
     pub config_path: PathBuf,
     cache: Cached<u64, Result<Arc<Snapshot>, String>>,
+    /// While `cache` holds an error: the last snapshot that was good, with
+    /// what was written since. Reads go on with it ([`Workspace::going_on`]).
+    good: Mutex<Option<Arc<Snapshot>>>,
     cfg_cache: Cached<(u128, u64), Arc<Config>>,
     memory: Cached<String, Arc<MemoryService>>,
     /// Hold the memory store presence lock (servers do, CLI tools do not).
@@ -83,6 +102,8 @@ pub struct Workspace {
     publish: Mutex<()>,
     /// seogo wrote since the last check.
     self_dirty: std::sync::atomic::AtomicBool,
+    /// Since when the files cannot be loaded, and when they are tried again.
+    failed: Mutex<Option<publish::Failed>>,
     /// The audit log up to here is in the snapshots of this process: writes
     /// other processes noted after it may be missing.
     audit_seen: Mutex<crate::audit::Seen>,
@@ -107,6 +128,7 @@ impl Workspace {
             root,
             config_path,
             cache: Mutex::new(None),
+            good: Mutex::new(None),
             cfg_cache: Mutex::new(None),
             memory: Mutex::new(None),
             hold_memory: false,
@@ -123,6 +145,7 @@ impl Workspace {
             saver: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
+            failed: Mutex::new(None),
             audit_seen: Default::default(),
             watch: std::sync::OnceLock::new(),
             scheduler: std::sync::OnceLock::new(),
@@ -134,6 +157,26 @@ impl Workspace {
     }
 
     pub fn config(&self) -> Result<Arc<Config>, String> {
+        let mut r = self.read_config();
+        if r.is_ok() {
+            return r;
+        }
+        let Some(known) = lock(&self.cfg_cache).as_ref().map(|(_, cfg)| cfg.clone()) else { return r };
+        if publish::goes_on() {
+            return Ok(known);
+        }
+        // somebody may be replacing it
+        for pause in AWAY {
+            if r.is_ok() || self.config_path.is_file() {
+                break;
+            }
+            std::thread::sleep(pause);
+            r = self.read_config();
+        }
+        r
+    }
+
+    fn read_config(&self) -> Result<Arc<Config>, String> {
         let st = util::stamp(&self.config_path);
         let mut c = self.cfg_cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((s, cfg)) = c.as_ref()

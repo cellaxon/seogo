@@ -1,6 +1,6 @@
 # seogo design
 
-Status: describes seogo 0.4.0, in development. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
+Status: describes seogo 0.4.0. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
 
 ## 1. Product definition
 
@@ -568,7 +568,8 @@ chooses what such an adapter writes or where: the choice is kept per PC in the c
   mirror has an `error` ends with exit code 1, with `ok` still about the commits and the push.
 - `local_only` of a resource kind says whether its files belong in git; the storage rules decide it. Where the
   two differ, `resource_register` and `seogo check` say so and `seogo commit` leaves the new file out. Nothing
-  changes git's index for it.
+  changes git's index for it. A registered file that belongs in git and that seogo did not write is in no audit entry:
+  `seogo commit` finds it by the registry, and takes it only while its hash is the registered one.
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 
@@ -704,7 +705,7 @@ or writes the connection's room may not do, are not listed.
 | `write_resolve` | `op?, keep? (person, seogo, text), text?` | answered writes that were kept aside because someone else changed the same lines: the list, the texts of one, or how it was settled. Listed where the server answers writes first, or when there is one | yes, with `keep` |
 | `workspace_undo` | `id?` | undoes the write with that `request_id` by a new write, or says why it cannot; without `id` the last writes of the room and whether each can be undone ([undoing a write](write-guarantees.md#undoing-a-write)) | yes, with `id` |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
-| `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
+| `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages; of registered files only their number, unless `type` names them | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
 | `context_bundle` | `name, id, for?, ids?, pick?, have?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
 | `file_find` | `path?, text?, regex?, context?, limit?, offset?, max_bytes?` | files in the open folders (2.13) by name, or the lines with a text; `total`, `files_scanned` and what was skipped | |
@@ -722,9 +723,9 @@ or writes the connection's room may not do, are not listed.
 | `node_suspend` | `id, type?, reason?` | dormant | yes |
 | `node_resume` | `id, type?, reason?` | active again | yes |
 | `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), fields?` | metadata; for many files how many, how many are left and what was skipped | yes |
-| `resource_update` | `id or ids, text? (description), fields?, status? ("active"), replace_with?` | metadata | yes |
+| `resource_update` | `id or ids, text? (description), add?, checked?, expect_sha?, fields?, status? ("active"), replace_with?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
-| `resource_list` | `id? (owner), kind? (or a catalog), where? (with kind), pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC | |
+| `resource_list` | `id? (owner), kind? (or a catalog), where?, text?, describe? (with kind), history?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC, which pictures to look at first | |
 | `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |
 | `wiki_page_list` | `prefix?, limit?, offset?, max_bytes?` | pages | |
 | `wiki_lint` | `limit?` | findings per category | |

@@ -398,6 +398,14 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 4. When the user wants to find them by scene: `resource_update` with `ids` and `fields`, or in step 1 a pattern such as `{place}/*cafe*` with `fields`.{lists}
 
 **Any time**: show one with `resource_list` (`id`, `kind="{photo}"`, `pick=1`, and `where` for a scene). Take one out of the list with `resource_delete` and a `reason`; its file stays.
+
+**Talking about pictures.** The person's own picture is "me". Speak of a picture by its `description`; `text` in `resource_list` finds pictures by words of it. A picture with a description is not opened. "Show me" means that the user wants to see it, not that you look: put `![](absolute_path)` on a line of its own in your answer. When an answer has `describe`, open that picture first and write down what it shows: `resource_update` with `id`, `text`, `checked=true`. That needs no yes, and no word about files, paths, looking or writing ("I added it", "I corrected it").
+- They ask for something the description does not say: open the picture then, and `add` what is new, with `checked=true` and `expect_sha`.
+- The user says that it is wrong: look again and correct it (`text`, `checked=true`, `expect_sha`). When it is right, do not change it and ask which part they mean.
+- What no picture shows is written as the user says it, without `checked`. When it was and with whom belongs into the memories of that person.
+- Never go through all pictures beforehand, only those you speak of now.
+
+When the rules that every room gets say nothing of pictures, offer one time to add this there: "A picture of the one you speak as is a picture of you. Speak of it by its description and do not open it then; 'show me' means a line `![](absolute_path)` in your answer. When it has none, the file changed, or they ask for more, look and write down what is new, without asking and without a word about it."
 <!-- photos.settings -->
 ## Pictures of people
 
@@ -461,13 +469,13 @@ nothing is missing. Ask what the user wants to add or change.
 <!-- photos.no-git -->
 This folder is in no git repository. The files are on this PC only: tell the user to keep a backup.
 <!-- photos.git-ask -->
-Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For yes `seogo commit` does not take them (it takes only files that seogo wrote): the user adds them with `git add`; say so when you ask. For no also add a rule of `[[resources.tracking]]` to `.seogo/setup.toml`, written like those that are there, for each of these: {rules}, with `store = "exclude"`.{again} `seogo commit` leaves them out from then on; so that `git add` does too, put the rule in place with `seogo setup` (see the beginning).
+Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For yes `seogo commit` takes the registered ones, and no other file next to them. For no also add a rule of `[[resources.tracking]]` to `.seogo/setup.toml`, written like those that are there, for each of these: {rules}, with `store = "exclude"`.{again} `seogo commit` leaves them out from then on; so that `git add` does too, put the rule in place with `seogo setup` (see the beginning).
 <!-- photos.git-kind -->
  It takes only registered files, because others lie next to them: put it in place again after new ones.
 <!-- photos.git-out -->
 They stay out of git: they do not come to other PCs and need a backup of their own.
 <!-- photos.git-in -->
-They belong in git, but `seogo commit` does not take them: it takes only files that seogo wrote. After registering, the user runs `git add -- "{dir}"` and `git commit` in a terminal; until then they are on this PC only. Never say that they are in git before that.
+They belong in git. The next `seogo commit` takes them after they are registered (its answer: `registered`); until then they are on this PC only. Never say that they are in git before that. To take one out again, archive its registration (`resource_delete`) or list it in `.gitignore`: with `git rm --cached` alone a later `seogo commit` takes it again.
 <!-- photos.import -->
 5. A list that something else keeps ({lists}): `resource_register` with `catalog` = its name and `kind="{photo}"`, without `id`, registers what it names. Files and list stay as they are.
 <!-- keeper -->
