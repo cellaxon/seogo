@@ -566,7 +566,9 @@ agent reads them when it needs them, so a new fact counts in every room at once 
 
 2. The rule. Copy the section `## World {#world}` of [examples/team/RULES.md](../examples/team/RULES.md) and put the name of your
    world where the example has its own. The name matters: without it an agent does not see that "Where is our
-   company?" is about the world. Then add `"world"` to `rules` of the bundle with `wrap`.
+   company?" is about the world. Then add `"world"` to `rules` of the bundle with `wrap` (to each of its `cases`, when it has some).
+   Where each rule is a file of its own, as in a folder that `seogo init` made, put the section into `rules/world/RULE.md`, with
+   the heading `## World`.
 3. The first facts: tell them to an agent, or `seogo memory add --owner world --text "..." --room <room> --actor <who>`.
 
 In a workspace that is in use, do the same in this order: the type and `owner_types`, the first facts, then the rule and its name in
@@ -627,6 +629,19 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 - In a folder where nothing can be written down (`--access read-only`) `rules/personal` and `rules/records` say so instead. When you
   turn writing on later, replace both texts: `seogo guide personal` has those of the first, and for the second write what is worth
   keeping.
+- `init` leaves the rest to the first conversation, unless you answer `now`: the world the people live in (the background everybody
+  shares, whatever it is), who you are in it, and `personal`. As options: `--world` takes one of the samples (`company`, `school`,
+  `village`, `kingdom`, `ship`; another option replaces that part of it) or your own words, with `--world-name`, `--world-facts`
+  (` / ` between several), `--user` and `--call`. With any of these, or `--personal`, nothing of this is asked, and what you left
+  out stays open. The answers are memories, and the rule `rules/world` names the world ([a world](#a-world) says how it works and how
+  to change it). The type `world` and the rule are there in every new folder where memories can be written.
+- The first interview: with `--access full` the last line of the first room's `ROOM.md` lets whoever answers there offer it, once
+  in a conversation and at most twice. What you ask for comes first. After a no, after the second offer or when it is done, the
+  line is removed. Say "let's do the interview" at any time, or run `seogo guide interview`: at most six questions (what the folder
+  is for, the world, you, people, rooms, personal details), each of which may be skipped, then a summary, and only after your yes
+  is anything written. The card of the room that names the keeper says where the interview is, also when the line is gone. In a folder
+  made with `--rooms` it is offered only where the preparation of the room holds a `room_token`. `seogo guide world` shows the
+  samples for a folder that is in use already.
 - The field `desk` of a room (`true` or `false`) says where you ask about the folder: the card of that room names the keeper. Before
   you close the first room, set it for another one (`node_update`).
 - Every question of `seogo init` has an option (`seogo init --help`), e.g.
@@ -1281,7 +1296,7 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   `failed` and the old choice stays noted. Without an id, every job for this folder is looked at (by the end of its name and the folder in its
   text). When there are several, none is removed: the step is `failed` and names them.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
-  it, and the folder above is there. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
+  it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.

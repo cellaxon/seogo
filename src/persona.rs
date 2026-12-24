@@ -360,6 +360,10 @@ pub fn keeps(cfg: &Config, g: &Graph, i: usize) -> bool {
     types(cfg).iter().find_map(|t| g.node(t, id)) == Some(i)
 }
 
+/// Where a wish to set the workspace up leads, also long after the first interview.
+const GUIDE: &str =
+    "When the user wants to set it up or to do the interview, read workspace_guide() or workspace_guide(topic=\"interview\") first, and do as it says";
+
 /// The line of a card about the keeper, in the rooms whose case asks for it.
 /// While nobody keeps the workspace, the one who leads the room does. `here`:
 /// the members who work now.
@@ -383,6 +387,7 @@ fn keeper_line(cfg: &Config, g: &Graph, bundle: &str, target: &Node, here: &[usi
             q(&g.nodes[i].ty)
         ));
     }
+    line.push_str(&format!(". {GUIDE}."));
     Some(line)
 }
 

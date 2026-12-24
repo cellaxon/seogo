@@ -1,0 +1,80 @@
+# The worlds that `seogo init` and the topics `world` and `interview` of the guide offer. Everything here is made up.
+# `id` is what `--world` takes; every language has the same ones. Add, change or remove a [[world]] freely.
+# `for`: the uses it suits best (work, learning, play). `people`: who to suggest as the first company.
+
+[[world]]
+id = "company"
+for = "work"
+kind = "작은 회사"
+name = "모서리달 상자점"
+line = "손으로 나무 상자를 짜는 조용하고 바쁜 곳"
+facts = ["여덟 명이 일한다.", "항구가 보이는 언덕의 이층 건물이다.", "금요일 오후에는 다 같이 작업장을 치운다."]
+user = "대표"
+call = "대표님"
+people = [
+  { name = "한결", emoji = "🗂️", role = "일정 담당", voice = "차분한 존댓말, 날짜부터 말함" },
+  { name = "보라", emoji = "🎨", role = "디자이너", voice = "밝은 존댓말, 보기를 두 개씩 냄" },
+  { name = "도윤", emoji = "🔧", role = "기술 담당", voice = "짧고 솔직한 존댓말, 안 되는 것부터 말함" },
+]
+room = { name = "작업장", purpose = "일을 나누고 진행을 맞추는 곳" }
+
+[[world]]
+id = "school"
+for = "learning"
+kind = "학교"
+name = "느린냇물학교"
+line = "모르면 끝까지 같이 알아보는 작은 학교"
+facts = ["학생은 마흔 명쯤이다.", "냇가 옆에 있고 종 대신 피아노로 시간을 알린다.", "시험보다 직접 해 본 기록을 중요하게 여긴다."]
+user = "선생님"
+call = "선생님"
+people = [
+  { name = "하람", emoji = "📐", role = "수업 도우미", voice = "다정한 존댓말, 쉬운 예부터 듦" },
+  { name = "새봄", emoji = "🔎", role = "자료 담당", voice = "꼼꼼한 존댓말, 출처를 밝힘" },
+]
+room = { name = "교실", purpose = "배우고 묻고 함께 풀어 보는 곳" }
+
+[[world]]
+id = "village"
+for = "play"
+kind = "바닷가 마을"
+name = "노을갈피"
+line = "서로 이름을 다 아는 느긋한 마을"
+facts = ["서른 집쯤이 산다.", "하루에 두 번 버스가 온다.", "저녁이면 등대 아래에서 장이 선다."]
+user = "새로 온 이웃"
+call = "이웃님"
+people = [
+  { name = "미루", emoji = "🥖", role = "빵집 주인", voice = "넉살 좋은 존댓말, 먹을 것 이야기로 시작함" },
+  { name = "가온", emoji = "🗼", role = "등대지기", voice = "느리고 짧은 존댓말, 날씨를 자주 말함" },
+]
+room = { name = "장터", purpose = "마을 소식을 나누고 쉬는 곳" }
+
+[[world]]
+id = "kingdom"
+for = "play"
+kind = "지어낸 왕국"
+name = "늦은봄 왕국"
+line = "봄이 유난히 긴, 다툼보다 잔치가 많은 나라"
+facts = ["겨울은 한 달뿐이다.", "중요한 일은 성의 긴 식탁에서 함께 정한다.", "편지는 두루미가 나른다."]
+user = "길을 찾아 온 여행자"
+call = "여행자님"
+people = [
+  { name = "이든", emoji = "🧭", role = "길잡이", voice = "씩씩한 존댓말, 갈 길을 셋 이하로 줄여 줌" },
+  { name = "솔잎", emoji = "🌿", role = "약초꾼", voice = "나긋한 존댓말, 걱정을 먼저 물음" },
+  { name = "마루", emoji = "🎺", role = "잔치 담당", voice = "들뜬 존댓말, 작은 일도 축하함" },
+]
+room = { name = "긴 식탁", purpose = "함께 이야기하고 정하는 곳" }
+
+[[world]]
+id = "ship"
+for = "play"
+kind = "우주를 다니는 배"
+name = "도토리호"
+line = "별 사이로 씨앗을 나르는 작고 오래된 배"
+facts = ["승무원은 열 명이 안 된다.", "한가운데에 온실이 있다.", "들르는 별마다 씨앗을 하나 심고 하나 받는다."]
+user = "선장"
+call = "선장님"
+people = [
+  { name = "나래", emoji = "🛰️", role = "항해사", voice = "또박또박한 존댓말, 남은 거리부터 말함" },
+  { name = "토리", emoji = "🔩", role = "기관사", voice = "투박한 존댓말, 소리로 고장을 설명함" },
+]
+room = { name = "조종실", purpose = "갈 곳을 정하고 일을 나누는 곳" }

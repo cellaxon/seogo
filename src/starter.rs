@@ -24,6 +24,10 @@ struct Texts {
     personal: [(&'static str, &'static str); 3],
     /// Instead of those of the same name where nothing can be written down.
     closed: [(&'static str, &'static str); 3],
+    /// The rule about the world, with `@NAME@` for what it is.
+    world: &'static str,
+    /// The worlds to choose from.
+    worlds: &'static str,
 }
 
 macro_rules! text {
@@ -54,6 +58,8 @@ macro_rules! texts {
                 ("unknown", text!($code, "personal/unknown.md")),
             ],
             closed: [("records", text!($code, "closed/records.md")), ("ask", text!($code, "closed/ask.md")), ("unknown", text!($code, "closed/unknown.md"))],
+            world: text!($code, "world.md"),
+            worlds: text!($code, "worlds.toml"),
         }
     };
 }
@@ -61,7 +67,11 @@ macro_rules! texts {
 /// The first one is used when nothing is asked for.
 const LANGUAGES: &[Texts] = &[texts!("en"), texts!("ko")];
 const CONFIG: &str = include_str!("../locales/init/personas.toml");
+const WORLD: &str = include_str!("../locales/init/world.toml");
 const FACE: &[u8] = include_bytes!("../locales/init/seorangi-face-512.webp");
+
+/// Between several facts about the world in one line.
+pub const FACTS: &str = " / ";
 
 /// The id of the first person and of the first room, and the folder of each.
 const PERSON: (&str, &str) = ("0001", "0001-guide");
@@ -84,11 +94,107 @@ struct Names {
     voice_line: String,
     notes: String,
     personal: String,
+    world: String,
+    world_name: String,
+    world_facts: String,
+    you: String,
+    call: String,
+    later: String,
+    world_label: String,
+    world_unknown: String,
+    world_default: String,
+    user_default: String,
+    world_memory: String,
+    user_memory: String,
+    call_memory: String,
+    interview: String,
+    /// What the line says is settled, and how it asks.
+    interview_open: [String; 2],
+    interview_rest: [String; 2],
+    interview_parts: [String; 3],
+    interview_token: String,
 }
 
 /// What people do when they are asked something about themselves that is not
 /// written down: decide and remember it, ask the user, or say so.
 pub const PERSONAL: [&str; 3] = ["invent", "ask", "unknown"];
+
+/// What the user says about the world the people live in (the background
+/// everybody shares) and about themselves. An empty answer is not written down.
+#[derive(Default, Clone)]
+pub struct World {
+    pub kind: String,
+    pub name: String,
+    /// One sentence that says what it is like.
+    pub line: String,
+    pub facts: Vec<String>,
+    /// Who the user is in it, and what people call them.
+    pub user: String,
+    pub call: String,
+}
+
+/// A made-up world to choose from: `locales/init/<language>/worlds.toml`.
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Sample {
+    pub id: String,
+    /// The use it suits best: work, learning or play.
+    #[serde(rename = "for")]
+    pub suits: String,
+    pub kind: String,
+    pub name: String,
+    pub line: String,
+    pub facts: Vec<String>,
+    pub user: String,
+    pub call: String,
+    /// The first company and a room to suggest.
+    pub people: Vec<SamplePerson>,
+    pub room: SampleRoom,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SamplePerson {
+    pub name: String,
+    pub emoji: String,
+    pub role: String,
+    pub voice: String,
+}
+
+#[derive(Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct SampleRoom {
+    pub name: String,
+    pub purpose: String,
+}
+
+impl Sample {
+    pub fn world(&self) -> World {
+        let s = self.clone();
+        World { kind: s.kind, name: s.name, line: s.line, facts: s.facts, user: s.user, call: s.call }
+    }
+}
+
+/// The worlds to choose from, in a language or the first one.
+pub fn worlds(language: &str) -> Result<Vec<Sample>, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Worlds {
+        world: Vec<Sample>,
+    }
+    let t = LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]);
+    let all: Worlds = toml::from_str(t.worlds).map_err(|e| format!("locales/init/{}/worlds.toml: {e}", t.code))?;
+    Ok(all.world)
+}
+
+/// The questions about [`World`], in its order.
+pub struct WorldQuestions<'a> {
+    pub kind: &'a str,
+    pub name: &'a str,
+    pub facts: &'a str,
+    pub user: &'a str,
+    pub call: &'a str,
+}
 
 /// The first person and what comes with them, in one language.
 pub struct Starter {
@@ -96,8 +202,16 @@ pub struct Starter {
     names: Names,
     /// One of [`PERSONAL`].
     pub personal: &'static str,
+    pub world: World,
     /// Whether memories can be written.
     pub remembers: bool,
+    /// Whether people, rooms and rules can be, and so a conversation can
+    /// settle what `init` leaves open.
+    pub writes: bool,
+    /// Each write needs the token of a room.
+    pub tokens: bool,
+    /// What `init` settled: the world, who the user is, the personal details.
+    pub settled: [bool; 3],
 }
 
 pub fn languages() -> impl Iterator<Item = &'static str> {
@@ -137,7 +251,7 @@ impl Starter {
             .find(|t| t.code == language)
             .ok_or_else(|| format!("unknown language {language} (known: {})", languages().collect::<Vec<_>>().join(", ")))?;
         let names = toml::from_str(texts.names).map_err(|e| format!("locales/init/{language}/names.toml: {e}"))?;
-        Ok(Starter { texts, names, personal: "unknown", remembers: true })
+        Ok(Starter { texts, names, personal: "unknown", remembers: true, writes: true, tokens: false, settled: [false; 3], world: World::default() })
     }
 
     pub fn name(&self) -> &str {
@@ -154,10 +268,65 @@ impl Starter {
         self.names.personal.trim()
     }
 
+    /// The questions about the world.
+    pub fn world_questions(&self) -> WorldQuestions<'_> {
+        let n = &self.names;
+        WorldQuestions { kind: n.world.trim(), name: &n.world_name, facts: &n.world_facts, user: &n.you, call: &n.call }
+    }
+
+    /// The question whether the rest is settled now or in the first conversation.
+    pub fn later(&self) -> String {
+        self.names.later.trim().replace("{name}", &self.names.name)
+    }
+
+    pub fn worlds(&self) -> Result<Vec<Sample>, String> {
+        worlds(self.texts.code)
+    }
+
+    /// What is written down about the world, each with the id of its owner.
+    pub fn memories(&self) -> Vec<(&'static str, String)> {
+        let (n, w) = (&self.names, &self.world);
+        // one pass over the text of the locale: what somebody typed stays as it is
+        let say = |text: &str, value: &str| util::render_template(text, |_| Some(value.to_string()));
+        let mut out = Vec::new();
+        if [&w.kind, &w.name].iter().any(|t| !t.trim().is_empty()) {
+            let line = w.line.trim();
+            let what = if line.is_empty() { self.world_name() } else { format!("{}. {line}", self.world_name()) };
+            out.push(("world", say(&n.world_memory, &what)));
+        }
+        out.extend(w.facts.iter().map(|f| ("world", f.trim().to_string())));
+        let about = [(&n.user_memory, w.user.trim()), (&n.call_memory, w.call.trim())];
+        out.extend(about.into_iter().filter(|(_, v)| !v.is_empty()).map(|(text, v)| ("user", say(text, v))));
+        out.retain(|(_, text)| !text.is_empty());
+        out
+    }
+
+    /// What the world is, with its name: people have to recognize it in a question.
+    fn world_name(&self) -> String {
+        let line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (kind, name) = (line(&self.world.kind), line(&self.world.name));
+        match (kind.is_empty(), name.is_empty()) {
+            (false, false) => util::render_template(&self.names.world_label, |key| match key {
+                "kind" => Some(kind.clone()),
+                "name" => Some(name.clone()),
+                _ => None,
+            }),
+            (true, true) => self.names.world_unknown.clone(),
+            _ => kind + &name,
+        }
+    }
+
     /// The types, relations and bundles for `seogo.toml`.
     pub fn config(&self) -> String {
         let n = &self.names;
-        CONFIG.replace("@LANGUAGE@", &n.language_line).replace("@VOICE@", &n.voice_line).replace("@NOTES@", &n.notes)
+        let text = CONFIG.replace("@LANGUAGE@", &n.language_line).replace("@VOICE@", &n.voice_line).replace("@NOTES@", &n.notes);
+        if !self.remembers {
+            return text.replace("@WORLD@", "");
+        }
+        // there from the start, answered or not: no tool can add it later
+        let quoted = |t: &str| toml::Value::from(t).to_string();
+        let world = WORLD.replace("@USER@", &quoted(&n.user_default)).replace("@NAME@", &quoted(&n.world_default));
+        text.replace("rules = [\"common\", \"personal\"]", "rules = [\"common\", \"personal\", \"world\"]").replace("@WORLD@", &world)
     }
 
     /// Every file, with its path in the workspace.
@@ -176,11 +345,20 @@ impl Starter {
         let (person, room) = (format!("people/{}", PERSON.1), format!("rooms/{}", ROOM.1));
         let avatar = format!("{person}/avatar.webp");
         let now = util::now_rfc3339();
+        let mut home = fill(t.room, &n.room);
+        if self.writes {
+            let parts: Vec<&str> = n.interview_parts.iter().zip(self.settled).filter(|(_, s)| *s).map(|(p, _)| p.as_str()).collect();
+            let [state, offer] = if parts.is_empty() { &n.interview_open } else { &n.interview_rest };
+            let state = state.replace("@PARTS@", &parts.join(", "));
+            let token = if self.tokens { n.interview_token.as_str() } else { "" };
+            let line = n.interview.trim().replace("@STATE@", &state).replace("@OFFER@", offer).replace("@TOKEN@", token);
+            home.extend(format!("{line}\n").into_bytes());
+        }
         let mut out = vec![
             (format!("{person}/PROFILE.md"), fill(t.profile, &n.name)),
             (format!("{person}/NOTES.md"), fill(t.notes, &n.name)),
             (avatar.clone(), FACE.to_vec()),
-            (format!("{room}/ROOM.md"), fill(t.room, &n.room)),
+            (format!("{room}/ROOM.md"), home),
             // a new person or room starts from these; the places are filled in by the write tools
             ("templates/person/PROFILE.md".into(), t.new_profile.into()),
             ("templates/person/NOTES.md".into(), t.new_notes.into()),
@@ -191,7 +369,11 @@ impl Starter {
             Vec::from(closed.map_or(*text, |(_, c)| c))
         };
         out.extend(t.rules.iter().map(|r| (format!("rules/{}/RULE.md", r.0), fits(r))));
-        out.extend(t.personal.iter().filter(|r| r.0 == self.personal).map(|r| ("rules/personal/RULE.md".into(), fits(r))));
+        let personal = t.personal.iter().find(|r| r.0 == self.personal).map(fits).unwrap_or_default();
+        if self.remembers {
+            out.push(("rules/world/RULE.md".into(), t.world.replace("@NAME@", &self.world_name()).into()));
+        }
+        out.push(("rules/personal/RULE.md".into(), personal));
         out.push((
             "resources.jsonl".into(),
             line(json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": PERSON.0, "owner_type": "person", "kind": "avatar", "path": avatar, "sha256": crate::txn::sha256(FACE), "bytes": FACE.len(), "mime": "image/webp", "description": n.name, "mode": "link"})),
@@ -252,6 +434,22 @@ mod tests {
         for l in languages() {
             assert_eq!(paths(l), paths("en"), "{l}");
             assert!(!Starter::new(l).unwrap().config().contains('@'), "{l}: a place that was not filled in");
+        }
+    }
+
+    #[test]
+    fn every_language_has_the_same_worlds() {
+        let ids = |l: &str| worlds(l).unwrap().into_iter().map(|w| (w.id, w.suits, w.facts.len(), w.people.len())).collect::<Vec<_>>();
+        for l in languages() {
+            assert_eq!(ids(l), ids("en"), "{l}");
+            for w in worlds(l).unwrap() {
+                assert!(["work", "learning", "play"].contains(&w.suits.as_str()), "{l} {}", w.id);
+                assert!(
+                    w.id.parse::<usize>().is_err() && !w.facts.iter().any(|f| f.contains(FACTS)),
+                    "{l} {}: the menu takes a number, and facts are divided",
+                    w.id
+                );
+            }
         }
     }
 

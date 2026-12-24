@@ -74,6 +74,13 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - `seogo init` asks what people do when they are asked something about themselves that is not written down: decide and remember
   it, ask you, or say that they do not know. The answer is a rule for every room (`rules/personal`). See
   [config.md](docs/config.md#persona).
+- The people of a new folder live in a world: the background everybody shares. Choose one of five samples (a small company, a school,
+  a seaside village, a made-up kingdom, a ship among the stars), tell your own, or skip it (`--world`, `--world-name`,
+  `--world-facts`, `--user`, `--call`). It is a type `world`, a rule for every room that says when to read it, and memories.
+- The first interview: in the first conversation the keeper offers to ask at most six questions (what the folder is for, the
+  world, who you are, people, rooms, personal details), shows a summary and writes it down after your yes. It is offered at most
+  twice, and never again after a no. `seogo init` asks whether to settle this there or now. New topics `interview` and `world` of
+  `workspace_guide` and `seogo guide`; the samples can be used in a folder that is there already, too.
 - `seogo init` asks again after a wrong answer, writes the time zone of the PC into `utc_offset_hours` (it was 0), and with
   `--rooms` lets the first room write too.
 - Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.

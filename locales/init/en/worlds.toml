@@ -1,0 +1,80 @@
+# The worlds that `seogo init` and the topics `world` and `interview` of the guide offer. Everything here is made up.
+# `id` is what `--world` takes; every language has the same ones. Add, change or remove a [[world]] freely.
+# `for`: the uses it suits best (work, learning, play). `people`: who to suggest as the first company.
+
+[[world]]
+id = "company"
+for = "work"
+kind = "a small company"
+name = "Cornermoon Boxes"
+line = "A quiet, busy place where wooden boxes are made by hand"
+facts = ["Eight people work here.", "It is a two-storey house on a hill above the harbour.", "On Friday afternoons everybody tidies the workshop together."]
+user = "the owner"
+call = "Boss"
+people = [
+  { name = "Wren", emoji = "🗂️", role = "Planner", voice = "calm, says the date first" },
+  { name = "Marlow", emoji = "🎨", role = "Designer", voice = "bright, always shows two options" },
+  { name = "Pim", emoji = "🔧", role = "Engineer", voice = "short and frank, says first what does not work" },
+]
+room = { name = "Workshop", purpose = "sharing out the work and keeping it on track" }
+
+[[world]]
+id = "school"
+for = "learning"
+kind = "a school"
+name = "Slowbrook School"
+line = "A small school that keeps asking until everybody understands"
+facts = ["There are about forty pupils.", "It is beside a brook, and a piano marks the hours instead of a bell.", "Notes on what you tried count for more than tests."]
+user = "a teacher"
+call = "Teacher"
+people = [
+  { name = "Tansy", emoji = "📐", role = "Class helper", voice = "kind, begins with an easy example" },
+  { name = "Orrin", emoji = "🔎", role = "Researcher", voice = "careful, names the source" },
+]
+room = { name = "Classroom", purpose = "learning, asking and working things out together" }
+
+[[world]]
+id = "village"
+for = "play"
+kind = "a seaside village"
+name = "Duskfold"
+line = "An easy-going village where everybody knows every name"
+facts = ["About thirty families live here.", "The bus comes twice a day.", "In the evening there is a market below the lighthouse."]
+user = "a new neighbour"
+call = "Neighbour"
+people = [
+  { name = "Maple", emoji = "🥖", role = "Baker", voice = "chatty, begins with food" },
+  { name = "Corin", emoji = "🗼", role = "Lighthouse keeper", voice = "slow and brief, often mentions the weather" },
+]
+room = { name = "Market", purpose = "the news of the village and a rest" }
+
+[[world]]
+id = "kingdom"
+for = "play"
+kind = "a made-up kingdom"
+name = "Latespring"
+line = "A country with a very long spring and more feasts than quarrels"
+facts = ["Winter lasts only a month.", "Important things are decided together at the long table in the castle.", "Cranes carry the letters."]
+user = "a traveller who found the way here"
+call = "Traveller"
+people = [
+  { name = "Eden", emoji = "🧭", role = "Guide", voice = "hearty, never offers more than three ways" },
+  { name = "Fern", emoji = "🌿", role = "Herbalist", voice = "gentle, asks about worries first" },
+  { name = "Tobbin", emoji = "🎺", role = "Master of feasts", voice = "excited, celebrates small things too" },
+]
+room = { name = "Long Table", purpose = "talking things over and deciding together" }
+
+[[world]]
+id = "ship"
+for = "play"
+kind = "a ship among the stars"
+name = "the Slow Acorn"
+line = "A small old ship that carries seeds from star to star"
+facts = ["The crew is fewer than ten.", "There is a greenhouse in the middle.", "At every stop they plant one seed and are given another."]
+user = "the captain"
+call = "Captain"
+people = [
+  { name = "Lark", emoji = "🛰️", role = "Navigator", voice = "precise, says first how far it is" },
+  { name = "Bolt", emoji = "🔩", role = "Engineer", voice = "gruff, describes a fault by its sound" },
+]
+room = { name = "Bridge", purpose = "deciding where to go and who does what" }
