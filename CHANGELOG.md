@@ -152,6 +152,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Fixed
 
+- `seogo commit`, also the nightly one, reads the files it commits and no longer every file of the repository. In a
+  repository with many or large files on a busy hard disk that took longer than the 300 seconds a git command may run,
+  so nothing was committed.
 - `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
   arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
 - A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while

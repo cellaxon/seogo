@@ -203,7 +203,7 @@ still runs. The end has:
 | Field | |
 |---|---|
 | `ok`, `ms` | whether it worked, and how long it took |
-| `commits` | the commits it made, each with its id and the number of its `files`, also when a later step failed (e.g. `git fetch`). A rebase of the same sync gives them new ids |
+| `commits` | the commits it made, each with its id and the number of its `files`, also when a later step failed (e.g. `git fetch`). A rebase of the same sync gives them new ids. `index_from_head`: why git's index could not be copied for this commit, so that it was made from HEAD alone and git read every file of the repository (slow, not wrong) |
 | `skipped`, `skipped_count` | the first 20 files left out, with why, and how many there were |
 | `error` | when it failed, without passwords in addresses and lines that look like secrets |
 | `rebase_conflicts`, `rebase_conflicts_count` | the first 20 files that git could not merge in a sync, and how many there were. The sync took its rebase back |
