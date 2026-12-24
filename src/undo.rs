@@ -987,7 +987,8 @@ enabled = true
                 let id = if id.is_empty() { recent(&ws, "r", |_, _| true).unwrap()["writes"][0]["id"].as_str().unwrap().to_string() } else { id };
                 let own = requests::Own::new();
                 let v = undo(&ws, &id, &w).unwrap();
-                assert!(v["undone"]["what"].as_str().unwrap().contains("3 more node(s)"), "{v}");
+                let what = v["undone"]["what"].as_str().unwrap();
+                assert!(what.contains("3 more node(s)") && what.matches("resource ").count() == 3, "{what}");
                 drop(own);
                 assert_eq!(active(), want);
                 assert_eq!(notes(), if want.len() == 1 { "Old.\n" } else { "New.\n" });

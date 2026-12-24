@@ -698,6 +698,17 @@ fn a_number_made_by_seogo_is_only_for_the_undo() {
     assert!(v["request_id"] == "chosen-by-me" && numbers() > 0, "{v}");
 }
 
+/// The command makes a number up for a server that may not answer. Without one
+/// nobody ever sees it before the answer.
+#[test]
+fn the_command_makes_no_number_file_without_a_server() {
+    let fx = common::fixture();
+    let v = ok(&fx, "wiki_page_update", hr(&fx, json!({"id": "Beta", "text": "# Beta\n\nNew.\n"})));
+    let numbers = fx.dir.path().join("state/requests").join(seogo::server::instance_key(fx.root()));
+    assert!(v["request_id"].is_string() && std::fs::read_dir(numbers).into_iter().flatten().count() == 0, "{v}");
+    assert_eq!(ok(&fx, "workspace_undo", hr(&fx, json!({"id": v["request_id"]})))["ok"], true);
+}
+
 /// The code tells whether to read, to list or to give up.
 #[test]
 fn a_refused_undo_has_a_code_and_the_way_out() {
