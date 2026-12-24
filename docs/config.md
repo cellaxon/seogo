@@ -616,6 +616,7 @@ docs = ["PROFILE.md"]
 - It gives no right to write: that is a matter of [roles](#permissions).
 - The tool `workspace_keeper` hands the job over. It changes only this value in `seogo.toml` and keeps comments and order; when it
   cannot be sure of that, it writes nothing and says which line to change by hand. The new keeper must work now.
+  `seogo commit` takes this change also when `[commit] paths` does not list the file, so that the other PCs get it.
 - The tool needs a role with the group `workspace`, and is not listed when no role has it. In a workspace with
   `[[permissions.rooms]]` it always needs the token of such a room, whatever `default_role` may do.
 - The keeper cannot be ended (`node_end`) before somebody else took over. `node_suspend` works, and its answer says that nobody
@@ -867,7 +868,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. |
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
 | `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
 | `schedule` | table | none | Daily commit run by the HTTP server (below). |
 

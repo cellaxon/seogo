@@ -50,7 +50,7 @@ fn set_once(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
     let by_hand = |why: &str| format!("{why}; change it by hand: `keeper = \"{}\"` in `[persona]` of {}", n.id, util::display_path(&ws.config_path));
     let rel = ws.config_path.strip_prefix(&ws.root).map_err(|_| by_hand("the config is outside the workspace"))?;
     let rel = rel.to_string_lossy().replace('\\', "/");
-    if let Some(p) = txn::protected(&rel, &cfg.write.protected).filter(|p| cfg.write.protected.contains(p)) {
+    if let Some(p) = txn::listed(&rel, &cfg.write.protected) {
         return Err(by_hand(&format!("`[write] protected` names {p}")));
     }
     let old = Plan::read(&ws.root, &rel)?.ok_or_else(|| format!("{rel} is gone"))?;
@@ -68,20 +68,39 @@ fn set_once(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
         }
         Go::Write { approval } => approval,
     };
-    if !accept::has_lock() {
+    let loaded = accept::loaded().ok_or("a write runs inside accept::op")?;
+    let first = !accept::has_lock();
+    if first {
         accept::hold(accept::writer_for(ws, &plan)?);
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &write::protected_paths(ws, cfg))?;
     }
     if Plan::read(&ws.root, &rel)?.as_ref() != Some(&old) {
         return Err(format!("conflict: {rel} changed since it was read; nothing written"));
     }
+    // the person may have left meanwhile, here or by another program: plan again
+    if first && ws.loaded().and_then(Result::ok).is_some_and(|s| !std::sync::Arc::ptr_eq(&s, &loaded)) {
+        return Err(accept::newer());
+    }
+    let others = accept::others(ws)?;
+    if !others.is_empty() {
+        return Err(accept::changed(others));
+    }
     accept::begin()?;
     if let Some(code) = approval {
         crate::approval::take(&ws.root, &code, TOOL)?;
     }
+    let changed = json!([{"path": rel, "before": txn::sha256(&old), "after": plan.files[0].after.as_deref().map(txn::sha256)}]);
     plan.replace_config(ws, &cfg.write.audit_log, o, &targets)?;
     ws.recheck();
-    Ok(json!({"ok": true, "changed": [rel], "keeper": keeper}))
+    Ok(json!({"ok": true, "changed": changed, "keeper": keeper}))
+}
+
+/// The keeper as the config file says it now: a change of a moment ago may not
+/// be loaded yet. None when the file cannot be read as a config.
+pub(crate) fn on_disk(ws: &Workspace) -> Option<Option<String>> {
+    let text = std::fs::read_to_string(&ws.config_path).ok()?;
+    let table: toml::Table = toml::from_str(&text).ok()?;
+    Some(table.get("persona").and_then(|p| p.get("keeper")).and_then(|k| k.as_str()).map(String::from))
 }
 
 /// The config with another keeper, or None when a change of this one value

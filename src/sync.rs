@@ -386,7 +386,8 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         );
     }
     warnings.extend(commit["memory_export"]["ignored"].as_str().map(String::from));
-    let note = commit["memory_export"]["auto_included"].as_str().map(String::from);
+    let included: Vec<&str> = [&commit["memory_export"], &commit].iter().filter_map(|c| c["auto_included"].as_str()).collect();
+    let included = json!(included);
     let mut blocks = blocks;
     // why seogo's own changes are not committed as they should be
     let mut refused = (commit["ok"] == false).then(|| commit["error"].as_str().unwrap_or("seogo commit failed").to_string());
@@ -416,8 +417,8 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         "ok": true, "dry_run": dry_run, "upstream": up, "gitattributes_updated": attrs, "git_files_updated": blocks,
         "commit": commit, "warnings": warnings,
     });
-    if let Some(n) = note {
-        report["notes"] = json!([n]);
+    if included != json!([]) {
+        report["notes"] = included;
     }
     if let Some(why) = refused {
         name_left(&mut report, &Left::look(&root, true)?);
