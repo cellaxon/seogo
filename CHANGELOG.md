@@ -4,6 +4,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### Push what was shown
+
+- `seogo sync` says under `push_plan` what a push would send where, with a code. `seogo sync --push --plan <code>` pushes exactly
+  that: for an agent that asks its user in a chat. `--push --yes` stays as it is.
+
 ### Files by path
 
 - New tool `file_find`: file names by pattern, or every line with a text (exactly as written, or a regular
@@ -23,7 +28,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in
   `[types.sources.write.fields]`, e.g. the rooms of a person. Before, they took only single values, so somebody in two rooms
-  had to be written by hand. See [config.md](docs/config.md#typessources).
+  had to be written by hand. The answer says what a write adds to the list and takes from it. See [config.md](docs/config.md#typessources).
 
 ### A shorter tool list
 
@@ -34,6 +39,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - The description of `request_id`, repeated in every write tool, is shorter. The list is smaller than before
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
+
+### Setting up in a conversation
+
+- New tool `workspace_guide` and command `seogo guide`: the steps an agent follows to set the workspace up together with the
+  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
+  `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
 
 ### Agents answer as the people of the workspace
 
@@ -137,6 +148,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
   arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
+- A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while
+  `seogo doctor` said that it commits daily. It now notices within a minute.
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only

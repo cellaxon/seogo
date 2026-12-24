@@ -192,6 +192,9 @@ enum Cmd {
         /// Confirm the push without asking.
         #[arg(long, requires = "push")]
         yes: bool,
+        /// Push only what `push_plan` in the answer of `seogo sync` showed, by its code.
+        #[arg(long, requires = "push", conflicts_with_all = ["yes", "dry_run"], value_name = "CODE")]
+        plan: Option<String>,
     },
     /// What was written, by room, and whether it is committed and pushed: for a
     /// person to read. The last 24 hours, one day or some days. Only reads.
@@ -207,6 +210,15 @@ enum Cmd {
         lang: Option<String>,
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
         format: String,
+    },
+    /// How to set the workspace up, step by step, as an agent reads it (tool
+    /// `workspace_guide`): without a topic what comes next. Only reads.
+    Guide {
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::TOPICS))]
+        topic: Option<String>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
+        lang: Option<String>,
     },
     /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
@@ -650,14 +662,20 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
-        Cmd::Sync { dry_run, push, yes } => {
+        Cmd::Sync { dry_run, push, yes, plan } => {
             let r = runs::noted(&root_of(&ws_arg), "sync", dry_run, Some(push), || {
                 let ws = workspace()?;
                 let mut r = seogo::sync::sync(&ws, dry_run)?;
                 let ok = r["ok"] == true;
-                if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
-                    let go = yes
-                        || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")), "pass --yes to confirm")?;
+                if ok
+                    && push
+                    && !dry_run
+                    && let Some(code) = &plan
+                {
+                    seogo::sync::push_shown(&ws, &mut r, code);
+                } else if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
+                    let how = "a scheduled job passes --yes; in a chat show `push_plan`, then pass --plan with its code";
+                    let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")), how)?;
                     if go {
                         seogo::sync::push_into(&ws, &mut r);
                     } else {
@@ -681,6 +699,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
+        Cmd::Guide { topic, lang } => {
+            print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
+            Ok(0)
+        }
         Cmd::Setup { apply, yes, plan: code, recheck } => {
             let ws = workspace()?;
             if let Some(code) = code {
@@ -700,7 +722,12 @@ fn run(cli: Cli) -> Result<i32, String> {
                         "show the plan to the person who owns this PC, then pass --plan with its code",
                     )?
                 });
-            let r = if go { seogo::setup::setup_with(&ws, true, recheck)? } else { plan };
+            let r = match plan["plan"].as_str() {
+                // on the terminal the person agreed to the plan that was shown, not to what the files say by now
+                Some(code) if go && !yes => seogo::setup::apply_plan(&ws, recheck, code)?,
+                _ if go => seogo::setup::setup_with(&ws, true, recheck)?,
+                _ => plan,
+            };
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }

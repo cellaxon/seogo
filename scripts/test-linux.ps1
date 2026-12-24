@@ -5,8 +5,11 @@
 # /tmp, where the tests make their workspaces, is in memory: on a hard disk every
 # flushed write takes so long that tests with a time limit fail. "exec" because
 # the tests run git hooks there.
-# -Volume names another build volume, for a second work folder tested at the
-# same time (cargo could otherwise reuse the other folder's build).
+# The build volume is for all work folders. cargo looks only at the times of files,
+# so with a folder whose files are older it would test the build of another one.
+# The volume says which folder it was used for last; for another one seogo itself
+# is built again (its dependencies are not).
+# Two runs at the same time need a volume each: -Volume <name>.
 # -Engine, -Image, -Volume and -Fresh are taken by name only; every other argument goes
 # to cargo test, e.g. ./scripts/test-linux.ps1 --no-fail-fast --test server
 # PowerShell itself takes a bare -- and short flags such as -v: put -- before
@@ -29,7 +32,16 @@ $registry = "seogo-linux-cargo-registry"
 if ($Fresh) {
     & $Engine volume rm $target $registry 2>$null | Out-Null
 }
-$cmd = 'git --version && cargo test --locked "$@"'
+# (without double quotes where it can be: Windows PowerShell 5 loses them)
+$cmd = @'
+last=/target/last-folder
+if [ -d /target/debug -o -d /target/release ] && ! printf %s $WORK_FOLDER | cmp -s - $last; then
+    echo the build volume was last used for another folder: building seogo again
+    cargo clean --locked -p seogo || exit 1
+fi
+printf %s $WORK_FOLDER > $last
+git --version && cargo test --locked "$@"
+'@ -replace "`r", ""
 $run = @(
     "run", "--rm",
     "--tmpfs", "/tmp:exec",
@@ -38,6 +50,7 @@ $run = @(
     "-v", "${registry}:/usr/local/cargo/registry",
     "-w", "/src",
     "-e", "CARGO_TARGET_DIR=/target",
+    "-e", "WORK_FOLDER=$src",
     $Image, "sh", "-c", $cmd, "sh"
 ) + $CargoArgs
 Write-Host "$Engine $($run -join ' ')"

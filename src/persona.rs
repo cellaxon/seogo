@@ -68,9 +68,12 @@ fn member_types_of(cfg: &Config, bundles: &[BundleDef]) -> BTreeSet<String> {
 /// that own memories (either alone may be products, topics or pages). Empty
 /// when there are none or `[persona]` is off.
 pub fn types(cfg: &Config) -> Vec<String> {
-    if !cfg.persona.enabled {
-        return Vec::new();
-    }
+    if cfg.persona.enabled { people_types(cfg) } else { Vec::new() }
+}
+
+/// The types that hold people, also when `[persona]` is off: that only stops
+/// agents from answering as them.
+pub fn people_types(cfg: &Config) -> Vec<String> {
     if !cfg.persona.types.is_empty() {
         return cfg.persona.types.clone();
     }
@@ -107,14 +110,24 @@ pub fn guessed(cfg: &Config) -> Option<String> {
         .then(|| format!("agents are told to answer as one of the people: {}; `[persona]` with `enabled = false` turns this off", types.join(", ")))
 }
 
-/// Whether a node works now: the active value of its event log, or no log.
-pub fn working(cfg: &Config, n: &Node) -> bool {
+/// The event log of a node's type, which says who works now.
+fn log<'a>(cfg: &'a Config, n: &Node) -> Option<&'a crate::config::EventsDef> {
     let sources = cfg.types.iter().filter(|t| t.name == n.ty).flat_map(|t| &t.sources);
     let mut logs = sources.filter_map(|s| match s {
-        SourceDef::Events(e) => Some(e),
+        SourceDef::Events(e) => Some(&**e),
         _ => None,
     });
-    logs.next().is_none_or(|e| n.get_str(&e.status_field) == e.active_value)
+    logs.next()
+}
+
+/// Whether a node works now: the active value of its event log, or no log.
+pub fn working(cfg: &Config, n: &Node) -> bool {
+    log(cfg, n).is_none_or(|e| n.get_str(&e.status_field) == e.active_value)
+}
+
+/// What the event log of a node says about it, e.g. `left`.
+pub fn status(cfg: &Config, n: &Node) -> String {
+    log(cfg, n).map(|e| n.get_str(&e.status_field)).unwrap_or_default()
 }
 
 /// Whether the workspace has people. Without a loaded graph the config
@@ -141,9 +154,13 @@ fn is_room(cfg: &Config, types: &[String], b: &BundleDef) -> bool {
 }
 
 /// The bundles to prepare a room with: no other bundle wraps them.
-fn bundles(cfg: &Config) -> Vec<&BundleDef> {
-    let types = types(cfg);
-    cfg.bundles.iter().filter(|b| !cfg.bundles.iter().any(|o| o.wrap.as_ref() == Some(&b.name)) && is_room(cfg, &types, b)).collect()
+pub(crate) fn bundles(cfg: &Config) -> Vec<&BundleDef> {
+    bundles_of(cfg, &types(cfg))
+}
+
+/// The bundles to call for a room whose members are of one of these types.
+pub(crate) fn bundles_of<'a>(cfg: &'a Config, types: &[String]) -> Vec<&'a BundleDef> {
+    cfg.bundles.iter().filter(|b| !cfg.bundles.iter().any(|o| o.wrap.as_ref() == Some(&b.name)) && is_room(cfg, types, b)).collect()
 }
 
 /// `name="session"`, or the choice when there are several.
@@ -223,7 +240,7 @@ pub struct Speakers<'a> {
     pub case: &'a CaseDef,
     /// The members of the room who work now.
     pub here: &'a [usize],
-    /// The ones whose texts follow; none when the caller has to choose.
+    /// Those of them whose texts follow; none when the caller has to choose.
     pub chosen: &'a [usize],
     /// The caller named them.
     pub named: bool,

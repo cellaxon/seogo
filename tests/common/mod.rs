@@ -27,6 +27,10 @@ impl Fx {
     }
 }
 
+/// Copy a folder. Every file gets mode 0644, as a checkout has it: the copy keeps
+/// the mode of the source, and in a folder of Windows that a container mounts
+/// every file shows as 0777. git would record 100755 while seogo writes 0644
+/// files, and `git update-index --chmod=+x` would change nothing.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
@@ -36,6 +40,8 @@ fn copy_dir(from: &Path, to: &Path) {
             copy_dir(&e.path(), &t);
         } else {
             std::fs::copy(e.path(), &t).unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&t, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
         }
     }
 }
