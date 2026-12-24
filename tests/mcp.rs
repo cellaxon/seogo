@@ -601,6 +601,13 @@ fn cli_refuses_unknown_options_and_calls_tools() {
     assert_eq!(code, 0, "{err}");
     assert!(via_cli.len() > 100);
     assert_eq!(via_mcp, via_cli);
+    // so is the guide; a topic there is none of is refused
+    let (_, via_cli, _) = cli(&fx, &["guide", "person", "--lang", "en"]);
+    let (code, via_mcp, err) = cli(&fx, &["call", "workspace_guide", "--json", r#"{"topic": "person", "lang": "en"}"#]);
+    assert_eq!(code, 0, "{err}");
+    assert!(via_cli.contains("## Add a person"), "{via_cli}");
+    assert_eq!(via_mcp, via_cli);
+    assert_ne!(cli(&fx, &["guide", "nothing"]).0, 0);
     // query lists nodes of one type
     let (code, out, err) = cli(&fx, &["query", "room", "--fields", "name"]);
     assert_eq!(code, 0, "{err}");

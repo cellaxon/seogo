@@ -69,27 +69,8 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-/// Give every fixture file mode 0644, as a normal checkout has. The copy keeps
-/// the source mode, and on some mounts (WSL, Docker on Windows) every file
-/// shows as 0777: git would record 100755 while seogo's atomic rename writes
-/// 0644 files, so the staged mode would differ from HEAD.
-#[cfg(unix)]
-fn normalize_modes(dir: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    for e in std::fs::read_dir(dir).unwrap() {
-        let e = e.unwrap();
-        if e.file_type().unwrap().is_dir() {
-            normalize_modes(&e.path());
-        } else {
-            std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
-    }
-}
-
 fn git_repo(fx: &common::Fx) {
     let r = fx.root();
-    #[cfg(unix)]
-    normalize_modes(r);
     git(r, &["init", "-q", "-b", "work"]);
     git(r, &["config", "user.name", "Test"]);
     git(r, &["config", "user.email", "test@example.com"]);
@@ -151,6 +132,7 @@ fn commit_refuses_during_merge_or_detached_head() {
 fn scheduled_commit_runs_once_and_logs() {
     let fx = common::fixture();
     git_repo(&fx);
+    assert!(schedule::tick(&fx.ws, seogo::util::now_secs()).is_none(), "off; turned on below while the workspace is open");
     let cfg = fx.read("seogo.toml").replace("[commit]\n", "[commit]\nschedule = { enabled = true, at = \"00:00\", window_minutes = 1440 }\n");
     fx.write("seogo.toml", &cfg);
     let c = common::hr();

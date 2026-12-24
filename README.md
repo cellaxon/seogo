@@ -121,6 +121,10 @@ agent (preparing a room, tools and write rights, approvals, server failures,
 memory), and later versions update the sections nobody edited. `seogo doctor`
 flags tool names that changed. See [docs/agents-md.md](docs/agents-md.md).
 
+**7. Let an agent help** (from 0.4.0) — ask a connected agent to help you set the workspace up. The
+`workspace_guide` tool (or `seogo guide`) tells it what is missing and how to add a person or a
+room with you, one question at a time; it asks before it changes anything.
+
 seogo loads a folder of Markdown, JSONL, TOML and YAML files into an in-memory graph and lets
 agents fetch exactly the context they need in one call. The files stay the source of truth.
 
@@ -257,7 +261,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   bundle [name] [target] [--room R] [--format markdown|json] [--direct] [--size]
   get <id>   search <text>   aliases
   import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
-  memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes]]
+  memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
   setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]   (--plan: from 0.4.0)
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```

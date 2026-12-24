@@ -14,6 +14,8 @@ exactly one, so it does not run twice):
    utc_offset_hours = 9      # optional; default settings.utc_offset_hours
    ```
 
+   A running server notices a change of these lines within a minute (0.3.1 and older: after a restart).
+
    A notification afterwards is a per-PC hook. It goes in the local config
    (path shown by `seogo check` as `local_config`), never in the workspace:
 
@@ -22,6 +24,8 @@ exactly one, so it does not run twice):
    on_commit = ["notify-send", "seogo commit done"]   # result JSON in $SEOGO_COMMIT_RESULT
    ```
 
+   The server reads `[hooks]` only when it starts: restart it after a change here.
+
    The result goes to the audit log (`tool = "scheduled_commit"`). A run missed
    by more than `window_minutes` (default 120) while the server was down is skipped.
 
@@ -29,6 +33,15 @@ exactly one, so it does not run twice):
 3. cron: [adapters/os-scheduler/crontab.txt](../../adapters/os-scheduler/crontab.txt)
 4. launchd: [adapters/os-scheduler/launchd.plist](../../adapters/os-scheduler/launchd.plist)
 5. A client's own automation (for example [Orca](orca.md)).
+
+## Push from a chat
+
+An agent that pushes for its user shows first what goes where. `seogo sync` commits, fetches and checks as always, and its
+answer has a `push_plan`: every address the push goes to, the number of commits, the newest 20 and a code. Names, passwords and tokens
+in an address are left out, and so is the title of a commit that looks like a secret: look at such a commit before a push. After a yes,
+`seogo sync --push --plan <code>` pushes exactly those. What was written since then stays on this PC with a `push_plan` of its own,
+and when the remote has new commits nothing is pushed and the new plan comes back. The code says that the push is the one that was
+shown, not that a person agreed. `--yes` is for jobs that run with nobody to ask.
 
 ## Nightly backup: commit and push
 
