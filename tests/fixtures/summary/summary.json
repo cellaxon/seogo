@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "from": "2026-01-04T15:00:00.000Z",
+  "to": "2026-01-05T15:00:00.000Z",
+  "utc_offset_hours": 9,
+  "attention": [
+    {"code": "commit_failed", "time": "2026-01-05T14:30:00.000Z", "detail": "git read-tree 1a2b3c: stopped after 120s", "count": 2, "last": "2026-01-05T14:50:00.000Z", "worked_later": null},
+    {"code": "skipped_suspect", "suspect": "generated", "count": 1, "paths": ["wiki/log.md"]},
+    {"code": "skipped", "count": 1, "paths": ["wiki/theirs.md"]},
+    {"code": "not_committed", "count": 21, "time": "2026-01-04T03:00:00.000Z"},
+    {"code": "not_pushed", "count": 7}
+  ],
+  "writes": {
+    "total": 47,
+    "rooms": [
+      {"room": "Dev", "count": 40, "tools": {"node_update": 2, "memory_add": 38}},
+      {"room": "Ops", "count": 6, "tools": {"wiki_page_create": 1, "wiki_page_update": 5}},
+      {"room": "", "count": 1, "tools": {"a_later_tool": 1}}
+    ]
+  },
+  "pages": {
+    "created": ["wiki/a.md", "wiki/b.md", "wiki/c.md", "wiki/d.md", "wiki/e.md", "wiki/f.md"],
+    "changed": [{"path": "wiki/plan.md", "writes": 4}],
+    "moved": [{"from": "wiki/old.md", "to": "wiki/new.md"}],
+    "archived": []
+  },
+  "memory": {"added": 38, "updated": 0, "archived": 1, "owners": 12, "in_rooms": true},
+  "repository": true,
+  "commits": [
+    {"commit": "1a2b3c4", "time": "2026-01-05T04:21:00.000Z", "files": 9},
+    {"commit": "5d6e7f8", "time": "2026-01-05T06:44:00.000Z", "files": 5}
+  ],
+  "uncommitted": {"files": 21, "writes": 40, "oldest": "2026-01-04T03:00:00.000Z"},
+  "skipped": [
+    {"path": "wiki/log.md", "why": "changed_before", "text": "", "first": "2026-01-04T17:21:00.000Z", "now": true, "suspect": "generated"},
+    {"path": "wiki/plan.md", "why": "other", "text": "a reason of a later version", "first": "2026-01-05T04:21:00.000Z", "now": false, "suspect": null}
+  ],
+  "push": {"upstream": "origin/main", "why": null, "outgoing": 7, "last": "2026-01-03T14:34:00.000Z"},
+  "calls": {"why": null},
+  "failures": [
+    {"tool": "wiki_page_update", "code": "conflict", "count": 1},
+    {"tool": "wiki_page_create", "code": "conflict", "count": 1},
+    {"tool": "wiki_page_create", "code": "invalid_argument", "count": 1},
+    {"tool": "wiki_page_create", "code": "strange", "count": 1}
+  ],
+  "slow": {"writes": 49, "of": 67, "max_ms": 145491},
+  "unknown": [
+    {"what": "memory", "why": "error", "detail": "the disk is full"},
+    {"what": "runs", "why": "noted_since", "time": "2026-01-05T01:00:00.000Z", "detail": "commits and syncs are noted since 2026-01-05T01:00:00.000Z"},
+    {"what": "runs", "why": "error", "detail": "commit-failed.json: it is empty"}
+  ]
+}
