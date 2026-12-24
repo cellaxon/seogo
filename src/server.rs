@@ -10,7 +10,7 @@ use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::starter::{self, Starter};
 use crate::store::Workspace;
-use crate::{catalog, files, resources, tools, wiki, write};
+use crate::{catalog, files, pictures, resources, tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -491,6 +491,15 @@ write_req! {
         pub status: Option<String>,
         #[serde(default)]
         pub replace_with: Option<String>,
+        /// What is new in the picture's description, put behind it as a new line (instead of text).
+        #[serde(default)]
+        pub add: Option<String>,
+        /// true: you opened the picture and the description is of what it shows. Leave it out for what the user told you.
+        #[serde(default)]
+        pub checked: bool,
+        /// `description_sha` of the description you read; needed once a description is checked.
+        #[serde(default)]
+        pub expect_sha: Option<String>,
     }
 }
 
@@ -516,6 +525,15 @@ pub struct ResourceListReq {
     /// Conditions on the fields, e.g. {"scene": "cafe", "team": {"contains": "Dev"}}.
     #[serde(default, rename = "where")]
     pub filter: Option<Value>,
+    /// Words of the description or the fields: files that have all of them (`matches`), the first 10.
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Only pictures without a description (none), whose file changed since (changed), or with a good one (done).
+    #[serde(default)]
+    pub describe: Option<String>,
+    /// true: also the descriptions that each file had before (`descriptions`).
+    #[serde(default)]
+    pub history: bool,
     /// This many files at random (1 to 20), not those picked lately.
     #[serde(default)]
     pub pick: Option<usize>,
@@ -1024,6 +1042,20 @@ impl Seogo {
         if let Some(p) = text {
             v["prepare"] = json!(p);
         }
+    }
+
+    /// The descriptions from before of the files in an answer.
+    fn add_history(&self, v: &mut Value) -> Result<(), String> {
+        let cfg = self.ws.config()?;
+        let (Some(rc), Some(files)) = (&cfg.resources, v["resources"].as_array_mut()) else { return Ok(()) };
+        let id = |f: &Value| f.get("id").or_else(|| f["registered"].get("id")).and_then(Value::as_str).map(String::from);
+        let before = pictures::history(&self.ws, rc, &files.iter().filter_map(id).collect())?;
+        for f in files.iter_mut().filter(|f| f.is_object()) {
+            if let Some(list) = id(f).and_then(|id| before.get(&id)) {
+                f["descriptions"] = list.clone();
+            }
+        }
+        Ok(())
     }
 
     fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
@@ -1564,7 +1596,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Change a resource's description (text) or fields, bring an archived one back (status), or replace its copied file.",
+        description = "Change a resource's description (text, or add) or fields, bring an archived one back (status), or replace its copied file. The description says what a picture shows: open the picture, then write with checked=true. When the user says that it is wrong, look again; when it is right after all, do not change it and ask which part they mean.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     fn resource_update(&self, Parameters(r): Parameters<ResourceUpdateReq>) -> Result<String, String> {
@@ -1577,6 +1609,9 @@ impl Seogo {
             replace_with: r.replace_with.as_deref(),
             fields: &r.fields,
             status: r.status.as_deref(),
+            add: r.add.as_deref(),
+            checked: r.checked,
+            expect_sha: r.expect_sha.as_deref(),
         };
         self.wrote(&c, "resource_update", r.diff, write::resource_change(&self.ws, &change, &o))
     }
@@ -1592,20 +1627,37 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), or some at random (pick). When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
+        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description; one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        let (from, limit) = (r.offset.unwrap_or(0), lim(r.limit, RESOURCES).map_err(fail)?);
-        let v = match catalog::of(&self.ws, &r).map_err(fail)? {
+        let (from, limit) = (r.offset.unwrap_or(0), lim(r.limit, catalog::limit(&r)).map_err(fail)?);
+        let mut v = match catalog::of(&self.ws, &r).map_err(fail)? {
             Some(v) => v,
             None => {
                 let page = from..from.saturating_add(limit);
                 write::resource_page(&self.ws, r.id.as_deref(), r.kind.as_deref(), r.status.as_deref(), page).map_err(fail)?
             }
         };
-        ok(page_list(v, "resources", from, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list"))
+        if r.history {
+            self.add_history(&mut v).map_err(fail)?;
+        }
+        let who = READ_WHO.with(|w| w.borrow().clone()).unwrap_or_default();
+        let rights = pictures::rights(&*self.ws.config()?, who.room.as_deref().zip(who.room_token.as_deref()));
+        let next = |v: &Value| pictures::next(&v["resources"], rights);
+        // counted with the answer
+        if let Some(text) = next(&v) {
+            v["next"] = json!(text);
+        }
+        let mut v = page_list(v, "resources", from, limit, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "resource_list");
+        match next(&v) {
+            // `next` says there how the list goes on
+            Some(text) if v["next"].is_object() => v["next"]["describe"] = json!(text),
+            None if v["next"].is_string() => drop(v.as_object_mut().and_then(|o| o.remove("next"))),
+            _ => {}
+        }
+        ok(v)
     }
 
     #[tool(description = "One resource with hash verification.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]

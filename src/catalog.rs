@@ -5,6 +5,8 @@
 
 use crate::config::{Catalog, ResourceKind, ResourcesConfig};
 use crate::filter::Filter;
+use crate::graph::Node;
+use crate::pictures::{self, Pictures, State};
 use crate::server::ResourceListReq;
 use crate::store::Workspace;
 use crate::util;
@@ -119,7 +121,12 @@ pub(crate) fn of_kind(k: &ResourceKind) -> Catalog {
         path: "path".into(),
         owner: Some("owner".into()),
         label: None,
-        fields: own.into_iter().chain(k.owner_fields.iter().cloned()).chain(k.fields.iter().cloned()).collect(),
+        fields: {
+            let mut all: Vec<String> = own.into_iter().chain(k.owner_fields.iter().cloned()).chain(k.fields.iter().cloned()).collect();
+            let more: Vec<String> = pictures::SHOWN.iter().map(|f| f.to_string()).filter(|f| !all.contains(f)).collect();
+            all.extend(more);
+            all
+        },
         names: Default::default(),
     }
 }
@@ -136,6 +143,30 @@ pub(crate) struct Listed {
     pub path: String,
     pub owner: Option<String>,
     pub fields: Map<String, Value>,
+    pub about: Option<About>,
+}
+
+/// What a list knows of one of its pictures.
+pub(crate) struct About {
+    pub description: String,
+    /// When and by whom it was looked at, and the hash of the file then.
+    seen: Option<(String, String, Option<String>)>,
+}
+
+impl About {
+    /// Only what the entry itself says, not what lies around it.
+    fn of(e: &Entry) -> Option<About> {
+        let get = |k: &str| e.last()?.get(k)?.as_str().map(str::trim).filter(|s| !s.is_empty());
+        let day = get("checked").filter(|d| util::is_date(d));
+        let seen = day.zip(get("checked_by")).map(|(on, by)| (on.to_string(), by.to_string(), get("checked_sha256").map(str::to_lowercase)));
+        Some(About { description: get("description")?.to_string(), seen })
+    }
+
+    /// The check as the registry keeps it. None: nobody looked at this file.
+    pub fn checked(&self, hash: &str, bytes: u64) -> Option<Value> {
+        let (on, by, of) = self.seen.as_ref()?;
+        of.as_ref().is_none_or(|of| of == hash).then(|| json!({"on": on, "by": by, "sha256": hash, "bytes": bytes}))
+    }
 }
 
 /// What a catalog lists, with those of its values that `keep` names.
@@ -158,6 +189,7 @@ pub(crate) fn listed(ws: &Workspace, name: &str, keep: &[String]) -> Result<Vec<
             path: util::value_str(field(e, &c.path)?),
             owner: c.owner.as_ref().and_then(|k| field(e, k)).map(util::value_str),
             fields: fields.collect(),
+            about: About::of(e),
         })
     };
     Ok(all.iter().filter_map(one).collect())
@@ -220,11 +252,13 @@ fn registered(ws: &Workspace, rc: &ResourcesConfig, k: &ResourceKind, r: &Resour
         .filter(|n| owner.is_none_or(|o| n.get_str("owner") == o.id && n.get_str("owner_type") == o.ty))
         .filter(|n| there(n))
         .collect();
-    // what the registry does not say of a file itself: its id and values of the owner
+    // what the registry does not say of a file itself: its id, values of the
+    // owner, and who looked at it
     let around: Vec<Map<String, Value>> = nodes
         .iter()
         .map(|n| {
             let mut m = Map::from_iter([("id".to_string(), json!(n.id))]);
+            m.extend(pictures::shown(pictures::checked(n)));
             if let Some(i) = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")) {
                 m.extend(k.owner_fields.iter().filter_map(|f| Some((f.clone(), s.graph.nodes[i].fields.get(f)?.clone()))));
             }
@@ -232,7 +266,9 @@ fn registered(ws: &Workspace, rc: &ResourcesConfig, k: &ResourceKind, r: &Resour
         })
         .collect();
     let all = around.iter().zip(&nodes).map(|(a, n)| vec![a, &n.fields]).collect();
-    Ok(answer((ws, &ws.unsaved()), &c, &Value::Null, all, &filter, r, None))
+    let node = |e: &Entry| s.graph.node(&rc.node_type, field(e, "id")?.as_str()?).map(|i| &s.graph.nodes[i]);
+    let known = Known { pictures: Some(Pictures::new(ws, &s, rc, if r.pick.is_some() { AHEAD } else { 0 })), node: &node };
+    answer((ws, &ws.unsaved()), &c, &Value::Null, all, &filter, r, None, &known)
 }
 
 /// The entries that match, or a few of them at random.
@@ -252,7 +288,19 @@ fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, Strin
     entries(&list, &c.items.split('.').collect::<Vec<_>>(), &Vec::new(), &mut all);
     let wrong = mistakes(c, &all);
     all.retain(|e| field(e, &c.path).is_some() && owner.as_ref().is_none_or(|(key, id)| field(e, key).is_some_and(|v| util::value_str(v) == *id)));
-    Ok(answer((ws, &waiting), c, &list, all, &filter, r, wrong.into_iter().next()))
+    // of a file that is registered too, the registry knows the description
+    let s = ws.snapshot()?;
+    let rc = s.cfg.resources.as_ref();
+    let mut by_path: HashMap<String, &Node> = HashMap::new();
+    for (_, n) in rc.into_iter().flat_map(|rc| s.graph.of_type(&rc.node_type)).filter(|(_, n)| n.get_str("status") == "active") {
+        by_path.insert(util::nfc(&n.get_str("path")).into_owned(), n);
+    }
+    let node = |e: &Entry| {
+        let rel = crate::resources::relative(&ws.root, &util::value_str(field(e, &c.path)?))?;
+        by_path.get(util::nfc(&rel).as_ref()).copied()
+    };
+    let known = Known { pictures: rc.map(|rc| Pictures::new(ws, &s, rc, if r.pick.is_some() { AHEAD } else { 0 })), node: &node };
+    answer((ws, &waiting), c, &list, all, &filter, r, wrong.into_iter().next(), &known)
 }
 
 /// The values that entries have in the fields of a condition, the most frequent
@@ -276,7 +324,22 @@ fn values(c: &Catalog, all: &[Entry], filter: &Filter) -> Value {
     Value::Object(out)
 }
 
+/// What the registry knows of the entries.
+struct Known<'s, 'f> {
+    pictures: Option<Pictures<'s>>,
+    node: &'f dyn Fn(&Entry) -> Option<&'s Node>,
+}
+
+/// Default `limit` for those that a text or `describe` finds: the first few.
+const FOUND: usize = 10;
+
+/// How many entries an answer has when the request does not say.
+pub(crate) fn limit(r: &ResourceListReq) -> usize {
+    if r.text.is_some() || r.describe.is_some() { FOUND } else { crate::server::RESOURCES }
+}
+
 /// The answer over a list. `wrong`: what does not fit in its settings.
+#[allow(clippy::too_many_arguments)]
 fn answer(
     (ws, waiting): (&Workspace, &Waiting),
     c: &Catalog,
@@ -285,12 +348,46 @@ fn answer(
     filter: &Filter,
     r: &ResourceListReq,
     wrong: Option<String>,
-) -> Value {
-    let (all, others): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| filter.eval(&|k| value(c, list, e, k)));
+    known: &Known,
+) -> Result<Value, String> {
+    let (mut all, others): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| filter.eval(&|k| value(c, list, e, k)));
+    let before = all.len();
+    let picture = |e: &Entry| Some((known.pictures.as_ref()?, (known.node)(e)?));
+    if let Some(text) = &r.text {
+        let words = pictures::words(text);
+        if words.is_empty() {
+            return Err("text: give one or more words".into());
+        }
+        let of_list = |e: &Entry| open_fields(c).into_iter().filter_map(|k| field(e, k)).map(util::value_str).collect::<Vec<_>>().join("\n");
+        all.retain(|e| match picture(e) {
+            Some((p, n)) if c.file.is_empty() => p.says(n, &words),
+            Some((p, n)) => p.says(n, &words) || pictures::has(&of_list(e), &words),
+            None => pictures::has(&of_list(e), &words),
+        });
+    }
+    if let Some(state) = r.describe.as_deref().map(State::parse).transpose()? {
+        all.retain(|e| picture(e).is_some_and(|(p, n)| p.is(n, state)));
+    }
     let mut v = json!({"matches": all.len()});
+    let shown = |e: &Entry| {
+        let mut v = shown(ws, c, waiting, e);
+        if let Some((p, n)) = picture(e) {
+            let here = v["exists"] == true;
+            if c.file.is_empty() {
+                p.tell(n, &mut v, here);
+            } else {
+                let mut known = json!({"id": n.id, "description": n.get_str("description")});
+                p.tell(n, &mut known, here);
+                v["registered"] = known;
+            }
+        }
+        v
+    };
     if all.is_empty() {
         v["note"] = json!(wrong.unwrap_or_else(|| {
-            if c.file.is_empty() && others.is_empty() {
+            if before > 0 {
+                format!("{before} files match `id` and `where`, but none of them `text` and `describe`")
+            } else if c.file.is_empty() && others.is_empty() {
                 format!("no {} is registered here (for this id and status)", c.name)
             } else if c.file.is_empty() {
                 format!("{} files are registered, but none matches `where`", c.name)
@@ -299,7 +396,7 @@ fn answer(
             }
         }));
         let used = values(c, &others, filter);
-        if !others.is_empty() && used.as_object().is_some_and(|u| !u.is_empty()) {
+        if before == 0 && !others.is_empty() && used.as_object().is_some_and(|u| !u.is_empty()) {
             v["values"] = used;
         }
     }
@@ -307,8 +404,8 @@ fn answer(
         // only what the answer shows is looked for on the disk
         None => {
             let from = r.offset.unwrap_or(0);
-            let page = from..from.saturating_add(r.limit.unwrap_or(crate::server::RESOURCES));
-            all.iter().enumerate().map(|(i, e)| if page.contains(&i) { shown(ws, c, waiting, e) } else { Value::Null }).collect()
+            let page = from..from.saturating_add(r.limit.unwrap_or(limit(r)));
+            all.iter().enumerate().map(|(i, e)| if page.contains(&i) { shown(e) } else { Value::Null }).collect()
         }
         Some(n) => {
             let picked = pick(ws, c, waiting, &all, n);
@@ -320,10 +417,10 @@ fn answer(
             // they are opened next, from a disk that may need a while for each
             let files: Vec<PathBuf> = picked.iter().filter_map(|e| field(e, &c.path)).map(|p| ws.root.join(util::value_str(p))).collect();
             std::thread::spawn(move || read_ahead(&files));
-            picked.iter().map(|e| shown(ws, c, waiting, e)).collect()
+            picked.iter().map(|e| shown(e)).collect()
         }
     };
-    v
+    Ok(v)
 }
 
 /// The list as it is now, with an answered write that is not saved yet.
@@ -448,7 +545,7 @@ pub fn of(ws: &Workspace, r: &ResourceListReq) -> Result<Option<Value>, String> 
     let cfg = ws.config()?;
     let all = cfg.resources.as_ref().map(|r| r.catalogs.as_slice()).unwrap_or_default();
     let c = all.iter().find(|c| r.kind.as_ref() == Some(&c.name));
-    if c.is_none() && r.filter.is_none() && r.pick.is_none() {
+    if c.is_none() && r.filter.is_none() && r.pick.is_none() && r.text.is_none() && r.describe.is_none() {
         return Ok(None);
     }
     if r.pick.is_some_and(|n| n == 0 || n > MAX_PICK || r.offset.is_some() || r.limit.is_some()) {
@@ -458,7 +555,7 @@ pub fn of(ws: &Workspace, r: &ResourceListReq) -> Result<Option<Value>, String> 
         let kinds = cfg.resources.as_ref().map(|r| r.kinds.as_slice()).unwrap_or_default();
         let (Some(rc), Some(k)) = (&cfg.resources, kinds.iter().find(|k| r.kind.as_ref() == Some(&k.name))) else {
             let names: Vec<&str> = kinds.iter().map(|k| &k.name).chain(all.iter().map(|c| &c.name)).map(String::as_str).collect();
-            return Err(format!("where and pick need one kind of files as `kind` (there are: {})", names.join(", ")));
+            return Err(format!("where, text, describe and pick need one kind of files as `kind` (there are: {})", names.join(", ")));
         };
         return registered(ws, rc, k, r).map(Some);
     };

@@ -5,6 +5,7 @@ use crate::bundle;
 use crate::config::{Config, EventWrite, EventsDef, FieldKind, FieldSpec, SourceDef, TypeDef};
 use crate::graph::Node;
 use crate::perms::{self, Caller};
+use crate::pictures;
 use crate::resources;
 use crate::store::{Prepared, Snapshot, Workspace, Written};
 use crate::txn::{self, Context, Plan};
@@ -1321,7 +1322,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
     plan.volatile(id.clone());
     plan.volatile(recorded.clone());
     let file = resources::File { rel: &rel, hash: &hash, bytes };
-    let ev = resources::register_event(kind, owner, &file, a.description, fields, &id, (&date, &recorded));
+    let ev = resources::register_event(kind, owner, &file, a.description, (fields, None), &id, (&date, &recorded));
     add_event(ws, &mut plan, &rc.registry, &ev)?;
     for old in &before {
         let ev = json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{id} was chosen")});
@@ -1348,10 +1349,11 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
 
 /// Change one registered file, or some of them in the same way.
 pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
-    accept::op_on_all(ws, || change_resources(ws, c, o))
+    let seen = pictures::seen(ws, c)?;
+    accept::op_on_all(ws, || change_resources(ws, c, seen.clone(), o))
 }
 
-fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
+fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures::Seen>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -1369,10 +1371,11 @@ fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<V
     let mut before = Vec::new();
     let mut plan = records_plan();
     let mut ev = json!({"date": "", "recorded": "", "op": "update", "id": ""});
-    if let Some(d) = c.description {
-        ev["description"] = json!(d);
+    let about = pictures::change(&pictures::Pictures::new(ws, &s, rc, 0), &nodes, c, seen, &o.caller.actor, &today(cfg))?;
+    if let (Some(d), [_]) = (about.get("description"), &nodes[..]) {
+        plan.says.insert("description_sha".into(), json!(pictures::sha(&value_str(d))));
     }
-    for (k, v) in c.fields {
+    for (k, v) in about.iter().chain(c.fields) {
         ev[k] = v.clone();
     }
     if let Some(status) = c.status {
@@ -1480,6 +1483,7 @@ pub(crate) fn resource_page(
     let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let owner_id = owner.map(|o| bundle::resolve(&s.graph, o, &[]).map(|i| s.graph.nodes[i].id.clone())).transpose()?;
     let status = status.unwrap_or("active");
+    let pictures = pictures::Pictures::new(ws, &s, rc, 0);
     let mut out = Vec::new();
     for (_, n) in s.graph.of_type(&rc.node_type) {
         if owner_id.as_ref().is_some_and(|o| &n.get_str("owner") != o)
@@ -1488,7 +1492,7 @@ pub(crate) fn resource_page(
         {
             continue;
         }
-        out.push(if page.contains(&out.len()) { resource_json(ws, n, false) } else { Value::Null });
+        out.push(if page.contains(&out.len()) { resource_json(ws, n, &pictures, false) } else { Value::Null });
     }
     Ok(json!({"count": out.len(), "resources": out}))
 }
@@ -1497,7 +1501,7 @@ pub(crate) fn resource_page(
 pub(crate) const NOT_YET: &str = "answered, but not in its file yet. It is safe: do not write it again. Before you open or edit the file by its path, \
                                   call workspace_flush (`seogo flush` where there is no such tool)";
 
-fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
+fn resource_json(ws: &Workspace, n: &Node, pictures: &pictures::Pictures, verify: bool) -> Value {
     let mut v = json!({"id": n.id});
     for (k, x) in &n.fields {
         if !k.starts_with('_') {
@@ -1516,6 +1520,7 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     if !here {
         v["note"] = json!("missing on this PC (excluded from git or not synced yet; see `seogo doctor`)");
     }
+    pictures.tell(n, &mut v, here);
     if verify {
         verify_hash(ws, n, &mut v);
     }
@@ -1546,5 +1551,5 @@ pub fn resource_get(ws: &Workspace, id: &str) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
-    Ok(resource_json(ws, &s.graph.nodes[i], true))
+    Ok(resource_json(ws, &s.graph.nodes[i], &pictures::Pictures::new(ws, &s, rc, rc.max_bytes), true))
 }

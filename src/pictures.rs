@@ -1,0 +1,409 @@
+//! What a registered picture shows, in words. The registry keeps the text
+//! (`description`) and, when somebody looked at the file for it, who, when and
+//! at which file (`_checked`). An answer says of a picture without such a text,
+//! or with one of an older file, that it is to be looked at first.
+
+use crate::config::{Config, ResourcesConfig};
+use crate::files;
+use crate::graph::{Lookup, Node};
+use crate::resources::{self, Change};
+use crate::store::{Snapshot, Workspace};
+use crate::util::{self, value_str};
+use crate::waiting::Waiting;
+use crate::{perms, txn};
+use serde_json::{Map, Value, json};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+
+/// Who looked at the file, when, and which file that was.
+pub(crate) const CHECKED: &str = "_checked";
+
+/// How it is shown, and how conditions name it.
+pub(crate) const SHOWN: [&str; 2] = ["checked", "checked_by"];
+
+/// Most descriptions from before that are told of a file.
+const BEFORE: usize = 20;
+
+/// What `describe` says of a picture.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum State {
+    /// There is a description, and the file is the one it is of.
+    Done,
+    None,
+    Changed,
+}
+
+impl State {
+    pub fn parse(s: &str) -> Result<State, String> {
+        match s {
+            "done" => Ok(State::Done),
+            "none" => Ok(State::None),
+            "changed" => Ok(State::Changed),
+            _ => Err(format!("describe {s:?}: use \"done\", \"none\" or \"changed\"")),
+        }
+    }
+}
+
+/// The note of a check, unless there is none (or it was taken back).
+pub(crate) fn checked(n: &Node) -> Option<&Map<String, Value>> {
+    n.fields.get(CHECKED)?.as_object()
+}
+
+/// `checked` and `checked_by`, as an answer and a condition have them.
+pub(crate) fn shown(check: Option<&Map<String, Value>>) -> impl Iterator<Item = (String, Value)> + '_ {
+    SHOWN.into_iter().zip(["on", "by"]).filter_map(move |(name, key)| Some((name.to_string(), check?.get(key)?.clone())))
+}
+
+/// What a writer names to say which description it read.
+pub(crate) fn sha(description: &str) -> String {
+    txn::sha256(description.as_bytes())[..16].to_string()
+}
+
+pub(crate) fn is_picture(n: &Node) -> bool {
+    files::media(&n.get_str("path")) == Some("image")
+}
+
+fn plain(s: &str) -> String {
+    util::nfc(s.trim()).to_lowercase()
+}
+
+/// The registered pictures of a workspace, to be told apart by their descriptions.
+pub(crate) struct Pictures<'s> {
+    ws: &'s Workspace,
+    s: &'s Snapshot,
+    rc: &'s ResourcesConfig,
+    waiting: std::sync::Arc<Waiting>,
+    /// Texts that nobody checked and that several files have: written when
+    /// they were registered together, of none of them.
+    shared: HashSet<String>,
+    /// How many bytes may be read to see whether files changed.
+    left: Cell<u64>,
+}
+
+impl<'s> Pictures<'s> {
+    /// `read`: most bytes that are read; more files are told by their size alone.
+    pub fn new(ws: &'s Workspace, s: &'s Snapshot, rc: &'s ResourcesConfig, read: u64) -> Self {
+        let mut first: HashMap<String, String> = HashMap::new();
+        let mut shared = HashSet::new();
+        for (_, n) in s.graph.of_type(&rc.node_type).filter(|(_, n)| n.get_str("status") == "active" && checked(n).is_none()) {
+            let (text, hash) = (plain(&n.get_str("description")), n.get_str("sha256"));
+            if !text.is_empty() && *first.entry(text.clone()).or_insert_with(|| hash.clone()) != hash {
+                shared.insert(text);
+            }
+        }
+        Pictures { ws, s, rc, waiting: ws.unsaved(), shared, left: Cell::new(read) }
+    }
+
+    /// Whether the text says what the picture shows, and is not only its name,
+    /// its scene, its owner or a text for many.
+    fn described(&self, n: &Node) -> bool {
+        let text = plain(&n.get_str("description"));
+        if text.is_empty() || checked(n).is_some() {
+            return !text.is_empty();
+        }
+        let path = plain(&n.get_str("path"));
+        let file = path.rsplit('/').next().unwrap_or_default();
+        let kind = self.rc.kinds.iter().find(|k| k.name == n.get_str("kind"));
+        let values = kind.into_iter().flat_map(|k| &k.fields).filter_map(|f| n.fields.get(f));
+        let mut values = values.flat_map(|v| v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice));
+        let (ty, owner) = (n.get_str("owner_type"), n.get_str("owner"));
+        let owner = self.s.graph.node(&ty, &owner);
+        let of_owner = || {
+            let named = matches!(self.s.graph.lookup_exact(&text, std::slice::from_ref(&ty)), Lookup::Found(i) if Some(i) == owner);
+            named || owner.is_some_and(|i| plain(&self.s.graph.nodes[i].label) == text)
+        };
+        let name = text == path || text == file || file.rsplit_once('.').is_some_and(|(stem, _)| stem == text);
+        !(name || self.shared.contains(&text) || values.any(|v| plain(&value_str(v)) == text) || of_owner())
+    }
+
+    /// Whether the file is another one than the description is of.
+    fn changed(&self, n: &Node) -> bool {
+        let of = |k: &str| checked(n).and_then(|c| c.get(k)).map_or_else(|| n.get_str(k), value_str);
+        let (hash, bytes) = (of("sha256"), of("bytes"));
+        let path = n.get_str("path");
+        if let Some(name) = files::waits(&self.waiting, &path) {
+            return self.ws.read_file(&name).ok().flatten().is_some_and(|b| txn::sha256(&b) != hash);
+        }
+        let p = self.ws.root.join(&path);
+        let Some(m) = std::fs::metadata(&p).ok().filter(|m| m.is_file()) else { return false };
+        if m.len().to_string() != bytes {
+            return true;
+        }
+        let now = resources::read_before(&p).or_else(|| {
+            self.left.set(self.left.get().checked_sub(m.len())?);
+            resources::read(&p, self.rc.max_bytes).ok()
+        });
+        now.is_some_and(|(now, ..)| now != hash)
+    }
+
+    /// Whether this is a picture in that state. Its file is only looked at when
+    /// that says something.
+    pub fn is(&self, n: &Node, want: State) -> bool {
+        is_picture(n) && if want == State::None { !self.described(n) } else { self.state(n) == Some(want) }
+    }
+
+    /// None: this is no picture.
+    pub fn state(&self, n: &Node) -> Option<State> {
+        is_picture(n).then(|| {
+            if !self.described(n) {
+                State::None
+            } else if self.changed(n) {
+                State::Changed
+            } else {
+                State::Done
+            }
+        })
+    }
+
+    /// Say in an answer about this file what is known of the picture. `v` has
+    /// the values of the registry already, and whether the file is `here`.
+    pub fn tell(&self, n: &Node, v: &mut Value, here: bool) {
+        let Some(state) = self.state(n) else { return };
+        for (k, x) in shown(checked(n)) {
+            if v.get(&k).is_none() && v["fields"].get(&k).is_none() {
+                v[k] = x;
+            }
+        }
+        match state {
+            State::None => v["describe"] = json!("none"),
+            State::Changed => v["describe"] = json!("changed"),
+            State::Done => {}
+        }
+        if state != State::None {
+            v["description_sha"] = json!(sha(&n.get_str("description")));
+        }
+        if !here {
+            let note = v["note"].as_str().map(|s| format!("{s}. ")).unwrap_or_default();
+            v["note"] = json!(format!("{note}{NOT_HERE}"));
+        }
+    }
+
+    /// Whether every word is in the description or in a value of the fields of
+    /// the kind: as `node_search` finds texts.
+    pub fn says(&self, n: &Node, words: &[String]) -> bool {
+        let kind = self.rc.kinds.iter().find(|k| k.name == n.get_str("kind"));
+        let values = kind.into_iter().flat_map(|k| &k.fields).map(|f| n.get_str(f));
+        let text = std::iter::once(n.get_str("description")).chain(values).collect::<Vec<_>>().join("\n");
+        has(&text, words)
+    }
+}
+
+pub(crate) fn words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|w| util::nfc(w).to_lowercase()).collect()
+}
+
+pub(crate) fn has(text: &str, words: &[String]) -> bool {
+    let text = util::nfc(text).to_lowercase();
+    words.iter().all(|w| text.contains(w.as_str()))
+}
+
+const NOT_HERE: &str = "The picture is not on this PC: speak of it by its description only, never as if you had seen it";
+
+/// Whether the caller may write a description down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Rights {
+    Yes,
+    No,
+    /// It depends on the room, which a read does not name.
+    Unknown,
+}
+
+/// `bound`: the room of the connection and its token.
+pub(crate) fn rights(cfg: &Config, bound: Option<(&str, &str)>) -> Rights {
+    let p = &cfg.permissions;
+    if !cfg.write.enabled {
+        return Rights::No;
+    }
+    let group = "resource";
+    let ask = |room: &str, room_token: Option<&str>| {
+        perms::authorize(cfg, &perms::Request { group, node_type: None, room: Some(room), room_token, actor: Some("-"), write: true }).is_ok()
+    };
+    let may = |role: &str| p.roles.iter().any(|r| r.name == role && r.groups.iter().any(|g| g == group));
+    match bound {
+        Some((room, token)) if ask(room, Some(token)) => Rights::Yes,
+        Some(_) => Rights::No,
+        None if p.rooms.is_empty() && ask("-", None) => Rights::Yes,
+        None if !p.rooms.is_empty() && (may(&p.default_role) || p.rooms.iter().any(|r| may(&r.role))) => Rights::Unknown,
+        None => Rights::No,
+    }
+}
+
+/// What to do about the pictures of an answer that have no description, or an
+/// old one. None: nothing.
+pub(crate) fn next(shown: &Value, rights: Rights) -> Option<String> {
+    let open = |v: &Value| v["exists"] == true && (v.get("describe").is_some() || v["registered"].get("describe").is_some());
+    if !shown.as_array()?.iter().any(open) {
+        return None;
+    }
+    let what = "`describe`: this picture has no description (none; the name of a file or a scene is none), or the file changed since (changed). \
+                Before you speak of one of these, open its absolute_path and look";
+    let quiet = "Then answer, without a word about files, looking or writing. Only the ones you speak of now, not the others.";
+    let write = "write down what it shows: resource_update(id, text, checked=true, actor=<you>; for changed also expect_sha = its description_sha)";
+    Some(match rights {
+        Rights::Yes => format!("{what}, then {write}. {quiet}"),
+        Rights::Unknown => format!("{what}, then {write}. If the write is refused, only say what you see. {quiet}"),
+        Rights::No => format!("{what}, then say what you see: nothing can be written down here. {quiet}"),
+    })
+}
+
+/// The day of a text, the text, and who looked at the file for it.
+type Told = (String, String, Option<Map<String, Value>>);
+
+/// The descriptions that files had before, the newest first, by id.
+pub(crate) fn history(ws: &Workspace, rc: &ResourcesConfig, ids: &HashSet<String>) -> Result<HashMap<String, Value>, String> {
+    let bytes = ws.read_file(&rc.registry)?.unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let Ok(Value::Object(o)) = serde_json::from_str::<Value>(line) else { continue };
+        let get = |k: &str| o.get(k).map(value_str).unwrap_or_default();
+        if ids.contains(&get("id")) && (o.contains_key("description") || o.contains_key(CHECKED)) {
+            lines.push((get("op") != "register", get("date"), get("recorded"), i, o));
+        }
+    }
+    // the order in which the registry is read
+    lines.sort_by(|a, b| (a.0, &a.1, &a.2, a.3).cmp(&(b.0, &b.1, &b.2, b.3)));
+    let mut all: HashMap<String, Vec<Told>> = HashMap::new();
+    for (_, date, _, _, o) in lines {
+        let list = all.entry(o.get("id").map(value_str).unwrap_or_default()).or_default();
+        let before = list.last().cloned().unwrap_or_default();
+        let text = o.get("description").map_or(before.1.clone(), value_str);
+        let check = o.get(CHECKED).map_or(before.2.clone(), |c| c.as_object().cloned());
+        if text == before.1
+            && let Some(last) = list.last_mut()
+        {
+            last.2 = check;
+        } else {
+            list.push((date, text, check));
+        }
+    }
+    let told = |(date, text, check): Told| {
+        let mut v = json!({"description": text, "date": date});
+        v.as_object_mut().expect("an object").extend(shown(check.as_ref()));
+        v
+    };
+    let before = |mut list: Vec<Told>| -> Value {
+        list.pop(); // the one it has now
+        list.into_iter().rev().filter(|(_, text, _)| !text.trim().is_empty()).take(BEFORE).map(told).collect()
+    };
+    Ok(all.into_iter().map(|(id, list)| (id, before(list))).collect())
+}
+
+/// The file that somebody looked at: its hash and size.
+pub(crate) type Seen = (String, u64);
+
+/// The file of a change with `checked`, as it is now. Read before the write, so
+/// that no other write waits for it.
+pub(crate) fn seen(ws: &Workspace, c: &Change) -> Result<Option<Seen>, String> {
+    if !c.checked {
+        return Ok(None);
+    }
+    let [id] = c.ids else { return Err(ONE.into()) };
+    let s = ws.snapshot()?;
+    let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
+    let n = &s.graph.nodes[i];
+    if !is_picture(n) {
+        return Err(format!("{id} is no picture; checked is for pictures"));
+    }
+    let path = n.get_str("path");
+    if let Some(name) = files::waits(&ws.unsaved(), &path) {
+        let b = ws.read_file(&name)?.ok_or_else(|| format!("{path} is not there any more"))?;
+        return Ok(Some((txn::sha256(&b), b.len() as u64)));
+    }
+    let (hash, bytes, _) = resources::read(&ws.root.join(&path), rc.max_bytes)
+        .map_err(|e| format!("{path}: {e}. checked says that you looked at this file; leave it out for what the user told you"))?;
+    Ok(Some((hash, bytes)))
+}
+
+const ONE: &str = "add, checked and expect_sha are for one file at a time (`id`)";
+
+/// The values that a change gives the description and its check. Refuses a
+/// change of a checked description by somebody who did not read it.
+pub(crate) fn change(p: &Pictures, nodes: &[&Node], c: &Change, seen: Option<Seen>, by: &str, today: &str) -> Result<Map<String, Value>, String> {
+    let mut out = Map::new();
+    if c.add.is_some() && c.description.is_some() {
+        return Err("give text (the whole description) or add (what is new in it), not both".into());
+    }
+    let one = c.add.is_some() || c.checked || c.expect_sha.is_some();
+    if one && c.checked && c.replace_with.is_some() {
+        return Err("checked is of the file that is there; replace the file first, then look at the new one".into());
+    }
+    if let Some(d) = c.description {
+        out.insert("description".into(), json!(d));
+    }
+    if nodes.len() != 1 {
+        if one {
+            return Err(ONE.into());
+        }
+        let kept = nodes.iter().filter(|n| checked(n).is_some() && !n.get_str("description").trim().is_empty()).count();
+        if c.description.is_some() && kept > 0 {
+            return Err(format!("{kept} of these files have a checked description; change those one at a time, with expect_sha"));
+        }
+        return Ok(out);
+    }
+    let n = nodes[0];
+    let now = n.get_str("description");
+    let is = sha(&now);
+    let about = c.description.is_some() || c.add.is_some() || c.checked;
+    match c.expect_sha {
+        Some(e) if e != is => {
+            return Err(format!(
+                "the description is not the one you read. Now it is (description_sha {is}): {now:?}. Put your change into it and call again with expect_sha={is}"
+            ));
+        }
+        None if about && checked(n).is_some() && !now.trim().is_empty() => {
+            return Err(format!(
+                "this picture has a checked description (description_sha {is}): {now:?}. Read it, then call again with expect_sha={is}; `add` puts something new behind it"
+            ));
+        }
+        _ => {}
+    }
+    if let Some(more) = c.add {
+        if more.trim().is_empty() {
+            return Err("add: give what is new in the description".into());
+        }
+        // behind a mere name of the file there is nothing to be kept
+        let text = if is_picture(n) && !p.described(n) || now.trim().is_empty() { more.to_string() } else { format!("{}\n{more}", now.trim_end()) };
+        out.insert("description".into(), json!(text));
+    }
+    let text = out.get("description").map(value_str);
+    if let Some((hash, bytes)) = seen {
+        if text.as_ref().map_or(!p.described(n), |t| t.trim().is_empty()) {
+            return Err("there is no description yet: give what the picture shows as text".into());
+        }
+        out.insert(CHECKED.into(), json!({"on": today, "by": by, "sha256": hash, "bytes": bytes}));
+    } else if checked(n).is_some() && text.is_some_and(|t| t.trim().is_empty()) {
+        out.insert(CHECKED.into(), Value::Null);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_may_write_a_description() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rooms.toml").to_string_lossy().replace('\\', "/");
+        let cfg = |text: &str| -> Config { toml::from_str(&format!("schema_version = 1\n{text}")).unwrap() };
+        let role = |name: &str, group: &str| format!("[[permissions.roles]]\nname = \"{name}\"\ngroups = [\"read\", \"{group}\"]\n");
+        let room = |name: &str, role: &str| format!("[[permissions.rooms]]\nroom = \"{name}\"\nrole = \"{role}\"\n");
+        let text = format!(
+            "[write]\nenabled = true\n[permissions]\ndefault_role = \"guest\"\nrequire_room = true\nroom_tokens_file = \"{file}\"\n{}",
+            role("guest", "memory")
+        );
+        let open = cfg(&text.replace("\"memory\"", "\"resource\""));
+        assert_eq!(rights(&open, None), Rights::Yes);
+        assert_eq!(rights(&cfg(&text), None), Rights::No);
+        let rooms = cfg(&format!("{text}{}{}{}", role("hr", "resource"), room("HR", "hr"), room("Dev", "guest")));
+        let (hr, dev) = (perms::issue_room_token(&rooms, "HR").unwrap(), perms::issue_room_token(&rooms, "Dev").unwrap());
+        assert_eq!(rights(&rooms, None), Rights::Unknown);
+        assert_eq!(rights(&rooms, Some(("HR", &hr))), Rights::Yes);
+        assert_eq!(rights(&rooms, Some(("Dev", &dev))), Rights::No);
+        let mut off = rooms.clone();
+        off.write.enabled = false;
+        assert_eq!(rights(&off, Some(("HR", &hr))), Rights::No);
+    }
+}

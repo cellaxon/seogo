@@ -4,6 +4,19 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased (0.4.1)
 
+### Agents know what a picture shows
+
+- **A registered picture has a description that agents write when they first look at it**, with the day and who looked (`checked`, `checked_by`).
+  `resource_list` says which pictures have none or changed since (`describe`), and how to go on (`next`), so an agent neither guesses from a file name
+  nor opens the same picture each time. `resource_update` has `add`, `checked` and `expect_sha`; a checked description is not
+  written over unread, and `history = true` shows the ones before. See [config.md](docs/config.md#resources).
+- **Pictures are found by words**: `text` in `resource_list`, and `describe` for those without a description. This works also on a PC that has the
+  registry but not the photos.
+- `resource_register` takes descriptions and their checks from a catalog.
+- **Changed:** `node_search` without `type` no longer lists registered files, because thousands of photos hid the people and the wiki. It says how many match.
+- New folders have a rule on pictures in their common rules. **Change to make in a folder you have:** seogo does not change your rules; ask for
+  the guide of pictures (`workspace_guide`, topic `photos`), which shows the rule and offers to add it.
+
 ### Registered files go into git
 
 - **`seogo commit` also takes files that are only registered, when their kind has `local_only = false`.** Before, a person had to add them with

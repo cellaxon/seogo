@@ -19,7 +19,8 @@ pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_r
     let n = &g.nodes[i];
     let mut f = Map::new();
     for (k, v) in &n.fields {
-        if fields.is_empty() || fields.contains(k) {
+        // (told as `checked` and `checked_by`)
+        if fields.contains(k) || (fields.is_empty() && k != crate::pictures::CHECKED) {
             f.insert(k.clone(), v.clone());
         }
     }
@@ -161,6 +162,10 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
             presence(ws, &s, i, &mut v);
             if v.get("present").is_some() && fields.is_empty() {
                 crate::write::verify_hash(ws, &g.nodes[i], &mut v);
+                if let Some(rc) = &s.cfg.resources {
+                    let here = v["present"] == true;
+                    crate::pictures::Pictures::new(ws, &s, rc, rc.max_bytes).tell(&g.nodes[i], &mut v, here);
+                }
             }
             Ok(v)
         }
@@ -233,10 +238,23 @@ pub fn query(ws: &Workspace, ty: &str, filter: Option<&Value>, fields: &[String]
 
 pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Value>, limit: usize) -> Result<Value, String> {
     let s = snap(ws)?;
-    let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
     let f = Filter::parse(filter)?;
-    let hits = search::search(&s.graph, text, &types, &f, limit, s.cfg.settings.snippet_chars);
-    Ok(json!({"count": hits.len(), "hits": hits}))
+    let find = |types: &[String], limit| search::search(&s.graph, text, types, &f, limit, s.cfg.settings.snippet_chars);
+    let files = s.cfg.resources.as_ref().map(|r| &r.node_type).filter(|t| ty.is_none() && s.graph.of_type(t).next().is_some());
+    let Some(files) = files else {
+        let hits = find(&ty.map(|t| vec![t.to_string()]).unwrap_or_default(), limit);
+        return Ok(json!({"count": hits.len(), "hits": hits}));
+    };
+    // thousands of photos would hide the people and the wiki: they are only counted
+    let others: std::collections::BTreeSet<String> = s.graph.nodes.iter().map(|n| &n.ty).filter(|t| *t != files).cloned().collect();
+    let others: Vec<String> = others.into_iter().collect();
+    let hits = if others.is_empty() { Vec::new() } else { find(&others, limit) };
+    let mut v = json!({"count": hits.len(), "hits": hits});
+    let n = find(std::slice::from_ref(files), usize::MAX).len();
+    if n > 0 {
+        v["note"] = json!(format!("{n} registered file(s), e.g. photos, match too and are not in hits: resource_list with kind and text finds them"));
+    }
+    Ok(v)
 }
 
 pub fn related(ws: &Workspace, id: &str, ty: Option<&str>, relation: Option<&str>, depth: usize) -> Result<Value, LookupError> {

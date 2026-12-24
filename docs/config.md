@@ -826,9 +826,31 @@ names = { scene = "scenes" }
 | `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
 
 `resource_list` with `kind` and `where` or `pick` finds files of that kind, or some at random, as it does in a catalog. `where`
-takes `path`, `owner`, `id`, `description`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
+takes `path`, `owner`, `id`, `description`, `checked`, `checked_by`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
 that the fields do have. So the registry is the list of photos, and no script has to keep one. With `pick` and without
 `id` the files of those who left or rest are not drawn.
+
+**What a picture shows** is its `description`, so that an agent speaks of a picture without opening it each time. A text that is only the name of the file, a value of
+`fields`, the name of the owner, or the same unchecked text on several files is none. For each picture `resource_list` answers:
+
+| in the answer | meaning |
+|---|---|
+| `describe` | `none`: there is no description. `changed`: the file is not the one the description is of. A list compares the size, `pick` also reads the files it draws (20 MiB together). Left out when there is nothing to do. |
+| `checked`, `checked_by` | When and by whom the picture was looked at for its description. A kind's own `fields` of these names win. |
+| `description_sha` | Names this description, for `expect_sha`. |
+| `next` | What to do about those with `describe`; when the list goes on, it is in `next.describe`. It depends on whether something may be written here. |
+
+`resource_update` writes it, one picture at a time: `text` (all of it) or `add` (behind it, as a new line), and `checked = true` when the writer
+looked at the file. Once a description is checked, a change needs `expect_sha`, so nobody writes over what they did not read. Without `checked` the
+check stays as it was: that is for what the user says and no picture shows. The registry keeps every description there was; `history = true` tells the last 20 of each file (`descriptions`).
+
+`text` finds pictures: every word has to be in the description or a value of `fields`, as in `node_search`, also as a part of a word. `describe` takes
+only those with `none`, `changed` or `done` (a description of the file that is there). `matches` is their number; the answer has the first 10 unless
+`limit` says more. The descriptions are in the registry and come with git, so this works on a PC without the photos: they have `exists: false`.
+`node_search` names no registered files, only how many match, unless `type` asks for them.
+
+A catalog whose files are registered too has this under `registered`. When `resource_register` takes files from a catalog, it also takes `description`,
+`checked` (`YYYY-MM-DD`), `checked_by` and `checked_sha256` of an entry. The check only counts when the hash, if there is one, is that of the file. Files that are registered already stay as they are.
 
 **Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
 (`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog

@@ -12,7 +12,7 @@ use crate::store::{Snapshot, Workspace};
 use crate::txn;
 use crate::util::{self, nfc};
 use crate::write::{self, Opts};
-use crate::{accept, bundle, catalog};
+use crate::{accept, bundle, catalog, pictures};
 use serde_json::{Map, Value, json};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -131,13 +131,16 @@ pub(crate) fn register_event(
     owner: &Node,
     file: &File,
     description: &str,
-    fields: &Map<String, Value>,
+    (fields, checked): (&Map<String, Value>, Option<&Value>),
     id: &str,
     (date, recorded): (&str, &str),
 ) -> String {
     let mut ev = json!({"date": date, "recorded": recorded, "op": "register", "id": id, "owner": owner.id, "owner_type": owner.ty, "kind": kind.name, "path": file.rel, "sha256": file.hash, "bytes": file.bytes, "mime": write::mime(file.rel), "description": description, "mode": kind.mode});
     for (k, v) in fields {
         ev[k] = v.clone();
+    }
+    if let Some(c) = checked {
+        ev[pictures::CHECKED] = c.clone();
     }
     write::event_line(ev.as_object().unwrap())
 }
@@ -161,12 +164,18 @@ pub struct Change<'a> {
     pub fields: &'a Map<String, Value>,
     /// "active": use an archived file again.
     pub status: Option<&'a str>,
+    /// What is new, behind the description that is there.
+    pub add: Option<&'a str>,
+    /// The writer looked at the picture and the description is of what it shows.
+    pub checked: bool,
+    /// The description that the writer read ([`pictures::sha`]).
+    pub expect_sha: Option<&'a str>,
 }
 
 impl Default for Change<'_> {
     fn default() -> Self {
         static NONE: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
-        Change { ids: &[], description: None, replace_with: None, fields: &NONE, status: None }
+        Change { ids: &[], description: None, replace_with: None, fields: &NONE, status: None, add: None, checked: false, expect_sha: None }
     }
 }
 
@@ -233,6 +242,8 @@ struct Found {
     /// Type and id.
     owner: (String, String),
     fields: Map<String, Value>,
+    /// What the list says of this one.
+    about: Option<catalog::About>,
 }
 
 /// One that was read.
@@ -382,7 +393,7 @@ pub(crate) fn waiting(ws: &Workspace, s: &Snapshot, rc: &ResourcesConfig, photo:
 const WAITING_NAMED: usize = 12;
 
 /// A path of a list, as the registry writes it.
-fn relative(root: &Path, path: &str) -> Option<String> {
+pub(crate) fn relative(root: &Path, path: &str) -> Option<String> {
     let path = path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/");
     if !Path::new(&path).is_absolute() && !path.contains(':') {
         return Some(path.trim_start_matches("./").to_string());
@@ -406,7 +417,7 @@ fn find(ws: &Workspace, s: &Snapshot, kind: &ResourceKind, m: &Many, protected: 
         From::Files(pattern) => {
             let owner = owner.ok_or("give the owner as `id`")?;
             for rel in in_folder(ws, protected, pattern)? {
-                out.push(Found { rel, owner: owner.clone(), fields: m.fields.clone() });
+                out.push(Found { rel, owner: owner.clone(), fields: m.fields.clone(), about: None });
             }
         }
         From::Catalog(name) => {
@@ -434,7 +445,7 @@ fn find(ws: &Workspace, s: &Snapshot, kind: &ResourceKind, m: &Many, protected: 
                     skipped.add(why, &rel);
                     continue;
                 }
-                out.push(Found { rel, owner: of, fields });
+                out.push(Found { rel, owner: of, fields, about: e.about });
             }
         }
     }
@@ -467,7 +478,7 @@ type Hashes = HashMap<PathBuf, (u64, SystemTime, String)>;
 static KEPT: Mutex<Option<Hashes>> = Mutex::new(None);
 
 /// What [`read`] would say, when that is known.
-fn read_before(p: &Path) -> Option<(String, u64, SystemTime)> {
+pub(crate) fn read_before(p: &Path) -> Option<(String, u64, SystemTime)> {
     let (bytes, changed) = stamp(p).ok()?;
     let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     let (_, _, hash) = kept.as_ref()?.get(p).filter(|(b, c, _)| *b == bytes && *c == changed)?;
@@ -475,7 +486,7 @@ fn read_before(p: &Path) -> Option<(String, u64, SystemTime)> {
 }
 
 /// Hash, size and time of a file.
-fn read(p: &Path, max: u64) -> Result<(String, u64, SystemTime), String> {
+pub(crate) fn read(p: &Path, max: u64) -> Result<(String, u64, SystemTime), String> {
     let (_, changed) = stamp(p)?;
     // without the path: the same reason is counted once
     let (hash, n) = txn::sha256_file(p, max).map_err(|e| e.strip_prefix(&format!("{}: ", p.display())).map(String::from).unwrap_or(e))?;
@@ -628,7 +639,10 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
         let (ty, id) = &r.file.owner;
         let owner = &s.graph.nodes[s.graph.node(ty, id).ok_or_else(|| format!("{ty} {id} is not there any more"))?];
         let file = File { rel, hash: &r.hash, bytes: r.bytes };
-        let line = |id: &str, recorded: &str| register_event(kind, owner, &file, m.description, &r.file.fields, id, (&date, recorded));
+        let about = r.file.about.as_ref();
+        let checked = about.and_then(|a| a.checked(&r.hash, r.bytes));
+        let description = about.map_or(m.description, |a| &a.description);
+        let line = |id: &str, recorded: &str| register_event(kind, owner, &file, description, (&r.file.fields, checked.as_ref()), id, (&date, recorded));
         let id = format!("r-{}", util::ulid());
         lines.push(line(&id, &recorded));
         same.push(line("", ""));

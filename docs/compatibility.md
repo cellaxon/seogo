@@ -106,6 +106,12 @@ Added in 0.4.0, in development (0.3.1 refuses them):
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
 | `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
 
+Added in 0.4.1 (0.4.0 refuses them):
+
+| setting or argument | where | shared |
+|---|---|---|
+| `add`, `checked`, `expect_sha` in `resource_update`; `text`, `describe`, `history` in `resource_list` | MCP tool arguments | n/a |
+
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
 end with the error `server_refused` and nothing is written, and `seogo memory add` queues the entry
@@ -123,11 +129,17 @@ A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server
 answers `invalid_argument` (unknown field).
 
+### Going back from 0.4.1 to 0.4.0
+
+No setting to remove and nothing to convert. What 0.4.1 adds to the files is read over: `_checked` in the resource registry and
+`before_lf` in the audit log. 0.4.0 does not ask for `expect_sha`, so it writes over a checked description, and the check then stays on the new text.
+It also leaves registered files of a kind with `local_only = false` to `git add` again.
+
 ### Going back from 0.4.0 to 0.3.1
 
 The workspace files keep their formats. **0.3.1 reads nothing in a workspace whose `seogo.toml` has a setting that came
 after it:** `[files]`, `[[resources.catalogs]]`, `single`, `use`, `fields` and `owner_fields` of `[[resources.kinds]]`, `[persona]`, `list` of a field, `not_in_bundles` of a `sections` source, and of bundles `layout`,
-`people`, `max_basics`, `rules_from`, `lead_where`, `lead_from`, `keeper`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
+`people`, `max_basics`, `rules_from`, `lead_where`, `lead_from`, `keeper`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`; also the group `workspace` in `[[permissions.roles]]` and `workspace_keeper` in `confirm` of `[permissions]`. A folder made with `seogo init --preset personas` may have both. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
 `[accept]` nor `on_conflict` in `[hooks]`, then install 0.3.1 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
 is still installed**:
 
