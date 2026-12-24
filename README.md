@@ -130,24 +130,33 @@ From nothing to a first answer by a person of your team, with seogo 0.3.1 and th
 [Orca](https://github.com/stablyai/orca) runs the bots; seogo gives a bot its people and what they know.
 For other clients, see [Quick start](#quick-start).
 
-**1. Add a bot.** In Orca's sidebar, under **Bots**, select **+**, then **New bot** → **Start from scratch**.
-Name it `helper`, check the line that says where it runs, and select **Create**
+**1. Add a bot.** In Orca's sidebar, under **Bots**, select **+**, then **New bot**, and choose
+to start with an empty bot. Name it `helper`, check the line that says where it runs, and select **Create**
 ([Orca's guide](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx)).
-`orca bot list` in a terminal shows its name. You need not add the team's folder to Orca as a project:
-step 5 tells the bot where it is.
+You need not add the team's folder to Orca as a project: step 5 tells the bot where it is.
 
-**2. Install seogo.** Open a new terminal afterwards, so that it finds the command.
+Run the `orca` commands below in a terminal inside Orca. In another terminal the command may be missing, and on
+Linux it is called `orca-ide` there (`orca` can be the screen reader). `orca bot list` shows the name of the bot.
+
+**2. Install seogo.** Windows (PowerShell):
 
 ```powershell
-irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex              # Windows
+irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
 ```
 
-```sh
-curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh   # macOS / Linux
-```
+macOS / Linux:
 
 ```sh
-seogo --version                   # seogo 0.3.1 or newer
+curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
+```
+
+On macOS and Linux the installer may print a line that puts seogo on your `PATH`. Add that line to the settings file
+of your shell (`~/.zshrc` for zsh, the default on macOS; `~/.profile` or `~/.bashrc` for bash). The macOS build is not tested.
+
+Then open a new terminal, so that it finds the command. This must say 0.3.1 or newer:
+
+```sh
+seogo --version
 ```
 
 **3. Get a team and start its server.** These lines work in PowerShell and in sh:
@@ -156,26 +165,28 @@ seogo --version                   # seogo 0.3.1 or newer
 git clone --depth 1 --branch v0.3.1 https://github.com/cellaxon/seogo
 cp -r seogo/examples/team my-team
 cd my-team
-seogo check                       # "ok": true
-seogo serve --http                # leave this terminal open
+seogo check
+seogo serve --http
 ```
 
-In a second terminal, in `my-team`, `seogo status` says `"ok":true`. Later, `seogo service install` prints
+`seogo check` must say `"ok": true`. The last line is the server: leave this terminal open. In a second terminal, in `my-team`, `seogo status` says `"ok":true`. Later, `seogo service install` prints
 the command that starts the server at every login.
 
-**4. Give the bot the seogo tools.** In the second terminal. The address holds a secret token; this way
-you need not copy it:
+**4. Give the bot the seogo tools.** In a terminal inside Orca, in `my-team`. The address holds a secret token; this
+way you need not copy it. Windows (PowerShell):
 
 ```powershell
-orca bot tools add (seogo token) --name seogo --bot helper        # Windows (PowerShell)
+orca bot tools add (seogo token) --name seogo --bot helper
 ```
 
+macOS / Linux:
+
 ```sh
-orca bot tools add "$(seogo token)" --name seogo --bot helper     # macOS / Linux
+orca bot tools add "$(seogo token)" --name seogo --bot helper
 ```
 
 **5. Tell the bot to answer as your people.** Open `~/.orca/bots/helper/SOUL.md` in an editor and add this
-below its first paragraph. Replace `<folder>` with the full path of `my-team`, with `/` also on Windows.
+below its first paragraph. Replace `<folder>` with the full path of `my-team`, with `/` also on Windows. Leave `<id>` as it is.
 
 ```markdown
 ## Before every answer (seogo)
@@ -184,7 +195,7 @@ I am not a general assistant here. I answer as one of the people in `<folder>`, 
 
 1. **Prepare first.** If this chat does not hold the text of the room yet, my first step is the seogo tool `context_bundle` with name `session` and id `Build`. In a chat titled like another room, the id is that title.
 2. **Then speak.** The person my owner names answers, else the team lead. Every answer begins with that person's label from the text, like `**🦊 [Build/Lead] Ada Example**:`, in their voice and in my owner's language.
-3. **If the tool is missing or fails,** I say so and run `seogo --workspace "<folder>" bundle session --room Build --direct` instead.
+3. **If the tool is missing or fails,** I say so and run `seogo --workspace "<folder>" bundle session --room <id> --direct` instead, with the id from step 1.
 4. **To change people or rooms,** I edit the files in that folder with my own file tools, like the ones that are there; a new room also needs its number in `seogo.toml`. I do not use the `node_` tools and never ask for a token. I show the change and wait for a yes. Then I call `workspace_check` until it finds no errors.
 ```
 
@@ -201,8 +212,8 @@ begins with the name label of a person:
 
 **7. Go on by asking.** The bot shows what it will change and waits for your yes:
 
-- "Add Yuna, a designer, to the Build team. She is warm and asks one thing at a time."
-- "Make a Design room and move Yuna there as its lead."
+- "Add Sora, a designer, to the Build team. She is warm and asks one thing at a time."
+- "Make a Design room and move Sora there as its lead."
 
 A chat titled `Design` then belongs to that room. More: [seogo with Orca](docs/clients/orca.md) (write rights, daily
 commit), [all settings](docs/config.md), [your own folder](#quick-start) (step 5 of the quick start).

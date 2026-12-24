@@ -125,24 +125,33 @@ seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의
 [Orca](https://github.com/stablyai/orca)는 봇을 돌리고, seogo는 봇에게 인물과 그 인물이 아는 것을 줍니다.
 다른 클라이언트는 [빠른 시작](#빠른-시작)을 보세요.
 
-**1. 봇을 추가합니다.** Orca의 사이드바 **Bots**에서 **+**를 누르고 **새 봇** → 처음부터 만들기(**Start from
-scratch**)를 고릅니다. 이름은 `helper`로 하고, 어디에서 도는지 적힌 줄을 확인한 뒤 **생성**을 누릅니다
+**1. 봇을 추가합니다.** Orca의 사이드바 **Bots**에서 **+**를 누르고 **새 봇**을 고른 뒤, 빈 봇으로
+시작하는 것을 고릅니다. 이름은 `helper`로 하고, 어디에서 도는지 적힌 줄을 확인한 뒤 **생성**을 누릅니다
 ([Orca의 안내](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx), 영어).
-터미널에서 `orca bot list`를 실행하면 이름이 나옵니다. 팀 폴더를 Orca에 프로젝트로 추가하지 않아도 됩니다.
-폴더의 위치는 5번에서 봇에게 알려 줍니다.
+팀 폴더를 Orca에 프로젝트로 추가하지 않아도 됩니다. 폴더의 위치는 5번에서 봇에게 알려 줍니다.
 
-**2. seogo를 설치합니다.** 설치한 뒤 새 터미널을 열어야 명령을 찾습니다.
+아래의 `orca` 명령은 Orca 안의 터미널에서 실행합니다. 다른 터미널에는 이 명령이 없을 수 있고, Linux에서는
+이름이 `orca-ide`입니다(`orca`는 화면 낭독기일 수 있습니다). `orca bot list`를 실행하면 봇의 이름이 나옵니다.
+
+**2. seogo를 설치합니다.** Windows(PowerShell):
 
 ```powershell
-irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex              # Windows
+irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
 ```
 
-```sh
-curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh   # macOS / Linux
-```
+macOS / Linux:
 
 ```sh
-seogo --version                   # seogo 0.3.1 or newer
+curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
+```
+
+macOS와 Linux에서는 설치 프로그램이 `PATH`에 넣으라는 줄을 출력할 수 있습니다. 그 줄을 셸 설정 파일에
+넣습니다(macOS의 기본 셸인 zsh는 `~/.zshrc`, bash는 `~/.profile`이나 `~/.bashrc`). macOS용 파일은 시험하지 않았습니다.
+
+그다음 새 터미널을 열어야 명령을 찾습니다. 0.3.1 이상이 나와야 합니다.
+
+```sh
+seogo --version
 ```
 
 **3. 팀을 가져와 서버를 켭니다.** PowerShell과 sh에서 똑같이 됩니다.
@@ -151,26 +160,28 @@ seogo --version                   # seogo 0.3.1 or newer
 git clone --depth 1 --branch v0.3.1 https://github.com/cellaxon/seogo
 cp -r seogo/examples/team my-team
 cd my-team
-seogo check                       # "ok": true
-seogo serve --http                # leave this terminal open
+seogo check
+seogo serve --http
 ```
 
-이 터미널은 열어 둡니다. 터미널을 하나 더 열어 `my-team`에서 `seogo status`를 실행하면 `"ok":true`가 나옵니다.
+`seogo check`에서 `"ok": true`가 나와야 합니다. 마지막 줄이 서버이므로 이 터미널은 열어 둡니다. 터미널을 하나 더 열어 `my-team`에서 `seogo status`를 실행하면 `"ok":true`가 나옵니다.
 나중에 `seogo service install`을 실행하면 로그인할 때마다 서버를 켜는 명령을 출력합니다.
 
-**4. 봇에게 seogo 도구를 줍니다.** 둘째 터미널에서 합니다. 주소에 비밀 토큰이 들어 있는데, 이렇게 하면
-직접 복사하지 않아도 됩니다.
+**4. 봇에게 seogo 도구를 줍니다.** Orca 안의 터미널을 열고 `my-team`에서 합니다. 주소에 비밀 토큰이 들어 있는데,
+이렇게 하면 직접 복사하지 않아도 됩니다. Windows(PowerShell):
 
 ```powershell
-orca bot tools add (seogo token) --name seogo --bot helper        # Windows (PowerShell)
+orca bot tools add (seogo token) --name seogo --bot helper
 ```
 
+macOS / Linux:
+
 ```sh
-orca bot tools add "$(seogo token)" --name seogo --bot helper     # macOS / Linux
+orca bot tools add "$(seogo token)" --name seogo --bot helper
 ```
 
 **5. 봇에게 인물로 답하라고 알려 줍니다.** `~/.orca/bots/helper/SOUL.md`를 편집기로 열어 첫 문단 아래에 이 글을
-붙여 넣습니다. `<folder>`는 `my-team`의 전체 경로로 바꿉니다. Windows에서도 `/`로 적습니다.
+붙여 넣습니다. `<folder>`는 `my-team`의 전체 경로로 바꿉니다. Windows에서도 `/`로 적습니다. `<id>`는 그대로 둡니다.
 
 ```markdown
 ## 답하기 전에 (seogo)
@@ -179,7 +190,7 @@ orca bot tools add "$(seogo token)" --name seogo --bot helper     # macOS / Linu
 
 1. **준비가 먼저다.** 이 채팅에 방의 자료가 아직 없으면, 맨 처음 할 일은 seogo 도구 `context_bundle`을 name `session`, id `Build`로 부르는 것이다. 채팅 제목이 다른 방의 이름이면 그 이름을 id로 쓴다.
 2. **그다음에 말한다.** 주인이 부른 사람이 답하고, 부른 사람이 없으면 팀장이 답한다. 모든 답은 자료에 적힌 그 사람의 이름표로 시작한다. 예: `**🦊 [Build/Lead] Ada Example**:` 그 사람의 말투로, 주인이 쓰는 언어로 답한다.
-3. **도구가 없거나 실패하면** 그렇다고 알리고 `seogo --workspace "<folder>" bundle session --room Build --direct`를 대신 실행한다.
+3. **도구가 없거나 실패하면** 그렇다고 알리고 `seogo --workspace "<folder>" bundle session --room <id> --direct`를 대신 실행한다. `<id>`는 1번에서 정한 id다.
 4. **사람이나 방을 바꿀 때는** 그 폴더의 파일을 내 파일 도구로, 이미 있는 것과 같은 모양으로 고친다. 새 방은 `seogo.toml`에도 번호를 더한다. `node_` 도구는 쓰지 않고 토큰을 묻지 않는다. 바뀔 내용을 먼저 보여 주고 좋다는 답을 기다린다. 고친 뒤에는 오류가 없을 때까지 `workspace_check`를 부른다.
 ```
 
@@ -196,8 +207,8 @@ orca bot tools add "$(seogo token)" --name seogo --bot helper     # macOS / Linu
 
 **7. 이제 말로 부탁합니다.** 봇이 바꿀 내용을 보여 주고 좋다는 답을 기다립니다.
 
-- "Build 팀에 디자이너 유나를 추가해 줘. 다정하게 말하고, 한 번에 하나씩 묻는 사람이야."
-- "디자인 방을 새로 만들고 유나를 그 방 팀장으로 옮겨 줘."
+- "Build 팀에 디자이너 소라를 추가해 줘. 다정하게 말하고, 한 번에 하나씩 묻는 사람이야."
+- "Design 방을 새로 만들고 소라를 그 방 팀장으로 옮겨 줘."
 
 그러면 제목이 `Design`인 채팅은 그 방의 채팅이 됩니다. 더 자세한 것은 [Orca에서 seogo 쓰기](docs/clients/orca.md)(쓰기
 권한, 매일 커밋), [모든 설정](docs/config.md), [내 폴더에 쓰기](#빠른-시작)(빠른 시작의 5번)에 있습니다. 문서는 영어입니다.
