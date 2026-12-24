@@ -1062,6 +1062,11 @@ pub fn doctor(ws: &Workspace) -> Value {
     {
         items.push(item("persona basics", "info", w));
     }
+    if let Ok(s) = ws.snapshot()
+        && let Some((status, w)) = crate::persona::keeper_problem(&s.cfg, &s.graph)
+    {
+        items.push(item("keeper", status, w));
+    }
     if let Some(w) = crate::persona::guessed(&cfg) {
         items.push(item("persona", "info", w));
     }
