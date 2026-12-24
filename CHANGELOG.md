@@ -39,6 +39,7 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - Before going back to an older seogo run `seogo flush --stop`, settle the conflicts it names, and
   remove `[accept]` from the local config and `[files]`, `[[resources.catalogs]]` and the other new settings from `seogo.toml`: 0.3.1
   refuses them. All of them are in [compatibility.md](docs/compatibility.md#going-back-from-040-to-031).
+- `seogo migrate` and `seogo export` stop and name `seogo flush` while answered writes of either workspace are not in the files.
 - Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
   not change are no longer read again to find a duplicate.
 

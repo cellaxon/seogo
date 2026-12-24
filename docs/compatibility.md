@@ -126,8 +126,8 @@ answers `invalid_argument` (unknown field).
 ### Going back from 0.4.0 to 0.3.1
 
 The workspace files keep their formats. **0.3.1 reads nothing in a workspace whose `seogo.toml` has a setting that came
-after it:** `[files]`, `[[resources.catalogs]]`, `[persona]`, `list` of a field, `not_in_bundles` of a `sections` source, and of bundles `layout`,
-`people`, `max_basics`, `lead_where`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
+after it:** `[files]`, `[[resources.catalogs]]`, `single`, `use`, `fields` and `owner_fields` of `[[resources.kinds]]`, `[persona]`, `list` of a field, `not_in_bundles` of a `sections` source, and of bundles `layout`,
+`people`, `max_basics`, `rules_from`, `lead_where`, `lead_from`, `keeper`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
 `[accept]` nor `on_conflict` in `[hooks]`, then install 0.3.1 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
 is still installed**:
 
