@@ -643,6 +643,13 @@ docs = ["PROFILE.md"]
 - While nobody is chosen, or the person has left or is resting, the card names the one who leads the room (`lead_from`,
   `lead_where`). `seogo doctor` says so.
 - It gives no right to write: that is a matter of [roles](#permissions).
+- The tool `workspace_keeper` hands the job over. It changes only this value in `seogo.toml` and keeps comments and order; when it
+  cannot be sure of that, it writes nothing and says which line to change by hand. The new keeper must work now.
+  `seogo commit` takes this change also when `[commit] paths` does not list the file, so that the other PCs get it.
+- The tool needs a role with the group `workspace`, and is not listed when no role has it. In a workspace with
+  `[[permissions.rooms]]` it always needs the token of such a room, whatever `default_role` may do.
+- The keeper cannot be ended (`node_end`) before somebody else took over. `node_suspend` works, and its answer says that nobody
+  keeps the workspace then.
 
 ### `[memory]`
 
@@ -682,7 +689,7 @@ docs = ["PROFILE.md"]
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries (under a lock next to the file). A path inside the workspace is refused when the config loads, and a file that does not parse or holds a value that is not a token is never rewritten. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:
@@ -690,7 +697,7 @@ docs = ["PROFILE.md"]
 | key | type | default | meaning |
 |---|---|---|---|
 | `name` | string | required | Role name. |
-| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`. |
+| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`, `workspace` (only [`workspace_keeper`](#the-keeper)). |
 | `types` | array of strings | `[]` (all) | Node types this role may write with persona tools. |
 
 `[[permissions.rooms]]`:
@@ -890,7 +897,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. |
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
 | `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
 | `schedule` | table | none | Daily commit run by the HTTP server (below). |
 

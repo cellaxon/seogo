@@ -138,7 +138,7 @@ fn default_reader() -> String {
 #[serde(deny_unknown_fields)]
 pub struct RoleDef {
     pub name: String,
-    /// Tool groups: read, memory, persona, resource, wiki.
+    /// Tool groups: read, memory, persona, resource, wiki, workspace.
     pub groups: Vec<String>,
     /// Node types this role may write (persona tools). Empty = all writable types.
     #[serde(default)]

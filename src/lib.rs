@@ -22,6 +22,7 @@ mod held;
 pub mod idle;
 pub mod incident;
 pub mod inputs;
+pub mod keeper;
 pub mod local;
 pub mod memory;
 pub mod migrate;
