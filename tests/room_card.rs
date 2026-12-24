@@ -297,6 +297,13 @@ fn a_card_shows_only_people_who_work_now() {
     }
     let t = text(&fx1, "hall", &[], &[]).unwrap();
     assert!(card(&t).contains(&format!("{} people are in this room", now.len())) && card(&t).contains("lists everybody in this workspace"), "{t}");
+    // asked for by id, the texts of somebody who left are for reading
+    let left = "(0004; status: left). Their texts are only for reading: do not answer as them.";
+    let t = text(&fx1, "hall", &["0004"], &[]).unwrap();
+    assert!(t.contains("# Dee Park") && card(&t).contains(left) && card(&t).contains("not chosen yet"), "{t}");
+    let t = text(&fx1, "hall", &["0001", "0004"], &[]).unwrap();
+    let speakers = card(&t).lines().find(|l| l.starts_with("- Speakers: ")).unwrap();
+    assert!(speakers.contains("(0001), as asked for") && !speakers.contains("0004") && card(&t).contains(left), "{t}");
 }
 
 #[test]

@@ -565,9 +565,12 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         return Ok(CaseText { target: head, rest: body, card: None });
     }
     let mut notes: Vec<String> = Vec::new();
-    let left: Vec<String> = chosen.iter().filter(|i| !here.contains(i)).map(|i| format!("{} ({})", g.nodes[*i].label, g.nodes[*i].id)).collect();
+    // who left can be read about, but does not speak
+    let (speakers, left): (Vec<usize>, Vec<usize>) = chosen.iter().copied().partition(|i| here.contains(i));
     if !left.is_empty() {
-        notes.push(format!("Not active any more: {}.", left.join(", ")));
+        let who = |i: &usize| format!("{} ({}; status: {})", g.nodes[*i].label, g.nodes[*i].id, crate::persona::status(cfg, &g.nodes[*i]));
+        let list: Vec<String> = left.iter().map(who).collect();
+        notes.push(format!("Not active now: {}. Their texts are only for reading: do not answer as them.", list.join(", ")));
     }
     if chosen.is_empty() && docs.len() > case.docs.len() {
         notes.push(format!("Not included, because nobody is named in ids: {}.", docs[case.docs.len()..].join(", ")));
@@ -599,7 +602,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         body.text.push_str(&text);
         body.text.push('\n');
     }
-    let who = crate::persona::Speakers { case, here: &here, chosen: &chosen, named: !req.people.is_empty(), notes: &notes };
+    let who = crate::persona::Speakers { case, here: &here, chosen: &speakers, named: !req.people.is_empty(), notes: &notes };
     Ok(CaseText { target: head, rest: body, card: Some(crate::persona::card(cfg, g, req.name, target, &who)) })
 }
 
