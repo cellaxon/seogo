@@ -390,22 +390,27 @@ report from another agent. seogo tells it so without any setting, in two places:
 
 - a rule at the start of the server instructions, which names the bundle to prepare a room with;
 - `prepare` in the answers of `workspace_ping`, `workspace_check` and `workspace_types`, for an agent that calls these
-  first. `workspace_types` also names the `rooms`.
+  first. `workspace_types` also names the `rooms` (the first 50; `rooms_more` counts the others). Without a bundle that
+  has people there is nothing to call, and no `prepare`.
 
-The rule leaves out texts an agent writes to other agents, and agents that were given only a coding task.
+Both leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
+rules say comes first, e.g. that nobody speaks as a person there; then the workspace's `instructions`, then this rule.
 
 | key | type | default | meaning |
 |---|---|---|---|
 | `enabled` | bool | `true` | `false`: agents are told nothing about people. |
 | `types` | array of strings | `[]` | The node types that are people. Empty: the types that are members of a bundle **and** own memories. |
-| `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. |
+| `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. `prepare` stays as it is. |
 
 - Nothing is said while no person is active (for a type with an event log: `active_value`).
 - When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),
   `seogo doctor` asks for `types`, or for `enabled = false`.
+- When seogo found the types by itself, `seogo doctor` names them. Are they not people you want to hear from (staff records,
+  products with memories)? Set `enabled = false`.
 - `seogo init` writes `types` for a workspace of personas.
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
-  version ([compatibility.md](compatibility.md#mixed-versions)). Without the table nothing changes for them.
+  version ([compatibility.md](compatibility.md#mixed-versions)), and raise `min_seogo` with it. Without the table nothing
+  changes for them.
 
 ### `[memory]`
 
