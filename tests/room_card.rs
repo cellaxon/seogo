@@ -276,7 +276,7 @@ fn a_document_that_a_call_does_not_need_does_not_stop_it() {
     has(text(&fx, "room", &[], &["MEMORY.md"]), "Not included, because nobody is named in ids: MEMORY.md.");
     fx.write("people/0002-bora/NOTES.md", "\n");
     let fx = reopen(fx);
-    has(text(&fx, "room", &["0001"], &[]), "Keeps files plain.");
+    has(text(&fx, "room", &["0001"], &[]), "Voice: short and direct.");
     has(text(&fx, "lounge", &[], &[]), "# Room card");
     assert!(text(&fx, "lounge", &["0002"], &[]).unwrap_err().contains("NOTES.md missing or empty"));
 }
