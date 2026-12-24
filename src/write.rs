@@ -305,8 +305,11 @@ pub fn check_event_fields(ev: &EventsDef, w: &EventWrite, fields: &Map<String, V
                     if item.is_null() {
                         return Err(format!("field {k}: an item of a list cannot be null"));
                     }
-                    check_value(k, item, Some(s))?;
-                    if items[..i].contains(item) {
+                    if item.as_str().is_some_and(|x| x.trim().is_empty()) {
+                        return Err(format!("field {k}: item {} of the list is empty", i + 1));
+                    }
+                    check_value(k, item, Some(s)).map_err(|e| format!("{e} (item {} of the list)", i + 1))?;
+                    if items[..i].iter().any(|x| crate::filter::loose_eq(x, item)) {
                         return Err(format!("field {k} has {} twice", value_str(item)));
                     }
                 }
@@ -525,6 +528,7 @@ fn lifecycle_once(
     let (_, n) = existing(&s, id, ty)?;
     let t = type_def(cfg, &n.ty)?;
     let mut plan = Plan::default();
+    let mut lists = Map::new();
     match events_of(t) {
         Some(ev) => {
             let w = ev.write.as_ref().ok_or_else(|| format!("type {}: events.write is not configured", n.ty))?;
@@ -537,6 +541,7 @@ fn lifecycle_once(
                 _ => None,
             };
             check_event_fields(ev, w, &fields)?;
+            lists = list_changes(w, n, &fields);
             let mut changed = Map::new();
             for (k, v) in fields {
                 if k == "reason" || n.fields.get(&k) != Some(&v) {
@@ -562,6 +567,9 @@ fn lifecycle_once(
     }
     let mut r = finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], cfg.write.notices.get(&n.ty).cloned())?;
     r["target"] = bundle::target_json(n);
+    if !lists.is_empty() {
+        r["lists"] = Value::Object(lists);
+    }
     Ok(r)
 }
 
@@ -569,13 +577,43 @@ fn lifecycle_once(
 /// like a secret.
 fn no_secrets(cfg: &Config, fields: &Map<String, Value>, docs: &Map<String, Value>) -> Result<(), String> {
     for v in fields.values().chain(docs.values()) {
-        let text = match v {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-        crate::tools::refuse_secrets(&text, &cfg.settings)?;
+        // a pattern may look at the whole value, so each item is looked at by itself
+        let items = if let Value::Array(items) = v { items.as_slice() } else { std::slice::from_ref(v) };
+        for v in items {
+            let text = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            crate::tools::refuse_secrets(&text, &cfg.settings)?;
+        }
     }
     Ok(())
+}
+
+/// What a write changes in the lists of a node: a list is given whole, so one
+/// that was meant to add something may take something else away. `null` takes
+/// all of it away.
+fn list_changes(w: &EventWrite, n: &Node, fields: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (k, v) in fields {
+        let is_list = w.fields.get(k).is_some_and(|s| s.list);
+        let new: &[Value] = match v {
+            Value::Array(items) => items.as_slice(),
+            Value::Null if is_list => &[],
+            _ => continue,
+        };
+        let old = match n.fields.get(k) {
+            Some(Value::Array(a)) => a.clone(),
+            Some(Value::Null) | None => vec![],
+            Some(one) => vec![one.clone()],
+        };
+        if old == new {
+            continue;
+        }
+        let without = |a: &[Value], b: &[Value]| a.iter().filter(|x| !b.contains(x)).cloned().collect::<Vec<_>>();
+        out.insert(k.clone(), json!({"added": without(new, &old), "removed": without(&old, new), "before": old}));
+    }
+    out
 }
 
 pub fn node_update(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {

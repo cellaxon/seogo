@@ -335,9 +335,10 @@ fn a_list_field_is_checked_item_by_item() {
     set_config(&fx, "[[bundles]]", "[[relations]]\nkind = \"field\"\nname = \"visits\"\nfrom = \"person\"\nto = \"room\"\nfield = \"rooms\"\n\n[[bundles]]");
     for (bad, why) in [
         (json!("01"), "must be a list"),
-        (json!(["01", "x"]), "does not match"),
+        (json!(["01", "x"]), "(item 2 of the list)"),
         (json!(["01", "01"]), "twice"),
         (json!(["01", null]), "null"),
+        (json!(["01", " "]), "item 2 of the list is empty"),
         (json!([["01"]]), "string, number"),
         (json!([1]), "string"),
     ] {
@@ -355,13 +356,56 @@ fn a_list_field_is_checked_item_by_item() {
     assert_eq!(visits(), [true, true]);
     // the same list again writes nothing; another one replaces it
     assert_eq!(up(json!({"rooms": ["01", "02"]})).unwrap()["changed"], json!([]));
-    up(json!({"rooms": ["02"]})).unwrap();
+    // the answer says what goes, before it is written and after
+    let dry = write::Opts { dry_run: true, ..opts(&c, "node_update") };
+    let r = write::node_update(&fx.ws, "0003", None, obj(json!({"rooms": ["02", "03"]})), Map::new(), &dry).unwrap();
+    let want = json!({"rooms": {"added": ["03"], "removed": ["01"], "before": ["01", "02"]}});
+    assert_eq!(r["lists"], want, "{r}");
+    let r = up(json!({"rooms": ["02"], "name": "Cy"})).unwrap();
+    assert_eq!(r["lists"]["rooms"]["removed"], json!(["01"]), "{r}");
+    assert!(up(json!({"name": "Cy Young"})).unwrap().get("lists").is_none());
+    let v = seogo::tools::list_types(&fx.ws).unwrap();
+    let person = v["types"].as_array().unwrap().iter().find(|t| t["name"] == "person").unwrap();
+    assert_eq!(person["lists"], json!(["rooms"]), "{person}");
     assert_eq!(visits(), [false, true]);
+    // null takes all of them away, and says so too
+    let gone = json!({"rooms": {"added": [], "removed": ["02"], "before": ["02"]}});
+    let dry = write::Opts { dry_run: true, ..opts(&c, "node_update") };
+    let r = write::node_update(&fx.ws, "0003", None, obj(json!({"rooms": null})), Map::new(), &dry).unwrap();
+    assert_eq!(r["lists"], gone, "{r}");
+    let r = up(json!({"rooms": null})).unwrap();
+    assert_eq!(r["lists"], gone, "{r}");
+    assert_eq!(visits(), [false, false]);
+    assert!(up(json!({"rooms": []})).unwrap().get("lists").is_none(), "nothing was there");
+    // no list, no `lists`
+    assert!(up(json!({"name": null})).unwrap().get("lists").is_none());
+    up(json!({"name": "Cy Young", "rooms": ["02"]})).unwrap();
     up(json!({"rooms": []})).unwrap();
     assert_eq!(visits(), [false, false]);
     // a list has no place in the name of a folder
     set_config(&fx, "folder = \"{id}-{slug}\"", "folder = \"{id}-{rooms}\"");
     assert!(up(json!({"name": "X"})).unwrap_err().contains("folder"));
+}
+
+/// Items with commas and quotes, a log with CRLF, a field that held one name, and a secret in one item.
+#[test]
+fn list_items_are_kept_as_they_are() {
+    let fx = common::fixture();
+    let c = common::hr();
+    let required = "required = [\"team\", \"lead\", \"tag\", \"name\", \"slug\"]\n";
+    set_config(&fx, required, &format!("{required}fields = {{ likes = {{ list = true }} }}\n"));
+    set_config(&fx, "secret_patterns = [", "secret_patterns = ['^hidden$', ");
+    let old = "{\"date\": \"2026-01-03\", \"op\": \"change\", \"id\": \"0003\", \"likes\": \"tea\"}\n";
+    fx.write("people.jsonl", &(fx.read("people.jsonl") + old).replace("\r\n", "\n").replace('\n', "\r\n"));
+    let up = |likes: Value| write::node_update(&fx.ws, "0003", None, obj(json!({"likes": likes})), Map::new(), &opts(&c, "node_update"));
+    assert!(up(json!(["tea", "hidden"])).unwrap_err().contains("secret"));
+    let likes = json!(["tea", "salt, pepper", "the \"good\" kind"]);
+    let r = up(likes.clone()).unwrap();
+    assert_eq!(r["lists"]["likes"]["removed"], json!([]), "one name counts as a list of one: {r}");
+    let text = fx.read("people.jsonl");
+    assert!(text.ends_with("\r\n") && !text.replace("\r\n", "").contains('\n'), "{text:?}");
+    let v = seogo::tools::get(&fx.ws, "0003", None, &[], &[]).unwrap();
+    assert_eq!(v["fields"]["likes"], likes, "{v}");
 }
 
 // ------------------------------------------------------------------ protected paths and hashing

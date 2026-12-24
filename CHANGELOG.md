@@ -23,7 +23,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in
   `[types.sources.write.fields]`, e.g. the rooms of a person. Before, they took only single values, so somebody in two rooms
-  had to be written by hand. See [config.md](docs/config.md#typessources).
+  had to be written by hand. The answer says what a write adds to the list and takes from it. See [config.md](docs/config.md#typessources).
 
 ### A shorter tool list
 
