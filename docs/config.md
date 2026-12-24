@@ -1219,10 +1219,15 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   another folder that is still there, or when the file or a folder on the way is a link.
 - **What could not be looked at is not called done.** When the client does not answer, `--connect none` takes nothing back, says so
   and keeps the choice: run it again when the client is there. A command that lists something may take 5 seconds; after one that
-  took longer the client is not asked again in this run.
-- **The daily job** is noted with a checksum of its text, so seogo knows its own job again also in another version. The record says
-  what is so: when a job could not be made, changed or removed, the step is `failed` and the old choice stays noted. A job of the same
-  target for a folder that is not there any more (moved, renamed) is removed when nobody edited it.
+  took longer the client is not asked again in this run. An entry in a list without a field seogo needs is an error, not "another one", and tools count
+  as removed when the list does not show them any more. Tools with another address than this workspace has now stay, and the plan says so. One that is
+  gone from the client's list has no tools to remove, so it can be disconnected.
+- **The daily job** is noted with its id and a checksum of its text, so seogo knows its own job again after somebody gave it another name, and also in
+  another version. The record says what is so: after a change seogo reads the jobs again, and when one was not made, changed or removed, the step is
+  `failed` and the old choice stays noted. Without an id, every job for this folder is looked at (by the end of its name and the folder in its
+  text). When there are several, none is removed: the step is `failed` and names them.
+- **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
+  it, and the folder above is there. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
