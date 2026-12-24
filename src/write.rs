@@ -1509,7 +1509,7 @@ fn resource_json(ws: &Workspace, n: &Node, pictures: &pictures::Pictures, verify
         }
     }
     let abs = ws.root.join(n.get_str("path"));
-    v["absolute_path"] = json!(abs.to_string_lossy().replace('\\', "/"));
+    v["absolute_path"] = json!(util::slash_path(&abs));
     // the file of an answered write may not be there yet
     let waiting = ws.waiting().has(&n.get_str("path")).then(|| ws.read_file(&n.get_str("path")).ok().flatten());
     let here = waiting.as_ref().map_or_else(|| abs.is_file(), Option::is_some);

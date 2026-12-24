@@ -446,6 +446,16 @@ pub fn display_path(p: &Path) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
 }
 
+/// A path as answers have it: with `/`, and in the form every program opens
+/// (Windows itself writes long ones with `\\?\` before them).
+pub fn slash_path(p: &Path) -> String {
+    let s = display_path(p).replace('\\', "/");
+    match s.strip_prefix("UNC/") {
+        Some(share) if p.is_absolute() => format!("//{share}"),
+        _ => s,
+    }
+}
+
 /// Largest char boundary at or below `i` (str::floor_char_boundary, which
 /// needs a newer Rust than the MSRV).
 pub fn floor_boundary(s: &str, i: usize) -> usize {

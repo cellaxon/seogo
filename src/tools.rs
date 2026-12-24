@@ -182,7 +182,7 @@ fn presence(ws: &Workspace, s: &Snapshot, i: usize, v: &mut Value) {
         let path = ws.root.join(&rel);
         let here = ws.is_file(&rel);
         v["present"] = json!(here);
-        v["absolute_path"] = json!(crate::util::display_path(&path).replace('\\', "/"));
+        v["absolute_path"] = json!(crate::util::slash_path(&path));
         if !here {
             v["note"] = json!("missing on this PC");
         } else if ws.waiting().has(&rel) {

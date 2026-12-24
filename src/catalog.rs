@@ -205,7 +205,7 @@ fn shown(ws: &Workspace, c: &Catalog, waiting: &Waiting, e: &Entry) -> Value {
     let mut v = match inside(&ws.root, &path) {
         Some(p) => {
             let unsaved = unsaved(ws, waiting, &p);
-            let mut v = json!({"absolute_path": util::display_path(&p).replace('\\', "/"), "exists": unsaved.unwrap_or_else(|| p.is_file())});
+            let mut v = json!({"absolute_path": util::slash_path(&p), "exists": unsaved.unwrap_or_else(|| p.is_file())});
             if unsaved == Some(true) {
                 v["note"] = json!(crate::write::NOT_YET);
             }

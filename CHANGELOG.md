@@ -33,6 +33,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   looked for again, and the error (`unreadable`) says which file is missing and where it is named. Writes wait until it is put right.
 - A file that another program held while a server loaded the workspace kept every write refused after it was free again, until somebody changed
   a file. The server now tries again by itself, after 3 seconds and then less often.
+- `absolute_path` in `resource_list` and `resource_get` began with `//?/` on Windows, which not every program opens. All answers have the plain path now.
 - Two files (or folders) of one source whose names give the same id became one node, and one hid the other without a word. `seogo check`,
   `workspace_check`, `seogo doctor` and the answer of `node_get` now name both places. Several sources that make one node on purpose are not named.
 - `seogo commit` left out what seogo wrote into a file with both kinds of line end (LF and CRLF), every time again, although a person had committed
