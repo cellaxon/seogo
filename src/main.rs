@@ -699,7 +699,12 @@ fn run(cli: Cli) -> Result<i32, String> {
                         "show the plan to the person who owns this PC, then pass --plan with its code",
                     )?
                 });
-            let r = if go { seogo::setup::setup_with(&ws, true, recheck)? } else { plan };
+            let r = match plan["plan"].as_str() {
+                // on the terminal the person agreed to the plan that was shown, not to what the files say by now
+                Some(code) if go && !yes => seogo::setup::apply_plan(&ws, recheck, code)?,
+                _ if go => seogo::setup::setup_with(&ws, true, recheck)?,
+                _ => plan,
+            };
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
