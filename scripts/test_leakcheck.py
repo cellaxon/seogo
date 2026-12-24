@@ -87,6 +87,8 @@ class LeakcheckTest(unittest.TestCase):
         (self.root / "README.md").write_text(f"# seogo\n\n{switch}\n", encoding="utf-8")
         (self.root / "locales").mkdir()
         (self.root / "locales/ko.toml").write_text(f'title = "{ko}"\n', encoding="utf-8")
+        (self.root / "locales/init/ko").mkdir(parents=True)
+        (self.root / "locales/init/ko/RULES.md").write_text(f"# {ko}\n", encoding="utf-8")
         code, out = leakcheck(self.root)
         self.assertEqual(code, 0, out)
         # any other Hangul in README.md, or a near-copy of the switch line, is still found
@@ -97,9 +99,9 @@ class LeakcheckTest(unittest.TestCase):
             self.assertIn("README.md:2: non-fixture Hangul", out)
         (self.root / "README.md").write_text(f"{switch}\n", encoding="utf-8")
         # the exemptions are exact paths: no other *.ko.md file or language, no file of that name elsewhere
-        for rel in ("CHANGELOG.ko.md", "docs/README.ko.md", "locales/en.toml", "docs/ko.toml", "ko.toml"):
+        for rel in ("CHANGELOG.ko.md", "docs/README.ko.md", "locales/en.toml", "docs/ko.toml", "ko.toml", "locales/init/ko/OTHER.md", "locales/init/en/RULES.md"):
             p = self.root / rel
-            p.parent.mkdir(exist_ok=True)
+            p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(f"{ko}\n", encoding="utf-8")
             code, out = leakcheck(self.root)
             self.assertEqual(code, 1, out)
