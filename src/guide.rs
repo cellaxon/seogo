@@ -377,6 +377,15 @@ fn world(ws: &Workspace, l: &str) -> Result<String, String> {
 /// braces in a text of the guide are places to fill in.)
 const LOOK: &str = r#"node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])"#;
 
+/// The names of the people or rooms that are there, the first ones when there are many.
+fn here(cfg: &Config, g: &Graph, kind: &str) -> String {
+    const MOST: usize = 20;
+    let names: Vec<&str> = g.of_type(kind).filter(|(_, n)| persona::working(cfg, n)).map(|(_, n)| n.label.as_str()).collect();
+    let more = if names.len() > MOST { ", ..." } else { "" };
+    let first: Vec<&str> = names.into_iter().take(MOST).collect();
+    if first.is_empty() { String::new() } else { format!("{kind} {}{more}", first.join(", ")) }
+}
+
 /// The questions of the first conversation, and in which order the answers are
 /// written down. Where the tools may not write everything it says what is left.
 fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
@@ -393,7 +402,19 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     };
     let questions = say(l, &format!("interview.questions{kind}"), &[]);
     let steps = say(l, &format!("interview.steps{kind}"), &[("world", &world)]);
-    let values = [("limit", limit.as_str()), ("look", LOOK), ("questions", &questions), ("replace", &replace), ("steps", &steps), ("samples", &samples(l)?)];
+    let s = ws.snapshot()?;
+    let types = persona::people_types(&cfg).into_iter().chain(room_type(&cfg).map(|t| t.name.clone()));
+    let here = types.map(|t| here(&cfg, &s.graph, &t)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
+    let here = if here.is_empty() { "-".to_string() } else { here };
+    let values = [
+        ("limit", limit.as_str()),
+        ("here", &here),
+        ("look", LOOK),
+        ("questions", &questions),
+        ("replace", &replace),
+        ("steps", &steps),
+        ("samples", &samples(l)?),
+    ];
     Ok(say(l, "interview", &values))
 }
 

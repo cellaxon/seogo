@@ -82,7 +82,7 @@ Nothing is missing. Ask what the user wants to do.
 
 Set this folder up together with the user, in a conversation. Ask in your own voice: the text below is what to ask, not what to say.
 
-{limit}- Before the first question call `{look}` and look at the people and rooms that are there, and at the rule `personal`. An interview may have stopped halfway, or `seogo init` asked some of it: do not ask what is settled already, go on with the next question. Where a memory says what the world is, it is settled; suggest no other one.
+{limit}- Before the first question call `{look}` and look at the rule `personal`. Here already: {here}. An interview may have stopped halfway, or `seogo init` asked some of it: do not ask what is settled already, go on with the next question. People other than you who are here already are the answer to question 4, and rooms besides the first one to question 5: name them and never suggest them again. Where a memory says what the world is, it is settled; suggest no other one.
 - One question at a time, always with one suggestion, and say that it may be skipped. Six questions at most.
 - Write nothing before the yes to the summary, not even with `dry_run`; "write it down at once" of the rule about the world waits for it here. What is written later is only what the user said or chose.
 - "You decide": ask no more and fill what is left with your suggestions. This answer has only the summary and the question whether it is right. Leaving it to you is not yet a yes to writing: write in the next answer, after the user saw the summary and agreed.

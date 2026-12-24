@@ -198,6 +198,9 @@ fn the_topics_fit_a_new_folder() {
             }
         }
         assert!(guide(&ws, None, Some(lang)).unwrap().contains(&format!("{name} (0001)")));
+        // who is there already is named, so nobody is suggested a second time
+        let text = guide(&ws, Some("interview"), Some(lang)).unwrap();
+        assert!(text.split_once("; room ").is_some_and(|(before, _)| before.ends_with(&name)), "{lang}: {text}");
     }
 }
 
