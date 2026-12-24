@@ -14,8 +14,8 @@ fn a_name_is_a_call_only_when_that_is_certain() {
     std::fs::write(dir.path().join("seogo.toml"), include_str!("fixtures/speaker/seogo.toml")).unwrap();
     let ws = Workspace::open(dir.path(), None).unwrap();
     let s = ws.snapshot().unwrap();
-    let all: Vec<usize> = s.graph.of_type("person").map(|(i, _)| i).collect();
-    assert_eq!(all.len(), 12);
+    let all: Vec<usize> = s.graph.of_type("person").chain(s.graph.of_type("mate")).map(|(i, _)| i).collect();
+    assert_eq!(all.len(), 15);
     let ids = |list: &[usize]| {
         let mut v: Vec<&str> = list.iter().map(|i| s.graph.nodes[*i].id.as_str()).collect();
         v.sort();
@@ -64,6 +64,12 @@ fn ask(fx: &Fx, ids: &[&str], have: &[&str], message: Option<&str>, pick: Option
 fn card(t: &str) -> &str {
     let end = t[1..].find("\n# ").expect("a heading after the card");
     &t[..end + 1]
+}
+
+/// What a card calls the room: `room:<code>`.
+fn code(t: &str) -> String {
+    let at = t.find("have=[\"room:").unwrap_or_else(|| panic!("{t}")) + "have=[\"".len();
+    t[at..at + "room:".len() + 8].to_string()
 }
 
 /// Whose texts are in it.
@@ -116,6 +122,26 @@ fn without_a_name_it_is_random_then_the_leads_then_nobody() {
     assert!(texts(&c.text) == (true, true) && card(&c.text).contains("everyone in this room"), "{}", c.text);
 }
 
+/// No card says who is missing, so nobody may be.
+#[test]
+fn without_a_card_a_name_takes_nobody_away() {
+    let plain = fx("pick_random = 1");
+    let cfg = plain.read("seogo.toml").replacen("name = \"room\"\ntarget = \"room\"\n", "name = \"room\"\ntarget = \"room\"\nlayout = \"plain\"\n", 1);
+    let products = "\n[[types]]\nname = \"product\"\nlabel = \"{name}\"\naliases = [\"name\"]\n[[types.sources]]\nkind = \"inline\"\nrecords = [{ id = \"p1\", name = \"Website Redesign\" }, { id = \"p2\", name = \"Paper Shop\" }]\n[[bundles]]\nname = \"products\"\ntarget = \"room\"\n[[bundles.cases]]\nmembers_all = \"product\"\nitem_heading = \"# {name}\"\n";
+    plain.write("seogo.toml", &(cfg + products));
+    let plain = reopen(plain);
+    for (name, message) in [("room", "Ada Lovelace, how are you?"), ("products", "Website Redesign is late, what else is open?")] {
+        let req = bundle::Request { name, target: "01", ..Default::default() };
+        let all = tools::bundle_with(&plain.ws, &req).unwrap();
+        let c = tools::bundle_chosen(&plain.ws, &req, &Ask { message: Some(message), pick: None }).unwrap();
+        assert!(c.text == all && c.ids.is_none() && !all.contains("Room card"), "{}", c.text);
+        // asked for, it is done
+        let c = tools::bundle_chosen(&plain.ws, &req, &Ask { message: Some(message), pick: Some(1) }).unwrap();
+        assert!(c.ids.is_some_and(|i| i.len() == 1) && c.text.len() < all.len());
+    }
+    assert!(tools::bundle_with(&plain.ws, &bundle::Request { name: "products", target: "01", ..Default::default() }).unwrap().contains("# Paper Shop"));
+}
+
 #[test]
 fn pick_adds_people_at_random() {
     let fx = fx("");
@@ -134,18 +160,40 @@ fn pick_adds_people_at_random() {
 #[test]
 fn what_the_conversation_has_is_not_sent_again() {
     let fx = fx("");
-    let t = ask(&fx, &["0002"], &["room"], None, None).unwrap().text;
-    assert!(t.starts_with("# Room card: Dev\n") && texts(&t) == (false, true), "{t}");
+    let room = code(&ask(&fx, &[], &[], None, None).unwrap().text);
+    let t = ask(&fx, &["0002"], &[&room], None, None).unwrap().text;
+    assert!(t.starts_with("# Speaker card: Dev\n") && !t.contains("Room card") && texts(&t) == (false, true), "{t}");
     for gone in ["# Dev room", "# Rules", "# People", "room ready"] {
         assert!(!t.contains(gone), "{gone}: {t}");
     }
     assert!(card(&t).contains("Not sent again, because of have: this room's document"), "{t}");
-    let t = ask(&fx, &["0001", "0002"], &["room", "Ada Lovelace"], None, None).unwrap().text;
+    let t = ask(&fx, &["0001", "0002"], &[&room, "Ada Lovelace"], None, None).unwrap().text;
     assert!(texts(&t) == (false, true) && card(&t).contains("; the texts of ") && card(&t).contains("(0001)"), "{t}");
     // only what is left out is said
     let t = ask(&fx, &["0002"], &["0001"], None, None).unwrap().text;
     assert!(!t.contains("Not sent again") && t.contains("# Dev room"), "{t}");
     assert!(ask(&fx, &[], &["nobody"], None, None).is_err());
+    // the code is the same for every call, and the next one is written with it
+    assert_eq!(code(&t), room);
+    assert_eq!(code(&ask(&fx, &["0001"], &[&room], None, None).unwrap().text), room);
+    // another text, or none said: the room comes again, and the card says why
+    for old in ["room", "room:00000000"] {
+        let t = ask(&fx, &["0002"], &[old], None, None).unwrap().text;
+        assert!(t.starts_with("# Room card: Dev\n") && t.contains("# Dev room") && t.contains("# Rules") && card(&t).contains("only these count"), "{t}");
+    }
+    // a rule, a person or the room's document changes it, the texts of a person do not
+    for (file, from, to, same) in [
+        ("RULES.md", "Never change a face.", "Never change a hand.", false),
+        ("rooms/01-dev.md", "- Members: 2", "- Members: 2\n- New: yes", false),
+        ("people/0001-ada/NOTES.md", "", "More.\n", true),
+    ] {
+        let was = fx.read(file);
+        assert!(was.contains(from));
+        fx.write(file, &was.replacen(from, to, 1));
+        let now = Fx { ws: Workspace::open(fx.root(), None).unwrap(), ..common::fixture() };
+        assert_eq!(code(&ask(&now, &[], &[], None, None).unwrap().text) == room, same, "{file}");
+        fx.write(file, &was);
+    }
     // without a card nothing would say it
     let plain = common::fixture();
     plain.write(

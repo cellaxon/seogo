@@ -307,7 +307,7 @@ docs and memories.
 | `self_member` | bool | `false` | The target itself is a member. |
 | `member_where` | filter | none | Filter applied to members. |
 | `pick` | bool | `false` | Members must be named by the caller (`ids`; `--people` on the command line); otherwise only the target doc and `pick_docs` are returned. |
-| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode (e.g. a generated index). |
+| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode while nobody is named (e.g. a generated index); with a card `include` gets one at any time. |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
 | `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
 | `rule_type` | string | `"rule"` | Node type of `rules` and `rules_on_demand`. |
@@ -342,14 +342,16 @@ texts of a person come when that person is going to speak. The answer starts wit
 ```text
 # Room card: Dev
 
-- Speakers: not chosen yet; 2 people are in this room (node_get(type="person", fields=["status"]) lists everybody)
-- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"], have=["room"]), or for="<the whole message>" instead of ids ...
-- Answer as the speakers, by the rules below. Write each name label exactly in the form this room's document shows, bold included.
+- Speakers: not chosen yet; 2 people are in this room (node_related(id="01", type="room", relation="<-in_room", related_type="person") lists them)
+- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"], have=["room:1f2e3d4c"]), or for="<the whole message>" instead of ids ...
+- Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
 - If this text ends with a "truncated" note, read every remaining part before you answer.
+- Not for texts to other agents, nor for agents given only a coding task.
 ```
 
-Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and the files of
-`pick_docs`.
+Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
+files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
+active (for a type with an event log: `active_value`) are not in the card or the basics.
 
 - **Basics** are one line for each member: label, id and the fields of `[persona] basics`, cut at 300 bytes. Only for choosing who
   speaks. A field can be read from a document:
@@ -361,9 +363,11 @@ Then come the target's doc, the rules, the basics of the people, the texts of th
 - **A list inside the room's document** can be left out: put `<!-- seogo:omit begin -->` on the line before it and
   `<!-- seogo:omit end -->` on the line after it. The card says how much is missing and how to read it. The check of members against
   the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
-- **`pick_docs`**: a file over 8,000 bytes is left out; the card names it and how to get it (`include=["<file>"]`).
+- **`pick_docs`** come while nobody is named in `ids` or chosen for `for`, a file over 8,000 bytes not even then: the card names it.
+  `include=["<file>"]` gets one at any time.
+- **`require_docs`** looks at the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
 - `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
-  told to look for it, and so do the lines about what was left out.
+  told to look for it, and so do the lines about whom the card is not for and what was left out.
 - `layout = "plain"` gives the text of earlier versions.
 
 #### Who speaks
@@ -379,19 +383,25 @@ prepares the room and brings the texts of the person who answers. The first that
 
 Without `ids`, `for` and `pick` there are only basics.
 
-- **A name is a call only when that is certain**: a full name, `@name`, a name with a comma at the start of a sentence, or a greeting
-  before it. In Korean also a title or a calling ending. Anything else may be an ordinary word ("Will you check this?"); the card
-  then says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members share
-  is not looked at.
+- **A name is a call only when that is certain.** First come the people who are spoken to: `@name`, a name with a comma at the start
+  of a sentence, a greeting before it, in Korean also a calling ending. When there are none: the one person whose full name is in
+  the message, or whose name has a Korean title. Of several who are only spoken about none is certain. Anything else may be an
+  ordinary word ("Will you check this?"), also a piece of a label (`alias_split`: a team, a role) and a nickname; the card then
+  says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members or all of
+  them share is not looked at.
 - In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
   mention what the message is about.
 - An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
-- `have=["room"]` leaves out what the conversation has already: the room's document, the rules and the basics. `have=["0002"]` leaves
-  out the texts of that person. The card says what was left out. seogo remembers nothing: use it only while the card is still
-  in the conversation, and not after a summary.
+- `have=["room:<code>"]` leaves out what the conversation has already: the room's document, the rules and the basics. The card
+  writes the call with the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
+  they come again and the card says so. `have=["0002"]` leaves out the texts of that person; those have no code. A text without the
+  room starts with `# Speaker card`, not `# Room card`, so it does not pass for a prepared room. seogo remembers nothing: do not
+  use `have` after a summary.
+- **A bundle without a card** (`layout = "plain"`, or members who are not people) gives everybody's texts, whatever `for` says:
+  nothing would tell who is missing. It has no `have` either.
 - The message is not written to the call log, only its length.
 
-On the command line: `seogo bundle session 01 --for "<the whole message>"`, `--pick N`, `--have room`. These read the files directly,
+On the command line: `seogo bundle session 01 --for "<the whole message>"`, `--pick N`, `--have room:<code>`. These read the files directly,
 because an older server would not know them.
 
 #### What to write in the files of a person
@@ -496,7 +506,7 @@ report from another agent. seogo tells it so without any setting, in three place
   has people there is nothing to call, and no `prepare`;
 - the [card](#the-card-of-a-room) at the start of a bundle.
 
-The rule and `prepare` leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
+The rule, `prepare` and the card leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
 rules say comes first, e.g. that nobody speaks as a person there; then the workspace's `instructions`, then this rule.
 
 | key | type | default | meaning |

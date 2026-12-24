@@ -249,9 +249,9 @@ pub struct ContextBundleReq {
     /// This many members at random: besides `ids`, or when `for` calls nobody.
     #[serde(default)]
     pub pick: Option<usize>,
-    /// Leave out what you still see in this conversation: "room" (its document, the
-    /// rules, the lines about people) and ids of people. Only when its Room card is
-    /// there in full, not in a summary.
+    /// Leave out what you still see in this conversation: "room:<code>" from its Room
+    /// card (the room's document, the rules, the lines about people; they come again
+    /// when they changed) and ids of people. Not after a summary.
     #[serde(default)]
     pub have: Vec<String>,
     /// Optional extra docs to include.
@@ -1177,7 +1177,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Everything a room or session needs, as one text (call once per session instead of reading files). Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
+        description = "Everything a room or session needs, as one text instead of reading files: call it to prepare the room, and again with ids before you write as someone whose texts you do not have. Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn context_bundle(&self, Parameters(r): Parameters<ContextBundleReq>) -> Result<String, String> {

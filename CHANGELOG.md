@@ -61,7 +61,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `context_bundle` takes the message as `for`: the person it calls speaks, and their texts come with the room in one call. When it
   calls nobody, `pick_random` of the case picks somebody, else those of `lead_where` speak. A name that may be an ordinary word is
   only suggested in the card. `pick=N` takes N members at random.
-- `have=["room"]` and `have=["<person>"]` leave out what the conversation has already. The card says so.
+- `have=["room:<code>"]` and `have=["<person>"]` leave out what the conversation has already. The code is on the card; when the
+  room has changed since, it comes again.
 - The card says how to look up more about a speaker. `recent_memories` can be set for a case, with tags of memories that
   are always shown (`memories_always`) or only counted (`memories_on_demand`).
 - `warn_member_bytes`: `seogo check` and `seogo doctor` name the people whose texts are longer. The advice is one short file with what

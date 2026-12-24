@@ -23,3 +23,17 @@ records = [
   { id = "0011", name = "kit", team = "Crew" },
   { id = "0012", name = "서랑이", team = "Crew", nick = ["랑이", "Seorangi"] },
 ]
+
+# names inside a label that has a team and a role too, and nicknames that are words
+[[types]]
+name = "mate"
+label = "{tag}"
+aliases = ["name", "tag", "nick"]
+alias_split = '[\[\]/]'
+[[types.sources]]
+kind = "inline"
+records = [
+  { id = "0021", name = "문가온", tag = "[지원팀/팀장] 문가온", nick = ["고양이"] },
+  { id = "0022", name = "Cy Young", tag = "[Customer Support/Lead] Cy Young", nick = ["강아지"] },
+  { id = "0023", tag = "[Sales/Rep] Dee Park" },
+]

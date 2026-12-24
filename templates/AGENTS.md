@@ -43,7 +43,9 @@ the ways described below.
    call again as it says until nothing is left (`max_bytes=0` asks for
    everything at once).
 3. Before you write as somebody else, call `context_bundle` again with their
-   ids in `ids` and `have=["room"]` to get their documents and active memories.
+   ids in `ids` to get their documents and active memories. Copy the call from
+   the card when there is one: its `have` leaves out what you have already.
+   If `for` or `have` is refused (an older seogo), call without them.
 4. To look something up, use the seogo tools first (people, wiki and memory
    with their tools, other open folders with `file_find` and `file_read`).
    Use your own file tools for files you edit, folders that are not open and
