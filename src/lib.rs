@@ -26,6 +26,7 @@ pub mod memory;
 pub mod migrate;
 pub mod pending;
 pub mod perms;
+pub mod persona;
 pub mod priority;
 pub mod requests;
 pub mod runs;

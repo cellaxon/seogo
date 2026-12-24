@@ -1041,8 +1041,17 @@ pub fn doctor(ws: &Workspace) -> Value {
             for w in c["unlisted_rules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("unlisted rules", "warn", w));
             }
+            if let Some(w) = c["long_instructions"].as_str() {
+                items.push(item("instructions", "warn", w));
+            }
         }
         Err(e) => items.push(item("workspace", "error", e)),
+    }
+    if let Some(w) = crate::persona::undecided(&cfg) {
+        items.push(item("persona", "warn", w));
+    }
+    if let Some(w) = crate::persona::guessed(&cfg) {
+        items.push(item("persona", "info", w));
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
     items.push(watch_item(&cfg));

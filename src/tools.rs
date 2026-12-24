@@ -116,6 +116,15 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     if !catalogs.is_empty() {
         v["catalogs"] = json!(catalogs);
     }
+    if let Some(p) = crate::persona::prepare(&s.cfg, Some(&s.graph), None) {
+        v["prepare"] = json!(p);
+        let mut rooms = crate::persona::rooms(&s.cfg, &s.graph);
+        if rooms.len() > crate::persona::MAX_ROOMS {
+            v["rooms_more"] = json!(rooms.len() - crate::persona::MAX_ROOMS);
+            rooms.truncate(crate::persona::MAX_ROOMS);
+        }
+        v["rooms"] = json!(rooms);
+    }
     Ok(v)
 }
 
@@ -612,6 +621,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(unlisted.iter().cloned());
     warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(&ws.root, r)));
     warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
+    let long = crate::persona::long_instructions(&crate::server::instructions(&s.cfg, Some(g)));
+    warnings.extend(long.iter().cloned());
     let local = crate::local::path(&ws.root);
     if s.cfg.schema_version.is_none() {
         warnings.push(format!("add `schema_version = {}` at the top of the config", crate::config::SCHEMA_VERSION));
@@ -681,6 +692,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     if !large.is_empty() {
         out["large_bundles"] = json!(large);
+    }
+    if let Some(w) = long {
+        out["long_instructions"] = json!(w);
     }
     if !unlisted.is_empty() {
         out["unlisted_rules"] = json!(unlisted);

@@ -45,6 +45,23 @@ pub struct Config {
     pub commit: CommitConfig,
     #[serde(default)]
     pub hooks: HooksConfig,
+    #[serde(default)]
+    pub persona: PersonaConfig,
+}
+
+/// Workspaces with people: agents answer as one of them ([`crate::persona`]).
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PersonaConfig {
+    /// false: agents are not told to answer as people.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Node types that are people. Empty: the bundle members that own memories.
+    #[serde(default)]
+    pub types: Vec<String>,
+    /// Replaces the rule in the server instructions. `{bundles}` is filled in.
+    #[serde(default)]
+    pub rule: Option<String>,
 }
 
 /// `Default` for a table whose fields have serde defaults: the same values as
@@ -61,6 +78,7 @@ macro_rules! default_from_empty_table {
 default_from_empty_table!(Permissions);
 default_from_empty_table!(WriteConfig);
 default_from_empty_table!(ImportConfig);
+default_from_empty_table!(PersonaConfig);
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -1325,6 +1343,9 @@ impl Config {
                 || self.resources.as_ref().is_some_and(|r| r.node_type == n)
                 || self.wiki.as_ref().is_some_and(|w| w.node_type == n)
         };
+        if let Some(t) = self.persona.types.iter().find(|t| !names.contains(t.as_str())) {
+            return Err(format!("persona.types: unknown type {t}"));
+        }
         for r in &self.relations {
             let (f, t) = r.ends();
             if !known(f) || !known(t) {

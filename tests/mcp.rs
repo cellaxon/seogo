@@ -37,6 +37,7 @@ impl Stdio1 {
         let init = s.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}}));
         assert_eq!(init["result"]["serverInfo"]["name"], "seogo", "{init}");
         assert_eq!(init["result"]["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+        assert!(init["result"]["instructions"].as_str().unwrap().contains("seogo: context"), "{init}");
         s.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         s
     }
@@ -98,6 +99,12 @@ fn stdio_lists_tools_and_answers_reads() {
     let p = s.call("workspace_ping", json!({})).unwrap();
     assert_eq!(p["ok"], true, "{p}");
     assert_eq!(p["seogo"], env!("CARGO_PKG_VERSION"));
+    assert!(p["prepare"].as_str().unwrap().contains("context_bundle"), "{p}");
+    let v = s.call("workspace_check", json!({})).unwrap();
+    assert!(v["prepare"].as_str().unwrap().contains("context_bundle"), "{v}");
+    // also before the workspace is loaded: this process answers one call
+    let (_, out, _) = cli(&fx, &["call", "workspace_ping", "--direct"]);
+    assert!(out.contains("\"prepare\"") && out.contains("<this room's name>"), "{out}");
     // list_types shows wiki and resource types and built-in relations
     let lt = s.call("workspace_types", json!({})).unwrap();
     let types: Vec<&str> = lt["types"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
