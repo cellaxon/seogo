@@ -57,7 +57,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **`node_get` says how many files a node has** (`resources`: a number for each kind) and does not list their ids under
   `relations` any more: with 5,000 photos the answer had 200 KB. Change to make: where the ids are needed, call `resource_list`
   with `id`.
-- `resource_list` looks on the disk only for the files it shows.
+- `resource_list` looks on the disk only for the files it shows. With `pick` it draws from the files of those who are here now.
 - Nothing changes without the new settings, except the answer of `node_get`. Older versions read the registry as before, but
   refuse a `seogo.toml` with the new settings; see [config.md](docs/config.md#resources).
 

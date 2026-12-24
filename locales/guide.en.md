@@ -286,9 +286,9 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 - A real person: only pictures the user already has. Do not suggest making any.
 - Never help with a revealing picture of somebody who looks like a minor.
 
-**Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `source` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.
+**Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `{portrait_file}` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.
 
-**References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `source`, and in `text` what it shows.
+**References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `{reference_file}` = the file, and in `text` what it shows.
 
 **Extra photos**, all others. The files stay where they are.
 1. `resource_register` with `id`, `kind="{photo}"`, `path` = the person's folder, `dry_run=true`. Tell the number (`would_register`) and the `size`, and ask. The portrait and the references may be among them.
@@ -308,7 +308,7 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 
 A kind that already does one of these jobs keeps its name: give the one for portraits `single = true` instead of adding another. A list (`[[resources.catalogs]]`) with the same name needs another name first. Then call `workspace_check` and ask for this topic again.
 <!-- photos.git-apply -->
-the rule that keeps {n} files out is in `.seogo/setup.toml` already. What is left is that the user runs `seogo setup --apply` once in a terminal. Say it in one line and go on with the next step.
+the rule that keeps {n} files out is in `.seogo/setup.toml` already. What is left is that the user runs `seogo setup --apply` once in a terminal (`seogo setup` without anything only shows what it will do). `seogo commit` leaves the files out already. Say it in one line and go on with the next step.
 <!-- photos.portraits -->
 - Portrait: {value}
 <!-- photos.references -->

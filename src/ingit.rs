@@ -82,7 +82,7 @@ impl Wrong<'_> {
     fn waits(&self) -> Option<String> {
         (!self.waiting.is_empty()).then(|| {
             format!(
-                "{} file(s) with local_only = true have a rule in .seogo/setup.toml that is not in place yet: {}. The rule is enough, add no other; `seogo setup --apply` puts it in place (`seogo setup` shows before what it will do)",
+                "{} file(s) with local_only = true have a rule in .seogo/setup.toml that is not in place yet: {}. `seogo commit` leaves them out already, `git add` would not. The rule is enough, add no other; `seogo setup --apply` puts it in place (`seogo setup` without anything shows before what it will do)",
                 self.waiting.len(),
                 some(&self.waiting)
             )

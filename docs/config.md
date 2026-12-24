@@ -807,7 +807,8 @@ names = { scene = "scenes" }
 
 `resource_list` with `kind` and `where` or `pick` finds files of that kind, or some at random, as it does in a catalog. `where`
 takes `path`, `owner`, `id`, `description`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
-that the fields do have. So the registry is the list of photos, and no script has to keep one.
+that the fields do have. So the registry is the list of photos, and no script has to keep one. With `pick` and without
+`id` the files of those who left or rest are not drawn.
 
 **Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
 (`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog

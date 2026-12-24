@@ -383,6 +383,12 @@ fn picks_take_turns_and_only_what_is_here() {
     assert_eq!(seen.len(), 29, "none twice while others are left");
     std::fs::remove_dir_all(fx.root().join("media/ada")).unwrap();
     assert_eq!(names(&ask(&fx, json!({"kind": "photo", "pick": 5})).unwrap()), ["0.png"]);
+    // of somebody who left only when that person is asked for
+    let leave = json!({"date": "2026-02-01", "op": "leave", "id": "0002", "reason": "x"});
+    fx.write("people.jsonl", &format!("{}\n{leave}\n", fx.read("people.jsonl").trim_end()));
+    assert_eq!(ask(&fx, json!({"kind": "photo", "pick": 5, "where": {"path": "bora"}})).unwrap()["matches"], 0);
+    assert_eq!(names(&ask(&fx, json!({"kind": "photo", "id": "0002", "pick": 5})).unwrap()), ["0.png"]);
+    assert_eq!(ask(&fx, json!({"kind": "photo"})).unwrap()["count"], 31);
 }
 
 /// A person with thousands of photos has a short record.

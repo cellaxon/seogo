@@ -382,6 +382,11 @@ impl Pictures<'_> {
     }
 }
 
+/// The argument of `resource_register` that takes a file of this kind.
+fn argument(k: &ResourceKind) -> String {
+    if k.mode == "copy" { "source" } else { "path" }.into()
+}
+
 /// The pictures of people: what is there, by the registry and the folder, the
 /// one thing to do next, and how. What was skipped is not written down.
 fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
@@ -472,6 +477,8 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         ("portrait", portrait.name.clone()),
         ("reference", reference.name.clone()),
         ("photo", photo.name.clone()),
+        ("portrait_file", argument(portrait)),
+        ("reference_file", argument(reference)),
         ("git", git),
         ("lists", lists),
     ];
