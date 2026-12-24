@@ -6,6 +6,9 @@ use seogo::{tools, wiki};
 #[test]
 fn lint_finds_problems() {
     let fx = common::fixture();
+    // nothing links to gamma
+    let index = fx.read("wiki/index.md").replace("- [Gamma](pages/gamma.md)\n", "");
+    fx.write("wiki/index.md", &index);
     let v = wiki::lint_ws(&fx.ws, 50).unwrap();
     assert_eq!(v["pages"], 4);
     assert_eq!(v["broken_links"]["count"], 1, "{v}");
