@@ -41,6 +41,11 @@ fn room_case(c: String, lines: &str) -> String {
     c.replacen("footer = \"room ready\"\n", &format!("footer = \"room ready\"\n{lines}\n"), 1)
 }
 
+fn reopen(fx: Fx) -> Fx {
+    let ws = Workspace::open(fx.root(), None).unwrap();
+    Fx { ws, ..fx }
+}
+
 /// A `RULES.md` that is longer than a file of `pick_docs` may be.
 fn long_rules(fx: Fx) -> Fx {
     fx.write("RULES.md", &format!("{}\n{}", include_str!("fixtures/RULES.md"), "More of it.\n".repeat(1000)));
@@ -119,7 +124,12 @@ fn a_large_room_shows_who_leads() {
     assert!(people.contains("of 2 people") && people.contains("(0001)") && !people.contains("(0002)"), "{t}");
     // nobody leads: only how many there are and how to look
     let t = text(&fx(|c| room_case(c, "max_basics = 1")), "room", &[], &[]).unwrap();
-    assert!(!t.contains("# People") && card(&t).contains("2 people") && card(&t).contains("node_get(type=\"person\""), "{t}");
+    assert!(
+        !t.contains("# People")
+            && card(&t).contains("2 people")
+            && card(&t).contains("node_related(id=\"01\", type=\"room\", relation=\"<-in_room\", related_type=\"person\") lists them"),
+        "{t}"
+    );
 }
 
 #[test]
@@ -183,6 +193,11 @@ fn a_long_list_is_left_out_and_named() {
     let c = card(&t);
     assert!(c.contains("RULES.md (") && c.contains("include=[\"RULES.md\"]"), "{c}");
     assert!(!t.contains("Never change a face."), "{t}");
+    // with somebody named there is nothing to choose from
+    let t = text(&long, "lounge", &["0001"], &[]).unwrap();
+    assert!(!t.contains("RULES.md"), "{t}");
+    let t = text(&fx(|c| c), "lounge", &["0001"], &[]).unwrap();
+    assert!(t.contains("# People") && !t.contains("# RULES.md"), "{t}");
     // on request, also next to a person
     assert!(text(&long, "lounge", &[], &["RULES.md"]).unwrap().contains("Never change a face."));
     let t = text(&long, "lounge", &["0001"], &["RULES.md"]).unwrap();
@@ -194,8 +209,9 @@ fn a_long_list_is_left_out_and_named() {
 #[test]
 fn the_workspace_writes_its_own_card() {
     let fx = long_rules(fx(|c| c + "\n[persona]\ncard = \"Room {room}. Who: {speakers}. Then {next}\"\n"));
-    let t = text(&fx, "lounge", &["0001"], &[]).unwrap();
+    let t = text(&fx, "lounge", &[], &[]).unwrap();
     assert!(t.starts_with("# Room card: Dev\n\nRoom Dev. Who: ") && !card(&t).contains("name label"), "{t}");
+    assert!(card(&t).contains("nor for agents given only a coding task."), "{t}");
     // what is missing is said all the same
     assert!(card(&t).contains("include=[\"RULES.md\"]"), "{t}");
 }
@@ -222,6 +238,7 @@ fn wrong_settings_are_refused() {
     for (from, to, want) in [
         ("[[bundles]]\n", "[[bundles]]\nlayout = \"cards\"\n", "layout must be card or plain"),
         ("people = \"full\"\n", "people = \"all\"\n", "people must be basic or full"),
+        ("people = \"full\"\n", "lead_where = { field = \"lead\", like = 1 }\n", "bundle room: lead_where: "),
     ] {
         let fx = common::fixture();
         fx.write("seogo.toml", &fx.read("seogo.toml").replacen(from, to, 1));
@@ -243,4 +260,48 @@ fn a_missing_document_is_found_while_nobody_is_named() {
     let fx = Fx { ws: Workspace::open(fx.root(), None).unwrap(), ..fx };
     assert!(text(&fx, "room", &[], &[]).unwrap_err().contains("NOTES.md missing or empty"));
     assert_eq!(tools::check(&fx.ws).unwrap()["ok"], false);
+}
+
+/// Only what a call shows can fail it.
+#[test]
+fn a_document_that_a_call_does_not_need_does_not_stop_it() {
+    let has = |t: Result<String, String>, s: &str| assert!(t.as_ref().is_ok_and(|t| t.contains(s)), "{s}: {t:?}");
+    let fx = fx(|c| c.replacen("pick = true\n", "pick = true\nrequire_docs = true\n", 1));
+    fx.write("people/0001-ada/MEMORY.md", "Only Ada has this.\n");
+    let _ = std::fs::remove_file(fx.root().join("people/0002-bora/MEMORY.md"));
+    let fx = reopen(fx);
+    has(text(&fx, "room", &["0001"], &["MEMORY.md"]), "Only Ada has this.");
+    assert!(text(&fx, "room", &["0002"], &["MEMORY.md"]).unwrap_err().contains("MEMORY.md missing or empty"));
+    // without a name it is not included, and the card says so
+    has(text(&fx, "room", &[], &["MEMORY.md"]), "Not included, because nobody is named in ids: MEMORY.md.");
+    fx.write("people/0002-bora/NOTES.md", "\n");
+    let fx = reopen(fx);
+    has(text(&fx, "room", &["0001"], &[]), "Keeps files plain.");
+    has(text(&fx, "lounge", &[], &[]), "# Room card");
+    assert!(text(&fx, "lounge", &["0002"], &[]).unwrap_err().contains("NOTES.md missing or empty"));
+}
+
+#[test]
+fn a_card_shows_only_people_who_work_now() {
+    // "hall" has every person as a member, also those who left
+    let hall = |more: &str| {
+        let hall = format!("\n[[bundles]]\nname = \"hall\"\ntarget = \"room\"\n[[bundles.cases]]\nmembers_all = \"person\"\ndocs = [\"PROFILE.md\"]\n{more}\n");
+        fx(|c| c + &hall)
+    };
+    let fx1 = hall("");
+    let s = fx1.ws.snapshot().unwrap();
+    let (now, gone): (Vec<_>, Vec<_>) = s.graph.of_type("person").map(|(_, n)| n).partition(|n| n.get_str("status") == "active");
+    assert!(!now.is_empty() && !gone.is_empty());
+    for t in [text(&fx1, "hall", &[], &[]).unwrap(), text(&hall("people = \"full\""), "hall", &[], &[]).unwrap()] {
+        assert!(now.iter().all(|n| t.contains(&format!("({})", n.id))) && !gone.iter().any(|n| t.contains(&format!("({})", n.id))), "{t}");
+    }
+    let t = text(&fx1, "hall", &[], &[]).unwrap();
+    assert!(card(&t).contains(&format!("{} people are in this room", now.len())) && card(&t).contains("lists everybody in this workspace"), "{t}");
+}
+
+#[test]
+fn a_bundle_that_shows_a_person_is_no_room() {
+    let fx = fx(|c| c + "\n[[bundles]]\nname = \"person\"\ntarget = \"person\"\n[[bundles.cases]]\nself_member = true\ndocs = [\"PROFILE.md\"]\n");
+    let t = tools::bundle(&fx.ws, "person", "0001", &[], &[]).unwrap();
+    assert!(t.contains("Voice: short and direct.") && !t.contains("Room card"), "{t}");
 }

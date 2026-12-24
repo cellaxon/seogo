@@ -476,8 +476,10 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     }
     let card = crate::persona::has_card(cfg, g, asked, &all);
     let types: Vec<String> = all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    // a card is about the people who work now; the checks above see every member
+    let here: Vec<usize> = all.iter().copied().filter(|i| !card || crate::persona::working(cfg, &g.nodes[*i])).collect();
     // with one member there is nobody to choose
-    let everyone = card && (case.people.as_deref() == Some("full") || all.len() == 1);
+    let everyone = card && (case.people.as_deref() == Some("full") || here.len() == 1);
     let chosen: Vec<usize> = if req.people.is_empty() && !everyone {
         if case.pick && !card {
             let mut head = Rendered::default();
@@ -497,7 +499,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         }
         if card || case.pick { Vec::new() } else { all.clone() }
     } else if req.people.is_empty() {
-        all.clone()
+        here.clone()
     } else {
         let mut v = Vec::new();
         for p in req.people {
@@ -528,8 +530,8 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         }
     }
     let mut body = Rendered::default();
-    if card && chosen.len() < all.len() {
-        let text = crate::persona::people(cfg, g, case, &all)?;
+    if card && here.iter().any(|i| !chosen.contains(i)) {
+        let text = crate::persona::people(cfg, g, case, &here)?;
         if !text.is_empty() {
             body.block(Part::People, "", None, &text);
         }
@@ -540,9 +542,9 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     if !card || !chosen.is_empty() {
         member_texts(cfg, g, case, req, &docs, &chosen, &mut body)?;
     }
-    if card && case.require_docs && chosen.len() < all.len() {
+    if card && case.require_docs && req.people.is_empty() && !case.pick && chosen.len() < all.len() {
         // a missing doc fails the room, also while its person is only a line
-        member_texts(cfg, g, case, req, &docs, &all, &mut Rendered::default())?;
+        member_texts(cfg, g, case, req, &case.docs, &all, &mut Rendered::default())?;
     }
     if !card || !body.text.is_empty() {
         body.end_line();
@@ -563,6 +565,13 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         return Ok(CaseText { target: head, rest: body, card: None });
     }
     let mut notes: Vec<String> = Vec::new();
+    let left: Vec<String> = chosen.iter().filter(|i| !here.contains(i)).map(|i| format!("{} ({})", g.nodes[*i].label, g.nodes[*i].id)).collect();
+    if !left.is_empty() {
+        notes.push(format!("Not active any more: {}.", left.join(", ")));
+    }
+    if chosen.is_empty() && docs.len() > case.docs.len() {
+        notes.push(format!("Not included, because nobody is named in ids: {}.", docs[case.docs.len()..].join(", ")));
+    }
     let quoted = |s: &str| serde_json::Value::from(s).to_string();
     let (text, omitted) = without_omitted(&target_text);
     if omitted > 0 {
@@ -571,10 +580,14 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     }
     head.text = text;
     head.text.push('\n');
-    // often a list of everyone: last, and only when it is short
+    // often a list of everyone: last, only to choose from, and only when it is short
     for p in &case.pick_docs {
+        let asked = req.include.contains(p);
+        if !asked && !(case.pick && req.people.is_empty()) {
+            continue;
+        }
         let text = pick_doc(g, p);
-        if text.len() > MAX_PICK_DOC && !req.include.contains(p) {
+        if text.len() > MAX_PICK_DOC && !asked {
             notes.push(format!("Left out because it is long: {p} ({} bytes). To read it, add include=[{}].", text.len(), quoted(p)));
             continue;
         }
@@ -586,7 +599,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         body.text.push_str(&text);
         body.text.push('\n');
     }
-    let who = crate::persona::Speakers { all: &all, chosen: &chosen, named: !req.people.is_empty(), notes: &notes };
+    let who = crate::persona::Speakers { case, here: &here, chosen: &chosen, named: !req.people.is_empty(), notes: &notes };
     Ok(CaseText { target: head, rest: body, card: Some(crate::persona::card(cfg, g, req.name, target, &who)) })
 }
 

@@ -124,8 +124,8 @@ agents fetch exactly the context they need in one call. The files stay the sourc
 ## What it does
 
 - **Context bundles** — one tool call returns everything a session needs: the rules of a room,
-  its active members, their persona docs and recent memories, read from the files as they are
-  now. If files that must agree do not (a room's member table and the roster), the bundle is
+  who its active members are, and the persona docs and recent memories of those who speak, read
+  from the files as they are now. If files that must agree do not (a room's member table and the roster), the bundle is
   refused instead of served.
 - **Multi-persona management** — personas with identity, voice, memory, groups, relations,
   resources and lifecycle states (active, dormant, left; who left can return); roster changes as an

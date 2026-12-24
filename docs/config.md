@@ -306,7 +306,7 @@ docs and memories.
 | `self_member` | bool | `false` | The target itself is a member. |
 | `member_where` | filter | none | Filter applied to members. |
 | `pick` | bool | `false` | Members must be named by the caller (`ids`; `--people` on the command line); otherwise only the target doc and `pick_docs` are returned. |
-| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode (e.g. a generated index). |
+| `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode while nobody is named (e.g. a generated index); with a card `include` gets one at any time. |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
 | `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
 | `rule_type` | string | `"rule"` | Node type of `rules` and `rules_on_demand`. |
@@ -337,14 +337,16 @@ texts of a person come when that person is going to speak. The answer starts wit
 ```text
 # Room card: Dev
 
-- Speakers: not chosen yet; 2 people are in this room (node_get(type="person", fields=["status"]) lists everybody)
+- Speakers: not chosen yet; 2 people are in this room (node_related(id="01", type="room", relation="<-in_room", related_type="person") lists them)
 - Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"]). ...
-- Answer as the speakers, by the rules below. Write each name label exactly in the form this room's document shows, bold included.
+- Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
 - If this text ends with a "truncated" note, read every remaining part before you answer.
+- Not for texts to other agents, nor for agents given only a coding task.
 ```
 
-Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and the files of
-`pick_docs`.
+Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
+files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
+active (for a type with an event log: `active_value`) are not in the card or the basics.
 
 - **Basics** are one line for each member: label, id and the fields of `[persona] basics`, cut at 300 bytes. Only for choosing who
   speaks. A field can be read from a document:
@@ -356,9 +358,11 @@ Then come the target's doc, the rules, the basics of the people, the texts of th
 - **A list inside the room's document** can be left out: put `<!-- seogo:omit begin -->` on the line before it and
   `<!-- seogo:omit end -->` on the line after it. The card says how much is missing and how to read it. The check of members against
   the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
-- **`pick_docs`**: a file over 8,000 bytes is left out; the card names it and how to get it (`include=["<file>"]`).
+- **`pick_docs`** come while nobody is named in `ids`, a file over 8,000 bytes not even then: the card names it.
+  `include=["<file>"]` gets one at any time.
+- **`require_docs`** looks at the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
 - `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
-  told to look for it, and so do the lines about what was left out.
+  told to look for it, and so do the lines about whom the card is not for and what was left out.
 - `layout = "plain"` gives the text of earlier versions.
 
 #### Bundle sizes
@@ -432,7 +436,7 @@ report from another agent. seogo tells it so without any setting, in three place
   has people there is nothing to call, and no `prepare`;
 - the [card](#the-card-of-a-room) at the start of a bundle.
 
-The rule and `prepare` leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
+The rule, `prepare` and the card leave out texts an agent writes to other agents, and agents that were given only a coding task. What a room's own
 rules say comes first, e.g. that nobody speaks as a person there; then the workspace's `instructions`, then this rule.
 
 | key | type | default | meaning |

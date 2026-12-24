@@ -1387,6 +1387,8 @@ impl Config {
                 return Err(format!("bundle {}: people must be basic or full, got {p}", b.name));
             }
             for c in &b.cases {
+                // read only when the room is large: a mistake would show up late
+                crate::filter::Filter::parse(c.lead_where.as_ref()).map_err(|e| format!("bundle {}: lead_where: {e}", b.name))?;
                 for (key, full, named) in [("rules", &c.rules, &c.rules_on_demand), ("docs", &c.docs, &c.docs_on_demand)] {
                     if let Some(x) = named.iter().find(|x| full.contains(&x.name)) {
                         return Err(format!("bundle {}: {:?} is in both {key} and {key}_on_demand", b.name, x.name));
