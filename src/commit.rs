@@ -21,6 +21,8 @@ pub(crate) struct Committed {
     /// Paths whose real index entry was left alone because someone staged
     /// something for them while the commit was built.
     pub index_kept: Vec<String>,
+    /// Why the index of the commit was not made from the person's ([`IndexFrom::Head`]).
+    pub index_from_head: Option<String>,
     /// Why the commit must not be pushed: a hook put more in it ([`crate::held`]).
     pub held: Option<String>,
 }
@@ -49,9 +51,13 @@ impl OwnIndex {
     /// Remove it after its last git command, unless that may still run.
     fn done<T>(self, last: &Result<T, String>) {
         if !matches!(last, Err(e) if e.contains(child::STILL_RUNS)) {
-            let _ = std::fs::remove_file(&self.0);
-            let _ = std::fs::remove_file(self.0.with_extension("lock"));
+            self.remove();
         }
+    }
+
+    fn remove(&self) {
+        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(self.0.with_extension("lock"));
     }
 }
 
@@ -122,10 +128,11 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     for (p, _) in left_indexes(&local).into_iter().filter(|(_, age)| *age > OWN_INDEX_KEPT) {
         let _ = std::fs::remove_file(p);
     }
+    let full: std::collections::HashSet<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
     let index = OwnIndex::new(&local);
     let env = [("GIT_INDEX_FILE", index.0.as_path())];
-    let result = (|| {
-        git_env(root, &["read-tree", &old_head], &env)?;
+    let build = |from: IndexFrom| -> Result<String, String> {
+        fill_own_index(root, &prefix, &old_head, &paths, &index, &env, from)?;
         txn::fault::run("commit_before_add");
         for b in batches(&paths) {
             git_env(root, &[&["add", "-A", "--"], b.as_slice()].concat(), &env)?;
@@ -144,19 +151,33 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         if let Some(extra) = added.keys().find(|k| !wanted.contains(k.as_str())) {
             return Err(format!("{extra} appeared while the commit was built; nothing committed"));
         }
-        let full: std::collections::HashSet<String> = paths.iter().map(|p| format!("{prefix}{p}")).collect();
-        let raw = git_run(root, &["diff-index", "--cached", "--no-renames", "--name-only", "-z", &old_head], &env)?;
+        // the tree seogo's commit gets: what is in it, and how that commit is found afterwards
+        let tree = git_env(root, &["write-tree"], &env)?;
+        let raw = git_run(root, &["diff-tree", "-r", "--no-renames", "--name-only", "-z", &old_head, &tree], &[])?;
         if let Some(extra) = String::from_utf8_lossy(&raw).split('\0').find(|s| !s.is_empty() && !full.contains(*s)) {
             return Err(format!("{extra} (repository path) appeared while the commit was built; nothing committed"));
         }
+        Ok(tree)
+    };
+    let mut index_from_head = None;
+    let result = (|| {
+        // what a copy of the person's index brings along may be more than seogo
+        // knows of. When anything is wrong with it, HEAD alone decides
+        let tree = match build(IndexFrom::Copy) {
+            Err(e) if !e.contains(child::STOPPED) => {
+                index.remove();
+                let tree = build(IndexFrom::Head)?;
+                index_from_head = Some(e.trim_end_matches("; nothing committed").to_string());
+                tree
+            }
+            built => built?,
+        };
         if git(root, &["rev-parse", "HEAD"])? != old_head {
             return Err("HEAD moved while the commit was built (another commit); nothing committed".into());
         }
-        // the tree seogo's commit gets: how that commit is found afterwards
-        let tree = git_env(root, &["write-tree"], &env)?;
         txn::fault::run("commit_before_commit");
         // the message goes on standard input: no file is written
-        let action = held::begin(root, &old_head, msg, full.into_iter().collect())?;
+        let action = held::begin(root, &old_head, msg, full.iter().cloned().collect())?;
         let env = [env[0], ("GIT_REFLOG_ACTION", Path::new(&action))];
         txn::fault::run("commit_noted");
         not_busy(root).and_then(|()| git_input(root, &["commit", "-q", "-F", "-"], &env, Some(msg.as_bytes()))).map_err(|e| {
@@ -176,7 +197,7 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     })();
     index.done(&result);
     let ours = result?;
-    crate::runs::made(&ours, files.len());
+    crate::runs::made(&ours, files.len(), index_from_head.as_deref());
     let old_tree = tree_blobs(root, &old_head, &paths)?;
     let new_tree = tree_blobs(root, &ours, &paths)?;
     let index_kept = reset_index_locked(root, &local, &paths, |p, now| {
@@ -187,7 +208,50 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     // While it is not known what the commit holds, it stays and is looked at before a push
     let what = held::finish(root, &ours).map_err(|e| format!("commit {ours} was made, but not checked: {e}"))?;
     let held = (!what.is_empty()).then(|| held::advice(&ours, &what));
-    Ok(Committed { head: git(root, &["rev-parse", "--short", &ours])?, index_kept, held })
+    Ok(Committed { head: git(root, &["rev-parse", "--short", &ours])?, index_kept, index_from_head, held })
+}
+
+/// How seogo's index for a commit is made.
+#[derive(PartialEq)]
+enum IndexFrom {
+    /// As a copy of the person's, for the size and time git noted there for each
+    /// file: `git commit` reads every file of the repository whose entry has none,
+    /// which takes minutes on a busy hard disk.
+    Copy,
+    /// From HEAD alone: slow, and always right.
+    Head,
+}
+
+/// Fill seogo's index for a commit with `head`. Whatever else a copied index has
+/// (staged content, conflicts) becomes as in `head`.
+fn fill_own_index(root: &Path, prefix: &str, head: &str, paths: &[&str], index: &OwnIndex, env: &[(&str, &Path)], from: IndexFrom) -> Result<(), String> {
+    if from == IndexFrom::Head {
+        return git_env(root, &["read-tree", head], env).map(|_| ());
+    }
+    // a sparse index has one entry for a whole folder; the entries below need each file
+    let full = ["-c", "index.sparse=false"];
+    let real = root.join(git(root, &["rev-parse", "--git-path", "index"])?);
+    txn::fault::run("commit_index_copy");
+    std::fs::copy(&real, &index.0).map_err(|e| format!("{}: {e}", util::display_path(&real)))?;
+    git_env(root, &[&full[..], &["read-tree", "--reset", head]].concat(), env)?;
+    // the files to commit get new entries, without a time and without marks
+    // (skip-worktree, assume-unchanged): `git add` has to read them. An entry
+    // is replaced and not removed: it has the mode, which Windows files do not
+    let own = tree_blobs(root, head, paths)?;
+    let mut entries: Vec<u8> = own.iter().flat_map(|(p, (mode, blob))| format!("{mode} {blob}\t{prefix}{p}\0").into_bytes()).collect();
+    // so do empty files: `git add -N` makes an entry for an empty file that is
+    // marked as not there, and `read-tree` keeps the mark where HEAD has an
+    // empty file as well. The commit would delete it. (Bytes: a name need not be UTF-8)
+    let empty = git_input(root, &["hash-object", "--stdin"], &[], Some(b""))?;
+    let empty = empty.trim_ascii();
+    let all = git_run(root, &["ls-files", "-s", "-z", "--full-name", "--", ":/"], env)?;
+    for e in all.split_inclusive(|b| *b == 0) {
+        // "<mode> <blob> <stage>\t<path>"
+        if e.split(|b| *b == b' ').nth(1) == Some(empty) {
+            entries.extend(e);
+        }
+    }
+    git_input(root, &[&full[..], &["update-index", "-z", "--index-info"]].concat(), env, Some(&entries)).map(|_| ())
 }
 
 /// After `git commit`: find seogo's own commit among the commits made since
@@ -909,6 +973,9 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     let done = commit_paths(&ws.root, &include, &msg)?;
     save_state(Some(&done.head))?;
     report["commit"] = json!(done.head);
+    if let Some(why) = done.index_from_head {
+        report["index_from_head"] = json!(why);
+    }
     if !done.index_kept.is_empty() {
         report["index_kept"] = json!(done.index_kept);
     }
