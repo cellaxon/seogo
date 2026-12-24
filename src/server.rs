@@ -136,6 +136,15 @@ pub struct Empty {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GuideReq {
+    /// check, connect, person, room, nightly or other-pc; none: what is there and what to do next.
+    pub topic: Option<String>,
+    /// Language the user speaks (en, ko).
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NodeGetReq {
     /// One node: id or alias (partial names are matched; several matches are an error with candidates:
     /// give `type` or one candidate's id).
@@ -1054,6 +1063,15 @@ impl Seogo {
     fn workspace_check(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         ok(tools::check(&self.ws).map_err(fail)?)
+    }
+
+    #[tool(
+        description = "How to set this workspace up with the user, step by step: what comes next, or how to add a person or a room, connect agents, commit every day. Call it when the user asks for help with setup. Changes nothing.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        crate::guide::guide(&self.ws, r.topic.as_deref(), r.lang.as_deref()).map_err(fail)
     }
 
     #[tool(

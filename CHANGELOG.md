@@ -29,6 +29,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
 
+### Setting up in a conversation
+
+- New tool `workspace_guide` and command `seogo guide`: the steps an agent follows to set the workspace up together with the
+  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
+  `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
+
 ### Agents answer as the people of the workspace
 
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and

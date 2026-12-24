@@ -1499,6 +1499,26 @@ fn finish_doctor(items: Vec<Value>) -> Value {
     json!({"ok": ok, "warnings": warnings, "items": items})
 }
 
+/// Whether `seogo setup` has something to do on this PC, from what is quick to
+/// look at: tokens, the agents file, and commands never recorded as run. The
+/// storage rules (a scan of every file) and the programs themselves are not.
+pub fn undone(ws: &Workspace, cfg: &Config, setup: &Setup) -> Result<bool, String> {
+    if !Path::new(&crate::perms::expand(&cfg.server.token_file)).is_file() {
+        return Ok(true);
+    }
+    let have = crate::perms::room_tokens(cfg)?;
+    if setup.rooms.iter().any(|r| !have.values().any(|x| x == r)) {
+        return Ok(true);
+    }
+    if let Some(a) = &setup.agents
+        && crate::agents::plan(&ws.root, &a.file)?.new_text.is_some()
+    {
+        return Ok(true);
+    }
+    let state = load_state(&ws.root);
+    Ok(all_cmd_steps(setup, &Vars::of(ws, cfg, setup))?.iter().any(|s| s.recorded(&state).is_none()))
+}
+
 /// `seogo setup`: the actions for this PC. Without `apply` nothing runs and
 /// nothing changes; each command step lists the exact commands `--apply`
 /// would run. With `apply`, carry out the steps the plan marked "would".

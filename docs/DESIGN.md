@@ -652,6 +652,7 @@ or writes the connection's room may not do, are not listed.
 | `workspace_ping` | - | `ok`, version, time, and `prepare` in a workspace with people; loads nothing (liveness check, [server-outage.md](server-outage.md)) | |
 | `workspace_types` | - | types, counts, fields, relations, bundles | |
 | `workspace_check` | - | errors and warnings | |
+| `workspace_guide` | `topic?, lang?` | how to set the workspace up in a conversation, as text: what is there and what comes next, or one topic; the same as `seogo guide` | |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |

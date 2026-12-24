@@ -93,7 +93,7 @@ fn has_people(cfg: &Config, g: Option<&Graph>) -> bool {
 
 /// The bundles to prepare a room with: they have cases, no other bundle
 /// wraps them, and people are members of them or of the one they wrap.
-fn bundles(cfg: &Config) -> Vec<&BundleDef> {
+pub(crate) fn bundles(cfg: &Config) -> Vec<&BundleDef> {
     let types = types(cfg);
     let has = |b: &BundleDef| {
         let mut cur = Some(b);

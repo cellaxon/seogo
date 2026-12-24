@@ -1,0 +1,96 @@
+//! `workspace_guide` and `seogo guide`: the steps of a setup in a conversation.
+mod common;
+
+use seogo::guide::{self, guide, next};
+use std::collections::BTreeSet;
+
+fn en(fx: &common::Fx, topic: Option<&str>) -> String {
+    guide(&fx.ws, topic, Some("en")).unwrap()
+}
+
+/// The `{names}` of each part of a text.
+fn placeholders(text: &str) -> Vec<BTreeSet<String>> {
+    let re = regex::Regex::new(r"\{([a-z]+)\}").unwrap();
+    text.replace("\r\n", "\n").split("<!-- ").skip(1).map(|p| re.captures_iter(p).map(|c| c[1].to_string()).collect()).collect()
+}
+
+#[test]
+fn every_language_has_the_same_parts() {
+    assert_eq!(guide::languages().collect::<Vec<_>>(), seogo::summary::text::languages().collect::<Vec<_>>());
+    let en = guide::parts("en");
+    for t in guide::TOPICS {
+        assert!(en.contains(t), "no text for {t}");
+    }
+    assert_eq!(en, guide::parts("ko"));
+    assert_eq!(placeholders(include_str!("../locales/guide.en.md")), placeholders(include_str!("../locales/guide.ko.md")));
+}
+
+#[test]
+fn one_thing_comes_next() {
+    assert_eq!(next(true, true, Some(0), Some(0), false), Some("check"));
+    assert_eq!(next(false, true, Some(0), Some(0), false), Some("connect"));
+    // the one person is the one seogo came with
+    assert_eq!(next(false, false, Some(1), Some(1), false), Some("person"));
+    assert_eq!(next(false, false, Some(2), Some(0), false), Some("room"));
+    assert_eq!(next(false, false, Some(2), Some(1), false), Some("nightly"));
+    assert_eq!(next(false, false, Some(2), Some(1), true), None);
+    // a workspace of notes has neither people nor rooms
+    assert_eq!(next(false, false, None, None, true), None);
+}
+
+#[test]
+fn the_overview_says_what_is_there_and_what_comes_next() {
+    let fx = common::fixture();
+    let text = en(&fx, None);
+    // who left does not count
+    assert!(text.contains("- Check: no errors\n- People: 3\n"), "{text}");
+    assert!(text.contains("there is no `.seogo/setup.toml`") && text.contains("topic `nightly`"), "{text}");
+    assert!(!text.contains("<!--"), "{text}");
+    // this PC has no token yet
+    fx.write(".seogo/setup.toml", "schema_version = 1\n");
+    assert!(en(&fx, None).contains("topic `connect`"));
+    seogo::setup::setup(&fx.ws, true).unwrap();
+    let text = en(&fx, None);
+    assert!(text.contains("- This PC: set up\n") && text.contains("topic `nightly`"), "{text}");
+    fx.write(".seogo/setup.toml", "schema_version = 1\n[schedule]\ncommit_at = \"23:30\"\n");
+    assert!(en(&fx, None).contains("Nothing is missing."));
+    // an error comes before everything else
+    let broken = fx.read("people.jsonl") + "{\"date\": \"2026-01-04\", \"op\": \"hire\", \"id\": \"0009\"\n";
+    fx.write("people.jsonl", &broken);
+    match guide(&fx.ws, None, Some("en")) {
+        Ok(text) => assert!(text.contains("topic `check`"), "{text}"),
+        Err(e) => assert!(e.contains("people.jsonl"), "{e}"),
+    }
+}
+
+#[test]
+fn a_topic_names_the_fields_and_files_of_this_workspace() {
+    let fx = common::fixture();
+    let person = en(&fx, Some("person"));
+    assert!(person.contains("`type=\"person\"`") && person.contains("`team`, `lead`, `tag`, `name`, `slug`"), "{person}");
+    assert!(person.contains("`PROFILE.md`, `NOTES.md`") && !person.contains("The tools cannot"), "{person}");
+    // rooms are plain files here: the tools cannot add one
+    let room = en(&fx, Some("room"));
+    assert!(room.contains("The tools cannot create a `room` here") && room.contains("`rooms/*.md`"), "{room}");
+    // the same when writing is off
+    let cfg =
+        fx.read("seogo.toml").replace("[write]\nenabled = true", "[write]\nenabled = false").replace("[write]\r\nenabled = true", "[write]\nenabled = false");
+    fx.write("seogo.toml", &cfg);
+    let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    assert!(guide(&ws, Some("person"), Some("en")).unwrap().contains("The tools cannot create a `person` here"));
+    assert!(guide(&fx.ws, Some("nothing"), None).unwrap_err().contains("other-pc"));
+}
+
+/// The rules that keep a setup in a chat safe are in every text.
+#[test]
+fn every_text_begins_with_the_rules() {
+    let fx = common::fixture();
+    for lang in guide::languages() {
+        for topic in guide::TOPICS.iter().map(|t| Some(*t)).chain([None]) {
+            let text = guide(&fx.ws, topic, Some(lang)).unwrap();
+            for part in ["`seogo token`", "`--plan`", "`--yes`"] {
+                assert!(text.contains(part), "{lang} {topic:?} {part}: {text}");
+            }
+        }
+    }
+}

@@ -199,6 +199,15 @@ enum Cmd {
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
         format: String,
     },
+    /// How to set the workspace up, step by step, as an agent reads it (tool
+    /// `workspace_guide`): without a topic what comes next. Only reads.
+    Guide {
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::TOPICS))]
+        topic: Option<String>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
+        lang: Option<String>,
+    },
     /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
         /// Carry the plan out (asks for confirmation unless --yes).
@@ -660,6 +669,10 @@ fn run(cli: Cli) -> Result<i32, String> {
                 let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
                 print!("{}", summary::text::markdown(&v, summary::text::language(lang.as_deref())));
             }
+            Ok(0)
+        }
+        Cmd::Guide { topic, lang } => {
+            print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
         Cmd::Setup { apply, yes, recheck } => {

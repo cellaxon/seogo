@@ -115,6 +115,10 @@ agent (preparing a room, tools and write rights, approvals, server failures,
 memory), and later versions update the sections nobody edited. `seogo doctor`
 flags tool names that changed. See [docs/agents-md.md](docs/agents-md.md).
 
+**7. Let an agent help** — ask a connected agent to help you set the workspace up. The
+`workspace_guide` tool (or `seogo guide`) tells it what is missing and how to add a person or a
+room with you, one question at a time; it asks before it changes anything.
+
 seogo loads a folder of Markdown, JSONL, TOML and YAML files into an in-memory graph and lets
 agents fetch exactly the context they need in one call. The files stay the source of truth.
 
