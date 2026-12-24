@@ -539,7 +539,13 @@ The rule leaves out texts an agent writes to other agents, and agents that were 
 - Nothing is said while no person is active (for a type with an event log: `active_value`).
 - When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),
   `seogo doctor` asks for `types`, or for `enabled = false`.
-- `seogo init` writes `types` for a workspace of personas.
+- `seogo init` writes `types` for a workspace of personas. In a folder without people it also puts in a first person (Seorangi,
+  a librarian cat), a first room and its rules, as plain files that are yours to change or delete: `people.jsonl` and `people/`,
+  `rooms.jsonl` and `rooms/`, `rules/` (`common` for every room; `work`, `records` and `talk` for the rooms that name them),
+  `templates/` for new people and rooms, and `resources.jsonl` with the picture. No later version writes them again.
+- Every question of `seogo init` has an option (`seogo init --help`), e.g.
+  `seogo init --preset personas --starter yes --lang en --access full --port 47821`. Without a terminal, what no option says gets the
+  proposed answer, but writing stays off unless `--access` turns it on.
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
   version ([compatibility.md](compatibility.md#mixed-versions)). Without the table nothing changes for them.
 

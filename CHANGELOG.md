@@ -4,6 +4,16 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+### A first person
+
+- `seogo init` puts a first person (Seorangi, a librarian cat), a first room and a few rules into a folder that has no people,
+  in English or Korean, when you want them. New people and rooms can then be made with the write tools. In an empty folder
+  `personas` is now the proposed answer to "What is this folder?".
+- The questions of `seogo init` can be answered with options (`--preset`, `--starter`, `--lang`, `--access`, `--rooms`,
+  `--confirm`, `--memory`, `--port`). A script that pipes answers into `seogo init` for `personas` meets two new questions, the
+  language and the first person: use the options instead. An unknown layout or memory backend is now an error.
+- `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
+
 ### Files by path
 
 - New tool `file_find`: file names by pattern, or every line with a text (exactly as written, or a regular

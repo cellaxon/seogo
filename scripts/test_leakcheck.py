@@ -88,7 +88,7 @@ class LeakcheckTest(unittest.TestCase):
         (self.root / "locales").mkdir()
         (self.root / "locales/ko.toml").write_text(f'title = "{ko}"\n', encoding="utf-8")
         (self.root / "locales/init/ko").mkdir(parents=True)
-        (self.root / "locales/init/ko/RULES.md").write_text(f"# {ko}\n", encoding="utf-8")
+        (self.root / "locales/init/ko/names.toml").write_text(f'name = "{ko}"\n', encoding="utf-8")
         code, out = leakcheck(self.root)
         self.assertEqual(code, 0, out)
         # any other Hangul in README.md, or a near-copy of the switch line, is still found

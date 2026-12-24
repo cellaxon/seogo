@@ -58,7 +58,13 @@ HANGUL_OK_FILES = (
     "locales/init/ko/PROFILE.md",
     "locales/init/ko/NOTES.md",
     "locales/init/ko/ROOM.md",
-    "locales/init/ko/RULES.md",
+    "locales/init/ko/names.toml",
+    "locales/init/ko/person/PROFILE.md",
+    "locales/init/ko/person/NOTES.md",
+    "locales/init/ko/rules/common.md",
+    "locales/init/ko/rules/work.md",
+    "locales/init/ko/rules/records.md",
+    "locales/init/ko/rules/talk.md",
 )
 # README.md may hold Hangul on this exact line only: "**English** | [Korean](README.ko.md)"
 HANGUL_OK_LINE = ("README.md", "**English** | [\ud55c\uad6d\uc5b4](README.ko.md)")
