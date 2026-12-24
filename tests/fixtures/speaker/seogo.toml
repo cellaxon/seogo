@@ -35,5 +35,6 @@ kind = "inline"
 records = [
   { id = "0021", name = "문가온", tag = "[지원팀/팀장] 문가온", nick = ["고양이"] },
   { id = "0022", name = "Cy Young", tag = "[Customer Support/Lead] Cy Young", nick = ["강아지"] },
+  { id = "0024", name = "나하린", tag = "Harin Na" },
   { id = "0023", tag = "[Sales/Rep] Dee Park" },
 ]

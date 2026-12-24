@@ -111,3 +111,8 @@
 0001 | | Hi Ada I need help
 # letters written in parts (NFD)
 0002 | | 보라야 확인해 줘.
+# the label has the name in other letters
+0024 | | 하린아, 이거 봐 줘.
+0024 | | 하린님 의견 주세요.
+0024 | | @하린 이거 봐 줘.
+ | 0024 | 하린 이거 봐 줘.

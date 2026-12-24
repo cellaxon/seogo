@@ -100,14 +100,24 @@ pub fn guessed(cfg: &Config) -> Option<String> {
         .then(|| format!("agents are told to answer as one of the people: {}; `[persona]` with `enabled = false` turns this off", types.join(", ")))
 }
 
-/// Whether a node works now: the active value of its event log, or no log.
-pub fn working(cfg: &Config, n: &Node) -> bool {
+/// The event log of a node's type, which says who works now.
+fn log<'a>(cfg: &'a Config, n: &Node) -> Option<&'a crate::config::EventsDef> {
     let sources = cfg.types.iter().filter(|t| t.name == n.ty).flat_map(|t| &t.sources);
     let mut logs = sources.filter_map(|s| match s {
-        SourceDef::Events(e) => Some(e),
+        SourceDef::Events(e) => Some(&**e),
         _ => None,
     });
-    logs.next().is_none_or(|e| n.get_str(&e.status_field) == e.active_value)
+    logs.next()
+}
+
+/// Whether a node works now: the active value of its event log, or no log.
+pub fn working(cfg: &Config, n: &Node) -> bool {
+    log(cfg, n).is_none_or(|e| n.get_str(&e.status_field) == e.active_value)
+}
+
+/// What the event log of a node says about it, e.g. `left`.
+pub fn status(cfg: &Config, n: &Node) -> String {
+    log(cfg, n).map(|e| n.get_str(&e.status_field)).unwrap_or_default()
 }
 
 /// Whether the workspace has people. Without a loaded graph the config
@@ -216,7 +226,7 @@ pub struct Speakers<'a> {
     pub case: &'a CaseDef,
     /// The members of the room who work now.
     pub here: &'a [usize],
-    /// The ones whose texts follow; none when the caller has to choose.
+    /// Those of them whose texts follow; none when the caller has to choose.
     pub chosen: &'a [usize],
     /// The caller named them.
     pub named: bool,

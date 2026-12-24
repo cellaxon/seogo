@@ -354,7 +354,8 @@ texts of a person come when that person is going to speak. The answer starts wit
 
 Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
 files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
-active (for a type with an event log: `active_value`) are not in the card or the basics.
+active (for a type with an event log: `active_value`) are not in the basics and do not speak. Their texts come
+when `ids` names them, and the card says that they are only for reading.
 
 - **Basics** are one line for each member: label, id and the fields of `[persona] basics`, cut at 300 bytes. Only for choosing who
   speaks. A field can be read from a document:

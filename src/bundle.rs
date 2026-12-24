@@ -668,9 +668,12 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     if !rooms.is_empty() && !has_room {
         notes.push(format!("This room's document, rules and people changed since the text you have, or `have` did not say which text that is ({}). They are here again, and only these count.", room));
     }
-    let left: Vec<String> = chosen.iter().filter(|i| !here.contains(i)).map(|i| format!("{} ({})", g.nodes[*i].label, g.nodes[*i].id)).collect();
+    // who left can be read about, but does not speak
+    let (speakers, left): (Vec<usize>, Vec<usize>) = chosen.iter().copied().partition(|i| here.contains(i));
     if !left.is_empty() {
-        notes.push(format!("Not active any more: {}.", left.join(", ")));
+        let who = |i: &usize| format!("{} ({}; status: {})", g.nodes[*i].label, g.nodes[*i].id, crate::persona::status(cfg, &g.nodes[*i]));
+        let list: Vec<String> = left.iter().map(who).collect();
+        notes.push(format!("Not active now: {}. Their texts are only for reading: do not answer as them.", list.join(", ")));
     }
     if chosen.is_empty() && docs.len() > case.docs.len() {
         notes.push(format!("Not included, because nobody is named in ids: {}.", docs[case.docs.len()..].join(", ")));
@@ -709,7 +712,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     let who = crate::persona::Speakers {
         case,
         here: &here,
-        chosen: &chosen,
+        chosen: &speakers,
         named: !req.people.is_empty(),
         room: &room,
         has_room,

@@ -199,8 +199,8 @@ fn names(cfg: &Config, n: &Node) -> Vec<(String, bool)> {
         let r = r.trim_matches(|c: char| !c.is_alphanumeric());
         let words: Vec<&str> = r.split_whitespace().collect();
         let plain = words.iter().all(|w| w.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '.' | '\'')));
-        let given = given_name(r).filter(|_| label.contains(r));
-        push(words.join(" "), whole && (words.len() > 1 || given.is_some()));
+        let given = given_name(r);
+        push(words.join(" "), whole && (words.len() > 1 || (given.is_some() && label.contains(r))));
         if let Some(g) = given {
             push(g, false);
         }
