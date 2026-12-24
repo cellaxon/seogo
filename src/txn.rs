@@ -226,24 +226,37 @@ impl Plan {
     /// The line ends as the last one of the file does: `git checkout` may have
     /// written it with CRLF, and a file with both is like nothing git writes.
     pub fn append_line(&mut self, root: &Path, rel: &str, line: &str) -> Result<(), String> {
+        self.append_lines(root, rel, &[line.to_string()]).map(|_| ())
+    }
+
+    /// [`Plan::append_line`] for many lines at once. Returns what was added.
+    fn append_lines(&mut self, root: &Path, rel: &str, lines: &[String]) -> Result<Vec<u8>, String> {
         let mut cur = self.content(root, rel)?.unwrap_or_default();
         let end = line_end(&cur).as_bytes();
         if !cur.is_empty() && !cur.ends_with(b"\n") {
             cur.extend_from_slice(end);
         }
-        cur.extend_from_slice(line.as_bytes());
-        cur.extend_from_slice(end);
+        let from = cur.len();
+        for line in lines {
+            cur.extend_from_slice(line.as_bytes());
+            cur.extend_from_slice(end);
+        }
+        let added = cur[from..].to_vec();
         self.derived.insert(rel.to_string());
-        self.put(root, rel, Some(cur))
+        self.put(root, rel, Some(cur))?;
+        Ok(added)
     }
 
     /// [`Plan::append_line`] for a line that has the time in it: of this line only
     /// `known` is in the confirmation code.
     pub fn append_timed_line(&mut self, root: &Path, rel: &str, line: &str, known: &str) -> Result<(), String> {
-        self.append_line(root, rel, line)?;
-        let text = self.content(root, rel)?.unwrap_or_default();
-        let end = line.len() + line_end(&text).len();
-        self.timed.insert(rel.to_string(), (text[text.len() - end..].to_vec(), known.to_string()));
+        self.append_timed_lines(root, rel, &[line.to_string()], known)
+    }
+
+    /// [`Plan::append_timed_line`] for many lines at once.
+    pub fn append_timed_lines(&mut self, root: &Path, rel: &str, lines: &[String], known: &str) -> Result<(), String> {
+        let added = self.append_lines(root, rel, lines)?;
+        self.timed.insert(rel.to_string(), (added, known.to_string()));
         Ok(())
     }
 

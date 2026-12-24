@@ -51,13 +51,28 @@ pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_r
             let entry = rels.entry(k).or_insert_with(|| Value::Array(vec![]));
             entry.as_array_mut().unwrap().push(json!(format!("{}:{}", g.nodes[ed.to].ty, g.nodes[ed.to].id)));
         }
+        // somebody may have thousands of photos: how many, not each of them
+        let mut files: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut any = false;
         for &e in &g.inc[i] {
             let ed = &g.edges[e];
+            if ed.rel == "resource_of" {
+                any = true;
+                let n = &g.nodes[ed.from];
+                if n.get_str("status") == "active" {
+                    *files.entry(n.get_str("kind")).or_default() += 1;
+                }
+                continue;
+            }
             let k = format!("<-{}", ed.rel);
             let entry = rels.entry(k).or_insert_with(|| Value::Array(vec![]));
             entry.as_array_mut().unwrap().push(json!(format!("{}:{}", g.nodes[ed.from].ty, g.nodes[ed.from].id)));
         }
         out["relations"] = Value::Object(rels);
+        if any {
+            out["resources"] =
+                json!({"count": files, "hint": format!("resource_list with id=\"{}\" and kind lists them; status=\"archived\" those of before", n.id)});
+        }
     }
     out
 }
@@ -116,6 +131,10 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     let catalogs: Vec<Value> = s.cfg.resources.iter().flat_map(|r| &r.catalogs).map(crate::catalog::about).collect();
     if !catalogs.is_empty() {
         v["catalogs"] = json!(catalogs);
+    }
+    let kinds: Vec<Value> = s.cfg.resources.iter().flat_map(|r| &r.kinds).filter_map(crate::resources::about).collect();
+    if !kinds.is_empty() {
+        v["resource_kinds"] = json!(kinds);
     }
     if let Some(p) = crate::persona::prepare(&s.cfg, Some(&s.graph), None) {
         v["prepare"] = json!(p);

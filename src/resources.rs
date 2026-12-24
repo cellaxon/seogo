@@ -1,0 +1,513 @@
+//! Registered files, e.g. the photos of people: what the write tools need
+//! beyond one file at a time. The registry is the list of them, so nothing else
+//! has to keep one; `resource_list` finds and picks in it ([`crate::catalog`]).
+//!
+//! Many files are registered with one write ([`register_many`]). They are read
+//! before that, without a lock and for a limited time; the same call again goes
+//! on with those that are left.
+
+use crate::config::{Config, ResourceKind, ResourcesConfig};
+use crate::graph::Node;
+use crate::store::{Snapshot, Workspace};
+use crate::txn::{self, Plan};
+use crate::util::{self, nfc};
+use crate::write::{self, Opts};
+use crate::{accept, bundle, catalog};
+use serde_json::{Map, Value, json};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
+
+/// Most files one call registers or changes.
+pub const MOST: usize = 500;
+
+/// How long one call reads files that it registers.
+pub const READING: Duration = Duration::from_secs(20);
+
+/// Most files that are looked at in a folder.
+const MOST_IN_FOLDER: usize = 100_000;
+
+/// Longest text of a value.
+const MAX_VALUE: usize = 500;
+
+/// How many files an answer names.
+const NAMED: usize = 5;
+
+/// What `workspace_types` says of a kind with settings an agent has to know.
+pub(crate) fn about(k: &ResourceKind) -> Option<Value> {
+    if !k.single && k.fields.is_empty() && k.owner_fields.is_empty() {
+        return None;
+    }
+    let mut v = json!({"name": k.name, "mode": k.mode, "single": k.single, "fields": k.fields});
+    v["where"] = json!(catalog::of_kind(k).open());
+    Some(v)
+}
+
+/// Values for the `fields` of a kind.
+pub(crate) fn check_fields(kind: &ResourceKind, fields: &Map<String, Value>) -> Result<(), String> {
+    let simple = |v: &Value| !v.is_object() && !v.is_array() && util::value_str(v).len() <= MAX_VALUE;
+    for (k, v) in fields {
+        if !kind.fields.contains(k) {
+            let known = if kind.fields.is_empty() { "none".into() } else { kind.fields.join(", ") };
+            return Err(format!("{} has no field {k:?}; its fields are: {known} (`fields` in [[resources.kinds]])", kind.name));
+        }
+        if !v.as_array().map_or_else(|| simple(v), |a| a.iter().all(simple)) {
+            return Err(format!("{k}: give a text of up to {MAX_VALUE} bytes, a number, true or false, or a list of them"));
+        }
+    }
+    Ok(())
+}
+
+/// "ada.webp" -> "ada-2.webp"
+pub(crate) fn numbered(file: &str, n: usize) -> String {
+    match file.rsplit_once('.').filter(|(stem, _)| !stem.is_empty()) {
+        Some((stem, ext)) => format!("{stem}-{n}.{ext}"),
+        None => format!("{file}-{n}"),
+    }
+}
+
+/// A file as the registry describes it.
+pub(crate) struct File<'a> {
+    pub rel: &'a str,
+    pub hash: &'a str,
+    pub bytes: u64,
+}
+
+/// The line that registers a file. `new`: its id and the time.
+pub(crate) fn register_event(
+    cfg: &Config,
+    kind: &ResourceKind,
+    owner: &Node,
+    file: &File,
+    description: &str,
+    fields: &Map<String, Value>,
+    new: (&str, &str),
+) -> String {
+    let mut ev = json!({"date": write::today(cfg), "recorded": new.1, "op": "register", "id": new.0, "owner": owner.id, "owner_type": owner.ty, "kind": kind.name, "path": file.rel, "sha256": file.hash, "bytes": file.bytes, "mime": write::mime(file.rel), "description": description, "mode": kind.mode});
+    for (k, v) in fields {
+        ev[k] = v.clone();
+    }
+    write::event_line(ev.as_object().unwrap())
+}
+
+/// The active files of a `single` kind that give way to `new`.
+pub(crate) fn archive_others(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind, owner: &Node, new: &[String]) -> Vec<String> {
+    if !kind.single {
+        return Vec::new();
+    }
+    let same =
+        |n: &Node| n.get_str("status") == "active" && n.get_str("kind") == kind.name && n.get_str("owner") == owner.id && n.get_str("owner_type") == owner.ty;
+    s.graph.of_type(&rc.node_type).filter(|(_, n)| same(n) && !new.contains(&n.id)).map(|(_, n)| n.id.clone()).collect()
+}
+
+/// A change of registered files.
+pub struct Change<'a> {
+    pub ids: &'a [String],
+    pub description: Option<&'a str>,
+    pub replace_with: Option<&'a str>,
+    pub fields: &'a Map<String, Value>,
+    /// "active": use an archived file again.
+    pub status: Option<&'a str>,
+}
+
+impl Default for Change<'_> {
+    fn default() -> Self {
+        static NONE: std::sync::LazyLock<Map<String, Value>> = std::sync::LazyLock::new(Map::new);
+        Change { ids: &[], description: None, replace_with: None, fields: &NONE, status: None }
+    }
+}
+
+/// The files a change is about, once it is clear that all of them take it.
+pub(crate) fn to_change<'s>(s: &'s Snapshot, rc: &ResourcesConfig, c: &Change) -> Result<Vec<&'s Node>, String> {
+    if c.ids.is_empty() || c.ids.len() > MOST {
+        return Err(format!("give the id of a resource, or 1 to {MOST} of them as ids"));
+    }
+    if let Some(other) = c.status.filter(|s| *s != "active") {
+        return Err(format!("status {other:?}: only \"active\" can be set (it brings an archived file back); resource_delete archives"));
+    }
+    let mut seen = HashSet::new();
+    let mut one = HashSet::new();
+    let mut out = Vec::new();
+    for id in c.ids.iter().filter(|id| seen.insert(id.as_str())) {
+        let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
+        let n = &s.graph.nodes[i];
+        let kind = rc.kinds.iter().find(|k| k.name == n.get_str("kind"));
+        if !c.fields.is_empty() {
+            check_fields(kind.ok_or_else(|| format!("{id}: its kind {} is not in the settings any more", n.get_str("kind")))?, c.fields)?;
+        }
+        if c.status.is_some() {
+            if n.get_str("status") == "purged" {
+                return Err(format!("{id}: its file was deleted; register the file again"));
+            }
+            if let Some(k) = kind.filter(|k| k.single)
+                && !one.insert((k.name.clone(), n.get_str("owner_type"), n.get_str("owner")))
+            {
+                return Err(format!("{}: an owner has one of them, so choose one id", k.name));
+            }
+        }
+        out.push(n);
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------------ many at once
+
+/// Where many files come from.
+pub enum From<'a> {
+    /// A folder (its images) or a pattern (`photos/ada/*cafe*`), workspace-relative.
+    Files(&'a str),
+    /// The name of a catalog: the files it lists.
+    Catalog(&'a str),
+}
+
+pub struct Many<'a> {
+    /// None: the owners that the catalog names.
+    pub owner: Option<&'a str>,
+    pub kind: &'a str,
+    pub from: From<'a>,
+    pub description: &'a str,
+    pub fields: &'a Map<String, Value>,
+}
+
+/// Whether a `path` stands for many files.
+pub(crate) fn is_many(ws: &Workspace, path: &str) -> bool {
+    path.contains(['*', '?']) || txn::safe_path(&ws.root, path.trim_end_matches('/')).is_ok_and(|p| p.is_dir())
+}
+
+/// A file that may be registered.
+struct Found {
+    rel: String,
+    /// Type and id.
+    owner: (String, String),
+    fields: Map<String, Value>,
+}
+
+/// One that was read.
+struct Read {
+    file: Found,
+    hash: String,
+    bytes: u64,
+    changed: SystemTime,
+}
+
+/// Files that are left out, by the reason: how many, and one of them.
+#[derive(Default, Clone)]
+struct Skipped(BTreeMap<String, (usize, String)>);
+
+impl Skipped {
+    fn add(&mut self, why: impl Into<String>, rel: &str) {
+        self.0.entry(why.into()).or_insert_with(|| (0, rel.to_string())).0 += 1;
+    }
+
+    fn json(&self) -> Value {
+        self.0.iter().map(|(why, (n, first))| json!({"why": why, "count": n, "first": first})).collect()
+    }
+}
+
+fn kind_of<'c>(cfg: &'c Config, name: &str) -> Result<(&'c ResourcesConfig, &'c ResourceKind), String> {
+    let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
+    let kind = rc.kinds.iter().find(|k| k.name == name).ok_or_else(|| format!("unknown resource kind {name}"))?;
+    if kind.single {
+        return Err(format!("{name}: an owner has one of them; give one file"));
+    }
+    if kind.mode != "link" {
+        return Err(format!("{name} copies its files; register them one at a time (source)"));
+    }
+    Ok((rc, kind))
+}
+
+/// Files of a folder or a pattern, without links, hidden files and what is
+/// protected.
+fn in_folder(ws: &Workspace, protected: &[String], pattern: &str) -> Result<Vec<String>, String> {
+    let pattern = pattern.trim_end_matches('/');
+    let glob = pattern.find(['*', '?']);
+    let base = match glob {
+        Some(i) => pattern[..i].rsplit_once('/').map_or("", |(dir, _)| dir),
+        None => pattern,
+    };
+    let start = if base.is_empty() { ws.root.clone() } else { txn::safe_path(&ws.root, base)? };
+    if let Some(p) = txn::protected(base, protected).or_else(|| write::protected_on_disk(ws, &start, protected)) {
+        return Err(format!("{base} is inside protected path {p}"));
+    }
+    if !start.is_dir() {
+        return Err(format!("{base} is not a folder"));
+    }
+    let re = util::glob(&nfc(pattern))?;
+    let mut out = Vec::new();
+    let mut seen = 0;
+    let mut dirs = vec![(start, base.to_string())];
+    while let Some((dir, rel)) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).map_err(|e| format!("{rel}: {e}"))? {
+            let e = e.map_err(|e| format!("{rel}: {e}"))?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(ty) = e.file_type() else { continue };
+            let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+            if ty.is_symlink() || name.starts_with('.') || txn::protected(&rel, protected).is_some() {
+                continue;
+            }
+            seen += 1;
+            if seen > MOST_IN_FOLDER {
+                return Err(format!("{base} holds more than {MOST_IN_FOLDER} files; name a smaller folder"));
+            }
+            let wanted = || if glob.is_some() { re.is_match(&nfc(&rel)) } else { crate::files::media(&rel) == Some("image") };
+            if ty.is_dir() {
+                dirs.push((e.path(), rel));
+            } else if wanted() {
+                out.push(rel);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// A path of a list, as the registry writes it.
+fn relative(root: &Path, path: &str) -> Option<String> {
+    let path = path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/");
+    if !Path::new(&path).is_absolute() && !path.contains(':') {
+        return Some(path.trim_start_matches("./").to_string());
+    }
+    let top = format!("{}/", util::display_path(root).replace('\\', "/").trim_end_matches('/'));
+    let same = |a: &str| if cfg!(windows) { a.eq_ignore_ascii_case(&top) } else { a == top };
+    if path.get(..top.len()).is_some_and(same) {
+        return Some(path[top.len()..].to_string());
+    }
+    let p = catalog::inside(root, &path)?.canonicalize().ok()?;
+    p.strip_prefix(root.canonicalize().ok()?).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
+}
+
+/// The files to look at, before any of them is read.
+fn find(ws: &Workspace, s: &Snapshot, kind: &ResourceKind, m: &Many, protected: &[String], skipped: &mut Skipped) -> Result<Vec<Found>, String> {
+    let g = &s.graph;
+    let who = |i: usize| (g.nodes[i].ty.clone(), g.nodes[i].id.clone());
+    let owner = m.owner.map(|o| bundle::resolve_exact(g, o, &kind.owner_types).map(who)).transpose()?;
+    let mut out = Vec::new();
+    match m.from {
+        From::Files(pattern) => {
+            let owner = owner.ok_or("give the owner as `id`")?;
+            for rel in in_folder(ws, protected, pattern)? {
+                out.push(Found { rel, owner: owner.clone(), fields: m.fields.clone() });
+            }
+        }
+        From::Catalog(name) => {
+            let mut known: HashMap<String, Option<(String, String)>> = HashMap::new();
+            for e in catalog::listed(ws, name, &kind.fields)? {
+                let Some(rel) = relative(&ws.root, &e.path) else {
+                    skipped.add("outside the workspace", &e.path);
+                    continue;
+                };
+                let of = match e.owner {
+                    Some(o) => known.entry(o.clone()).or_insert_with(|| bundle::resolve_exact(g, &o, &kind.owner_types).ok().map(who)).clone(),
+                    None => owner.clone(),
+                };
+                let Some(of) = of else {
+                    skipped.add("its owner is not in the workspace (without `owner` in the catalog give `id`)", &rel);
+                    continue;
+                };
+                // with an id: only that owner's
+                if owner.as_ref().is_some_and(|o| *o != of) {
+                    continue;
+                }
+                let mut fields = e.fields;
+                fields.extend(m.fields.clone());
+                if let Err(why) = check_fields(kind, &fields) {
+                    skipped.add(why, &rel);
+                    continue;
+                }
+                out.push(Found { rel, owner: of, fields });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Paths the registry has, with whether they are in use.
+fn known(s: &Snapshot, rc: &ResourcesConfig) -> HashMap<String, bool> {
+    let mut m = HashMap::new();
+    for (_, n) in s.graph.of_type(&rc.node_type) {
+        *m.entry(nfc(&n.get_str("path")).into_owned()).or_default() |= n.get_str("status") == "active";
+    }
+    m
+}
+
+fn not_known(known: &HashMap<String, bool>, rel: &str, skipped: &mut Skipped) -> bool {
+    match known.get(nfc(rel).as_ref()) {
+        None => return true,
+        Some(true) => skipped.add("already registered", rel),
+        Some(false) => skipped.add("archived before (resource_update with status \"active\" brings one back)", rel),
+    }
+    false
+}
+
+type Hashes = HashMap<PathBuf, (u64, SystemTime, String)>;
+
+/// The hashes of files that were read, by path, with their size and time then:
+/// the write after a preview, and a call that goes on, do not read the same
+/// files again.
+static KEPT: Mutex<Option<Hashes>> = Mutex::new(None);
+
+/// What [`read`] would say, when that is known.
+fn read_before(p: &Path) -> Option<(String, u64, SystemTime)> {
+    let (bytes, changed) = stamp(p).ok()?;
+    let kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let (_, _, hash) = kept.as_ref()?.get(p).filter(|(b, c, _)| *b == bytes && *c == changed)?;
+    Some((hash.clone(), bytes, changed))
+}
+
+/// Hash, size and time of a file.
+fn read(p: &Path, max: u64) -> Result<(String, u64, SystemTime), String> {
+    let (_, changed) = stamp(p)?;
+    let (hash, n) = txn::sha256_file(p, max)?;
+    if stamp(p)? != (n, changed) {
+        return Err(CHANGED.into());
+    }
+    let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = kept.get_or_insert_default();
+    if kept.len() >= MOST_IN_FOLDER {
+        kept.clear();
+    }
+    kept.insert(p.to_path_buf(), (n, changed, hash.clone()));
+    Ok((hash, n, changed))
+}
+
+const CHANGED: &str = "changed while it was read; call again";
+
+/// Size and time of a regular file.
+fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
+    let m = std::fs::symlink_metadata(p).map_err(|e| if e.kind() == std::io::ErrorKind::NotFound { "not on this PC".to_string() } else { e.to_string() })?;
+    if !m.is_file() {
+        return Err("not a regular file".into());
+    }
+    Ok((m.len(), m.modified().map_err(|e| e.to_string())?))
+}
+
+/// Why this file may not be registered, or where it is.
+fn allowed(ws: &Workspace, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
+    if txn::protected(rel, protected).is_some() {
+        return Err("in a protected path".into());
+    }
+    let p = txn::safe_path(&ws.root, rel).map_err(|_| "a path that is not allowed (a link, or a name other systems cannot have)")?;
+    if write::protected_on_disk(ws, &p, protected).is_some() { Err("in a protected path".into()) } else { Ok(p) }
+}
+
+/// Register the files of a folder, a pattern or a catalog that are not
+/// registered yet: at most [`MOST`], and as many as can be read in `most`.
+pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Result<Value, String> {
+    let mut skipped = Skipped::default();
+    let (read, left) = accept::reading(most, |stop| -> Result<(Vec<Read>, usize), String> {
+        let s = ws.snapshot()?;
+        let cfg = &s.cfg;
+        write::writable(cfg)?;
+        let (rc, kind) = kind_of(cfg, m.kind)?;
+        check_fields(kind, m.fields)?;
+        let protected = write::protected_paths(ws, cfg);
+        let known = known(&s, rc);
+        let mut seen = HashSet::new();
+        let mut found = find(ws, &s, kind, m, &protected, &mut skipped)?;
+        found.retain(|f| not_known(&known, &f.rel, &mut skipped) && seen.insert(nfc(&f.rel).into_owned()));
+        // those that may turn out to be there already come last, so that every
+        // call gets on
+        let sizes: HashSet<String> = s.graph.of_type(&rc.node_type).map(|(_, n)| n.get_str("bytes")).collect();
+        found.sort_by_cached_key(|f| std::fs::metadata(ws.root.join(&f.rel)).is_ok_and(|m| sizes.contains(&m.len().to_string())));
+        let mut out = Vec::new();
+        let mut hashes = hashes(&s, rc, kind);
+        let mut left = found.len();
+        let mut begun = false;
+        for file in found {
+            let before = read_before(&ws.root.join(&file.rel));
+            // reads at least one, so that every call gets on
+            if out.len() >= MOST || (before.is_none() && begun && std::time::Instant::now() >= stop) {
+                break;
+            }
+            left -= 1;
+            if before.is_none() {
+                begun = true;
+                txn::fault::run("read_many");
+                #[cfg(debug_assertions)]
+                if let Some(ms) = std::env::var("SEOGO_TEST_READ_MS").ok().and_then(|s| s.parse().ok()) {
+                    std::thread::sleep(Duration::from_millis(ms));
+                }
+            }
+            match allowed(ws, &file.rel, &protected).map_err(Cow::into_owned).and_then(|p| before.map_or_else(|| read(&p, rc.max_bytes), Ok)) {
+                Ok((hash, ..)) if !hashes.insert((file.owner.clone(), hash.clone())) => skipped.add(SAME, &file.rel),
+                Ok((hash, bytes, changed)) => out.push(Read { file, hash, bytes, changed }),
+                // the same reason for all of them
+                Err(e) => skipped.add(if e.contains("-byte limit") { format!("over [resources] max_bytes = {}", rc.max_bytes) } else { e }, &file.rel),
+            }
+        }
+        Ok((out, left))
+    })?;
+    accept::op(ws, || write_many(ws, m, &read, left, skipped.clone(), o))
+}
+
+const SAME: &str = "a file with the same content is registered already";
+
+/// The contents each owner has of a kind.
+fn hashes(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind) -> HashSet<((String, String), String)> {
+    let of = s.graph.of_type(&rc.node_type).filter(|(_, n)| n.get_str("kind") == kind.name && n.get_str("status") == "active");
+    of.map(|(_, n)| ((n.get_str("owner_type"), n.get_str("owner")), n.get_str("sha256"))).collect()
+}
+
+/// The write of [`register_many`]: only whether the files are still the ones
+/// that were read, and not registered meanwhile, is looked at again.
+fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped: Skipped, o: &Opts) -> Result<Value, String> {
+    let s = ws.snapshot()?;
+    let cfg = &s.cfg;
+    write::writable(cfg)?;
+    write::current_records(ws, cfg)?;
+    let (rc, kind) = kind_of(cfg, m.kind)?;
+    let (known, mut hashes) = (known(&s, rc), hashes(&s, rc, kind));
+    let recorded = util::now_rfc3339();
+    let (mut ids, mut lines, mut same) = (Vec::new(), Vec::new(), Vec::new());
+    let mut first: Vec<&str> = Vec::new();
+    for r in files {
+        let rel = r.file.rel.as_str();
+        if !not_known(&known, rel, &mut skipped) {
+            continue;
+        }
+        if !stamp(&ws.root.join(rel)).is_ok_and(|now| now == (r.bytes, r.changed)) {
+            skipped.add(CHANGED, rel);
+            continue;
+        }
+        if !hashes.insert((r.file.owner.clone(), r.hash.clone())) {
+            skipped.add(SAME, rel);
+            continue;
+        }
+        let (ty, id) = &r.file.owner;
+        let owner = &s.graph.nodes[s.graph.node(ty, id).ok_or_else(|| format!("{ty} {id} is not there any more"))?];
+        let file = File { rel, hash: &r.hash, bytes: r.bytes };
+        let line = |id: &str, recorded: &str| register_event(cfg, kind, owner, &file, m.description, &r.file.fields, (id, recorded));
+        let id = format!("r-{}", util::ulid());
+        lines.push(line(&id, &recorded));
+        same.push(line("", ""));
+        ids.push(id);
+        if first.len() < NAMED {
+            first.push(rel);
+        }
+    }
+    let n = ids.len();
+    let mut v = if n == 0 {
+        json!({"ok": true, "changed": [], "note": "nothing to register"})
+    } else {
+        let mut plan = Plan::default();
+        plan.append_timed_lines(&ws.root, &rc.registry, &lines, &same.join("\n"))?;
+        write::finish(ws, cfg, plan, o, "resource_register", ids, None)?
+    };
+    let written = v["ok"] == true;
+    v[if written { "registered" } else { "would_register" }] = json!(n);
+    v["first"] = json!(first);
+    v["left"] = json!(left);
+    if left > 0 {
+        v["next"] = json!(if written {
+            "the same call again goes on with those that are left"
+        } else {
+            "this is the first part; after it the same call goes on with those that are left"
+        });
+    }
+    if !skipped.0.is_empty() {
+        v["skipped"] = skipped.json();
+    }
+    Ok(v)
+}

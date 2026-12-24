@@ -1,0 +1,505 @@
+//! Registered files as a list that seogo keeps: one portrait at a time, values
+//! with each file, finding and picking, and many files in one write.
+mod common;
+use common::{Fx, hr};
+use seogo::accept::{Gate, within};
+use seogo::resources::{self, Change, From, Many};
+use seogo::server::ResourceListReq;
+use seogo::txn::fault;
+use seogo::write::{self, Opts, RegisterArgs};
+use seogo::{catalog, tools};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+const KINDS: &str = r#"kinds = [
+  { name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["person"], single = true },
+  { name = "photo", mode = "link", owner_types = ["person"], local_only = true, fields = ["scene", "best"], owner_fields = ["name", "team"] },
+"#;
+const LONG: Duration = Duration::from_secs(60);
+const REGISTRY: &str = "resources.jsonl";
+
+fn photos() -> Fx {
+    let fx = common::fixture();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", KINDS, 1));
+    fx
+}
+
+fn o<'a>(c: &'a seogo::perms::Caller, tool: &'a str) -> Opts<'a> {
+    Opts { caller: c, tool, dry_run: false, confirm: None, date: None }
+}
+
+fn obj(v: Value) -> Map<String, Value> {
+    v.as_object().unwrap().clone()
+}
+
+fn portrait(fx: &Fx, owner: &str, source: &str) -> Value {
+    let a = RegisterArgs { owner, kind: "portrait", path: None, source: Some(source), description: "" };
+    write::resource_register(&fx.ws, &a, &o(&hr(), "resource_register")).unwrap()
+}
+
+fn photo(fx: &Fx, owner: &str, path: &str, fields: Value) -> Result<Value, String> {
+    let a = RegisterArgs { owner, kind: "photo", path: Some(path), source: None, description: "" };
+    write::resource_register_with(&fx.ws, &a, &obj(fields), &o(&hr(), "resource_register"))
+}
+
+fn many(fx: &Fx, owner: Option<&str>, from: From, fields: Value, most: Duration, dry_run: bool) -> Result<Value, String> {
+    let m = Many { owner, kind: "photo", from, description: "", fields: &obj(fields) };
+    resources::register_many(&fx.ws, &m, &Opts { dry_run, ..o(&hr(), "resource_register") }, most)
+}
+
+fn folder(fx: &Fx, owner: &str, path: &str) -> Value {
+    many(fx, Some(owner), From::Files(path), json!({}), LONG, false).unwrap()
+}
+
+fn change(fx: &Fx, ids: &[String], fields: Value, status: Option<&str>) -> Result<Value, String> {
+    write::resource_change(&fx.ws, &Change { ids, fields: &obj(fields), status, ..Default::default() }, &o(&hr(), "resource_update"))
+}
+
+fn ask(fx: &Fx, args: Value) -> Result<Value, String> {
+    let r: ResourceListReq = serde_json::from_value(args).unwrap();
+    catalog::of(&fx.ws, &r).map(|v| v.expect("an answer"))
+}
+
+/// The active files of a kind: (id, owner, file name).
+fn active(fx: &Fx, kind: &str) -> Vec<(String, String, String)> {
+    let v = write::resource_list(&fx.ws, None, Some(kind), None).unwrap();
+    let s = |r: &Value, k: &str| r[k].as_str().unwrap().to_string();
+    v["resources"].as_array().unwrap().iter().map(|r| (s(r, "id"), s(r, "owner"), s(r, "path").rsplit('/').next().unwrap().to_string())).collect()
+}
+
+fn names(v: &Value) -> Vec<String> {
+    v["resources"].as_array().unwrap().iter().map(|r| r["absolute_path"].as_str().unwrap().rsplit('/').next().unwrap().to_string()).collect()
+}
+
+fn why(v: &Value, part: &str) -> u64 {
+    let all = v["skipped"].as_array().cloned().unwrap_or_default();
+    all.iter().filter(|s| s["why"].as_str().unwrap().contains(part)).map(|s| s["count"].as_u64().unwrap()).sum()
+}
+
+// ------------------------------------------------------------------ one at a time
+
+#[test]
+fn a_new_portrait_takes_the_place_of_the_one_before() {
+    let fx = photos();
+    for (dir, text) in [("a", "one"), ("b", "two"), ("c", "three")] {
+        fx.write(&format!("inbox/{dir}/face.png"), text);
+    }
+    let first = portrait(&fx, "0001", "inbox/a/face.png");
+    let other = portrait(&fx, "0002", "inbox/c/face.png");
+    let lines = fx.read(REGISTRY).lines().count();
+    let audit = fx.read(".seogo/local/audit.jsonl").lines().count();
+    let second = portrait(&fx, "0001", "inbox/b/face.png");
+    assert_eq!(second["archived"], json!([first["id"]]), "{second}");
+    // both lines in one write, so nothing can stop in between
+    assert_eq!((fx.read(REGISTRY).lines().count(), fx.read(".seogo/local/audit.jsonl").lines().count()), (lines + 2, audit + 1));
+    let id = |v: &Value| v["id"].as_str().unwrap().to_string();
+    assert_eq!(active(&fx, "portrait"), [(id(&other), "0002".into(), "face.png".into()), (id(&second), "0001".into(), "face-2.png".into())]);
+    // the one before is kept, and can be used again
+    assert_eq!(fx.read("people/0001-ada/portrait/face.png"), "one");
+    let back = change(&fx, &[id(&first)], json!({}), Some("active")).unwrap();
+    assert_eq!(back["archived"], json!([second["id"]]), "{back}");
+    assert_eq!(active(&fx, "portrait").iter().map(|a| &a.0).collect::<BTreeSet<_>>(), BTreeSet::from([&id(&other), &id(&first)]));
+    assert!(change(&fx, &[id(&first), id(&second)], json!({}), Some("active")).unwrap_err().contains("choose one"));
+    assert!(change(&fx, &[id(&first)], json!({}), Some("archived")).unwrap_err().contains("only \"active\""));
+}
+
+/// The name of a portrait that only another PC has is not given again.
+#[test]
+fn a_portrait_that_is_not_here_keeps_its_name() {
+    let fx = photos();
+    fx.write("inbox/a/face.png", "one");
+    fx.write("inbox/b/face.png", "two");
+    portrait(&fx, "0001", "inbox/a/face.png");
+    std::fs::remove_file(fx.root().join("people/0001-ada/portrait/face.png")).unwrap();
+    portrait(&fx, "0001", "inbox/b/face.png");
+    assert_eq!(active(&fx, "portrait")[0].2, "face-2.png");
+}
+
+fn permutations(lines: &[String]) -> Vec<Vec<String>> {
+    if lines.is_empty() {
+        return vec![Vec::new()];
+    }
+    let mut out = Vec::new();
+    for i in 0..lines.len() {
+        let mut rest = lines.to_vec();
+        let x = rest.remove(i);
+        out.extend(permutations(&rest).into_iter().map(|mut p| {
+            p.insert(0, x.clone());
+            p
+        }));
+    }
+    out
+}
+
+/// Two PCs chose a portrait each and the lines were merged: every PC has the
+/// same one, wherever git put the lines and whatever the clocks said.
+#[test]
+fn after_a_merge_every_pc_has_the_same_portrait() {
+    let reg = |id: &str, at: &str| {
+        json!({"date": "2026-01-05", "recorded": at, "op": "register", "id": id, "owner": "0001", "owner_type": "person", "kind": "portrait", "path": format!("people/{id}.png"), "sha256": "x", "bytes": 1, "mode": "copy"}).to_string()
+    };
+    let archive = |id: &str, at: &str| json!({"date": "2026-01-05", "recorded": at, "op": "archive", "id": id, "reason": "x"}).to_string();
+    let cases = [
+        // the one chosen later
+        (vec![reg("r-1", "T10"), reg("r-3", "T11"), archive("r-1", "T11"), reg("r-2", "T12"), archive("r-1", "T12")], "r-2"),
+        // at the same time: the greater id
+        (vec![reg("r-1", "T10"), reg("r-3", "T11"), archive("r-1", "T11"), reg("r-2", "T11"), archive("r-1", "T11")], "r-3"),
+        // the clock of the other PC was behind: archived "before" it was registered
+        (vec![reg("r-1", "T10"), reg("r-2", "T09"), archive("r-1", "T09")], "r-2"),
+    ];
+    let fx = photos();
+    for (lines, chosen) in cases {
+        for p in permutations(&lines) {
+            fx.write(REGISTRY, &(p.join("\n") + "\n"));
+            // as another PC reads it
+            let v = write::resource_list(&seogo::store::Workspace::open(fx.root(), None).unwrap(), None, Some("portrait"), None).unwrap();
+            let a: Vec<&str> = v["resources"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect();
+            assert_eq!(a, [chosen], "{p:#?}");
+        }
+    }
+}
+
+#[test]
+fn check_names_a_portrait_that_only_counts_as_archived() {
+    let fx = photos();
+    let two = |id: &str| {
+        json!({"date": "2026-01-05", "recorded": id, "op": "register", "id": id, "owner": "0001", "owner_type": "person", "kind": "portrait", "path": format!("people/{id}.png"), "mode": "copy"}).to_string()
+    };
+    fx.write(REGISTRY, &format!("{}\n{}\n", two("r-1"), two("r-2")));
+    let warned = || {
+        let v = tools::check(&fx.ws).unwrap();
+        assert_eq!(v["errors"], json!([]), "{v}");
+        v["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("r-1 (portrait; r-2 was chosen later)"))
+    };
+    assert!(warned());
+    write::resource_delete(&fx.ws, "r-1", "settled", false, &o(&hr(), "resource_delete")).unwrap();
+    assert!(!warned());
+    assert_eq!(active(&fx, "portrait").len(), 1);
+}
+
+// ------------------------------------------------------------------ values, finding, picking
+
+#[test]
+fn values_are_kept_and_found() {
+    let fx = photos();
+    for i in 0..4 {
+        fx.write(&format!("media/{i}.png"), &i.to_string());
+    }
+    let e = photo(&fx, "0001", "media/0.png", json!({"scnee": "cafe"})).unwrap_err();
+    assert!(e.contains("no field \"scnee\"") && e.contains("scene, best"), "{e}");
+    assert!(photo(&fx, "0001", "media/0.png", json!({"scene": {"a": 1}})).unwrap_err().contains("give a text"));
+    photo(&fx, "0001", "media/0.png", json!({"scene": "cafe", "best": true})).unwrap();
+    photo(&fx, "0001", "media/1.png", json!({"scene": ["sea", "night"]})).unwrap();
+    photo(&fx, "0002", "media/2.png", json!({"scene": "sea"})).unwrap();
+    photo(&fx, "0002", "media/3.png", json!({})).unwrap();
+    for (cond, want) in [
+        (json!({"where": {"scene": "sea"}}), vec!["1.png", "2.png"]),
+        (json!({"where": {"scene": "sea"}, "id": "0002"}), vec!["2.png"]),
+        (json!({"where": {"best": true}}), vec!["0.png"]),
+        (json!({"where": {"team": "01", "scene": "cafe"}}), vec!["0.png"]),
+        (json!({"where": {"field": "scene", "exists": false}}), vec!["3.png"]),
+    ] {
+        let mut args = cond.clone();
+        args["kind"] = json!("photo");
+        assert_eq!(names(&ask(&fx, args).unwrap()), want, "{cond}");
+    }
+    let v = ask(&fx, json!({"kind": "photo", "where": {"best": true}})).unwrap();
+    let r = &v["resources"][0];
+    assert_eq!((&r["owner"], &r["name"], &r["scene"], &r["exists"]), (&json!("0001"), &json!("Ada Lovelace"), &json!("cafe"), &json!(true)));
+    assert!(r["id"].as_str().unwrap().starts_with("r-") && r.get("sha256").is_none(), "{r}");
+    // many at once, in one write
+    let ids: Vec<String> = active(&fx, "photo").into_iter().map(|a| a.0).collect();
+    let audit = fx.read(".seogo/local/audit.jsonl").lines().count();
+    change(&fx, &ids[1..], json!({"scene": "park"}), None).unwrap();
+    assert_eq!(fx.read(".seogo/local/audit.jsonl").lines().count(), audit + 1);
+    assert_eq!(names(&ask(&fx, json!({"kind": "photo", "where": {"scene": "park"}})).unwrap()), ["1.png", "2.png", "3.png"]);
+    assert!(change(&fx, &ids, json!({"mood": "x"}), None).unwrap_err().contains("no field"));
+    // an archived one is found only when it is asked for
+    write::resource_delete(&fx.ws, &ids[0], "old", false, &o(&hr(), "resource_delete")).unwrap();
+    assert_eq!(ask(&fx, json!({"kind": "photo", "where": {"best": true}})).unwrap()["matches"], 0);
+    assert_eq!(ask(&fx, json!({"kind": "photo", "where": {"best": true}, "status": "archived"})).unwrap()["matches"], 1);
+}
+
+#[test]
+fn an_empty_answer_names_values_that_exist() {
+    let fx = photos();
+    let mut lines = String::new();
+    for i in 0..60 {
+        let scene = if i < 30 { "cafe".into() } else { format!("scene {i} {}", "x".repeat(200)) };
+        let ev = json!({"date": "2026-01-05", "recorded": i.to_string(), "op": "register", "id": format!("r-{i}"), "owner": "0001", "owner_type": "person", "kind": "photo", "path": format!("media/{i}.png"), "scene": scene});
+        lines += &format!("{ev}\n");
+    }
+    fx.write(REGISTRY, &lines);
+    let v = ask(&fx, json!({"kind": "photo", "where": {"scene": "Coffee"}})).unwrap();
+    let used = v["values"]["scene"].as_array().unwrap();
+    assert_eq!((v["matches"].as_u64(), &used[0], used.len(), &used[20]), (Some(0), &json!("cafe"), 21, &json!("... and 11 more")), "{v}");
+    assert!(v.to_string().len() < 2500, "{}", v.to_string().len());
+    // nothing registered: nothing to name
+    let v = ask(&fx, json!({"kind": "photo", "id": "0002", "where": {"scene": "cafe"}})).unwrap();
+    assert!(v.get("values").is_none() && v["note"].as_str().unwrap().contains("no photo is registered"), "{v}");
+    let e = ask(&fx, json!({"kind": "photo", "where": {"sha256": "x"}})).unwrap_err();
+    assert!(e.contains("path, owner, id") || e.contains("it takes owner, id"), "{e}");
+    assert!(ask(&fx, json!({"where": {"scene": "x"}})).unwrap_err().contains("portrait, photo, avatar, file"));
+}
+
+#[test]
+fn picks_take_turns_and_only_what_is_here() {
+    let fx = photos();
+    for i in 0..30 {
+        fx.write(&format!("media/ada/{i}.png"), &format!("a{i}"));
+    }
+    fx.write("media/bora/0.png", "b");
+    folder(&fx, "0001", "media/ada");
+    folder(&fx, "0002", "media/bora");
+    let v = ask(&fx, json!({"kind": "photo", "pick": 2})).unwrap();
+    let owners: BTreeSet<&str> = v["resources"].as_array().unwrap().iter().map(|r| r["owner"].as_str().unwrap()).collect();
+    assert_eq!(owners.len(), 2, "one of each before two of one: {v}");
+    let mut seen = BTreeSet::new();
+    for _ in 0..29 {
+        seen.extend(names(&ask(&fx, json!({"kind": "photo", "id": "0001", "pick": 1})).unwrap()));
+    }
+    assert_eq!(seen.len(), 29, "none twice while others are left");
+    std::fs::remove_dir_all(fx.root().join("media/ada")).unwrap();
+    assert_eq!(names(&ask(&fx, json!({"kind": "photo", "pick": 5})).unwrap()), ["0.png"]);
+}
+
+/// A person with thousands of photos has a short record.
+#[test]
+fn a_node_says_how_many_files_it_has() {
+    let fx = photos();
+    let ev = |i: usize| json!({"date": "2026-01-05", "recorded": i.to_string(), "op": "register", "id": format!("r-{i}"), "owner": "0001", "owner_type": "person", "kind": "photo", "path": format!("media/{i}.png")});
+    fx.write(REGISTRY, &(0..3000).map(|i| format!("{}\n", ev(i))).collect::<String>());
+    write::resource_delete(&fx.ws, "r-0", "old", false, &o(&hr(), "resource_delete")).unwrap();
+    let v = tools::get(&fx.ws, "0001", None, &[], &[]).unwrap();
+    assert_eq!(v["resources"]["count"], json!({"photo": 2999}), "{v}");
+    assert!(v["resources"]["hint"].as_str().unwrap().contains("resource_list with id=\"0001\""));
+    assert!(v["relations"].get("<-resource_of").is_none() && v.to_string().len() < 5000, "{}", v.to_string().len());
+    assert!(tools::get(&fx.ws, "0002", None, &[], &[]).unwrap().get("resources").is_none());
+    // the resource itself still names its owner
+    assert_eq!(tools::get(&fx.ws, "r-1", None, &[], &[]).unwrap()["relations"]["resource_of"], json!(["person:0001"]));
+}
+
+// ------------------------------------------------------------------ many at once
+
+#[test]
+fn a_folder_is_registered_in_one_write() {
+    let fx = photos();
+    for (p, t) in [
+        ("ada/1.png", "1"),
+        ("ada/sub/2.PNG", "2"),
+        ("ada/copy-of-1.png", "1"),
+        ("ada/old.png", "old"),
+        ("ada/there.png", "there"),
+        ("ada/index.json", "{}"),
+        ("ada/.hidden.png", "h"),
+        ("ada/.thumbs/3.png", "3"),
+    ] {
+        fx.write(&format!("media/{p}"), t);
+    }
+    photo(&fx, "0001", "media/ada/there.png", json!({})).unwrap();
+    let old = photo(&fx, "0001", "media/ada/old.png", json!({})).unwrap()["id"].as_str().unwrap().to_string();
+    write::resource_delete(&fx.ws, &old, "not good", false, &o(&hr(), "resource_delete")).unwrap();
+    let (before, audit) = (fx.read(REGISTRY), fx.read(".seogo/local/audit.jsonl").lines().count());
+    let dry = many(&fx, Some("0001"), From::Files("media/ada"), json!({"scene": "cafe"}), LONG, true).unwrap();
+    assert_eq!((&dry["would_register"], &dry["dry_run"], fx.read(REGISTRY)), (&json!(2), &json!(true), before), "{dry}");
+    let v = many(&fx, Some("0001"), From::Files("media/ada"), json!({"scene": "cafe"}), LONG, false).unwrap();
+    assert_eq!((&v["registered"], &v["left"], &v["first"]), (&json!(2), &json!(0), &json!(["media/ada/1.png", "media/ada/sub/2.PNG"])), "{v}");
+    assert_eq!((why(&v, "same content"), why(&v, "archived before"), why(&v, "already registered")), (1, 1, 1), "{v}");
+    assert_eq!(fx.read(".seogo/local/audit.jsonl").lines().count(), audit + 1);
+    assert_eq!(ask(&fx, json!({"kind": "photo", "where": {"scene": "cafe"}})).unwrap()["matches"], 2);
+    // again: nothing is left to do, and nothing is written
+    let n = fx.read(REGISTRY);
+    let v = folder(&fx, "0001", "media/ada/");
+    assert_eq!((&v["registered"], fx.read(REGISTRY)), (&json!(0), n), "{v}");
+    // a pattern takes what it says
+    let v = many(&fx, Some("0002"), From::Files("media/*/index.*"), json!({}), LONG, false).unwrap();
+    assert_eq!(v["first"], json!(["media/ada/index.json"]), "{v}");
+}
+
+#[test]
+fn closed_places_stay_closed() {
+    let fx = photos();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("[write]\n", "[write]\nprotected = [\"media/closed\"]\n", 1));
+    fx.write("media/closed/1.png", "1");
+    fx.write("media/open/2.png", "2");
+    for bad in ["../x", ".git", ".seogo", "media/closed", "media/closed/*", "media/none"] {
+        assert!(many(&fx, Some("0001"), From::Files(bad), json!({}), LONG, false).is_err(), "{bad}");
+    }
+    let v = folder(&fx, "0001", "media");
+    assert_eq!(v["first"], json!(["media/open/2.png"]), "{v}");
+    let none = Map::new();
+    let m = |kind| Many { owner: Some("0001"), kind, from: From::Files("media/open"), description: "", fields: &none };
+    for kind in ["portrait", "file"] {
+        assert!(resources::register_many(&fx.ws, &m(kind), &o(&hr(), "resource_register"), LONG).is_err(), "{kind}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_are_not_followed() {
+    let fx = photos();
+    let outside = fx.dir.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("1.png"), "1").unwrap();
+    fx.write("media/2.png", "2");
+    std::os::unix::fs::symlink(&outside, fx.root().join("media/link")).unwrap();
+    std::os::unix::fs::symlink(outside.join("1.png"), fx.root().join("media/3.png")).unwrap();
+    assert_eq!(folder(&fx, "0001", "media")["first"], json!(["media/2.png"]));
+    assert!(many(&fx, Some("0001"), From::Files("media/link"), json!({}), LONG, false).is_err());
+}
+
+/// A call stops at its time or number, writes what it has, and the same call
+/// goes on. Files that are there already do not keep it from getting on.
+#[test]
+fn the_same_call_goes_on() {
+    let fx = photos();
+    for i in 0..5 {
+        fx.write(&format!("media/{i}.png"), &format!("photo {i}"));
+        fx.write(&format!("media/0-copy-{i}.png"), "photo 0");
+    }
+    folder(&fx, "0001", "media/0.p*");
+    let mut left = 9;
+    let mut done = 0;
+    while left > 0 {
+        let v = many(&fx, Some("0001"), From::Files("media"), json!({}), Duration::ZERO, false).unwrap();
+        // each call reads one
+        assert_eq!(v["left"], left - 1, "{v}");
+        assert_eq!(v["next"].as_str().is_some_and(|n| n.contains("same call")), left > 1, "{v}");
+        done += v["registered"].as_u64().unwrap();
+        left -= 1;
+    }
+    assert_eq!(done, 4);
+    let v = folder(&fx, "0001", "media");
+    assert_eq!((&v["registered"], &v["left"], why(&v, "same content")), (&json!(0), &json!(0), 5), "{v}");
+    // the number has a limit too
+    for i in 0..resources::MOST + 3 {
+        fx.write(&format!("lots/{i}.png"), &format!("lots {i}"));
+    }
+    let v = folder(&fx, "0001", "lots");
+    assert_eq!((&v["registered"], &v["left"]), (&json!(resources::MOST), &json!(3)));
+    assert_eq!(folder(&fx, "0001", "lots")["registered"], 3);
+}
+
+/// Reading takes longer than a write may wait, holds no lock, and is not part
+/// of that time.
+#[test]
+fn reading_holds_up_no_other_write() {
+    let fx = photos();
+    fx.write("media/1.png", "1");
+    let root = fx.root().to_path_buf();
+    fault::on("read_many", move || {
+        drop(seogo::txn::write_lock(&root).unwrap());
+        std::thread::sleep(Duration::from_millis(1500));
+    });
+    let v = within(Gate::new(Duration::from_secs(1)), || many(&fx, Some("0001"), From::Files("media"), json!({}), LONG, false)).unwrap();
+    assert_eq!(v["registered"], 1, "{v}");
+}
+
+/// What happens to the files between reading and writing is seen.
+#[test]
+fn a_file_that_changed_meanwhile_is_left_out() {
+    let fx = photos();
+    for i in 1..4 {
+        fx.write(&format!("media/{i}.png"), &i.to_string());
+    }
+    let (root, ws) = (fx.root().to_path_buf(), seogo::store::Workspace::open(fx.root(), None).unwrap());
+    // the first file of the write itself is the registry
+    fault::on("read_once", move || {
+        std::fs::write(root.join("media/1.png"), "another picture").unwrap();
+        // on its own thread: another program
+        std::thread::spawn(move || {
+            let c = hr();
+            let a = RegisterArgs { owner: "0002", kind: "photo", path: Some("media/2.png"), source: None, description: "" };
+            write::resource_register(&ws, &a, &o(&c, "resource_register")).unwrap();
+        })
+        .join()
+        .unwrap();
+    });
+    let v = folder(&fx, "0001", "media");
+    assert_eq!((&v["registered"], &v["first"]), (&json!(1), &json!(["media/3.png"])), "{v}");
+    assert_eq!((why(&v, "changed while"), why(&v, "already registered")), (1, 1), "{v}");
+    assert_eq!(active(&fx, "photo").len(), 2);
+}
+
+#[test]
+fn a_list_of_something_else_is_taken_over() {
+    let fx = photos();
+    let catalog = "\n[[resources.catalogs]]\nname = \"old\"\nfile = \"media/index.json\"\nitems = \"people[].photos[]\"\nowner = \"id\"\nfields = [\"scene\", \"size\"]\n\n[wiki]\n";
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("\n[wiki]\n", catalog, 1));
+    for i in 1..5 {
+        fx.write(&format!("media/{i}.png"), &i.to_string());
+    }
+    let abs = fx.root().join("media/2.png").to_string_lossy().into_owned();
+    let outside = fx.dir.path().join("x.png").to_string_lossy().into_owned();
+    let list = json!({"people": [
+        {"id": "0001", "photos": [{"path": "media/1.png", "scene": "cafe", "size": 3}, {"path": abs, "scene": "sea", "best": true}, {"path": outside, "scene": "sea"}]},
+        {"id": "0002", "photos": [{"path": "media/3.png", "scene": "sea"}, {"path": "media/gone.png"}]},
+        {"id": "9999", "photos": [{"path": "media/4.png"}]},
+    ]})
+    .to_string();
+    fx.write("media/index.json", &list);
+    // only one person
+    let v = many(&fx, Some("0002"), From::Catalog("old"), json!({}), LONG, true).unwrap();
+    assert_eq!(v["first"], json!(["media/3.png"]), "{v}");
+    let v = many(&fx, None, From::Catalog("old"), json!({}), LONG, false).unwrap();
+    assert_eq!((&v["registered"], &v["first"]), (&json!(3), &json!(["media/1.png", "media/2.png", "media/3.png"])), "{v}");
+    assert_eq!((why(&v, "outside the workspace"), why(&v, "not on this PC"), why(&v, "its owner is not")), (1, 1, 1), "{v}");
+    let v = ask(&fx, json!({"kind": "photo", "where": {"scene": "sea"}})).unwrap();
+    assert_eq!(
+        (names(&v), &v["resources"][0]["best"], &v["resources"][1]["owner"]),
+        (vec!["2.png".into(), "3.png".into()], &json!(true), &json!("0002")),
+        "{v}"
+    );
+    // the list and its files stay as they are
+    assert_eq!((fx.read("media/index.json"), fx.read("media/1.png")), (list, "1".into()));
+    let e = many(&fx, None, From::Catalog("older"), json!({}), LONG, false).unwrap_err();
+    assert!(e.contains("no catalog \"older\"") && e.contains("there are: old"), "{e}");
+}
+
+/// The code of a preview holds for the same files, and not for others.
+#[test]
+fn many_can_need_an_approval() {
+    let fx = photos();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen("confirm = [", "confirm = [\"resource_register\", ", 1));
+    fx.write("media/1.png", "1");
+    let c = hr();
+    let run = |code: Option<&str>| {
+        let m = Many { owner: Some("0001"), kind: "photo", from: From::Files("media"), description: "", fields: &Map::new() };
+        resources::register_many(&fx.ws, &m, &Opts { confirm: code, ..o(&c, "resource_register") }, LONG).unwrap()
+    };
+    let v = run(None);
+    assert!(v["confirmation_required"].is_string() && v["would_register"] == 1, "{v}");
+    let code = v["confirm"].as_str().unwrap().to_string();
+    seogo::approval::approve(fx.root(), &code).unwrap();
+    fx.write("media/2.png", "2");
+    assert!(run(Some(&code))["confirmation_required"].is_string());
+    std::fs::remove_file(fx.root().join("media/2.png")).unwrap();
+    assert_eq!(run(Some(&code))["registered"], 1);
+}
+
+// ------------------------------------------------------------------ settings
+
+#[test]
+fn settings_that_cannot_work_are_refused() {
+    let open = |kind: &str| {
+        let fx = common::fixture();
+        fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", &format!("kinds = [\n  {{ name = \"photo\", {kind} }},\n"), 1));
+        seogo::store::Workspace::open(fx.root(), None).and_then(|w| w.snapshot().map(|_| ())).err().unwrap_or_default()
+    };
+    assert_eq!(open("fields = [\"scene\"]"), "");
+    for bad in ["fields = [\"path\"]", "fields = [\"_x\"]", "owner_fields = [\"status\"]", "fields = [\"a\"], owner_fields = [\"a\"]"] {
+        assert!(open(bad).contains("resources.kinds \"photo\""), "{bad}: {}", open(bad));
+    }
+}
+
+/// Without the new settings agents are told nothing new.
+#[test]
+fn kinds_are_described_when_there_is_something_to_know() {
+    assert!(tools::list_types(&common::fixture().ws).unwrap().get("resource_kinds").is_none());
+    let v = tools::list_types(&photos().ws).unwrap();
+    let kinds = v["resource_kinds"].as_array().unwrap();
+    assert_eq!(kinds.len(), 2, "{v}");
+    assert_eq!((&kinds[0]["single"], &kinds[1]["fields"]), (&json!(true), &json!(["scene", "best"])));
+    assert!(kinds[1]["where"].as_array().unwrap().contains(&json!("team")));
+}
