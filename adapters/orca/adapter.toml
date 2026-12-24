@@ -18,6 +18,7 @@ file = "~/.orca/bots/{target}/SOUL.md"
 command = ["orca", "bot", "list", "--json"]
 at = "result.bots"
 name = "name"
+id = "id"
 
 [tools]
 command = ["orca", "bot", "tools", "--bot", "{target}", "--json"]
@@ -46,6 +47,10 @@ at = "result.automations"
 name = "name"
 id = "id"
 text = "prompt"
+# where the id of the target is
+target = "bot.botId"
 create = ["orca", "automations", "create", "--name", "{name}", "--bot", "{target}", "--trigger", "daily", "--time", "{time}", "--results-to", "chat", "--prompt", "{text}"]
-edit = ["orca", "automations", "edit", "{id}", "--trigger", "daily", "--time", "{time}", "--prompt", "{text}"]
+edit = ["orca", "automations", "edit", "{id}", "--prompt", "{text}"]
+# added to `edit` when another time was chosen
+retime = ["--trigger", "daily", "--time", "{time}"]
 remove = ["orca", "automations", "remove", "{id}"]

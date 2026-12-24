@@ -19,28 +19,42 @@ struct Client {
     tools: RefCell<Vec<(String, String, String)>>,
     /// (title, main chat, closed)
     chats: RefCell<Vec<(String, bool, bool)>>,
-    /// (id, name, what it does, time)
-    jobs: RefCell<Vec<[String; 4]>>,
+    /// (id, name, what it does, time, bot)
+    jobs: RefCell<Vec<[String; 5]>>,
     ran: RefCell<Vec<String>>,
+    /// Commands with this word fail, and what they say.
+    broken: RefCell<Option<(&'static str, &'static str)>>,
+    asked: RefCell<usize>,
 }
 
 impl Client {
     fn answer(&self, argv: &[String]) -> Result<String, String> {
+        *self.asked.borrow_mut() += 1;
+        if let Some((_, says)) = self.broken.borrow().filter(|(word, _)| argv.iter().any(|a| a == word)) {
+            return Err(says.into());
+        }
         let after = |k: &str| argv.iter().skip_while(|a| *a != k).nth(1).cloned().unwrap_or_default();
         let has = |k: &str| argv.iter().any(|a| a == k);
         let bot = after("--bot");
         if has("automations") {
             let mut jobs = self.jobs.borrow_mut();
             if has("list") {
-                let all: Vec<Value> = jobs.iter().map(|j| json!({"id": j[0], "name": j[1], "prompt": j[2]})).collect();
+                let all: Vec<Value> =
+                    jobs.iter().map(|j| json!({"id": j[0], "name": j[1], "prompt": j[2], "bot": {"botId": format!("id-{}", j[4])}})).collect();
                 return Ok(json!({"ok": true, "result": {"automations": all}}).to_string());
             }
             self.ran.borrow_mut().push(argv[2].clone());
             match argv[2].as_str() {
-                "create" => jobs.push(["j1".into(), after("--name"), after("--prompt"), after("--time")]),
+                "create" => {
+                    let id = format!("j{}", self.asked.borrow());
+                    jobs.push([id, after("--name"), after("--prompt"), after("--time"), bot])
+                }
                 "edit" => {
                     let j = jobs.iter_mut().find(|j| j[0] == argv[3]).unwrap();
-                    (j[2], j[3]) = (after("--prompt"), after("--time"));
+                    j[2] = after("--prompt");
+                    if has("--time") {
+                        j[3] = after("--time");
+                    }
                 }
                 "remove" => jobs.retain(|j| j[0] != argv[3]),
                 x => panic!("{x}"),
@@ -48,7 +62,7 @@ impl Client {
             return Ok("{}".into());
         }
         if has("list") {
-            let bots: Vec<Value> = self.bots.iter().map(|b| json!({"name": b})).collect();
+            let bots: Vec<Value> = self.bots.iter().map(|b| json!({"name": b, "id": format!("id-{b}")})).collect();
             return Ok(json!({"ok": true, "result": {"bots": bots}}).to_string());
         }
         if has("chats") {
@@ -115,6 +129,8 @@ impl Fx {
             chats: RefCell::default(),
             jobs: RefCell::default(),
             ran: RefCell::default(),
+            broken: RefCell::default(),
+            asked: RefCell::default(),
         };
         let fx = Fx { dir, ws, client };
         for b in bots {
@@ -138,8 +154,8 @@ impl Fx {
     }
 
     fn setup(&self, go: Go, ask: &Ask) -> Result<Value, String> {
-        let run = |argv: &[String]| self.client.answer(argv);
-        setup_connected(&self.ws, go, false, ask, &Host { home: self.client.home.clone(), run: &run })
+        let run = |argv: &[String], _| self.client.answer(argv);
+        setup_connected(&self.ws, go, false, ask, &Host::new(self.client.home.clone(), &run))
     }
 
     fn ask(&self, bot: &str) -> Ask {
@@ -279,6 +295,59 @@ fn other_instructions_are_left_alone() {
     assert_eq!(b.read("Helper").matches("seogo:agents begin").count(), 1);
 }
 
+/// What cannot be looked at is not called done, and goes on later.
+#[test]
+fn a_connection_is_not_taken_back_blindly() {
+    let fx = Fx::connected("Helper");
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    let there = |v: &Value| {
+        assert_eq!(v["ok"], false, "{v}");
+        assert!(fx.read("Helper").contains("seogo:agents begin") && fx.client.tools.borrow().len() == 1, "{v}");
+        assert_eq!(connect::record(&fx.ws.root).unwrap().unwrap().connections.len(), 1);
+    };
+    *fx.client.broken.borrow_mut() = Some(("tools", "not running"));
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    there(&v);
+    assert!(status(&fx.step(&v, "tools")) == "failed" && status(&fx.step(&v, "SOUL.md")) == "skipped", "{v}");
+    assert!(fx.step(&v, "connections")["detail"].as_str().unwrap().contains("still connected"), "{v}");
+    *fx.client.broken.borrow_mut() = None;
+    // instructions that cannot be read
+    let text = fx.read("Helper");
+    std::fs::write(fx.file("Helper"), [text.as_bytes(), b"\xff\n"].concat()).unwrap();
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == false && fx.client.tools.borrow().len() == 1, "{v}");
+    fx.write("Helper", &text);
+    // it goes wrong only when it is carried out
+    *fx.client.broken.borrow_mut() = Some(("rm", "no right"));
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == false && status(&fx.step(&v, "connections")) == "failed", "{v}");
+    assert_eq!(connect::record(&fx.ws.root).unwrap().unwrap().connections.len(), 1);
+    *fx.client.broken.borrow_mut() = None;
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    let record = connect::record(&fx.ws.root).unwrap().unwrap();
+    assert!(v["ok"] == true && record.none && record.connections.is_empty(), "{v}");
+    assert!(fx.client.tools.borrow().is_empty() && fx.read("Helper") == SOUL);
+}
+
+/// A program that hangs is waited for once.
+#[test]
+fn a_client_that_hangs_is_asked_once() {
+    let fx = Fx::connected("Helper");
+    *fx.client.asked.borrow_mut() = 0;
+    *fx.client.broken.borrow_mut() = Some(("--json", "x: stopped after 5s"));
+    let v = fx.setup(Go::Plan, &Ask::default()).unwrap();
+    assert!(v["ok"] == false && *fx.client.asked.borrow() == 1, "{v}");
+    let limits = RefCell::new(Vec::new());
+    let run = |argv: &[String], limit: std::time::Duration| {
+        limits.borrow_mut().push((argv.contains(&"--json".to_string()), limit.as_secs()));
+        *fx.client.broken.borrow_mut() = None;
+        fx.client.answer(argv)
+    };
+    fx.client.tools.borrow_mut().clear();
+    setup_connected(&fx.ws, Go::Apply, false, &Ask::default(), &Host::new(fx.client.home.clone(), &run)).unwrap();
+    assert_eq!(*limits.borrow(), [(true, 5), (true, 5), (false, 30)]);
+}
+
 /// The file is the one that was shown, a plain file, and keeps its line ends.
 #[test]
 fn only_the_file_that_was_shown_is_written() {
@@ -333,10 +402,12 @@ fn a_name_is_only_a_name() {
             chats: RefCell::default(),
             jobs: RefCell::default(),
             ran: RefCell::default(),
+            broken: RefCell::default(),
+            asked: RefCell::default(),
         }
     };
-    let run = |argv: &[String]| client.answer(argv);
-    let host = Host { home: client.home.clone(), run: &run };
+    let run = |argv: &[String], _| client.answer(argv);
+    let host = Host::new(client.home.clone(), &run);
     assert_eq!(connect::targets(&connect::adapters()[0], &host).unwrap(), ["Helper"]);
     for (wish, says) in
         [("nobody=x", "no adapter"), ("x", "takes"), (&*format!("{}=../up", client.name), "has no"), (&*format!("{}=Other", client.name), "there are Helper")]
@@ -352,6 +423,21 @@ fn a_name_is_only_a_name() {
     let v = fx.setup(Go::Apply, &fx.ask("Helper")).unwrap();
     let s = fx.step(&v, "SOUL.md");
     assert!(status(&s) == "failed" && s["detail"].as_str().unwrap().contains("cannot be part") && fx.read("Helper") == SOUL, "{v}");
+    // and then nothing of the connection is made
+    let nothing = || fx.client.ran.borrow().is_empty() && connect::record(&fx.ws.root).unwrap().is_none();
+    assert!(status(&fx.step(&v, "tools")) == "skipped" && nothing(), "{v}");
+    // PowerShell ends a string at a curly quotation mark, too
+    std::fs::write(&rooms, text.replace("\"Home\"", "\"Home\u{201D}; more\"")).unwrap();
+    let v = fx.setup(Go::Apply, &fx.ask("Helper")).unwrap();
+    assert!(status(&fx.step(&v, "SOUL.md")) == "failed" && nothing(), "{v}");
+    std::fs::write(&rooms, &text).unwrap();
+    // the bundle stands in the command without quotation marks
+    let config = std::fs::read_to_string(fx.ws.root.join("seogo.toml")).unwrap();
+    let odd = config.replace("name = \"session\"", "name = \"session; echo x\"");
+    assert_ne!(config, odd);
+    std::fs::write(fx.ws.root.join("seogo.toml"), odd).unwrap();
+    let v = fx.setup(Go::Apply, &fx.ask("Helper")).unwrap();
+    assert!(fx.step(&v, "SOUL.md")["detail"].as_str().unwrap().contains("letters, digits") && nothing(), "{v}");
 }
 
 /// Our name with another address: replaced, and the address is not shown.
@@ -371,8 +457,8 @@ fn tools_with_another_address_are_replaced() {
 #[test]
 fn the_questions_on_a_terminal() {
     let fx = Fx::new(&["Helper", "Other"]);
-    let run = |argv: &[String]| fx.client.answer(argv);
-    let host = Host { home: fx.client.home.clone(), run: &run };
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let host = Host::new(fx.client.home.clone(), &run);
     let cfg = fx.ws.config().unwrap();
     let with = |answers: &[&str]| {
         let mut left = answers.iter().map(|a| a.to_string()).collect::<Vec<_>>().into_iter();
@@ -410,7 +496,7 @@ fn add_room(fx: &Fx, id: &str, name: &str) {
     // the first person is there too
     let p = fx.ws.root.join("people.jsonl");
     let people = std::fs::read_to_string(&p).unwrap();
-    let text = people.replace("[\"01\"]", &format!("[\"01\",\"{id}\"]"));
+    let text = people.replace("[\"01\"", &format!("[\"01\",\"{id}\""));
     assert_ne!(people, text, "{people}");
     std::fs::write(&p, text).unwrap();
 }
@@ -443,10 +529,38 @@ fn a_chat_is_opened_for_a_room_once() {
         assert_eq!(status(&fx.step(&v, step)), "ok", "{v}");
     }
     // somebody opened it with nearly the name
-    fx.client.chats.borrow_mut().last_mut().unwrap().0 = "design ".into();
+    fx.client.chats.borrow_mut().last_mut().unwrap().0 = "Desgn".into();
     let v = fx.setup(Go::Apply, &open("Design")).unwrap();
     assert_eq!((status(&fx.step(&v, "chat Design")), fx.client.ran.borrow().len()), ("manual", 1), "{v}");
     assert!(fx.setup(Go::Plan, &open("Nowhere")).unwrap_err().contains("Home, Design"));
+    // what finds the room is one of its names, as doctor sees it
+    for title in ["02", "design "] {
+        fx.client.chats.borrow_mut().last_mut().unwrap().0 = title.into();
+        let v = fx.setup(Go::Apply, &open("Design")).unwrap();
+        assert_eq!(status(&fx.step(&v, "chat Design")), "ok", "{v}");
+    }
+}
+
+/// The chat of another room is no misspelled one, however near its name is.
+#[test]
+fn rooms_with_nearly_the_same_name_each_get_a_chat() {
+    let fx = Fx::new(&["Helper"]);
+    let rooms = ["Team 1", "Team 2", "Designs", "Design"];
+    for (i, name) in rooms.iter().enumerate() {
+        add_room(&fx, &format!("0{}", i + 2), name);
+    }
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    for name in rooms {
+        let v = fx.setup(Go::Apply, &Ask { open_chat: Some(name.into()), ..Ask::default() }).unwrap();
+        assert_eq!(status(&fx.step(&v, &format!("chat {name}"))), "done", "{v}");
+    }
+    assert_eq!(fx.client.chats.borrow().iter().map(|c| c.0.clone()).collect::<Vec<_>>(), rooms);
+    // a chat of no room, with another number: nothing to correct
+    fx.client.chats.borrow_mut().push(("Team 3".into(), false, false));
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), &run));
+    let chats: Vec<&Value> = v["items"].as_array().unwrap().iter().filter(|i| i["check"].as_str().unwrap().ends_with(" chats")).collect();
+    assert!(chats.len() == 1 && chats[0]["status"] == "info" && chats[0]["detail"].as_str().unwrap().contains("belong to no room"), "{chats:?}");
 }
 
 /// What doctor says about a connection, and that it changes nothing.
@@ -454,13 +568,13 @@ fn a_chat_is_opened_for_a_room_once() {
 fn doctor_looks_at_the_connection() {
     let fx = Fx::new(&["Helper"]);
     add_room(&fx, "02", "Design");
-    let doctor = |run: &dyn Fn(&[String]) -> Result<String, String>| -> Vec<(String, String, String)> {
-        let v = seogo::setup::doctor_connected(&fx.ws, &Host { home: fx.client.home.clone(), run });
+    let doctor = |run: connect::Run| -> Vec<(String, String, String)> {
+        let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), run));
         let s = |x: &Value| x.as_str().unwrap().to_string();
         let ours = |i: &&Value| i["check"].as_str().unwrap().contains(&fx.client.name);
         v["items"].as_array().unwrap().iter().filter(ours).map(|i| (s(&i["check"]), s(&i["status"]), s(&i["detail"]))).collect()
     };
-    let run = |argv: &[String]| fx.client.answer(argv);
+    let run = |argv: &[String], _| fx.client.answer(argv);
     let said = doctor(&run);
     assert!(said.len() == 1 && said[0].1 == "info" && said[0].2.contains("--connect none"), "{said:?}");
     fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
@@ -484,7 +598,7 @@ fn doctor_looks_at_the_connection() {
     assert_eq!((get(&said, "tools").1, get(&said, "SOUL.md").1), ("warn".into(), "info".into()), "{said:?}");
     assert_eq!(fx.client.ran.borrow().len(), ran);
     // the client does not answer: not known, no warning
-    let said = doctor(&|_: &[String]| Err("no answer".into()));
+    let said = doctor(&|_: &[String], _| Err("no answer".into()));
     assert!(get(&said, "tools").1 == "info" && get(&said, "tools").2.contains("cannot tell"), "{said:?}");
 }
 
@@ -507,6 +621,11 @@ fn a_daily_job_commits_and_reports() {
     fx.setup(Go::Apply, &push).unwrap();
     let job = fx.client.jobs.borrow().clone();
     assert!(job.len() == 1 && job[0][2].contains(" sync --push --yes`") && job[0][3] == "22:15", "{job:?}");
+    // the user removed it: the plan says how to be rid of it
+    let gone = std::mem::take(&mut *fx.client.jobs.borrow_mut());
+    let v = fx.setup(Go::Plan, &Ask::default()).unwrap();
+    assert!(fx.step(&v, "nightly")["detail"].as_str().unwrap().contains("--nightly off"), "{v}");
+    *fx.client.jobs.borrow_mut() = gone;
     // edited by the user: kept, also when it is not wanted any more
     fx.client.jobs.borrow_mut()[0][2].push_str(" Say hello, too.");
     for ask in [Ask::default(), nightly("commit"), nightly("off")] {
@@ -518,8 +637,96 @@ fn a_daily_job_commits_and_reports() {
     fx.setup(Go::Apply, &nightly("commit")).unwrap();
     fx.setup(Go::Apply, &nightly("off")).unwrap();
     assert!(fx.client.jobs.borrow().is_empty());
-    // the server commits already
+    // the server commits already, or begins to later
+    fx.setup(Go::Apply, &nightly("commit")).unwrap();
     let config = std::fs::read_to_string(fx.ws.root.join("seogo.toml")).unwrap();
     std::fs::write(fx.ws.root.join("seogo.toml"), format!("{config}\n[commit.schedule]\nenabled = true\nat = \"23:30\"\n")).unwrap();
     assert!(fx.setup(Go::Plan, &nightly("commit")).unwrap_err().contains("[commit.schedule]"));
+    for ask in [Ask::default(), Ask { lang: Some("ko".into()), ..Ask::default() }] {
+        let v = fx.setup(Go::Plan, &ask).unwrap();
+        let s = fx.step(&v, "nightly");
+        assert!(status(&s) == "manual" && s["detail"].as_str().unwrap().contains("--nightly off"), "{v}");
+    }
+    fx.setup(Go::Apply, &nightly("off")).unwrap();
+    assert!(fx.client.jobs.borrow().is_empty());
+}
+
+fn noted(fx: &Fx) -> Option<connect::Nightly> {
+    connect::record(&fx.ws.root).unwrap().unwrap().connections[0].nightly.clone()
+}
+
+/// A job that pushes every day is not called gone because it could not be seen,
+/// and the plan says that all commits go out.
+#[test]
+fn a_job_that_cannot_be_looked_at_stays_noted() {
+    let fx = Fx::connected("Helper");
+    let nightly = |mode: &str| Ask { nightly: Some(mode.into()), ..Ask::default() };
+    let v = fx.setup(Go::Plan, &nightly("push")).unwrap();
+    assert!(fx.step(&v, "nightly")["detail"].as_str().unwrap().contains("also those people made"), "{v}");
+    fx.setup(Go::Apply, &nightly("push")).unwrap();
+    let before = noted(&fx);
+    assert!(before.as_ref().is_some_and(|n| n.push && n.sha.is_some()));
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    // the list, then the removal itself
+    for word in ["automations", "remove"] {
+        *fx.client.broken.borrow_mut() = Some((word, "not running"));
+        for ask in [&nightly("off"), &none] {
+            let v = fx.setup(Go::Apply, ask).unwrap();
+            assert!(v["ok"] == false && status(&fx.step(&v, "nightly")) == "failed", "{word}: {v}");
+            assert_eq!((noted(&fx), fx.client.jobs.borrow().len()), (before.clone(), 1), "{word}");
+        }
+    }
+    *fx.client.broken.borrow_mut() = None;
+    let v = fx.setup(Go::Apply, &nightly("off")).unwrap();
+    assert!(v["ok"] == true && noted(&fx).is_none() && fx.client.jobs.borrow().is_empty(), "{v}");
+}
+
+/// A change that failed is tried again, and the text of another version is not
+/// taken for one the user wrote.
+#[test]
+fn a_job_seogo_made_stays_its_own() {
+    let fx = Fx::connected("Helper");
+    let nightly = |mode: &str| Ask { nightly: Some(mode.into()), ..Ask::default() };
+    fx.setup(Go::Apply, &nightly("commit")).unwrap();
+    *fx.client.broken.borrow_mut() = Some(("edit", "busy"));
+    let v = fx.setup(Go::Apply, &nightly("push")).unwrap();
+    assert!(v["ok"] == false && !noted(&fx).unwrap().push, "the record says what is so: {v}");
+    *fx.client.broken.borrow_mut() = None;
+    let v = fx.setup(Go::Apply, &nightly("push")).unwrap();
+    assert!(status(&fx.step(&v, "nightly")) == "done" && noted(&fx).unwrap().push, "{v}");
+    // as if another version had written it, at a time the user chose since
+    let old = "Run `seogo commit`.\n";
+    (fx.client.jobs.borrow_mut()[0][2], fx.client.jobs.borrow_mut()[0][3]) = (old.into(), "21:00".into());
+    let path = connect::record_path(&fx.ws.root);
+    let sha = noted(&fx).unwrap().sha.unwrap();
+    let record = std::fs::read_to_string(&path).unwrap().replace(&sha, &seogo::txn::sha256(old.trim().as_bytes()));
+    std::fs::write(&path, record).unwrap();
+    let v = fx.setup(Go::Apply, &Ask::default()).unwrap();
+    let job = fx.client.jobs.borrow()[0].clone();
+    assert!(status(&fx.step(&v, "nightly")) == "done" && job[2].contains("sync --push") && job[3] == "21:00", "{v}");
+    assert_eq!(noted(&fx).unwrap().sha, Some(sha));
+}
+
+/// One folder, one job: of one bot, and none for a folder that was moved.
+#[test]
+fn a_folder_has_one_job() {
+    let fx = Fx::new(&["Helper", "Other"]);
+    let nightly = |bot: &str, mode: &str| Ask { nightly: Some(mode.into()), ..fx.ask(bot) };
+    fx.setup(Go::Apply, &nightly("Helper", "commit")).unwrap();
+    assert!(fx.setup(Go::Plan, &nightly("Other", "push")).unwrap_err().contains("Helper"));
+    let v = fx.setup(Go::Apply, &nightly("Other", "off")).unwrap();
+    assert!(v["ok"] == true && fx.client.jobs.borrow().len() == 1, "the job of the first one stays: {v}");
+    // the job of a folder that is not there any more: removed when nobody edited it, and only this bot's
+    let job = fx.client.jobs.borrow()[0].clone();
+    let root = fx.ws.root.to_string_lossy().replace('\\', "/").trim_start_matches("//?/").to_string();
+    let moved = |id: &str, bot: &str, more: &str| {
+        [id.into(), format!("seogo nightly old {id}"), job[2].replace(&root, &format!("{root}-old")) + more, job[3].clone(), bot.to_string()]
+    };
+    let elsewhere = fx.dir.path().to_string_lossy().replace('\\', "/");
+    let other_folder = ["d".into(), "seogo nightly other d".into(), job[2].replace(&root, &elsewhere), job[3].clone(), "Helper".into()];
+    fx.client.jobs.borrow_mut().extend([moved("a", "Helper", ""), moved("b", "Helper", " Mine."), moved("c", "Other", ""), other_folder]);
+    let v = fx.setup(Go::Apply, &fx.ask("Helper")).unwrap();
+    let ids: Vec<String> = fx.client.jobs.borrow().iter().map(|j| j[0].clone()).collect();
+    assert_eq!(ids, [job[0].as_str(), "b", "c", "d"], "{v}");
+    assert!(v["actions"].as_array().unwrap().iter().any(|s| s["status"] == "manual" && s["detail"].as_str().unwrap().contains("old b")), "{v}");
 }

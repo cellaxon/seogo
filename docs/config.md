@@ -574,10 +574,10 @@ agent reads them when it needs them, so a new fact counts in every room at once 
 In a workspace that is in use, do the same in this order: the type and `owner_types`, the first facts, then the rule and its name in
 `rules`. So no room is sent to an empty world. `seogo check` warns when the rule is there and no bundle shows it.
 
-- **Another name**: change `name` in the record and the name in the rule. Keep the `id`: the facts belong to it, and `check` does
-  not notice facts whose id is gone.
+- **Another name**: change `name` in the record and the name in the rule. Keep the `id`: the facts belong to it. When it
+  is gone, `check` [warns](#memory) and says how to get them back.
 - **Remove it**: take `"world"` out of `rules`, delete the section, then the type and its name in `owner_types`. The facts stay in the
-  memory store and nobody is told to read them. To archive them, call `memory_forget` for each before you delete the type.
+  memory store and nobody is told to read them. `seogo check` warns about them until you archive each with `memory_forget`.
 - One call reads all items: `node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`. For
   another item add a record, and its id to `owner` in the rule. The answer has 50 facts at most and says under `next` how to go
   on.
@@ -700,6 +700,12 @@ docs = ["PROFILE.md"]
 | `archived_heading` | string | `"Archived"` | Same, for archived entries. |
 | `import` | table | see below | How `seogo import` reads legacy memory files. |
 | `sqlite_sync` | string | `"idle"` | sqlite backend in a server: `idle` (the server works on a copy of the database in memory and writes its changes to the file when idle, timed by this PC's [`[idle]`](#local-config) settings, and at shutdown) or `immediate` (every read and write uses the file). Command-line tools always use the file. See [DESIGN.md 2.9](DESIGN.md#29-memory-store-and-backends). |
+
+A memory belongs to the id of its owner. When no node of `owner_types` has that id any more (it was changed, the node was deleted, the
+type was taken out of `owner_types`), the memory is still stored, but no bundle shows it. `seogo check`, `workspace_check` and
+`seogo doctor` warn about active ones, with their number and ids (`lost_memories` in the JSON); it is never an error. Give the owner
+its old id again, or move each entry: `memory_add` to the right owner, then `memory_forget` the old one. Somebody who left is still
+there, so their memories do not count.
 
 `[memory.import]`:
 
@@ -1193,7 +1199,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--lang en\|ko` | The language of the section. Default: `SEOGO_LANG`, else `en`. |
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
 | `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
-| `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. Refused while `[commit.schedule]` or `[schedule]` commits the folder already. A job that somebody edited is neither changed nor removed. |
+| `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 
 With one connection the other options work without `--connect`.
@@ -1204,13 +1210,20 @@ when nothing was chosen yet. An agent that sets up a PC gets the list in the ans
 runs the command again with `--connect`. After that `seogo setup` keeps the section and the tools current without the options.
 
 - **The section** stands between marker comments, before the first `## ` heading that has a text before it, and the rest of
-  the file keeps every byte. A section that nobody edited is replaced when its text or a value changes. An edited one stays, and
+  the file stays as it is. (Taking the section out again leaves the file as it was; only one that had no `## ` heading and no line
+  end at its end can keep an empty line.) A section that nobody edited is replaced when its text or a value changes. An edited one stays, and
   the plan shows the difference. The text before the last change is kept next to the record below (`....before.md`).
 - **Nothing is written** when the file has a text of its own about this (`context_bundle` or the folder), when it answers from
   another folder that is still there, or when the file or a folder on the way is a link.
+- **What could not be looked at is not called done.** When the client does not answer, `--connect none` takes nothing back, says so
+  and keeps the choice: run it again when the client is there. A command that lists something may take 5 seconds; after one that
+  took longer the client is not asked again in this run.
+- **The daily job** is noted with a checksum of its text, so seogo knows its own job again also in another version. The record says
+  what is so: when a job could not be made, changed or removed, the step is `failed` and the old choice stays noted. A job of the same
+  target for a folder that is not there any more (moved, renamed) is removed when nobody edited it.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
-  quote, a backtick, `<`, `>`, `$` or a line break is refused.
+  quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
 - **`seogo doctor`** looks at the connections with the commands that list something: are the tools there with the address of this
   workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title), which
   rooms have no chat. When the client does not answer, it says that it cannot tell.
