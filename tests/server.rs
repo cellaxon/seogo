@@ -734,7 +734,7 @@ fn commit_in_a_subfolder_checks_the_whole_repository() {
     let head = git(&repo, &["rev-parse", "HEAD"]);
     notes(&fx, "0001", "seogo\n");
     let root = fx.root().to_path_buf();
-    seogo::txn::fault::on("commit_before_add", move || {
+    let remove = move || {
         let o = Command::new("git")
             .args(["update-index", "--force-remove", "--", "../README.md"])
             .env("GIT_INDEX_FILE", seogo::util::display_path(&common::own_indexes(&root)[0]))
@@ -742,7 +742,10 @@ fn commit_in_a_subfolder_checks_the_whole_repository() {
             .output()
             .unwrap();
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    });
+    };
+    // in both tries: with a copy of the index, and from HEAD alone
+    seogo::txn::fault::on("commit_before_add", remove.clone());
+    seogo::txn::fault::on("commit_before_add", remove);
     let e = write::commit(&fx.ws, false).unwrap_err();
     assert!(e.contains("README.md") && e.contains("appeared while the commit was built"), "{e}");
     assert_eq!(git(&repo, &["rev-parse", "HEAD"]), head);
@@ -972,6 +975,7 @@ fn commit_reads_only_the_files_it_commits() {
     notes(&fx, "0001", "seogo\n");
     let r = write::commit(&fx.ws, false).unwrap();
     assert_eq!(r["files"], serde_json::json!([NOTES]), "{r}");
+    assert!(r.get("index_from_head").is_none(), "{r}");
     assert!(!reads.exists(), "read: {}", std::fs::read_to_string(&reads).unwrap());
     assert_eq!(git(fx.root(), &["status", "--porcelain"]), "");
 }
@@ -1098,8 +1102,77 @@ fn commit_without_a_usable_index() {
         seogo::txn::fault::on("commit_before_add", move || std::fs::write(&i, &good).unwrap());
         let r = write::commit(&fx.ws, false).unwrap();
         assert_eq!(r["files"], serde_json::json!([NOTES]), "{broken:?}: {r}");
+        assert!(r["index_from_head"].is_string(), "it says why: {r}");
         assert_eq!(committed(&fx), format!("M\t{NOTES}"), "{broken:?}");
         assert_eq!(git(fx.root(), &["status", "--porcelain"]), "", "{broken:?}");
         assert_eq!(common::own_indexes(fx.root()), Vec::<std::path::PathBuf>::new());
+    }
+}
+
+/// A sparse index has one entry for a folder that is not checked out. An empty
+/// file in it is no reason to stop or to go the slow way.
+#[test]
+fn commit_with_a_sparse_index() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    // (the last entry of the index: git puts one after it without looking)
+    fx.write("zfar/.gitkeep", "");
+    fx.write("zfar/a.md", "a\n");
+    git(fx.root(), &["add", "zfar"]);
+    git(fx.root(), &["commit", "-q", "-m", "zfar"]);
+    git(fx.root(), &["sparse-checkout", "set", "--cone", "--sparse-index", "people", "wiki", "rooms", "templates"]);
+    assert!(!fx.root().join("zfar").exists());
+    assert!(git(fx.root(), &["ls-files", "--sparse"]).lines().any(|l| l == "zfar/"), "one entry for the folder");
+    notes(&fx, "0001", "seogo\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([NOTES]), "{r}");
+    assert!(r.get("index_from_head").is_none(), "{r}");
+    assert_eq!(committed(&fx), format!("M\t{NOTES}"));
+    assert_eq!(git(fx.root(), &["status", "--porcelain"]), "");
+}
+
+/// An empty file whose name is not UTF-8 (an old Korean one).
+#[test]
+fn commit_beside_a_name_that_is_not_utf8() {
+    use std::io::Write as _;
+    let fx = common::fixture();
+    git_repo(&fx);
+    let empty = git(fx.root(), &["hash-object", "-w", "--stdin"]);
+    let mut c = Command::new("git").args(["update-index", "-z", "--index-info"]).current_dir(fx.root()).stdin(std::process::Stdio::piped()).spawn().unwrap();
+    let entry = [format!("100644 {empty}\t").as_bytes(), b"\xb0\xa1.md\0"].concat();
+    c.stdin.take().unwrap().write_all(&entry).unwrap();
+    assert!(c.wait().unwrap().success());
+    git(fx.root(), &["commit", "-q", "-m", "an old name"]);
+    notes(&fx, "0001", "seogo\n");
+    let r = write::commit(&fx.ws, false).unwrap();
+    assert_eq!(r["files"], serde_json::json!([NOTES]), "{r}");
+    assert!(r.get("index_from_head").is_none(), "{r}");
+    assert_eq!(committed(&fx), format!("M\t{NOTES}"));
+}
+
+/// The copied index ends up with a path nobody asked for: the commit is made
+/// from HEAD alone, and the run says so.
+#[test]
+fn commit_from_head_when_the_copy_has_something_else() {
+    let fx = common::fixture();
+    git_repo(&fx);
+    notes(&fx, "0001", "seogo\n");
+    let root = fx.root().to_path_buf();
+    seogo::txn::fault::on("commit_before_add", move || {
+        let own = common::own_indexes(&root).pop().unwrap();
+        let o = Command::new("git")
+            .args(["rm", "-q", "--cached", "wiki/index.md"])
+            .env("GIT_INDEX_FILE", seogo::util::display_path(&own))
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    });
+    let r = seogo::runs::noted(fx.root(), "commit", false, None, || write::commit(&fx.ws, false)).unwrap();
+    assert_eq!(r["files"], serde_json::json!([NOTES]), "{r}");
+    assert_eq!(committed(&fx), format!("M\t{NOTES}"));
+    let noted = seogo::runs::read(fx.root()).unwrap().pop().unwrap();
+    for why in [&r["index_from_head"], &noted["commits"][0]["index_from_head"]] {
+        assert!(why.as_str().unwrap().starts_with("wiki/index.md (repository path) appeared"), "{why}");
     }
 }
