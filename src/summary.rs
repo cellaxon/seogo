@@ -421,18 +421,6 @@ fn in_git(ws: &Workspace, entries: &[Value], from: i64, within: impl Fn(i64) -> 
     }
     out.commits = unknown.or("commits", commits(root, from, within).map(Some));
     out.push = unknown.or("push", push(root));
-    match ask(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) {
-        Ok(up) => match pushes(root, &up) {
-            Ok((n, last)) => {
-                out.outgoing = n;
-                out.push = json!({"upstream": up, "outgoing": n, "last": last});
-            }
-            Err(e) => unknown.add("push", e),
-        },
-        // no upstream: nothing is ever pushed
-        Err(e) if !e.contains(crate::child::STOPPED) => {}
-        Err(e) => unknown.add("push", e),
-    }
     match commit::uncommitted(ws) {
         Ok(u) => {
             if let Some(note) = u.note {
