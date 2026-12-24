@@ -100,6 +100,11 @@ fn stdio_lists_tools_and_answers_reads() {
     assert_eq!(p["ok"], true, "{p}");
     assert_eq!(p["seogo"], env!("CARGO_PKG_VERSION"));
     assert!(p["prepare"].as_str().unwrap().contains("context_bundle"), "{p}");
+    let v = s.call("workspace_check", json!({})).unwrap();
+    assert!(v["prepare"].as_str().unwrap().contains("context_bundle"), "{v}");
+    // also before the workspace is loaded: this process answers one call
+    let (_, out, _) = cli(&fx, &["call", "workspace_ping", "--direct"]);
+    assert!(out.contains("\"prepare\"") && out.contains("<this room's name>"), "{out}");
     // list_types shows wiki and resource types and built-in relations
     let lt = s.call("workspace_types", json!({})).unwrap();
     let types: Vec<&str> = lt["types"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -426,8 +431,10 @@ fn the_parts_of_an_answer_keep_the_speaker_that_was_chosen() {
     let v = s.call("context_bundle", json!({"name": "room", "id": "Dev", "for": "Ada, look.", "mode": "toc"})).unwrap();
     assert!(v["hint"].as_str().unwrap().contains("ids=[\"0001\"]"), "{v}");
     assert!(s.call("context_bundle", json!({"name": "room", "id": "Dev", "pick": 1, "mode": "size"})).unwrap_err().to_string().contains("takes ids"));
-    // the command line, without a server
-    let (code, out, err) = cli(&fx, &["bundle", "room", "Dev", "--for", "Ada, look.", "--have", "room"]);
+    // the command line, without a server; the code is on the card
+    let (_, out, _) = cli(&fx, &["bundle", "room", "Dev"]);
+    let room = format!("room:{}", &out.split("have=[\"room:").nth(1).unwrap()[..8]);
+    let (code, out, err) = cli(&fx, &["bundle", "room", "Dev", "--for", "Ada, look.", "--have", &room]);
     assert!(code == 0 && out.contains("called in the message") && out.contains("Not sent again") && !out.contains("# Dev room"), "{err}{out}");
     let (_, out, _) = cli(&fx, &["bundle", "room", "Dev", "--pick", "2"]);
     assert!(out.contains("Ada has a long story.") && out.contains("Bora has a long story."), "{out}");
@@ -594,6 +601,13 @@ fn cli_refuses_unknown_options_and_calls_tools() {
     assert_eq!(code, 0, "{err}");
     assert!(via_cli.len() > 100);
     assert_eq!(via_mcp, via_cli);
+    // so is the guide; a topic there is none of is refused
+    let (_, via_cli, _) = cli(&fx, &["guide", "person", "--lang", "en"]);
+    let (code, via_mcp, err) = cli(&fx, &["call", "workspace_guide", "--json", r#"{"topic": "person", "lang": "en"}"#]);
+    assert_eq!(code, 0, "{err}");
+    assert!(via_cli.contains("## Add a person"), "{via_cli}");
+    assert_eq!(via_mcp, via_cli);
+    assert_ne!(cli(&fx, &["guide", "nothing"]).0, 0);
     // query lists nodes of one type
     let (code, out, err) = cli(&fx, &["query", "room", "--fields", "name"]);
     assert_eq!(code, 0, "{err}");
@@ -616,6 +630,10 @@ fn cli_refuses_unknown_options_and_calls_tools() {
 #[test]
 fn design_tool_table_matches_the_server() {
     let fx = common::fixture();
+    // a tool that no room may use is not listed
+    let config = fx.read("seogo.toml").replace("\"resource\", \"wiki\"]", "\"resource\", \"wiki\", \"workspace\"]");
+    assert!(config.contains("\"workspace\""));
+    fx.write("seogo.toml", &config);
     let mut s = Stdio1::start(&fx);
     let mut have: Vec<String> = tool_list(&mut s).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
     have.sort();

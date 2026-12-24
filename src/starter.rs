@@ -20,6 +20,8 @@ struct Texts {
     new_profile: &'static str,
     new_notes: &'static str,
     rules: [(&'static str, &'static str); 4],
+    /// The rule `personal`, by the answer to its question.
+    personal: [(&'static str, &'static str); 3],
 }
 
 macro_rules! text {
@@ -43,6 +45,11 @@ macro_rules! texts {
                 ("work", text!($code, "rules/work.md")),
                 ("records", text!($code, "rules/records.md")),
                 ("talk", text!($code, "rules/talk.md")),
+            ],
+            personal: [
+                ("invent", text!($code, "personal/invent.md")),
+                ("ask", text!($code, "personal/ask.md")),
+                ("unknown", text!($code, "personal/unknown.md")),
             ],
         }
     };
@@ -74,12 +81,19 @@ struct Names {
     language_line: String,
     voice_line: String,
     notes: String,
+    personal: String,
 }
+
+/// What people do when they are asked something about themselves that is not
+/// written down: decide and remember it, ask the user, or say so.
+pub const PERSONAL: [&str; 3] = ["invent", "ask", "unknown"];
 
 /// The first person and what comes with them, in one language.
 pub struct Starter {
     texts: &'static Texts,
     names: Names,
+    /// One of [`PERSONAL`].
+    pub personal: &'static str,
 }
 
 pub fn languages() -> impl Iterator<Item = &'static str> {
@@ -111,11 +125,16 @@ impl Starter {
             .find(|t| t.code == language)
             .ok_or_else(|| format!("unknown language {language} (known: {})", languages().collect::<Vec<_>>().join(", ")))?;
         let names = toml::from_str(texts.names).map_err(|e| format!("locales/init/{language}/names.toml: {e}"))?;
-        Ok(Starter { texts, names })
+        Ok(Starter { texts, names, personal: "unknown" })
     }
 
     pub fn name(&self) -> &str {
         &self.names.name
+    }
+
+    /// The question that [`PERSONAL`] answers.
+    pub fn question(&self) -> &str {
+        self.names.personal.trim()
     }
 
     /// The types, relations and bundles for `seogo.toml`.
@@ -151,7 +170,8 @@ impl Starter {
             ("templates/person/NOTES.md".into(), t.new_notes.into()),
             ("templates/room/ROOM.md".into(), t.room.into()),
         ];
-        out.extend(t.rules.iter().map(|(id, text)| (format!("rules/{id}/RULE.md"), text.into())));
+        out.extend(t.rules.iter().map(|(id, text)| (format!("rules/{id}/RULE.md"), (*text).into())));
+        out.extend(t.personal.iter().filter(|(answer, _)| *answer == self.personal).map(|(_, text)| ("rules/personal/RULE.md".into(), (*text).into())));
         out.push((
             "resources.jsonl".into(),
             line(json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": PERSON.0, "owner_type": "person", "kind": "avatar", "path": avatar, "sha256": crate::txn::sha256(FACE), "bytes": FACE.len(), "mime": "image/webp", "description": n.name, "mode": "link"})),

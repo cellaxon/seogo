@@ -130,7 +130,9 @@ from_where = { field = "status", eq = "active" }
 
 # ---------------------------------------------------------------- rules
 
-# One folder each. `common` is for every room, the others for the rooms that name them.
+# One folder each. `common` and `personal` are for every room (`rules` of the bundle "session"), the
+# others for the rooms that name them. `personal`: what people do when they are asked something about
+# themselves that is not written down.
 [[types]]
 name = "rule"
 label = "{heading}"
@@ -157,10 +159,10 @@ wrap = "room"
 [[bundles.cases]]
 when = { field = "id", eq = "01" }
 keeper = true
-rules = ["common"]
+rules = ["common", "personal"]
 rules_from = "rules"
 [[bundles.cases]]
-rules = ["common"]
+rules = ["common", "personal"]
 rules_from = "rules"
 
 [[bundles]]

@@ -137,6 +137,15 @@ pub struct Empty {}
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct GuideReq {
+    /// check, connect, person, room, nightly or other-pc; none: what is there and what to do next.
+    pub topic: Option<String>,
+    /// Language the user speaks (en, ko).
+    pub lang: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NodeGetReq {
     /// One node: id or alias (partial names are matched; several matches are an error with candidates:
     /// give `type` or one candidate's id).
@@ -250,9 +259,9 @@ pub struct ContextBundleReq {
     /// This many members at random: besides `ids`, or when `for` calls nobody.
     #[serde(default)]
     pub pick: Option<usize>,
-    /// Leave out what you still see in this conversation: "room" (its document, the
-    /// rules, the lines about people) and ids of people. Only when its Room card is
-    /// there in full, not in a summary.
+    /// Leave out what you still see in this conversation: "room:<code>" from its Room
+    /// card (the room's document, the rules, the lines about people; they come again
+    /// when they changed) and ids of people. Not after a summary.
     #[serde(default)]
     pub have: Vec<String>,
     /// Optional extra docs to include.
@@ -945,6 +954,20 @@ impl Seogo {
         self.auth("read", node_type, &who, false).map(|_| ())
     }
 
+    /// Say in the answer of a call that often comes first how a room is
+    /// prepared. Reads the config at most: before the files are loaded it
+    /// decides alone, as for the server instructions.
+    fn add_prepare(&self, v: &mut Value) {
+        let room = READ_WHO.with(|w| w.borrow().clone()).and_then(|w| w.room);
+        let text = match self.ws.loaded() {
+            Some(Ok(s)) => crate::persona::prepare(&s.cfg, Some(&s.graph), room.as_deref()),
+            _ => self.ws.config().ok().and_then(|cfg| crate::persona::prepare(&cfg, None, room.as_deref())),
+        };
+        if let Some(p) = text {
+            v["prepare"] = json!(p);
+        }
+    }
+
     fn auth(&self, group: &str, node_type: Option<&str>, who: &Who, write: bool) -> Result<Caller, String> {
         let cfg = self.ws.config()?;
         perms::authorize(
@@ -1060,13 +1083,7 @@ impl Seogo {
     )]
     fn workspace_ping(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         let mut v = json!({"ok": true, "seogo": env!("CARGO_PKG_VERSION"), "time": crate::util::now_rfc3339()});
-        // only from what is loaded already: this answers without reading a file
-        if let Some(Ok(s)) = self.ws.loaded() {
-            let room = READ_WHO.with(|w| w.borrow().clone()).and_then(|w| w.room);
-            if let Some(p) = crate::persona::prepare(&s.cfg, &s.graph, room.as_deref()) {
-                v["prepare"] = json!(p);
-            }
-        }
+        self.add_prepare(&mut v);
         ok(v)
     }
 
@@ -1076,7 +1093,18 @@ impl Seogo {
     )]
     fn workspace_check(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
-        ok(tools::check(&self.ws).map_err(fail)?)
+        let mut v = tools::check(&self.ws).map_err(fail)?;
+        self.add_prepare(&mut v);
+        ok(v)
+    }
+
+    #[tool(
+        description = "How to set this workspace up with the user, step by step: what comes next, or how to add a person or a room, connect agents, commit every day. Call it when the user asks for help with setup. Changes nothing.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {
+        self.read(None).map_err(fail)?;
+        crate::guide::guide(&self.ws, r.topic.as_deref(), r.lang.as_deref()).map_err(fail)
     }
 
     #[tool(
@@ -1178,7 +1206,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Everything a room or session needs, as one text (call once per session instead of reading files). Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
+        description = "Everything a room or session needs, as one text instead of reading files: call it to prepare the room, and again with ids before you write as someone whose texts you do not have. Parts of at most max_bytes (default 40000) end with a hint for the next offset; mode=\"toc\" lists the sections to load only the needed ones; recent_memories=N keeps the latest N memories per member. Pass the message you answer as `for`: seogo finds who speaks.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn context_bundle(&self, Parameters(r): Parameters<ContextBundleReq>) -> Result<String, String> {
@@ -2215,9 +2243,10 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                     }
                 }
             }));
-        if cfg.commit.schedule.as_ref().is_some_and(|s| s.enabled) {
-            crate::schedule::start(ws.clone(), hooks.clone());
-            eprintln!("seogo: daily commit scheduled at {}", cfg.commit.schedule.as_ref().unwrap().at);
+        // always: each tick reads the config, so a schedule turned on later runs too
+        crate::schedule::start(ws.clone(), hooks.clone());
+        if let Some(s) = cfg.commit.schedule.as_ref().filter(|s| s.enabled) {
+            eprintln!("seogo: daily commit scheduled at {}", s.at);
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
         eprintln!("seogo serving {} on http://127.0.0.1:{port}/mcp/<token> (token in {})", crate::util::display_path(&ws.root), perms::expand(&cfg.server.token_file));
@@ -2416,6 +2445,7 @@ pub struct InitOptions {
     pub starter: Option<String>,
     pub lang: Option<String>,
     pub access: Option<String>,
+    pub personal: Option<String>,
     pub rooms: Option<String>,
     pub confirm: Option<String>,
     pub memory: Option<String>,
@@ -2576,7 +2606,7 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     let empty = starter::is_empty(dir);
     let preset = q.ask(&o.preset, "What is this folder? notes | personas | wiki", if empty { "personas" } else { "notes" });
     let preset = one_of("preset", preset, &["notes", "personas", "wiki"])?;
-    let starter = if preset == "personas" { init_starter(dir, o, q)? } else { None };
+    let mut starter = if preset == "personas" { init_starter(dir, o, q)? } else { None };
     q.say(
         "Who may write?\n  read-only : nobody (safest)\n  memory    : agents may add memories\n  full      : memories, nodes, resources and wiki (with roles)",
     );
@@ -2589,6 +2619,13 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     let access = one_of("access level", access, &["read-only", "memory", "full"])?;
     if preset == "wiki" && access == "memory" {
         return Err("the wiki preset has no memory store: choose read-only or full".into());
+    }
+    match &mut starter {
+        Some(s) => s.personal = init_personal(s, o, q, access != "read-only")?,
+        None if o.personal.is_some() => {
+            return Err("--personal writes a rule for the first person and all who come after, and here nobody is put in; docs/config.md says under `[persona]` how to add the rule by hand".into());
+        }
+        None => {}
     }
     let mut rooms = Vec::new();
     let mut confirm = false;
@@ -2631,6 +2668,28 @@ fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option
     let s = Starter::new(&lang)?;
     let want = q.yes(&o.starter, &format!("Put in {}, a librarian cat who shows you around, with a first room and its rules?", s.name()), "yes")?;
     Ok(want.then_some(s))
+}
+
+/// What people do when they are asked something about themselves that is not
+/// written down. What nobody can write down would be something else next time,
+/// so without memories nothing is made up; nor when nobody answered the question.
+fn init_personal(s: &Starter, o: &InitOptions, q: &mut Questions, remembers: bool) -> Result<&'static str, String> {
+    const WHY: &str = "nothing can be written down here, and a made-up answer would be another one next time";
+    let answer = if o.personal.is_none() && !remembers {
+        q.say(&format!("People will say that they do not know personal details that are not written down: {WHY}."));
+        "unknown".to_string()
+    } else {
+        if o.personal.is_none() {
+            q.say(s.question());
+        }
+        let a = q.ask(&o.personal, "personal", "invent");
+        if q.ended && o.personal.is_none() { "unknown".to_string() } else { a }
+    };
+    let answer = one_of("answer", answer, &starter::PERSONAL)?;
+    if answer == "invent" && !remembers {
+        return Err(format!("invent needs access memory or full: {WHY}"));
+    }
+    Ok(starter::PERSONAL.into_iter().find(|p| *p == answer).unwrap_or("unknown"))
 }
 
 /// Write the files of `init`; returns what to say about them.

@@ -10,3 +10,10 @@ language_line = "언어"
 voice_line = "말투"
 # when to read NOTES.md
 notes = "이야기, 취미, 하는 일, 말투의 예. 물었거나 답에 필요할 때."
+# asked by `seogo init`; the three words are the answers
+personal = """
+인물에게 기록에 없는 개인적인 것(사는 곳, 좋아하는 음식 등)을 물으면 어떻게 할까요?
+  invent  : 프로필에 맞게 정해서 답하고 기억해 둡니다 (지어낸 인물을 위한 방식)
+  ask     : 정하기 전에 나에게 물어봅니다
+  unknown : 모른다고 말합니다
+실제 사람이라면 unknown을 고르세요. 실제 사람에 관한 것은 지어내면 안 됩니다."""

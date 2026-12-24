@@ -2,7 +2,7 @@
 
 use crate::accept;
 use crate::bundle;
-use crate::config::{Config, EventWrite, EventsDef, FieldKind, SourceDef, TypeDef};
+use crate::config::{Config, EventWrite, EventsDef, FieldKind, FieldSpec, SourceDef, TypeDef};
 use crate::graph::Node;
 use crate::perms::{self, Caller};
 use crate::store::{Prepared, Snapshot, Workspace, Written};
@@ -268,10 +268,14 @@ fn event(plan: &mut Plan, ev: &EventsDef, date: &str, op: &str, key: &str, field
     e
 }
 
+/// Most items of a list in one field.
+const MAX_ITEMS: usize = 200;
+
 /// Check the fields a caller wants to write into an event.
 /// The op, key, order (date), status and folder fields and `_`-prefixed
 /// fields belong to seogo and are never taken from the caller; values are
-/// one-line scalars; a configured schema limits names and values.
+/// one-line scalars, or lists of them where the schema has `list`; a
+/// configured schema limits names and values.
 pub fn check_event_fields(ev: &EventsDef, w: &EventWrite, fields: &Map<String, Value>) -> Result<(), String> {
     let mut reserved: Vec<&str> = vec![ev.op.as_str(), ev.key.as_str(), ev.status_field.as_str(), "id"];
     for f in [&ev.order, &ev.event_id, &ev.recorded].into_iter().flatten() {
@@ -292,39 +296,62 @@ pub fn check_event_fields(ev: &EventsDef, w: &EventWrite, fields: &Map<String, V
             None if w.fields.is_empty() || k == "reason" => None,
             None => return Err(format!("field {k} is not writable (allowed: {})", w.fields.keys().cloned().collect::<Vec<_>>().join(", "))),
         };
-        let text = match v {
-            Value::String(s) => s.clone(),
-            Value::Bool(_) | Value::Number(_) | Value::Null => v.to_string(),
-            _ => return Err(format!("field {k} must be a string, number, bool or null")),
-        };
-        if text.chars().any(|c| c.is_control()) || text.contains('|') {
-            return Err(format!("field {k} must be one line without control characters or '|'"));
-        }
-        let max = spec.and_then(|s| s.max_len).unwrap_or(500);
-        if text.chars().count() > max {
-            return Err(format!("field {k} is longer than {max} characters"));
-        }
-        let Some(spec) = spec else { continue };
-        if v.is_null() {
-            continue;
-        }
-        let ok = match spec.kind {
-            FieldKind::String => v.is_string(),
-            FieldKind::Bool => v.is_boolean(),
-            FieldKind::Integer => v.is_i64() || v.is_u64(),
-            FieldKind::Date => v.as_str().is_some_and(util::is_date),
-        };
-        if !ok {
-            return Err(format!("field {k} must be a {:?}", spec.kind).to_lowercase());
-        }
-        if !spec.values.is_empty() && !spec.values.contains(&value_str(v)) {
-            return Err(format!("field {k} must be one of: {}", spec.values.join(", ")));
-        }
-        if let Some(p) = &spec.pattern {
-            let re = util::regex(p).map_err(|e| format!("fields.{k}.pattern: {e}"))?;
-            if !re.is_match(&text) {
-                return Err(format!("field {k} does not match {p}"));
+        match (v, spec.filter(|s| s.list)) {
+            (Value::Array(items), Some(s)) => {
+                if items.len() > MAX_ITEMS {
+                    return Err(format!("field {k} has more than {MAX_ITEMS} items"));
+                }
+                for (i, item) in items.iter().enumerate() {
+                    if item.is_null() {
+                        return Err(format!("field {k}: an item of a list cannot be null"));
+                    }
+                    if item.as_str().is_some_and(|x| x.trim().is_empty()) {
+                        return Err(format!("field {k}: item {} of the list is empty", i + 1));
+                    }
+                    check_value(k, item, Some(s)).map_err(|e| format!("{e} (item {} of the list)", i + 1))?;
+                    if items[..i].iter().any(|x| crate::filter::loose_eq(x, item)) {
+                        return Err(format!("field {k} has {} twice", value_str(item)));
+                    }
+                }
             }
+            (Value::Null, _) | (_, None) => check_value(k, v, spec)?,
+            _ => return Err(format!("field {k} must be a list, e.g. [\"a\", \"b\"]")),
+        }
+    }
+    Ok(())
+}
+
+/// Check one value, or one item of a list.
+fn check_value(k: &str, v: &Value, spec: Option<&FieldSpec>) -> Result<(), String> {
+    let text = match v {
+        Value::String(s) => s.clone(),
+        Value::Bool(_) | Value::Number(_) | Value::Null => v.to_string(),
+        _ => return Err(format!("field {k} must be a string, number, bool or null")),
+    };
+    if text.chars().any(|c| c.is_control()) || text.contains('|') {
+        return Err(format!("field {k} must be one line without control characters or '|'"));
+    }
+    let max = spec.and_then(|s| s.max_len).unwrap_or(500);
+    if text.chars().count() > max {
+        return Err(format!("field {k} is longer than {max} characters"));
+    }
+    let Some(spec) = spec.filter(|_| !v.is_null()) else { return Ok(()) };
+    let ok = match spec.kind {
+        FieldKind::String => v.is_string(),
+        FieldKind::Bool => v.is_boolean(),
+        FieldKind::Integer => v.is_i64() || v.is_u64(),
+        FieldKind::Date => v.as_str().is_some_and(util::is_date),
+    };
+    if !ok {
+        return Err(format!("field {k} must be a {:?}", spec.kind).to_lowercase());
+    }
+    if !spec.values.is_empty() && !spec.values.contains(&value_str(v)) {
+        return Err(format!("field {k} must be one of: {}", spec.values.join(", ")));
+    }
+    if let Some(p) = &spec.pattern {
+        let re = util::regex(p).map_err(|e| format!("fields.{k}.pattern: {e}"))?;
+        if !re.is_match(&text) {
+            return Err(format!("field {k} does not match {p}"));
         }
     }
     Ok(())
@@ -501,6 +528,7 @@ fn lifecycle_once(
     let (i, n) = existing(&s, id, ty)?;
     let t = type_def(cfg, &n.ty)?;
     let mut plan = Plan::default();
+    let mut lists = Map::new();
     match events_of(t) {
         Some(ev) => {
             let w = ev.write.as_ref().ok_or_else(|| format!("type {}: events.write is not configured", n.ty))?;
@@ -516,6 +544,7 @@ fn lifecycle_once(
                 not_the_keeper(cfg, &s.graph, i)?;
             }
             check_event_fields(ev, w, &fields)?;
+            lists = list_changes(w, n, &fields);
             let mut changed = Map::new();
             for (k, v) in fields {
                 if k == "reason" || n.fields.get(&k) != Some(&v) {
@@ -544,6 +573,9 @@ fn lifecycle_once(
     let notice = (!notice.is_empty()).then(|| notice.join(" "));
     let mut r = finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], notice)?;
     r["target"] = bundle::target_json(n);
+    if !lists.is_empty() {
+        r["lists"] = Value::Object(lists);
+    }
     Ok(r)
 }
 
@@ -562,13 +594,43 @@ fn not_the_keeper(cfg: &Config, g: &crate::graph::Graph, i: usize) -> Result<(),
 /// like a secret.
 fn no_secrets(cfg: &Config, fields: &Map<String, Value>, docs: &Map<String, Value>) -> Result<(), String> {
     for v in fields.values().chain(docs.values()) {
-        let text = match v {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        };
-        crate::tools::refuse_secrets(&text, &cfg.settings)?;
+        // a pattern may look at the whole value, so each item is looked at by itself
+        let items = if let Value::Array(items) = v { items.as_slice() } else { std::slice::from_ref(v) };
+        for v in items {
+            let text = match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            crate::tools::refuse_secrets(&text, &cfg.settings)?;
+        }
     }
     Ok(())
+}
+
+/// What a write changes in the lists of a node: a list is given whole, so one
+/// that was meant to add something may take something else away. `null` takes
+/// all of it away.
+fn list_changes(w: &EventWrite, n: &Node, fields: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (k, v) in fields {
+        let is_list = w.fields.get(k).is_some_and(|s| s.list);
+        let new: &[Value] = match v {
+            Value::Array(items) => items.as_slice(),
+            Value::Null if is_list => &[],
+            _ => continue,
+        };
+        let old = match n.fields.get(k) {
+            Some(Value::Array(a)) => a.clone(),
+            Some(Value::Null) | None => vec![],
+            Some(one) => vec![one.clone()],
+        };
+        if old == new {
+            continue;
+        }
+        let without = |a: &[Value], b: &[Value]| a.iter().filter(|x| !b.contains(x)).cloned().collect::<Vec<_>>();
+        out.insert(k.clone(), json!({"added": without(new, &old), "removed": without(&old, new), "before": old}));
+    }
+    out
 }
 
 pub fn node_update(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {

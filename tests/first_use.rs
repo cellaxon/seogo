@@ -173,7 +173,15 @@ fn the_example_of_the_quick_start_works() {
 /// What the options of `seogo init` say for a folder with a first person.
 fn starter(lang: &str) -> server::InitOptions {
     let some = |s: &str| Some(s.to_string());
-    server::InitOptions { preset: some("personas"), starter: some("yes"), lang: some(lang), access: some("full"), port: some("47999"), ..Default::default() }
+    server::InitOptions {
+        preset: some("personas"),
+        starter: some("yes"),
+        lang: some(lang),
+        access: some("full"),
+        personal: some("invent"),
+        port: some("47999"),
+        ..Default::default()
+    }
 }
 
 fn files(root: &Path) -> Vec<String> {
@@ -205,7 +213,7 @@ fn init_puts_in_a_first_person() {
             tools::bundle_chosen(&ws, &req, &seogo::speaker::Ask { message: Some("How is the weather?"), pick: None }).unwrap()
         };
         let home = room("01");
-        assert_eq!(home.ids.unwrap(), ["0001"], "the first person answers when nobody is called");
+        assert!(home.text.contains("Speakers: \u{1F431} ["), "the first person answers when nobody is called: {}", home.text);
         let card = std::fs::read_to_string(root.join("people/0001-guide/PROFILE.md")).unwrap();
         for part in [card.trim_end(), &format!("] {name}")] {
             assert!(home.text.contains(part), "{lang}: {part}\n{}", home.text);
@@ -235,15 +243,15 @@ fn init_puts_in_a_first_person() {
         );
         assert_eq!(made.unwrap()["id"], "0002");
         assert!(root.join("people/0002-sora/NOTES.md").exists() && root.join("rooms/02-design/ROOM.md").exists());
+        assert_eq!(room("01").ids.unwrap(), ["0001"], "of two people the one whom the room names first");
         seogo::write::node_update(&ws, "0002", Some("person"), obj(json!({"rooms": ["02"]})), Map::new(), &o("node_update")).unwrap();
         seogo::write::node_update(&ws, "02", Some("room"), obj(json!({"first": ["0002"]})), Map::new(), &o("node_update")).unwrap();
         // a rule can be changed too: it is a text in a folder of its own
         seogo::write::node_update(&ws, "talk", Some("rule"), Map::new(), obj(json!({"RULE.md": "## Talk\n\n- Short.\n"})), &o("node_update")).unwrap();
         clean();
         let design = room("02");
-        assert_eq!(design.ids.unwrap(), ["0002"]);
         assert!(design.text.contains("# \u{1F3A8} [Designer] Sora") && design.text.contains(&rule("work")), "{}", design.text);
-        assert!(!room("01").text.contains("Sora"), "moved, not copied");
+        assert!(!room("01").text.contains("[Designer]"), "moved, not copied");
         // the first person keeps the folder; another one can take over, and nothing else changes
         let keeps = |id: &str| room(id).text.lines().find(|l| l.contains("Questions about this workspace")).map(String::from);
         assert!(keeps("01").unwrap().contains(&format!("{name} (0001)")) && keeps("02").is_none());
@@ -255,6 +263,44 @@ fn init_puts_in_a_first_person() {
         assert_eq!(std::fs::read_to_string(root.join("seogo.toml")).unwrap(), before.replace("keeper = \"0001\"", "keeper = \"0002\""));
         clean();
     }
+}
+
+/// How people answer what is not written down about themselves: one rule for
+/// every room. Nothing is made up where it could not be remembered, nor when
+/// nobody answered the question.
+#[test]
+fn init_asks_about_personal_details() {
+    let some = |s: &str| Some(s.to_string());
+    let rule = |root: &Path| std::fs::read_to_string(root.join("rules/personal/RULE.md")).unwrap();
+    let bundle = |root: &Path| {
+        let ws = Workspace::open(root, None).unwrap();
+        let v = tools::check(&ws).unwrap();
+        assert_eq!((&v["ok"], &v["warnings"]), (&true.into(), &serde_json::json!([])), "{v}");
+        tools::bundle_with(&ws, &seogo::bundle::Request { name: "session", target: "01", ..Default::default() }).unwrap()
+    };
+    for lang in seogo::starter::languages() {
+        for (answer, access) in [("invent", "full"), ("invent", "memory"), ("ask", "full"), ("unknown", "full"), ("unknown", "read-only")] {
+            let d = tempfile::tempdir().unwrap();
+            init_with_options(d.path(), &server::InitOptions { personal: some(answer), access: some(access), ..starter(lang) }, "").unwrap();
+            let text = rule(d.path());
+            assert!(bundle(d.path()).contains(text.trim_end()), "{lang} {answer}");
+            // all tell to look first and to keep what is new apart
+            assert!(text.contains("memory_search") && text.contains("tags=[\"personal\"]"), "{lang} {answer}: {text}");
+        }
+    }
+    // asked in the language of the first person; Enter takes the proposal, no answer makes nothing up
+    let open = server::InitOptions { personal: None, ..starter("en") };
+    for (typed, heading) in [("\n", "do not say that you do not know"), ("ask\n", "ask the user what it should be"), ("", "Make nothing up")] {
+        let d = tempfile::tempdir().unwrap();
+        let out = init_with_options(d.path(), &open, typed).unwrap();
+        assert!(out.contains("made-up people") && rule(d.path()).contains(heading), "{typed:?}: {out}");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let closed = server::InitOptions { access: some("read-only"), personal: None, ..starter("en") };
+    let e = init_with_options(d.path(), &server::InitOptions { personal: some("invent"), ..closed.clone() }, "").unwrap_err();
+    assert!(e.contains("another one next time") && files(d.path()).is_empty(), "{e}");
+    let out = init_with_options(d.path(), &closed, "").unwrap();
+    assert!(!out.contains("made-up people") && rule(d.path()).contains("Make nothing up"), "{out}");
 }
 
 /// A folder with people of its own gets nobody, and says why; an option that
@@ -278,7 +324,7 @@ fn init_without_answers_does_not_turn_writing_on() {
     let cfg = Workspace::open(d.path(), None).unwrap().config().unwrap();
     assert!(d.path().join("people/0001-guide").exists() && !cfg.write.enabled && cfg.memory.is_none());
     let d = tempfile::tempdir().unwrap();
-    init(d.path(), "personas\nen\nyes\n\n47999\n");
+    init(d.path(), "personas\nen\nyes\n\n\n47999\n");
     assert!(Workspace::open(d.path(), None).unwrap().config().unwrap().write.enabled, "full is what Enter chooses here");
 }
 

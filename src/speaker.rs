@@ -74,6 +74,12 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
         return Ok(None);
     }
     let room = bundle::room(cfg, g, req.name, req.target)?;
+    // where everybody's texts come and no card says who is missing, a name in
+    // the message must not take the others away
+    let message = ask.message.filter(|_| room.card || room.case.pick);
+    if message.is_none() && ask.pick.is_none() {
+        return Ok(None);
+    }
     let (case, all) = (room.case, &room.members);
     let named = bundle::named(g, room.target, all, req.people)?;
     let working = |i: &usize| crate::persona::working(cfg, &g.nodes[*i]);
@@ -88,7 +94,7 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
         let list: Vec<usize> = named.iter().copied().chain(random(ask.pick.unwrap_or(0))).collect();
         return Ok(Some(Choice { ids: ids(&list), why: Why::AskedAndRandom, maybe: vec![], subject: vec![] }));
     }
-    let called = ask.message.map(|t| called(cfg, g, all, t)).unwrap_or_default();
+    let called = message.map(|t| called(cfg, g, all, t)).unwrap_or_default();
     if !called.sure.is_empty() {
         return Ok(Some(Choice { ids: ids(&called.sure), why: Why::Called, maybe: called.maybe, subject: vec![] }));
     }
@@ -101,8 +107,8 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
     }
     // where everybody's texts come anyway there is nobody to choose
     let leads: Vec<usize> = if room.everyone { vec![] } else { crate::persona::leads(cfg, g, case, room.target, all)?.into_iter().filter(working).collect() };
-    let large = !room.everyone && all.len() > case.max_basics.unwrap_or(crate::persona::MAX_BASICS);
-    let mut subject = if large { by_subject(cfg, g, case, all, ask.message.unwrap_or("")) } else { vec![] };
+    let large = !room.everyone && all.iter().filter(|i| working(i)).count() > case.max_basics.unwrap_or(crate::persona::MAX_BASICS);
+    let mut subject = if large { by_subject(cfg, g, case, all, message.unwrap_or("")) } else { vec![] };
     subject.retain(|i| !leads.contains(i) && !called.maybe.contains(i));
     let why = if leads.is_empty() { Why::Nobody } else { Why::Leads };
     Ok(Some(Choice { ids: ids(&leads), why, maybe: called.maybe, subject }))
@@ -160,9 +166,13 @@ fn given_name(name: &str) -> Option<String> {
 }
 
 /// The names of a node, each with whether it is a full one: its label and
-/// aliases, and the first or given name in them.
+/// aliases, and the first or given name in them. A piece of a label
+/// (`alias_split`) may be a team or a role, so it is never a full one. Nor is a
+/// Korean word of three syllables that the label lacks: it may be a nickname
+/// that is an ordinary word.
 fn names(cfg: &Config, n: &Node) -> Vec<(String, bool)> {
     let mut raw = vec![n.id.clone(), n.label.clone()];
+    let mut pieces = Vec::new();
     if let Some(t) = cfg.types.iter().find(|t| t.name == n.ty) {
         for a in &t.aliases {
             match n.get(a) {
@@ -172,8 +182,7 @@ fn names(cfg: &Config, n: &Node) -> Vec<(String, bool)> {
             }
         }
         if let Some(re) = t.alias_split.as_deref().and_then(|p| util::regex(p).ok()) {
-            let parts: Vec<String> = raw.iter().flat_map(|k| re.split(k).map(String::from).collect::<Vec<_>>()).collect();
-            raw.extend(parts);
+            pieces = raw.iter().flat_map(|k| re.split(k).map(String::from).collect::<Vec<_>>()).collect();
         }
     }
     let mut out: Vec<(String, bool)> = Vec::new();
@@ -184,12 +193,14 @@ fn names(cfg: &Config, n: &Node) -> Vec<(String, bool)> {
             out.push((name, full));
         }
     };
-    for r in raw {
+    let label = util::nfc(&n.label);
+    for (r, whole) in raw.iter().map(|r| (r, true)).chain(pieces.iter().map(|r| (r, false))) {
+        let r = util::nfc(r);
         let r = r.trim_matches(|c: char| !c.is_alphanumeric());
         let words: Vec<&str> = r.split_whitespace().collect();
         let plain = words.iter().all(|w| w.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '.' | '\'')));
-        let given = given_name(r);
-        push(words.join(" "), words.len() > 1 || given.is_some());
+        let given = given_name(r).filter(|_| label.contains(r));
+        push(words.join(" "), whole && (words.len() > 1 || given.is_some()));
         if let Some(g) = given {
             push(g, false);
         }
@@ -236,8 +247,8 @@ const PARTICLES: [&str; 30] = [
     "\u{AE4C}\u{C9C0}",
 ];
 
-/// The titles that make a name a person: nim, ssi.
-const TITLES: [char; 2] = ['\u{B2D8}', '\u{C528}'];
+/// The titles that make a name a person: nim, ssi, ssaem.
+const TITLES: [char; 3] = ['\u{B2D8}', '\u{C528}', '\u{C324}'];
 
 /// Greetings before a name: hi hey hello, and annyeong annyeonghaseyo.
 const GREETINGS: [&str; 5] = ["hi", "hey", "hello", "\u{C548}\u{B155}", "\u{C548}\u{B155}\u{D558}\u{C138}\u{C694}"];
@@ -255,6 +266,9 @@ enum After {
     Call,
     /// Korean: a title.
     Title,
+    /// Korean: another word with nim, as in <name> timjang-nim. Only at the
+    /// start of a sentence it is sure to belong to the name.
+    Job,
 }
 
 /// The Hangul syllables from `at` on.
@@ -267,27 +281,37 @@ fn joins(text: &[char], at: usize) -> bool {
     matches!(text.get(at), Some('-' | '_' | '.')) && text.get(at + 1).is_some_and(|c| c.is_alphanumeric())
 }
 
-/// How the word goes on after a name that ends at `end`. None: it is another word.
-fn after(text: &[char], end: usize, last: char) -> Option<After> {
+/// How the word goes on after a name that ends at `end`, and where the call
+/// ends when nothing but a title follows. None: it is another word.
+fn after(text: &[char], end: usize, last: char) -> Option<(After, Option<usize>)> {
     let title = |s: &str| s.chars().next().is_some_and(|c| TITLES.contains(&c)) && particle(&s[s.chars().next().map_or(0, char::len_utf8)..]);
+    let bare = |s: &str, at: usize| (s.chars().count() == 1).then_some(at + 1);
     let run = hangul_run(text, end);
     let stop = end + run.chars().count();
     if text.get(stop).is_some_and(|c| c.is_alphanumeric()) || joins(text, stop) {
         return None;
     }
     if run.is_empty() {
-        let next = hangul_run(text, end + 1);
-        return Some(if text.get(end) == Some(&' ') && title(&next) { After::Title } else { After::Word });
+        let next = if text.get(end) == Some(&' ') { hangul_run(text, end + 1) } else { String::new() };
+        let len = next.chars().count();
+        let word = text.get(end + 1 + len).is_none_or(|c| !c.is_alphanumeric());
+        return Some(if title(&next) {
+            (After::Title, bare(&next, end + 1))
+        } else if len > 2 && next.ends_with(TITLES[0]) && word {
+            (After::Job, Some(end + 1 + len))
+        } else {
+            (After::Word, Some(end))
+        });
     }
     if title(&run) {
-        return Some(After::Title);
+        return Some((After::Title, bare(&run, end)));
     }
     if is_hangul(last) && run == if has_final(last) { "\u{C544}" } else { "\u{C57C}" } {
-        return Some(After::Call);
+        return Some((After::Call, None));
     }
     // a given name that ends in a consonant takes an extra "i": <name>i-neun
     let rest = if has_final(last) { run.strip_prefix('\u{C774}').unwrap_or(&run) } else { &run };
-    (particle(&run) || particle(rest)).then_some(After::Word)
+    (particle(&run) || particle(rest)).then_some((After::Word, None))
 }
 
 /// The end of `name` in the text at `at`; a space matches any run of blanks.
@@ -334,8 +358,9 @@ fn is_comma(c: Option<&char>) -> bool {
 }
 
 /// `<name>, <word>, ...` and `<name>, <word> and ...`: a list of things, not a
-/// call. `at` is behind the comma.
-fn is_list(text: &[char], at: usize) -> bool {
+/// call. `at` is behind the comma; `names`: where the names are, for one of
+/// several words counts as one.
+fn is_list(text: &[char], at: usize, names: &[(usize, usize)]) -> bool {
     let blank = |i: &usize| text.get(*i).is_some_and(|c| *c == ' ');
     let skip = |mut i: usize| {
         while blank(&i) {
@@ -350,6 +375,7 @@ fn is_list(text: &[char], at: usize) -> bool {
     };
     let and = |w: &str| matches!(w, "and" | "or" | "\u{BC0F}" | "\u{ADF8}\u{B9AC}\u{ACE0}");
     let (first, end) = word(skip(at));
+    let end = names.iter().filter(|(s, _)| *s == skip(at)).map(|(_, e)| *e).max().unwrap_or(end);
     if first.is_empty() {
         return false;
     }
@@ -358,19 +384,23 @@ fn is_list(text: &[char], at: usize) -> bool {
 
 struct Hit {
     start: usize,
+    /// Behind the name and a title of its own.
     end: usize,
     members: Vec<usize>,
-    /// The way it is written makes it a person, or it is a full name.
-    sure: bool,
+    /// It is spoken to: a tag, a greeting, the ending of a call.
+    spoken: bool,
+    /// It is surely the person, but perhaps only spoken about: a full name, a title.
+    person: bool,
     /// Worth suggesting: written as the name is.
     like: bool,
-    /// Behind it comes a comma, and nothing before it.
-    opens: bool,
+    /// Behind it comes a comma.
+    comma: bool,
 }
 
-/// Whom among `members` a message calls.
+/// Whom among `members` a message calls. Who is spoken to comes before who is
+/// spoken about; of several who are only spoken about none is certain.
 pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Called {
-    let text: Vec<char> = message.chars().take(MAX_TEXT).collect();
+    let text: Vec<char> = util::nfc(message).chars().take(MAX_TEXT).collect();
     let mut known: HashMap<String, Known> = HashMap::new();
     for &i in members {
         for (name, full) in names(cfg, &g.nodes[i]) {
@@ -381,9 +411,11 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
             }
         }
     }
-    // by the first character: a message is long, a room has many names
+    // by the first character: a message is long, a room has many names. What
+    // everybody here is called (the team) tells nobody apart
+    let tells = |k: &Known| k.members.len() < SHARED && (members.len() == 1 || k.members.len() < members.len());
     let mut by_first: HashMap<char, Vec<Known>> = HashMap::new();
-    for k in known.into_values().filter(|k| k.members.len() < SHARED) {
+    for k in known.into_values().filter(tells) {
         by_first.entry(low(k.name[0])).or_default().push(k);
     }
     let mut hits: Vec<Hit> = Vec::new();
@@ -396,17 +428,26 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
         }
         let tagged = before == Some('@') && !at.checked_sub(2).is_some_and(|i| text[i].is_alphanumeric());
         for k in by_first.get(&low(text[at])).into_iter().flatten() {
-            let Some(end) = matches_at(&text, at, &k.name) else { continue };
-            let Some(after) = after(&text, end, k.name[k.name.len() - 1]) else { continue };
-            let start = starts_sentence(&text, at);
+            let Some(name_end) = matches_at(&text, at, &k.name) else { continue };
+            let Some((after, stop)) = after(&text, name_end, k.name[k.name.len() - 1]) else { continue };
             let greeted = greeted(&text, at);
+            let first = greeted || starts_sentence(&text, at);
+            let (after, stop) = if after == After::Job && !first { (After::Word, stop) } else { (after, stop) };
             let same = text[at] == k.name[0];
-            let whole = text[at..end].iter().filter(|c| !c.is_whitespace()).eq(k.name.iter().filter(|c| !c.is_whitespace()));
+            let whole = text[at..name_end].iter().filter(|c| !c.is_whitespace()).eq(k.name.iter().filter(|c| !c.is_whitespace()));
             // a call ending is also "it is <word>": only where nothing else fits
-            let call = after == After::Call && (start || greeted || matches!(text.get(end + 1), Some(',' | '!' | '~')));
-            let sure = tagged || after == After::Title || call || (k.full && whole) || (greeted && same && after == After::Word && !is_hangul(text[at]));
-            let opens = after == After::Word && is_comma(text.get(end));
-            hits.push(Hit { start: at, end, members: k.members.clone(), sure, like: same || sure || k.full, opens });
+            let call = after == After::Call && (first || matches!(text.get(name_end + 1), Some(',' | '!' | '~')));
+            // "Hi Ada Byron" is somebody else than Ada Lovelace
+            let surname = text.get(name_end) == Some(&' ')
+                && text.get(name_end + 1).is_some_and(|c| c.is_uppercase())
+                && text.get(name_end + 2).is_some_and(|c| c.is_alphabetic());
+            let titled = matches!(after, After::Title | After::Job);
+            let hello = greeted && (titled || (same && after == After::Word && !is_hangul(text[at]) && !surname));
+            let spoken = tagged || call || hello;
+            let person = titled || (k.full && whole);
+            let comma = stop.is_some_and(|s| is_comma(text.get(s)));
+            let end = stop.unwrap_or(name_end);
+            hits.push(Hit { start: at, end, members: k.members.clone(), spoken, person, like: same || spoken || person || k.full, comma });
         }
     }
     // "Ada" inside "Ada Lovelace" is the same call
@@ -417,10 +458,10 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
     let mut chain: BTreeSet<usize> = BTreeSet::new();
     let next = |at: usize| text[at..].iter().position(|c| *c != ' ').map_or(text.len(), |n| at + n);
     for h in &hits {
-        if h.opens && (chain.contains(&h.start) || starts_sentence(&text, h.start) || greeted(&text, h.start)) {
+        if h.comma && (chain.contains(&h.start) || starts_sentence(&text, h.start) || greeted(&text, h.start)) {
             chain.insert(h.start);
             let n = next(h.end + 1);
-            if hits.iter().any(|o| o.start == n && o.opens) {
+            if hits.iter().any(|o| o.start == n && o.comma) {
                 chain.insert(n);
             }
         }
@@ -428,23 +469,38 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
     let mut lists: BTreeSet<usize> = BTreeSet::new();
     for h in hits.iter().rev().filter(|h| chain.contains(&h.start)) {
         let n = next(h.end + 1);
-        let list = if chain.contains(&n) { lists.contains(&n) } else { is_list(&text, h.end + 1) };
+        let list = if chain.contains(&n) { lists.contains(&n) } else { is_list(&text, h.end + 1, &spans) };
         if list {
             lists.insert(h.start);
         }
     }
-    let mut out = Called::default();
-    for h in &hits {
-        let sure = h.members.len() == 1 && (h.sure || (chain.contains(&h.start) && !lists.contains(&h.start)));
-        let list = if sure { &mut out.sure } else { &mut out.maybe };
-        if sure || h.like || chain.contains(&h.start) {
-            list.extend(h.members.iter().copied().filter(|i| !list.contains(i)).collect::<Vec<_>>());
+    let alone = |f: &dyn Fn(&Hit) -> bool| -> Vec<usize> {
+        let mut out = Vec::new();
+        for h in hits.iter().filter(|h| h.members.len() == 1 && f(h)) {
+            if !out.contains(&h.members[0]) {
+                out.push(h.members[0]);
+            }
+        }
+        out
+    };
+    let mut sure = alone(&|h| h.spoken || (chain.contains(&h.start) && !lists.contains(&h.start)));
+    if sure.is_empty() {
+        sure = alone(&|h| h.person);
+        if sure.len() > 1 {
+            sure.clear();
         }
     }
-    out.maybe.retain(|i| !out.sure.contains(i));
-    out.sure.truncate(MAX_PICK);
-    out.maybe.truncate(MAX_SUGGESTED);
-    out
+    let mut maybe: Vec<usize> = Vec::new();
+    for h in hits.iter().filter(|h| h.like || chain.contains(&h.start)) {
+        for i in &h.members {
+            if !sure.contains(i) && !maybe.contains(i) {
+                maybe.push(*i);
+            }
+        }
+    }
+    sure.truncate(MAX_PICK);
+    maybe.truncate(MAX_SUGGESTED);
+    Called { sure, maybe }
 }
 
 // ------------------------------------------------------------------ subject
@@ -455,7 +511,7 @@ const MAX_WORDS: usize = 40;
 /// The members whose texts have the most of the rarer words of a message.
 fn by_subject(cfg: &Config, g: &Graph, case: &CaseDef, members: &[usize], message: &str) -> Vec<usize> {
     let mut words: Vec<String> = Vec::new();
-    for w in message.split(|c: char| !c.is_alphanumeric()) {
+    for w in util::nfc(message).split(|c: char| !c.is_alphanumeric()) {
         let mut w = w.to_lowercase();
         if w.chars().last().is_some_and(is_hangul)
             && let Some(p) = PARTICLES.iter().filter(|p| w.ends_with(**p)).max_by_key(|p| p.len())

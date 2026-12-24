@@ -29,5 +29,7 @@ wiki_page_list
 wiki_page_move
 wiki_page_update
 workspace_check
+workspace_guide
+workspace_keeper
 workspace_ping
 workspace_types

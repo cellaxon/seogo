@@ -87,7 +87,16 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         fields.sort();
         fields.dedup();
         let desc = s.cfg.types.iter().find(|t| t.name == name).map(|t| t.description.clone()).unwrap_or_default();
-        types.push(json!({"name": name, "description": desc, "count": nodes.len(), "fields": fields}));
+        let mut about = json!({"name": name, "description": desc, "count": nodes.len(), "fields": fields});
+        let writes = s.cfg.types.iter().filter(|t| t.name == name).flat_map(|t| &t.sources).filter_map(|s| match s {
+            crate::config::SourceDef::Events(e) => e.write.as_ref(),
+            _ => None,
+        });
+        let lists: Vec<&String> = writes.flat_map(|w| w.fields.iter().filter(|(_, f)| f.list).map(|(k, _)| k)).collect();
+        if !lists.is_empty() {
+            about["lists"] = json!(lists);
+        }
+        types.push(about);
     }
     let mut rels: Vec<Value> = s.cfg.relations.iter().map(|r| json!({"name": r.name(), "from": r.ends().0, "to": r.ends().1})).collect();
     // relations seogo adds by itself
@@ -108,9 +117,14 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
     if !catalogs.is_empty() {
         v["catalogs"] = json!(catalogs);
     }
-    if let Some(p) = crate::persona::prepare(&s.cfg, &s.graph, None) {
+    if let Some(p) = crate::persona::prepare(&s.cfg, Some(&s.graph), None) {
         v["prepare"] = json!(p);
-        v["rooms"] = json!(crate::persona::rooms(&s.cfg, &s.graph));
+        let mut rooms = crate::persona::rooms(&s.cfg, &s.graph);
+        if rooms.len() > crate::persona::MAX_ROOMS {
+            v["rooms_more"] = json!(rooms.len() - crate::persona::MAX_ROOMS);
+            rooms.truncate(crate::persona::MAX_ROOMS);
+        }
+        v["rooms"] = json!(rooms);
     }
     Ok(v)
 }

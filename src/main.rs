@@ -208,6 +208,15 @@ enum Cmd {
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
         format: String,
     },
+    /// How to set the workspace up, step by step, as an agent reads it (tool
+    /// `workspace_guide`): without a topic what comes next. Only reads.
+    Guide {
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::TOPICS))]
+        topic: Option<String>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
+        lang: Option<String>,
+    },
     /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
         /// Carry the plan out (asks for confirmation unless --yes).
@@ -215,6 +224,10 @@ enum Cmd {
         apply: bool,
         #[arg(long, requires = "apply")]
         yes: bool,
+        /// Carry out exactly the plan that was shown, by its code (`plan` in the
+        /// answer of `seogo setup`). If anything changed since, nothing runs.
+        #[arg(long, value_name = "CODE", requires = "apply", conflicts_with = "yes")]
+        plan: Option<String>,
         /// Check again the command steps this PC recorded as set up.
         #[arg(long)]
         recheck: bool,
@@ -240,6 +253,10 @@ enum Cmd {
         /// Who may write: nobody, agents memories only, or everything.
         #[arg(long, value_parser = ["read-only", "memory", "full"])]
         access: Option<String>,
+        /// Asked something about themselves that is not written down, people decide and remember it, ask you, or say that they do
+        /// not know. For real people: unknown.
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::starter::PERSONAL))]
+        personal: Option<String>,
         /// Rooms that may write, comma-separated ("" = none); each needs its token.
         #[arg(long)]
         rooms: Option<String>,
@@ -677,7 +694,8 @@ fn run(cli: Cli) -> Result<i32, String> {
                 let mut r = seogo::sync::sync(&ws, dry_run)?;
                 let ok = r["ok"] == true;
                 if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
-                    let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")))?;
+                    let go = yes
+                        || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")), "pass --yes to confirm")?;
                     if go {
                         seogo::sync::push_into(&ws, &mut r);
                     } else {
@@ -701,8 +719,17 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
-        Cmd::Setup { apply, yes, recheck } => {
+        Cmd::Guide { topic, lang } => {
+            print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
+            Ok(0)
+        }
+        Cmd::Setup { apply, yes, plan: code, recheck } => {
             let ws = workspace()?;
+            if let Some(code) = code {
+                let r = seogo::setup::apply_plan(&ws, recheck, &code)?;
+                print(&r);
+                return Ok(if r["ok"] == true { 0 } else { 1 });
+            }
             // the plan runs nothing; the commands it lists run only after confirmation
             let plan = seogo::setup::setup_with(&ws, false, recheck)?;
             let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
@@ -710,9 +737,17 @@ fn run(cli: Cli) -> Result<i32, String> {
                 && pending
                 && (yes || {
                     eprintln!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
-                    confirm("run the commands and carry out the actions marked \"would\" above?")?
+                    confirm(
+                        "run the commands and carry out the actions marked \"would\" above?",
+                        "show the plan to the person who owns this PC, then pass --plan with its code",
+                    )?
                 });
-            let r = if go { seogo::setup::setup_with(&ws, true, recheck)? } else { plan };
+            let r = match plan["plan"].as_str() {
+                // on the terminal the person agreed to the plan that was shown, not to what the files say by now
+                Some(code) if go && !yes => seogo::setup::apply_plan(&ws, recheck, code)?,
+                _ if go => seogo::setup::setup_with(&ws, true, recheck)?,
+                _ => plan,
+            };
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
@@ -737,9 +772,9 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
-        Cmd::Init { preset, starter, lang, access, rooms, confirm, memory, port } => {
+        Cmd::Init { preset, starter, lang, access, personal, rooms, confirm, memory, port } => {
             let port = port.map(|p| p.to_string());
-            server::init_interactive(&root_of(&ws_arg), &server::InitOptions { preset, starter, lang, access, rooms, confirm, memory, port })?;
+            server::init_interactive(&root_of(&ws_arg), &server::InitOptions { preset, starter, lang, access, personal, rooms, confirm, memory, port })?;
             Ok(0)
         }
         Cmd::Service { action } => {
@@ -750,10 +785,11 @@ fn run(cli: Cli) -> Result<i32, String> {
 }
 
 /// Ask a yes/no question on the terminal. Without a terminal the answer is no.
-fn confirm(question: &str) -> Result<bool, String> {
+/// `how`: what to do then.
+fn confirm(question: &str, how: &str) -> Result<bool, String> {
     use std::io::{BufRead, IsTerminal, Write};
     if !std::io::stdin().is_terminal() {
-        eprintln!("{question} (no terminal; pass --yes to confirm)");
+        eprintln!("{question} (no terminal; {how})");
         return Ok(false);
     }
     eprint!("{question} [y/N] ");
