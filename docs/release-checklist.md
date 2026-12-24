@@ -43,7 +43,6 @@ Run these in a clean checkout of `main`.
 
 - [ ] **The CHANGELOG says what a person must do**, for example "restart the servers with this
   version", and names what cannot be undone.
-- [ ] **After the release**, set the next [development version](compatibility.md#development-versions), e.g. `0.4.0-dev.1`, on `main`.
 
 ### Checks and tests
 
