@@ -322,7 +322,8 @@ docs and memories.
 | `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode while nobody is named (e.g. a generated index); with a card `include` gets one at any time. |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
 | `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
-| `rule_type` | string | `"rule"` | Node type of `rules` and `rules_on_demand`. |
+| `rules_from` | string | none | Field of the target that names more rules, shown after `rules` ([what a room says itself](#what-a-room-says-itself)). |
+| `rule_type` | string | `"rule"` | Node type of `rules`, `rules_on_demand` and the names in `rules_from`. |
 | `target_doc` | string | `"body"` | Doc of the target shown first. |
 | `docs` | array of strings | `[]` | Member docs, in order. |
 | `docs_on_demand` | array of strings or tables | `[]` | Member docs that are only named in each member's part, the same way. `include` loads them in full. |
@@ -343,6 +344,7 @@ docs and memories.
 | `people` | string | `"basic"` | With a card and nobody named: `basic` gives a line about each member ([basics](#the-card-of-a-room)), `full` the texts of all of them. |
 | `max_basics` | integer | `12` | With more members than this only those of `lead_where` get a line. |
 | `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. They speak when a message calls nobody. |
+| `lead_from` | string | none | Field of the target that names who leads it, in this order. It wins over `lead_where` ([what a room says itself](#what-a-room-says-itself)). |
 | `pick_random` | integer | none | When a message calls nobody, this many members at random speak instead (1 to 20). |
 | `warn_bytes`, `warn_member_bytes` | integer | the bundle's | Replace those of the bundle for the targets of this case. |
 
@@ -391,7 +393,7 @@ prepares the room and brings the texts of the person who answers. The first that
 1. `ids`: the people the caller names. `pick=N` adds N members at random.
 2. The people the message calls.
 3. `pick=N`, or `pick_random` of the case: members at random who work now.
-4. The members of `lead_where`.
+4. The members whom the room itself names (`lead_from`), else those of `lead_where`.
 5. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
 
 Without `ids`, `for` and `pick` there are only basics.
@@ -476,6 +478,36 @@ one 1. The `parts` always add up to the whole text:
 
 `members` is another cut of the same text: how much of it belongs to each member. For a `pick`
 bundle the size is that of the text without chosen members; give `--people` to measure with them.
+
+#### What a room says itself
+
+Rooms that differ only in who answers first and which rules they follow need no case of their own. Two settings name a field of
+the target, and each room has its own value there: a list or one name.
+
+```toml
+[[bundles.cases]]            # of the bundle "room"
+members = ["<-in_room"]
+lead_from = "first"
+
+[[bundles.cases]]            # of the bundle "session", which wraps "room"
+rules = ["common"]           # every room
+rules_from = "rules"         # and what this room asks for
+```
+
+```json
+{"date": "2026-01-05", "op": "open", "id": "02", "name": "Design", "first": ["0003"], "rules": ["work", "records"]}
+```
+
+- `lead_from`: ids or aliases of members, in the case that has the `members`. When none of them is in the room and works now, `lead_where` counts.
+- `rules_from`: ids, or whole titles or aliases, of rules; a part of a title is no name here. A rule that is in `rules` too is shown once. One that is also in `rules_on_demand` is shown in full. `rules_from`
+  needs `wrap`, like `rules`.
+- A name that is no rule does not keep the room from being prepared: the text says which one is missing. `seogo check` warns
+  about it, and about somebody in `lead_from` who is not in the room.
+- List the rules that only some rooms take in `not_in_bundles` of their source: a rule that no room asks for at the moment is then
+  no warning.
+- A target that was ended through its event log (a closed room) is not in the `rooms` of `workspace_types`, and `seogo check`
+  does not render its bundles. `context_bundle` still gives it to somebody who names it, and the card says that it is closed. A name
+  that an open room has too means the open one.
 
 #### Read when needed
 

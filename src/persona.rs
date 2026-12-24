@@ -96,6 +96,13 @@ pub fn undecided(cfg: &Config) -> Option<String> {
     })
 }
 
+/// Whether a node was ended through its event log: somebody who left, a room that is closed.
+pub fn ended(cfg: &Config, n: &Node) -> bool {
+    let sources = cfg.types.iter().filter(|t| t.name == n.ty).flat_map(|t| &t.sources);
+    let mut logs = sources.filter_map(|s| if let SourceDef::Events(e) = s { Some(e) } else { None });
+    logs.next().is_some_and(|e| n.get_str(&e.status_field) == e.ended_value)
+}
+
 /// What `doctor` says when seogo took the types for people by itself.
 pub fn guessed(cfg: &Config) -> Option<String> {
     let types = types(cfg);
@@ -218,7 +225,7 @@ pub fn prepare(cfg: &Config, g: Option<&Graph>, room: Option<&str>) -> Option<St
 pub fn rooms(cfg: &Config, g: &Graph) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for b in bundles(cfg) {
-        for (_, n) in g.of_type(&b.target).filter(|(_, n)| bundle::pick_case(b, n).is_ok()) {
+        for (_, n) in g.of_type(&b.target).filter(|(_, n)| !ended(cfg, n) && bundle::pick_case(b, n).is_ok()) {
             let v = json!({"id": n.id, "label": n.label});
             if !out.contains(&v) {
                 out.push(v);
@@ -269,8 +276,27 @@ fn basic(cfg: &Config, n: &Node) -> String {
     line
 }
 
-/// The members who lead a room (`lead_where`).
-pub fn leads(g: &Graph, case: &CaseDef, all: &[usize]) -> Result<Vec<usize>, String> {
+/// The member with this id or alias.
+pub fn member(g: &Graph, all: &[usize], name: &str) -> Option<usize> {
+    let by_id = all.iter().copied().find(|i| g.nodes[*i].id == name);
+    by_id.or_else(|| {
+        let types: Vec<String> = all.iter().map(|i| g.nodes[*i].ty.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+        bundle::resolve_exact(g, name, &types).ok().filter(|i| all.contains(i))
+    })
+}
+
+/// The members who lead a room: those its own record names (`lead_from`), as
+/// long as one of them works now, else those of `lead_where`.
+pub fn leads(cfg: &Config, g: &Graph, case: &CaseDef, t: usize, all: &[usize]) -> Result<Vec<usize>, String> {
+    let mut named: Vec<usize> = Vec::new();
+    for i in bundle::names_in(&g.nodes[t], case.lead_from.as_ref()).iter().filter_map(|n| member(g, all, n)) {
+        if working(cfg, &g.nodes[i]) && !named.contains(&i) {
+            named.push(i);
+        }
+    }
+    if !named.is_empty() {
+        return Ok(named);
+    }
     if case.lead_where.is_none() {
         return Ok(Vec::new());
     }
@@ -280,9 +306,9 @@ pub fn leads(g: &Graph, case: &CaseDef, all: &[usize]) -> Result<Vec<usize>, Str
 
 /// Who can speak in a room, a line each: everyone in a small room, those who
 /// lead in a large one. Empty when a large room names nobody.
-pub fn people(cfg: &Config, g: &Graph, case: &CaseDef, all: &[usize]) -> Result<String, String> {
+pub fn people(cfg: &Config, g: &Graph, case: &CaseDef, t: usize, all: &[usize]) -> Result<String, String> {
     let small = all.len() <= case.max_basics.unwrap_or(MAX_BASICS);
-    let list = if small { all.to_vec() } else { leads(g, case, all)? };
+    let list = if small { all.to_vec() } else { leads(cfg, g, case, t, all)? };
     if list.is_empty() {
         return Ok(String::new());
     }
@@ -388,6 +414,9 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         _ => None,
     });
     let mut notes: String = s.notes.iter().map(|n| format!("\n- {n}")).collect();
+    if ended(cfg, target) {
+        notes.push_str("\n- This room is closed. Tell the user.");
+    }
     if let Some(c) = s.choice {
         if !c.maybe.is_empty() {
             notes.push_str(&format!("\n- Perhaps the message means: {}. If so, load their texts with ids.", names(&c.maybe)));

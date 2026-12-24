@@ -149,7 +149,7 @@ pub fn render_marked(cfg: &Config, g: &Graph, req: &Request) -> Result<Rendered,
     let (inner, outer) = cases.split_last().ok_or("a bundle without a case")?;
     let mut rules = Rendered::default();
     for case in outer {
-        let r = rules_text(g, case)?;
+        let r = rules_text(g, case, t)?;
         if !r.text.is_empty() {
             rules.append(r);
             rules.text.push('\n');
@@ -259,17 +259,30 @@ pub fn member_sizes(cfg: &Config, g: &Graph, name: &str, t: usize) -> Result<Opt
 /// the innermost last.
 fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), String> {
     let mut b = find(cfg, name)?;
-    let mut t = resolve(g, target, std::slice::from_ref(&b.target))?;
+    let mut t = find_target(cfg, g, target, &b.target)?;
     let mut cases = vec![pick_case(b, &g.nodes[t])?];
     while let Some(inner) = &b.wrap {
         if cases.len() > cfg.bundles.len() {
             return Err(format!("bundle {name}: wrap loop"));
         }
         b = find(cfg, inner)?;
-        t = resolve(g, target, std::slice::from_ref(&b.target))?;
+        t = find_target(cfg, g, target, &b.target)?;
         cases.push(pick_case(b, &g.nodes[t])?);
     }
     Ok((t, cases))
+}
+
+/// The node a caller names. A name that an ended node has too (a closed room)
+/// means the one that is still open.
+fn find_target(cfg: &Config, g: &Graph, name: &str, ty: &String) -> Result<usize, String> {
+    let ty = std::slice::from_ref(ty);
+    if let Lookup::Ambiguous(c) = g.lookup_exact(name, ty) {
+        let open: Vec<usize> = c.into_iter().filter(|i| !crate::persona::ended(cfg, &g.nodes[*i])).collect();
+        if let [i] = open[..] {
+            return Ok(i);
+        }
+    }
+    resolve(g, name, ty)
 }
 
 pub fn find<'a>(cfg: &'a Config, name: &str) -> Result<&'a BundleDef, String> {
@@ -401,6 +414,68 @@ pub fn rule_node(g: &Graph, case: &CaseDef, name: &str) -> Result<usize, String>
     }
 }
 
+/// The names in a field of a target: a list, or one name.
+pub fn names_in(target: &Node, field: Option<&String>) -> Vec<String> {
+    let list = match field.and_then(|f| target.get(f)) {
+        Some(serde_json::Value::Array(items)) => items.iter().map(util::value_str).collect(),
+        Some(v) => vec![util::value_str(&v)],
+        None => vec![],
+    };
+    list.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()
+}
+
+/// The rules a target asks for with `rules_from`, without those of `rules`,
+/// and the names that are no rule. Only a whole name counts: a part of one could
+/// bring in another rule when the right one is gone.
+fn target_rules(g: &Graph, case: &CaseDef, t: usize) -> (Vec<usize>, Vec<String>) {
+    let shown: Vec<usize> = case.rules.iter().filter_map(|r| rule_node(g, case, r).ok()).collect();
+    let (mut found, mut unknown) = (Vec::new(), Vec::new());
+    for name in names_in(&g.nodes[t], case.rules_from.as_ref()) {
+        let ty = std::slice::from_ref(&case.rule_type);
+        match g.node(&case.rule_type, &name).map_or_else(|| resolve_exact(g, &name, ty), Ok) {
+            Ok(i) if shown.contains(&i) || found.contains(&i) => {}
+            Ok(i) => found.push(i),
+            Err(_) => unknown.push(name),
+        }
+    }
+    (found, unknown)
+}
+
+/// What is wrong in the fields that `rules_from` and `lead_from` read: a name
+/// that is no rule, or nobody of the room.
+pub fn target_problems(cfg: &Config, g: &Graph) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for b in &cfg.bundles {
+        for (t, n) in g.of_type(&b.target).filter(|(_, n)| !crate::persona::ended(cfg, n)) {
+            let Ok(case) = pick_case(b, n) else { continue };
+            if b.wrap.is_some() {
+                for name in target_rules(g, case, t).1 {
+                    out.insert(format!("{} {}: `{}` names the rule {name:?}, which is not there", n.ty, n.id, case.rules_from.as_deref().unwrap_or("")));
+                }
+            }
+            let names = names_in(n, case.lead_from.as_ref());
+            let Ok(all) = members(g, t, case) else { continue };
+            for name in names.iter().filter(|name| crate::persona::member(g, &all, name).is_none()) {
+                out.insert(format!("{} {}: `{}` names {name:?}, who is not in it", n.ty, n.id, case.lead_from.as_deref().unwrap_or("")));
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The rule nodes that the targets of a bundle ask for with `rules_from`, without the ended ones.
+pub fn attached_rules(cfg: &Config, g: &Graph) -> std::collections::HashSet<usize> {
+    let mut out = std::collections::HashSet::new();
+    for b in cfg.bundles.iter().filter(|b| b.wrap.is_some()) {
+        for (t, n) in g.of_type(&b.target).filter(|(_, n)| !crate::persona::ended(cfg, n)) {
+            if let Ok(case) = pick_case(b, n) {
+                out.extend(target_rules(g, case, t).0);
+            }
+        }
+    }
+    out
+}
+
 /// Every rule node that some bundle shows or names. Only a bundle with `wrap`
 /// renders its rules ([`render_marked`]).
 pub fn shown_rules(cfg: &Config, g: &Graph) -> std::collections::HashSet<usize> {
@@ -409,18 +484,29 @@ pub fn shown_rules(cfg: &Config, g: &Graph) -> std::collections::HashSet<usize> 
     names.filter_map(|(c, n)| rule_node(g, c, n).ok()).collect()
 }
 
-fn rules_text(g: &Graph, case: &CaseDef) -> Result<Rendered, String> {
+fn rules_text(g: &Graph, case: &CaseDef, t: usize) -> Result<Rendered, String> {
     let find = |r: &str| rule_node(g, case, r);
     let mut out = Rendered::default();
-    for r in &case.rules {
-        let n = &g.nodes[find(r)?];
+    let mut full = case.rules.iter().map(|r| find(r)).collect::<Result<Vec<_>, _>>()?;
+    let (attached, unknown) = target_rules(g, case, t);
+    full.extend(&attached);
+    for i in full {
+        let n = &g.nodes[i];
         if let Some(d) = n.docs.first() {
             out.block(Part::Rules, &n.id, None, d.text.trim_end_matches('\n'));
         }
     }
+    // a wrong name in one room must not keep the room from being prepared
+    if !unknown.is_empty() {
+        out.block(Part::Layout, "", None, &format!("Rules this room asks for that are not there: {}. Tell the user.", unknown.join(", ")));
+    }
     let mut lines = String::new();
     for r in &case.rules_on_demand {
-        let n = &g.nodes[find(&r.name)?];
+        let i = find(&r.name)?;
+        if attached.contains(&i) {
+            continue;
+        }
+        let n = &g.nodes[i];
         if let Some(d) = n.docs.first() {
             let title = Some(n.get_str("heading")).filter(|h| !h.is_empty()).unwrap_or_else(|| n.label.clone());
             lines.push_str(&on_demand_line(&title, r, n, &d.name, &d.text));
@@ -566,7 +652,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
     }
     let here = here(cfg, g, card, &all);
     let everyone = takes_everyone(case, card, here.len());
-    let people = if card { crate::persona::people(cfg, g, case, &here)? } else { String::new() };
+    let people = if card { crate::persona::people(cfg, g, case, t, &here)? } else { String::new() };
     let (room_text, omitted) = without_omitted(&target_text);
     let room = {
         let lists: Vec<String> = case.pick_docs.iter().filter(|_| case.pick).map(|p| pick_doc(g, p)).collect();
