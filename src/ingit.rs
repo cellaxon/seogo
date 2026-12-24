@@ -5,8 +5,9 @@
 
 use crate::config::{ResourceKind, ResourcesConfig};
 use crate::git;
+use crate::places;
 use crate::store::{Snapshot, Workspace};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -27,10 +28,26 @@ struct Wrong<'a> {
     tracked: Vec<&'a str>,
     /// Wanted in git, but excluded.
     ignored: Vec<&'a str>,
+    /// Wanted in git, but only registered where they are: `seogo commit` takes
+    /// files that seogo wrote.
+    absent: Vec<&'a str>,
+    /// What to add to `.seogo/setup.toml` for the `open` ones.
+    rules: Vec<String>,
+}
+
+/// What `check` and the guide say of the registered files.
+#[derive(Default)]
+pub(crate) struct Found {
+    /// What only waits for `seogo setup --apply`, with the number of files.
+    pub waits: Option<(String, usize)>,
+    /// Files that nothing excludes yet, or that a rule excludes by mistake.
+    pub wrong: Vec<String>,
+    /// What a person has to decide or do in git, at any time.
+    pub told: Vec<String>,
 }
 
 /// `files`: the paths, of kinds that say something of git.
-fn look<'a>(root: &Path, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>, String> {
+fn look<'a>(s: &Snapshot, root: &Path, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>, String> {
     let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
     let mut tracked = HashSet::new();
     // many: the whole list is one command, and the paths would be dozens
@@ -56,19 +73,29 @@ fn look<'a>(root: &Path, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>
             (true, true, _) => w.tracked.push(p),
             (true, false, false) => w.open.push(p),
             (false, false, true) => w.ignored.push(p),
+            (false, false, false) if kind.mode == "link" && root.join(p).is_file() => w.absent.push(p),
             _ => {}
         }
     }
     // git may have it with other capitals than the disk
-    if !w.open.is_empty() && cfg!(any(windows, target_os = "macos")) {
+    if !(w.open.is_empty() && w.absent.is_empty()) && cfg!(any(windows, target_os = "macos")) {
         let all: HashSet<String> = git::git_names(root, &["ls-files", "-z"])?.iter().map(|p| p.to_lowercase()).collect();
-        let (tracked, open) = w.open.into_iter().partition(|p| all.contains(&p.to_lowercase()));
+        let there = |p: &&str| all.contains(&p.to_lowercase());
+        w.absent.retain(|p| !there(p));
+        let (tracked, open) = w.open.into_iter().partition(there);
         w.open = open;
         w.tracked.extend::<Vec<&str>>(tracked);
     }
     if !w.open.is_empty() {
         let kinds = files.iter().map(|(p, k)| (p.to_string(), k.name.clone())).collect();
         (w.waiting, w.open) = crate::setup::have_a_rule(root, kinds, w.open);
+    }
+    if !w.open.is_empty() {
+        w.rules = places::of(s, root, &w.open).rules.iter().map(|p| format!("path = \"{p}\"")).collect();
+        if w.rules.is_empty() {
+            let kinds: BTreeSet<&str> = files.iter().filter(|(p, _)| w.open.contains(p)).map(|(_, k)| k.name.as_str()).collect();
+            w.rules = kinds.iter().map(|k| format!("kind = \"{k}\"")).collect();
+        }
     }
     Ok(w)
 }
@@ -89,29 +116,20 @@ impl Wrong<'_> {
         })
     }
 
-    /// What only waits for `seogo setup --apply` is not in it: see [`Self::waits`].
-    fn others(&self) -> Vec<String> {
+    fn wrong(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if let Some(first) = self.open.first() {
-            let dir = |p: &'_ str| p.rsplit_once('/').map_or("<folder>", |(dir, _)| dir).to_string();
-            let folder = dir(first);
-            let folders = self.open.iter().map(|p| dir(p)).collect::<HashSet<_>>().len();
-            let lie = if folders > 1 {
-                format!(" (in {folders} folders; where they are alike, one path such as \"people/*/photos/**\" is enough for them)")
+        if !self.open.is_empty() {
+            let rules: Vec<String> = self.rules.iter().map(|r| format!("[[resources.tracking]] {r}, store = \"exclude\"")).collect();
+            let again = if self.rules.iter().any(|r| r.starts_with("kind")) {
+                " (other files lie next to them, so this takes the registered ones alone: run it again after new ones)"
             } else {
-                String::new()
+                ""
             };
             out.push(format!(
-                "{} file(s) with local_only = true are not excluded from git: {}{lie}. `seogo commit` leaves them out, `git add` would not. Add a rule to .seogo/setup.toml for their folder (or one above it that holds nothing else): [[resources.tracking]] path = \"{folder}/**\", store = \"exclude\"; then `seogo setup --apply`",
+                "{} file(s) with local_only = true are not excluded from git: {}. `seogo commit` leaves them out, `git add` would not. Add to .seogo/setup.toml: {}; then `seogo setup --apply`{again}",
                 self.open.len(),
-                some(&self.open)
-            ));
-        }
-        if !self.tracked.is_empty() {
-            out.push(format!(
-                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this PC (other PCs lose theirs with the next pull); older commits still have it. That is for a person to decide",
-                self.tracked.len(),
-                some(&self.tracked)
+                some(&self.open),
+                rules.join(" and ")
             ));
         }
         if !self.ignored.is_empty() {
@@ -123,19 +141,36 @@ impl Wrong<'_> {
         }
         out
     }
+
+    fn told(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.tracked.is_empty() {
+            out.push(format!(
+                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this PC (other PCs lose theirs with the next pull); older commits still have it. That is for a person to decide",
+                self.tracked.len(),
+                some(&self.tracked)
+            ));
+        }
+        if let Some(first) = self.absent.first() {
+            out.push(format!(
+                "{} file(s) with local_only = false are not in git yet, so they are on this PC only: {}. `seogo commit` takes only files that seogo wrote; a person adds these with `git add -- \"{}\"` and `git commit`",
+                self.absent.len(),
+                some(&self.absent),
+                first.rsplit_once('/').map_or(*first, |(dir, _)| dir)
+            ));
+        }
+        out
+    }
 }
 
 /// For `check`: all registered files in use. In a git repository only.
 pub(crate) fn problems(s: &Snapshot, root: &Path) -> Vec<String> {
-    let (waits, mut others) = found(s, root);
-    others.extend(waits.map(|(text, _)| text));
-    others
+    let f = found(s, root);
+    f.wrong.into_iter().chain(f.told).chain(f.waits.map(|(text, _)| text)).collect()
 }
 
-/// What only waits for `seogo setup --apply`, with the number of files, and
-/// everything else that is wrong.
-pub(crate) fn found(s: &Snapshot, root: &Path) -> (Option<(String, usize)>, Vec<String>) {
-    let nothing = (None, Vec::new());
+pub(crate) fn found(s: &Snapshot, root: &Path) -> Found {
+    let nothing = Found::default();
     let Some(rc) = &s.cfg.resources else { return nothing };
     let files: Vec<(String, &ResourceKind)> = s
         .graph
@@ -147,9 +182,9 @@ pub(crate) fn found(s: &Snapshot, root: &Path) -> (Option<(String, usize)>, Vec<
     if files.is_empty() {
         return nothing;
     }
-    match look(root, &files) {
-        Ok(w) => (w.waits().map(|t| (t, w.waiting.len())), w.others()),
-        Err(e) => (None, vec![format!("could not ask git about the registered files: {e}")]),
+    match look(s, root, &files) {
+        Ok(w) => Found { waits: w.waits().map(|t| (t, w.waiting.len())), wrong: w.wrong(), told: w.told() },
+        Err(e) => Found { told: vec![format!("could not ask git about the registered files: {e}")], ..Default::default() },
     }
 }
 
@@ -167,8 +202,9 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
     if files.is_empty() {
         return None;
     }
-    let wrong = git::within(LIMIT, || look(&ws.root, &files)).ok()?;
-    let texts: Vec<String> = wrong.others().into_iter().chain(wrong.waits()).collect();
+    let s = ws.snapshot().ok()?;
+    let w = git::within(LIMIT, || look(&s, &ws.root, &files)).ok()?;
+    let texts: Vec<String> = w.wrong().into_iter().chain(w.told()).chain(w.waits()).collect();
     (!texts.is_empty()).then(|| texts.join(". "))
 }
 

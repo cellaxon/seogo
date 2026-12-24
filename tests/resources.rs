@@ -774,7 +774,7 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     fx.write("inbox/one.png", "one");
     fx.write("inbox/face.png", "face");
     let r = extra(&fx, "inbox/one.png");
-    assert!(r["git"].as_str().unwrap().contains("path = \"people/0001-ada/extra/**\", store = \"exclude\""), "{r}");
+    assert!(r["git"].as_str().unwrap().contains("path = \"people/*/extra/**\", store = \"exclude\""), "{r}");
     assert!(portrait(&fx, "0001", "inbox/face.png")["git"].is_null());
     for dry_run in [true, false] {
         let c = write::commit(&fx.ws, dry_run).unwrap();
@@ -796,14 +796,14 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     assert!(!detail("uncommitted").unwrap().contains("one.png"), "{items}");
     assert!(detail("commit skipped").unwrap().contains("left no file out"), "{items}");
     let kept = detail("kept out of git").unwrap();
-    assert!(kept.contains("Add a rule to .seogo/setup.toml") && kept.contains("local_only = false"), "{kept}");
+    assert!(kept.contains("Add to .seogo/setup.toml: ") && kept.contains("local_only = false"), "{kept}");
 
     // the rule is written, but git does not have it: no second one is wanted
     for rule in ["path = \"people/0001-ada/extra/**\"", "kind = \"extra\""] {
         fx.write(".seogo/setup.toml", &format!("[[resources.tracking]]\n{rule}\nstore = \"exclude\"\n"));
         let w = git_warnings(&fx);
         assert!(w.len() == 1 && w[0].contains("have a rule in .seogo/setup.toml that is not in place yet: people/0001-ada/extra/one.png"), "{w:?}");
-        assert!(w[0].contains("setup --apply") && !w[0].contains("Add a rule"), "{w:?}");
+        assert!(w[0].contains("setup --apply") && !w[0].contains("Add to .seogo"), "{w:?}");
     }
     std::fs::remove_file(fx.root().join(".seogo/setup.toml")).unwrap();
 
@@ -875,21 +875,56 @@ fn files_that_git_treats_otherwise_are_named() {
         let r = many(&fx, Some("0001"), From::Files("media/new"), json!({}), LONG, dry_run).unwrap();
         assert!(r["git"].as_str().unwrap().contains("2 file(s) with local_only = true are not excluded"), "{r}");
     }
-    // of several folders one path for all is better than one rule each
+    // of several folders one path for all is better than one rule each, when nothing else is there
     fx.write("media/more/c.png", "c");
     photo(&fx, "0001", "media/more/c.png", json!({})).unwrap();
-    assert!(git_warnings(&fx).iter().any(|w| w.contains("(in 2 folders")), "{:?}", git_warnings(&fx));
+    let rule = |r: &str| git_warnings(&fx).iter().any(|w| w.contains(&format!("[[resources.tracking]] {r}, store = \"exclude\"; then")));
+    assert!(rule("path = \"media/**\""), "{:?}", git_warnings(&fx));
+    fx.write("media/notes.md", "mine");
+    assert!(rule("path = \"media/more/**\", store = \"exclude\" and [[resources.tracking]] path = \"media/new/**\""), "{:?}", git_warnings(&fx));
+    fx.write("media/new/notes.md", "mine");
+    assert!(rule("kind = \"photo\""), "{:?}", git_warnings(&fx));
     // belongs in git, but a rule catches it
     fx.write(".gitignore", "/.seogo/local/\n/inbox/\n/media/new/**\n/media/more/**\nportrait/\n");
     fx.write("inbox/face.png", "face");
     let r = portrait(&fx, "0001", "inbox/face.png");
     assert!(r["git"].as_str().unwrap().contains("local_only = false are excluded from git"), "{r}");
     let w = git_warnings(&fx);
-    assert!(w.len() == 2 && w[0].contains("media/old.png") && w[1].contains("portrait/face-"), "{w:?}");
+    assert!(w.len() == 2 && w[0].contains("portrait/face-") && w[1].contains("media/old.png"), "{w:?}");
     // a kind that says nothing is not looked at
     fx.write("seogo.toml", &fx.read("seogo.toml").replace(", local_only = false", "").replace(", local_only = true", ""));
     assert_eq!(git_warnings(&fx), [""; 0]);
     assert!(!git(&fx, &["status", "--porcelain"]).contains("old.png"), "nothing is changed in git");
+}
+
+/// `seogo commit` takes what seogo wrote. A file that is only registered is
+/// not in git until a person adds it, and nobody may think it is.
+#[test]
+fn a_registered_file_that_belongs_in_git_is_named_until_it_is_there() {
+    let fx = in_git();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace("local_only = true", "local_only = false"));
+    fx.write("media/ada/a.png", "a");
+    let r = photo(&fx, "0001", "media/ada/a.png", json!({})).unwrap();
+    assert!(r["git"].as_str().unwrap().contains("not in git yet") && r["git"].as_str().unwrap().contains("git add -- \"media/ada\""), "{r}");
+    write::commit(&fx.ws, false).unwrap();
+    assert_eq!(git_warnings(&fx).len(), 1);
+    git(&fx, &["add", "--", "media/ada"]);
+    assert_eq!(git_warnings(&fx), [""; 0]);
+}
+
+#[test]
+fn a_kind_says_what_it_is_used_for() {
+    let fx = photos();
+    let settings = fx.read("seogo.toml");
+    let with = |entry: &str| {
+        fx.write("seogo.toml", &settings.replacen("kinds = [\n", &format!("kinds = [\n  {{ name = \"face\", {entry} }},\n"), 1));
+        seogo::store::Workspace::open(fx.root(), None).and_then(|ws| ws.config().map(|_| ())).err().unwrap_or_default()
+    };
+    assert_eq!(with("use = \"reference\""), "");
+    assert!(with("use = \"faces\"").contains("is not one of: portrait, reference, photo"));
+    assert!(with("use = \"portrait\"").contains("needs single = true"));
+    assert!(with("use = \"photo\", mode = \"copy\", store = \"x/{file}\"").contains("needs mode = \"link\""));
+    assert!(with("use = \"reference\" },\n  { name = \"body\", use = \"reference\"").contains("have the same `use`"));
 }
 
 #[test]

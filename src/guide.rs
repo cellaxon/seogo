@@ -6,6 +6,7 @@
 
 use crate::config::{CaseDef, Config, RelationDef, ResourceKind, SourceDef, TypeDef};
 use crate::graph::Graph;
+use crate::places::{self, Place};
 use crate::store::Workspace;
 use crate::{persona, resources, setup, tools, util};
 
@@ -14,7 +15,23 @@ const TEXTS: &[(&str, &str)] = &[("en", include_str!("../locales/guide.en.md")),
 
 /// What can be asked for.
 pub const TOPICS: &[&str] = &[
-    "about", "daily", "where", "check", "connect", "person", "room", "members", "rules", "memory", "personal", "photos", "keeper", "care", "nightly",
+    "about",
+    "daily",
+    "where",
+    "check",
+    "connect",
+    "interview",
+    "world",
+    "person",
+    "room",
+    "members",
+    "rules",
+    "memory",
+    "personal",
+    "photos",
+    "keeper",
+    "care",
+    "nightly",
     "other-pc",
 ];
 
@@ -59,8 +76,10 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
     }
     let body = match topic {
         "person" | "room" => {
-            let renamed = say(l, &format!("change.{topic}"), &[]);
             let cfg = ws.config()?;
+            // the rights and the tokens of rooms go by the name
+            let rights = if topic == "room" && !cfg.permissions.rooms.is_empty() { format!(" {}", say(l, "change.room-rights", &[])) } else { String::new() };
+            let renamed = say(l, &format!("change.{topic}"), &[("rights", &rights)]);
             format!("{}\n\n{}", create(&cfg, l, topic), change(&cfg, l, topic, &renamed))
         }
         "where" => places(ws, l)?,
@@ -68,6 +87,8 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "rules" => rules(ws, l)?,
         "memory" if !remembers(&*ws.config()?) => say(l, "memory.none", &[]),
         "personal" => personal(ws, l)?,
+        "interview" => interview(ws, l)?,
+        "world" => world(ws, l)?,
         "keeper" => keeper(ws, l)?,
         "photos" => photos(ws, l)?,
         "care" => say(l, "care", &[("version", env!("CARGO_PKG_VERSION"))]),
@@ -87,7 +108,7 @@ fn with_room(cfg: &Config, topic: &str) -> bool {
     let writes = match topic {
         "person" | "room" | "members" | "rules" | "keeper" | "photos" => cfg.write.enabled,
         "memory" => remembers(cfg),
-        "personal" => cfg.write.enabled || remembers(cfg),
+        "personal" | "interview" | "world" => cfg.write.enabled || remembers(cfg),
         _ => false,
     };
     writes && (cfg.permissions.require_room || !cfg.permissions.rooms.is_empty())
@@ -147,7 +168,7 @@ fn overview(ws: &Workspace, l: &str) -> Result<String, String> {
         || set.as_ref().is_some_and(|s| s.schedule.is_some())
         || crate::connect::record(&ws.root).is_ok_and(|r| r.is_some_and(|r| r.connections.iter().any(|c| c.nightly.is_some())))
         || commits_daily(ws);
-    Ok(format!("{now}\n\n{}", next_text(l, next(!errors.is_empty(), undone, people, rooms, nightly))))
+    Ok(format!("{now}\n\n{}", next_text(l, next(!errors.is_empty(), undone, offers_interview(cfg, g), people, rooms, nightly))))
 }
 
 fn errors_text(l: &str, n: usize, first: &str) -> String {
@@ -175,13 +196,23 @@ fn commits_daily(ws: &Workspace) -> bool {
     days.len() >= 2
 }
 
+/// Whether a room still offers the first interview: its document names the
+/// topic. Whoever did it or did not want it removed that line.
+fn offers_interview(cfg: &Config, g: &Graph) -> bool {
+    const CALL: &str = "workspace_guide(topic=\"interview\"";
+    cfg.write.enabled
+        && room_type(cfg).is_some_and(|t| g.of_type(&t.name).any(|(_, n)| persona::working(cfg, n) && n.docs.iter().any(|d| d.text.contains(CALL))))
+}
+
 /// The topic that comes next. One person is the one seogo came with; one room
 /// is enough to begin with, and more are the user's wish.
-pub fn next(errors: bool, undone: bool, people: Option<usize>, rooms: Option<usize>, nightly: bool) -> Option<&'static str> {
+pub fn next(errors: bool, undone: bool, interview: bool, people: Option<usize>, rooms: Option<usize>, nightly: bool) -> Option<&'static str> {
     if errors {
         Some("check")
     } else if undone {
         Some("connect")
+    } else if interview {
+        Some("interview")
     } else if people.is_some_and(|n| n <= 1) {
         Some("person")
     } else if rooms == Some(0) {
@@ -284,6 +315,13 @@ fn rule_type<'a>(cfg: &'a Config, cases: &[&CaseDef], l: &str) -> (Option<&'a Ty
     (ty, how)
 }
 
+/// Where rules are the sections of a file, a heading needs an id of its own to
+/// be found by the name that `rules` has for it.
+fn anchor(l: &str, t: &TypeDef, name: &str) -> String {
+    let sections = t.sources.iter().any(|s| matches!(s, SourceDef::Sections { .. }));
+    if sections { format!(" {}", say(l, "rules.anchor", &[("id", &format!("{{#{name}}}"))])) } else { String::new() }
+}
+
 /// What people do when they are asked something about themselves that is not
 /// written down: the rule of this folder, and the texts `seogo init` has for it.
 fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
@@ -294,7 +332,7 @@ fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
     let now = say(l, if there { "personal.there" } else { "personal.missing" }, &[("name", NAME)]);
     let how = match ty {
         Some(_) if there => say(l, "personal.change", &[("name", NAME), ("how", &how)]),
-        Some(t) => say(l, "personal.add", &[("where", &files_of(t))]),
+        Some(t) => say(l, "personal.add", &[("where", &files_of(t)), ("anchor", &anchor(l, t, NAME))]),
         None => say(l, "personal.no-rules", &[]),
     };
     let kept = remembers(&s.cfg);
@@ -302,6 +340,118 @@ fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
         crate::starter::personal_rules(l, kept).iter().map(|(answer, text)| format!("`{answer}`:\n\n```markdown\n{}\n```", text.trim_end())).collect();
     let memories = say(l, if kept { "personal.kept" } else { "personal.not-kept" }, &[]);
     Ok(say(l, "personal", &[("now", &now), ("how", &how), ("memories", &memories), ("texts", &texts.join("\n\n"))]))
+}
+
+/// The worlds of the list, for a conversation that suggests one.
+fn samples(l: &str) -> Result<String, String> {
+    let line = |(i, w): (usize, crate::starter::Sample)| {
+        let people: Vec<String> = w.people.iter().map(|p| format!("{} [{}] {} ({})", p.emoji, p.role, p.name, p.voice)).collect();
+        let (n, facts, people) = ((i + 1).to_string(), w.facts.join(crate::starter::FACTS), people.join("; "));
+        let values = [("n", n.as_str()), ("for", &w.suits), ("kind", &w.kind), ("name", &w.name), ("line", &w.line), ("facts", &facts), ("user", &w.user)];
+        let more = [("call", w.call.as_str()), ("people", &people), ("room", &w.room.name), ("purpose", &w.room.purpose)];
+        say(l, "world.sample", &[&values[..], &more[..]].concat())
+    };
+    Ok(crate::starter::worlds(l)?.into_iter().enumerate().map(line).collect::<Vec<_>>().join("\n"))
+}
+
+/// How the world is written down here: the rule with its name and the memories.
+fn world_steps(ws: &Workspace, l: &str) -> Result<String, String> {
+    const NAME: &str = "world";
+    let s = ws.snapshot()?;
+    let (cfg, g) = (&s.cfg, &s.graph);
+    let owned = remembers(cfg) && cfg.memory.as_ref().is_some_and(|m| m.owner_types.iter().any(|t| t == NAME));
+    if !owned || g.node(NAME, NAME).is_none() {
+        return Ok(say(l, "world.missing", &[]));
+    }
+    let (ty, how) = rule_type(cfg, &room_cases(cfg), l);
+    let rule = match ty.filter(|t| g.node(&t.name, NAME).is_some()) {
+        Some(_) if cfg.write.enabled => format!("{} ", say(l, "world.rule", &[("how", &how)])),
+        Some(t) => format!("{} ", say(l, "world.rule-file", &[("where", &files_of(t))])),
+        None => String::new(),
+    };
+    Ok(say(l, "world.write", &[("rule", &rule)]).trim_end().to_string())
+}
+
+fn world(ws: &Workspace, l: &str) -> Result<String, String> {
+    Ok(say(l, "world", &[("how", &world_steps(ws, l)?), ("samples", &samples(l)?)]))
+}
+
+/// Reads all that is known about the world and the user. (A value, because
+/// braces in a text of the guide are places to fill in.)
+const LOOK: &str = r#"node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])"#;
+
+/// The names of the people or rooms that are there, the first ones when there are many.
+fn here(cfg: &Config, g: &Graph, kind: &str) -> String {
+    const MOST: usize = 20;
+    let names: Vec<&str> = g.of_type(kind).filter(|(_, n)| persona::working(cfg, n)).map(|(_, n)| n.label.as_str()).collect();
+    let more = if names.len() > MOST { ", ..." } else { "" };
+    let first: Vec<&str> = names.into_iter().take(MOST).collect();
+    if first.is_empty() { String::new() } else { format!("{kind} {}{more}", first.join(", ")) }
+}
+
+/// What the memories of these owners say. About the world and the user: the same ones as [`LOOK`].
+fn facts(cfg: &Config, g: &Graph, owners: &[&str]) -> String {
+    const MOST: usize = 30;
+    let Some(kind) = cfg.memory.as_ref().map(|m| m.node_type.as_str()) else { return String::new() };
+    let about = |n: &crate::graph::Node| owners.contains(&n.get_str("owner").as_str()) && n.get_str("status") == "active";
+    let line = |n: &crate::graph::Node| {
+        let text = n.docs.iter().find(|d| d.name == "text").map(|d| d.text.as_str()).unwrap_or_default();
+        format!("\"{}\"", text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect::<String>())
+    };
+    let all: Vec<String> = g.of_type(kind).filter(|(_, n)| about(n)).map(|(_, n)| line(n)).collect();
+    let more = if all.len() > MOST { ", ..." } else { "" };
+    format!("{}{more}", all.into_iter().take(MOST).collect::<Vec<_>>().join(", "))
+}
+
+/// The questions of the first conversation, and in which order the answers are
+/// written down. Where the tools may not write everything it says what is left.
+fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
+    let cfg = ws.config()?;
+    if !remembers(&cfg) {
+        return Ok(say(l, "interview.closed", &[]));
+    }
+    let world = world_steps(ws, l)?;
+    // where only memories can be written, only what becomes one is asked
+    let (limit, replace, kind) = if cfg.write.enabled {
+        (String::new(), format!("{}\n", say(l, "interview.replace", &[])), "")
+    } else {
+        (format!("{}\n\n", say(l, "interview.memory", &[])), String::new(), "-memory")
+    };
+    let steps = say(l, &format!("interview.steps{kind}"), &[("world", &world)]);
+    let s = ws.snapshot()?;
+    // a list with the question in it gets it asked, whatever stands above the list
+    let settled = !facts(&cfg, &s.graph, &["world"]).is_empty();
+    let question = say(l, &if settled { "interview.world-settled".to_string() } else { format!("interview.world{kind}") }, &[]);
+    let questions = say(l, &format!("interview.questions{kind}"), &[("world", &question)]);
+    // an offer at the end for those who have pictures, not one more question
+    let pictures = if cfg.write.enabled && person_type(&cfg).is_some() {
+        let any = std::fs::read_dir(ws.root.join("photos")).is_ok_and(|mut d| d.next().is_some());
+        format!(" {}", say(l, if any { "interview.pictures-there" } else { "interview.pictures" }, &[]))
+    } else {
+        String::new()
+    };
+    let types = persona::people_types(&cfg).into_iter().chain(room_type(&cfg).map(|t| t.name.clone()));
+    let here = types.map(|t| here(&cfg, &s.graph, &t)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
+    let here = if here.is_empty() { "-".to_string() } else { here };
+    let facts = match facts(&cfg, &s.graph, &["world", "user"]) {
+        f if f.is_empty() => say(l, "interview.no-facts", &[]),
+        f => say(l, "interview.facts", &[("facts", &f)]),
+    };
+    // in the text, because a date alone would be the same for a second interview that day
+    let stamp: String = util::now_rfc3339().chars().filter(char::is_ascii_digit).take(14).collect();
+    let values = [
+        ("limit", limit.as_str()),
+        ("here", &here),
+        ("facts", &facts),
+        ("stamp", &stamp),
+        ("look", LOOK),
+        ("questions", &questions),
+        ("replace", &replace),
+        ("steps", &steps),
+        ("samples", &samples(l)?),
+        ("pictures", &pictures),
+    ];
+    Ok(say(l, "interview", &values))
 }
 
 /// How to change what one person, one room or every room goes by.
@@ -326,7 +476,7 @@ fn rules(ws: &Workspace, l: &str) -> Result<String, String> {
     let tool = person.is_some_and(|t| cfg.write.enabled && cfg.write.docs.get(&t.name).is_some_and(|d| !d.is_empty()));
     let person = say(l, if tool { "rules.person" } else { "rules.person-file" }, &[("where", &person.map(files_of).unwrap_or_default())]);
     let new = match ty {
-        Some(t) => say(l, "rules.new", &[("where", &files_of(t))]),
+        Some(t) => say(l, "rules.new", &[("where", &files_of(t)), ("anchor", &anchor(l, t, "<id>"))]),
         None => say(l, "personal.no-rules", &[]),
     };
     Ok(say(l, "rules", &[("person", &person), ("common", &common), ("attached", &attached), ("new", &new)]))
@@ -364,11 +514,9 @@ impl Pictures<'_> {
             let all = cfg.resources.iter().flat_map(|r| &r.kinds);
             all.filter(|k| k.owner_types.is_empty() || k.owner_types.iter().any(|t| t == person))
         };
-        Pictures {
-            portrait: kinds().find(|k| k.single),
-            reference: kinds().find(|k| k.name == "reference" && !k.single),
-            photo: kinds().find(|k| k.name == "photo" && !k.single && k.mode == "link"),
-        }
+        // one that says it comes before one that is only called so
+        let find = |what: &str| kinds().filter(|k| k.is_for(what)).max_by_key(|k| k.used_for.is_some());
+        Pictures { portrait: find("portrait"), reference: find("reference"), photo: find("photo") }
     }
 
     /// The entries of `kinds` that are not there.
@@ -402,7 +550,8 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         let lines: Vec<String> = missing.iter().map(|m| format!("  {},", m.replace("{type}", &t.name))).collect();
         let there = quoted(cfg.resources.iter().flat_map(|r| r.kinds.iter().map(|k| k.name.clone()).chain(r.catalogs.iter().map(|c| c.name.clone()))));
         let there = if there.is_empty() { "-".into() } else { there };
-        return Ok(say(l, "photos.settings", &[("kinds", &lines.join("\n")), ("there", &there)]));
+        let off = if cfg.write.enabled { String::new() } else { format!("\n\n{}", say(l, "photos.off-too", &[])) };
+        return Ok(say(l, "photos.settings", &[("kinds", &lines.join("\n")), ("there", &there), ("off", &off)]));
     }
     let (Some(rc), Some(portrait), Some(reference), Some(photo)) = (&cfg.resources, kinds.portrait, kinds.reference, kinds.photo) else {
         return Ok(say(l, "no-type", &[]));
@@ -433,23 +582,34 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
     if !gone.is_empty() {
         now.push(("photos.gone", some(gone.iter().take(3).cloned().collect(), gone.len())));
     }
-    let folder = resources::photo_folder(files.iter().filter(|n| n.get_str("kind") == photo.name).map(|n| n.get_str("path")));
-    let waiting = resources::waiting(ws, &s, rc, &folder);
+    let registered: Vec<String> = files.iter().filter(|n| n.get_str("kind") == photo.name).map(|n| n.get_str("path")).collect();
+    let places = places::of(&s, &ws.root, &registered.iter().map(String::as_str).collect::<Vec<_>>());
+    let place = match &places.put {
+        Place::Shared(above) if above.is_empty() => say(l, "photos.place", &[]),
+        Place::Shared(above) => format!("{above}/{}", say(l, "photos.place", &[])),
+        Place::Own(above, name) => format!("{above}/{}/{name}", say(l, "photos.place-own", &[])).trim_start_matches('/').to_string(),
+    };
+    let waiting = resources::waiting(ws, &s, rc, photo, &places.folders);
     for w in waiting.iter().take(NAMED) {
         let (n, size) = (w.count.to_string(), util::size_text(w.bytes));
         now.push(("photos.waiting", say(l, "photos.folder", &[("folder", &w.folder), ("n", &n), ("size", &size), ("names", &some(w.first.clone(), w.count))])));
     }
+    if waiting.len() > NAMED {
+        let rest = &waiting[NAMED..];
+        let n = rest.iter().map(|w| w.count).sum::<usize>().to_string();
+        now.push(("photos.waiting", say(l, "photos.folders", &[("folders", &rest.len().to_string()), ("n", &n)])));
+    }
     let in_git = crate::git::git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
-    let (waits, wrong) = if in_git { crate::ingit::found(&s, &ws.root) } else { (None, Vec::new()) };
-    now.extend(wrong.iter().map(|w| ("photos.git-wrong", w.clone())));
+    let found = if in_git { crate::ingit::found(&s, &ws.root) } else { Default::default() };
+    now.extend(found.wrong.iter().chain(&found.told).map(|w| ("photos.git-wrong", w.clone())));
     // the user does it in a terminal, at any time: no step waits for it
-    now.extend(waits.map(|(_, n)| ("photos.git-wrong", say(l, "photos.git-apply", &[("n", &n.to_string())]))));
+    now.extend(found.waits.map(|(_, n)| ("photos.git-wrong", say(l, "photos.git-apply", &[("n", &n.to_string())]))));
     let now: Vec<String> = now.iter().map(|(part, v)| say(l, part, &[("value", v)])).collect();
 
     let first = |list: &[usize]| list.first().map(|i| persona::names(g, &[*i]).trim().to_string()).unwrap_or_default();
     let next = if !cfg.write.enabled {
         say(l, "photos.off", &[])
-    } else if !wrong.is_empty() {
+    } else if !found.wrong.is_empty() {
         say(l, "photos.next-git", &[])
     } else if !no_portrait.is_empty() {
         say(l, "photos.next-portrait", &[("name", &first(&no_portrait))])
@@ -468,7 +628,15 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         Some(true) => "photos.git-out",
         Some(false) => "photos.git-in",
     };
-    let git = say(l, git, &[("folder", &folder), ("photo", &photo.name)]);
+    let mut rules: Vec<String> = places.rules.iter().map(|p| format!("`path = \"{p}\"`")).collect();
+    let by_kind = rules.is_empty();
+    if by_kind {
+        rules.push(format!("`kind = \"{}\"`", photo.name));
+    }
+    let again = if by_kind { say(l, "photos.git-kind", &[]) } else { String::new() };
+    let dir = places.folders.first().cloned().unwrap_or_else(|| ".".into());
+    let git = say(l, git, &[("rules", &rules.join(", ")), ("again", &again), ("photo", &photo.name), ("dir", &dir)]);
+    let face = if in_git && portrait.local_only != Some(true) { format!(" {}", say(l, "photos.portrait-git", &[])) } else { String::new() };
     let mut lists = quoted(rc.catalogs.iter().map(|c| c.name.clone()));
     if !lists.is_empty() {
         lists = format!("\n{}", say(l, "photos.import", &[("lists", &lists), ("photo", &photo.name)]));
@@ -476,12 +644,13 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
     let values = [
         ("now", now.join("\n")),
         ("next", next),
-        ("folder", folder),
+        ("place", place),
+        ("face", face),
         ("portrait", portrait.name.clone()),
         ("reference", reference.name.clone()),
         ("photo", photo.name.clone()),
-        ("portrait_file", argument(portrait)),
-        ("reference_file", argument(reference)),
+        ("portraitarg", argument(portrait)),
+        ("referencearg", argument(reference)),
         ("git", git),
         ("lists", lists),
     ];
@@ -541,12 +710,19 @@ fn change(cfg: &Config, l: &str, topic: &str, renamed: &str) -> String {
     let how = match log {
         Some(e) => {
             let ops = |list: &[String]| quoted(list.iter().take(1).cloned());
-            let words: Vec<String> = [("change.log-update", &e.update), ("change.log-suspend", &e.suspend), ("change.log-end", &e.end)]
-                .into_iter()
-                .filter(|(_, list)| !list.is_empty())
-                .map(|(part, list)| say(l, part, &[("op", &ops(list))]))
-                .collect();
-            say(l, "change.log", &[("file", &e.path), ("field", &e.op), ("ops", &words.join(", "))])
+            let words: Vec<String> = [
+                ("change.log-update", &e.update),
+                ("change.log-suspend", &e.suspend),
+                ("change.log-resume", &e.resume),
+                ("change.log-end", &e.end),
+                ("change.log-reopen", &e.reopen),
+            ]
+            .into_iter()
+            .filter(|(_, list)| !list.is_empty())
+            .map(|(part, list)| say(l, part, &[("op", &ops(list))]))
+            .collect();
+            let now = e.recorded.as_ref().map(|f| format!(" {}", say(l, "change.log-recorded", &[("field", f)]))).unwrap_or_default();
+            say(l, "change.log", &[("file", &e.path), ("field", &e.op), ("ops", &words.join(", ")), ("recorded", &now)])
         }
         None => say(l, "change.files", &[]),
     };

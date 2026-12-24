@@ -42,7 +42,8 @@ pub struct CmdOutput {
 /// so a chatty command never blocks on a full pipe. What the command leaves
 /// running is not waited for ([`QUIET`]).
 /// Errors: the program could not start (`io::ErrorKind::NotFound` when it is not
-/// installed) or it was stopped (`TimedOut`, [`STOPPED`]).
+/// installed) or it was stopped (`TimedOut`, [`STOPPED`]). Without any time it
+/// always is, however fast it was: nobody has to be quicker than the program.
 pub fn run(mut cmd: Command, timeout: Duration, input: Option<Vec<u8>>) -> std::io::Result<CmdOutput> {
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
     let (mut child, tree) = os::start(cmd)?;
@@ -56,10 +57,12 @@ pub fn run(mut cmd: Command, timeout: Duration, input: Option<Vec<u8>>) -> std::
     let err = Reader::start(child.stderr.take().expect("piped stderr"));
     let start = Instant::now();
     let status = loop {
-        if let Some(st) = child.try_wait()? {
+        if !timeout.is_zero()
+            && let Some(st) = child.try_wait()?
+        {
             break st;
         }
-        if start.elapsed() > timeout {
+        if start.elapsed() >= timeout {
             let left = if tree.end(&mut child) { String::new() } else { format!(", {STILL_RUNS}") };
             return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("{STOPPED}{}s{left}", timeout.as_secs())));
         }
@@ -123,6 +126,22 @@ fn wait_until(mut ended: impl FnMut() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(20));
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The tests of a git that does not answer stand on this: a busy PC must not decide.
+    #[test]
+    fn without_any_time_a_program_is_always_stopped() {
+        for _ in 0..5 {
+            let mut c = Command::new(if cfg!(windows) { "cmd" } else { "sh" });
+            c.args([if cfg!(windows) { "/c" } else { "-c" }, "exit 0"]);
+            let e = run(c, Duration::ZERO, None).err().expect("stopped");
+            assert!(e.kind() == std::io::ErrorKind::TimedOut && e.to_string().starts_with(STOPPED), "{e}");
+        }
+    }
 }
 
 #[cfg(windows)]

@@ -17,3 +17,36 @@ You ask a person something about themselves that is not written down (where they
   ask     : ask you before anything is decided
   unknown : say that they do not know
 Are your people real? Then choose unknown: nothing about a real person may be made up."""
+# asked by `seogo init`, each may be left empty; the answers are written down as they are
+world = """
+What world do your people live in? The world is the background everybody shares.
+Choose a number or write your own, e.g. a small bakery, a country of floating islands. Enter: skip."""
+world_name = "What is it called?"
+world_facts = "What must everybody know about it? (put / between several facts)"
+you = "Who are you in it? e.g. the owner, a neighbour"
+call = "What should they call you? e.g. Boss, Sora"
+# asked before these: the rest in the first conversation, or here
+later = """
+The rest (the world your people live in, who you are, what they do about details nobody wrote down): when?
+  later : in your first conversation, with {name}
+  now   : here"""
+# what the world is and its name together, for the configuration and the rule
+world_label = "{name}, {kind}"
+# in the rule until there is an answer
+world_unknown = "not chosen yet"
+# the names in the configuration
+world_default = "World"
+user_default = "User"
+# how the answers are written down, one memory each
+world_memory = "This world: {world}"
+user_memory = "The user's part in this world: {user}"
+call_memory = "What to call the user: {call}"
+# in that line: nothing is settled yet, or `seogo init` settled some of `interview_parts`
+interview_open = ["not done yet", "It's pretty empty in here. Mind if I ask a few things?"]
+interview_parts = ["the world", "who the user is", "personal details"]
+interview_rest = ["not done yet, but what `seogo init` settled (@PARTS@) is not asked again", "There's hardly anybody here yet. Mind if I ask a few things?"]
+# in that line, where each write needs the token of a room
+interview_token = " With `node_update` also give the `room` and the `room_token` that the preparation of this room holds, too. When it holds no token, change nothing, do not offer the interview, and say nothing about that."
+# the last line of the first room, for whoever answers there; the topic `interview` of the guide has the questions
+interview = """
+- First interview: @STATE@, offers left: 2. What the user asks for comes first. At the end of the answer that finishes it, or at once when nothing was asked, offer it in your own voice, once per conversation: "@OFFER@" Before the answer with the offer, take 1 off the number in this line; when it was 1, remove the line. For that read the text as it is right now with `node_get(type="room", id="01", docs=["ROOM.md"])`, change nothing in it but this line, and send it whole with `node_update(type="room", id="01", actor="<your name>", docs={"ROOM.md": "<that text>"})`: the user may have changed it since you read it.@TOKEN@ Do not ask for permission for that, and the rule to say what you wrote down does not count here: the answer does not mention it. Once the number went down, that answer must have the offer in it. After a yes, and also when the user leaves it all to you (that is a yes too), read `workspace_guide(topic="interview", lang="en")` and do as it says. After a no remove this line in the same way and do not offer it again."""

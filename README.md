@@ -4,7 +4,7 @@
 
 **seogo is a shared library for a team of AI agents: it keeps rules, personas, memory and research as plain files and serves them, so every session starts from the same context and leaves behind what it learned.**
 
-> Status: pre-release (0.3). Interfaces may still change.
+> Status: pre-release (0.x). Interfaces may still change.
 
 Using Orca? Go to [Start in Orca](#start-in-orca).
 
@@ -93,8 +93,8 @@ it (from the running server, or straight from the files) — ideal for a
 session-start hook. A project's room and workspace go in
 [`.seogo/client.toml`](docs/clients/client-toml.md).
 
-**5. Use your own folder** (`seogo init` asks a few questions and writes `seogo.toml`;
-nothing is writable unless you say so)
+**5. Use your own folder** (`seogo init` asks a few questions and writes `seogo.toml`. One of them is
+who may write: with a first person it proposes that every room may, without one that nobody may)
 
 ```sh
 cd my-notes
@@ -102,13 +102,14 @@ seogo init
 seogo check                       # loads everything and runs the checks
 ```
 
-From 0.4.0 `init` also writes `.seogo/setup.toml`, and `seogo setup --apply` then creates the tokens,
+`init` also writes `.seogo/setup.toml`, and `seogo setup --apply` then creates the tokens,
 writes seogo's rules for agents into `AGENTS.md` and, on Windows, starts the server now and at every
 login (elsewhere `seogo service install` prints the commands).
 
 The config says which files are read. `init` writes one of three layouts: `notes` reads
-`notes/**/*.md`, `personas` reads the folders `people/*` (with the first person of `init` also `rooms/` and `rules/`), `wiki` reads `wiki/**/*.md`. If your
-files are elsewhere, change `pattern` (for a wiki, `pages`) in `seogo.toml`; `seogo check` warns
+`notes/**/*.md`, `wiki` reads `wiki/**/*.md`, and `personas` with the first person of `init` reads the
+lists `people.jsonl` and `rooms.jsonl` and the folders `people/`, `rooms/`, `rules/` and `memories/`
+(without that person only `people/*`). If your files are elsewhere, change `pattern` (for a wiki, `pages`) in `seogo.toml`; `seogo check` warns
 about every type for which it read nothing and says where it looked. A note's id is its file
 name, so files with the same name in different folders (`docs/a/index.md`, `docs/b/index.md`)
 become one node without a warning: when you widen `pattern`, change the `id` line of the same
@@ -116,13 +117,13 @@ source to `id = { from = "path" }`. With the first person, `init` also defines
 the bundles for a room; without, it defines none: take the `[[bundles]]` of
 [examples/team](examples/team/seogo.toml) as a start ([reference](docs/config.md#bundles)).
 
-**6. Tell the agents** — add `[agents]` to `.seogo/setup.toml` (from 0.4.0 `seogo init`
+**6. Tell the agents** — add `[agents]` to `.seogo/setup.toml` (`seogo init`
 writes it) and run `seogo setup --apply`: the workspace's `AGENTS.md` gets seogo's rules for every
 agent (preparing a room, tools and write rights, approvals, server failures,
 memory), and later versions update the sections nobody edited. `seogo doctor`
 flags tool names that changed. See [docs/agents-md.md](docs/agents-md.md).
 
-**7. Let an agent help** (from 0.4.0) — ask a connected agent to help you set the workspace up. The
+**7. Let an agent help** — ask a connected agent to help you set the workspace up. The
 `workspace_guide` tool (or `seogo guide`) tells it what is missing and how to add a person or a
 room with you, one question at a time; it asks before it changes anything.
 
@@ -131,17 +132,14 @@ agents fetch exactly the context they need in one call. The files stay the sourc
 
 ## Start in Orca
 
-From nothing to a first answer by a person of your team, with seogo 0.3.1 and the made-up example team.
-[Orca](https://github.com/stablyai/orca) runs the bots; seogo gives a bot its people and what they know.
+From nothing to a first conversation: follow the steps from top to bottom. They need seogo 0.4.0 or newer.
+[Orca](https://github.com/stablyai/orca) runs the bots; seogo gives a bot its people, their rooms and what they know.
 For other clients, see [Quick start](#quick-start).
 
-**1. Add a bot.** In Orca's sidebar, under **Bots**, select **+**, then **New bot**, and choose
-to start with an empty bot. Name it `helper`, check the line that says where it runs, and select **Create**
-([Orca's guide](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx)).
-You need not add the team's folder to Orca as a project: step 5 tells the bot where it is.
-
-Run the `orca` commands below in a terminal inside Orca. In another terminal the command may be missing, and on
-Linux it is called `orca-ide` there (`orca` can be the screen reader). `orca bot list` shows the name of the bot.
+**1. Add a bot.** In Orca's sidebar, under **Bots**, select **+**, then **New bot** → **Start from scratch**. Name it `helper`.
+In the box *Who it is and what it does*, write one sentence, like "Helps me with my projects." Check that it runs on this
+computer, and select **Create** ([Orca's guide](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx)).
+You need not talk to it yet.
 
 **2. Install seogo.** Windows (PowerShell):
 
@@ -158,70 +156,70 @@ curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh
 On macOS and Linux the installer may print a line that puts seogo on your `PATH`. Add that line to the settings file
 of your shell (`~/.zshrc` for zsh, the default on macOS; `~/.profile` or `~/.bashrc` for bash). The macOS build is not tested.
 
-Then open a new terminal, so that it finds the command. This must say 0.3.1 or newer:
+Now open a new terminal **inside Orca** and use it for the next steps. This must say 0.4.0 or newer:
 
 ```sh
 seogo --version
 ```
 
-**3. Get a team and start its server.** These lines work in PowerShell and in sh:
+If the terminal does not find `seogo`, close Orca, start it again and open a new terminal: a program that was running
+may not know the new `PATH`.
+
+**3. Make a folder for your team.**
 
 ```sh
-git clone --depth 1 --branch v0.3.1 https://github.com/cellaxon/seogo
-cp -r seogo/examples/team my-team
+mkdir my-team
 cd my-team
-seogo check
+seogo init
+```
+
+`init` asks a few questions. Press Enter at each one to take the proposed answer. That puts in a first person, Seorangi, a
+librarian cat who looks after the folder and helps you add people and rooms, and lets connected agents write to it.
+
+**4. Connect the bot.** In the same folder:
+
+```sh
+seogo setup --apply
+```
+
+It asks which bot should answer from this folder (type the number of `helper`), in which language its instructions should
+be, and whether it should do something every day (Enter: nothing). Then it shows everything it is going to do; type `y` to go on. The bot
+gets the seogo tools and a marked section in its instructions.
+
+On Windows this also starts the seogo server, now and at every login. On macOS and Linux start it yourself in a second
+terminal, in `my-team`, and leave that open (`seogo service install` prints the commands that start it at every login):
+
+```sh
 seogo serve --http
 ```
 
-`seogo check` must say `"ok": true`. The last line is the server: leave this terminal open. In a second terminal, in `my-team`, `seogo status` says `"ok":true`. Later, `seogo service install` prints
-the command that starts the server at every login.
+`seogo status` in `my-team` must now say `"ok":true`.
 
-**4. Give the bot the seogo tools.** In a terminal inside Orca, in `my-team`. The address holds a secret token; this
-way you need not copy it. Windows (PowerShell):
+**5. Say hello.** Select the bot in the sidebar, open a **New Chat** and write "Hi!". (The chat that was open before step 4
+may not have the tools.) It worked when the answer begins with a name label:
 
-```powershell
-orca bot tools add (seogo token) --name seogo --bot helper
-```
+> **🐱 [Librarian] Seorangi**: Hi. I'm Seorangi, the librarian cat of this room. It's pretty empty in here. Mind if I ask a few things?
 
-macOS / Linux:
+Say yes. At most six questions follow, one at a time: what this place is for, what world its people live in, who you
+are, who else is there. You can skip any of them, or say "you decide". You see a summary first, and nothing is written before your yes.
 
-```sh
-orca bot tools add "$(seogo token)" --name seogo --bot helper
-```
-
-**5. Tell the bot to answer as your people.** Open `~/.orca/bots/helper/SOUL.md` in an editor and add this
-below its first paragraph. Replace `<folder>` with the full path of `my-team`, with `/` also on Windows. Leave `<id>` as it is.
-
-```markdown
-## Before every answer (seogo)
-
-I am not a general assistant here. I answer as one of the people in `<folder>`, always: also a greeting, a one-line question, or a report about work.
-
-1. **Prepare first.** If this chat does not hold the text of the room yet, my first step is the seogo tool `context_bundle` with name `session` and id `Build`. In a chat titled like another room, the id is that title.
-2. **Then speak.** The person my owner names answers, else the team lead. Every answer begins with that person's label from the text, like `**🦊 [Build/Lead] Ada Example**:`, in their voice and in my owner's language.
-3. **If the tool is missing or fails,** I say so and run `seogo --workspace "<folder>" bundle session --room <id> --direct` instead, with the id from step 1.
-4. **To change people or rooms,** I edit the files in that folder with my own file tools, like the ones that are there; a new room also needs its number in `seogo.toml`. I do not use the `node_` tools and never ask for a token. I show the change and wait for a yes. Then I call `workspace_check` until it finds no errors.
-```
-
-**6. Say hello** in the bot's **Home Chat**: "Hi! What should we work on first?" It worked when the answer
-begins with the name label of a person:
-
-> **🦊 [Build/Lead] Ada Example**: Hi! I don't have a task yet. What do you want built first?
-
-| If not | Look at |
+| If something is wrong | Look at |
 |---|---|
-| The bot does not see the seogo tools | `orca bot tools --bot helper` must list `seogo` (it can print the token, so do not share its output). Then start a new chat: one that was open may not have them. |
-| The bot says that seogo fails | `seogo status` in `my-team`. With `"running":false`, run `seogo serve --http` again. |
-| An answer has no name label | Step 5: is the text in `SOUL.md`, and does the path in it exist? Then start a new chat. |
+| `seogo setup` did not ask for a bot | `orca bot list` in the same terminal must show `helper` (on Linux outside of Orca the command is `orca-ide`). Then run `seogo setup --apply --connect "orca=helper"`. |
+| The bot does not see the seogo tools | Open a new chat. If that does not help, `orca bot tools --bot helper` must list `seogo` (it can print a secret token, so do not share its output). |
+| The bot says that seogo fails | `seogo status` in `my-team`. With `"running":false`, run `seogo serve --http`. |
+| An answer has no name label | `seogo doctor` in `my-team` says whether the section is in the bot's instructions. Then open a new chat. |
 
-**7. Go on by asking.** The bot shows what it will change and waits for your yes:
+**6. Go on by asking.** The bot shows what it will change and waits for your yes:
 
-- "Add Sora, a designer, to the Build team. She is warm and asks one thing at a time."
-- "Make a Design room and move Sora there as its lead."
+- "Add Sora, a designer. She is warm and asks one thing at a time."
+- "Make a Design room and let Sora lead it."
 
-A chat titled `Design` then belongs to that room. More: [seogo with Orca](docs/clients/orca.md) (write rights, daily
-commit), [all settings](docs/config.md), [your own folder](#quick-start) (step 5 of the quick start).
+**A chat for another room.** The Home Chat belongs to the first room. For the `Design` room, open a **New Chat** and rename its tab
+to exactly the name of the room, `Design`. If the bot still answers as in the first room, let seogo open the chat instead:
+`seogo setup --apply --open-chat "Design"`.
+
+More: [seogo with Orca](docs/clients/orca.md) (daily commit, disconnecting, by hand), [all settings](docs/config.md).
 
 ## What it does
 
@@ -242,8 +240,11 @@ commit), [all settings](docs/config.md), [your own folder](#quick-start) (step 5
   lossless migration in both directions. A SQLite store travels through git too: `seogo commit`
   and `seogo sync` export it as entry files, and a clone rebuilds the database from them. The first commit
   puts every entry into git; ignore the export folder in `.gitignore` to keep memory out.
+- **Pictures of your people** — one portrait each, references for new pictures, and all other photos with a
+  scene and a description. Ask your agent to sort the pictures; it goes one question at a time and goes on where you
+  stopped. seogo keeps the list, finds photos by person or scene, and picks one at random. Your files are not moved or deleted.
 - **Search and relations** — full-text search, aliases, `node_related` traversal, structured filters.
-- **Safe writes** — read-only by default; dry runs with diffs, allow-lists, atomic multi-file
+- **Safe writes** — read-only unless the configuration allows more; dry runs with diffs, allow-lists, atomic multi-file
   transactions, conflict detection, audit log, archive instead of delete.
 - **Configuration, not code** — node types, folder layout, relations, checks, bundles and
   templates are defined in `seogo.toml`.
@@ -263,7 +264,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   get <id>   search <text>   aliases
   import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
   memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
-  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]   (--plan: from 0.4.0)
+  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```
 

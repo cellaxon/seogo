@@ -149,7 +149,7 @@ field = "heading"
 doc = "RULE.md"
 pattern = '^## (.+)$'
 
-# ---------------------------------------------------------------- bundles
+@WORLD@# ---------------------------------------------------------------- bundles
 
 # What an agent gets to prepare a room: context_bundle(name="session", id=<room>).
 [[bundles]]

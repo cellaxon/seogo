@@ -44,6 +44,9 @@ pub(crate) fn about(k: &ResourceKind) -> Option<Value> {
         return None;
     }
     let mut v = json!({"name": k.name, "mode": k.mode, "single": k.single, "fields": k.fields});
+    if let Some(what) = &k.used_for {
+        v["use"] = json!(what);
+    }
     v["where"] = json!(catalog::of_kind(k).open());
     Some(v)
 }
@@ -327,41 +330,52 @@ pub(crate) struct Waiting {
     pub first: Vec<String>,
 }
 
-/// The folder that holds the folders of the photos: `media/photos` of
-/// `media/photos/ada/1.webp`, by most of the files.
-pub(crate) fn photo_folder(files: impl Iterator<Item = String>) -> String {
-    let mut n: BTreeMap<String, usize> = BTreeMap::new();
-    for f in files {
-        let mut up = f.rsplitn(3, '/').skip(2);
-        if let Some(dir) = up.next() {
-            *n.entry(dir.to_string()).or_default() += 1;
-        }
-    }
-    n.into_iter().max_by_key(|(_, n)| *n).map_or_else(|| "photos".to_string(), |(dir, _)| dir)
-}
+/// Most bytes that are read to tell whether files are copies of registered ones.
+const MOST_COMPARED: u64 = 100 << 20;
 
-/// What lies in the photo folder and is not registered, for each folder in it.
-pub(crate) fn waiting(ws: &Workspace, s: &Snapshot, rc: &ResourcesConfig, folder: &str) -> Vec<Waiting> {
+/// The images in these folders that are not registered, for each folder. A
+/// second file of an owner with the same content is no news: it is not
+/// registered either.
+pub(crate) fn waiting(ws: &Workspace, s: &Snapshot, rc: &ResourcesConfig, photo: &ResourceKind, folders: &[String]) -> Vec<Waiting> {
     let known = known(s, rc);
-    let mut out: Vec<Waiting> = Vec::new();
+    let mut owners: HashMap<String, (String, String)> = HashMap::new();
+    let mut sizes = HashSet::new();
+    let photos = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("kind") == photo.name && n.get_str("status") == "active");
+    for n in photos {
+        sizes.insert(n.get_str("bytes"));
+        let path = n.get_str("path");
+        owners.insert(path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(), (n.get_str("owner_type"), n.get_str("owner")));
+    }
+    let hashes = hashes(s, rc, photo);
+    let mut left = MOST_COMPARED;
+    let mut copy = |rel: &str, dir: &str, bytes: u64| {
+        let owner = std::iter::successors(Some(dir), |d| d.rsplit_once('/').map(|(up, _)| up)).find_map(|d| owners.get(d));
+        let Some(owner) = owner.filter(|_| sizes.contains(&bytes.to_string())) else { return false };
+        let p = ws.root.join(rel);
+        let hash = read_before(&p).or_else(|| {
+            left = left.checked_sub(bytes)?;
+            read(&p, rc.max_bytes).ok()
+        });
+        hash.is_some_and(|(hash, ..)| hashes.contains(&(owner.clone(), hash)))
+    };
+    let protected = write::protected_paths(ws, &s.cfg);
+    let mut out: BTreeMap<String, Waiting> = BTreeMap::new();
     // no such folder: nothing waits
-    for rel in in_folder(ws, &write::protected_paths(ws, &s.cfg), folder).unwrap_or_default() {
-        if known.contains_key(nfc(&rel).as_ref()) {
+    let files: std::collections::BTreeSet<String> = folders.iter().flat_map(|f| in_folder(ws, &protected, f).unwrap_or_default()).collect();
+    for rel in files.iter().filter(|rel| !known.contains_key(nfc(rel).as_ref())) {
+        let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let bytes = std::fs::metadata(ws.root.join(rel)).map_or(0, |m| m.len());
+        if copy(rel, dir, bytes) {
             continue;
         }
-        let (dir, name) = rel.rsplit_once('/').unwrap_or(("", &rel));
-        if out.last().is_none_or(|w| w.folder != dir) {
-            out.push(Waiting { folder: dir.to_string(), count: 0, bytes: 0, first: Vec::new() });
-        }
-        if let Some(w) = out.last_mut() {
-            w.count += 1;
-            w.bytes += std::fs::metadata(ws.root.join(&rel)).map_or(0, |m| m.len());
-            if w.first.len() < WAITING_NAMED {
-                w.first.push(name.to_string());
-            }
+        let w = out.entry(dir.to_string()).or_insert_with(|| Waiting { folder: dir.to_string(), count: 0, bytes: 0, first: Vec::new() });
+        w.count += 1;
+        w.bytes += bytes;
+        if w.first.len() < WAITING_NAMED {
+            w.first.push(name.to_string());
         }
     }
-    out
+    out.into_values().collect()
 }
 
 /// How many files of a folder are named: enough to choose one by its number.

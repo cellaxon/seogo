@@ -54,6 +54,18 @@ fn the_card_names_the_keeper() {
     assert!(status == "info" && text.contains("no room says"), "{status}: {text}");
 }
 
+/// Whoever keeps it, also when nobody was chosen, the card of that room names the way to the interview.
+#[test]
+fn the_card_leads_to_the_guide() {
+    let card = |fx: &Fx| {
+        let req = bundle::Request { name: "session", target: "01", ..Default::default() };
+        tools::bundle_chosen(&fx.ws, &req, &Ask { message: Some("How is the weather?"), pick: None }).unwrap().text
+    };
+    for keeper in [Some("0002"), Some("0003"), Some("9999"), None] {
+        assert!(card(&fx(keeper, true)).contains("workspace_guide(topic=\"interview\") first"), "{keeper:?}");
+    }
+}
+
 /// Missing, resting or gone: `doctor` says it, and the one who leads the room does it.
 #[test]
 fn without_a_keeper_the_lead_does_it() {

@@ -15,6 +15,13 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo init` asks what people do when they are asked something about themselves that is not written down: decide and remember
   it, ask you, or say that they do not know. The answer is a rule for every room (`rules/personal`). See
   [config.md](docs/config.md#persona).
+- The people of a new folder live in a world: the background everybody shares. Choose one of five samples (a small company, a school,
+  a seaside village, a made-up kingdom, a ship among the stars), tell your own, or skip it (`--world`, `--world-name`,
+  `--world-facts`, `--user`, `--call`). It is a type `world`, a rule for every room that says when to read it, and memories.
+- The first interview: in the first conversation the keeper offers to ask at most six questions (what the folder is for, the
+  world, who you are, people, rooms, personal details), shows a summary and writes it down after your yes. It is offered at most
+  twice, and never again after a no. `seogo init` asks whether to settle this there or now. New topics `interview` and `world` of
+  `workspace_guide` and `seogo guide`; the samples can be used in a folder that is there already, too.
 - `seogo init` asks again after a wrong answer, writes the time zone of the PC into `utc_offset_hours` (it was 0), and with
   `--rooms` lets the first room write too.
 - Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
@@ -75,7 +82,14 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - `workspace_guide` (and `seogo guide`) has the topic `photos`: what is there and what is missing, then one question at a time: the
   portrait by its number, references when new pictures are to be made, all other photos after a preview, and once whether they
-  should go into git. It reads from the folder where it stopped. When `seogo.toml` has no place for pictures, it says what to add.
+  should go into git. It reads from the folder where it stopped. When `seogo.toml` has no place for pictures, it says what to add. The
+  first interview ends with an offer of it for those who have pictures.
+- `use` of a kind (`portrait`, `reference`, `photo`) says what the guide uses it for when it has a name of its own.
+- `seogo check` and `resource_register` name files of a kind with `local_only = false` that are registered where they are and not
+  in git yet: `seogo commit` takes only files that seogo wrote, so a person adds them with `git add`.
+- The rule that they suggest for files that stay out of git covers all folders with such files, and never the folder of a person or
+  one that holds anything else; then it is a rule on the kind.
+- Every topic of the guide says how a setup in a chat goes: `seogo setup`, then `seogo setup --apply --plan <code>`.
 - `resource_register` says the `size` of many files, also in the preview.
 - A folder that `seogo init` makes for `personas` has the kinds `portrait`, `reference` and `photo` instead of `avatar`. Folders that
   are there stay as they are.

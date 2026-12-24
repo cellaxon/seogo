@@ -138,7 +138,7 @@ pub struct Empty {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideReq {
-    /// about, daily, where, check, connect, person, room, members, rules, memory, personal, photos (pictures of people), keeper, care, nightly or other-pc; none: what is there and what to do next.
+    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, personal, photos (pictures of people), keeper, care, nightly or other-pc; none: what is there and what to do next.
     pub topic: Option<String>,
     /// Language the user speaks (en, ko).
     pub lang: Option<String>,
@@ -1117,7 +1117,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as people, rooms, rules, memory, pictures of people, the keeper, connecting agents, committing. Call it when the user asks what seogo is, or wants to set up or change something. Changes nothing.",
+        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as the interview of a new workspace, the world, people, rooms, rules, memory, pictures of people, the keeper, connecting agents, committing. Call it before you answer when the user asks what seogo is, wants to set up or change something, or says \"let's do the interview\". Changes nothing.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {
@@ -2498,6 +2498,11 @@ pub struct InitOptions {
     pub lang: Option<String>,
     pub access: Option<String>,
     pub personal: Option<String>,
+    pub world: Option<String>,
+    pub world_name: Option<String>,
+    pub world_facts: Option<String>,
+    pub user: Option<String>,
+    pub call: Option<String>,
     pub rooms: Option<String>,
     pub confirm: Option<String>,
     pub memory: Option<String>,
@@ -2527,9 +2532,13 @@ pub fn render_init(a: &InitAnswers) -> String {
         ));
     }
     if a.access != "read-only" && a.preset != "wiki" {
-        let owner = if a.preset == "personas" { "person" } else { "note" };
+        let owners = match a.preset.as_str() {
+            "personas" if a.starter.as_ref().is_some_and(|s| s.remembers) => "\"person\", \"world\"",
+            "personas" => "\"person\"",
+            _ => "\"note\"",
+        };
         s.push_str(&format!(
-            "[memory]\nbackend = \"{}\"\npath = \"{}\"\nread_only = false\nowner_types = [\"{owner}\"]\n\n",
+            "[memory]\nbackend = \"{}\"\npath = \"{}\"\nread_only = false\nowner_types = [{owners}]\n\n",
             a.memory_backend,
             if a.memory_backend == "sqlite" { "memory.db" } else { "memories" }
         ));
@@ -2602,7 +2611,11 @@ impl Questions<'_> {
         if let Some(v) = given {
             return v.trim().to_string();
         }
-        let _ = write!(self.output, "{q} [{default}]: ");
+        let _ = match default {
+            "" if q.ends_with('?') => write!(self.output, "{q} "),
+            "" => write!(self.output, "{q}: "),
+            _ => write!(self.output, "{q} [{default}]: "),
+        };
         let _ = self.output.flush();
         let mut line = String::new();
         self.ended = self.input.read_line(&mut line).unwrap_or(0) == 0;
@@ -2673,6 +2686,9 @@ pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output
         }
     };
     said.iter().for_each(|l| q.say(l));
+    if let Some(s) = &answers.starter {
+        remember_world(dir, s).iter().for_each(|l| q.say(l));
+    }
     q.say("Next: seogo check   then   seogo setup --apply   (shows what it does on this PC and asks first)");
     q.say("Then connect an agent: seogo token prints the MCP URL (with --room <name>: the token of a room that may write)");
     Ok(path)
@@ -2700,18 +2716,22 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     let access = if q.ended && o.access.is_none() { "read-only".to_string() } else { access };
     match &mut starter {
         Some(s) => {
-            s.remembers = access != "read-only";
-            s.personal = init_personal(s, o, q)?;
+            (s.remembers, s.writes) = (access != "read-only", access == "full");
+            init_rest(s, o, q)?;
         }
         None if o.personal.is_some() => {
             return Err("--personal writes a rule for the first person and all who come after, and here nobody is put in; `seogo guide personal` says how to add the rule by hand".into());
+        }
+        None if world_options(o) => {
+            return Err("--world, --world-name, --world-facts, --user and --call go with a first person, and here nobody is put in".into());
         }
         None => {}
     }
     let mut rooms = Vec::new();
     let mut confirm = false;
     // a first person comes with few questions: the usual answers, unless an option says otherwise
-    let usual = |given: &Option<String>, answer: &str| given.clone().or_else(|| starter.as_ref().map(|_| answer.to_string()));
+    let first = starter.is_some();
+    let usual = |given: &Option<String>, answer: &str| given.clone().or_else(|| first.then(|| answer.to_string()));
     if access == "full" {
         if starter.is_none() {
             q.say("Write access is granted per room (chat, client or agent) with a room token.");
@@ -2726,6 +2746,9 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
         // the keeper is asked for changes in the first room
         if let Some(home) = starter.as_ref().map(Starter::room).filter(|h| !rooms.is_empty() && !rooms.iter().any(|(r, _)| r == h)) {
             rooms.insert(0, (home.to_string(), "editor".to_string()));
+        }
+        if let Some(s) = &mut starter {
+            s.tokens = !rooms.is_empty();
         }
         confirm = q.yes(&usual(&o.confirm, "yes"), "Require owner confirmation for deletes and full replaces?", "yes")?;
     }
@@ -2757,25 +2780,116 @@ fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option
     Ok(want.then_some(s))
 }
 
+/// The world, the user and the personal details. A conversation can settle all
+/// of it where the tools may write, so here it is only asked for when the user
+/// wants that. With an option for any of it nothing is asked: what the options
+/// do not say stays open.
+fn init_rest(s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), String> {
+    let given = o.personal.is_some() || world_options(o);
+    let ask = !given
+        && (!s.writes || {
+            q.say(&s.later());
+            q.choose(&None, "answer", "later | now", "later", &["later", "now"])? == "now"
+        });
+    s.world = init_world(s, o, q, ask)?;
+    let personal = if ask { None } else { o.personal.clone().or_else(|| Some("unknown".into())) };
+    s.personal = init_personal(s, &personal, q)?;
+    // only what there is an answer to: what was skipped may be asked again
+    let some = |texts: [&String; 2]| texts.iter().any(|t| !t.trim().is_empty());
+    s.settled = [
+        o.world.is_some() || some([&s.world.kind, &s.world.name]),
+        o.user.is_some() || o.call.is_some() || some([&s.world.user, &s.world.call]),
+        o.personal.is_some() || (ask && !q.ended),
+    ];
+    Ok(())
+}
+
 /// What people do when they are asked something about themselves that is not
 /// written down. What nobody can write down would be something else next time,
 /// so without memories nothing is made up; nor when nobody answered the question.
-fn init_personal(s: &Starter, o: &InitOptions, q: &mut Questions) -> Result<&'static str, String> {
+fn init_personal(s: &Starter, given: &Option<String>, q: &mut Questions) -> Result<&'static str, String> {
     const WHY: &str = "nothing can be written down here, and a made-up answer would be another one next time";
-    let answer = if o.personal.is_none() && !s.remembers {
+    let answer = if given.is_none() && !s.remembers {
         q.say(&format!("People will say that they do not know personal details that are not written down: {WHY}."));
         "unknown".to_string()
     } else {
-        if o.personal.is_none() {
+        if given.is_none() {
             q.say(s.question());
         }
-        let a = q.choose(&o.personal, "answer", "personal", "invent", &starter::PERSONAL)?;
-        if q.ended && o.personal.is_none() { "unknown".to_string() } else { a }
+        let a = q.choose(given, "answer", "personal", "invent", &starter::PERSONAL)?;
+        if q.ended && given.is_none() { "unknown".to_string() } else { a }
     };
     if answer == "invent" && !s.remembers {
         return Err(format!("invent needs access memory or full: {WHY}"));
     }
     Ok(starter::PERSONAL.into_iter().find(|p| *p == answer).unwrap_or("unknown"))
+}
+
+fn world_options(o: &InitOptions) -> bool {
+    [&o.world, &o.world_name, &o.world_facts, &o.user, &o.call].iter().any(|v| v.is_some())
+}
+
+/// The world the people live in and who the user is in it: one of the list,
+/// where Enter takes what the list has, or the user's own. Every question may
+/// be left empty, and what nobody could write down is not asked for.
+/// Without `ask`, what no option says is taken from the list.
+fn init_world(s: &Starter, o: &InitOptions, q: &mut Questions, ask: bool) -> Result<starter::World, String> {
+    let given = [&o.world, &o.world_name, &o.world_facts, &o.user, &o.call].into_iter().flatten().any(|v| !v.trim().is_empty());
+    if !s.remembers {
+        if given {
+            return Err("--world, --world-name, --world-facts, --user and --call need access memory or full: nothing can be written down here".into());
+        }
+        return Ok(starter::World::default());
+    }
+    let (samples, text) = (s.worlds()?, s.world_questions());
+    if ask {
+        q.say(text.kind);
+        for (i, w) in samples.iter().enumerate() {
+            q.say(&format!("  {}. {}: {} ({})", i + 1, w.kind, w.line, w.name));
+        }
+    }
+    let kind = o.world.clone().or_else(|| (!ask).then(String::new));
+    let mut w = q.until(&kind, "world", "", |a| match a.parse::<usize>() {
+        Ok(n) if (1..=samples.len()).contains(&n) => Ok(samples[n - 1].world()),
+        Ok(n) => Err(format!("there is no world {n}: choose 1 to {}, or write your own", samples.len())),
+        Err(_) => Ok(samples.iter().find(|w| w.id == a).map(starter::Sample::world).unwrap_or(starter::World { kind: a, ..Default::default() })),
+    })?;
+    let known = !w.kind.is_empty();
+    let mut next = |option: &Option<String>, question: &str, proposed: &str, open: bool| {
+        if option.is_none() && !(ask && open) { proposed.to_string() } else { q.ask(option, question, proposed) }
+    };
+    // without a world there is nothing to name, unless an option does
+    let name = next(&o.world_name, text.name, &w.name, known);
+    if name != w.name {
+        w.line.clear();
+        w.name = name;
+    }
+    let facts = next(&o.world_facts, text.facts, &w.facts.join(starter::FACTS), known);
+    w.facts = facts.split(starter::FACTS).map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect();
+    w.user = next(&o.user, text.user, &w.user, true);
+    w.call = next(&o.call, text.call, &w.call, true);
+    Ok(w)
+}
+
+/// Keep the answers about the world as memories, through the same call as every
+/// other memory. The workspace is there by now, so a failure is only told.
+fn remember_world(dir: &Path, s: &Starter) -> Vec<String> {
+    let facts = s.memories();
+    if facts.is_empty() {
+        return Vec::new();
+    }
+    let ws = match Workspace::open(dir, None) {
+        Ok(ws) => ws,
+        Err(e) => return vec![format!("not written down, what you said about the world: {e}")],
+    };
+    let add = |(owner, text): &(&str, String)| tools::memory_add(&ws, tools::NewMemory { owner, text, source: "init", ..Default::default() });
+    let failed: Vec<String> = facts.iter().filter_map(|f| add(f).err().map(|e| format!("not written down for {}: {e}", f.0))).collect();
+    let kept = facts.len() - failed.len();
+    let mut said = failed;
+    if kept > 0 {
+        said.insert(0, format!("wrote down what you said about the world ({kept} memories)"));
+    }
+    said
 }
 
 /// Write the files of `init`; returns what to say about them.

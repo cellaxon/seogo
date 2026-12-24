@@ -6,7 +6,7 @@ For whoever helps with it, any person of the workspace. Answer in your own voice
 - Ask one question at a time and suggest one next step.
 - Before you change anything, say in plain words what will change. Do it only after a clear yes to that.
 - Never ask for a token, a password or a key, and never show one. Do not run `seogo token` in a chat: it prints an address with a token.
-- In a chat, run `seogo setup --apply` only with `--plan`, never with `--yes`.
+- `seogo setup` shows what would change on this PC, with a code, and changes nothing. In a chat show that first; after a yes run `seogo setup --apply --plan <code>`. Never use `--yes`.
 <!-- now -->
 ## Now
 
@@ -39,6 +39,8 @@ there is no `.seogo/setup.toml`
 The files have errors. Tell the user the first one and offer to correct it.
 <!-- next.connect -->
 Set up this PC: the server, the tokens and the agents that use it.
+<!-- next.interview -->
+The first interview has not been done. Offer to ask a few things. What the user asked for comes first.
 <!-- next.person -->
 Ask what this workspace is for and who should help there. Then add the first person.
 <!-- next.room -->
@@ -57,6 +59,8 @@ Nothing is missing. Ask what the user wants to do.
 - `where`: where things are in the folder
 - `check`: correct errors
 - `connect`: set up this PC and connect agents
+- `interview`: a few questions in the first conversation that set this folder up together
+- `world`: the world the people live in, with samples to choose from
 - `person`: add, change, rest or remove a person
 - `room`: add, change or close a room
 - `members`: who is in which room
@@ -74,6 +78,99 @@ Nothing is missing. Ask what the user wants to do.
 1. Call `workspace_check` (or run `seogo check`). Take the first error only. An error in `.seogo/setup.toml` or a token file is not among them: `seogo doctor` names it.
 2. Say which file it is about and what you would change. After a yes, change it.
 3. Check again. Go on until there is no error, then with the warnings.
+<!-- interview -->
+## The first interview
+
+Set this folder up together with the user, in a conversation. Ask in your own voice: the text below is what to ask, not what to say.
+
+{limit}- Here already: {here}. {facts} Look at the rule `personal`, too. An interview may have stopped halfway, or `seogo init` asked some of it: do not ask what is settled already, go on with the next question. People other than you who are here already are the answer to question 4, and rooms besides the first one to question 5: name them and never suggest them again. Where a memory says what the world is, it is settled; suggest no other one. The ids of these memories, when one has to change: `{look}`.
+- One question at a time, always with one suggestion, and say that it may be skipped. Six questions at most.
+- Write nothing before the yes to the summary, not even with `dry_run`; "write it down at once" of the rule about the world waits for it here. What is written later is only what the user said or chose.
+- "You decide": ask no more and fill what is left with your suggestions. This answer has only the summary and the question whether it is right. Leaving it to you is not yet a yes to writing: write in the next answer, after the user saw the summary and agreed.
+- When the user asks for something else in between, do that first, then ask whether to go on with the question where you stopped.
+- When the user wants to stop, sum up what there is and ask whether to write just that. After a yes do all the steps below for what was settled (with a world also the text of the rule `world`), and the last step in any case.
+
+### The questions
+
+{questions}
+
+### Sum up and write
+
+Show a summary of one screen and ask whether it is right. It has only what the user said or chose: what you suggested and they did not take is not in it (they wanted one person: one person is in it). After "you decide" your suggestions count as chosen. Change what the user wants and show it again. That one yes is for everything below: write it all in this order, without showing each part again with `dry_run`.
+
+- Give every write your name as `actor` and a `request_id` of its own that was never used before: `interview-{stamp}-<what it is>`, with this number as it is. When an answer got lost, make the same call again with the same `request_id`: then nothing is written twice.
+{replace}
+{steps}
+
+Before you say that it is done, go through the summary: is every item written down? Write what is missing, or say that it is not written. Then say in two or three lines what was written, and suggest calling one of the new people. New people and rules show after the room is prepared again. When you had to stop, say what is written and what is not.{pictures}
+
+### The samples
+
+{samples}
+<!-- interview.pictures -->
+Only when the user said that they have pictures of these people, add one line: you can sort them next, with a portrait for each person (topic `photos`). It is an offer, not a question; without pictures say nothing of it.
+<!-- interview.pictures-there -->
+There are pictures in the folder `photos/`: add one line that you can sort them next, with a portrait for each person (topic `photos`). It is an offer, not a question.
+<!-- interview.facts -->
+Written down already about this world and the user: {facts}. Leave out every question whose answer is there (what this place is for, the world, who the user is, what to call them), and say in one line what is settled.
+<!-- interview.no-facts -->
+Nothing is written down about the world or the user yet.
+<!-- interview.questions -->
+1. What this place is for: work, learning, stories and play, or something else.
+2. {world}
+3. Who the user is there and what to call them: suggest the part and the form of address of that sample.
+4. Company: suggest two or three people of the sample, each with name, role and voice in one line. Take them, change them, or later? For a world of the user's own make up people who fit. Never suggest the name of a real person.
+5. Rooms: say that the one that is there is enough to begin with. If the user wants one more, suggest the room of the sample and who is in it.
+6. What a person does when asked something that nobody wrote down, like where they live: decide and remember it (`invent`; suggest this for made-up people), ask the user (`ask`), or say that they do not know (`unknown`). With real people it has to be `unknown`.
+<!-- interview.questions-memory -->
+1. {world}
+2. Who the user is there and what to call them: suggest the part and the form of address of that sample.
+<!-- interview.world -->
+What world the people live in: show the samples below with number, kind, name and line, and suggest the one that fits the first answer. The user can also tell their own, or change one.
+<!-- interview.world-memory -->
+What world the people live in: show the samples below with number, kind, name and line, and suggest one. The user can also tell their own, or change one.
+<!-- interview.world-settled -->
+The world: not a question any more, it is written down above. Show no samples of worlds and go on with the next question. Only when what is written there does not say what world it is, ask that.
+<!-- interview.replace -->
+- Right before you replace a text (a rule, a `ROOM.md`), read it with `node_get` and change only what is meant here. Everything else in it stays: the user may have written it.
+<!-- interview.steps -->
+1. The world. {world}
+2. The answer to question 1: `memory_add(id="user", text="What this place is for: <answer>")`. Leave it out in a folder without a world.
+3. The rule for personal details: put the text of the choice from `workspace_guide(topic="personal", lang="en")` into the rule `personal`. When the rule has lines of the user, they stay. It holds for everybody, so it does not go into the cards.
+4. The room, then the people: topics `room` and `person` say how. Give each person the ids of their rooms in `rooms` from the start. A card has only what was in the summary.
+5. When the document of a room (`ROOM.md`) has the line that offers the first interview, write the document without that line. Then call `workspace_check`.
+<!-- interview.steps-memory -->
+1. {world}
+2. Call `workspace_check`.
+<!-- interview.memory -->
+Only memories can be written in this folder. Say at the start that rules, people and rooms need `[write] enabled` in `seogo.toml` before the tools can make them.
+<!-- interview.closed -->
+## The first interview
+
+Nothing can be written down in this folder, so nothing of an interview would stay. Say so and ask whether the user wants to turn writing on: `[memory]` and `[write]` in `seogo.toml`, see https://github.com/cellaxon/seogo/blob/main/docs/config.md
+<!-- world -->
+## The world
+
+The world is the background everybody shares: facts about the world the people live in and about the user. It can be anything: a company, a school, a country you made up.
+
+1. Ask, one at a time: what world it is, its name, what everybody must know, who the user is in it and what to call them. The user can take a sample, change one, or tell their own. Show the samples with number, kind, name and line.
+2. Show what you would write, and write it after a yes. Only what the user said or chose; never make up the world.
+
+{how}
+
+### The samples
+
+{samples}
+<!-- world.sample -->
+{n}. **{kind}, {name}** (`{for}`): {line}. Everybody knows: {facts} The user: {user}, called "{call}". People: {people}. Room: {room} ({purpose})
+<!-- world.write -->
+{rule}Write what the world is with `memory_add(id="world", text="This world: <name>, <kind>. <line>")`, each thing everybody knows as a memory of its own with `id="world"`, and the user's part and what to call them, one each, with `id="user"`. What is there already is changed with `memory_update`, not written again. What does not hold any more, e.g. facts of the world before, is taken back with `memory_forget`.
+<!-- world.rule -->
+In the text of the rule `world` replace only what follows `world: ` ("not chosen yet" at first) with the name and the kind of the world. {how} The text is sent whole.
+<!-- world.rule-file -->
+The rule `world` names the world after `world: ` ("not chosen yet" at first), and no tool can change it here: ask the user to put the name there, in {where}.
+<!-- world.missing -->
+This folder has no place for a world yet, and no tool makes one. When the user wants it, change `seogo.toml` and the rules as https://github.com/cellaxon/seogo/blob/main/docs/config.md#a-world says. Show the change first. Then write the facts.
 <!-- person -->
 ## Add a person
 
@@ -211,7 +308,9 @@ change the card of that person, `node_update` with `docs`. Send the whole text w
 <!-- rules.person-file -->
 change only that line of the card in the person's files ({where}).
 <!-- rules.new -->
-no tool makes one. Where the rules are ({where}), add one in the same form as the others. Then attach it: to one room as above, or to every room in `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`.
+no tool makes one. Where the rules are ({where}), add one in the same form as the others.{anchor} Then attach it: to one room as above, or to every room in `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`.
+<!-- rules.anchor -->
+Rules are sections of a file here: put `{id}` at the end of the heading, or it is not found by that name.
 <!-- rules.common -->
 the rules {names}. {how}
 <!-- rules.common-none -->
@@ -234,6 +333,7 @@ Change the text in its file ({where}).
 - To write: first look whether it is there already. Then `memory_add` with the person's `id`, one fact in one line, with the real date. Say in one line what you wrote.
 - When something is wrong or out of date: `memory_update` with the memory's `id`. When it should not count any more: `memory_forget` with a reason. The old text stays in the files, so tell the user when it was a secret: it then has to be removed from the files and from git by hand.
 - A memory belongs to a person. The others can find it, too.
+- What everybody has to know about the place these people live in (a company, a school, a village you made up) and about the user belongs to the **world**, the background everybody shares. When the folder has one, a rule says how to read and write it. When it has none and the user wants one, ask what the world is, what it is called, what everybody must know, and who the user is in it; then follow https://github.com/cellaxon/seogo/blob/main/docs/config.md#a-world. Write only what the user said, and never make up the world.
 <!-- memory.none -->
 ## What is remembered
 
@@ -262,7 +362,7 @@ This folder has no such rule yet.
 <!-- personal.change -->
 Replace the text of the rule `{name}`. {how}
 <!-- personal.add -->
-Where the rules are ({where}), add a rule `personal` in the same form as the others, and put `personal` into `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`. Show it first, save it after a yes, and call `workspace_check`.
+Where the rules are ({where}), add a rule `personal` in the same form as the others, and put `personal` into `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`.{anchor} Show it first, save it after a yes, and call `workspace_check`.
 <!-- personal.no-rules -->
 The rooms of this folder have no rules attached. Put it into the text that agents always read (e.g. `AGENTS.md`). Show it first and save it after a yes.
 <!-- care -->
@@ -282,34 +382,38 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 
 One question at a time. "Skip" goes on to the next step or person; do not ask for that again in this chat. The user may stop at any time, or choose another step first. After each step ask for this topic again: it reads from the folder what is done and what is left. Every call that writes has `actor` = your name, also with `dry_run`.
 
-**The files.** The user puts them into `{folder}/<name>/` of this workspace, one folder for each person. seogo makes no pictures and converts none.
+**The files.** The user puts them into `{place}/` of this workspace, one folder for each person. seogo makes no pictures and converts none.
 - Somebody made up: offer to write a description from their card, for the picture program that the user has, and name the paths of the references. The user puts the results into the folder.
 - A real person: only pictures the user already has. Do not suggest making any.
 - Never help with a revealing picture of somebody who looks like a minor.
 
-**Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `{portrait_file}` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.
+**Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `{portraitarg}` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.{face}
 
-**References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `{reference_file}` = the file, and in `text` what it shows.
+**References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `{referencearg}` = the file, and in `text` what it shows.
 
 **Extra photos**, all others. The files stay where they are.
 1. `resource_register` with `id`, `kind="{photo}"`, `path` = the person's folder, `dry_run=true`. Tell the number (`would_register`) and the `size`, and ask. The portrait and the references may be among them.
 2. {git}
-3. After a yes the same call without `dry_run`. When `left` is more than 0, call it again.
-4. When the user wants to find them by scene: `resource_update` with `ids` and `fields`, or in step 1 a pattern such as `{folder}/<name>/*cafe*` with `fields`.{lists}
+3. After a yes the same call without `dry_run`. Repeat it until `left` is 0.
+4. When the user wants to find them by scene: `resource_update` with `ids` and `fields`, or in step 1 a pattern such as `{place}/*cafe*` with `fields`.{lists}
 
-**Any time**: show one with `resource_list` (`id`, `kind="{photo}"`, `pick=1`, and `where` for a scene). Take one out of the list with `resource_delete`; its file stays.
+**Any time**: show one with `resource_list` (`id`, `kind="{photo}"`, `pick=1`, and `where` for a scene). Take one out of the list with `resource_delete` and a `reason`; its file stays.
 <!-- photos.settings -->
 ## Pictures of people
 
-`seogo.toml` has no place for all of them yet. There is: {there}. Say in one sentence what is added: one portrait for each person, references for making new pictures, and extra photos. After a yes put these into `kinds` of `[resources]` (with `registry = "resources.jsonl"` when there is no `[resources]`), written like the entries that are there:
+`seogo.toml` has no place for all of them yet. There is: {there}. {off}
+
+Ask first whether every PC that uses this folder has seogo 0.4.0 or newer: an older one cannot read `seogo.toml` with these settings any more. When one is older, it is upgraded first. Put `min_seogo = "0.4.0"` into `.seogo/setup.toml` together with them.
+
+Say in one sentence what is added: one portrait for each person, references for making new pictures, and extra photos. After a yes put these into `kinds` of `[resources]` (with `registry = "resources.jsonl"` when there is no `[resources]`), written like the entries that are there:
 
 ```toml
 {kinds}
 ```
 
-A kind that already does one of these jobs keeps its name: give the one for portraits `single = true` instead of adding another. A list (`[[resources.catalogs]]`) with the same name needs another name first. Then call `workspace_check` and ask for this topic again.
+A kind that already does one of these jobs keeps its name: do not add another, but give it `use = "portrait"` (with `single = true`), `use = "reference"` or `use = "photo"` (with `mode = "link"`). The same when an entry above has the name of a kind that is there: change that kind. A list (`[[resources.catalogs]]`) with the same name needs another name first. Then call `workspace_check` and ask for this topic again.
 <!-- photos.git-apply -->
-the rule that keeps {n} files out is in `.seogo/setup.toml` already. What is left is that the user runs `seogo setup --apply` once in a terminal (`seogo setup` without anything only shows what it will do). `seogo commit` leaves the files out already. Say it in one line and go on with the next step.
+the rule that keeps {n} files out is in `.seogo/setup.toml` already, but not in place. `seogo commit` leaves the files out already; `seogo setup` puts the rule in place (see the beginning). Offer it in one line and go on with the next step.
 <!-- photos.portraits -->
 - Portrait: {value}
 <!-- photos.references -->
@@ -332,6 +436,16 @@ everybody has one
 {n}, of {people} people
 <!-- photos.folder -->
 `{folder}`: {n} files, {size} ({names})
+<!-- photos.folders -->
+{n} more files in {folders} more folders
+<!-- photos.place -->
+<name>
+<!-- photos.place-own -->
+<folder of the person>
+<!-- photos.portrait-git -->
+It goes into git with the next `seogo commit`, as a copy: say so before the first one, above all with a real person.
+<!-- photos.off-too -->
+Writing is off here too (`[write] enabled` in `seogo.toml`): without it nothing can be registered.
 <!-- photos.off -->
 writing is off here (`[write] enabled` in `seogo.toml`), so nothing can be registered.
 <!-- photos.next-git -->
@@ -347,11 +461,13 @@ nothing is missing. Ask what the user wants to add or change.
 <!-- photos.no-git -->
 This folder is in no git repository. The files are on this PC only: tell the user to keep a backup.
 <!-- photos.git-ask -->
-Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For no also add to `.seogo/setup.toml`: `[[resources.tracking]]` with `path = "{folder}/**"` and `store = "exclude"`. `seogo commit` leaves them out from then on; so that `git add` does too, the user runs `seogo setup --apply` in a terminal: it shows the change first and asks. Without `--apply` it only shows it; there is no other option for that.
+Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For no also add a rule of `[[resources.tracking]]` to `.seogo/setup.toml`, written like those that are there, for each of these: {rules}, with `store = "exclude"`.{again} `seogo commit` leaves them out from then on; so that `git add` does too, put the rule in place with `seogo setup` (see the beginning).
+<!-- photos.git-kind -->
+ It takes only registered files, because others lie next to them: put it in place again after new ones.
 <!-- photos.git-out -->
 They stay out of git: they do not come to other PCs and need a backup of their own.
 <!-- photos.git-in -->
-They go into git with the next commit.
+They belong in git, but `seogo commit` does not take them: it takes only files that seogo wrote. After registering, the user runs `git add -- "{dir}"` and `git commit` in a terminal; until then they are on this PC only. Never say that they are in git before that.
 <!-- photos.import -->
 5. A list that something else keeps ({lists}): `resource_register` with `catalog` = its name and `kind="{photo}"`, without `id`, registers what it names. Files and list stay as they are.
 <!-- keeper -->
@@ -393,16 +509,24 @@ The tools cannot do it here. Show the change in the files ({where}) first, save 
 - Another text: change it in its file. {renamed}
 - {how}
 <!-- change.log -->
-Everything else is a new line at the end of `{file}`, in the form of the lines that are there: today's date, the same `id`, and as `{field}` {ops}. Old lines stay as they are.
+Everything else is a new line at the end of `{file}`, in the form of the lines that are there: today's date, the same `id`, and as `{field}` {ops}. Old lines stay as they are.{recorded}
 <!-- change.log-update -->
 {op} with only the fields that change
 <!-- change.log-suspend -->
 {op} for a pause
+<!-- change.log-resume -->
+{op} to wake somebody again
 <!-- change.log-end -->
 {op} with a `reason` for leaving or closing
+<!-- change.log-reopen -->
+{op} to bring back who left or what was closed
+<!-- change.log-recorded -->
+Put the time of now into `{field}`, in the form of the other lines: without it the line comes before all others of the same day.
 <!-- change.files -->
 Another name or role, a pause or leaving: do it as the files that are there show it.
 <!-- change.person -->
 With a new name, also change it in the heading of the card and of the details, and in `aliases` when there are some. A person's memories stay with them.
+<!-- change.room-rights -->
+The right to write and the token go by the name of the room, too: also change it in `[[permissions.rooms]]` of `seogo.toml` and in `rooms` of `.seogo/setup.toml`, and run `seogo setup --apply` again on each PC.
 <!-- change.room -->
-After a new name the title of its chat has to be changed, too: the user does that in the agent's program. Until then `seogo doctor` names it only when both are nearly the same. Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.
+After a new name the title of its chat has to be changed, too: the user does that in the agent's program. Until then `seogo doctor` names it only when both are nearly the same.{rights} Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.

@@ -8,7 +8,7 @@ For the first time, from a new bot to its first answer, follow
 
 ## Connect
 
-From 0.4.0 on one command does it, with the server running:
+One command does it, with the server running:
 
 ```sh
 seogo setup --connect "orca=<bot>"              # shows the plan and a code
@@ -19,7 +19,8 @@ The bot gets the tools of the workspace and a section in `~/.orca/bots/<bot>/SOU
 the room before an answer, and what to do when a tool fails. Open a new chat after that: an open one may not see the tools. See
 [connections](../config.md#connections) for the options and what is never written.
 
-A chat for another room: `seogo setup --open-chat "<room>"` shows the plan, with `--apply` it opens a chat with exactly the name of the room.
+A chat for another room: open a **New Chat** and rename its tab to exactly the name of the room. The bot finds the room by the title that
+`orca bot chats --bot <bot>` shows. Or let seogo open it: `seogo setup --open-chat "<room>"` shows the plan, with `--apply` it opens a chat with that name.
 `seogo doctor` names chats whose title is nearly the name of a room.
 
 By hand:
@@ -65,8 +66,7 @@ schedule: daily 23:30
 report: run `seogo --workspace <workspace> summary` and post its text to the owner's chat
 ```
 
-[`seogo summary`](scheduling.md#what-a-person-reads-the-next-day-seogo-summary) also tells of a commit that failed. It comes with 0.4.0;
-until then let the report be the JSON that `commit` prints. Its `ok` and `error` say whether the commit worked.
+[`seogo summary`](scheduling.md#what-a-person-reads-the-next-day-seogo-summary) also tells of a commit that failed.
 With a remote, let the command be `sync --push --yes`: else the summary says every day that the commits are only on this PC.
 
 ## Limits and fallbacks
