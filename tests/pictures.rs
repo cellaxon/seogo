@@ -317,7 +317,7 @@ fn descriptions_come_from_a_list() {
         ["Ada, as she wrote it.", "-", "-", "-"],
         ["Ada in a boat.", "2026-02-03", "Sora", "-"],
         ["Ada on a hill.", "2026-02-03", "Sora", "-"],
-        ["Ada in a car.", "-", "-", "-"],
+        ["Ada in a car.", "-", "-", "changed"],
         ["Ada with a kite.", "-", "-", "-"],
         ["", "-", "-", "none"],
     ];
@@ -329,6 +329,41 @@ fn descriptions_come_from_a_list() {
     assert!(v.get("next").is_none());
     let v = ok(&fx, "resource_list", json!({"kind": "old", "describe": "none"}));
     assert!(v["matches"] == 1 && v["resources"][0]["registered"]["describe"] == "none" && v["next"].is_string(), "{v}");
+}
+
+/// A copied picture gets another file: its description is of the one before.
+#[test]
+fn a_replaced_picture_is_looked_at_again() {
+    let kind = "kinds = [\n  { name = \"photo\", mode = \"copy\", store = \"media/{file}\", owner_types = [\"person\"], fields = [\"scene\"] },\n";
+    for asynchronous in [false, true] {
+        let fx = common::fixture();
+        fx.write("seogo.toml", &fx.read("seogo.toml").replacen("kinds = [\n", kind, 1));
+        let photos = [("r-1", "Ada on a pier."), ("r-2", ""), ("r-3", "Ada in a boat.")];
+        let mut lines = String::new();
+        for (id, text) in photos {
+            fx.write(&format!("media/{id}.png"), id);
+            lines += &line(id, &format!("media/{id}.png"), id.as_bytes(), text, "sea").replace("\"link\"", "\"copy\"");
+        }
+        fx.write("resources.jsonl", &lines);
+        if asynchronous {
+            later(&fx);
+        }
+        let (_s, _) = serve(&fx);
+        update(&fx, json!({"id": "r-3", "checked": true}));
+        // one of the same size, too
+        fx.write("inbox/new.png", "new");
+        fx.write("inbox/longer.png", "a longer one");
+        for (id, file) in [("r-1", "new"), ("r-2", "new"), ("r-3", "longer")] {
+            update(&fx, json!({"id": id, "replace_with": format!("inbox/{file}.png")}));
+        }
+        let v = list(&fx, json!({}));
+        let all = v["resources"].as_array().unwrap();
+        assert_eq!(all.iter().map(|r| r["describe"].as_str().unwrap_or("-")).collect::<Vec<_>>(), ["changed", "none", "changed"], "{v}");
+        // nobody looked at the first one, and it is written without `expect_sha`
+        assert!(all[0].get("checked").is_none() && all[2]["checked"].is_string(), "{v}");
+        update(&fx, json!({"id": "r-1", "text": "Ada at home.", "checked": true}));
+        assert!(one(&fx, "r-1").get("describe").is_none() && one(&fx, "r-1")["checked_by"] == "t");
+    }
 }
 
 /// `node_get` says of a picture what the list says.

@@ -15,7 +15,9 @@ use serde_json::{Map, Value, json};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 
-/// Who looked at the file, when, and which file that was.
+/// Who looked at the file, when (`by`, `on`), and which file that was (`sha256`,
+/// `bytes`). Without the first two nobody noted a look, and it is only known
+/// that the description is of that file.
 pub(crate) const CHECKED: &str = "_checked";
 
 /// How it is shown, and how conditions name it.
@@ -46,7 +48,22 @@ impl State {
 
 /// The note of a check, unless there is none (or it was taken back).
 pub(crate) fn checked(n: &Node) -> Option<&Map<String, Value>> {
+    of_file(n).filter(|c| c.contains_key("on"))
+}
+
+/// The file that the description is of, when that is noted.
+fn of_file(n: &Node) -> Option<&Map<String, Value>> {
     n.fields.get(CHECKED)?.as_object()
+}
+
+/// The note that the description is of another file than the one that is
+/// registered now, when nobody noted a look at it.
+pub(crate) fn older(hash: &str, bytes: Option<&str>) -> Value {
+    let mut v = json!({"sha256": hash});
+    if let Some(n) = bytes.and_then(|b| b.parse::<u64>().ok()) {
+        v["bytes"] = json!(n);
+    }
+    v
 }
 
 /// `checked` and `checked_by`, as an answer and a condition have them.
@@ -116,9 +133,16 @@ impl<'s> Pictures<'s> {
         !(name || self.shared.contains(&text) || values.any(|v| plain(&value_str(v)) == text) || of_owner())
     }
 
+    /// What to note when this picture's file is replaced: that its description
+    /// is of the one before. None: there is no description, or a check says it.
+    pub fn replaced(&self, n: &Node) -> Option<Value> {
+        let note = is_picture(n) && of_file(n).is_none() && self.described(n);
+        note.then(|| older(&n.get_str("sha256"), Some(&n.get_str("bytes"))))
+    }
+
     /// Whether the file is another one than the description is of.
     fn changed(&self, n: &Node) -> bool {
-        let of = |k: &str| checked(n).and_then(|c| c.get(k)).map_or_else(|| n.get_str(k), value_str);
+        let of = |k: &str| of_file(n).and_then(|c| c.get(k)).map_or_else(|| n.get_str(k), value_str);
         let (hash, bytes) = (of("sha256"), of("bytes"));
         let path = n.get_str("path");
         if let Some(name) = files::waits(&self.waiting, &path) {
@@ -133,7 +157,8 @@ impl<'s> Pictures<'s> {
             self.left.set(self.left.get().checked_sub(m.len())?);
             resources::read(&p, self.rc.max_bytes).ok()
         });
-        now.is_some_and(|(now, ..)| now != hash)
+        // not read: a note without a look says that it is of another file
+        now.map_or_else(|| checked(n).is_none() && hash != n.get_str("sha256"), |(now, ..)| now != hash)
     }
 
     /// Whether this is a picture in that state. Its file is only looked at when
@@ -373,7 +398,7 @@ pub(crate) fn change(p: &Pictures, nodes: &[&Node], c: &Change, seen: Option<See
             return Err("there is no description yet: give what the picture shows as text".into());
         }
         out.insert(CHECKED.into(), json!({"on": today, "by": by, "sha256": hash, "bytes": bytes}));
-    } else if checked(n).is_some() && text.is_some_and(|t| t.trim().is_empty()) {
+    } else if of_file(n).is_some() && text.is_some_and(|t| t.trim().is_empty() || checked(n).is_none() && c.add.is_none()) {
         out.insert(CHECKED.into(), Value::Null);
     }
     Ok(out)

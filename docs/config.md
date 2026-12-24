@@ -850,7 +850,7 @@ only those with `none`, `changed` or `done` (a description of the file that is t
 `node_search` names no registered files, only how many match, unless `type` asks for them.
 
 A catalog whose files are registered too has this under `registered`. When `resource_register` takes files from a catalog, it also takes `description`,
-`checked` (`YYYY-MM-DD`), `checked_by` and `checked_sha256` of an entry. The check only counts when the hash, if there is one, is that of the file. Files that are registered already stay as they are.
+`checked` (`YYYY-MM-DD`), `checked_by` and `checked_sha256` of an entry. The check only counts when the hash, if there is one, is that of the file; when it is not, the description comes along and the picture is `changed`. So is one whose file is replaced (`replace_with`). Files that are registered already stay as they are.
 
 **Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
 (`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog

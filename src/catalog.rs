@@ -149,8 +149,10 @@ pub(crate) struct Listed {
 /// What a list knows of one of its pictures.
 pub(crate) struct About {
     pub description: String,
-    /// When and by whom it was looked at, and the hash of the file then.
-    seen: Option<(String, String, Option<String>)>,
+    /// When and by whom it was looked at.
+    seen: Option<(String, String)>,
+    /// The hash of the file then.
+    of: Option<String>,
 }
 
 impl About {
@@ -158,14 +160,18 @@ impl About {
     fn of(e: &Entry) -> Option<About> {
         let get = |k: &str| e.last()?.get(k)?.as_str().map(str::trim).filter(|s| !s.is_empty());
         let day = get("checked").filter(|d| util::is_date(d));
-        let seen = day.zip(get("checked_by")).map(|(on, by)| (on.to_string(), by.to_string(), get("checked_sha256").map(str::to_lowercase)));
-        Some(About { description: get("description")?.to_string(), seen })
+        let seen = day.zip(get("checked_by")).map(|(on, by)| (on.to_string(), by.to_string()));
+        Some(About { description: get("description")?.to_string(), seen, of: get("checked_sha256").map(str::to_lowercase) })
     }
 
-    /// The check as the registry keeps it. None: nobody looked at this file.
+    /// The check as the registry keeps it, or the note that the description is
+    /// of another file. None: nobody looked.
     pub fn checked(&self, hash: &str, bytes: u64) -> Option<Value> {
-        let (on, by, of) = self.seen.as_ref()?;
-        of.as_ref().is_none_or(|of| of == hash).then(|| json!({"on": on, "by": by, "sha256": hash, "bytes": bytes}))
+        if let Some(of) = self.of.as_ref().filter(|of| *of != hash) {
+            return Some(pictures::older(of, None));
+        }
+        let (on, by) = self.seen.as_ref()?;
+        Some(json!({"on": on, "by": by, "sha256": hash, "bytes": bytes}))
     }
 }
 

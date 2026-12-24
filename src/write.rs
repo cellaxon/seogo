@@ -1371,7 +1371,8 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
     let mut before = Vec::new();
     let mut plan = records_plan();
     let mut ev = json!({"date": "", "recorded": "", "op": "update", "id": ""});
-    let about = pictures::change(&pictures::Pictures::new(ws, &s, rc, 0), &nodes, c, seen, &o.caller.actor, &today(cfg))?;
+    let known = pictures::Pictures::new(ws, &s, rc, 0);
+    let about = pictures::change(&known, &nodes, c, seen, &o.caller.actor, &today(cfg))?;
     if let (Some(d), [_]) = (about.get("description"), &nodes[..]) {
         plan.says.insert("description_sha".into(), json!(pictures::sha(&value_str(d))));
     }
@@ -1391,6 +1392,11 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         plan.put(ws, &n.get_str("path"), Some(data.clone()))?;
         ev["sha256"] = json!(txn::sha256(&data));
         ev["bytes"] = json!(data.len());
+        if about.get("description").is_none()
+            && let Some(note) = known.replaced(n)
+        {
+            ev[pictures::CHECKED] = note;
+        }
     }
     let mut events: Vec<Value> = Vec::new();
     for n in &nodes {
