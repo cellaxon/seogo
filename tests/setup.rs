@@ -546,6 +546,13 @@ fn scan_skips_excluded_folders_and_parsing_is_safe() {
     assert!(!setup::version_at_least("0.1.0-alpha.1", "0.1.0"));
     assert!(setup::version_at_least("0.1.0", "0.1.0-alpha.1"));
     assert!(setup::version_at_least("0.1.0+build.5", "0.1.0"));
+    // each is older than the next: a development build lies between two releases
+    let v = ["0.3.1", "0.4.0-dev", "0.4.0-dev.1", "0.4.0-dev.9", "0.4.0-dev.10", "0.4.0", "0.4.1-dev.1"];
+    for (i, a) in v.iter().enumerate() {
+        for (j, b) in v.iter().enumerate() {
+            assert_eq!(setup::version_at_least(a, b), i >= j, "{a} >= {b}");
+        }
+    }
 }
 
 /// Rules that need a list of files (size or kind) give the same block on

@@ -266,14 +266,18 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
 }
 
 /// "0.1.10" >= "0.1.9"; a pre-release is older than its release
-/// ("0.1.0-alpha.1" < "0.1.0"). Build metadata (`+...`) is ignored.
+/// ("0.1.0-alpha.1" < "0.1.0"), and its numbers count as numbers ("dev.10" is
+/// newer than "dev.9"). Build metadata (`+...`) is ignored.
 pub fn version_at_least(have: &str, want: &str) -> bool {
     let p = |v: &str| {
         let v = v.split('+').next().unwrap_or("");
         let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
         let nums: Vec<u64> = core.split('.').take(3).map(|x| x.parse::<u64>().unwrap_or(0)).collect();
+        // of a pre-release each part: a number comes before a word
+        let parts: Vec<(bool, u64, String)> =
+            pre.unwrap_or("").split('.').map(|x| x.parse().map_or_else(|_| (true, 0, x.to_string()), |n| (false, n, String::new()))).collect();
         // (numbers, is a release): a release sorts after its pre-releases
-        (nums, pre.is_none(), pre.unwrap_or("").to_string())
+        (nums, pre.is_none(), parts)
     };
     p(have) >= p(want)
 }
