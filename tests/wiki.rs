@@ -628,8 +628,8 @@ fn log_lines_say_when_and_who() {
         ("Kim (PC A)", " (Kim (PC A))"),
         ("a](b)\r\n- [c`<!--", " (a (b) - c !--)"),
         ("\u{d55c}\u{ae00}", " (\u{d55c}\u{ae00})"),
-        (&long, &cut),
-        (&long[..180], &whole),
+        (long.as_str(), cut.as_str()),
+        (&long[..180], whole.as_str()),
     ]
     .into_iter()
     .enumerate()
