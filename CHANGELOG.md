@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+### Fixed
+
+- **The HTTP server ends within seconds after it has saved.** An MCP client keeps a stream open for as long as it runs, and a server that was asked to end
+  (`systemctl --user stop`, Ctrl+C) waited for it without a limit. Now it saves what it answered, gives calls that run 3 seconds, and ends.
+
+### Added
+
+- **A server that does not start says why.** `seogo serve --http` keeps `<key>.start.json` next to its lock in the state folder: whether it still reads the
+  folder, serves, or why it ended. `seogo setup --apply`, `seogo status` (`starting`, `last_start`) and `seogo doctor` (`server start`) read it, so a slow start
+  is no longer taken for a failed one. A second server of a folder ends at once, also while the first one still reads.
+
 ## 0.4.0 (2026-12-25)
 
 An agent answers as the people of your workspace, and seogo keeps their pictures. A write can be undone, files can be read by path, and

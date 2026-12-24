@@ -47,6 +47,7 @@ pub mod saver;
 pub mod schedule;
 pub mod search;
 pub mod server;
+pub mod service;
 pub mod setup;
 pub mod speaker;
 pub mod starter;

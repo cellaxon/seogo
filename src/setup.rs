@@ -1027,44 +1027,33 @@ fn server_action(ws: &Workspace, cfg: &Config, v: &Vars, apply: bool, actions: &
     if autostart(v).is_none() {
         return;
     }
-    let on = !matches!(crate::server::running(ws), crate::server::Running::No);
+    let on = match crate::server::running(ws) {
+        crate::server::Running::No => crate::service::seen(&ws.root).filter(|s| s.reading()).map(|_| "it is starting: it reads the folder"),
+        _ => Some("running"),
+    };
     let start: Vec<String> = ["schtasks", "/Run", "/TN", &v.task].iter().map(|a| a.to_string()).collect();
-    let detail = if on { "running".to_string() } else { format!("start it now: {}", start.join(" ")) };
-    act(actions, apply, "server", !on, detail, &mut || start_server(ws, cfg, &start, Duration::from_secs(60)));
+    let detail = on.map_or_else(|| format!("start it now: {}", start.join(" ")), String::from);
+    act(actions, apply, "server", on.is_none(), detail, &mut || start_server(ws, cfg, &start, Default::default()));
+}
+
+/// The server of this workspace, when it answers.
+fn answers(cfg: &Config) -> Option<String> {
+    let (port, token) = (cfg.server.port, crate::client::read_token(&cfg.server.token_file)?);
+    let r = crate::client::get_with_token(port, &token, &format!("/health/{token}"), Duration::from_millis(300), Duration::from_secs(10));
+    matches!(r, Ok((200, _))).then(|| format!("answers on port {port}"))
 }
 
 /// Run `start` and wait until the server of this workspace answers. A program
 /// that already has the port is named instead: the server would end at once.
-pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], wait: Duration) -> Result<String, String> {
-    let port = cfg.server.port;
-    let answers = || {
-        let token = crate::client::read_token(&cfg.server.token_file)?;
-        let r = crate::client::get_with_token(port, &token, &format!("/health/{token}"), Duration::from_millis(300), Duration::from_secs(10));
-        matches!(r, Ok((200, _))).then(|| format!("answers on port {port}"))
-    };
-    if let Some(ok) = answers() {
+pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], patience: crate::service::Patience) -> Result<String, String> {
+    if let Some(ok) = answers(cfg) {
         return Ok(ok);
     }
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
-        return Err(format!(
-            "port {port} is used by another program (or by seogo for another folder); stop it, or change `port` in seogo.toml and {SETUP_FILE}"
-        ));
+    if let Some(why) = crate::service::port_taken(ws, cfg.server.port) {
+        return Err(why);
     }
-    run_all(&ws.root, &[start.to_vec()], &secrets(cfg))?;
-    let until = std::time::Instant::now() + wait;
-    loop {
-        if let Some(ok) = answers() {
-            return Ok(ok);
-        }
-        if std::time::Instant::now() >= until {
-            return Err(format!(
-                "started, but nothing answers on port {port} after {} s. A large folder may need longer: look with `seogo status`. If it does not come, `seogo serve --http` in a terminal says why",
-                wait.as_secs()
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
+    let mut run = || run_all(&ws.root, &[start.to_vec()], &secrets(cfg)).map(|_| ());
+    crate::service::start(&ws.root, &mut run, &|| answers(cfg), patience)
 }
 
 fn os_schedule(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
@@ -1415,6 +1404,9 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
     items.extend(server_items(&cfg));
+    if let Some((status, detail)) = crate::service::doctor_item(&ws.root) {
+        items.push(item("server start", status, detail));
+    }
     // a journal left by an interrupted write or a failed rollback: only one
     // seogo will not act on needs a person
     let protected = ws.config().map(|c| crate::write::protected_paths(ws, &c)).unwrap_or_default();

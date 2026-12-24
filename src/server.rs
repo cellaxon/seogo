@@ -2326,9 +2326,27 @@ pub fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
         .is_some_and(|(_, t)| perms::same_secret(t.trim(), token))
 }
 
+pub(crate) fn already_running(root: &Path) -> String {
+    format!("a seogo server is already running for {} (see `seogo status`)", crate::util::display_path(root))
+}
+
 /// `direct`: a stdio server that never hands calls to the HTTP server.
 pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> Result<(), String> {
     crate::writer::set_role(if http { "the HTTP server" } else { "a stdio server" });
+    if !http {
+        return serve(ws, port, direct, None);
+    }
+    let root = ws.root.clone();
+    let mut attempt = crate::service::Attempt::begin(&root)?;
+    let secrets = ws.config().map(|c| crate::setup::secrets(&c)).unwrap_or_default();
+    let r = serve(ws, port, direct, Some(&mut attempt));
+    attempt.end(&r, &secrets);
+    r
+}
+
+/// `attempt`: serve over HTTP, and say there when the port is open.
+fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut crate::service::Attempt>) -> Result<(), String> {
+    let http = attempt.is_some();
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;
@@ -2405,7 +2423,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
     // a command that looks whether a server runs holds the lock for a moment
     let Ok(lock) = crate::txn::lock_file(&lock_path, std::time::Duration::from_millis(500)) else {
-        return Err(format!("a seogo server is already running for {} (see `seogo status`)", crate::util::display_path(&ws.root)));
+        return Err(already_running(&ws.root));
     };
     let token = load_or_create_token(&cfg.server.token_file)?;
     let started = crate::util::now_rfc3339();
@@ -2542,13 +2560,17 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
             eprintln!("seogo: daily commit scheduled at {}", s.at);
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
+        if let Some(a) = attempt {
+            a.serving(port);
+        }
         eprintln!("seogo serving {} on http://127.0.0.1:{port}/mcp/<token> (token in {})", crate::util::display_path(&ws.root), perms::expand(&cfg.server.token_file));
         let ws_end = ws.clone();
-        axum::serve(listener, app)
+        let (saved, all_saved) = tokio::sync::oneshot::channel::<()>();
+        let served = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 shutdown_signal().await;
-                // write memory changes at once: open connections may keep
-                // the graceful shutdown waiting
+                // write memory changes at once: what is open may still be
+                // cut off when it takes too long
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Some(s) = ws_end.saver() {
                         s.stop(&ws_end, SAVE_AT_END);
@@ -2556,10 +2578,25 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                     ws_end.close_memory()
                 })
                 .await;
+                let _ = saved.send(());
             })
-            .await
-            .map_err(|e| e.to_string())
+            .into_future();
+        // an MCP client keeps a stream open for as long as it runs, so the
+        // server cannot wait for its clients to go
+        let cut = async {
+            match all_saved.await {
+                Ok(()) => tokio::time::sleep(ANSWER_AT_END).await,
+                Err(_) => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            r = served => r.map_err(|e| e.to_string()),
+            () = cut => Ok(()),
+        }
     });
+    // ends the connections that are left, and waits for a call that still writes.
+    // One that takes longer is undone or finished by the next start, as after a kill
+    rt.shutdown_timeout(CALL_AT_END);
     ws_flush.close_memory();
     settle(&last_lines);
     let _ = std::fs::remove_file(&info_path);
@@ -2574,6 +2611,12 @@ fn csv(s: Option<&String>) -> Vec<String> {
 /// How long a server that is asked to end goes on saving answered writes. The
 /// next one saves what is left.
 const SAVE_AT_END: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// After that, how long calls that run may still answer, and connections stay open.
+const ANSWER_AT_END: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long a call that is in the middle of its work may then go on.
+const CALL_AT_END: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Whether a client's workspace folder is the one this server serves.
 fn serves(ws: &Workspace, folder: &str) -> bool {
@@ -2683,7 +2726,12 @@ pub fn status(ws: &Workspace) -> Result<i32, String> {
             Ok(1)
         }
         Err(e) => {
-            println!("{}", json!({"running": false, "port": port, "error": e}));
+            let mut v = json!({"running": false, "port": port, "error": e});
+            if let Some(s) = crate::service::seen(&ws.root) {
+                v["starting"] = json!(s.reading());
+                v["last_start"] = s.says;
+            }
+            println!("{v}");
             Ok(1)
         }
     }
