@@ -897,19 +897,85 @@ fn files_that_git_treats_otherwise_are_named() {
     assert!(!git(&fx, &["status", "--porcelain"]).contains("old.png"), "nothing is changed in git");
 }
 
-/// `seogo commit` takes what seogo wrote. A file that is only registered is
-/// not in git until a person adds it, and nobody may think it is.
-#[test]
-fn a_registered_file_that_belongs_in_git_is_named_until_it_is_there() {
+/// The photos of [`in_git`], where they belong in git.
+fn photos_in_git() -> Fx {
     let fx = in_git();
-    fx.write("seogo.toml", &fx.read("seogo.toml").replace("local_only = true", "local_only = false"));
-    fx.write("media/ada/a.png", "a");
-    let r = photo(&fx, "0001", "media/ada/a.png", json!({})).unwrap();
-    assert!(r["git"].as_str().unwrap().contains("not in git yet") && r["git"].as_str().unwrap().contains("git add -- \"media/ada\""), "{r}");
-    write::commit(&fx.ws, false).unwrap();
-    assert_eq!(git_warnings(&fx).len(), 1);
-    git(&fx, &["add", "--", "media/ada"]);
-    assert_eq!(git_warnings(&fx), [""; 0]);
+    fx.write(
+        "seogo.toml",
+        &fx.read("seogo.toml").replace("local_only = true", "local_only = false").replacen("\npaths = [\"people", "\npaths = [\"media/**\", \"people", 1),
+    );
+    git(&fx, &["commit", "-qam", "settings"]);
+    fx
+}
+
+fn in_head(fx: &Fx, path: &str) -> bool {
+    !git(fx, &["ls-tree", "-r", "--name-only", "HEAD", "--", path]).is_empty()
+}
+
+/// seogo did not write a file that is only registered. When its kind belongs
+/// in git, `seogo commit` takes it all the same, and nothing that lies next to it.
+#[test]
+fn a_registered_file_that_belongs_in_git_is_committed() {
+    let fx = photos_in_git();
+    for (name, text) in [("a", "a"), ("b", "b"), ("staged", "s"), ("mine", "m"), ("out", "o")] {
+        fx.write(&format!("media/ada/{name}.png"), text);
+    }
+    fx.write(".gitignore", "/.seogo/local/\n/inbox/\n/media/ada/out.png\n");
+    git(&fx, &["commit", "-qam", "ignore"]);
+    let ids: Vec<Value> = ["a", "b", "staged", "out"].iter().map(|n| photo(&fx, "0001", &format!("media/ada/{n}.png"), json!({})).unwrap()).collect();
+    assert!(
+        ids[0]["git"].as_str().unwrap().contains("not in git yet") && ids[0]["git"].as_str().unwrap().contains("The next `seogo commit` takes"),
+        "{}",
+        ids[0]
+    );
+    assert!(ids[3]["git"].as_str().unwrap().contains("are excluded from git"), "{}", ids[3]);
+    // another picture by now: nobody chose this one
+    fx.write("media/ada/b.png", "B");
+    git(&fx, &["add", "media/ada/staged.png"]);
+    let c = write::commit(&fx.ws, true).unwrap();
+    assert_eq!((&c["files"], &c["registered"]["first"]), (&json!([REGISTRY]), &json!(["media/ada/a.png", "media/ada/b.png"])), "{c}");
+    let c = write::commit(&fx.ws, false).unwrap();
+    let r = &c["registered"];
+    assert!(c["ok"] == true && r["files"] == 1 && r["kinds"] == "1 photo" && r["size"] == "1 B" && r["first"] == json!(["media/ada/a.png"]), "{c}");
+    assert!(r["skipped"][0]["why"].as_str().unwrap().contains("not the file that was registered") && r["skipped"][0]["first"] == "media/ada/b.png", "{c}");
+    assert_eq!(["a", "b", "staged", "mine", "out"].map(|n| in_head(&fx, &format!("media/ada/{n}.png"))), [true, false, false, false, false]);
+    assert!(in_head(&fx, REGISTRY));
+    // what a person staged stays as it is, and what is in git is not named again
+    assert_eq!(git(&fx, &["diff", "--cached", "--name-only"]).trim(), "media/ada/staged.png");
+    assert!(git(&fx, &["log", "-1", "--format=%B"]).contains("registered files (1 photo): media/ada/a.png"));
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert!(c["ok"] == true && c["registered"]["files"] == 0 && c["commit"].is_null(), "{c}");
+    // the settings decide: a list of paths without them, or a kind that says nothing
+    fx.write("media/ada/b.png", "b");
+    let settings = fx.read("seogo.toml");
+    fx.write("seogo.toml", &settings.replacen("\"media/**\", ", "", 1));
+    assert!(git_warnings(&fx).iter().any(|w| w.contains("`[commit] paths` in seogo.toml does not list them")), "{:?}", git_warnings(&fx));
+    assert_eq!(write::commit(&fx.ws, false).unwrap()["registered"]["files"], 0);
+    fx.write("seogo.toml", &settings.replace(", local_only = false", ""));
+    assert!(write::commit(&fx.ws, false).unwrap().get("registered").is_none());
+    fx.write("seogo.toml", &settings);
+    assert_eq!(write::commit(&fx.ws, false).unwrap()["registered"]["files"], 1);
+}
+
+/// Many of them: commits of a bounded size, and an answer that stays short.
+#[test]
+fn many_registered_files_are_committed_in_parts() {
+    let fx = photos_in_git();
+    for i in 0..620 {
+        fx.write(&format!("media/ada/{i:04}.png"), &format!("photo {i}"));
+    }
+    while folder(&fx, "0001", "media/ada")["registered"].as_u64().is_some_and(|n| n > 0) {}
+    let c = write::commit(&fx.ws, false).unwrap();
+    let r = &c["registered"];
+    assert!(c["ok"] == true && r["files"] == 620 && r["commits"].as_array().unwrap().len() == 2 && r.get("left").is_none(), "{c}");
+    assert_eq!(c["commit"], r["commits"][1]);
+    assert!(r["first"].as_array().unwrap().len() == 5 && r.to_string().len() < 500 && c["files"] == json!([REGISTRY]), "{c}");
+    assert_eq!(git(&fx, &["ls-files", "media"]).lines().count(), 620);
+    assert_eq!(git(&fx, &["status", "--porcelain"]), "");
+    // the summary counts these commits too
+    let period = seogo::summary::period(None, None, 0, seogo::util::now_secs()).unwrap();
+    let v = seogo::summary::collect(&fx.ws, period).unwrap();
+    assert_eq!(v["commits"].as_array().unwrap().iter().map(|c| c["files"].as_u64().unwrap()).sum::<u64>(), 621, "{}", v["commits"]);
 }
 
 #[test]

@@ -461,13 +461,13 @@ nothing is missing. Ask what the user wants to add or change.
 <!-- photos.no-git -->
 This folder is in no git repository. The files are on this PC only: tell the user to keep a backup.
 <!-- photos.git-ask -->
-Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For yes `seogo commit` does not take them (it takes only files that seogo wrote): the user adds them with `git add`; say so when you ask. For no also add a rule of `[[resources.tracking]]` to `.seogo/setup.toml`, written like those that are there, for each of these: {rules}, with `store = "exclude"`.{again} `seogo commit` leaves them out from then on; so that `git add` does too, put the rule in place with `seogo setup` (see the beginning).
+Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For yes `seogo commit` takes the registered ones, and no other file next to them. For no also add a rule of `[[resources.tracking]]` to `.seogo/setup.toml`, written like those that are there, for each of these: {rules}, with `store = "exclude"`.{again} `seogo commit` leaves them out from then on; so that `git add` does too, put the rule in place with `seogo setup` (see the beginning).
 <!-- photos.git-kind -->
  It takes only registered files, because others lie next to them: put it in place again after new ones.
 <!-- photos.git-out -->
 They stay out of git: they do not come to other PCs and need a backup of their own.
 <!-- photos.git-in -->
-They belong in git, but `seogo commit` does not take them: it takes only files that seogo wrote. After registering, the user runs `git add -- "{dir}"` and `git commit` in a terminal; until then they are on this PC only. Never say that they are in git before that.
+They belong in git. The next `seogo commit` takes them after they are registered (its answer: `registered`); until then they are on this PC only. Never say that they are in git before that.
 <!-- photos.import -->
 5. A list that something else keeps ({lists}): `resource_register` with `catalog` = its name and `kind="{photo}"`, without `id`, registers what it names. Files and list stay as they are.
 <!-- keeper -->

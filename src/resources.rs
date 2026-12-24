@@ -586,12 +586,9 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
         }
         Ok((out, left))
     })?;
-    let mut v = accept::op_on_all(ws, || write_many(ws, m, &read, left, skipped.clone(), o))?;
     let files: Vec<&str> = read.iter().map(|r| r.file.rel.as_str()).collect();
-    if let Some(note) = crate::ingit::note(ws, m.kind, &files) {
-        v["git"] = json!(note);
-    }
-    Ok(v)
+    let git = crate::ingit::note(ws, m.kind, &files);
+    accept::op_on_all(ws, || write_many(ws, m, &read, left, skipped.clone(), git.as_deref(), o))
 }
 
 const SAME: &str = "a file with the same content is registered already";
@@ -604,7 +601,7 @@ fn hashes(s: &Snapshot, rc: &ResourcesConfig, kind: &ResourceKind) -> HashSet<((
 
 /// The write of [`register_many`]: only whether the files are still the ones
 /// that were read, and not registered meanwhile, is looked at again.
-fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped: Skipped, o: &Opts) -> Result<Value, String> {
+fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped: Skipped, git: Option<&str>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     write::writable(cfg)?;
@@ -651,6 +648,9 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
     }
     if !skipped.0.is_empty() {
         says["skipped"] = skipped.json();
+    }
+    if let Some(note) = git {
+        says["git"] = json!(note);
     }
     let says = says.as_object().expect("an object").clone();
     if n == 0 {

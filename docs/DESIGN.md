@@ -568,7 +568,8 @@ chooses what such an adapter writes or where: the choice is kept per PC in the c
   mirror has an `error` ends with exit code 1, with `ok` still about the commits and the push.
 - `local_only` of a resource kind says whether its files belong in git; the storage rules decide it. Where the
   two differ, `resource_register` and `seogo check` say so and `seogo commit` leaves the new file out. Nothing
-  changes git's index for it.
+  changes git's index for it. A registered file that belongs in git and that seogo did not write is in no audit entry:
+  `seogo commit` finds it by the registry, and takes it only while its hash is the registered one.
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 

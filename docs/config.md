@@ -819,7 +819,7 @@ names = { scene = "scenes" }
 | `mode` | string | `"link"` | `link` (register an existing workspace file) or `copy` (copy into `store`). |
 | `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
-| `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. It takes only files that seogo wrote: with `mode = "link"` a person adds the files (`git add`), and `seogo check` names those that are missing in git. Without it nothing is looked at. It makes no rule: see below. |
+| `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. Of a kind with `false` it also takes the files that are only registered (`mode = "link"`), and nothing that lies next to them; see below. Without it nothing is looked at. It makes no rule: see below. |
 | `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
 | `use` | string | by the name; for `portrait` also the first kind with `single` | What the [guide](#resources) for pictures uses the kind for: `portrait` (needs `single = true`), `reference`, or `photo` (needs `mode = "link"`). For kinds with names of your own, such as `face`. One kind for each. |
 | `fields` | array of strings | `[]` | Values kept with each file, e.g. the scene of a photo. `resource_register` and `resource_update` take them as `fields` and refuse other names. A name cannot begin with `_`, and none that seogo writes itself (`id`, `path`, `kind`, `status` ...); what seogo adds later begins with `_`. |
@@ -847,6 +847,11 @@ and has to be applied again after new ones. Give a rule only for a folder that h
 path = "media/photos/**"
 store = "exclude"
 ```
+
+With `local_only = false` the next `seogo commit` takes registered files that git does not have yet, in commits of their own: at most 500 files and
+256 MB each, and none is begun after five minutes (`left`; the next run goes on). `registered` in its answer has their number, kinds, size and the first
+five names. It leaves out a file that is not the one that was registered any more, one that somebody staged, one that is excluded from git, and one that `[commit] paths` does not list.
+`--dry-run` tells what would be taken by the size of the files, without reading them.
 
 Files that are not in git do not come to other PCs and are in no backup of the repository: use the [mirror](#seogosetuptoml)
 or a backup of your own. The mirror folder can be on another drive or a network share. A file that git has already stays there until
@@ -998,7 +1003,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
+| `paths` | array of globs | `[]` (any) | Paths `seogo commit` may commit. It only ever commits files seogo itself changed (from the audit log) and the [export folder](DESIGN.md#sqlite-and-git-the-export-folder) of a sqlite memory store, which it takes even when this list leaves it out; to keep memory out of git, ignore that folder in `.gitignore`. Registered files of a kind with [`local_only = false`](#resources) are taken when this list has them. It also takes `seogo.toml` when [`workspace_keeper`](#the-keeper) changed it and nobody else did. |
 | `trailer` | array of strings | `[]` | Lines appended to the commit message (e.g. co-author trailers). |
 | `schedule` | table | none | Daily commit run by the HTTP server (below). |
 

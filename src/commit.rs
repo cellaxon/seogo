@@ -837,6 +837,9 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         // not `txn::write_lock`: the files that are saved are committed also when others wait
         let _lock = crate::writer::hold(&ws.root, txn::command_wait()).map_err(|e| format!("{e}; nothing was written"))?;
         let mut report = commit_now(ws, &cfg, dry_run, waiting.notes)?;
+        if report["ok"] == true {
+            commit_registered(ws, &cfg, dry_run, &mut report);
+        }
         if let Some(left) = waiting.left {
             if report["ok"] != false {
                 report["error"] = left["error"].clone();
@@ -1047,6 +1050,148 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
         report["error"] = json!(why);
     }
     Ok(report)
+}
+
+/// Most files and bytes of one commit of registered files: they are read into
+/// memory, and git has [`crate::git::GIT_TIMEOUT`] for each step.
+const REGISTERED: (usize, u64) = (500, 256 << 20);
+
+/// After this time no other commit of registered files is begun: writes wait
+/// for the lock. The next `seogo commit` goes on with those that are left.
+const REGISTERED_FOR: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Commit the registered files that belong in git and are not there
+/// ([`crate::ingit::absent`]), in commits of their own: whatever is wrong with
+/// one of them, what seogo wrote is committed. Only what somebody registered is
+/// taken: a file that is another one by now is left to a person. `registered`
+/// in the report has their number and the first names, not each of them.
+fn commit_registered(ws: &Workspace, cfg: &Config, dry_run: bool, report: &mut Value) {
+    if git(&ws.root, &["rev-parse", "--git-dir"]).is_err() {
+        return;
+    }
+    match registered(ws, cfg, dry_run) {
+        Ok(None) => {}
+        Ok(Some((says, head))) => {
+            if let Some(e) = says["error"].as_str() {
+                report["ok"] = json!(false);
+                report["error"] = json!(format!("registered files: {e}"));
+            }
+            if let Some(head) = head {
+                report["commit"] = json!(head);
+            }
+            report["registered"] = says;
+        }
+        Err(e) => {
+            report["ok"] = json!(false);
+            report["error"] = json!(format!("registered files: {e}"));
+        }
+    }
+}
+
+/// See [`commit_registered`]: what is said about them, and the last commit.
+fn registered(ws: &Workspace, cfg: &Config, dry_run: bool) -> Result<Option<(Value, Option<String>)>, String> {
+    use crate::ingit::Absent;
+    const NAMED: usize = 5;
+    let root = &*ws.root;
+    let files = crate::ingit::absent(ws, cfg)?;
+    if files.is_empty() {
+        return Ok(None);
+    }
+    let protected = protected_paths(ws, cfg);
+    // by the reason: how many, and the first
+    let mut skipped: std::collections::BTreeMap<String, (usize, String)> = Default::default();
+    let mut skip = |why: String, f: &Absent| skipped.entry(why).or_insert_with(|| (0, f.path.clone())).0 += 1;
+    let usable = |f: &Absent| -> Result<std::path::PathBuf, String> {
+        if !takes(cfg, &f.path) {
+            return Err(NOT_IN_PATHS.into());
+        }
+        let p = txn::safe_path(root, &f.path)?;
+        match txn::protected(&f.path, &protected).or_else(|| crate::write::protected_on_disk(ws, &p, &protected)) {
+            Some(_) => Err("in a protected path".into()),
+            None if std::fs::metadata(&p).is_ok_and(|m| m.len() != f.bytes) => Err(OTHER_FILE.into()),
+            None => Ok(p),
+        }
+    };
+    let mut wanted = Vec::new();
+    for f in files {
+        match usable(&f) {
+            Ok(p) => wanted.push((f, p)),
+            Err(why) => skip(why, &f),
+        }
+    }
+    let begun = std::time::Instant::now();
+    let (mut done, mut commits, mut error): (Vec<&Absent>, Vec<String>, Option<String>) = (Vec::new(), Vec::new(), None);
+    let mut left = wanted.as_slice();
+    if dry_run {
+        done.extend(wanted.iter().map(|(f, _)| f));
+        left = &[];
+    } else if !left.is_empty() {
+        not_busy(root)?;
+        if git(root, &["rev-parse", "--abbrev-ref", "HEAD"])? == "HEAD" {
+            return Err("detached HEAD; not committing".into());
+        }
+    }
+    while !left.is_empty() && error.is_none() && (commits.is_empty() || begun.elapsed() < REGISTERED_FOR) {
+        let (mut now, mut data, mut bytes) = (Vec::new(), Vec::new(), 0);
+        while let Some(((f, p), rest)) = left.split_first()
+            && (data.is_empty() || (data.len() < REGISTERED.0 && bytes + f.bytes <= REGISTERED.1))
+        {
+            left = rest;
+            match std::fs::read(p) {
+                Ok(b) if txn::sha256(&b) == f.sha256 => {
+                    bytes += f.bytes;
+                    data.push((f.path.clone(), Some(b)));
+                    now.push(f);
+                }
+                Ok(_) => skip(OTHER_FILE.into(), f),
+                Err(e) => skip(format!("cannot be read ({})", e.kind()), f),
+            }
+        }
+        if now.is_empty() {
+            break;
+        }
+        let day = util::today(cfg.settings.utc_offset_hours);
+        let names: Vec<Value> = now.iter().map(|f| json!(f.path)).collect();
+        let mut msg = format!("seogo: {day} changes (0 audit entries, {} files)\n\n- registered files ({}): {}\n", now.len(), kinds(&now), some(&names));
+        if !cfg.commit.trailer.is_empty() {
+            msg.push_str(&format!("\n{}\n", cfg.commit.trailer.join("\n")));
+        }
+        match commit_paths(root, &data, &msg) {
+            Ok(c) => {
+                done.extend(now);
+                commits.push(c.head);
+                error = c.held;
+            }
+            Err(e) => error = Some(e),
+        }
+    }
+    let first: Vec<&str> = done.iter().take(NAMED).map(|f| f.path.as_str()).collect();
+    let size = util::size_text(done.iter().map(|f| f.bytes).sum());
+    let mut says = json!({"files": done.len(), "kinds": kinds(&done), "size": size, "first": first});
+    if !dry_run {
+        says["commits"] = json!(commits);
+    }
+    if !left.is_empty() {
+        says["left"] = json!(left.len());
+        says["next"] = json!("the next `seogo commit` goes on with those that are left");
+    }
+    if !skipped.is_empty() {
+        says["skipped"] = skipped.iter().map(|(why, (n, first))| json!({"why": why, "count": n, "first": first})).collect();
+    }
+    if let Some(e) = error {
+        says["error"] = json!(e);
+    }
+    Ok(Some((says, commits.pop())))
+}
+
+/// Why a registered file is left out: seogo knows what somebody chose, not what became of it.
+const OTHER_FILE: &str = "it is not the file that was registered any more; a person adds it with `git add`, or takes it out of the list and registers it again";
+
+/// "3 photo, 1 sketch"
+fn kinds(files: &[&crate::ingit::Absent]) -> String {
+    let mut n: std::collections::BTreeMap<&str, usize> = Default::default();
+    files.iter().for_each(|f| *n.entry(&f.kind).or_default() += 1);
+    n.iter().map(|(k, n)| format!("{n} {k}")).collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]

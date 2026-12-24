@@ -4,6 +4,14 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased (0.4.1)
 
+### Registered files go into git
+
+- **`seogo commit` also takes files that are only registered, when their kind has `local_only = false`.** Before, a person had to add them with
+  `git add`. It takes the file as it was registered and nothing that lies next to it, in commits of their own, and `registered` in its answer says how
+  many, how big and the first names. Change to make: when such files should not go into git, set `local_only = true` or leave it out. See
+  [config.md](docs/config.md#resources).
+- What `resource_register` says of git (`git`) is in the answer to a repeated request (`request_id`) too.
+
 ### Fixed
 
 - Two files (or folders) of one source whose names give the same id became one node, and one hid the other without a word. `seogo check`,

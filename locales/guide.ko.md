@@ -461,13 +461,13 @@ git이 `seogo.toml`에 적힌 것과 다르게 하고 있다. 위의 내용을 �
 <!-- photos.no-git -->
 이 폴더는 git 저장소가 아니다. 파일은 이 PC에만 있으니 백업을 해 두라고 알린다.
 <!-- photos.git-ask -->
-처음 등록하기 전에 git에 넣을지 한 번만 묻는다. 넣지 않기를 권한다. git은 지운 것까지 모두 영원히 갖고 있기 때문이다. 넣지 않으면 다른 PC로 가지 않고 백업도 따로 해야 한다고 한 줄로 알린다(`[resources.mirror]`로 다른 드라이브에 복사할 수 있다). 답은 `seogo.toml`의 종류 `{photo}`에 적는다. 넣지 않으면 `local_only = true`, 넣으면 `local_only = false`. 넣을 때도 `seogo commit`은 이 파일들을 넣지 않고(seogo가 쓴 파일만 넣는다) 사용자가 `git add`로 넣어야 한다. 물을 때 함께 알린다. 넣지 않을 때는 `.seogo/setup.toml`의 `[[resources.tracking]]`에도 이미 있는 것과 같은 모양으로 규칙을 더한다. 규칙은 {rules}마다 하나씩이고 `store = "exclude"`를 함께 적는다.{again} 그때부터 `seogo commit`은 넣지 않는다. `git add`도 넣지 않게 하려면 `seogo setup`으로 규칙을 적용한다(맨 앞의 설명대로).
+처음 등록하기 전에 git에 넣을지 한 번만 묻는다. 넣지 않기를 권한다. git은 지운 것까지 모두 영원히 갖고 있기 때문이다. 넣지 않으면 다른 PC로 가지 않고 백업도 따로 해야 한다고 한 줄로 알린다(`[resources.mirror]`로 다른 드라이브에 복사할 수 있다). 답은 `seogo.toml`의 종류 `{photo}`에 적는다. 넣지 않으면 `local_only = true`, 넣으면 `local_only = false`. 넣을 때는 등록한 것만 `seogo commit`이 넣고, 그 옆의 다른 파일은 넣지 않는다. 넣지 않을 때는 `.seogo/setup.toml`의 `[[resources.tracking]]`에도 이미 있는 것과 같은 모양으로 규칙을 더한다. 규칙은 {rules}마다 하나씩이고 `store = "exclude"`를 함께 적는다.{again} 그때부터 `seogo commit`은 넣지 않는다. `git add`도 넣지 않게 하려면 `seogo setup`으로 규칙을 적용한다(맨 앞의 설명대로).
 <!-- photos.git-kind -->
  다른 파일이 섞여 있어 등록한 사진에만 적용되는 규칙이다. 새 사진을 등록하면 다시 적용한다.
 <!-- photos.git-out -->
 git에 넣지 않는다. 다른 PC로 가지 않고 백업도 따로 해야 한다.
 <!-- photos.git-in -->
-git에 넣기로 했지만 `seogo commit`은 이 파일들을 넣지 않는다. seogo가 쓴 파일만 넣기 때문이다. 등록한 뒤 사용자가 터미널에서 `git add -- "{dir}"`와 `git commit`을 실행해야 한다. 그 전에는 이 PC에만 있다. 그 전에 git에 들어갔다고 말하지 않는다.
+git에 넣기로 했다. 등록하면 다음 `seogo commit`이 넣는다(답의 `registered`). 그 전에는 이 PC에만 있다. 그 전에 git에 들어갔다고 말하지 않는다.
 <!-- photos.import -->
 5. 다른 프로그램이 만드는 목록({lists}): `resource_register`에 `catalog`=그 이름, `kind="{photo}"`를 넣고 `id` 없이 부르면 거기 적힌 것을 등록한다. 파일과 목록은 그대로다.
 <!-- keeper -->

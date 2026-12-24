@@ -1234,15 +1234,34 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 
 /// [`resource_register`] with values for the `fields` of the kind.
 pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    let mut v = accept::op_on_all(ws, || register(ws, a, fields, o))?;
-    // without the lock: git may be busy
-    if let Some(note) = v["path"].as_str().and_then(|rel| crate::ingit::note(ws, a.kind, &[rel])) {
-        v["git"] = json!(note);
-    }
-    Ok(v)
+    // without the lock, because git may be busy, and before the write: a request
+    // that is repeated gets the same answer
+    let git = crate::ingit::asked(ws, a.kind).then(|| place_of(ws, a)).flatten().and_then(|rel| crate::ingit::note(ws, a.kind, &[&rel]));
+    accept::op_on_all(ws, || register(ws, a, fields, git.as_deref(), o))
 }
 
-fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
+/// Where the file of a registration will be. None: it will be refused.
+fn place_of(ws: &Workspace, a: &RegisterArgs) -> Option<String> {
+    let s = ws.snapshot().ok()?;
+    let rc = s.cfg.resources.as_ref()?;
+    let kind = rc.kinds.iter().find(|k| k.name == a.kind)?;
+    if kind.mode == "link" {
+        return Some(resources::settled(ws, a.path?));
+    }
+    let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types).ok()?];
+    copied_to(kind, owner, a.source?, || Ok(txn::sha256(&read_import(ws, rc, a.source.unwrap_or_default())?))).ok()
+}
+
+/// Where a kind keeps the copy of a file.
+fn copied_to(kind: &crate::config::ResourceKind, owner: &Node, source: &str, hash: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
+    let file = Path::new(source).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
+    let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
+    // the ones before stay, and two PCs that each choose a "face.png" have two files
+    let file = if kind.single { resources::named_by_content(&file, &hash()?) } else { file };
+    Ok(util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) }))
+}
+
+fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: Option<&str>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -1276,12 +1295,8 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
         "copy" => {
             let src = a.source.ok_or("copy resources need `source`")?;
             let data = read_import(ws, rc, src)?;
-            let file = Path::new(src).file_name().map(|f| f.to_string_lossy().to_string()).ok_or("bad source")?;
-            let tpl = kind.store.as_ref().ok_or("copy kind needs `store`")?;
-            let place = |file: &str| util::render_template(tpl, |k| if k == "file" { Some(file.into()) } else { owner.get(k).map(|v| value_str(&v)) });
             let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
-            // the ones before stay, and two PCs that each choose a "face.png" have two files
-            let rel = place(&if kind.single { resources::named_by_content(&file, &hash) } else { file });
+            let rel = copied_to(kind, owner, src, || Ok(hash.clone()))?;
             if accept::read(ws, &rel)?.is_some_and(|there| !kind.single || there != data) {
                 return Err(format!("{rel} already exists"));
             }
@@ -1319,6 +1334,9 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
     }
     if !before.is_empty() {
         plan.says.insert("archived".into(), json!(before));
+    }
+    if let Some(note) = git {
+        plan.says.insert("git".into(), json!(note));
     }
     finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)
 }
