@@ -333,6 +333,7 @@ docs and memories.
 | `max_basics` | integer | `12` | With more members than this only those of `lead_where` get a line. |
 | `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. They speak when a message calls nobody. |
 | `lead_from` | string | none | Field of the target that names who leads it, in this order. It wins over `lead_where` ([what a room says itself](#what-a-room-says-itself)). |
+| `keeper` | bool | `false` | The card says who [keeps the workspace](#the-keeper). |
 | `pick_random` | integer | none | When a message calls nobody, this many members at random speak instead (1 to 20). |
 | `warn_bytes`, `warn_member_bytes` | integer | the bundle's | Replace those of the bundle for the targets of this case. |
 
@@ -535,6 +536,7 @@ The rule leaves out texts an agent writes to other agents, and agents that were 
 | `basics` | array of strings | `["role", "language", "voice"]` | Fields that say in a few words who somebody is ([basics](#the-card-of-a-room)). |
 | `rule` | string | seogo's own | Replaces the rule in the server instructions. `{bundles}` becomes the bundle to call, e.g. `name="session"`. Keep it under 500 characters: some clients promise to read only the start. |
 | `card` | string | seogo's own | Replaces the lines of the [card](#the-card-of-a-room). |
+| `keeper` | string | none | The id of the person who answers questions about the workspace and changes it for the user ([keeper](#the-keeper)). |
 
 - Nothing is said while no person is active (for a type with an event log: `active_value`).
 - When bundles have members but seogo cannot tell whether they are people (no memory store, or it belongs to other types),
@@ -548,6 +550,31 @@ The rule leaves out texts an agent writes to other agents, and agents that were 
   proposed answer, but writing stays off unless `--access` turns it on.
 - seogo 0.3.1 and earlier refuse a config with `[persona]`. Add it only when every PC that uses the workspace has a later
   version ([compatibility.md](compatibility.md#mixed-versions)). Without the table nothing changes for them.
+
+#### The keeper
+
+One of the people can keep the workspace: they answer questions about it, and add people, rooms and rules when the user asks.
+The value is an id, so a new name changes nothing.
+
+```toml
+[persona]
+keeper = "0001"
+
+[[bundles.cases]]                        # of the bundle that is asked for, or of the one it wraps
+when = { field = "id", eq = "01" }       # the room where the user asks for changes
+keeper = true
+```
+
+- The card of that room then says who it is, also when they are not in the room, and how to load their texts.
+- While nobody is chosen, or the person has left or is resting, the card names the one who leads the room (`lead_from`,
+  `lead_where`). `seogo doctor` says so.
+- It gives no right to write: that is a matter of [roles](#permissions).
+- The tool `workspace_keeper` hands the job over. It changes only this value in `seogo.toml` and keeps comments and order; when it
+  cannot be sure of that, it writes nothing and says which line to change by hand. The new keeper must work now.
+- The tool needs a role with the group `workspace`, and is not listed when no role has it. In a workspace with
+  `[[permissions.rooms]]` it always needs the token of such a room, whatever `default_role` may do.
+- The keeper cannot be ended (`node_end`) before somebody else took over. `node_suspend` works, and its answer says that nobody
+  keeps the workspace then.
 
 ### `[memory]`
 
@@ -587,7 +614,7 @@ The rule leaves out texts an agent writes to other agents, and agents that were 
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries (under a lock next to the file). A path inside the workspace is refused when the config loads, and a file that does not parse or holds a value that is not a token is never rewritten. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:
@@ -595,7 +622,7 @@ The rule leaves out texts an agent writes to other agents, and agents that were 
 | key | type | default | meaning |
 |---|---|---|---|
 | `name` | string | required | Role name. |
-| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`. |
+| `groups` | array of strings | required | Tool groups: `read`, `memory`, `persona`, `resource`, `wiki`, `workspace` (only [`workspace_keeper`](#the-keeper)). |
 | `types` | array of strings | `[]` (all) | Node types this role may write with persona tools. |
 
 `[[permissions.rooms]]`:

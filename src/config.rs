@@ -69,6 +69,10 @@ pub struct PersonaConfig {
     /// `{speakers}` and `{next}` are filled in.
     #[serde(default)]
     pub card: Option<String>,
+    /// The id of the person who answers questions about the workspace and
+    /// changes it for the user. The rooms whose case has `keeper` say so.
+    #[serde(default)]
+    pub keeper: Option<String>,
 }
 
 fn default_basics() -> Vec<String> {
@@ -134,7 +138,7 @@ fn default_reader() -> String {
 #[serde(deny_unknown_fields)]
 pub struct RoleDef {
     pub name: String,
-    /// Tool groups: read, memory, persona, resource, wiki.
+    /// Tool groups: read, memory, persona, resource, wiki, workspace.
     pub groups: Vec<String>,
     /// Node types this role may write (persona tools). Empty = all writable types.
     #[serde(default)]
@@ -1167,6 +1171,9 @@ pub struct CaseDef {
     /// order. It wins over `lead_where` when one of them is there to answer.
     #[serde(default)]
     pub lead_from: Option<String>,
+    /// The card says who keeps the workspace (`[persona] keeper`).
+    #[serde(default)]
+    pub keeper: bool,
     /// Replaces the bundle's `warn_bytes` for the targets of this case.
     #[serde(default)]
     pub warn_bytes: Option<usize>,

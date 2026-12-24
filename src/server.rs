@@ -385,6 +385,13 @@ write_req! {
 }
 
 write_req! {
+    pub struct KeeperReq {
+        /// The new keeper: exact id or alias of a person who works now.
+        pub id: String,
+    }
+}
+
+write_req! {
     pub struct NodeEndReq {
         /// Exact id or alias.
         pub id: String,
@@ -825,6 +832,7 @@ fn write_group(tool: &str) -> &'static str {
         "memory" => "memory",
         "resource" => "resource",
         "wiki" => "wiki",
+        "workspace" => perms::WORKSPACE,
         _ => "persona",
     }
 }
@@ -1013,6 +1021,8 @@ impl Seogo {
             "resource" => cfg.resources.is_some() && (!write_tool || cfg.write.enabled),
             "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (w.any_writable() && cfg.write.enabled)),
             "node" => !write_tool || cfg.write.enabled,
+            // listed only where some role may use it
+            "workspace" => !write_tool || (cfg.write.enabled && cfg.permissions.roles.iter().any(|r| r.groups.iter().any(|g| g == perms::WORKSPACE))),
             "file" => cfg.files.as_ref().is_some_and(|f| !f.roots.is_empty()),
             _ => true,
         };
@@ -1327,6 +1337,16 @@ impl Seogo {
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
         let o = Self::opts(&c, "node_end", r.dry_run, &r.confirm, &r.date);
         self.wrote(&c, "node_end", r.diff, write::node_delete(&self.ws, &r.id, Some(&ty), &r.reason, r.purge, &o))
+    }
+
+    #[tool(
+        description = "Hand over the job of the keeper: the person who answers questions about this workspace and changes it for the user. Changes only `[persona] keeper` in seogo.toml. Use dry_run first and show the user who hands over to whom.",
+        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+    )]
+    fn workspace_keeper(&self, Parameters(r): Parameters<KeeperReq>) -> Result<String, String> {
+        let c = self.auth(perms::WORKSPACE, None, &r.who(), true).map_err(fail)?;
+        let o = Self::opts(&c, crate::keeper::TOOL, r.dry_run, &r.confirm, &None);
+        self.wrote(&c, crate::keeper::TOOL, r.diff, crate::keeper::set(&self.ws, &r.id, &o))
     }
 
     #[tool(

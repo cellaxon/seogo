@@ -65,6 +65,14 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - See [config.md](docs/config.md#the-card-of-a-room). **seogo 0.3.1 and earlier refuse a config with the new settings** (`layout`,
   `people`, `max_basics`, `lead_where`). Add them only when every PC is upgraded. The markers are comments, which every version reads.
 
+### A keeper of the workspace
+
+- `[persona] keeper` names the person who answers questions about the workspace and changes it for the user. The card of the
+  rooms with `keeper = true` in their case says who it is. `seogo doctor` says when the person is missing, resting or gone;
+  the one who leads the room does it until then. See [config.md](docs/config.md#the-keeper).
+- New tool `workspace_keeper` hands the job over. It is the only tool that writes `seogo.toml`, and only this value. It needs a
+  role with the new group `workspace`; without one it is not listed. The keeper cannot be ended before somebody took over.
+
 ### A room says who leads it and which rules it follows
 
 - `lead_from` and `rules_from` in `[[bundles.cases]]` name a field of the room, so that each room has its own values without a

@@ -175,6 +175,9 @@ pub fn authorize(cfg: &Config, r: &Request) -> Result<Caller, String> {
     if r.write && p.require_room && room.is_empty() {
         return Err("write tools need `room` (the chat room name)".into());
     }
+    if r.write && r.group == WORKSPACE && !p.rooms.is_empty() && (r.room_token.is_none() || !p.rooms.iter().any(|g| g.room == room)) {
+        return Err("workspace tools need the room_token of a room in `[[permissions.rooms]]`".into());
+    }
     let mut role = p.default_role.clone();
     if let Some(grant) = p.rooms.iter().find(|g| g.room == room) {
         let tokens = room_tokens(cfg)?;
@@ -212,8 +215,12 @@ pub fn authorize(cfg: &Config, r: &Request) -> Result<Caller, String> {
     Ok(Caller { role, room, actor: actor.to_string() })
 }
 
+/// The group that may change the config. A room token is always needed when
+/// there are rooms: whoever can hand over the keeper's job can take it.
+pub const WORKSPACE: &str = "workspace";
+
 /// Tool groups a role can be given.
-pub const GROUPS: &[&str] = &["read", "memory", "persona", "resource", "wiki"];
+pub const GROUPS: &[&str] = &["read", "memory", "persona", "resource", "wiki", WORKSPACE];
 
 /// Operations `[permissions] confirm` can gate: the write tool's name, or
 /// `tool:variant` for a variant of it.
@@ -235,6 +242,7 @@ pub const GATES: &[&str] = &[
     "wiki_page_update",
     "wiki_page_archive",
     "wiki_page_move",
+    crate::keeper::TOOL,
 ];
 
 /// Gate names from before the tool rename; still accepted (`seogo check` warns).
@@ -296,6 +304,9 @@ pub fn validate(p: &crate::config::Permissions, types: &[&str]) -> Result<(), St
         for t in &g.token_optional {
             if !GROUPS.contains(&t.as_str()) {
                 return Err(format!("permissions.rooms {}: token_optional has unknown group {t:?}", g.room));
+            }
+            if t == WORKSPACE {
+                return Err(format!("permissions.rooms {}: the group {t:?} always needs the room token", g.room));
             }
         }
     }
