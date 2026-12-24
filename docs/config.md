@@ -139,6 +139,15 @@ The node id and `heading` field are the heading text; `level` is the heading lev
 |---|---|---|---|
 | `path` | string | required | The Markdown file. |
 | `levels` | array of integers | `[2]` | Heading levels that start a section. |
+| `not_in_bundles` | array of strings | `[]` | Sections with an anchor that no bundle shows on purpose, by id (see below). seogo 0.3.1 and earlier refuse it: add it when every PC is upgraded. |
+
+When bundles show sections of the type (`rules`, `rules_on_demand` of a bundle with `wrap`), `seogo check` and
+`seogo doctor` warn about each section with an anchor (`{#id}`) in its files that no bundle has there: a room prepared with
+seogo does not get it (`unlisted_rules` in the JSON). It is never an error. A section inside a shown one is shown with it, and
+the sections seogo writes into `AGENTS.md` are not named. One bundle is enough: whether a certain room gets a rule is in
+`seogo bundle <name> <room> --size`.
+Add the section to a bundle, or name it in `not_in_bundles`. A name there that fits no section, or one that a bundle
+shows, is a warning too.
 
 **`kind = "events"`**: an append-only JSONL event log, replayed in (effective date, recorded
 time, event id, line) order so that lines merged from several PCs give the same result
@@ -188,11 +197,23 @@ Each entry of `fields` (`[types.sources.write.fields] team = { values = ["01", "
 | key | type | default | meaning |
 |---|---|---|---|
 | `type` | string | `"string"` | `string`, `bool`, `integer` or `date` (`YYYY-MM-DD`). |
+| `list` | bool | `false` | The value is a list, e.g. `rooms = ["01", "02"]`. The other keys hold for each item. |
 | `values` | array of strings | `[]` | Allowed values (compared as written). |
 | `pattern` | regex | none | A string value must match. |
 | `max_len` | integer | `500` | Maximum length in characters. |
 
-Written values are always one line, without control characters or `|`.
+Written values are always one line, without control characters or `|`. A list has at most 200 different items, and a write
+gives all of them: it replaces the list that was there, and `[]` empties it. A relation of the kind `field` follows each
+item, and a filter with `eq` or `in` matches when one item does. A list cannot be part of `folder`.
+
+- The answer of `node_update` and `node_restore`, and of their dry run, says under `lists` what is `added` and `removed` and what was there `before`,
+  also when `null` takes the whole list away.
+  `workspace_types` names the list fields of a type under `lists`.
+- Two PCs that both change the same list before a sync: the list of the later line in the log counts, and what the other PC
+  added is gone without a conflict. Look at the list after the sync and write it again.
+- `clear_value` does not work for a list. `[]` empties it, but the field stays, so `exists = true` still matches.
+- `same_field` relations, the checks `unique` and `count_per_group`, `{map.name[field]}`, labels and templates take a list as
+  one text (`["01","02"]`), not item by item.
 
 #### Id rule (`id = { ... }`)
 
@@ -291,7 +312,7 @@ docs and memories.
 | `members_type` | string | none | Member type for `members_ids`. |
 | `self_member` | bool | `false` | The target itself is a member. |
 | `member_where` | filter | none | Filter applied to members. |
-| `pick` | bool | `false` | Members must be named by the caller (`people`); otherwise only the target doc and `pick_docs` are returned. |
+| `pick` | bool | `false` | Members must be named by the caller (`ids`; `--people` on the command line); otherwise only the target doc and `pick_docs` are returned. |
 | `pick_docs` | array of strings | `[]` | Workspace files shown in pick mode (e.g. a generated index). |
 | `rules` | array of strings | `[]` | Rule nodes (heading text or id) rendered before the wrapped bundle (see `wrap`). |
 | `rules_on_demand` | array of strings or tables | `[]` | Rule nodes that are only named after `rules`, each with one line and the call that reads it ([read when needed](#read-when-needed)). |
@@ -660,7 +681,11 @@ workspace.
 
 Trust: the commands in this file (`clients`, `schedule`) come from the repository, so
 `seogo doctor` and the `seogo setup` plan never run them. The plan lists every command;
-`seogo setup --apply` runs them only after you confirm on the terminal (or pass `--yes`). Read
+`seogo setup --apply` runs them only after you confirm on the terminal (or pass `--yes`). An agent
+that sets up a PC in a chat has no terminal and must not use `--yes`: it shows the plan, and after the person agreed it runs
+`seogo setup --apply --plan <code>` with the `plan` code of the answer. If the plan is another one by now
+(a command, or what seogo would write into a file), nothing runs and the new plan comes back. A script that a command
+starts is not part of the code: seogo sees the command, not what the script does. The code proves that the plan is the one shown, not that a person agreed. Read
 the commands before you confirm, especially after cloning a workspace you did not write. What
 `--apply` set up is recorded in `.seogo/local/setup-state.json` (per PC, keyed by the exact
 commands); a changed command shows up as a new step, and `seogo setup --recheck` checks

@@ -86,7 +86,16 @@ pub fn list_types(ws: &Workspace) -> Result<Value, String> {
         fields.sort();
         fields.dedup();
         let desc = s.cfg.types.iter().find(|t| t.name == name).map(|t| t.description.clone()).unwrap_or_default();
-        types.push(json!({"name": name, "description": desc, "count": nodes.len(), "fields": fields}));
+        let mut about = json!({"name": name, "description": desc, "count": nodes.len(), "fields": fields});
+        let writes = s.cfg.types.iter().filter(|t| t.name == name).flat_map(|t| &t.sources).filter_map(|s| match s {
+            crate::config::SourceDef::Events(e) => e.write.as_ref(),
+            _ => None,
+        });
+        let lists: Vec<&String> = writes.flat_map(|w| w.fields.iter().filter(|(_, f)| f.list).map(|(k, _)| k)).collect();
+        if !lists.is_empty() {
+            about["lists"] = json!(lists);
+        }
+        types.push(about);
     }
     let mut rels: Vec<Value> = s.cfg.relations.iter().map(|r| json!({"name": r.name(), "from": r.ends().0, "to": r.ends().1})).collect();
     // relations seogo adds by itself
@@ -471,7 +480,7 @@ fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
                         Vec::new()
                     }
                 }
-                SourceDef::Sections { path, levels } => {
+                SourceDef::Sections { path, levels, .. } => {
                     file(path, &format!("heading of level {}", levels.iter().map(usize::to_string).collect::<Vec<_>>().join(" or ")))
                 }
                 SourceDef::Events(ev) => file(&ev.path, "record"),
@@ -492,6 +501,67 @@ fn unread_sources(root: &std::path::Path, cfg: &crate::config::Config, g: &crate
         let places = globs(w.pages.list(), "file", false);
         if !places.is_empty() {
             out.push(format!("wiki: no page was read from {}; correct wiki.pages, or put the pages there", places.join(", ")));
+        }
+    }
+    out
+}
+
+/// Rule sections with an anchor (`{#id}`) that no bundle shows: a rule
+/// somebody wrote and no room gets. Only types with sections that some bundle
+/// shows are looked at, and a section inside a shown one is shown with it.
+/// The sections seogo wrote into an AGENTS.md are read there, not in a room.
+/// `not_in_bundles` of the source names the ones left out on purpose.
+fn unlisted_rules(root: &std::path::Path, cfg: &crate::config::Config, g: &crate::graph::Graph) -> Vec<String> {
+    use crate::config::SourceDef;
+    let shown = bundle::shown_rules(cfg, g);
+    let mut out = Vec::new();
+    for t in &cfg.types {
+        // a type no bundle takes rules from holds something else
+        if !shown.iter().any(|i| g.nodes[*i].ty == t.name) {
+            continue;
+        }
+        for src in &t.sources {
+            let SourceDef::Sections { path, levels, not_in_bundles } = src else { continue };
+            let Ok(text) = crate::util::read_text(&root.join(path)) else { continue };
+            let marked = crate::agents::marked_lines(&text);
+            let by_seogo = |line: usize| marked.iter().any(|(from, to)| (*from..=*to).contains(&line));
+            let mut secs = crate::graph::split_sections(&text, levels);
+            secs.sort_by_key(|s| s.3);
+            // (id, has an anchor, first line, last line, shown by a bundle)
+            let mut all: Vec<(String, bool, usize, usize, bool)> = Vec::new();
+            for (raw, _, body, line) in secs {
+                let anchor = crate::graph::section_anchor(&raw).map(|(_, a)| a);
+                let anchored = anchor.is_some();
+                let id = anchor.unwrap_or(raw);
+                // a repeated id has its own warning, and the node has another id
+                let repeated = all.iter().any(|s| s.0 == id);
+                let id = if repeated { format!("{id}@{line}") } else { id };
+                let is_shown = g.node(&t.name, &id).is_some_and(|i| shown.contains(&i));
+                all.push((id, anchored && !repeated, line, line + body.lines().count() - 1, is_shown));
+            }
+            let covered = |s: &(String, bool, usize, usize, bool)| all.iter().any(|o| o.4 && o.2 <= s.2 && s.3 <= o.3);
+            let missing: Vec<String> = all
+                .iter()
+                .filter(|s| s.1 && !by_seogo(s.2) && !covered(s) && !not_in_bundles.contains(&s.0))
+                .map(|s| format!("{:?} (line {})", s.0, s.2))
+                .collect();
+            if !missing.is_empty() {
+                out.push(format!(
+                    "{path}: no bundle has the section{} {} in its rules, so a room prepared with seogo does not get {}; add {} to `rules` or `rules_on_demand` of a bundle with `wrap`, or to `not_in_bundles` of the type {:?} when that is on purpose",
+                    if missing.len() == 1 { "" } else { "s" },
+                    missing.join(", "),
+                    if missing.len() == 1 { "it" } else { "them" },
+                    if missing.len() == 1 { "it" } else { "them" },
+                    t.name
+                ));
+            }
+            for id in not_in_bundles {
+                match all.iter().find(|s| &s.0 == id) {
+                    None => out.push(format!("type {:?}: not_in_bundles names {id:?}, but {path} has no such section; correct or remove it", t.name)),
+                    Some(s) if covered(s) => out.push(format!("type {:?}: not_in_bundles names {id:?}, but a bundle shows it; remove it there", t.name)),
+                    Some(_) => {}
+                }
+            }
         }
     }
     out
@@ -538,6 +608,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     warnings.extend(large.iter().cloned());
     warnings.extend(s.cfg.wiki.iter().flat_map(|w| missing_folders(&ws.root, w)));
     warnings.extend(unread_sources(&ws.root, &s.cfg, g));
+    let unlisted = unlisted_rules(&ws.root, &s.cfg, g);
+    warnings.extend(unlisted.iter().cloned());
     warnings.extend(s.cfg.resources.iter().flat_map(|r| crate::catalog::problems(&ws.root, r)));
     warnings.extend(s.cfg.files.iter().flat_map(|f| crate::files::problems(&ws.root, f)));
     let local = crate::local::path(&ws.root);
@@ -609,6 +681,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     if !large.is_empty() {
         out["large_bundles"] = json!(large);
+    }
+    if !unlisted.is_empty() {
+        out["unlisted_rules"] = json!(unlisted);
     }
     Ok(out)
 }

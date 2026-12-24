@@ -275,11 +275,24 @@ fn pick_case<'a>(b: &'a BundleDef, target: &Node) -> Result<&'a CaseDef, String>
     Err(format!("bundle {}: no case for {} {}", b.name, target.ty, target.id))
 }
 
-fn rules_text(g: &Graph, case: &CaseDef) -> Result<Rendered, String> {
-    let find = |r: &str| match g.node(&case.rule_type, r) {
+/// The node a name in `rules` or `rules_on_demand` means.
+pub fn rule_node(g: &Graph, case: &CaseDef, name: &str) -> Result<usize, String> {
+    match g.node(&case.rule_type, name) {
         Some(i) => Ok(i),
-        None => resolve(g, r, std::slice::from_ref(&case.rule_type)),
-    };
+        None => resolve(g, name, std::slice::from_ref(&case.rule_type)),
+    }
+}
+
+/// Every rule node that some bundle shows or names. Only a bundle with `wrap`
+/// renders its rules ([`render_marked`]).
+pub fn shown_rules(cfg: &Config, g: &Graph) -> std::collections::HashSet<usize> {
+    let cases = cfg.bundles.iter().filter(|b| b.wrap.is_some()).flat_map(|b| &b.cases);
+    let names = cases.flat_map(|c| c.rules.iter().chain(c.rules_on_demand.iter().map(|r| &r.name)).map(move |n| (c, n)));
+    names.filter_map(|(c, n)| rule_node(g, c, n).ok()).collect()
+}
+
+fn rules_text(g: &Graph, case: &CaseDef) -> Result<Rendered, String> {
+    let find = |r: &str| rule_node(g, case, r);
     let mut out = Rendered::default();
     for r in &case.rules {
         let n = &g.nodes[find(r)?];
@@ -417,7 +430,10 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request)
             for p in &case.pick_docs {
                 out.block(Part::PickDocs, p, None, &format!("# {p}\n\n{}", g.files.get(p).map(|s| s.trim_end_matches('\n')).unwrap_or("(missing)")));
             }
-            let more = format!("<!-- {} members available. Call bundle again with people=[...] to load the chosen ones. -->", all.len());
+            let more = format!(
+                "<!-- {} members available. Call context_bundle again with the same name and id and ids=[...] to load the chosen ones (command line: --people). -->",
+                all.len()
+            );
             out.block(Part::Layout, "", None, &more);
             out.text.push('\n');
             return Ok(out);
