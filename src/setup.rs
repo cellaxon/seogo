@@ -701,6 +701,51 @@ fn autostart(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     }
 }
 
+/// Start the server now: the logon task runs only at the next login.
+fn server_action(ws: &Workspace, cfg: &Config, v: &Vars, apply: bool, actions: &mut Vec<Value>) {
+    if autostart(v).is_none() {
+        return;
+    }
+    let on = !matches!(crate::server::running(ws), crate::server::Running::No);
+    let start: Vec<String> = ["schtasks", "/Run", "/TN", &v.task].iter().map(|a| a.to_string()).collect();
+    let detail = if on { "running".to_string() } else { format!("start it now: {}", start.join(" ")) };
+    act(actions, apply, "server", !on, detail, &mut || start_server(ws, cfg, &start, Duration::from_secs(60)));
+}
+
+/// Run `start` and wait until the server of this workspace answers. A program
+/// that already has the port is named instead: the server would end at once.
+pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], wait: Duration) -> Result<String, String> {
+    let port = cfg.server.port;
+    let answers = || {
+        let token = crate::client::read_token(&cfg.server.token_file)?;
+        let r = crate::client::get_with_token(port, &token, &format!("/health/{token}"), Duration::from_millis(300), Duration::from_secs(10));
+        matches!(r, Ok((200, _))).then(|| format!("answers on port {port}"))
+    };
+    if let Some(ok) = answers() {
+        return Ok(ok);
+    }
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+        return Err(format!(
+            "port {port} is used by another program (or by seogo for another folder); stop it, or change `port` in seogo.toml and {SETUP_FILE}"
+        ));
+    }
+    run_all(&ws.root, &[start.to_vec()])?;
+    let until = std::time::Instant::now() + wait;
+    loop {
+        if let Some(ok) = answers() {
+            return Ok(ok);
+        }
+        if std::time::Instant::now() >= until {
+            return Err(format!(
+                "started, but nothing answers on port {port} after {} s. A large folder may need longer: look with `seogo status`. If it does not come, `seogo serve --http` in a terminal says why",
+                wait.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 fn os_schedule(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     if cfg!(windows) {
         let name = format!("seogo-commit-{}", v.name);
@@ -1550,7 +1595,9 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
         );
     }
     if setup.server.autostart && autostart(&v).is_none() {
-        actions.push(json!({"step": "autostart", "status": "manual", "detail": "run the commands from `seogo service install`"}));
+        actions.push(
+            json!({"step": "autostart", "status": "manual", "detail": "run the commands that `seogo service install` prints; they also start the server now"}),
+        );
     }
     // commands: shown in the plan, run only with --apply
     let mut state = load_state(&ws.root);
@@ -1584,6 +1631,10 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     }
     if state_changed {
         save_state(&ws.root, &state)?;
+    }
+    // after the step that registers its task
+    if setup.server.autostart {
+        server_action(ws, &cfg, &v, apply, &mut actions);
     }
     if let Some(sc) = &setup.schedule {
         match sc.runner.as_str() {
