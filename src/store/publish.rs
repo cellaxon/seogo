@@ -84,11 +84,6 @@ impl Workspace {
         self.refresh().map(|(r, _)| r)?
     }
 
-    /// The snapshot that is already loaded, without looking at any file.
-    pub fn loaded(&self) -> Option<Arc<Snapshot>> {
-        lock(&self.cache).as_ref().and_then(|(_, r)| r.clone().ok())
-    }
-
     /// Check the sources and reload when they changed. Returns the snapshot
     /// and whether it was reloaded. One reload runs at a time; with a watcher,
     /// reads do not wait for it.

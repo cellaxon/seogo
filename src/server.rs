@@ -1038,7 +1038,7 @@ impl Seogo {
     fn workspace_ping(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         let mut v = json!({"ok": true, "seogo": env!("CARGO_PKG_VERSION"), "time": crate::util::now_rfc3339()});
         // only from what is loaded already: this answers without reading a file
-        if let Some(s) = self.ws.loaded() {
+        if let Some(Ok(s)) = self.ws.loaded() {
             let room = READ_WHO.with(|w| w.borrow().clone()).and_then(|w| w.room);
             if let Some(p) = crate::persona::prepare(&s.cfg, &s.graph, room.as_deref()) {
                 v["prepare"] = json!(p);
@@ -1871,7 +1871,7 @@ impl ServerHandler for Seogo {
     }
 
     fn get_info(&self) -> ServerConfig {
-        let text = match (self.ws.config(), self.ws.loaded()) {
+        let text = match (self.ws.config(), self.ws.loaded().and_then(Result::ok)) {
             (Ok(cfg), s) => instructions(&cfg, s.as_ref().map(|s| &s.graph)),
             (Err(_), _) => format!("{INSTRUCTIONS}\n"),
         };
