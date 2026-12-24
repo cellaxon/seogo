@@ -304,6 +304,7 @@ docs and memories.
 | `wrap` | string | none | Another bundle rendered after this bundle's `rules`. Only a bundle with `wrap` renders `rules`. |
 | `layout` | string | `"card"` | `card`: with [people](#persona) as members the text starts with a [card](#the-card-of-a-room), then the target's doc, the rules, the members and `pick_docs`. `plain`: rules, target, members, without a card. Without people it is always `plain`. The bundle that is asked for decides, not the ones it wraps. |
 | `warn_bytes` | integer | none | `seogo check`, `workspace_check` and `seogo doctor` warn about each target whose text is larger than this many bytes ([sizes](#bundle-sizes)). It is never an error and never shortens the text. Without it there is no warning. |
+| `warn_member_bytes` | integer | none | The same for one member: `check` and `doctor` count the members whose docs and memories are larger, and name the three largest. 4000 is a good start for people. |
 | `cases` | array of tables | required | The first case whose `when` matches the target is used. |
 
 `[[bundles.cases]]`:
@@ -336,10 +337,14 @@ docs and memories.
 | `count_pattern` | string | none | Text that must appear in the target doc; `{n}` is the member count (e.g. `"Members: {n}"`). |
 | `consistent_with` | array of strings | `[]` | The member set must equal the set reached through these relations; otherwise the bundle fails ("regenerate needed"). |
 | `memories` | bool | `false` | Append each member's active memories. |
+| `recent_memories` | integer | none | Only the latest N of them ([which memories](#which-memories)). Needs `memories_always`. The argument of the same name wins. |
+| `memories_always` | array of strings | none | Memories with one of these tags are always shown and do not count for `recent_memories`. |
+| `memories_on_demand` | array of strings | `[]` | Memories with one of these tags are only counted. |
 | `people` | string | `"basic"` | With a card and nobody named: `basic` gives a line about each member ([basics](#the-card-of-a-room)), `full` the texts of all of them. |
 | `max_basics` | integer | `12` | With more members than this only those of `lead_where` get a line. |
-| `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. |
-| `warn_bytes` | integer | the bundle's | Replaces the bundle's `warn_bytes` for the targets of this case. |
+| `lead_where` | filter | none | The members who lead the room, e.g. `{ field = "lead", eq = true }`. They speak when a message calls nobody. |
+| `pick_random` | integer | none | When a message calls nobody, this many members at random speak instead (1 to 20). |
+| `warn_bytes`, `warn_member_bytes` | integer | the bundle's | Replace those of the bundle for the targets of this case. |
 
 #### The card of a room
 
@@ -350,7 +355,7 @@ texts of a person come when that person is going to speak. The answer starts wit
 # Room card: Dev
 
 - Speakers: not chosen yet; 2 people are in this room (node_related(id="01", type="room", relation="<-in_room", related_type="person") lists them)
-- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"]). ...
+- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"], have=["room:1f2e3d4c"]), or for="<the whole message>" instead of ids ...
 - Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
 - If this text ends with a "truncated" note, read every remaining part before you answer.
 - Not for texts to other agents, nor for agents given only a coding task.
@@ -371,12 +376,77 @@ when `ids` names them, and the card says that they are only for reading.
 - **A list inside the room's document** can be left out: put `<!-- seogo:omit begin -->` on the line before it and
   `<!-- seogo:omit end -->` on the line after it. The card says how much is missing and how to read it. The check of members against
   the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
-- **`pick_docs`** come while nobody is named in `ids`, a file over 8,000 bytes not even then: the card names it.
+- **`pick_docs`** come while nobody is named in `ids` or chosen for `for`, a file over 8,000 bytes not even then: the card names it.
   `include=["<file>"]` gets one at any time.
 - **`require_docs`** looks at the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
 - `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
   told to look for it, and so do the lines about whom the card is not for and what was left out.
 - `layout = "plain"` gives the text of earlier versions.
+
+#### Who speaks
+
+An agent passes the message it is about to answer: `context_bundle(name="session", id="01", for="<the whole message>")`. Then one call
+prepares the room and brings the texts of the person who answers. The first that fits decides, and the card says why:
+
+1. `ids`: the people the caller names. `pick=N` adds N members at random.
+2. The people the message calls.
+3. `pick=N`, or `pick_random` of the case: members at random who work now.
+4. The members of `lead_where`.
+5. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
+
+Without `ids`, `for` and `pick` there are only basics.
+
+- **A name is a call only when that is certain.** First come the people who are spoken to: `@name`, a name with a comma at the start
+  of a sentence, a greeting before it, in Korean also a calling ending (a name that ends in "i" may lose it there). When there are none: the one person whose full name is in
+  the message, or whose name has a Korean title. Of several who are only spoken about none is certain. Anything else may be an
+  ordinary word ("Will you check this?"), also a piece of a label (`alias_split`: a team, a role) and a nickname; the card then
+  says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members or all of
+  them share is not looked at.
+- In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
+  mention what the message is about.
+- An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
+- `have=["room:<code>"]` leaves out what the conversation has already: the room's document, the rules and the basics. The card
+  writes the call with the code, which is a hash of these texts. When they changed since, or for `have=["room"]` without a code,
+  they come again and the card says so. `have=["0002"]` leaves out the texts of that person; those have no code. A text without the
+  room starts with `# Speaker card`, not `# Room card`, so it does not pass for a prepared room. seogo remembers nothing: do not
+  use `have` after a summary.
+- **A bundle without a card** (`layout = "plain"`, or members who are not people) gives everybody's texts, whatever `for` says:
+  nothing would tell who is missing. It has no `have` either.
+- The message is not written to the call log, only its length.
+
+On the command line: `seogo bundle session 01 --for "<the whole message>"`, `--pick N`, `--have room:<code>`. These read the files directly,
+because an older server would not know them.
+
+#### What to write in the files of a person
+
+The texts of a speaker are read before every first answer. Write **what speaking needs into one short file**: voice, character, what
+never to say or do. Everything else (background, interests, past work) goes into another file, which an agent opens when an answer
+needs it. The card of a speaker says how (`node_get`, `memory_search`).
+
+```toml
+[[bundles]]
+name = "room"
+target = "room"
+warn_member_bytes = 4000
+[[bundles.cases]]
+members = ["<-in_room"]
+docs = ["PROFILE.md"]
+docs_on_demand = [{ name = "NOTES.md", about = "Background, interests and past work." }]
+```
+
+#### Which memories
+
+A number alone can drop the decision that counts, e.g. the one that changed how somebody speaks. So `recent_memories` in a case asks
+for `memories_always`, also when it is empty:
+
+```toml
+memories = true
+recent_memories = 10
+memories_always = ["decisions"]      # all of them, however old
+memories_on_demand = ["history"]     # none of them
+```
+
+A memory with a tag of both lists is shown. The heading says how many are missing and why, and that `memory_search` finds them.
 
 #### Bundle sizes
 
@@ -724,7 +794,7 @@ A name is no proof: a key in a file with another name is open, so do not open a 
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | Turn the daily commit on. |
+| `enabled` | bool | `false` | Turn the daily commit on. A running server notices the change within a minute (0.3.1 and older: after a restart). |
 | `at` | string | required | Local time `HH:MM`. |
 | `utc_offset_hours` | integer | `settings.utc_offset_hours` | Time zone of `at`. |
 | `window_minutes` | integer | `120` | A run missed by more than this (server was down) is skipped. |
@@ -1035,7 +1105,7 @@ clone.
 | `SEOGO_WORKSPACE` | CLI | Workspace folder when `--workspace` is not given (default: current folder). |
 | `SEOGO_CONFIG_DIR` | local config | Per-user config folder (default `%APPDATA%/seogo`). |
 | `SEOGO_STATE_DIR` | server, `seogo call`, `memory add` | Folder for instance locks and request numbers (default `%LOCALAPPDATA%/seogo`). A command finds the running server only when both use the same folder. |
-| `SEOGO_LANG` | `seogo summary` | Language of its text, e.g. `ko` or `ko_KR.UTF-8` (default: English). |
+| `SEOGO_LANG` | `seogo summary`, `seogo guide` | Language of their text, e.g. `ko` or `ko_KR.UTF-8` (default: English). |
 | `SEOGO_LOG_DIR` | server, `seogo call`, `log-incident`, doctor | Folder for the call log (see [Call log](#call-log-per-pc)). |
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |

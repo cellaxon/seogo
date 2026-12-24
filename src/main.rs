@@ -53,6 +53,15 @@ enum Cmd {
         room: Option<String>,
         #[arg(long, value_delimiter = ',')]
         people: Vec<String>,
+        /// The message to answer: whom it calls speaks. Reads the files directly, like --pick and --have.
+        #[arg(long = "for", conflicts_with = "size")]
+        message: Option<String>,
+        /// Take this many members at random: besides --people, or when --for calls nobody.
+        #[arg(long, conflicts_with = "size")]
+        pick: Option<usize>,
+        /// Leave out what the conversation has: "room" and people.
+        #[arg(long, value_delimiter = ',')]
+        have: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         include: Vec<String>,
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
@@ -201,6 +210,15 @@ enum Cmd {
         lang: Option<String>,
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
         format: String,
+    },
+    /// How to set the workspace up, step by step, as an agent reads it (tool
+    /// `workspace_guide`): without a topic what comes next. Only reads.
+    Guide {
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::TOPICS))]
+        topic: Option<String>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
+        lang: Option<String>,
     },
     /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
@@ -434,7 +452,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&v);
             Ok(if v["ok"].as_bool() == Some(true) { 0 } else { 1 })
         }
-        Cmd::Bundle { name, target, room, people, include, format, direct, size, time, with_room_token } => {
+        Cmd::Bundle { name, target, room, people, message, pick, have, include, format, direct, size, time, with_room_token } => {
             // project client settings (.seogo/client.toml), found from the current folder upwards
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             let client = seogo::client::find(&cwd)?;
@@ -451,7 +469,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             ws.hold_memory = false;
             if size {
                 let name = name.or(cc.bundle.clone()).unwrap_or_else(|| "room".into());
-                let req = seogo::bundle::Request { name: &name, target: "", people: &people, include: &include, recent_memories: None };
+                let req = seogo::bundle::Request { name: &name, people: &people, include: &include, have: &have, ..Default::default() };
                 print(&tools::bundle_sizes(&ws, &name, target.as_deref().or(room.as_deref()), &req)?);
                 return Ok(0);
             }
@@ -465,7 +483,8 @@ fn run(cli: Cli) -> Result<i32, String> {
             let t = std::time::Instant::now();
             let mut source = "files";
             let mut text = None;
-            if !direct {
+            // an older server would not know these and send something else
+            if !direct && message.is_none() && pick.is_none() && have.is_empty() {
                 let port = cc.port.unwrap_or(cfg.server.port);
                 let token_file = cc.token_file.clone().unwrap_or_else(|| cfg.server.token_file.clone());
                 if let Some(token) = seogo::client::read_token(&token_file) {
@@ -478,7 +497,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             let mut text = match text {
                 Some(t) => t,
-                None => tools::bundle(&ws, &name, &target, &people, &include)?,
+                None => {
+                    let req = seogo::bundle::Request { name: &name, target: &target, people: &people, include: &include, have: &have, ..Default::default() };
+                    let ask = seogo::speaker::Ask { message: message.as_deref(), pick };
+                    tools::bundle_chosen(&ws, &req, &ask)?.text
+                }
             };
             if time {
                 eprintln!("{source}: {} ms, {} bytes", t.elapsed().as_millis(), text.len());
@@ -676,6 +699,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
+        Cmd::Guide { topic, lang } => {
+            print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
+            Ok(0)
+        }
         Cmd::Setup { apply, yes, plan: code, recheck } => {
             let ws = workspace()?;
             if let Some(code) = code {
@@ -695,7 +722,12 @@ fn run(cli: Cli) -> Result<i32, String> {
                         "show the plan to the person who owns this PC, then pass --plan with its code",
                     )?
                 });
-            let r = if go { seogo::setup::setup_with(&ws, true, recheck)? } else { plan };
+            let r = match plan["plan"].as_str() {
+                // on the terminal the person agreed to the plan that was shown, not to what the files say by now
+                Some(code) if go && !yes => seogo::setup::apply_plan(&ws, recheck, code)?,
+                _ if go => seogo::setup::setup_with(&ws, true, recheck)?,
+                _ => plan,
+            };
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }

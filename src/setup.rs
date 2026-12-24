@@ -1042,6 +1042,9 @@ pub fn doctor(ws: &Workspace) -> Value {
             for w in c["large_bundles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("bundle size", "warn", w));
             }
+            for w in c["large_members"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                items.push(item("member size", "warn", w));
+            }
             for w in c["unlisted_rules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("unlisted rules", "warn", w));
             }
@@ -1399,7 +1402,7 @@ fn export_items(ws: &Workspace, cfg: &Config, m: &crate::config::MemoryConfig, i
 
 fn server_schedule(cfg: &Config, sc: &ScheduleSetup) -> Value {
     match &cfg.commit.schedule {
-        Some(s) if s.enabled && s.at == sc.commit_at => item("schedule", "ok", format!("the HTTP server commits daily at {}", sc.commit_at)),
+        Some(s) if s.enabled && s.at == sc.commit_at => item("schedule", "ok", format!("the HTTP server commits daily at {}, while it runs", sc.commit_at)),
         _ => item("schedule", "warn", format!("set [commit.schedule] enabled = true, at = \"{}\" in the workspace config", sc.commit_at)),
     }
 }
@@ -1564,6 +1567,26 @@ fn finish_doctor(items: Vec<Value>) -> Value {
     let ok = !items.iter().any(|i| i["status"] == "error");
     let warnings = items.iter().filter(|i| i["status"] == "warn").count();
     json!({"ok": ok, "warnings": warnings, "items": items})
+}
+
+/// Whether `seogo setup` has something to do on this PC, from what is quick to
+/// look at: tokens, the agents file, and commands never recorded as run. The
+/// storage rules (a scan of every file) and the programs themselves are not.
+pub fn undone(ws: &Workspace, cfg: &Config, setup: &Setup) -> Result<bool, String> {
+    if !Path::new(&crate::perms::expand(&cfg.server.token_file)).is_file() {
+        return Ok(true);
+    }
+    let have = crate::perms::room_tokens(cfg)?;
+    if setup.rooms.iter().any(|r| !have.values().any(|x| x == r)) {
+        return Ok(true);
+    }
+    if let Some(a) = &setup.agents
+        && crate::agents::plan(&ws.root, &a.file)?.new_text.is_some()
+    {
+        return Ok(true);
+    }
+    let state = load_state(&ws.root);
+    Ok(all_cmd_steps(setup, &Vars::of(ws, cfg, setup))?.iter().any(|s| s.recorded(&state).is_none()))
 }
 
 /// `seogo setup`: the actions for this PC. Without `apply` nothing runs and

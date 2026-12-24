@@ -45,7 +45,7 @@ fn text(fx: &Fx, name: &str, target: &str, people: &[&str], include: &[&str]) ->
 }
 
 fn sizes(fx: &Fx, name: &str, target: Option<&str>) -> Value {
-    let req = bundle::Request { name, target: "", people: &[], include: &[], recent_memories: None };
+    let req = bundle::Request { name, target: "", people: &[], include: &[], ..Default::default() };
     tools::bundle_sizes(&fx.ws, name, target, &req).unwrap()
 }
 

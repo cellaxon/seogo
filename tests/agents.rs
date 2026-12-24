@@ -114,6 +114,7 @@ fn docs_and_adapters_use_current_tool_names() {
     for d in ["docs", "adapters", "examples"] {
         md_files(&repo().join(d), &mut files);
     }
+    md_files(&repo().join("locales"), &mut files);
     if repo().join("README.ko.md").is_file() {
         files.push(repo().join("README.ko.md"));
     }

@@ -132,6 +132,7 @@ fn commit_refuses_during_merge_or_detached_head() {
 fn scheduled_commit_runs_once_and_logs() {
     let fx = common::fixture();
     git_repo(&fx);
+    assert!(schedule::tick(&fx.ws, seogo::util::now_secs()).is_none(), "off; turned on below while the workspace is open");
     let cfg = fx.read("seogo.toml").replace("[commit]\n", "[commit]\nschedule = { enabled = true, at = \"00:00\", window_minutes = 1440 }\n");
     fx.write("seogo.toml", &cfg);
     let c = common::hr();

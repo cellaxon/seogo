@@ -40,6 +40,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   the file tools were added.
 - The `AGENTS.md` template says when to use the seogo tools and when your own file tools.
 
+### Setting up in a conversation
+
+- New tool `workspace_guide` and command `seogo guide`: the steps an agent follows to set the workspace up together with the
+  user, one question at a time. Without a topic they say what is there and what comes next; the topics are `check`, `connect`,
+  `person`, `room`, `nightly` and `other-pc`. They change nothing themselves. In English or Korean (`lang`, `--lang`, `SEOGO_LANG`).
+
 ### Agents answer as the people of the workspace
 
 - In a workspace with people, the server instructions now start with a rule: answer every message as a person of the room, and
@@ -66,6 +72,21 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   everybody. A file of `pick_docs` over 8,000 bytes is left out too. The card names both and says how to read them.
 - See [config.md](docs/config.md#the-card-of-a-room). **seogo 0.3.1 and earlier refuse a config with the new settings** (`layout`,
   `people`, `max_basics`, `lead_where`). Add them only when every PC is upgraded. The markers are comments, which every version reads.
+
+### seogo finds who speaks
+
+- `context_bundle` takes the message as `for`: the person it calls speaks, and their texts come with the room in one call. When it
+  calls nobody, `pick_random` of the case picks somebody, else those of `lead_where` speak. A name that may be an ordinary word is
+  only suggested in the card. `pick=N` takes N members at random.
+- `have=["room:<code>"]` and `have=["<person>"]` leave out what the conversation has already. The code is on the card; when the
+  room has changed since, it comes again.
+- The card says how to look up more about a speaker. `recent_memories` can be set for a case, with tags of memories that
+  are always shown (`memories_always`) or only counted (`memories_on_demand`).
+- `warn_member_bytes`: `seogo check` and `seogo doctor` name the people whose texts are longer. The advice is one short file with what
+  speaking needs, and another file for the rest; `seogo init` and the example are written like that.
+- `seogo bundle` has `--for`, `--pick` and `--have`.
+- See [config.md](docs/config.md#who-speaks). **seogo 0.3.1 and earlier refuse a config with the new settings** (`pick_random`,
+  `recent_memories`, `memories_always`, `memories_on_demand`, `warn_member_bytes`). Add them only when every PC is upgraded.
 
 ### A rule that no room gets is named
 
@@ -119,6 +140,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - `seogo setup --apply` showed the output of a client or schedule command that failed as it was. A command that printed its
   arguments showed the server token in `{url}`. The server token and the room tokens are masked now.
+- A running server did not notice that `[commit.schedule]` was turned on: nothing was committed until its next start, while
+  `seogo doctor` said that it commits daily. It now notices within a minute.
 - The text of a `pick` bundle said to call again with `people=[...]`, which the `context_bundle` tool refuses. It now names
   `ids=[...]`, and `--people` for the command line.
 - `seogo setup --apply` changed line ends outside its own sections of `AGENTS.md` when the file had both CRLF and LF. Now only

@@ -669,10 +669,11 @@ or writes the connection's room may not do, are not listed.
 | `workspace_ping` | - | `ok`, version, time, and `prepare` in a workspace with people; loads nothing (liveness check, [server-outage.md](server-outage.md)) | |
 | `workspace_types` | - | types, counts, fields, relations, bundles; with people also `prepare` and `rooms` | |
 | `workspace_check` | - | errors and warnings; with people also `prepare` | |
+| `workspace_guide` | `topic?, lang?` | how to set the workspace up in a conversation, as text: what is there and what comes next, or one topic; the same as `seogo guide` | |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
-| `context_bundle` | `name, id, ids?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
+| `context_bundle` | `name, id, for?, ids?, pick?, have?, include?, mode? (full, toc or size), recent_memories?, offset?, max_bytes?` | Markdown in parts (default 40000 bytes), or a table of contents | |
 | `file_find` | `path?, text?, regex?, context?, limit?, offset?, max_bytes?` | files in the open folders (2.13) by name, or the lines with a text; `total`, `files_scanned` and what was skipped | |
 | `file_read` | `paths, lines? or section? or toc?, offset?, max_bytes?` | texts of files in the open folders (2.13); what is no text by its absolute path | |
 | `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |

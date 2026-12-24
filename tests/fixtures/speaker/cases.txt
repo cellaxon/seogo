@@ -1,0 +1,127 @@
+# <called for certain> | <perhaps> | <message>, with \n for a new line
+# English: a full name, a tag, and a name with a comma at the start
+0001 | | Ada Lovelace wrote this.
+0001 | | What does @ada think?
+0001 | | Ada, can you look?
+0001 | | Thanks. Ada, one more thing.
+0001 | | hi Ada can you look?
+0001 0003 | | Ada, Will, please look at it.
+0006 | | Grace Kim said so.
+0003 | | Will, you are next.
+# English: perhaps
+ | 0001 | I asked Ada yesterday.
+ | 0001 | what does ada lovelace think
+ | 0003 | Will you check this?
+ | 0009 | Hope this helps.
+ | 0009 | Hope, faith and love.
+ | 0001 0003 | Ada and Will agree.
+ | 0006 0007 | Grace, hello.
+# English: other words
+ | | I will check.
+ | | Adaptive layouts, please.
+ | | Mail it to team@ada today.
+ | | Ada-style notes are fine.
+ | | Crew, look at this.
+ | | 
+# Korean: full name, title, call, tag, comma at the start
+0002 | | 김보라에게 물어봐 줘.
+0002 | | 보라야, 이거 봐 줘.
+0002 | | 안녕 보라야 잘 지냈어?
+0002 | | 보라님 의견은 어떠세요?
+0002 | | 이건 보라 씨가 정해 주세요.
+0002 | | 보라, 이것 좀 봐 줘.
+0002 | | @보라 확인 부탁해요.
+0002 | | 로그입니다.\n보라야 확인해 줘.
+0004 | | 이지수 님 계세요?
+0005 | | 지훈아 도와줘.
+0008 | | 한별, 부탁해.
+# Korean: perhaps
+ | 0002 | 보라를 섞으면 어두워진다.
+ | 0002 | 이 색은 보라야.
+ | 0002 | 보라 씨앗을 심었다.
+ | 0004 | 지수가 올랐다.
+ | 0004 | 지수, 환율, 금리가 모두 올랐다.
+ | 0005 | 지훈이는 어디 있어?
+ | 0008 | 이 가게 이름은 한별이라고 한다.
+# Korean: other words
+ | | 보라색 배경으로 바꿔 줘.
+ | | 김보라색 물감.
+ | | 지수함수를 그려 줘.
+ | | 오늘 회의는 몇 시야?
+# a name of one syllable, and a short one
+0010 | | 별아 이거 봐 줘.
+0010 | | 별님, 도와주세요.
+0010 | | 이건 별 씨가 해 주세요.
+0010 | | @별 확인 부탁해.
+0010 | | 별, 이거 어디 있어?
+ | 0010 | 별은 밤에 뜬다.
+ | 0010 | 별이 나오는 그림을 찾아 줘.
+ | | 별별 생각이 다 든다.
+ | | 별자리 사진을 보여 줘.
+ | | 별표를 붙였어.
+0011 | | kit, help me.
+0011 | | Is it done, @kit?
+ | | A kitten sleeps.
+ | | The toolkit is here.
+# a name whose syllables are also a particle, with and without its first one
+0012 | | 랑이야, 이거 봐 줘.
+0012 | | 랑이야 이거 봐 줘.
+0012 | | 랑이, 이거 어디 있어?
+0012 | | 랑이님, 도와주세요.
+0012 | | 서랑이는 어디 있어?
+0012 | | 서랑이가 정해 줘.
+0012 | | @랑이 확인 부탁해.
+ | 0012 | 랑이는 어디 있어?
+ | 0012 | 랑이랑 이야기했어.
+ | 0002 | 보라랑 이야기했어.
+ | 0005 | 지훈이 어디 있어?
+0012 | | 서랑이야 안녕
+0012 | | Seorangi, help me
+ | | 호랑이를 그려 줘.
+ | | 호랑이 사진 보여 줘
+ | | 호랑이야, 이리 와
+ | | 노랑이, 파랑이
+ | | 실랑이가 있었어
+ | | 너랑 이거 할래
+ | | 사랑이 넘친다.
+# a team, a role and a nickname are words; the name in the same label is a name
+ | 0021 | 지원팀 회의는 언제야?
+ | 0022 | The Customer Support page is broken.
+ | 0021 | 고양이 사진 보여 줘.
+ | 0022 | 강아지가 아파서 오늘은 쉴게.
+0021 | | 가온아, 이거 봐 줘.
+0021 | | 문가온이 정해 줘.
+0022 | | Ask Cy Young about it.
+ | 0023 | Ask Dee Park about it.
+0023 | | Dee Park, please look.
+# who is spoken to comes before who is spoken about
+0005 | 0002 | 지훈아, 김보라 님 의견 좀 정리해 줘.
+0001 | 0006 | Ada, what did Grace Kim say?
+# several who are only spoken about: none is certain
+ | 0002 0005 | 보라님 말고 지훈님이 해 주세요.
+ | 0001 0003 0006 | Ada Lovelace, Will Hunt and Grace Kim were there.
+0002 0005 | | 보라님, 지훈님, 이것 좀 봐 주세요.
+# a job and nim, at the start of a sentence
+0002 | | 보라 팀장님, 이거 봐 주세요.
+0002 | | 안녕하세요 보라 선생님
+ | 0002 | 그건 보라 팀장님 말이 맞아.
+0002 | | 보라쌤 이거 봐 주세요.
+# somebody else with the same first name
+ | 0001 | Hi Ada Byron
+0001 | | Hi Ada I need help
+# letters written in parts (NFD)
+0002 | | 보라야 확인해 줘.
+# the label has the name in other letters
+0024 | | 하린아, 이거 봐 줘.
+0024 | | 하린님 의견 주세요.
+0024 | | @하린 이거 봐 줘.
+ | 0024 | 하린 이거 봐 줘.
+# a name that ends in "i" is called without it, unless that is somebody else's name
+0012 | | 서랑아
+0012 | | 랑아, 이거 봐 줘
+0012 | | 안녕 서랑아 잘 지냈어?
+ | 0013 0014 | 다솜아, 이거 봐 줘
+ | | 내 사랑아
+ | | 너랑 아까 본 거
+ | | 명랑아동
+ | | 서랑 근처에서 만나.
