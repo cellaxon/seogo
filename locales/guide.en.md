@@ -6,7 +6,7 @@ For whoever helps with it, any person of the workspace. Answer in your own voice
 - Ask one question at a time and suggest one next step.
 - Before you change anything, say in plain words what will change. Do it only after a clear yes to that.
 - Never ask for a token, a password or a key, and never show one. Do not run `seogo token` in a chat: it prints an address with a token.
-- In a chat, run `seogo setup --apply` only with `--plan`, never with `--yes`.
+- `seogo setup` shows what would change on this PC, with a code, and changes nothing. In a chat show that first; after a yes run `seogo setup --apply --plan <code>`. Never use `--yes`.
 <!-- now -->
 ## Now
 
@@ -67,6 +67,7 @@ Nothing is missing. Ask what the user wants to do.
 - `rules`: rules, and how people talk
 - `memory`: what is remembered
 - `personal`: when a person is asked something about themselves that is not written down
+- `photos`: portraits, references and other pictures of people
 - `keeper`: who keeps the workspace, and handing that over
 - `care`: committing, pushing, taking back, new versions
 - `nightly`: commit every day, and a summary
@@ -101,11 +102,15 @@ Show a summary of one screen and ask whether it is right. It has only what the u
 {replace}
 {steps}
 
-Before you say that it is done, go through the summary: is every item written down? Write what is missing, or say that it is not written. Then say in two or three lines what was written, and suggest calling one of the new people. New people and rules show after the room is prepared again. When you had to stop, say what is written and what is not.
+Before you say that it is done, go through the summary: is every item written down? Write what is missing, or say that it is not written. Then say in two or three lines what was written, and suggest calling one of the new people. New people and rules show after the room is prepared again. When you had to stop, say what is written and what is not.{pictures}
 
 ### The samples
 
 {samples}
+<!-- interview.pictures -->
+Only when the user said that they have pictures of these people, add one line: you can sort them next, with a portrait for each person (topic `photos`). It is an offer, not a question; without pictures say nothing of it.
+<!-- interview.pictures-there -->
+There are pictures in the folder `photos/`: add one line that you can sort them next, with a portrait for each person (topic `photos`). It is an offer, not a question.
 <!-- interview.facts -->
 Written down already about this world and the user: {facts}. Leave out every question whose answer is there (what this place is for, the world, who the user is, what to call them), and say in one line what is settled.
 <!-- interview.no-facts -->
@@ -368,6 +373,103 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 - **Taking something back**: say which change you mean and show it (`git diff` or `git log -p` for the file). After a yes, write the old text or value again with the same tool as before, so that what came later stays.
 - **Is all well?** `workspace_check` looks at the files, `seogo doctor` at this PC.
 - **A new version**: this one is {version}. The releases are at https://github.com/cellaxon/seogo/releases. seogo does not look for one by itself. The user installs it and restarts the server in a terminal of their own.
+<!-- photos -->
+## Pictures of people
+
+{now}
+
+**Next:** {next}
+
+One question at a time. "Skip" goes on to the next step or person; do not ask for that again in this chat. The user may stop at any time, or choose another step first. After each step ask for this topic again: it reads from the folder what is done and what is left. Every call that writes has `actor` = your name, also with `dry_run`.
+
+**The files.** The user puts them into `{place}/` of this workspace, one folder for each person. seogo makes no pictures and converts none.
+- Somebody made up: offer to write a description from their card, for the picture program that the user has, and name the paths of the references. The user puts the results into the folder.
+- A real person: only pictures the user already has. Do not suggest making any.
+- Never help with a revealing picture of somebody who looks like a minor.
+
+**Portrait**, the one picture that shows the person. List the files with numbers and ask for one number. That number is the yes: call `resource_register` with the person's `id`, `kind="{portrait}"`, `{portraitarg}` = the file. To change it, do the same: the old one is archived, and `resource_update` with its `id` and `status="active"` brings it back.{face}
+
+**References**, what new pictures are made after: the face, the whole body, the clothes. They are only for somebody who has new pictures made: ask that first, once for everybody. Then ask for one or more numbers. One `resource_register` for each, with `kind="{reference}"`, `{referencearg}` = the file, and in `text` what it shows.
+
+**Extra photos**, all others. The files stay where they are.
+1. `resource_register` with `id`, `kind="{photo}"`, `path` = the person's folder, `dry_run=true`. Tell the number (`would_register`) and the `size`, and ask. The portrait and the references may be among them.
+2. {git}
+3. After a yes the same call without `dry_run`. Repeat it until `left` is 0.
+4. When the user wants to find them by scene: `resource_update` with `ids` and `fields`, or in step 1 a pattern such as `{place}/*cafe*` with `fields`.{lists}
+
+**Any time**: show one with `resource_list` (`id`, `kind="{photo}"`, `pick=1`, and `where` for a scene). Take one out of the list with `resource_delete` and a `reason`; its file stays.
+<!-- photos.settings -->
+## Pictures of people
+
+`seogo.toml` has no place for all of them yet. There is: {there}. {off}
+
+Ask first whether every PC that uses this folder has seogo 0.4.0 or newer: an older one cannot read `seogo.toml` with these settings any more. When one is older, it is upgraded first. Put `min_seogo = "0.4.0"` into `.seogo/setup.toml` together with them.
+
+Say in one sentence what is added: one portrait for each person, references for making new pictures, and extra photos. After a yes put these into `kinds` of `[resources]` (with `registry = "resources.jsonl"` when there is no `[resources]`), written like the entries that are there:
+
+```toml
+{kinds}
+```
+
+A kind that already does one of these jobs keeps its name: do not add another, but give it `use = "portrait"` (with `single = true`), `use = "reference"` or `use = "photo"` (with `mode = "link"`). The same when an entry above has the name of a kind that is there: change that kind. A list (`[[resources.catalogs]]`) with the same name needs another name first. Then call `workspace_check` and ask for this topic again.
+<!-- photos.git-apply -->
+the rule that keeps {n} files out is in `.seogo/setup.toml` already, but not in place. `seogo commit` leaves the files out already; `seogo setup` puts the rule in place (see the beginning). Offer it in one line and go on with the next step.
+<!-- photos.portraits -->
+- Portrait: {value}
+<!-- photos.references -->
+- References: {value}
+<!-- photos.extra -->
+- Extra photos: {value}
+<!-- photos.gone -->
+- Registered, but not on this PC: {value}
+<!-- photos.waiting -->
+- Not registered yet: {value}
+<!-- photos.git-wrong -->
+- Git: {value}
+<!-- photos.all -->
+everybody has one
+<!-- photos.without -->
+{n} of {of} people have one. Without: {names}
+<!-- photos.more -->
+{names} and {n} more
+<!-- photos.count -->
+{n}, of {people} people
+<!-- photos.folder -->
+`{folder}`: {n} files, {size} ({names})
+<!-- photos.folders -->
+{n} more files in {folders} more folders
+<!-- photos.place -->
+<name>
+<!-- photos.place-own -->
+<folder of the person>
+<!-- photos.portrait-git -->
+It goes into git with the next `seogo commit`, as a copy: say so before the first one, above all with a real person.
+<!-- photos.off-too -->
+Writing is off here too (`[write] enabled` in `seogo.toml`): without it nothing can be registered.
+<!-- photos.off -->
+writing is off here (`[write] enabled` in `seogo.toml`), so nothing can be registered.
+<!-- photos.next-git -->
+git treats files otherwise than `seogo.toml` says, see above. Explain it and offer to correct it.
+<!-- photos.next-portrait -->
+the portrait of {name}.
+<!-- photos.next-reference -->
+references of {name}, if the user wants to have new pictures made. Otherwise skip them for everybody.
+<!-- photos.next-extra -->
+the extra photos that are not registered yet.
+<!-- photos.next-done -->
+nothing is missing. Ask what the user wants to add or change.
+<!-- photos.no-git -->
+This folder is in no git repository. The files are on this PC only: tell the user to keep a backup.
+<!-- photos.git-ask -->
+Before the first ones ask once whether they should go into git. Recommend no: git keeps every version for ever. Then they do not come to other PCs and need a backup of their own; say so in one line (`[resources.mirror]` can copy them to another drive). The answer goes into `seogo.toml`, into the entry of the kind `{photo}`: `local_only = true` for no, `local_only = false` for yes. For yes `seogo commit` does not take them (it takes only files that seogo wrote): the user adds them with `git add`; say so when you ask. For no also add a rule of `[[resources.tracking]]` to `.seogo/setup.toml`, written like those that are there, for each of these: {rules}, with `store = "exclude"`.{again} `seogo commit` leaves them out from then on; so that `git add` does too, put the rule in place with `seogo setup` (see the beginning).
+<!-- photos.git-kind -->
+ It takes only registered files, because others lie next to them: put it in place again after new ones.
+<!-- photos.git-out -->
+They stay out of git: they do not come to other PCs and need a backup of their own.
+<!-- photos.git-in -->
+They belong in git, but `seogo commit` does not take them: it takes only files that seogo wrote. After registering, the user runs `git add -- "{dir}"` and `git commit` in a terminal; until then they are on this PC only. Never say that they are in git before that.
+<!-- photos.import -->
+5. A list that something else keeps ({lists}): `resource_register` with `catalog` = its name and `kind="{photo}"`, without `id`, registers what it names. Files and list stay as they are.
 <!-- keeper -->
 ## Who keeps this workspace
 

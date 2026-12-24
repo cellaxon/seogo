@@ -376,7 +376,7 @@ impl Starter {
         out.push(("rules/personal/RULE.md".into(), personal));
         out.push((
             "resources.jsonl".into(),
-            line(json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": PERSON.0, "owner_type": "person", "kind": "avatar", "path": avatar, "sha256": crate::txn::sha256(FACE), "bytes": FACE.len(), "mime": "image/webp", "description": n.name, "mode": "link"})),
+            line(json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": PERSON.0, "owner_type": "person", "kind": "portrait", "path": avatar, "sha256": crate::txn::sha256(FACE), "bytes": FACE.len(), "mime": "image/webp", "description": n.name, "mode": "copy"})),
         ));
         out.push((
             "rooms.jsonl".into(),

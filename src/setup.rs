@@ -1632,7 +1632,7 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
     if skipped.len() < all
         && let Ok(s) = ws.snapshot()
     {
-        let texts = crate::ingit::problems(&s, &ws.root);
+        let texts = crate::ingit::problems(&s, ws);
         if !texts.is_empty() {
             items.push(item(
                 "kept out of git",

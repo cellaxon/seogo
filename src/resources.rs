@@ -11,7 +11,6 @@ use crate::graph::Node;
 use crate::store::{Snapshot, Workspace};
 use crate::txn;
 use crate::util::{self, nfc};
-use crate::waiting::Waiting;
 use crate::write::{self, Opts};
 use crate::{accept, bundle, catalog};
 use serde_json::{Map, Value, json};
@@ -45,6 +44,9 @@ pub(crate) fn about(k: &ResourceKind) -> Option<Value> {
         return None;
     }
     let mut v = json!({"name": k.name, "mode": k.mode, "single": k.single, "fields": k.fields});
+    if let Some(what) = &k.used_for {
+        v["use"] = json!(what);
+    }
     v["where"] = json!(catalog::of_kind(k).open());
     Some(v)
 }
@@ -319,6 +321,66 @@ fn in_folder(ws: &Workspace, protected: &[String], pattern: &str) -> Result<Vec<
     Ok(out)
 }
 
+/// Images of a folder that are not registered.
+pub(crate) struct Waiting {
+    pub folder: String,
+    pub count: usize,
+    pub bytes: u64,
+    /// The names of the first ones.
+    pub first: Vec<String>,
+}
+
+/// Most bytes that are read to tell whether files are copies of registered ones.
+const MOST_COMPARED: u64 = 100 << 20;
+
+/// The images in these folders that are not registered, for each folder. A
+/// second file of an owner with the same content is no news: it is not
+/// registered either.
+pub(crate) fn waiting(ws: &Workspace, s: &Snapshot, rc: &ResourcesConfig, photo: &ResourceKind, folders: &[String]) -> Vec<Waiting> {
+    let known = known(s, rc);
+    let mut owners: HashMap<String, (String, String)> = HashMap::new();
+    let mut sizes = HashSet::new();
+    let photos = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("kind") == photo.name && n.get_str("status") == "active");
+    for n in photos {
+        sizes.insert(n.get_str("bytes"));
+        let path = n.get_str("path");
+        owners.insert(path.rsplit_once('/').map_or("", |(dir, _)| dir).to_string(), (n.get_str("owner_type"), n.get_str("owner")));
+    }
+    let hashes = hashes(s, rc, photo);
+    let mut left = MOST_COMPARED;
+    let mut copy = |rel: &str, dir: &str, bytes: u64| {
+        let owner = std::iter::successors(Some(dir), |d| d.rsplit_once('/').map(|(up, _)| up)).find_map(|d| owners.get(d));
+        let Some(owner) = owner.filter(|_| sizes.contains(&bytes.to_string())) else { return false };
+        let p = ws.root.join(rel);
+        let hash = read_before(&p).or_else(|| {
+            left = left.checked_sub(bytes)?;
+            read(&p, rc.max_bytes).ok()
+        });
+        hash.is_some_and(|(hash, ..)| hashes.contains(&(owner.clone(), hash)))
+    };
+    let protected = write::protected_paths(ws, &s.cfg);
+    let mut out: BTreeMap<String, Waiting> = BTreeMap::new();
+    // no such folder: nothing waits
+    let files: std::collections::BTreeSet<String> = folders.iter().flat_map(|f| in_folder(ws, &protected, f).unwrap_or_default()).collect();
+    for rel in files.iter().filter(|rel| !known.contains_key(nfc(rel).as_ref())) {
+        let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let bytes = std::fs::metadata(ws.root.join(rel)).map_or(0, |m| m.len());
+        if copy(rel, dir, bytes) {
+            continue;
+        }
+        let w = out.entry(dir.to_string()).or_insert_with(|| Waiting { folder: dir.to_string(), count: 0, bytes: 0, first: Vec::new() });
+        w.count += 1;
+        w.bytes += bytes;
+        if w.first.len() < WAITING_NAMED {
+            w.first.push(name.to_string());
+        }
+    }
+    out.into_values().collect()
+}
+
+/// How many files of a folder are named: enough to choose one by its number.
+const WAITING_NAMED: usize = 12;
+
 /// A path of a list, as the registry writes it.
 fn relative(root: &Path, path: &str) -> Option<String> {
     let path = path.strip_prefix(r"\\?\").unwrap_or(path).replace('\\', "/");
@@ -441,7 +503,7 @@ fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
 }
 
 /// Why this file may not be registered, or where it is.
-fn allowed(ws: &Workspace, waiting: &Waiting, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
+fn allowed(ws: &Workspace, waiting: &crate::waiting::Waiting, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
     if txn::protected(rel, protected).is_some() {
         return Err("in a protected path".into());
     }
@@ -552,6 +614,7 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
     let (date, recorded) = after(&s, []);
     let (mut ids, mut lines, mut same) = (Vec::new(), Vec::new(), Vec::new());
     let mut first: Vec<&str> = Vec::new();
+    let mut bytes = 0;
     for r in files {
         let rel = r.file.rel.as_str();
         if !not_known(&known, rel, &mut skipped) {
@@ -572,6 +635,7 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
         let id = format!("r-{}", util::ulid());
         lines.push(line(&id, &recorded));
         same.push(line("", ""));
+        bytes += r.bytes;
         ids.push(id);
         if first.len() < NAMED {
             first.push(rel);
@@ -579,6 +643,9 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
     }
     let n = ids.len();
     let mut says = json!({"registered": n, "first": first, "left": left});
+    if n > 0 {
+        says["size"] = json!(util::size_text(bytes));
+    }
     if left > 0 {
         says["next"] = json!("the same call again goes on with those that are left");
     }

@@ -133,9 +133,25 @@ In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
 - **`node_get` says how many files a node has** (`resources`: a number for each kind) and does not list their ids under
   `relations` any more: with 5,000 photos the answer had 200 KB. Change to make: where the ids are needed, call `resource_list`
   with `id`.
-- `resource_list` looks on the disk only for the files it shows.
+- `resource_list` looks on the disk only for the files it shows. With `pick` it draws from the files of those who are here now.
 - Nothing changes without the new settings, except the answer of `node_get`. Older versions read the registry as before, but
   refuse a `seogo.toml` with the new settings; see [config.md](docs/config.md#resources).
+
+### A guide for the pictures of people
+
+- `workspace_guide` (and `seogo guide`) has the topic `photos`: what is there and what is missing, then one question at a time: the
+  portrait by its number, references when new pictures are to be made, all other photos after a preview, and once whether they
+  should go into git. It reads from the folder where it stopped. When `seogo.toml` has no place for pictures, it says what to add. The
+  first interview ends with an offer of it for those who have pictures.
+- `use` of a kind (`portrait`, `reference`, `photo`) says what the guide uses it for when it has a name of its own.
+- `seogo check` and `resource_register` name files of a kind with `local_only = false` that are registered where they are and not
+  in git yet: `seogo commit` takes only files that seogo wrote, so a person adds them with `git add`.
+- The rule that they suggest for files that stay out of git covers all folders with such files, and never the folder of a person or
+  one that holds anything else; then it is a rule on the kind.
+- Every topic of the guide says how a setup in a chat goes: `seogo setup`, then `seogo setup --apply --plan <code>`.
+- `resource_register` says the `size` of many files, also in the preview.
+- A folder that `seogo init` makes for `personas` has the kinds `portrait`, `reference` and `photo` instead of `avatar`. Folders that
+  are there stay as they are.
 
 ### Photos in git or not
 

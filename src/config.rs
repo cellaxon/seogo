@@ -273,9 +273,27 @@ pub struct ResourceKind {
     /// Fields of the owner that `where` takes and an answer shows.
     #[serde(default)]
     pub owner_fields: Vec<String>,
+    /// What the guide for the pictures of people uses it for: one of
+    /// [`Self::USES`]. Without it the name says so.
+    #[serde(default, rename = "use")]
+    pub used_for: Option<String>,
 }
 
 impl ResourceKind {
+    /// Values of `use`.
+    pub const USES: &[&str] = &["portrait", "reference", "photo"];
+
+    /// Whether the kind can do this: an owner has one portrait, and the other
+    /// photos stay where they are.
+    fn fits(&self, what: &str) -> bool {
+        self.single == (what == "portrait") && (what != "photo" || self.mode == "link")
+    }
+
+    /// Whether this is the kind for `what`, by its `use` or else its name.
+    pub fn is_for(&self, what: &str) -> bool {
+        self.used_for.as_deref().unwrap_or(&self.name) == what && self.fits(what)
+    }
+
     /// What the registry itself says of a file. The values of `fields` lie next
     /// to these, so a name that seogo adds later begins with `_`, which no field
     /// may: it can never be one that somebody uses already.
@@ -310,6 +328,20 @@ impl ResourceKind {
             }
             if !seen.insert(f) {
                 return Err(format!("{what} is named twice in fields and owner_fields"));
+            }
+        }
+        if let Some(what) = &self.used_for {
+            let kind = format!("resources.kinds {:?}: use = {what:?}", self.name);
+            if !Self::USES.contains(&what.as_str()) {
+                return Err(format!("{kind} is not one of: {}", Self::USES.join(", ")));
+            }
+            if !self.fits(what) {
+                let needs = match what.as_str() {
+                    "portrait" => "single = true",
+                    "photo" => "mode = \"link\" and not `single`",
+                    _ => "a kind without `single`",
+                };
+                return Err(format!("{kind} needs {needs}"));
             }
         }
         if self.single && self.mode == "copy" && !self.store.as_ref().is_some_and(|s| s.contains("{file}")) {
@@ -1526,8 +1558,12 @@ impl Config {
             w.validate()?;
         }
         if let Some(r) = &self.resources {
-            for k in &r.kinds {
+            for (i, k) in r.kinds.iter().enumerate() {
                 k.validate()?;
+                let shared = |o: &ResourceKind| k.owner_types.is_empty() || o.owner_types.is_empty() || k.owner_types.iter().any(|t| o.owner_types.contains(t));
+                if let Some(o) = r.kinds[..i].iter().find(|o| k.used_for.is_some() && o.used_for == k.used_for && shared(o)) {
+                    return Err(format!("resources.kinds {:?} and {:?} have the same `use`; only one of them can", o.name, k.name));
+                }
             }
             for (i, c) in r.catalogs.iter().enumerate() {
                 let what = format!("resources.catalogs {:?}", c.name);

@@ -4,10 +4,11 @@
 //! version; a persona's own files only say to ask for them. seogo decides what
 //! comes next ([`next`]), not the model. Nothing here changes anything.
 
-use crate::config::{CaseDef, Config, RelationDef, SourceDef, TypeDef};
+use crate::config::{CaseDef, Config, RelationDef, ResourceKind, SourceDef, TypeDef};
 use crate::graph::Graph;
+use crate::places::{self, Place};
 use crate::store::Workspace;
-use crate::{persona, setup, tools, util};
+use crate::{persona, resources, setup, tools, util};
 
 /// (language, text): parts between `<!-- name -->` lines.
 const TEXTS: &[(&str, &str)] = &[("en", include_str!("../locales/guide.en.md")), ("ko", include_str!("../locales/guide.ko.md"))];
@@ -27,6 +28,7 @@ pub const TOPICS: &[&str] = &[
     "rules",
     "memory",
     "personal",
+    "photos",
     "keeper",
     "care",
     "nightly",
@@ -88,6 +90,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "interview" => interview(ws, l)?,
         "world" => world(ws, l)?,
         "keeper" => keeper(ws, l)?,
+        "photos" => photos(ws, l)?,
         "care" => say(l, "care", &[("version", env!("CARGO_PKG_VERSION"))]),
         t => say(l, t, &[]),
     };
@@ -103,7 +106,7 @@ fn remembers(cfg: &Config) -> bool {
 /// Whether the writes of this topic need the room and its token.
 fn with_room(cfg: &Config, topic: &str) -> bool {
     let writes = match topic {
-        "person" | "room" | "members" | "rules" | "keeper" => cfg.write.enabled,
+        "person" | "room" | "members" | "rules" | "keeper" | "photos" => cfg.write.enabled,
         "memory" => remembers(cfg),
         "personal" | "interview" | "world" => cfg.write.enabled || remembers(cfg),
         _ => false,
@@ -420,6 +423,13 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     let settled = !facts(&cfg, &s.graph, &["world"]).is_empty();
     let question = say(l, &if settled { "interview.world-settled".to_string() } else { format!("interview.world{kind}") }, &[]);
     let questions = say(l, &format!("interview.questions{kind}"), &[("world", &question)]);
+    // an offer at the end for those who have pictures, not one more question
+    let pictures = if cfg.write.enabled && person_type(&cfg).is_some() {
+        let any = std::fs::read_dir(ws.root.join("photos")).is_ok_and(|mut d| d.next().is_some());
+        format!(" {}", say(l, if any { "interview.pictures-there" } else { "interview.pictures" }, &[]))
+    } else {
+        String::new()
+    };
     let types = persona::people_types(&cfg).into_iter().chain(room_type(&cfg).map(|t| t.name.clone()));
     let here = types.map(|t| here(&cfg, &s.graph, &t)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
     let here = if here.is_empty() { "-".to_string() } else { here };
@@ -439,6 +449,7 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
         ("replace", &replace),
         ("steps", &steps),
         ("samples", &samples(l)?),
+        ("pictures", &pictures),
     ];
     Ok(say(l, "interview", &values))
 }
@@ -485,6 +496,169 @@ fn keeper(ws: &Workspace, l: &str) -> Result<String, String> {
     let tool = s.cfg.write.enabled && s.cfg.permissions.roles.iter().any(|r| r.groups.iter().any(|g| g == crate::perms::WORKSPACE));
     let how = say(l, if tool { "keeper.tool" } else { "keeper.file" }, &[]);
     Ok(say(l, "keeper", &[("now", &now), ("how", &how)]))
+}
+
+/// How many people or files a list names.
+const NAMED: usize = 5;
+
+/// The kinds of files that hold the pictures of people.
+struct Pictures<'a> {
+    portrait: Option<&'a ResourceKind>,
+    reference: Option<&'a ResourceKind>,
+    photo: Option<&'a ResourceKind>,
+}
+
+impl Pictures<'_> {
+    fn new<'a>(cfg: &'a Config, person: &str) -> Pictures<'a> {
+        let kinds = || {
+            let all = cfg.resources.iter().flat_map(|r| &r.kinds);
+            all.filter(|k| k.owner_types.is_empty() || k.owner_types.iter().any(|t| t == person))
+        };
+        // one that says it comes before one that is only called so
+        let find = |what: &str| kinds().filter(|k| k.is_for(what)).max_by_key(|k| k.used_for.is_some());
+        Pictures {
+            portrait: find("portrait").or_else(|| kinds().find(|k| k.single && k.used_for.is_none())),
+            reference: find("reference"),
+            photo: find("photo"),
+        }
+    }
+
+    /// The entries of `kinds` that are not there.
+    fn missing(&self) -> Vec<&'static str> {
+        let entries = [
+            (
+                self.portrait,
+                r#"{ name = "portrait", mode = "copy", store = "{_path}/portrait/{file}", owner_types = ["{type}"], single = true, local_only = false }"#,
+            ),
+            (self.reference, r#"{ name = "reference", mode = "copy", store = "{_path}/reference/{file}", owner_types = ["{type}"], local_only = false }"#),
+            (self.photo, r#"{ name = "photo", mode = "link", owner_types = ["{type}"], fields = ["scene"] }"#),
+        ];
+        entries.into_iter().filter(|(k, _)| k.is_none()).map(|(_, text)| text).collect()
+    }
+}
+
+/// The argument of `resource_register` that takes a file of this kind.
+fn argument(k: &ResourceKind) -> String {
+    if k.mode == "copy" { "source" } else { "path" }.into()
+}
+
+/// The pictures of people: what is there, by the registry and the folder, the
+/// one thing to do next, and how. What was skipped is not written down.
+fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
+    let s = ws.snapshot()?;
+    let (cfg, g) = (&s.cfg, &s.graph);
+    let Some(t) = person_type(cfg) else { return Ok(say(l, "no-type", &[])) };
+    let kinds = Pictures::new(cfg, &t.name);
+    let missing = kinds.missing();
+    if !missing.is_empty() {
+        let lines: Vec<String> = missing.iter().map(|m| format!("  {},", m.replace("{type}", &t.name))).collect();
+        let there = quoted(cfg.resources.iter().flat_map(|r| r.kinds.iter().map(|k| k.name.clone()).chain(r.catalogs.iter().map(|c| c.name.clone()))));
+        let there = if there.is_empty() { "-".into() } else { there };
+        let off = if cfg.write.enabled { String::new() } else { format!("\n\n{}", say(l, "photos.off-too", &[])) };
+        return Ok(say(l, "photos.settings", &[("kinds", &lines.join("\n")), ("there", &there), ("off", &off)]));
+    }
+    let (Some(rc), Some(portrait), Some(reference), Some(photo)) = (&cfg.resources, kinds.portrait, kinds.reference, kinds.photo) else {
+        return Ok(say(l, "no-type", &[]));
+    };
+
+    let files: Vec<_> = g.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") == "active" && n.get_str("owner_type") == t.name).collect();
+    let owners =
+        |k: &ResourceKind| -> std::collections::HashSet<String> { files.iter().filter(|n| n.get_str("kind") == k.name).map(|n| n.get_str("owner")).collect() };
+    let people: Vec<usize> = g.of_type(&t.name).filter(|(_, n)| persona::working(cfg, n)).map(|(i, _)| i).collect();
+    let without = |k: &ResourceKind| -> Vec<usize> {
+        let have = owners(k);
+        people.iter().copied().filter(|i| !have.contains(&g.nodes[*i].id)).collect()
+    };
+    let (no_portrait, no_reference) = (without(portrait), without(reference));
+    let some = |list: Vec<String>, n: usize| {
+        let names = list.join(", ");
+        if n > list.len() { say(l, "photos.more", &[("names", &names), ("n", &(n - list.len()).to_string())]) } else { names }
+    };
+    let names = |list: &[usize]| some(list.iter().take(NAMED).map(|i| persona::names(g, &[*i]).trim().to_string()).collect(), list.len());
+    let have = |list: &[usize]| match list {
+        [] => say(l, "photos.all", &[]),
+        _ => say(l, "photos.without", &[("n", &(people.len() - list.len()).to_string()), ("of", &people.len().to_string()), ("names", &names(list))]),
+    };
+    let mut now = vec![("photos.portraits", have(&no_portrait)), ("photos.references", have(&no_reference))];
+    let extra = files.iter().filter(|n| n.get_str("kind") == photo.name).count();
+    now.push(("photos.extra", say(l, "photos.count", &[("n", &extra.to_string()), ("people", &owners(photo).len().to_string())])));
+    let gone: Vec<String> = files.iter().map(|n| n.get_str("path")).filter(|p| !ws.is_file(p)).collect();
+    if !gone.is_empty() {
+        now.push(("photos.gone", some(gone.iter().take(3).cloned().collect(), gone.len())));
+    }
+    let registered: Vec<String> = files.iter().filter(|n| n.get_str("kind") == photo.name).map(|n| n.get_str("path")).collect();
+    let places = places::of(&s, ws, &registered.iter().map(String::as_str).collect::<Vec<_>>());
+    let place = match &places.put {
+        Place::Shared(above) if above.is_empty() => say(l, "photos.place", &[]),
+        Place::Shared(above) => format!("{above}/{}", say(l, "photos.place", &[])),
+        Place::Own(above, name) => format!("{above}/{}/{name}", say(l, "photos.place-own", &[])).trim_start_matches('/').to_string(),
+    };
+    let waiting = resources::waiting(ws, &s, rc, photo, &places.folders);
+    for w in waiting.iter().take(NAMED) {
+        let (n, size) = (w.count.to_string(), util::size_text(w.bytes));
+        now.push(("photos.waiting", say(l, "photos.folder", &[("folder", &w.folder), ("n", &n), ("size", &size), ("names", &some(w.first.clone(), w.count))])));
+    }
+    if waiting.len() > NAMED {
+        let rest = &waiting[NAMED..];
+        let n = rest.iter().map(|w| w.count).sum::<usize>().to_string();
+        now.push(("photos.waiting", say(l, "photos.folders", &[("folders", &rest.len().to_string()), ("n", &n)])));
+    }
+    let in_git = crate::git::git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
+    let found = if in_git { crate::ingit::found(&s, ws) } else { Default::default() };
+    now.extend(found.wrong.iter().chain(&found.told).map(|w| ("photos.git-wrong", w.clone())));
+    // the user does it in a terminal, at any time: no step waits for it
+    now.extend(found.waits.map(|(_, n)| ("photos.git-wrong", say(l, "photos.git-apply", &[("n", &n.to_string())]))));
+    let now: Vec<String> = now.iter().map(|(part, v)| say(l, part, &[("value", v)])).collect();
+
+    let first = |list: &[usize]| list.first().map(|i| persona::names(g, &[*i]).trim().to_string()).unwrap_or_default();
+    let next = if !cfg.write.enabled {
+        say(l, "photos.off", &[])
+    } else if !found.wrong.is_empty() {
+        say(l, "photos.next-git", &[])
+    } else if !no_portrait.is_empty() {
+        say(l, "photos.next-portrait", &[("name", &first(&no_portrait))])
+    } else if !waiting.is_empty() && extra == 0 {
+        say(l, "photos.next-extra", &[])
+    } else if !no_reference.is_empty() {
+        say(l, "photos.next-reference", &[("name", &first(&no_reference))])
+    } else if !waiting.is_empty() {
+        say(l, "photos.next-extra", &[])
+    } else {
+        say(l, "photos.next-done", &[])
+    };
+    let git = match photo.local_only {
+        _ if !in_git => "photos.no-git",
+        None => "photos.git-ask",
+        Some(true) => "photos.git-out",
+        Some(false) => "photos.git-in",
+    };
+    let mut rules: Vec<String> = places.rules.iter().map(|p| format!("`path = \"{p}\"`")).collect();
+    let by_kind = rules.is_empty();
+    if by_kind {
+        rules.push(format!("`kind = \"{}\"`", photo.name));
+    }
+    let again = if by_kind { say(l, "photos.git-kind", &[]) } else { String::new() };
+    let dir = places.folders.first().cloned().unwrap_or_else(|| ".".into());
+    let git = say(l, git, &[("rules", &rules.join(", ")), ("again", &again), ("photo", &photo.name), ("dir", &dir)]);
+    let face = if in_git && portrait.local_only != Some(true) { format!(" {}", say(l, "photos.portrait-git", &[])) } else { String::new() };
+    let mut lists = quoted(rc.catalogs.iter().map(|c| c.name.clone()));
+    if !lists.is_empty() {
+        lists = format!("\n{}", say(l, "photos.import", &[("lists", &lists), ("photo", &photo.name)]));
+    }
+    let values = [
+        ("now", now.join("\n")),
+        ("next", next),
+        ("place", place),
+        ("face", face),
+        ("portrait", portrait.name.clone()),
+        ("reference", reference.name.clone()),
+        ("photo", photo.name.clone()),
+        ("portraitarg", argument(portrait)),
+        ("referencearg", argument(reference)),
+        ("git", git),
+        ("lists", lists),
+    ];
+    Ok(say(l, "photos", &values.each_ref().map(|(k, v)| (*k, v.as_str()))))
 }
 
 /// How to add a node, with the fields and documents this workspace asks for.

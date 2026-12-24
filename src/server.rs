@@ -138,7 +138,7 @@ pub struct Empty {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideReq {
-    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, personal, keeper, care, nightly or other-pc; none: what is there and what to do next.
+    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, personal, photos (pictures of people), keeper, care, nightly or other-pc; none: what is there and what to do next.
     pub topic: Option<String>,
     /// Language the user speaks (en, ko).
     pub lang: Option<String>,
@@ -1176,7 +1176,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as the interview of a new workspace, the world, people, rooms, rules, memory, the keeper, connecting agents, committing. Call it before you answer when the user asks what seogo is, wants to set up or change something, or says \"let's do the interview\". Changes nothing.",
+        description = "What this workspace is and how to use and change it with the user, step by step: what comes next, or a topic such as the interview of a new workspace, the world, people, rooms, rules, memory, pictures of people, the keeper, connecting agents, committing. Call it before you answer when the user asks what seogo is, wants to set up or change something, or says \"let's do the interview\". Changes nothing.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn workspace_guide(&self, Parameters(r): Parameters<GuideReq>) -> Result<String, String> {
@@ -1540,7 +1540,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Register a file (image, document ...), or a folder of images, as resources of a node (id = owner). Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
+        description = "Register a file (image, document ...), or a folder of images, as resources of a node (id = owner). To choose or sort pictures of people with the user, call workspace_guide(topic=\"photos\") first. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     fn resource_register(&self, Parameters(r): Parameters<ResourceRegisterReq>) -> Result<String, String> {
@@ -1592,7 +1592,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), or some at random (pick).",
+        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), or some at random (pick). When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {

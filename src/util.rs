@@ -491,6 +491,17 @@ pub fn replace_via(tmp: &Path, target: &Path, data: &[u8]) -> std::io::Result<()
     })
 }
 
+/// "512 B", "48 KB", "3.4 MB", "1.2 GB"
+pub(crate) fn size_text(bytes: u64) -> String {
+    let n = bytes as f64;
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.0} KB", n / 1024.0),
+        1_048_576..1_073_741_824 => format!("{:.1} MB", n / 1_048_576.0),
+        _ => format!("{:.1} GB", n / 1_073_741_824.0),
+    }
+}
+
 /// Replace `path` with `data` through a new file with a random name next to
 /// it. Whatever is at `path` (a file, a link, a hard link to a file
 /// elsewhere) is replaced, never written through.

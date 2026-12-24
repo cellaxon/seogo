@@ -62,7 +62,8 @@ second command prints a JSON report and ends with:
 | Exit code | When |
 |---|---|
 | 0 | Everything that was committed when the check began is on the remote. Files with uncommitted changes that seogo does not commit, new files too, are listed under `dirty` and in `warnings`; they are **not** in the backup |
-| 1, with a report | Not pushed; `message` says why: the remote has new commits and there are uncommitted changes (`dirty`), a conflict (`conflicts`), a failed check (`check`, `commit_check`, `new_errors`), a merge, cherry-pick or revert in progress (`in_progress`), seogo's own changes could not be committed, a commit a git hook added files to (`held_commits`), or a push that failed (`push.error`) |
+| 1, with a report in which `ok` is `false` | Not pushed; `message` says why: the remote has new commits and there are uncommitted changes (`dirty`), a conflict (`conflicts`), a failed check (`check`, `commit_check`, `new_errors`), a merge, cherry-pick or revert in progress (`in_progress`), seogo's own changes could not be committed, a commit a git hook added files to (`held_commits`), or a push that failed (`push.error`) |
+| 1, with a report in which `ok` is `true` | The commits are done and the push too, but the [mirror](../config.md#seogosetuptoml) of the files that are not in git is not complete: `mirror.error` and `warnings` say why. `seogo mirror` runs it again |
 | 1, with only an error on standard error | It did not get that far: no network, no upstream branch, a rebase in progress, a lock held for 30 seconds, a `seogo.toml` that cannot be read |
 
 `seogo commit` ends with 1 too when a hook added files to its commit, or when it cannot commit. Run the
@@ -105,6 +106,9 @@ what is not known.
 | `kept_aside` | answered writes were kept aside because someone else changed the same lines, until `write_resolve` settles them |
 | `skipped_suspect` | a file is left out of the commits, probably by mistake: seogo writes it itself (the wiki index and log), or only its line ends differ from what seogo wrote |
 | `skipped` | files left out because they were changed outside seogo |
+| `kept_out` | files that are not to go into git (`local_only = true`), but no rule excludes them |
+| `mirror_failed` | the last run of the mirror left files or could not reach its folder, with the error |
+| `mirror_differ` | files that differ here and in the mirror; none is overwritten |
 | `not_committed` | other files that wait for a commit for more than a day |
 | `not_pushed` | commits that are only on this PC. A job that only commits has this every day: use `seogo sync --push --yes` |
 | `no_upstream` | the repository has a remote, but the branch is not connected to it, so nothing is pushed |
