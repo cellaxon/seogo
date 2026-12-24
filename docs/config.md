@@ -448,43 +448,6 @@ memories_on_demand = ["history"]     # none of them
 
 A memory with a tag of both lists is shown. The heading says how many are missing and why, and that `memory_search` finds them.
 
-#### The card of a room
-
-In a workspace with [people](#persona) a bundle does not send everybody's texts. It gives what is needed to prepare the room; the
-texts of a person come when that person is going to speak. The answer starts with a short card:
-
-```text
-# Room card: Dev
-
-- Speakers: not chosen yet; 2 people are in this room (node_related(id="01", type="room", relation="<-in_room", related_type="person") lists them)
-- Next: before you write as someone, load their texts: context_bundle(name="session", id="01", ids=["<id or name>"]). ...
-- Answer as the speakers. The room's rules win over this. Write each name label exactly in the form this room's document shows (else as under People), bold included.
-- If this text ends with a "truncated" note, read every remaining part before you answer.
-- Not for texts to other agents, nor for agents given only a coding task.
-```
-
-Then come the target's doc, the rules, the basics of the people, the texts of the people named in `ids`, and in pick mode the
-files of `pick_docs`. A bundle that shows one person (`self_member`) prepares no room and has no card. Members who are not
-active (for a type with an event log: `active_value`) are not in the basics and do not speak. Their texts come
-when `ids` names them, and the card says that they are only for reading.
-
-- **Basics** are one line for each member: label, id and the fields of `[persona] basics`, cut at 300 bytes. Only for choosing who
-  speaks. A field can be read from a document:
-  `extract = [{ field = "voice", doc = "PROFILE.md", pattern = '^- Voice:\s*(.+)$' }]`. A field that a person lacks is left out;
-  `seogo doctor` says when nobody has any of them.
-- **Large rooms** (more than `max_basics` members) show only those of `lead_where`. Without it the card says how many people there
-  are and how to look for one.
-- **One member**, or `people = "full"`: the texts come at once, for there is nobody to choose.
-- **A list inside the room's document** can be left out: put `<!-- seogo:omit begin -->` on the line before it and
-  `<!-- seogo:omit end -->` on the line after it. The card says how much is missing and how to read it. The check of members against
-  the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
-- **`pick_docs`** come while nobody is named in `ids`, a file over 8,000 bytes not even then: the card names it.
-  `include=["<file>"]` gets one at any time.
-- **`require_docs`** looks at the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
-- `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
-  told to look for it, and so do the lines about whom the card is not for and what was left out.
-- `layout = "plain"` gives the text of earlier versions.
-
 #### Bundle sizes
 
 An agent reads the whole bundle in every new conversation, so its size is a cost that comes back.
