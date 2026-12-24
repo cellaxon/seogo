@@ -197,19 +197,28 @@ The tools cannot change that here: no field of a person names the rooms, or writ
 
 First find out which one the user means.
 
-- **How one person talks**: change the card of that person, `node_update` with `docs`. Send the whole text with only that line changed. A person's card counts in every room.
+- **How one person talks**: {person} A person's card counts in every room.
 - **What holds in every room**: {common}
 - **What holds in one room**: {attached}
+- **A new rule**: {new}
 
 Show the old and the new line, and say for whom it holds. After a yes, write it and call `workspace_check`. Keep a rule short: agents read it before every first answer. A rule that is needed only now and then belongs into a text that is read when needed.
 
 An open chat has the new rule after its room is prepared again.
+<!-- rules.person -->
+change the card of that person, `node_update` with `docs`. Send the whole text with only that line changed.
+<!-- rules.person-file -->
+change only that line of the card in the person's files ({where}).
+<!-- rules.new -->
+no tool makes one. Where the rules are ({where}), add one in the same form as the others. Then attach it: to one room as above, or to every room in `rules` of every `[[bundles.cases]]` of the bundle for a room in `seogo.toml`.
 <!-- rules.common -->
 the rules {names}. {how}
 <!-- rules.common-none -->
 no rule is set for every room; see `rules` in `[[bundles.cases]]` of `seogo.toml`.
 <!-- rules.attached -->
 the room's own list: `node_update` of the room with `{field}`, the whole list of rule ids. There are {names}. Suggest what fits the purpose of the room and say why in a few words.
+<!-- rules.attached-file -->
+the room's own list `{field}`, in the files of the rooms ({where}). There are {names}. Suggest what fits the purpose of the room and say why in a few words.
 <!-- rules.attached-none -->
 rooms have no list of their own here; the `[[bundles.cases]]` of `seogo.toml` say which rules a room gets.
 <!-- rules.tool -->
@@ -238,9 +247,13 @@ Where they live, what they like to eat: one rule says what they do then. {now}
 3. When `[memory]` in `seogo.toml` has `allowed_tags`, add `personal`.
 4. Only for some rooms, when the user asks for that: take the rule out of `rules` of the bundle for a room and attach it to these rooms (topic `rules`).
 
-To see only what was decided this way: `memory_list` with `tag="personal"`, and with `id` for one person. To remove it: show what goes, and after a yes call `memory_forget` for each.
+{memories}
 
 {texts}
+<!-- personal.kept -->
+To see only what was decided this way: `memory_list` with `tag="personal"`, and with `id` for one person. To remove it: show what goes, and after a yes call `memory_forget` for each.
+<!-- personal.not-kept -->
+Nothing can be written down in this folder, so `invent` is not among the texts. When memories are turned on (topic `memory`), choose again: the other two texts are different then.
 <!-- personal.there -->
 It is in the rule `{name}`.
 <!-- personal.missing -->
@@ -268,8 +281,8 @@ The keeper answers questions about the workspace and changes it for the user. It
 
 1. Say who hands over to whom, and that the voice and the work of the new one stay as they are.
 2. {how}
-3. From the next answer on the new keeper does it. Ask whether the old one should stay as before (suggest this), rest (`node_suspend`) or leave (`node_end`).
-4. Back again works the same way. Who rests has to be woken first (`node_resume`), who left has to come back first (`node_restore`).
+3. From the next answer on the new keeper does it. Ask whether the old one should stay as before (suggest this), rest or leave (topic `person`).
+4. Back again works the same way. Who rests has to be woken first, who left has to come back first.
 
 The keeper cannot leave before somebody else took over.
 <!-- keeper.is -->
@@ -289,7 +302,25 @@ Always `dry_run=true` first, then a yes, then without it.
 - Another name, role or text: `node_update` with `fields` or `docs`. A text is sent whole. {renamed}
 - Pause: `node_suspend`, and back with `node_resume`. Not every kind can pause.
 - Leave, or close a room: `node_end` with a `reason`. Files and memories stay, and `node_restore` brings it back. When the answer asks for a confirmation, tell the user what it needs; never confirm for them.
+<!-- change.by-hand -->
+
+## Change, rest, leave
+
+The tools cannot do it here. Show the change in the files ({where}) first, save it after a yes, then call `workspace_check`.
+
+- Another text: change it in its file. {renamed}
+- {how}
+<!-- change.log -->
+Everything else is a new line at the end of `{file}`, in the form of the lines that are there: today's date, the same `id`, and as `{field}` {ops}. Old lines stay as they are.
+<!-- change.log-update -->
+{op} with only the fields that change
+<!-- change.log-suspend -->
+{op} for a pause
+<!-- change.log-end -->
+{op} with a `reason` for leaving or closing
+<!-- change.files -->
+Another name or role, a pause or leaving: do it as the files that are there show it.
 <!-- change.person -->
-A person's memories stay with them.
+With a new name, also change it in the heading of the card and of the details, and in `aliases` when there are some. A person's memories stay with them.
 <!-- change.room -->
-After a new name the title of its chat has to be changed, too. Before a room is closed, say who is in it.
+After a new name the title of its chat has to be changed, too. Before a room is closed, say who is in it. When its card names the keeper, let another room do that first: `keeper = true` in `[[bundles.cases]]` of `seogo.toml` says which one.
