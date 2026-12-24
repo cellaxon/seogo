@@ -422,12 +422,18 @@ upstream:
    which commands put it back;
 5. if there are commits to push, put the wiki log and index right and commit that if one changed
    (`wiki_commit`). A merge by lines can bring back the index line of a page that was moved or
-   archived, so the index is made again from the pages git has. In the log it can make one of two
-   equal lines, or two of one that a move gave another link: each line is there as often as the two
-   PCs wrote it. The same commits give the same index on every PC, and a PC that has nothing
+   archived, so the index is made again from the pages git has. In the log it can bring back a line
+   that one PC deleted, and make two of one that a move gave another link: those are taken out, and
+   no line is added. The same commits give the same index on every PC, and a PC that has nothing
    to push makes no commit, so two PCs do not answer each other without end. A file is left
    as it is when `[commit] paths` does not have it, an index also when seogo did not make it, and
-   both while a person has uncommitted changes of Markdown or TOML files;
+   both while a person has uncommitted changes of Markdown or TOML files. The log is also left alone
+   when the folder has it otherwise than git does (a filter). When git cannot read one of the logs,
+   nothing is pushed. Known limits: two equal log lines of two PCs become one. A sync that ended right
+   after the rebase, or that could not read a log, leaves the log as git merged it (the next one makes
+   the index again, but does not look at the log). A page that is not in git is in the index after a
+   wiki write and not after a sync: while there is one, each day with a wiki write can have one commit
+   more, for the index;
 6. run `check` on the result (an id created on two PCs, the same event twice, broken memory
    files and so on are reported here). If the result has errors this PC did not have before
    the rebase, HEAD goes back to where it was (`git reset --keep`; the fetched remote branch
