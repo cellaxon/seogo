@@ -2,11 +2,13 @@
 
 Times are UTC+9. Only what was written on this PC is counted.
 
-**To look at: 8**
+**To look at: 10**
 
 There may be more. Not known: memory, failed commits and syncs.
 
 - 01-05 23:30: the commit failed: `git read-tree 1a2b3c: stopped after 120s`. 2 times, the last at 01-05 23:50. It has not worked since.
+- Answered writes that should be in the files by now: 3, the oldest since 01-05 22:00. Nothing is lost: they are in a log on this PC. `seogo doctor` says what is in the way.
+- Answered writes that are not in the files, because someone else changed the same lines: 1. Their text is kept. `seogo call write_resolve` shows and settles them.
 - Left out of the commits, probably by mistake: `wiki/log.md`. seogo writes this file itself. Look at its changes.
 - Files left out of the commits, because they were changed outside seogo: 1.
 - Files that are not to go into git, but no rule excludes them: 3. They are not committed; `seogo check` names the rule that is missing.

@@ -520,6 +520,55 @@ fn pictures_that_wait_are_counted() {
     assert!(waits().len() == 6 && waits()[5].ends_with("2 more files in 2 more folders"), "{:?}", waits());
 }
 
+/// A registration that is answered and not in the files yet counts, and so does
+/// a text that is to come between the pictures: a rule must not take it along.
+#[test]
+fn pictures_are_the_same_before_and_after_they_are_saved() {
+    use seogo::accept_log::{Accept, FileOp};
+    use seogo::saver::{PATIENCE, Saver, Settings};
+    use seogo::write::{self, Opts, RegisterArgs};
+    use serde_json::json;
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    drop(with_pictures(d.path(), "en"));
+    let cfg = d.path().join("seogo.toml");
+    let kept_out = std::fs::read_to_string(&cfg).unwrap().replace("fields = [\"scene\"] }", "fields = [\"scene\"], local_only = true }");
+    std::fs::write(&cfg, kept_out).unwrap();
+    git(d.path(), &["init", "-q"]);
+    std::fs::create_dir_all(d.path().join("inbox")).unwrap();
+    std::fs::write(d.path().join("inbox/mira.svg"), "<svg/>\n").unwrap();
+    let ws = std::sync::Arc::new(seogo::store::Workspace::open(d.path(), None).unwrap());
+    let long = std::time::Duration::from_secs(3600);
+    let saver = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: None }, true).unwrap();
+    let c = common::hr();
+    let o = Opts { caller: &c, tool: "resource_register", dry_run: false, confirm: None, date: None };
+    let add = |kind: &str, source: Option<&str>, path: Option<&str>| {
+        let v = write::resource_register(&ws, &RegisterArgs { owner: "0002", kind, path, source, description: "" }, &o).unwrap();
+        assert_eq!(v["status"], "accepted", "{v}");
+    };
+    let see = || {
+        let c = seogo::tools::check(&ws).unwrap();
+        let of = |k: &str| c[k].as_array().unwrap().iter().map(|w| w.to_string()).filter(|w| w.contains("local_only") || k == "errors").collect::<Vec<_>>();
+        (guide(&ws, Some("photos"), Some("en")).unwrap(), of("errors"), of("warnings"))
+    };
+    add("photo", None, Some("photos/mira/01.png"));
+    let (text, errors, warnings) = see();
+    assert!(text.contains("- Extra photos: 1, of 1 people\n") && text.contains("`photos/mira`: 13 files"), "{text}");
+    assert!(errors.is_empty() && warnings.len() == 1 && warnings[0].contains("path = \\\"photos/**"), "{errors:?} {warnings:?}");
+
+    add("portrait", Some("inbox/mira.svg"), None);
+    let files = vec![FileOp::Put { path: "photos/mira/about.md".into(), before: None, after: "# About\n".into() }];
+    let w =
+        Accept { op: seogo::util::ulid(), at: seogo::util::now_rfc3339(), tool: "test_write".into(), files, answer: json!({"ok": true}), ..Default::default() };
+    saver.accept(saver.number(), w).unwrap();
+    let before = see();
+    assert!(before.0.contains("- Portrait: everybody has one\n") && !before.0.contains("not on this PC"), "{}", before.0);
+    assert!(before.1.is_empty() && before.2.len() == 1 && before.2[0].contains("kind = \\\"photo") && !before.2[0].contains("path ="), "{before:?}");
+    assert!(!d.path().join("photos/mira/about.md").exists());
+    assert_eq!(saver.flush(&ws, PATIENCE)["saved"], 3);
+    assert_eq!(see(), before);
+}
+
 /// Kinds with names of their own, and one with `single` that is no portrait.
 #[test]
 fn pictures_have_kinds_of_other_names() {

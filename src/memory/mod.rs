@@ -5,6 +5,7 @@
 //! [`MemoryService`] so both backends behave the same.
 
 pub mod export;
+mod loose;
 pub mod markdown;
 pub mod sqlite;
 pub mod sqlite_mem;
@@ -54,6 +55,10 @@ impl MemoryItem {
     pub fn digest(&self) -> String {
         format!("{:016x}", util::fnv64(serde_json::to_string(self).unwrap_or_default().as_bytes()))
     }
+    /// The text a search looks through.
+    fn searched(&self) -> String {
+        format!("{}\n{}", self.text, self.tags.join(" ")).to_lowercase()
+    }
     /// Canonical ordering inside an owner: date, created, id.
     pub fn sort_key(&self) -> (String, String, String) {
         (self.date.clone(), self.created.clone(), self.id.clone())
@@ -80,6 +85,12 @@ pub trait Backend: Send + Sync {
     /// The entries of one owner (a write looks only at these).
     fn of_owner(&self, owner: &str) -> Result<Vec<MemoryItem>, String> {
         Ok(self.all()?.into_iter().filter(|m| m.owner == owner).collect())
+    }
+    /// What [`Backend::apply`] would do to the files of the workspace, to have it
+    /// accepted now and done later ([`crate::saver`]). None: this store does not
+    /// keep its entries in such files.
+    fn plan(&self, _owner: &str, _changes: &[Change]) -> Result<Option<Vec<crate::accept_log::FileOp>>, String> {
+        Ok(None)
     }
     /// Apply changes for one owner atomically.
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String>;
@@ -261,7 +272,7 @@ pub fn exclusive_presence(kind: &str, path: &Path) -> Result<Locked, String> {
 /// Backend-independent search: every term must occur (case-insensitive)
 /// in the text or the tags.
 pub fn matches_terms(m: &MemoryItem, terms: &[String]) -> bool {
-    let hay = format!("{}\n{}", m.text, m.tags.join(" ")).to_lowercase();
+    let hay = m.searched();
     terms.iter().all(|t| hay.contains(t.as_str()))
 }
 
@@ -435,6 +446,15 @@ impl MemoryService {
 
     /// `dry_run`: validate and return the result without writing.
     pub fn update_opt(&self, id: &str, text: &str, dry_run: bool) -> Result<(MemoryItem, Option<MemoryItem>), String> {
+        let (new, old, changes) = self.plan_update(id, text)?;
+        if !dry_run {
+            self.backend.apply(&new.owner, &changes)?;
+        }
+        Ok((new, old))
+    }
+
+    /// (the entry, the archived one before it, the changes that make them)
+    pub fn plan_update(&self, id: &str, text: &str) -> Result<(MemoryItem, Option<MemoryItem>, Vec<Change>), String> {
         self.writable()?;
         let text = self.check_text(text)?;
         let old = self.existing(id)?;
@@ -443,10 +463,8 @@ impl MemoryService {
             let mut item = old.clone();
             item.text = text;
             item.updated = now;
-            if !dry_run {
-                self.backend.apply(&item.owner, &[Change::Replace { item: item.clone(), old: Box::new(old) }])?;
-            }
-            return Ok((item, None));
+            let change = Change::Replace { item: item.clone(), old: Box::new(old) };
+            return Ok((item, None, vec![change]));
         }
         let new = MemoryItem {
             id: self.new_id(),
@@ -462,10 +480,16 @@ impl MemoryService {
         archived.status = ARCHIVED.into();
         archived.reason = format!("superseded by {}", new.id);
         archived.updated = now;
-        if !dry_run {
-            self.backend.apply(&new.owner, &[Change::Replace { item: archived.clone(), old: Box::new(old) }, Change::Insert(new.clone())])?;
-        }
-        Ok((new, Some(archived)))
+        let changes = vec![Change::Replace { item: archived.clone(), old: Box::new(old) }, Change::Insert(new.clone())];
+        Ok((new, Some(archived), changes))
+    }
+
+    /// Give an entry the text and the rest it had in `as_was` again.
+    pub(crate) fn plan_back(&self, id: &str, as_was: &MemoryItem) -> Result<Change, String> {
+        self.writable()?;
+        let old = self.existing(id)?;
+        let item = MemoryItem { updated: self.now_after(&old), id: old.id.clone(), owner: old.owner.clone(), created: old.created.clone(), ..as_was.clone() };
+        Ok(Change::Replace { item, old: Box::new(old) })
     }
 
     /// Archive (never delete) an entry.
@@ -475,6 +499,15 @@ impl MemoryService {
 
     /// `dry_run`: validate and return the archived entry without writing.
     pub fn forget_opt(&self, id: &str, reason: &str, dry_run: bool) -> Result<MemoryItem, String> {
+        let (item, change) = self.plan_forget(id, reason)?;
+        if !dry_run {
+            self.backend.apply(&item.owner, &[change])?;
+        }
+        Ok(item)
+    }
+
+    /// (the entry as it is when archived, the change that makes it)
+    pub fn plan_forget(&self, id: &str, reason: &str) -> Result<(MemoryItem, Change), String> {
         self.writable()?;
         let reason = reason.trim();
         if reason.is_empty() || reason.contains('\n') {
@@ -485,10 +518,8 @@ impl MemoryService {
         item.status = ARCHIVED.into();
         item.reason = reason.to_string();
         item.updated = self.now_after(&old);
-        if !dry_run {
-            self.backend.apply(&item.owner, &[Change::Replace { item: item.clone(), old: Box::new(old) }])?;
-        }
-        Ok(item)
+        let change = Change::Replace { item: item.clone(), old: Box::new(old) };
+        Ok((item, change))
     }
 
     pub fn list(&self, owner: Option<&str>, f: &ListFilter) -> Result<Vec<MemoryItem>, String> {
@@ -506,20 +537,38 @@ impl MemoryService {
         Ok(items)
     }
 
+    /// The entries that hold every word of the text as it is written. Whatever
+    /// decides something by what it finds uses this one.
     pub fn search(&self, text: &str, owner: Option<&str>, include_archived: bool) -> Result<Vec<MemoryItem>, String> {
         let terms = split_terms(text);
         if terms.is_empty() {
             return Err("empty search".into());
         }
-        let mut items: Vec<MemoryItem> = self
-            .backend
-            .candidates(&terms, owner)?
-            .into_iter()
-            .filter(|m| owner.is_none_or(|o| m.owner == o))
-            .filter(|m| include_archived || m.status == ACTIVE)
-            .filter(|m| matches_terms(m, &terms))
-            .collect();
+        let mut items = self.searchable(&terms, owner, include_archived)?;
+        items.retain(|m| matches_terms(m, &terms));
         items.sort_by_key(|m| (m.owner.clone(), m.sort_key()));
+        Ok(items)
+    }
+
+    /// For somebody who reads the answer: like [`MemoryService::search`], and
+    /// when that finds nothing, the entries that are similar ([`loose`]).
+    /// Returns whether they are only similar.
+    pub fn search_or_similar(&self, text: &str, owner: Option<&str>, include_archived: bool) -> Result<(Vec<MemoryItem>, bool), String> {
+        let items = self.search(text, owner, include_archived)?;
+        if !items.is_empty() {
+            return Ok((items, false));
+        }
+        // no terms: every entry, from both stores
+        let mut items = loose::similar(self.searchable(&[], owner, include_archived)?, text);
+        items.sort_by_key(|m| (m.owner.clone(), m.sort_key()));
+        let similar = !items.is_empty();
+        Ok((items, similar))
+    }
+
+    /// The entries a search may return.
+    fn searchable(&self, terms: &[String], owner: Option<&str>, include_archived: bool) -> Result<Vec<MemoryItem>, String> {
+        let mut items = self.backend.candidates(terms, owner)?;
+        items.retain(|m| owner.is_none_or(|o| m.owner == o) && (include_archived || m.status == ACTIVE));
         Ok(items)
     }
 }

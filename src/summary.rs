@@ -11,10 +11,11 @@
 
 pub mod text;
 
+use crate::accept_log::Accept;
 use crate::config::Config;
 use crate::store::Workspace;
 use crate::util::{self, value_str};
-use crate::{calllog, commit, git, runs, txn};
+use crate::{accept_log, accept_place, calllog, commit, git, runs, saver, txn};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -64,8 +65,14 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     if !root.join(log).is_file() {
         unknown.add("audit", "no_audit_log", format!("there is no audit log ({log}) on this PC"));
     }
+    // before the audit log: a write that is saved meanwhile is in one of them
+    let (waiting, answered) = unknown.or("waiting", waiting(root, now));
     let entries = unknown.or("audit", entries(&root.join(log)));
-    let part: Vec<&Value> = entries.iter().filter(|e| at(e).is_some_and(within)).collect();
+    // it counts for the day it was answered on, also when it is saved after the
+    // summary of that day
+    let saved: HashSet<&str> = entries.iter().filter_map(|e| e["op"].as_str()).collect();
+    let answered = answered.iter().filter(|e| e["op"].as_str().is_none_or(|op| !saved.contains(op)));
+    let part: Vec<&Value> = entries.iter().chain(answered).filter(|e| at(e).is_some_and(within)).collect();
     let wrote: Vec<&str> = part.iter().filter(|e| !own(e)).filter_map(|e| e["tool"].as_str()).collect();
     if unknown.has("audit") {
         for k in ["writes", "pages", "memory", "other"] {
@@ -102,7 +109,17 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
         let u = unknown.add("skipped", "only_first_named", format!("one run left out {most} files; its note names only the first of them"));
         u["count"] = json!(most);
     }
+    // as they are now, whatever time this is about
+    out["waiting"] = if unknown.has("waiting") { Value::Null } else { waiting };
+    let kept = unknown.or("kept_aside", kept_aside(root));
+    out["kept_aside"] = if unknown.has("kept_aside") { Value::Null } else { json!(kept) };
     let mut attention = failed(root, &runs, now, within);
+    if out["waiting"]["late"] == true {
+        attention.push(json!({"code": "waiting", "count": out["waiting"]["writes"], "time": out["waiting"]["oldest"]}));
+    }
+    if kept > 0 {
+        attention.push(json!({"code": "kept_aside", "count": kept}));
+    }
     attention.extend(look_at(&left, &git, now));
     attention.extend(mirror(root));
     out["attention"] = json!(attention);
@@ -244,6 +261,37 @@ fn database(ws: &Workspace, within: impl Fn(i64) -> bool) -> Result<Value, Strin
         owners.insert(m.owner);
     }
     Ok(json!({"added": added, "updated": updated, "archived": archived, "owners": owners.len(), "in_rooms": false}))
+}
+
+// ------------------------------------------------------------------ answered writes
+
+/// Writes that were answered and are not in the files yet. `late`: they should
+/// be, or no server is there that will save them. Also what the audit log will
+/// say of each.
+fn waiting(root: &Path, now: i64) -> Result<(Value, Vec<Value>), String> {
+    if let Some(damaged) = saver::damaged_note(root) {
+        return Err(damaged);
+    }
+    let Some(mark) = accept_place::mark(root)? else { return Ok((json!({"writes": 0, "oldest": null, "late": false}), Vec::new())) };
+    let log = accept_log::read(&mark.log)?;
+    if let Some((file, n)) = log.damaged.first() {
+        return Err(format!("{n} damaged line(s) in {}", util::display_path(file)));
+    }
+    let left = || log.writes.iter().filter(|w| w.done.is_none());
+    let oldest = left().filter_map(|w| util::rfc3339_secs(&w.write.at)).min();
+    let late = oldest.is_some_and(|t| !accept_place::owned(&mark) || now - t > saver::late_after(root));
+    let entry = |w: &Accept| json!({"op": w.op, "accepted_at": w.at, "room": w.room, "tool": w.tool, "targets": w.targets});
+    let entries = left().map(|w| entry(&w.write)).collect();
+    Ok((json!({"writes": left().count(), "oldest": oldest.map(|t| util::rfc3339(t * 1000)), "late": late}), entries))
+}
+
+/// Answered writes that are not in the files because someone else changed the
+/// same lines, until a person settles them.
+fn kept_aside(root: &Path) -> Result<usize, String> {
+    match std::fs::read_dir(saver::conflicts_dir(root)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("conflicts: {e}")),
+        _ => Ok(saver::conflicts(root).len()),
+    }
 }
 
 // ------------------------------------------------------------------ runs

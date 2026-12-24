@@ -43,6 +43,26 @@ pub(crate) fn current() -> Option<(String, String)> {
     CURRENT.with(|c| c.borrow().clone())
 }
 
+/// The number of a write that came without one, for the answer, the audit log
+/// and [`crate::undo`]. The caller cannot repeat the request with it before it
+/// has the answer, so nothing is remembered here (that takes two flushes to
+/// disk) and the content hash is empty.
+pub(crate) struct Own(pub String);
+
+impl Own {
+    pub fn new() -> Own {
+        let id = new_id();
+        CURRENT.with(|c| *c.borrow_mut() = Some((id.clone(), String::new())));
+        Own(id)
+    }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        CURRENT.with(|c| *c.borrow_mut() = None);
+    }
+}
+
 /// A new number.
 pub fn new_id() -> String {
     util::ulid()
@@ -93,6 +113,39 @@ fn content_hash(tool: &str, args: &Map<String, Value>) -> String {
     txn::sha256(sorted(&json!([tool, args])).to_string().as_bytes())
 }
 
+fn file_name(id: &str) -> String {
+    format!("{}.jsonl", &txn::sha256(id.as_bytes())[..32])
+}
+
+/// Remember the answers of accepted writes, on disk when this returns. Until
+/// their lines in the accept log go, those lines answer for them.
+pub(crate) fn remember(ws: &Workspace, writes: &[std::sync::Arc<crate::accept_log::Accept>]) -> Result<(), String> {
+    if !writes.iter().any(|w| numbered(w)) {
+        return Ok(());
+    }
+    let d = folder(&ws.root)?;
+    writes.iter().try_for_each(|w| remember_one(&d, w))?;
+    // the names of all of them at once; the folders above may be new too
+    txn::sync_folders(&d, 3).map_err(|e| format!("{}: {e}", util::display_path(&d)))
+}
+
+/// The caller gave the number: it is not an [`Own`] one.
+fn numbered(w: &crate::accept_log::Accept) -> bool {
+    w.request.as_ref().is_some_and(|r| !r.hash.is_empty())
+}
+
+fn remember_one(folder: &Path, w: &crate::accept_log::Accept) -> Result<(), String> {
+    let Some(r) = w.request.as_ref().filter(|_| numbered(w)) else { return Ok(()) };
+    let path = folder.join(file_name(&r.id));
+    let mut f = lock(&path)?;
+    let first = json!({"at": util::rfc3339_secs(&w.at).unwrap_or_else(util::now_secs), "tool": w.tool, "hash": r.hash, "date": w.date});
+    let both = format!("{first}\n{}\n", json!({"answer": w.answer.to_string()}));
+    clear(&mut f)
+        .and_then(|()| f.write_all(both.as_bytes()))
+        .and_then(|()| crate::calllog::disk_sync(|| f.sync_all()))
+        .map_err(|e| format!("{}: {e}", util::display_path(&path)))
+}
+
 /// What to do with a request.
 pub enum Start {
     /// It was done before: the answer.
@@ -115,22 +168,37 @@ pub struct Ticket {
 /// Look a request up and, when it is new, remember that it runs from now on.
 /// Waits while the same number runs somewhere else.
 pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
+    // a server that is gone may have answered this number: its log says so, not
+    // the record here. Before the record is locked, because saving writes it
+    accept::settled(ws, accept::look_until(0.5).map_or(crate::saver::PATIENCE, |u| u.saturating_duration_since(Instant::now())))
+        .map_err(|e| accept::not_started(&e))?;
     let keep = keep(ws);
     let dir = folder(&ws.root)?;
     prune(&dir, keep);
-    let path = dir.join(format!("{}.jsonl", &txn::sha256(r.id.as_bytes())[..32]));
+    let path = dir.join(file_name(&r.id));
     let mut file = lock(&path)?;
+    // answered, and not in the files yet: its record here is made when it is
+    if let Some(w) = ws.saver().and_then(|s| s.answered(&r.id)) {
+        if w.request.as_ref().is_some_and(|q| q.hash != r.hash) {
+            return Err(format!("{REUSED}; nothing was written"));
+        }
+        return Ok(Start::Done(repeated(&w.answer.to_string(), None)));
+    }
     let cannot = |e| not_recorded(&path, e);
+    let looked = || audited(ws, &r.id).map_err(|e| if e.starts_with(accept::NOT_ACCEPTED) { accept::not_started(&e) } else { e });
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines().map_while(|l| serde_json::from_str::<Value>(l).ok());
     let first = lines.next().filter(|f| f["at"].is_i64() && f["hash"].is_string());
+    if bytes.is_empty() && crate::undo::is_own_number(&ws.root, &r.id) {
+        return Err(format!("{REUSED}: seogo gave it to a write that came without a number, and that write was answered; nothing was written"));
+    }
     // a file cut short by a power failure may hold anything: the audit log says
     // whether this number was written
     if first.is_none()
         && (read.is_err() || !bytes.is_empty())
-        && let Some(entry) = audited(ws, &r.id)?
+        && let Some(entry) = looked()?
     {
         if !is_of(&entry, r) {
             return Err(format!("{REUSED}; nothing was written"));
@@ -148,7 +216,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
             return Ok(Start::Done(repeated(&answer, None)));
         }
         // an entry of another request: this number was forgotten and used again
-        if let Some(entry) = audited(ws, &r.id)?.filter(|e| is_of(e, r)) {
+        if let Some(entry) = looked()?.filter(|e| is_of(e, r)) {
             let answer = from_audit(&entry, &r.id);
             let _ = append(&mut file, &json!({"answer": answer}));
             return Ok(Start::Done(repeated(&answer, Some("the first answer was lost; this one is from the audit log"))));
@@ -162,6 +230,9 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
     if !unfinished {
         clear(&mut file).map_err(cannot)?;
         append(&mut file, &json!({"at": util::now_secs(), "tool": r.tool, "hash": r.hash, "date": date})).map_err(cannot)?;
+    }
+    if let Some(g) = accept::gate().filter(|_| !unfinished) {
+        g.may_repeat(false);
     }
     CURRENT.with(|c| *c.borrow_mut() = Some((r.id.clone(), r.hash.clone())));
     Ok(Start::Run(Ticket { file, id: r.id.clone(), date, unfinished }))
@@ -228,7 +299,7 @@ fn clear(f: &mut std::fs::File) -> std::io::Result<()> {
 fn append(f: &mut std::fs::File, v: &Value) -> std::io::Result<()> {
     f.seek(std::io::SeekFrom::End(0))?;
     f.write_all(format!("{v}\n").as_bytes())?;
-    f.sync_data()
+    crate::calllog::disk_sync(|| f.sync_data())
 }
 
 /// The audit entry is of this request. Entries of 0.2.1 and earlier have no
@@ -242,7 +313,7 @@ fn is_of(entry: &Value, r: &Request) -> bool {
 fn audited(ws: &Workspace, id: &str) -> Result<Option<Value>, String> {
     let cfg = ws.config()?;
     if !txn::leftovers(&ws.root).is_empty() {
-        let _lock = accept::writer(ws)?;
+        let _lock = accept::writer(ws, false)?;
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &crate::write::protected_paths(ws, &cfg))?;
     }
     let text = crate::audit::text(&txn::safe_path(&ws.root, &cfg.write.audit_log)?)?;

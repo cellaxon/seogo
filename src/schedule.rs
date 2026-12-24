@@ -92,6 +92,9 @@ fn state_path(root: &Path, create: bool) -> Result<std::path::PathBuf, String> {
     crate::txn::local_folder(root, &[], create).map(|d| d.join("schedule-state.json"))
 }
 
+/// How soon a commit is tried again that had to leave answered writes out.
+const AGAIN_SECS: i64 = 600;
+
 /// One scheduler tick: commit if due. Returns the result when a run happened.
 pub fn tick(ws: &Workspace, now_secs: i64) -> Option<Value> {
     tick_with(ws, now_secs, &HooksConfig::default())
@@ -105,20 +108,33 @@ pub fn tick_with(ws: &Workspace, now_secs: i64, hooks: &HooksConfig) -> Option<V
     let offset = sc.utc_offset_hours.unwrap_or(cfg.settings.utc_offset_hours);
     // a linked local state folder: no run (the commit would refuse it too)
     let sp = state_path(&ws.root, false).ok()?;
-    let last: Option<String> =
-        std::fs::read_to_string(&sp).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["last_day"].as_str().map(String::from));
-    let day = due(now_secs, offset, at, sc.window_minutes, last.as_deref())?;
+    let state: Value = std::fs::read_to_string(&sp).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let day = due(now_secs, offset, at, sc.window_minutes, state["last_day"].as_str())?;
+    let again = state["tried_day"] == day.as_str();
+    if again && state["tried_at"].as_i64().is_some_and(|t| now_secs < t + AGAIN_SECS) {
+        return None;
+    }
     let result = match crate::commit::commit(ws, false) {
         Ok(v) => v,
         Err(e) => json!({"ok": false, "error": e}),
     };
-    let _ = state_path(&ws.root, true).and_then(|sp| util::replace_file(&sp, json!({"last_day": day, "result": result}).to_string().as_bytes()));
+    // answered writes that could not be saved are in no commit: again soon,
+    // until the window is over. Any other failure is the result of the day
+    let state = if result["waiting_left"].is_null() {
+        json!({"last_day": day, "result": result})
+    } else {
+        json!({"last_day": state["last_day"], "tried_day": day, "tried_at": now_secs, "result": result})
+    };
+    let _ = state_path(&ws.root, true).and_then(|sp| util::replace_file(&sp, state.to_string().as_bytes()));
     let mut entry = json!({"time": util::now_rfc3339(), "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": {"ok": result["ok"], "commit": result["commit"], "files": result["files"], "skipped": result["skipped"], "error": result["error"]}});
     if result["index_from_head"].is_string() {
         entry["result"]["index_from_head"] = result["index_from_head"].clone();
     }
     let _ = crate::txn::append_audit(&ws.root, &cfg.write.audit_log, &entry);
-    spawn_hook(&ws.root, hooks.on_commit.clone(), "SEOGO_COMMIT_RESULT", result.to_string());
+    // one word about a failure that lasts
+    if !again || result["ok"] == true {
+        spawn_hook(&ws.root, hooks.on_commit.clone(), "SEOGO_COMMIT_RESULT", result.to_string());
+    }
     Some(result)
 }
 

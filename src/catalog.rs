@@ -8,6 +8,7 @@ use crate::filter::Filter;
 use crate::server::ResourceListReq;
 use crate::store::Workspace;
 use crate::util;
+use crate::waiting::Waiting;
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -74,6 +75,13 @@ pub(crate) fn inside(root: &Path, path: &str) -> Option<PathBuf> {
     joined(root, path).filter(|p| util::is_inside(root, p))
 }
 
+/// What an answered write that is not saved yet makes of this file: None when
+/// there is none, else whether the file is there after it.
+fn unsaved(ws: &Workspace, waiting: &Waiting, p: &Path) -> Option<bool> {
+    let name = crate::files::waits(waiting, &util::rel(&ws.root, p))?;
+    Some(ws.is_file(&name))
+}
+
 /// The path under the root, unless it is on a share and the root is not: a
 /// share is not asked whether it is the workspace, that alone would connect to it.
 fn joined(root: &Path, path: &str) -> Option<PathBuf> {
@@ -83,16 +91,16 @@ fn joined(root: &Path, path: &str) -> Option<PathBuf> {
     (!other).then_some(p)
 }
 
-/// Whether the workspace has the file of an entry on this PC. On a PC without
-/// the photos this is asked for every entry, so the cheap question comes first
-/// and a folder that is not here (`folders`) is asked for once.
-fn here(root: &Path, path: &str, folders: &mut HashMap<PathBuf, bool>) -> bool {
-    let Some(p) = joined(root, path) else { return false };
+/// Whether the workspace has the file of an entry on this PC, to be opened now.
+/// On a PC without the photos this is asked for every entry, so the cheap
+/// question comes first and a folder that is not here (`folders`) is asked for once.
+fn here(ws: &Workspace, waiting: &Waiting, path: &str, folders: &mut HashMap<PathBuf, bool>) -> bool {
+    let Some(p) = joined(&ws.root, path) else { return false };
     let Some(folder) = p.parent() else { return false };
     if !folders.contains_key(folder) {
         folders.insert(folder.to_path_buf(), folder.is_dir());
     }
-    folders[folder] && p.is_file() && util::is_inside(root, &p)
+    folders[folder] && p.is_file() && util::is_inside(&ws.root, &p) && unsaved(ws, waiting, &p) != Some(false)
 }
 
 /// The fields that an answer shows. A condition takes no other one: with it a
@@ -138,7 +146,7 @@ pub(crate) fn listed(ws: &Workspace, name: &str, keep: &[String]) -> Result<Vec<
         let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();
         format!("there is no catalog {name:?} in [[resources.catalogs]] (there are: {})", names.join(", "))
     })?;
-    let list = load(&ws.root, c)?;
+    let list = load(ws, &ws.unsaved(), c)?;
     let mut all = Vec::new();
     entries(&list, &c.items.split('.').collect::<Vec<_>>(), &Vec::new(), &mut all);
     if let Some(wrong) = mistakes(c, &all).into_iter().next().filter(|_| !all.iter().any(|e| field(e, &c.path).is_some())) {
@@ -160,10 +168,17 @@ pub(crate) fn about(c: &Catalog) -> Value {
     json!({"name": c.name, "where": open_fields(c), "call": "resource_list with kind = name"})
 }
 
-fn shown(c: &Catalog, root: &Path, e: &Entry) -> Value {
+fn shown(ws: &Workspace, c: &Catalog, waiting: &Waiting, e: &Entry) -> Value {
     let path = field(e, &c.path).map(util::value_str).unwrap_or_default();
-    let mut v = match inside(root, &path) {
-        Some(p) => json!({"absolute_path": util::display_path(&p).replace('\\', "/"), "exists": p.is_file()}),
+    let mut v = match inside(&ws.root, &path) {
+        Some(p) => {
+            let unsaved = unsaved(ws, waiting, &p);
+            let mut v = json!({"absolute_path": util::display_path(&p).replace('\\', "/"), "exists": unsaved.unwrap_or_else(|| p.is_file())});
+            if unsaved == Some(true) {
+                v["note"] = json!(crate::write::NOT_YET);
+            }
+            v
+        }
         None => json!({"exists": false, "note": "its path is outside the workspace"}),
     };
     for key in open_fields(c) {
@@ -217,7 +232,7 @@ fn registered(ws: &Workspace, rc: &ResourcesConfig, k: &ResourceKind, r: &Resour
         })
         .collect();
     let all = around.iter().zip(&nodes).map(|(a, n)| vec![a, &n.fields]).collect();
-    Ok(answer(ws, &c, &Value::Null, all, &filter, r, None))
+    Ok(answer((ws, &ws.unsaved()), &c, &Value::Null, all, &filter, r, None))
 }
 
 /// The entries that match, or a few of them at random.
@@ -231,12 +246,13 @@ fn list(ws: &Workspace, c: &Catalog, r: &ResourceListReq) -> Result<Value, Strin
             Some((key, s.graph.nodes[crate::bundle::resolve(&s.graph, id, &[])?].id.clone()))
         }
     };
-    let list = load(&ws.root, c)?;
+    let waiting = ws.unsaved();
+    let list = load(ws, &waiting, c)?;
     let mut all = Vec::new();
     entries(&list, &c.items.split('.').collect::<Vec<_>>(), &Vec::new(), &mut all);
     let wrong = mistakes(c, &all);
     all.retain(|e| field(e, &c.path).is_some() && owner.as_ref().is_none_or(|(key, id)| field(e, key).is_some_and(|v| util::value_str(v) == *id)));
-    Ok(answer(ws, c, &list, all, &filter, r, wrong.into_iter().next()))
+    Ok(answer((ws, &waiting), c, &list, all, &filter, r, wrong.into_iter().next()))
 }
 
 /// The values that entries have in the fields of a condition, the most frequent
@@ -261,7 +277,15 @@ fn values(c: &Catalog, all: &[Entry], filter: &Filter) -> Value {
 }
 
 /// The answer over a list. `wrong`: what does not fit in its settings.
-fn answer(ws: &Workspace, c: &Catalog, list: &Value, all: Vec<Entry>, filter: &Filter, r: &ResourceListReq, wrong: Option<String>) -> Value {
+fn answer(
+    (ws, waiting): (&Workspace, &Waiting),
+    c: &Catalog,
+    list: &Value,
+    all: Vec<Entry>,
+    filter: &Filter,
+    r: &ResourceListReq,
+    wrong: Option<String>,
+) -> Value {
     let (all, others): (Vec<Entry>, Vec<Entry>) = all.into_iter().partition(|e| filter.eval(&|k| value(c, list, e, k)));
     let mut v = json!({"matches": all.len()});
     if all.is_empty() {
@@ -284,10 +308,10 @@ fn answer(ws: &Workspace, c: &Catalog, list: &Value, all: Vec<Entry>, filter: &F
         None => {
             let from = r.offset.unwrap_or(0);
             let page = from..from.saturating_add(r.limit.unwrap_or(crate::server::RESOURCES));
-            all.iter().enumerate().map(|(i, e)| if page.contains(&i) { shown(c, &ws.root, e) } else { Value::Null }).collect()
+            all.iter().enumerate().map(|(i, e)| if page.contains(&i) { shown(ws, c, waiting, e) } else { Value::Null }).collect()
         }
         Some(n) => {
-            let picked = pick(ws, c, &all, n);
+            let picked = pick(ws, c, waiting, &all, n);
             if picked.is_empty() && !all.is_empty() {
                 v["note"] = json!("none of the files that match is on this PC");
             } else if picked.len() < n && !all.is_empty() {
@@ -296,20 +320,30 @@ fn answer(ws: &Workspace, c: &Catalog, list: &Value, all: Vec<Entry>, filter: &F
             // they are opened next, from a disk that may need a while for each
             let files: Vec<PathBuf> = picked.iter().filter_map(|e| field(e, &c.path)).map(|p| ws.root.join(util::value_str(p))).collect();
             std::thread::spawn(move || read_ahead(&files));
-            picked.iter().map(|e| shown(c, &ws.root, e)).collect()
+            picked.iter().map(|e| shown(ws, c, waiting, e)).collect()
         }
     };
     v
 }
 
-/// The list as it is now.
-fn load(root: &Path, c: &Catalog) -> Result<Value, String> {
-    let path = crate::txn::safe_path(root, &c.file)?;
-    let size = std::fs::metadata(&path).map_err(|e| format!("catalog {}: {} cannot be read: {e}", c.name, c.file))?.len();
+/// The list as it is now, with an answered write that is not saved yet.
+fn load(ws: &Workspace, waiting: &Waiting, c: &Catalog) -> Result<Value, String> {
+    let path = crate::txn::safe_path(&ws.root, &c.file)?;
+    let failed = |e: &dyn std::fmt::Display| format!("catalog {}: {} cannot be read: {e}", c.name, c.file);
+    if let Some(name) = crate::files::waits(waiting, &c.file) {
+        let bytes = ws.read_file(&name).map_err(|e| failed(&e))?.ok_or_else(|| failed(&"it was removed"))?;
+        let text = String::from_utf8(bytes).map_err(|e| failed(&e))?;
+        return parsed(c, &text);
+    }
+    let size = std::fs::metadata(&path).map_err(|e| failed(&e))?.len();
     if size > MAX_LIST {
         return Err(format!("catalog {}: {} is over {} MiB", c.name, c.file, MAX_LIST >> 20));
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("catalog {}: {} cannot be read: {e}", c.name, c.file))?;
+    let text = std::fs::read_to_string(&path).map_err(|e| failed(&e))?;
+    parsed(c, &text)
+}
+
+fn parsed(c: &Catalog, text: &str) -> Result<Value, String> {
     serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("catalog {}: {}: {e}", c.name, c.file))
 }
 
@@ -328,8 +362,9 @@ fn mistakes(c: &Catalog, all: &[Entry]) -> Vec<String> {
 }
 
 /// Catalogs that cannot give what their settings say: for `seogo check`.
-pub(crate) fn problems(root: &Path, r: &crate::config::ResourcesConfig) -> Vec<String> {
-    let of = |c: &Catalog| match load(root, c) {
+pub(crate) fn problems(ws: &Workspace, r: &crate::config::ResourcesConfig) -> Vec<String> {
+    let waiting = ws.unsaved();
+    let of = |c: &Catalog| match load(ws, &waiting, c) {
         Err(e) => vec![e],
         Ok(list) => {
             let mut all = Vec::new();
@@ -343,7 +378,7 @@ pub(crate) fn problems(root: &Path, r: &crate::config::ResourcesConfig) -> Vec<S
 /// `n` entries whose files are here. The owners are shuffled first and take
 /// turns, so one with many files does not come more often. What was picked
 /// lately comes only when nothing else is left, the oldest first.
-fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, all: &'b [Entry<'a>], n: usize) -> Vec<&'b Entry<'a>> {
+fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, waiting: &Waiting, all: &'b [Entry<'a>], n: usize) -> Vec<&'b Entry<'a>> {
     static LAST: Mutex<Option<Picks>> = Mutex::new(None);
     let path = |e: &Entry| field(e, &c.path).map(util::value_str).unwrap_or_default();
     // held to the end, so two calls at the same time do not pick the same
@@ -368,7 +403,7 @@ fn pick<'a, 'b>(ws: &Workspace, c: &Catalog, all: &'b [Entry<'a>], n: usize) -> 
     crate::util::shuffle(&mut owners);
     owners.iter_mut().for_each(|(_, files)| crate::util::shuffle(files));
     let mut folders = HashMap::new();
-    let mut here = |e: &&Entry| here(&ws.root, &path(e), &mut folders);
+    let mut here = |e: &&Entry| here(ws, waiting, &path(e), &mut folders);
     let mut out: Vec<&Entry> = Vec::new();
     while out.len() < n && !owners.is_empty() {
         owners.retain_mut(|(_, files)| {

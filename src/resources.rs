@@ -9,7 +9,7 @@
 use crate::config::{Config, ResourceKind, ResourcesConfig};
 use crate::graph::Node;
 use crate::store::{Snapshot, Workspace};
-use crate::txn::{self, Plan};
+use crate::txn;
 use crate::util::{self, nfc};
 use crate::write::{self, Opts};
 use crate::{accept, bundle, catalog};
@@ -503,9 +503,12 @@ fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
 }
 
 /// Why this file may not be registered, or where it is.
-fn allowed(ws: &Workspace, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
+fn allowed(ws: &Workspace, waiting: &crate::waiting::Waiting, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
     if txn::protected(rel, protected).is_some() {
         return Err("in a protected path".into());
+    }
+    if crate::files::waits(waiting, rel).is_some() {
+        return Err("changed by an answered write that is not in the file yet; call workspace_flush, then again".into());
     }
     let p = txn::safe_path(&ws.root, rel).map_err(|_| "a path that is not allowed (a link, or a name other systems cannot have)")?;
     if write::protected_on_disk(ws, &p, protected).is_some() { Err("in a protected path".into()) } else { Ok(p) }
@@ -522,6 +525,7 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
         let (rc, kind) = kind_of(cfg, m.kind)?;
         check_fields(kind, m.fields)?;
         let protected = write::protected_paths(ws, cfg);
+        let waiting = ws.unsaved();
         let known = known(&s, rc);
         let mut seen = HashSet::new();
         let mut found = find(ws, &s, kind, m, &protected, &mut skipped)?;
@@ -573,7 +577,7 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
                     std::thread::sleep(Duration::from_millis(ms));
                 }
             }
-            match allowed(ws, &file.rel, &protected).map_err(Cow::into_owned).and_then(|p| before.map_or_else(|| read(&p, rc.max_bytes), Ok)) {
+            match allowed(ws, &waiting, &file.rel, &protected).map_err(Cow::into_owned).and_then(|p| before.map_or_else(|| read(&p, rc.max_bytes), Ok)) {
                 Ok((hash, ..)) if !hashes.insert((file.owner.clone(), hash.clone())) => skipped.add(SAME, &file.rel),
                 Ok((hash, bytes, changed)) => out.push(Read { file, hash, bytes, changed }),
                 // the same reason for all of them
@@ -582,7 +586,7 @@ pub fn register_many(ws: &Workspace, m: &Many, o: &Opts, most: Duration) -> Resu
         }
         Ok((out, left))
     })?;
-    let mut v = accept::op(ws, || write_many(ws, m, &read, left, skipped.clone(), o))?;
+    let mut v = accept::op_on_all(ws, || write_many(ws, m, &read, left, skipped.clone(), o))?;
     let files: Vec<&str> = read.iter().map(|r| r.file.rel.as_str()).collect();
     if let Some(note) = crate::ingit::note(ws, m.kind, &files) {
         v["git"] = json!(note);
@@ -637,30 +641,34 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
             first.push(rel);
         }
     }
-    let (n, total) = (ids.len(), bytes);
-    let mut v = if n == 0 {
-        json!({"ok": true, "changed": [], "note": "nothing to register"})
-    } else {
-        let mut plan = Plan::default();
-        plan.append_timed_lines(&ws.root, &rc.registry, &lines, &same.join("\n"))?;
-        write::finish(ws, cfg, plan, o, "resource_register", ids, None)?
-    };
-    let written = v["ok"] == true;
-    v[if written { "registered" } else { "would_register" }] = json!(n);
+    let n = ids.len();
+    let mut says = json!({"registered": n, "first": first, "left": left});
     if n > 0 {
-        v["size"] = json!(util::size_text(total));
+        says["size"] = json!(util::size_text(bytes));
     }
-    v["first"] = json!(first);
-    v["left"] = json!(left);
     if left > 0 {
-        v["next"] = json!(if written {
-            "the same call again goes on with those that are left"
-        } else {
-            "this is the first part; after it the same call goes on with those that are left"
-        });
+        says["next"] = json!("the same call again goes on with those that are left");
     }
     if !skipped.0.is_empty() {
-        v["skipped"] = skipped.json();
+        says["skipped"] = skipped.json();
+    }
+    let says = says.as_object().expect("an object").clone();
+    if n == 0 {
+        let mut v = json!({"ok": true, "changed": [], "note": "nothing to register"});
+        v.as_object_mut().expect("an object").extend(says);
+        return Ok(v);
+    }
+    let mut plan = write::records_plan();
+    write::add_timed_events(ws, &mut plan, &rc.registry, &lines, &same.join("\n"))?;
+    // in the answer from the beginning: a request that is repeated gets the same
+    plan.says.extend(says);
+    let mut v = write::finish(ws, cfg, plan, o, "resource_register", ids, None)?;
+    if v["ok"] != true {
+        v["would_register"] = v["registered"].take();
+        v.as_object_mut().expect("an answer").remove("registered");
+        if left > 0 {
+            v["next"] = json!("this is the first part; after it the same call goes on with those that are left");
+        }
     }
     Ok(v)
 }

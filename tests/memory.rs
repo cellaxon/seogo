@@ -50,6 +50,23 @@ fn suite(kind: &str) {
     assert_eq!(s.search("short answers", None, false).unwrap().len(), 1);
     assert_eq!(s.search("short answers", None, true).unwrap().len(), 2);
     assert_eq!(s.search("tea", Some("p2"), false).unwrap().len(), 1);
+    // nothing holds the words as written: similar entries, with the same filters
+    let similar = |q: &str, owner, all| {
+        let (v, similar) = s.search_or_similar(q, owner, all).unwrap();
+        (v.into_iter().map(|m| m.text).collect::<Vec<_>>(), similar)
+    };
+    let (now, before) = ("Prefers very short answers.".to_string(), "Prefers short answers.".to_string());
+    assert_eq!(similar("short answers", None, true), (vec![before.clone(), now.clone()], false));
+    assert_eq!(similar("long answers", None, false), (vec![], false), "one word of two is not enough");
+    assert_eq!(similar("shortanswers", None, false), (vec![now.clone()], true), "an archived entry stays out");
+    assert_eq!(similar("shortanswers", None, true), (vec![before, now], true));
+    assert_eq!(similar("shortanswers", Some("p2"), true), (vec![], false), "another owner");
+    assert_eq!(similar("Likes, tea!", None, false), (vec!["Likes tea".into()], true));
+    assert_eq!(similar("likes \u{6771}\u{4eac}", None, false), (vec![], false), "a word of another script counts");
+    assert_eq!(similar("?!", None, false), (vec![], false));
+    assert_eq!(similar(&"tea? ".repeat(51), None, false), (vec![], false), "a pasted text is no question");
+    assert!(s.search("shortanswers", None, false).unwrap().is_empty(), "the exact search stays exact");
+    assert!(s.search_or_similar(" ", None, false).is_err());
     // conflict: an entry that is not the one that was read is refused
     let cur = s.backend.get(&new.id).unwrap().unwrap();
     let mut x = cur.clone();
@@ -602,4 +619,95 @@ fn a_listing_error_in_the_only_walk_is_reported() {
     assert!(e.contains("could not be read"), "{e}");
     let dst = memory::open("sqlite", &memory::parse_spec(&spec("sqlite", d2.path())).unwrap().1).unwrap();
     assert!(dst.all().unwrap().is_empty());
+}
+
+/// The entries of one owner are kept between writes, and an outside change to
+/// a file is still seen.
+#[test]
+fn entries_of_an_owner_follow_their_files() {
+    let d = tempfile::tempdir().unwrap();
+    let svc = MemoryService::new(memory::open("markdown", d.path()).unwrap(), &cfg(false), 0, false).unwrap();
+    let texts = || {
+        let mut v: Vec<String> = svc.backend.of_owner("0001").unwrap().into_iter().map(|m| m.text).collect();
+        v.sort();
+        v
+    };
+    let hour = std::time::Duration::from_secs(3600);
+    let age =
+        |p: &std::path::Path, n: u32| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::now() - hour * n).unwrap();
+    let mut files = Vec::new();
+    for t in ["one", "two"] {
+        let m = svc.add("0001", t, &[], Some("2026-01-05"), "t").unwrap();
+        files.push(d.path().join("0001").join(format!("{}.md", m.id)));
+        age(&files[files.len() - 1], 3);
+    }
+    assert_eq!(texts(), ["one", "two"]);
+    assert_eq!(texts(), ["one", "two"]);
+    let edit = |p: &std::path::Path, a: &str, b: &str| std::fs::write(p, std::fs::read_to_string(p).unwrap().replace(a, b)).unwrap();
+    edit(&files[0], "\none\n", "\nsix\n");
+    assert_eq!(texts(), ["six", "two"], "a new time");
+    edit(&files[0], "\nsix\n", "\nten\n");
+    assert_eq!(texts(), ["ten", "two"], "changed again at once");
+    edit(&files[1], "\ntwo\n", "\nthree\n");
+    age(&files[1], 3);
+    assert_eq!(texts(), ["ten", "three"], "a new size with the same time");
+    std::fs::remove_file(&files[1]).unwrap();
+    assert_eq!(texts(), ["ten"]);
+}
+
+/// A load reads every entry; the first write to an owner after it, and the next
+/// load, read only what changed since.
+#[test]
+fn a_load_remembers_the_entries_it_read() {
+    let d = tempfile::tempdir().unwrap();
+    let store = || memory::open("markdown", d.path()).unwrap();
+    let svc = MemoryService::new(store(), &cfg(false), 0, false).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    let files: Vec<_> = ["one", "two"]
+        .map(|t| {
+            let m = svc.add("0001", t, &[], Some("2026-01-05"), "t").unwrap();
+            let p = d.path().join("0001").join(format!("{}.md", m.id));
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(old).unwrap();
+            p
+        })
+        .into();
+    let texts = |mut v: Vec<memory::MemoryItem>| {
+        v.sort_by(|a, b| a.text.cmp(&b.text));
+        v.into_iter().map(|m| m.text).collect::<Vec<_>>()
+    };
+    let s = store();
+    assert_eq!(texts(s.all().unwrap()), ["one", "two"]);
+    // the same time and size: nobody can tell, and it is not read
+    let swap = |p: &std::path::Path, a: &str, b: &str| std::fs::write(p, std::fs::read_to_string(p).unwrap().replace(a, b)).unwrap();
+    swap(&files[0], "\none\n", "\nsix\n");
+    std::fs::File::options().write(true).open(&files[0]).unwrap().set_modified(old).unwrap();
+    assert_eq!(texts(s.of_owner("0001").unwrap()), ["one", "two"]);
+    assert_eq!(texts(s.all().unwrap()), ["one", "two"]);
+    swap(&files[1], "\ntwo\n", "\nten\n");
+    assert_eq!(texts(s.all().unwrap()), ["one", "ten"]);
+    std::fs::remove_file(&files[0]).unwrap();
+    assert_eq!(texts(s.all().unwrap()), ["ten"]);
+    assert_eq!(texts(store().all().unwrap()), ["ten"]);
+}
+
+/// Two changes within the same tick of the clock leave the same time and size:
+/// what changed a moment ago is read again, and is not kept.
+#[test]
+fn a_file_that_has_just_changed_is_read_again() {
+    let d = tempfile::tempdir().unwrap();
+    let s = svc("markdown", d.path(), false);
+    let m = s.add("p1", "first", &[], None, "test").unwrap();
+    let path = d.path().join("m/p1").join(format!("{}.md", m.id));
+    let texts = |s: &MemoryService| -> Vec<String> {
+        let mut t: Vec<String> = s.list(Some("p1"), &ListFilter::default()).unwrap().into_iter().map(|m| m.text).collect();
+        t.extend(s.backend.all().unwrap().into_iter().map(|m| m.text));
+        t
+    };
+    let before = std::fs::read_to_string(&path).unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(texts(&s), ["first", "first"]);
+    // same length, same time
+    std::fs::write(&path, before.replace("first", "other")).unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    assert_eq!(texts(&s), ["other", "other"]);
 }

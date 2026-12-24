@@ -878,7 +878,7 @@ owner_fields = ["name", "team"]
 | `pages` | glob or list | required | Wiki pages. |
 | `page_dir` | string | none | Folder for new pages (`<slug>.md`). None: pages cannot be created. |
 | `raw_dir` | string | none | Folder for ingested raw sources. None: ingest is disabled. |
-| `index` | string | none | Generated index page. |
+| `index` | string | none | Generated index page. A file there that seogo did not make stays as it is, and `seogo check` says so. |
 | `log` | string | none | Append-only log page. seogo adds a line per write: `- 2026-01-02 08:19 update [Title](path) (who)`. It is for people, and its form can change: programs read the audit log. After a `seogo sync` the lines need not be in order of time. |
 | `read_only` | bool | `true` | Wiki writes need `false` here and `[write] enabled = true`. |
 | `stale_days` | integer | `365` | Pages older than this (frontmatter `updated`, else file time) are reported as stale. |
@@ -976,6 +976,9 @@ Never read or shown, whatever the settings say, because of their name (upper and
 - key files: `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.p8`, `*.ppk`, `*.jks`, `*.keystore`, `*.kdbx`, `*.asc`, `id_rsa*` and the like;
 - files with `token`, `credential`, `secret`, `password` or `service-account` anywhere in their name, unless they are
   documents (`.md`, `.rst`, `.adoc`, `.html`). This also closes a harmless `tokenizer.json`; give it another name to open it.
+
+Where writes are [answered first](write-guarantees.md#writes-that-are-answered-first), a file is shown with those that are not
+in it yet and has `unsaved: true`.
 
 A name is no proof: a key in a file with another name is open, so do not open a folder that holds keys. Texts over
 16 MiB are not read. One answer holds at most 1 MiB, also with `max_bytes: 0`; the rest comes with `next`.
@@ -1137,6 +1140,7 @@ empty config; an invalid one is a `check` error.
 | `mirror` | table | none | Mirror folder (below). |
 | `idle` | table | none | Background work and the file watcher of a server (below). |
 | `requests` | table | none | Request numbers (below). |
+| `accept` | table | none | Whether the HTTP server answers writes before they are in the files (below). |
 
 `[hooks]` (argv lists, run in the workspace folder, in the background):
 
@@ -1144,6 +1148,7 @@ empty config; an invalid one is a `check` error.
 |---|---|---|---|
 | `on_commit` | array of strings | `[]` | After a scheduled commit; the result JSON is in `SEOGO_COMMIT_RESULT`. |
 | `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. Also for writes that `seogo call` and `seogo memory add` hand to the server; without a server, or with `--direct`, they run no hooks. |
+| `on_conflict` | array of strings | `[]` | When an [answered write](write-guarantees.md#writes-that-are-answered-first) was kept aside because someone else changed the same lines; a summary JSON (`op`, `tool`, `room`, `actor`, `at`, `files`) is in `SEOGO_CONFLICT`. An older seogo refuses a local config that has it. |
 
 `[mirror]`:
 
@@ -1165,6 +1170,16 @@ empty config; an invalid one is a `check` error.
 | key | type | default | meaning |
 |---|---|---|---|
 | `keep_days` | integer | `7` | Days a `request_id` is remembered on this PC (see [write-guarantees.md](write-guarantees.md#one-write-per-request-number)). |
+
+`[accept]` (see [write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). A seogo older than this setting refuses a
+local config that has it: before [going back](compatibility.md#going-back-from-040-to-031) run `seogo flush --stop`, settle the conflicts and remove the table.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `mode` | string | `"sync"` | `sync`: the answer comes when the files are written. `async`: the HTTP server may answer when the write is in the accept log, and put it into the files later. |
+| `dir` | string | the state folder | Folder of the accept log: an absolute path outside the workspace, on a fast disk (`seogo doctor` measures it). Variables are expanded. A new folder is used once nothing waits in the old one. |
+| `quiet_minutes` | integer | `10` | Save after this many minutes without a call. |
+| `max_delay_minutes` | integer | `30` | Save at the latest this many minutes after the oldest waiting write, even when calls keep coming. |
 
 ---
 
@@ -1204,6 +1219,11 @@ Now:
   call log), waits for them at most 5 s and repeats the lookup. If they still wait after that, the
   `not_found` error carries `snapshot_stale`, `pending_changes` and `snapshot_loaded_at`, and its
   hint says to retry. Other reads never wait.
+- **Only what was reported is checked.** An apply looks at the reported paths and takes everything
+  else from the last reload. A report about a folder, or about something that is gone, counts for
+  everything below it. When a report cannot be matched with what was read (a folder reached through
+  a link, a short 8.3 name), and after a changed config or a write that failed midway, the apply
+  checks every source. The call log says which it was (`checked`: `paths` or `all`).
 - **A reload reads only changed files.** The texts of the source files stay in memory; a file is
   read again when its mtime or size changed (or it changed in the last 2 s). `max_delay_ms`
   bounds when a reload starts, not how long it takes.
@@ -1220,14 +1240,15 @@ Now:
   reload when one is needed.
 - **Safety nets.** An overflowing event queue, a watch error, a watched folder that is removed or
   replaced, or a config change that moves source folders leads to a full check and a new watch.
-  Every `full_check_minutes` while idle a full check runs anyway. Where no watch can be set up
+  Every `full_check_minutes` a full check runs anyway: while idle, or as the next apply when
+  changes keep coming. Where no watch can be set up
   (some network drives) the server falls back to checking every source on every call, and tries
   to watch again every `full_check_minutes`.
-- Limits: a change the operating system does not report at all (some network file systems) is
-  seen by the periodic full check at the latest. The CLI (`seogo get`, `seogo query`, and `seogo call`
+- Limits: a change the operating system does not report (some network file systems, the target of
+  a link inside a source folder) is seen by the periodic full check at the latest. The CLI (`seogo get`, `seogo query`, and `seogo call`
   without a server) has no watcher: it checks the files on every run, as before.
 - The call log records every apply (`"event": "apply"`, reason `idle`, `max_delay`, `lookup` or
-  `periodic`, the number of changes, whether it reloaded, `files_read`, and its steps), and the
+  `periodic`, the number of changes, whether it reloaded, `checked`, `paths_looked_at`, `files_read`, and its steps), and the
   `pending_changes` of every call answered while changes waited. `GET /health/<token>` and
   `seogo doctor` show the watcher: watching or checking every call (and why), changes waiting,
   the last apply, overflows and errors. `seogo doctor` warns when a reload took 30 s or more,
@@ -1332,7 +1353,7 @@ clone.
   milliseconds and count per named step inside the server (`wait.thread`,
   `snapshot.signature`, the change check before every call; `snapshot.wait`, waiting for
   another call's reload; `write.lock`, `write.check` (the check before a write),
-  `snapshot.in_memory`, `write.catch_up`, `publish.wait` and `write.files` in a write;
+  `snapshot.in_memory`, `write.catch_up`, `publish.wait`, `write.files` and `disk.sync` (flushing files to disk) in a write;
   `snapshot.reload`, `load.memory`, `load.graph`, `graph.sources`,
   `graph.relations`, `bundle.render`, `check.*` for each part of `workspace_check`, including its git
   questions). A call still running after 10 s also writes an `"event": "running"` line, so a
@@ -1365,6 +1386,7 @@ clone.
 | `SEOGO_LOG` | server, `seogo call` | `off` turns the call log off. |
 | `SEOGO_PRIORITY` | server (Windows) | `inherit`: keep the CPU, disk and memory priority the server was started with instead of raising a low one to normal. |
 | `SEOGO_WATCH` | server | `off`: no file watcher; check every source on every call (`[idle] watch = false`). |
+| `SEOGO_ACCEPT_MODE`, `SEOGO_ACCEPT_QUIET_MS`, `SEOGO_ACCEPT_MAX_DELAY_MS` | server | Override `[accept] mode`, `quiet_minutes` and `max_delay_minutes` (in milliseconds). For tests. |
 | `SEOGO_IDLE_QUIET_MS`, `SEOGO_IDLE_MAX_DELAY_MS` | server | Override `[idle] quiet_ms` and `max_delay_ms`. |
 | `APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `HOME`, `XDG_CONFIG_HOME` | path expansion | `%VAR%` and `$VAR` in token files, the room token file, `import_roots`, the mirror path and client paths are replaced by these; `~/` is the home folder. Without `APPDATA`/`LOCALAPPDATA` they fall back to `$XDG_CONFIG_HOME`, else `$HOME/.config`; without `USERPROFILE`, to `$HOME`. |
 | `SEOGO_TEST_PANIC_TOOL` | server | Test suite only. |

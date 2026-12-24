@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 mod build;
 mod publish;
 
+use build::Last;
 use publish::Own;
 pub use publish::fresh;
 pub(crate) use publish::{Prepared, Written};
@@ -31,6 +32,16 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// What [`Workspace::save_waiting_writes`] did not save.
+#[derive(Default)]
+pub struct Flushed {
+    /// About writes that are not in the files.
+    pub notes: Vec<String>,
+    /// The report of a flush that did not save everything: the files are not
+    /// complete, so nothing is pulled or pushed.
+    pub left: Option<serde_json::Value>,
+}
+
 type Cached<K, V> = Mutex<Option<(K, V)>>;
 
 pub struct Workspace {
@@ -45,7 +56,28 @@ pub struct Workspace {
     reload: Mutex<()>,
     /// What the last reload read.
     inputs: Mutex<Arc<Inputs>>,
+    /// What the last good reload gave, for one that looks only at the paths
+    /// that changed since. None: the next one checks everything.
+    last: Mutex<Option<Last>>,
     own: Mutex<Own>,
+    /// Files this process wrote since the last check, by relative path; the
+    /// memory folder for memory entries, "" for nobody knows which.
+    wrote: Mutex<std::collections::BTreeSet<String>>,
+    /// Paths the last check looked at on disk.
+    looked: std::sync::atomic::AtomicUsize,
+    /// Writes that are answered but not in the files yet. Whatever looks at a
+    /// file they change goes through [`Workspace::read_file`] or a load.
+    waiting: crate::waiting::Shared,
+    /// The layer was read from the log of another process.
+    borrowed: std::sync::atomic::AtomicBool,
+    /// How often this process has that log itself now: then the layer is not read
+    /// from it, also not by a thread that began to before.
+    own_log: std::sync::atomic::AtomicUsize,
+    /// Why this server cannot take in writes yet, while it goes on trying.
+    starts_later: Mutex<Option<String>>,
+    /// Who takes in writes and saves them later, when this process does
+    /// ([`crate::saver`]).
+    saver: std::sync::OnceLock<Arc<crate::saver::Saver>>,
     /// Held while a new snapshot is put in place, by a reload or a write.
     /// Nobody waits for the files of the whole workspace while holding it.
     publish: Mutex<()>,
@@ -80,7 +112,15 @@ impl Workspace {
             hold_memory: false,
             reload: Mutex::new(()),
             inputs: Default::default(),
+            last: Default::default(),
             own: Default::default(),
+            wrote: Default::default(),
+            looked: Default::default(),
+            waiting: Default::default(),
+            borrowed: Default::default(),
+            own_log: Default::default(),
+            starts_later: Default::default(),
+            saver: Default::default(),
             publish: Mutex::new(()),
             self_dirty: std::sync::atomic::AtomicBool::new(false),
             audit_seen: Default::default(),
@@ -132,6 +172,7 @@ impl Workspace {
 
     /// Memory service for the configured store (None when not configured).
     pub fn memory(&self) -> Result<Option<Arc<MemoryService>>, String> {
+        self.look_at_log();
         let cfg = self.config()?;
         let Some(m) = &cfg.memory else { return Ok(None) };
         // workspace-relative, no `..`, no symlinks on the way
@@ -170,25 +211,47 @@ impl Workspace {
             let backend = memory::export::Exported::open(backend, &path, owner_type, fresh)?;
             MemoryService::with_presence(Box::new(backend), m, cfg.settings.utc_offset_hours, presence)
         } else {
-            let backend = memory::open_typed(&m.backend, &path, &m.active_heading, &m.archived_heading, owner_type)?;
-            MemoryService::new(backend, m, cfg.settings.utc_offset_hours, self.hold_memory)?
+            memory::parse_spec(&format!("{}:{}", m.backend, path.display()))?;
+            let store = memory::markdown::MarkdownStore::open_typed(&path, &m.active_heading, &m.archived_heading, owner_type)?;
+            MemoryService::new(Box::new(store.over(&self.root, self.waiting.clone())), m, cfg.settings.utc_offset_hours, self.hold_memory)?
         };
         let svc = Arc::new(svc);
         *slot = Some((key, svc.clone()));
         Ok(Some(svc))
     }
 
+    /// Become the writer for a command, after every answered write is saved.
+    pub fn write_lock(&self) -> Result<crate::writer::Held, String> {
+        crate::accept::settled(self, crate::saver::PATIENCE).map_err(|e| format!("{e}; nothing was written"))?;
+        crate::txn::write_lock(&self.root)
+    }
+
     /// Save every accepted write that is still waiting, before the workspace's
     /// files are committed. This is the one place that knows where writes
-    /// can wait: the queue in `.seogo/local/pending/` and what a store of
+    /// can wait: the accept log ([`crate::saver`], also of another process), the
+    /// queue in `.seogo/local/pending/` and what a store of
     /// this process holds in memory. (What *other* processes hold for a store
-    /// is read by [`memory::Backend::accepted`].) A Markdown store writes
-    /// straight away, so nothing happens for it. Returns notes about writes
-    /// that still wait.
-    pub fn save_waiting_writes(&self) -> Result<Vec<String>, String> {
+    /// is read by [`memory::Backend::accepted`].)
+    pub fn save_waiting_writes(&self) -> Result<Flushed, String> {
+        let mut out = Flushed::default();
+        match crate::saver::settle(self, crate::saver::PATIENCE) {
+            Ok(None) => {}
+            Ok(Some(r)) => {
+                if let Some(n) = r["set_aside"].as_u64() {
+                    out.notes.push(format!("{n} answered write(s) met a change of someone else and are kept in .seogo/local/conflicts/, not in the files"));
+                }
+                out.left = crate::saver::holds_back_push(&r).then_some(r);
+            }
+            Err(e) => out.left = Some(serde_json::json!({"ok": false, "error": e})),
+        }
+        out.notes.extend(crate::saver::damaged_note(&self.root));
+        self.save_waiting_memory(&mut out.notes)?;
+        Ok(out)
+    }
+
+    fn save_waiting_memory(&self, notes: &mut Vec<String>) -> Result<(), String> {
         let cfg = self.config()?;
-        let Some(m) = cfg.memory.as_ref().filter(|m| m.backend == "sqlite") else { return Ok(Vec::new()) };
-        let mut notes = Vec::new();
+        let Some(m) = cfg.memory.as_ref().filter(|m| m.backend == "sqlite") else { return Ok(()) };
         if !m.read_only && !crate::pending::files(&self.root).is_empty() {
             let r = crate::pending::apply(self);
             let left = r["left"].as_u64().unwrap_or(0);
@@ -199,7 +262,7 @@ impl Workspace {
         if let Some(svc) = self.memory()? {
             svc.backend.flush()?;
         }
-        Ok(notes)
+        Ok(())
     }
 
     /// Server shutdown: write memory changes a server holds in memory to the
@@ -261,6 +324,29 @@ impl Workspace {
         self.scheduler.set(s).is_ok()
     }
 
+    /// Who saves accepted writes in this process, if it accepts any.
+    pub fn saver(&self) -> Option<&Arc<crate::saver::Saver>> {
+        self.saver.get()
+    }
+
+    pub(crate) fn set_saver(&self, s: Arc<crate::saver::Saver>) -> bool {
+        self.saver.set(s).is_ok()
+    }
+
+    pub(crate) fn starts_later(&self) -> Option<String> {
+        self.starts_later.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub(crate) fn set_starts_later(&self, why: Option<String>) {
+        *self.starts_later.lock().unwrap_or_else(|e| e.into_inner()) = why;
+    }
+
+    /// Another reason, unless it was told to stop trying.
+    pub(crate) fn still_starts_later(&self, why: String) {
+        let mut now = self.starts_later.lock().unwrap_or_else(|e| e.into_inner());
+        *now = now.take().map(|_| why);
+    }
+
     /// The watcher, when this workspace has one.
     pub fn watcher(&self) -> Option<&Arc<crate::watch::Watch>> {
         self.watch.get()
@@ -268,6 +354,11 @@ impl Workspace {
 
     pub(crate) fn set_watcher(&self, w: Arc<crate::watch::Watch>) -> bool {
         self.watch.set(w).is_ok()
+    }
+
+    /// Paths whose time and size the last check asked the disk for.
+    pub fn paths_looked_at(&self) -> usize {
+        self.looked.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Files the last reload read from disk (the others had not changed).

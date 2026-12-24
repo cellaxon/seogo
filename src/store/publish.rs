@@ -1,13 +1,22 @@
 //! The snapshot the workspace shows: reads get it, reloads and this process's
 //! own writes replace it.
 
-use super::{Snapshot, Workspace, lock};
+use super::{Last, Snapshot, Workspace, lock};
+use crate::accept_log::{Accept, FileOp};
 use crate::config::Config;
 use crate::inputs::{self, Changes};
 use crate::memory::MemoryItem;
+use crate::touched::{Touched, Watched};
+use crate::waiting::Waiting;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, TryLockError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// What a watcher saw since the last check: the paths, the folders it watches,
+/// and room to say that everything was checked all the same.
+type Seen<'a> = (&'a BTreeSet<PathBuf>, &'a [(PathBuf, bool)], &'a mut bool);
 
 /// One write of this process: what the files hold now.
 #[derive(Default)]
@@ -15,6 +24,9 @@ pub(crate) struct Written {
     /// (workspace-relative path, content; None = removed)
     pub files: Vec<(String, Option<Vec<u8>>)>,
     pub memories: Vec<MemoryItem>,
+    /// Paths an accepted write changes; their content is what
+    /// [`Workspace::read_file`] says when the snapshot is built.
+    pub accepted: Vec<String>,
 }
 
 /// This process's writes that a snapshot may not have yet.
@@ -75,6 +87,7 @@ impl Workspace {
         if let Some(s) = crate::accept::base() {
             return Ok(s);
         }
+        self.show_accepted();
         if !FRESH.with(|f| f.get())
             && self.watch.get().is_some_and(|w| w.active())
             && let Some((_, r)) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
@@ -89,7 +102,21 @@ impl Workspace {
     /// reads do not wait for it.
     pub fn refresh(&self) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
         let _one = crate::calllog::phase("snapshot.wait", || lock(&self.reload));
-        self.refresh_locked()
+        self.refresh_locked(None)
+    }
+
+    /// [`Workspace::refresh`] when a watcher saw every change since the last
+    /// one: `paths` in the folders `roots`. Only those are looked at. In doubt
+    /// it checks everything, and says so in `all`.
+    pub(crate) fn refresh_paths(
+        &self,
+        paths: &BTreeSet<PathBuf>,
+        roots: &[(PathBuf, bool)],
+        all: &mut bool,
+    ) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+        let _one = crate::calllog::phase("snapshot.wait", || lock(&self.reload));
+        *all = true;
+        self.refresh_locked(Some((paths, roots, all)))
     }
 
     /// [`Workspace::refresh`] for a write: None when another reload runs or
@@ -101,12 +128,46 @@ impl Workspace {
             Err(TryLockError::WouldBlock) => return None,
         };
         inputs::until(Some(until), || {
-            let r = self.refresh_locked();
+            let r = self.refresh_locked(None);
             if inputs::expired() { None } else { Some(r.and_then(|(r, _)| r)) }
         })
     }
 
-    fn refresh_locked(&self) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+    fn refresh_locked(&self, seen: Option<Seen>) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
+        let before = self.saver().and_then(|_| self.loaded());
+        // the check and the reload look at each file once
+        let (r, looked) = inputs::look_once(|| self.refresh_looking(seen));
+        self.looked.store(looked, Ordering::SeqCst);
+        if let (Ok((now, true)), Some(s)) = (&r, self.saver()) {
+            // seogo's own writes were checked: they bring no new error
+            let broken = match (now, &before) {
+                (Ok(now), Some(Ok(before))) => now.graph.load_errors.iter().any(|e| !before.graph.load_errors.contains(e)),
+                (Ok(now), _) => !now.graph.load_errors.is_empty(),
+                (Err(_), _) => true,
+            };
+            s.look_outside(self, broken);
+        }
+        r
+    }
+
+    /// What of the last reload still counts, when that can be told from what
+    /// a watcher saw and this process wrote.
+    fn touched(
+        &self,
+        last: Option<&Last>,
+        cfg: &Arc<Config>,
+        wrote: &BTreeSet<String>,
+        paths: &BTreeSet<PathBuf>,
+        roots: &[(PathBuf, bool)],
+    ) -> Option<Touched> {
+        let last = last.filter(|l| Arc::ptr_eq(&l.cfg, cfg))?;
+        if wrote.contains("") || !matches!(lock(&self.cache).as_ref(), Some((_, Ok(_)))) {
+            return None;
+        }
+        Touched::new(Watched::new(roots)?, &last.inputs, paths.iter(), wrote.iter().map(|p| self.root.join(p)))
+    }
+
+    fn refresh_looking(&self, seen: Option<Seen>) -> Result<(Result<Arc<Snapshot>, String>, bool), String> {
         /// The reload is over, also when it fails or panics.
         struct End<'a>(&'a Workspace);
         impl Drop for End<'_> {
@@ -117,36 +178,85 @@ impl Workspace {
         // after seogo's own write, reload even when mtime and size look the
         // same; a write after this point sets the flag again
         let forced = self.self_dirty.swap(false, Ordering::SeqCst);
+        let wrote = std::mem::take(&mut *lock(&self.wrote));
+        // back in place only when this check ends well
+        let last = lock(&self.last).take();
         let from = {
             let mut own = lock(&self.own);
             own.reload_from = Some(own.seq);
             own.seq
         };
         let _end = End(self);
+        self.look_at_log();
+        // from before the memory entries are read: one more by then only makes
+        // the next reload read them again
+        let waited = self.waiting_ops();
         let cfg = crate::calllog::phase("snapshot.config", || self.config())?;
-        let sig = crate::calllog::phase("snapshot.signature", || self.signature(&cfg));
+        if let Some((paths, roots, all)) = seen
+            // written, and nobody said what: look at everything
+            && (!forced || !wrote.is_empty())
+            && let Some(touched) = self.touched(last.as_ref(), &cfg, &wrote, paths, roots)
+            && let Some(old) = &last
+        {
+            *all = false;
+            let (changed, memory, reuse) = crate::calllog::phase("snapshot.paths", || self.look_at(old, touched, &waited));
+            if !changed
+                && !forced
+                && let Some((_, r)) = lock(&self.cache).as_ref()
+            {
+                let r = r.clone();
+                *lock(&self.last) = last;
+                return Ok((r, false));
+            }
+            #[cfg(feature = "fault-injection")]
+            self.test_delay(false);
+            if let Ok(s) = crate::calllog::phase("snapshot.reload", || self.load(&cfg, Some(reuse))) {
+                // of what the snapshot was made from: a change nobody
+                // reported makes the next full check reload
+                let sig = crate::calllog::phase("snapshot.signature", || self.signature_with(&cfg, &memory));
+                #[cfg(feature = "fault-injection")]
+                self.test_delay(true);
+                *lock(&self.last) = Some(Last::of(&s, memory, waited));
+                return Ok((self.publish_reload(&cfg, sig, Ok(s), from), true));
+            }
+            // whatever is wrong is said by a reload that looks at everything
+            *all = true;
+            inputs::look_again();
+        }
+        let (sig, memory) = crate::calllog::phase("snapshot.signature", || {
+            let memory = self.memory_signature();
+            (self.signature_with(&cfg, &memory), memory)
+        });
         if !forced
             && !inputs::expired()
             && let Some((s, r)) = lock(&self.cache).as_ref()
             && *s == sig
         {
-            return Ok((r.clone(), false));
+            let r = r.clone();
+            *lock(&self.last) = last;
+            return Ok((r, false));
         }
         #[cfg(feature = "fault-injection")]
-        if let Some(w) = self.watch.get() {
-            w.test_delay(false);
-        }
-        let r = crate::calllog::phase("snapshot.reload", || self.load(&cfg));
+        self.test_delay(false);
+        let r = crate::calllog::phase("snapshot.reload", || self.load(&cfg, None));
         if inputs::expired() {
             // cut short: what was read is not the workspace
             self.self_dirty.store(true, Ordering::SeqCst);
             return Err("the reload was cut short".into());
         }
         #[cfg(feature = "fault-injection")]
-        if let Some(w) = self.watch.get() {
-            w.test_delay(true);
+        self.test_delay(true);
+        if let Ok(s) = &r {
+            *lock(&self.last) = Some(Last::of(s, memory, waited));
         }
         Ok((self.publish_reload(&cfg, sig, r, from), true))
+    }
+
+    #[cfg(feature = "fault-injection")]
+    fn test_delay(&self, end: bool) {
+        if let Some(w) = self.watch.get() {
+            w.test_delay(end);
+        }
     }
 
     /// Put a reload in place. Writes this process made while it ran (after
@@ -159,7 +269,7 @@ impl Workspace {
             let (upto, files, memories) = {
                 let own = lock(&self.own);
                 let late = || own.between(from, own.published);
-                let files: std::collections::BTreeSet<String> = late().flat_map(|w| w.files.iter().map(|(p, _)| p.clone())).collect();
+                let files: BTreeSet<String> = late().flat_map(|w| w.files.iter().map(|(p, _)| p).chain(&w.accepted).cloned()).collect();
                 (own.published, files, late().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
             };
             if upto > from {
@@ -169,18 +279,14 @@ impl Workspace {
                 }
                 r = match &r {
                     Ok(s) => {
-                        let now: Changes = files
-                            .iter()
-                            .map(|p| self.root.join(p))
-                            .map(|p| {
-                                let now = std::fs::read(&p).ok();
-                                (p, now)
-                            })
-                            .collect();
+                        let now: Changes = files.iter().map(|p| (self.root.join(p), self.read_file(p).ok().flatten())).collect();
                         self.view(s, cfg, now, &memories)
                     }
                     // it may have seen half of a write
-                    Err(_) => self.load(cfg),
+                    Err(_) => {
+                        inputs::look_again();
+                        self.load(cfg, None)
+                    }
                 };
                 from = upto;
             }
@@ -196,11 +302,28 @@ impl Workspace {
         r
     }
 
+    /// Have every write answered until now in the graph. It takes a moment only
+    /// right after an answer, until the index thread has built the graph; what
+    /// that thread cannot build in memory a reload brings.
+    pub(crate) fn show_accepted(&self) {
+        if self.saver().is_none() {
+            return;
+        }
+        let (seq, published) = {
+            let own = lock(&self.own);
+            (own.seq, own.published)
+        };
+        if published < seq {
+            crate::calllog::phase("snapshot.accepted", || self.publish_writes(seq, None));
+        }
+    }
+
     /// The snapshot a write plans on: (the loaded one, the same with the
     /// configuration as it is now). It does not wait for a reload another
     /// thread runs.
     pub(crate) fn write_base(&self) -> Result<Prepared, String> {
         let until = crate::accept::look_until(0.5);
+        self.look_at_log();
         let loaded = match (self.loaded(), until) {
             // a watcher brings outside changes in
             (Some(r), _) if self.watch.get().is_some_and(|w| w.active()) => r?,
@@ -254,7 +377,7 @@ impl Workspace {
         let mut files = Vec::new();
         for p in seen.paths().filter(|p| !memory.as_ref().is_some_and(|m| crate::config::in_folder(p, m))) {
             // a path that cannot be used is no reason to stop every write
-            let Ok(now) = crate::txn::Plan::read(&self.root, p) else { continue };
+            let Ok(now) = self.read_file(p) else { continue };
             if !base.inputs.has(&self.root.join(p), now.as_deref()) {
                 files.push((p.clone(), now));
             }
@@ -285,6 +408,15 @@ impl Workspace {
     /// Keep a write of this process in memory, so that no reload that misses it
     /// takes it away. Reads do not have it yet. Returns its number.
     pub(crate) fn note_write(&self, w: Written) -> u64 {
+        {
+            let mut wrote = lock(&self.wrote);
+            wrote.extend(w.files.iter().map(|(p, _)| p.clone()));
+            if !w.memories.is_empty()
+                && let Ok(cfg) = self.config()
+            {
+                wrote.extend(cfg.memory.as_ref().map(|m| m.path.trim_end_matches('/').to_string()));
+            }
+        }
         let seq = {
             let mut own = lock(&self.own);
             own.seq += 1;
@@ -307,7 +439,7 @@ impl Workspace {
     /// unless one with write `seq` is in place already.
     pub(crate) fn publish_writes(&self, seq: u64, prepared: Option<Prepared>) {
         let _publishing = crate::calllog::phase("publish.wait", || lock(&self.publish));
-        let (upto, files, memories) = {
+        let (upto, mut files, accepted, memories) = {
             let own = lock(&self.own);
             if own.published >= seq {
                 // a write that came later took this one along
@@ -315,8 +447,15 @@ impl Workspace {
             }
             let new = || own.between(own.published, own.seq);
             let files: Changes = new().flat_map(|w| w.files.iter().map(|(p, c)| (self.root.join(p), c.clone()))).collect();
-            (own.seq, files, new().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
+            let accepted: Vec<String> = new().flat_map(|w| w.accepted.clone()).collect();
+            (own.seq, files, accepted, new().flat_map(|w| w.memories.clone()).collect::<Vec<_>>())
         };
+        for p in accepted {
+            // one that cannot be read now stays as it is shown; a reload reports it
+            if let Ok(now) = self.read_file(&p) {
+                files.insert(self.root.join(&p), now);
+            }
+        }
         let Some((sig, now)) = lock(&self.cache).clone() else { return };
         let alone = memories.is_empty() && lock(&self.own).published + 1 == upto;
         let new = match (now, prepared) {
@@ -333,24 +472,268 @@ impl Workspace {
         }
     }
 
+    /// A file as everybody must see it: with the writes that are answered but
+    /// not saved yet.
+    pub fn read_file(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        // the layer first: a write leaves it only when it is in the file
+        let waiting = lock(&self.waiting).clone();
+        if waiting.derived().any(|p| p == rel) {
+            // made from all the others: it is what the loaded graph says
+            let s = crate::accept::base().or_else(|| self.loaded().and_then(Result::ok));
+            if let Some(t) = s.and_then(|s| s.inputs.text(&self.root.join(rel))) {
+                // with the line ends it will have
+                return Ok(Some(crate::txn::as_text(crate::txn::Plan::read(&self.root, rel)?, &t)));
+            }
+        }
+        self.with_waiting(waiting, rel)
+    }
+
+    /// A file with what waits for it on top.
+    fn with_waiting(&self, mut waiting: Arc<crate::waiting::Waiting>, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        loop {
+            let text = waiting.content(rel, || crate::txn::Plan::read(&self.root, rel));
+            if !waiting.is_list(rel) {
+                return text;
+            }
+            // saved while the file was read: the lines could be there twice
+            let now = lock(&self.waiting).clone();
+            if Arc::ptr_eq(&now, &waiting) {
+                return text;
+            }
+            waiting = now;
+        }
+    }
+
+    /// The transaction about to run adds the lines of these writes to a list.
+    pub(crate) fn saving_list(&self, path: &str, text: Vec<u8>, ops: std::collections::HashSet<String>) {
+        Arc::make_mut(&mut lock(&self.waiting)).saving(path, text, ops);
+    }
+
+    /// [`crate::util::read_text`], as everybody must see it.
+    pub(crate) fn read_text(&self, rel: &str) -> Result<String, String> {
+        let path = self.root.join(rel);
+        match self.waiting().has(rel).then(|| self.read_file(rel)).transpose()?.flatten() {
+            Some(t) => inputs::decode(&path, t),
+            None => crate::util::read_text(&path),
+        }
+    }
+
+    /// Whether there is such a file, as everybody must see it.
+    pub(crate) fn is_file(&self, rel: &str) -> bool {
+        if self.waiting().has(rel) { self.read_file(rel).is_ok_and(|t| t.is_some()) } else { self.root.join(rel).is_file() }
+    }
+
+    /// Whether there is such a file or folder, as everybody must see it.
+    pub(crate) fn exists(&self, rel: &str) -> bool {
+        let waiting = lock(&self.waiting).clone();
+        if waiting.paths().any(|p| p == rel) {
+            return self.read_file(rel).is_ok_and(|t| t.is_some());
+        }
+        self.root.join(rel).exists() || waiting.paths().any(|p| p != rel && crate::config::in_folder(p, rel) && self.read_file(p).is_ok_and(|t| t.is_some()))
+    }
+
+    /// The writes that are answered and not in the files yet.
+    pub(crate) fn waiting(&self) -> Arc<crate::waiting::Waiting> {
+        lock(&self.waiting).clone()
+    }
+
+    /// The same for a tool that reads files by path and needs no graph. Ask for
+    /// it before you look at the disk: a write leaves it only when it is there.
+    pub(crate) fn unsaved(&self) -> Arc<crate::waiting::Waiting> {
+        self.look_at_log();
+        let waiting = self.waiting();
+        if waiting.derived().next().is_some() {
+            // made from the graph; whoever reads such a file sees that there is none
+            let _ = self.snapshot();
+        }
+        waiting
+    }
+
+    /// What the waiting writes change, for a load.
+    pub(super) fn waiting_changes(&self) -> Changes {
+        let waiting = lock(&self.waiting).clone();
+        let now = |p| self.with_waiting(waiting.clone(), p);
+        // a file that cannot be read: the load comes upon it itself
+        waiting.paths().filter_map(|p| Some((self.root.join(p), now(p).ok()?))).collect()
+    }
+
+    /// Take in a write that is in the accept log. From now on no reload and no
+    /// other write misses it; the graph has it after [`Workspace::index`]. This
+    /// waits for no snapshot being built and reads no file, so it can stand
+    /// between the log and the answer. Returns its number.
+    pub fn accepted(&self, write: Arc<Accept>) -> u64 {
+        let paths = write.files.iter().map(|f| f.path().to_string()).collect();
+        let memories = self.entries_in(&write);
+        // held for both, so the layer has every write that has a number
+        let mut waiting = lock(&self.waiting);
+        Arc::make_mut(&mut waiting).add(write);
+        let mut own = lock(&self.own);
+        own.seq += 1;
+        let seq = own.seq;
+        own.writes.push((seq, Written { accepted: paths, memories, ..Default::default() }));
+        seq
+    }
+
+    /// The memory entries a write makes or changes.
+    fn entries_in(&self, write: &Accept) -> Vec<MemoryItem> {
+        let Some(dir) = self.config().ok().and_then(|c| c.memory.as_ref().map(|m| m.path.trim_end_matches('/').to_string())) else { return Vec::new() };
+        let entry = |f: &FileOp| match f {
+            FileOp::Put { path, after, .. } if crate::config::in_folder(path, &dir) => crate::memory::markdown::parse_item(after).ok(),
+            _ => None,
+        };
+        write.files.iter().filter_map(entry).collect()
+    }
+
+    /// Answered writes that another process has in its log, or left there, as
+    /// this process must see the files. One that has the log itself knows.
+    pub(super) fn look_at_log(&self) {
+        if self.own_log.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+        let read = match crate::accept_place::mark(&self.root) {
+            Ok(None) if !self.borrowed.swap(false, Ordering::SeqCst) => return,
+            Ok(None) => Ok(Vec::new()),
+            Ok(Some(m)) => {
+                self.borrowed.store(true, Ordering::SeqCst);
+                crate::accept_log::read(&m.log).map(|c| c.writes)
+            }
+            Err(e) => Err(e),
+        };
+        let writes = match read {
+            Ok(w) => w,
+            Err(e) => {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| eprintln!("seogo: answered writes may wait that cannot be read: {e}"));
+                return;
+            }
+        };
+        let mut new = Waiting::default();
+        writes.into_iter().filter(|w| w.done.is_none()).for_each(|w| new.add(Arc::new(w.write)));
+        let ops = |w: &Waiting| w.writes().iter().map(|w| w.op.clone()).collect::<Vec<_>>();
+        let mut now = lock(&self.waiting);
+        // taken over while it was read: what was read is old
+        if self.own_log.load(Ordering::SeqCst) == 0 && ops(&now) != ops(&new) {
+            *now = Arc::new(new);
+            self.self_dirty.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// The log is this process's from now on: it adds the writes itself.
+    pub(crate) fn forget_waiting(&self) {
+        let mut waiting = lock(&self.waiting);
+        self.own_log.fetch_add(1, Ordering::SeqCst);
+        *waiting = Default::default();
+    }
+
+    /// The log is not this process's any more.
+    pub(crate) fn gave_log_back(&self) {
+        self.own_log.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// Bring the graph up to accepted write `seq` at least. It takes as long as
+    /// building the graph: not on the way to an answer.
+    pub fn index(&self, seq: u64) {
+        self.publish_writes(seq, None);
+        if lock(&self.own).published < seq {
+            // it could not be built in memory: from the files, then
+            self.recheck();
+        }
+    }
+
+    /// These accepted writes are in the files now, on disk.
+    pub fn saved(&self, ops: &[String]) {
+        Arc::make_mut(&mut lock(&self.waiting)).done(ops);
+        self.recheck();
+    }
+
+    /// These files are not what the snapshot says (an answered write that was
+    /// kept aside, one merged with someone else's): the next read has them.
+    pub(crate) fn look_again(&self, paths: Vec<String>) {
+        self.note_write(Written { accepted: paths, ..Default::default() });
+    }
+
     /// Have the files checked again soon (after a write that failed midway).
     pub(crate) fn recheck(&self) {
+        self.wrote_somewhere();
         self.self_dirty.store(true, Ordering::SeqCst);
         self.check_files_soon();
+    }
+
+    /// Files changed and nobody says which: the next check looks at everything.
+    fn wrote_somewhere(&self) {
+        lock(&self.wrote).insert(String::new());
     }
 
     /// After a command changed files (sync, migrate): the next snapshot checks
     /// the sources. With a watcher the check runs now. Write tools use
     /// [`Workspace::wrote`] instead, which waits for no reload.
     pub fn invalidate(&self) {
+        self.wrote_somewhere();
         self.self_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
         if self.watch.get().is_some_and(|w| w.active()) {
             let _ = self.refresh();
         }
     }
 
+    /// Drop the texts that can be made or read again and were not used for this
+    /// long. Returns the bytes let go.
+    pub fn let_go(&self, idle: Duration) -> usize {
+        let last = lock(&self.inputs).clone();
+        // a write made in memory may be ahead of the last load
+        let shown = self.loaded().and_then(Result::ok).map(|s| s.inputs.clone());
+        last.let_go(idle) + shown.map_or(0, |i| i.let_go(idle))
+    }
+
     /// The loaded snapshot, if any, without checking the sources.
     pub fn loaded(&self) -> Option<Result<Arc<Snapshot>, String>> {
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, r)| r.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accept_log::FileOp;
+
+    /// The graph is built after the answer, and that takes its time. The next
+    /// write must not wait for it, neither to plan nor to be taken in.
+    #[test]
+    fn a_write_is_accepted_while_a_snapshot_is_built() {
+        let d = tempfile::tempdir().unwrap();
+        crate::local::isolate_state(std::env::temp_dir().join("seogo-unit-state"));
+        std::fs::write(d.path().join("seogo.toml"), "schema_version = 1\n").unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        ws.snapshot().unwrap();
+        let write = |op: &str, after: &str| Accept {
+            op: op.into(),
+            records: false,
+            at: String::new(),
+            date: String::new(),
+            request: None,
+            tool: String::new(),
+            room: String::new(),
+            actor: String::new(),
+            targets: Vec::new(),
+            confirm: None,
+            files: vec![FileOp::Put { path: "a.md".into(), before: None, after: after.into() }],
+            answer: serde_json::Value::Null,
+        };
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::scope(|t| {
+            let building = lock(&ws.publish);
+            t.spawn(|| {
+                ws.accepted(Arc::new(write("1", "one")));
+                let last = ws.accepted(Arc::new(write("2", "two")));
+                let seen = ws.read_file("a.md").unwrap();
+                let base = ws.write_base().is_ok();
+                done.send((last, seen, base)).unwrap();
+            });
+            let got = wait.recv_timeout(std::time::Duration::from_secs(20));
+            drop(building);
+            assert_eq!(got.expect("it waited for the snapshot"), (2, Some(b"two".to_vec()), true));
+        });
+        ws.index(2);
+        let own = lock(&ws.own);
+        assert_eq!((own.published, own.writes.len()), (2, 0));
     }
 }

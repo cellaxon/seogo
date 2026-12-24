@@ -140,6 +140,12 @@ pub fn hold(root: &Path, wait: Duration) -> Result<Held, String> {
     Ok(held)
 }
 
+/// Whether this thread is the writer now.
+pub(crate) fn mine(root: &Path) -> bool {
+    let slot = lock_path(root).ok().and_then(|p| SLOTS.lock().unwrap_or_else(|e| e.into_inner()).get(&p).cloned());
+    slot.is_some_and(|s| s.state().owner.is_some_and(|(t, _)| t == std::thread::current().id()))
+}
+
 fn in_vain(path: &Path, wait: Duration, who: &str) -> String {
     format!("timed out after {}s waiting for lock {}, held by {who}", (wait.as_secs_f64() * 10.0).round() / 10.0, util::display_path(path))
 }

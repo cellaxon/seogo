@@ -19,6 +19,36 @@ const OUTSIDE: &str = "notes/log.md";
 const PEOPLE: &str = "people.jsonl";
 const REGISTRY: &str = "resources.jsonl";
 const NOTE: &str = "\nSaved by hand.\n";
+/// A rebase puts files away for a moment. One that goes after it was listed does
+/// not make the whole workspace unreadable.
+#[test]
+fn a_file_that_goes_while_the_workspace_is_read_is_no_error() {
+    let mut gone = 0;
+    for n in 0.. {
+        let fx = fixture();
+        fx.write("people/0001-ada/NOTES.md", "# Notes\n");
+        let ws = Workspace::open(fx.root(), None).unwrap();
+        let files = [GAMMA, "people/0001-ada/NOTES.md"].map(|p| fx.root().join(p));
+        // after the listing with this number
+        (0..n).for_each(|_| fault::on("load_listed", || ()));
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let now = done.clone();
+        fault::on("load_listed", move || {
+            files.iter().for_each(|f| std::fs::remove_file(f).unwrap());
+            now.set(true);
+        });
+        let s = ws.snapshot();
+        assert!(s.is_ok(), "after {n} listings: {:?}", s.err());
+        if !done.get() {
+            break;
+        }
+        gone += 1;
+        // and it is not there as long as it is away
+        assert!(ws.snapshot().unwrap().graph.nodes.iter().all(|n| n.get_str("_path") != GAMMA));
+    }
+    assert!(gone > 1, "nothing was listed");
+}
+
 const EVENT: &str = "{\"date\": \"2026-01-04\", \"op\": \"change\", \"id\": \"0003\", \"note\": \"Saved by hand.\"}\n";
 
 fn o<'a>(caller: &'a Caller, tool: &'a str) -> Opts<'a> {

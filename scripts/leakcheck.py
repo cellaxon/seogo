@@ -21,8 +21,9 @@ Checks (all files except LICENSE texts and Cargo.lock):
   * e-mail addresses other than example/noreply domains
   * Hangul text outside tests/fixtures/ (the project is English; fixtures may use
     fake CJK names for search tests). Exact exceptions: the Korean README README.ko.md,
-    the Korean text in locales/ko.toml and locales/guide.ko.md, the Korean files that
-    `seogo init` writes (locales/init/ko), the Korean texts of adapters/orca, and the one language-switch line of
+    the word tables of the memory search src/memory/korean.toml, the Korean text in
+    locales/ko.toml and locales/guide.ko.md, the Korean files that `seogo init` writes
+    (locales/init/ko), the Korean texts of adapters/orca, and the one language-switch line of
     README.md. Every other rule still applies to these files.
   * the organisation name outside the repository URL
   * client / agent product names in the core (src/, tests/, Cargo.toml): the
@@ -50,9 +51,11 @@ RULES = [
     ("e-mail", re.compile(r"[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net|invalid)\b|users\.noreply\.github\.com\b|noreply\.)[A-Za-z0-9-]+\.[A-Za-z.]{2,}")),
 ]
 HANGUL = re.compile("[\uac00-\ud7a3\u1100-\u11ff\u3130-\u318f]")
-# exact paths, not patterns: the Korean README, and the Korean text of `seogo summary` and `seogo guide`
+# exact paths, not patterns: the Korean README, the word tables of the memory search, and the
+# Korean text of `seogo summary` and `seogo guide`
 HANGUL_OK_FILES = (
     "README.ko.md",
+    "src/memory/korean.toml",
     "locales/ko.toml",
     "locales/guide.ko.md",
     # what `seogo init` writes in Korean

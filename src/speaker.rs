@@ -550,7 +550,7 @@ fn by_subject(cfg: &Config, g: &Graph, case: &CaseDef, members: &[usize], messag
     let docs: Vec<&String> = case.docs.iter().chain(case.docs_on_demand.iter().map(|d| &d.name)).collect();
     let has = |i: usize, w: &str| {
         let n = &g.nodes[i];
-        cfg.persona.basics.iter().any(|f| n.get_str(f).to_lowercase().contains(w)) || docs.iter().filter_map(|d| n.doc(d)).any(|d| d.lower.contains(w))
+        cfg.persona.basics.iter().any(|f| n.get_str(f).to_lowercase().contains(w)) || docs.iter().filter_map(|d| n.doc(d)).any(|d| d.lower().contains(w))
     };
     let mut score = vec![0f64; people.len()];
     for w in &words {

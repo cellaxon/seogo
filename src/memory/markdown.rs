@@ -28,10 +28,14 @@
 //! entry; new entries are always written in the new layout.
 
 use super::{ACTIVE, ARCHIVED, Backend, Change, MemoryItem, apply_changes, safe_owner};
+use crate::accept_log::FileOp;
 use crate::util;
+use crate::waiting::{Shared, Waiting};
 use serde_json::{Map, Value};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 type Hook = Box<dyn Fn(&Path) + Send + Sync>;
 
@@ -49,6 +53,58 @@ pub struct MarkdownStore {
     #[doc(hidden)]
     pub before_commit: Mutex<Option<Hook>>,
     problems: Mutex<Vec<String>>,
+    /// The workspace and its answered writes that are not in the files yet.
+    over: Option<(PathBuf, Shared)>,
+    /// The entries as they were last read, by owner and file name.
+    read: Mutex<HashMap<String, HashMap<String, Read>>>,
+}
+
+/// An entry file as it was read (None: not an entry), with its time and size.
+type Read = (Stamp, Option<MemoryItem>);
+
+/// A file changed this recently may change again without a new time.
+const TOO_NEW: Duration = Duration::from_secs(3);
+
+type Stamp = (SystemTime, u64);
+
+fn stamp(m: &std::fs::Metadata) -> Option<Stamp> {
+    m.modified().ok().map(|t| (t, m.len()))
+}
+
+/// The same stamp later will mean the same content.
+fn settled(s: &Stamp) -> bool {
+    s.0.elapsed().is_ok_and(|age| age > TOO_NEW)
+}
+
+/// The files of the store with the waiting writes on top, as they are at one
+/// moment: taken before the first file is read, because a write leaves the
+/// layer only when it is in its file.
+struct View {
+    root: PathBuf,
+    waiting: Arc<Waiting>,
+}
+
+impl View {
+    fn rel(&self, path: &Path) -> String {
+        util::rel(&self.root, path)
+    }
+
+    /// A file as it will be. None: nothing waits for it.
+    fn waits(&self, path: &Path) -> Option<Option<Vec<u8>>> {
+        let rel = self.rel(path);
+        self.waiting.has(&rel).then(|| self.waiting.content(&rel, || Ok::<_, ()>(std::fs::read(path).ok())).ok().flatten())
+    }
+
+    fn bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        self.waits(path).unwrap_or_else(|| std::fs::read(path).ok())
+    }
+
+    fn text(&self, path: &Path) -> Result<String, String> {
+        match self.waits(path) {
+            None => util::read_text(path),
+            Some(b) => b.ok_or_else(|| format!("{}: no such file", path.display())).and_then(|b| strict_text(&b, path)),
+        }
+    }
 }
 
 impl MarkdownStore {
@@ -68,7 +124,27 @@ impl MarkdownStore {
             owner_type,
             before_commit: Mutex::new(None),
             problems: Mutex::new(Vec::new()),
+            over: None,
+            read: Default::default(),
         })
+    }
+
+    /// The store of a workspace whose writes may be answered before they are in
+    /// the files.
+    pub(crate) fn over(self, root: &Path, waiting: Shared) -> Self {
+        MarkdownStore { over: Some((root.to_path_buf(), waiting)), ..self }
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashMap<String, Read>>> {
+        self.read.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn view(&self) -> View {
+        let (root, waiting) = match &self.over {
+            Some((r, w)) => (r.clone(), w.lock().unwrap_or_else(|e| e.into_inner()).clone()),
+            None => Default::default(),
+        };
+        View { root, waiting }
     }
 
     fn no_symlink(p: &Path) -> Result<(), String> {
@@ -104,19 +180,40 @@ impl MarkdownStore {
     }
 
     /// One entry file, by the rules of [`MarkdownStore::scan`].
-    fn read_item(&self, owner: &str, id: &str) -> Option<MemoryItem> {
+    fn read_item(&self, view: &View, owner: &str, id: &str) -> Option<MemoryItem> {
         let path = self.item_file(owner, id).ok()?;
         // a link is never read, and the name must be spelled like this
-        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
+        if view.waits(&path).is_none() && !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_file()) {
             return None;
         }
-        util::read_text(&path).and_then(|t| parse_item(&t)).ok().filter(|m| m.owner == owner && m.id == id)
+        view.text(&path).and_then(|t| parse_item(&t)).ok().filter(|m| m.owner == owner && m.id == id)
     }
 
     /// Every legacy owner file and entry file, with every folder or entry
     /// that could not be listed, from one walk (a listing error must never
     /// look like an empty folder, and a second walk could see something else).
-    fn listing(&self) -> Listing {
+    fn listing(&self, view: &View) -> Listing {
+        let mut l = self.on_disk();
+        let paths: Vec<PathBuf> = view.waiting.paths().map(|p| view.root.join(p)).collect();
+        for path in paths {
+            let Ok(rel) = path.strip_prefix(&self.dir) else { continue };
+            let names: Vec<String> = rel.iter().map(|n| n.to_string_lossy().to_string()).collect();
+            let (list, owner) = match &names[..] {
+                [file] if file.ends_with(".md") => (&mut l.legacy, file.trim_end_matches(".md").to_string()),
+                [owner, file] if file.ends_with(".md") => (&mut l.items, owner.clone()),
+                _ => continue,
+            };
+            list.retain(|(_, p, _)| *p != path);
+            if view.bytes(&path).is_some() {
+                list.push((owner, path, None));
+            }
+        }
+        l.items.sort();
+        l.legacy.sort();
+        l
+    }
+
+    fn on_disk(&self) -> Listing {
         let mut l = Listing::default();
         let rd = match std::fs::read_dir(&self.dir) {
             Ok(rd) => rd,
@@ -148,7 +245,7 @@ impl MarkdownStore {
             };
             if ft.is_file() {
                 if name.ends_with(".md") {
-                    l.legacy.push((name.trim_end_matches(".md").to_string(), e.path()));
+                    l.legacy.push((name.trim_end_matches(".md").to_string(), e.path(), None));
                 }
                 continue;
             }
@@ -176,14 +273,12 @@ impl MarkdownStore {
                     continue;
                 }
                 match f.file_type() {
-                    Ok(t) if t.is_file() => l.items.push((name.clone(), f.path())),
+                    Ok(t) if t.is_file() => l.items.push((name.clone(), f.path(), f.metadata().ok().as_ref().and_then(stamp))),
                     Ok(_) => {}
                     Err(err) => l.errors.push(format!("{name}/{fname}: {err}")),
                 }
             }
         }
-        l.items.sort();
-        l.legacy.sort();
         l
     }
 
@@ -192,18 +287,32 @@ impl MarkdownStore {
         let mut items: Vec<MemoryItem> = Vec::new();
         let mut problems = Vec::new();
         let rel = |p: &Path| p.strip_prefix(&self.dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.display().to_string());
-        let listing = self.listing();
+        let view = self.view();
+        let listing = self.listing(&view);
         problems.extend(listing.errors);
-        for (owner, path) in listing.items {
-            match util::read_text(&path).and_then(|t| parse_item(&t)) {
+        // what was read stays for the first write to each owner, and for the
+        // next look at a store of which one file changed
+        let was = std::mem::take(&mut *self.kept());
+        let mut now: HashMap<String, HashMap<String, Read>> = HashMap::new();
+        for (owner, path, stamp) in listing.items {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let kept = was.get(&owner).and_then(|f| f.get(&name)).filter(|(s, _)| Some(*s) == stamp).and_then(|(_, m)| m.clone());
+            let read = kept.map_or_else(|| view.text(&path).and_then(|t| parse_item(&t)), Ok);
+            match read {
                 Ok(m) if m.owner != owner => problems.push(format!("{}: owner {} does not match its folder", rel(&path), m.owner)),
                 Ok(m) if path.file_stem().is_none_or(|s| s.to_string_lossy() != m.id) => {
                     problems.push(format!("{}: id {} does not match the file name", rel(&path), m.id))
                 }
-                Ok(m) => items.push(m),
+                Ok(m) => {
+                    if let Some(s) = stamp.filter(settled) {
+                        now.entry(owner).or_default().insert(name, (s, Some(m.clone())));
+                    }
+                    items.push(m)
+                }
                 Err(e) => problems.push(format!("{}: {e}", rel(&path))),
             }
         }
+        *self.kept() = now;
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut dup = Vec::new();
         for m in &items {
@@ -212,8 +321,8 @@ impl MarkdownStore {
             }
         }
         problems.extend(dup);
-        for (owner, path) in listing.legacy {
-            match util::read_text(&path).and_then(|t| self.parse(&owner, &t)) {
+        for (owner, path, _) in listing.legacy {
+            match view.text(&path).and_then(|t| self.parse(&owner, &t)) {
                 Ok(list) => {
                     for m in list {
                         if seen.insert(m.id.clone()) {
@@ -394,9 +503,9 @@ impl MarkdownStore {
     }
 
     /// The new content of a legacy owner file after `changes` (None = remove it).
-    fn legacy_op(&self, owner: &str, changes: &[Change]) -> Result<Op, String> {
+    fn legacy_op(&self, view: &View, owner: &str, changes: &[Change]) -> Result<Op, String> {
         let path = self.legacy_file(owner)?;
-        let before = std::fs::read(&path).ok();
+        let before = view.bytes(&path);
         let mut items = match &before {
             Some(b) => self.parse(owner, &crate::inputs::decode(&path, b.clone())?)?,
             None => Vec::new(),
@@ -406,18 +515,66 @@ impl MarkdownStore {
         Ok(Op { path, before, after })
     }
 
-    fn legacy_ids(&self, owner: &str) -> Vec<String> {
+    /// The file changes that make these changes.
+    fn ops(&self, owner: &str, changes: &[Change]) -> Result<Vec<Op>, String> {
+        safe_owner(owner)?;
+        let view = self.view();
+        let legacy = self.legacy_ids(&view, owner);
+        let mut ops: Vec<Op> = Vec::new();
+        let mut legacy_changes: Vec<Change> = Vec::new();
+        for c in changes {
+            match c {
+                Change::Insert(m) => {
+                    if m.owner != owner {
+                        return Err("owner mismatch".into());
+                    }
+                    let p = self.item_file(owner, &m.id)?;
+                    if view.waits(&p).map_or_else(|| p.exists(), |w| w.is_some()) || legacy.contains(&m.id) || ops.iter().any(|o| o.path == p) {
+                        return Err(format!("memory {} already exists", m.id));
+                    }
+                    ops.push(Op { path: p, before: None, after: Some(self.render_item(m)) });
+                }
+                Change::Replace { item, old } => {
+                    let p = self.item_file(owner, &item.id)?;
+                    if ops.iter().any(|o| o.path == p) {
+                        return Err(format!("memory {} is changed twice in one write", item.id));
+                    }
+                    if view.waits(&p).map_or_else(|| p.exists(), |w| w.is_some()) {
+                        let before = match view.waits(&p).flatten() {
+                            Some(b) => b,
+                            None => std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?,
+                        };
+                        // also an edit by hand that left `updated` as it was
+                        if parse_item(&crate::inputs::decode(&p, before.clone())?)? != **old {
+                            return Err(format!("conflict: memory {} was changed concurrently", item.id));
+                        }
+                        ops.push(Op { path: p, before: Some(before), after: Some(self.render_item(item)) });
+                    } else if legacy.contains(&item.id) {
+                        legacy_changes.push(c.clone());
+                    } else {
+                        return Err(format!("memory {} not found", item.id));
+                    }
+                }
+            }
+        }
+        if !legacy_changes.is_empty() {
+            ops.push(self.legacy_op(&view, owner, &legacy_changes)?);
+        }
+        Ok(ops)
+    }
+
+    fn legacy_ids(&self, view: &View, owner: &str) -> Vec<String> {
         let Ok(p) = self.legacy_file(owner) else { return Vec::new() };
-        util::read_text(&p).ok().and_then(|t| self.parse(owner, &t).ok()).map(|v| v.into_iter().map(|m| m.id).collect()).unwrap_or_default()
+        view.text(&p).ok().and_then(|t| self.parse(owner, &t).ok()).map(|v| v.into_iter().map(|m| m.id).collect()).unwrap_or_default()
     }
 
     /// Convert legacy owner files to one file per entry. Returns a report.
     pub fn upgrade(&self, dry_run: bool) -> Result<Value, String> {
         let mut owners = Vec::new();
         let mut entries = 0;
-        let listing = self.listing();
+        let listing = self.on_disk();
         let mut problems = listing.errors;
-        for (owner, path) in listing.legacy {
+        for (owner, path, _) in listing.legacy {
             // read once: what is converted is what the file has to say when it goes
             let read = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()));
             let (before, items) = match read.and_then(|b| Ok((b.clone(), self.parse(&owner, &crate::inputs::decode(&path, b)?)?))) {
@@ -471,10 +628,11 @@ pub(crate) fn put_in_order(items: &mut Vec<MemoryItem>, m: &MemoryItem) {
 /// What one walk of the memory folder found.
 #[derive(Default)]
 struct Listing {
-    /// (owner, path) of every entry file.
-    items: Vec<(String, PathBuf)>,
-    /// (owner, path) of every legacy owner file.
-    legacy: Vec<(String, PathBuf)>,
+    /// (owner, path, time and size) of every entry file; None: a write waits
+    /// for it.
+    items: Vec<(String, PathBuf, Option<Stamp>)>,
+    /// The same of every legacy owner file.
+    legacy: Vec<(String, PathBuf, Option<Stamp>)>,
     /// Folders or entries that could not be listed.
     errors: Vec<String>,
 }
@@ -693,22 +851,50 @@ impl Backend for MarkdownStore {
         let mut owners: Vec<String> = std::fs::read_dir(&self.dir)
             .map(|rd| rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().to_string()).collect())
             .unwrap_or_default();
-        owners.retain(|o| !o.starts_with('.'));
+        let view = self.view();
+        owners.extend(view.waiting.paths().filter_map(|p| view.root.join(p).strip_prefix(&self.dir).ok()?.parent()?.to_str().map(String::from)));
+        owners.retain(|o| !o.starts_with('.') && !o.is_empty());
         owners.sort();
-        match owners.iter().find_map(|o| self.read_item(o, id)) {
+        owners.dedup();
+        match owners.iter().find_map(|o| self.read_item(&view, o, id)) {
             Some(m) => Ok(Some(m)),
             None => Ok(self.all()?.into_iter().find(|m| m.id == id)),
         }
     }
     fn of_owner(&self, owner: &str) -> Result<Vec<MemoryItem>, String> {
         safe_owner(owner)?;
-        let mut items: Vec<MemoryItem> = Vec::new();
-        for e in std::fs::read_dir(self.dir.join(owner)).into_iter().flatten().flatten() {
-            if let Some(id) = e.file_name().to_string_lossy().strip_suffix(".md").filter(|n| !n.starts_with('.')) {
-                items.extend(self.read_item(owner, id));
+        let view = self.view();
+        let folder = self.dir.join(owner);
+        let entry = |n: &str| n.ends_with(".md") && !n.starts_with('.');
+        let read = |n: &str| self.read_item(&view, owner, n.trim_end_matches(".md"));
+        // a write must not open every file of its owner again
+        let mut was = self.kept().remove(owner).unwrap_or_default();
+        let (mut now, mut found) = (HashMap::new(), BTreeMap::new());
+        let files = Self::no_symlink(&folder).ok().and_then(|()| std::fs::read_dir(&folder).ok());
+        for e in files.into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            // (time, size) as the folder tells them: a link is never followed
+            let Some(m) = e.metadata().ok().filter(|m| m.is_file() && entry(&name)) else { continue };
+            let stamp = stamp(&m);
+            let item = match was.remove(&name) {
+                Some((s, item)) if Some(s) == stamp => item,
+                _ => read(&name),
+            };
+            let waits = view.waiting.has(&view.rel(&e.path()));
+            if let Some(s) = stamp.filter(|s| !waits && settled(s)) {
+                now.insert(name.clone(), (s, item.clone()));
+            }
+            found.insert(name, item);
+        }
+        self.kept().insert(owner.to_string(), now);
+        for p in view.waiting.paths() {
+            let path = view.root.join(p);
+            if let Some(name) = path.strip_prefix(&folder).ok().and_then(|n| n.to_str()).filter(|n| entry(n)) {
+                found.insert(name.to_string(), read(name));
             }
         }
-        if let Some(old) = util::read_text(&self.legacy_file(owner)?).ok().and_then(|t| self.parse(owner, &t).ok()) {
+        let mut items: Vec<MemoryItem> = found.into_values().flatten().collect();
+        if let Some(old) = view.text(&self.legacy_file(owner)?).ok().and_then(|t| self.parse(owner, &t).ok()) {
             old.into_iter().for_each(|m| {
                 if !items.iter().any(|x| x.id == m.id) {
                     items.push(m);
@@ -728,47 +914,26 @@ impl Backend for MarkdownStore {
         *self.problems.lock().unwrap_or_else(|e| e.into_inner()) = problems.clone();
         Ok((items, problems))
     }
+    fn plan(&self, owner: &str, changes: &[Change]) -> Result<Option<Vec<FileOp>>, String> {
+        let Some((root, _)) = &self.over else { return Ok(None) };
+        let text = |b: Vec<u8>, p: &Path| String::from_utf8(b).map_err(|_| format!("{}: not UTF-8", p.display()));
+        self.ops(owner, changes)?
+            .into_iter()
+            .map(|op| {
+                let path = util::rel(root, &op.path);
+                let before = op.before.map(|b| text(b, &op.path)).transpose()?;
+                Ok(match (before, op.after) {
+                    (before, Some(after)) => FileOp::Put { path, before, after },
+                    (before, None) => FileOp::Remove { path, before: before.unwrap_or_default() },
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map(Some)
+    }
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
         safe_owner(owner)?;
         let _lock = crate::accept::lock_file(&self.lock_path(owner)?)?;
-        let legacy = self.legacy_ids(owner);
-        let mut ops: Vec<Op> = Vec::new();
-        let mut legacy_changes: Vec<Change> = Vec::new();
-        for c in changes {
-            match c {
-                Change::Insert(m) => {
-                    if m.owner != owner {
-                        return Err("owner mismatch".into());
-                    }
-                    let p = self.item_file(owner, &m.id)?;
-                    if p.exists() || legacy.contains(&m.id) || ops.iter().any(|o| o.path == p) {
-                        return Err(format!("memory {} already exists", m.id));
-                    }
-                    ops.push(Op { path: p, before: None, after: Some(self.render_item(m)) });
-                }
-                Change::Replace { item, old } => {
-                    let p = self.item_file(owner, &item.id)?;
-                    if ops.iter().any(|o| o.path == p) {
-                        return Err(format!("memory {} is changed twice in one write", item.id));
-                    }
-                    if p.exists() {
-                        let before = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                        // also an edit by hand that left `updated` as it was
-                        if parse_item(&crate::inputs::decode(&p, before.clone())?)? != **old {
-                            return Err(format!("conflict: memory {} was changed concurrently", item.id));
-                        }
-                        ops.push(Op { path: p, before: Some(before), after: Some(self.render_item(item)) });
-                    } else if legacy.contains(&item.id) {
-                        legacy_changes.push(c.clone());
-                    } else {
-                        return Err(format!("memory {} not found", item.id));
-                    }
-                }
-            }
-        }
-        if !legacy_changes.is_empty() {
-            ops.push(self.legacy_op(owner, &legacy_changes)?);
-        }
+        let ops = self.ops(owner, changes)?;
         crate::accept::begin()?;
         self.write_all(&ops)
     }
@@ -785,18 +950,18 @@ impl Backend for MarkdownStore {
             }
         }
         // the deletions come from a complete listing only
-        let listing = self.listing();
+        let listing = self.on_disk();
         if !listing.errors.is_empty() {
             return Err(format!("the memory folder could not be listed completely ({}); nothing changed", listing.errors.join("; ")));
         }
-        for (owner, path) in listing.items {
+        for (owner, path, _) in listing.items {
             let id = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             if !keep.contains(&(owner, id)) {
                 let before = std::fs::read(&path).ok();
                 ops.push(Op { path, before, after: None });
             }
         }
-        for (_, path) in listing.legacy {
+        for (_, path, _) in listing.legacy {
             let before = std::fs::read(&path).ok();
             ops.push(Op { path, before, after: None });
         }
@@ -804,8 +969,12 @@ impl Backend for MarkdownStore {
     }
     fn signature(&self) -> String {
         let mut s = String::new();
-        let l = self.listing();
-        for (o, p) in l.legacy.into_iter().chain(l.items) {
+        let view = self.view();
+        let l = self.listing(&view);
+        for w in view.waiting.writes() {
+            s.push_str(&w.op);
+        }
+        for (o, p, _) in l.legacy.into_iter().chain(l.items) {
             let (t, l) = util::stamp(&p);
             s.push_str(&format!("{o}/{}:{t}:{l};", p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()));
         }

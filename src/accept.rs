@@ -15,11 +15,11 @@
 //! written later.
 
 use crate::store::{Snapshot, Workspace};
-use crate::{txn, writer};
+use crate::{saver, txn, writer};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -41,11 +41,14 @@ pub struct Gate {
     state: AtomicU8,
     limit: Duration,
     until: Mutex<Instant>,
+    /// The request has a number, and it is not known (yet) whether an earlier try
+    /// with it counts.
+    repeats: AtomicBool,
 }
 
 impl Gate {
     pub fn new(limit: Duration) -> Arc<Gate> {
-        Arc::new(Gate { state: AtomicU8::new(WAITING), limit, until: Mutex::new(Instant::now() + limit) })
+        Arc::new(Gate { state: AtomicU8::new(WAITING), limit, until: Mutex::new(Instant::now() + limit), repeats: AtomicBool::new(false) })
     }
 
     /// When the wait ends. [`reading`] can move it.
@@ -55,6 +58,11 @@ impl Gate {
 
     fn set_until(&self, t: Instant) {
         *self.until.lock().unwrap_or_else(PoisonError::into_inner) = t;
+    }
+
+    /// See [`Gate::repeats`].
+    pub(crate) fn may_repeat(&self, may: bool) {
+        self.repeats.store(may, Ordering::SeqCst);
     }
 
     fn step(&self, to: u8) -> bool {
@@ -69,14 +77,36 @@ impl Gate {
         self.step(REFUSED)
     }
 
+    /// Accept the request, unless its time is up or its wait was ended.
+    pub(crate) fn accept(&self) -> Result<(), String> {
+        if self.state.load(Ordering::SeqCst) != ACCEPTED && (Instant::now() >= self.until() || !self.step(ACCEPTED)) {
+            self.refuse();
+            return Err(self.error());
+        }
+        Ok(())
+    }
+
     /// The answer to a request refused by the time limit.
     pub fn error(&self) -> String {
-        not_accepted(&format!("the write could not start within {:.1}s (files, a lock or the first load are slow)", self.limit.as_secs_f64()))
+        let why = format!("the write could not start within {:.1}s (files, a lock or the first load are slow)", self.limit.as_secs_f64());
+        if self.repeats.load(Ordering::SeqCst) { not_started(&why) } else { not_accepted(&why) }
     }
 }
 
 pub(crate) fn not_accepted(why: &str) -> String {
-    format!("{NOT_ACCEPTED}{why}; nothing was written, and this request will not be written later")
+    format!("{NOT_ACCEPTED}{why}{NOT_LATER}")
+}
+
+const NOT_LATER: &str = "; nothing was written, and this request will not be written later";
+
+/// The same before anybody could look whether an earlier try with this number
+/// counts: about that one it says nothing.
+pub(crate) fn not_started(why: &str) -> String {
+    let why = why.strip_prefix(NOT_ACCEPTED).unwrap_or(why);
+    let why = why.strip_suffix(NOT_LATER).unwrap_or(why);
+    format!(
+        "{NOT_ACCEPTED}{why}; this request was not started. If it was sent before with the same request_id, that try may count and be saved later: send it again with the same request_id, not with a new one"
+    )
 }
 
 /// (workspace-relative path, content now; None = no file)
@@ -97,6 +127,9 @@ struct Op {
     loaded: Arc<Snapshot>,
     /// `loaded`, up to date with the files this write looked at.
     base: Arc<Snapshot>,
+    /// Every write answered up to this one was there when the plan began
+    /// ([`saver::Saver::number`]).
+    from: u64,
     again: Option<Again>,
     /// What other processes wrote before this write had the lock, once it was
     /// looked up; `base` has it.
@@ -155,7 +188,7 @@ pub(crate) fn reading<T>(most: Duration, f: impl FnOnce(Option<Instant>) -> T) -
     r
 }
 
-fn gate() -> Option<Arc<Gate>> {
+pub(crate) fn gate() -> Option<Arc<Gate>> {
     GATE.with(|g| g.borrow().clone())
 }
 
@@ -177,25 +210,59 @@ pub(crate) fn lock_file(path: &Path) -> Result<txn::Locked, String> {
 /// Become the writer of the workspace for a plan, once no other program has its
 /// files open. A server's request stops waiting a moment before its time limit,
 /// so that its error says which file is open.
-pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan) -> Result<writer::Held, String> {
-    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws))
+pub(crate) fn writer_for(ws: &Workspace, plan: &txn::Plan, alone: bool) -> Result<writer::Held, String> {
+    txn::lock_when_free(&ws.root, plan, look_until(0.95), || writer(ws, alone))
+}
+
+/// Whether no writes are answered first here: asked before a write looks for those
+/// that are, and told to [`writer`].
+pub(crate) fn alone(ws: &Workspace) -> bool {
+    ws.saver().is_none()
 }
 
 /// Become the writer of the workspace. A server's request stops waiting a
 /// moment before its time limit, so that its error says who has the lock.
-pub(crate) fn writer(ws: &Workspace) -> Result<writer::Held, String> {
-    let Some(until) = look_until(0.95) else { return txn::write_lock(&ws.root) };
-    writer::hold(&ws.root, until.saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
+pub(crate) fn writer(ws: &Workspace, alone: bool) -> Result<writer::Held, String> {
+    let left = || look_until(0.95).map(|u| u.saturating_duration_since(Instant::now()));
+    settled(ws, left().unwrap_or(saver::PATIENCE)).map_err(|e| not_accepted(&e))?;
+    txn::fault::run("writer_lock");
+    let held = match left() {
+        None => txn::write_lock(&ws.root)?,
+        Some(left) => {
+            let held = writer::hold(&ws.root, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })?;
+            crate::accept_place::nobody_left(&ws.root).map_err(|e| not_accepted(&e))?;
+            held
+        }
+    };
+    if alone && ws.saver().is_some() {
+        // planned without the writes that were answered since
+        return Err(not_accepted("the server took over answered writes just now"));
+    }
+    Ok(held)
+}
+
+/// Have the answered writes that wait saved first, because this process is about
+/// to change files itself. Asked before the writer lock is taken; whoever has
+/// it on this thread has asked already.
+pub fn settled(ws: &Workspace, wait: Duration) -> Result<(), String> {
+    // what this process accepts itself is in the layer it plans on
+    if ws.saver().is_some_and(|s| s.accepting()) || writer::mine(&ws.root) {
+        return Ok(());
+    }
+    match saver::settle(ws, wait)? {
+        Some(r) if r["ok"] == false => Err(crate::util::value_str(&r["error"])),
+        _ => Ok(()),
+    }
 }
 
 /// What a file says to the write that is planned on this thread. It is read once:
 /// a plan says what its new text was made from, and that has to be the text it was
 /// made from, not what somebody left there a moment later.
-pub(crate) fn read(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
+pub(crate) fn read(ws: &Workspace, rel: &str) -> Result<Option<Vec<u8>>, String> {
     if let Some(text) = with_op(|o| o.read.get(rel).cloned()).flatten() {
         return Ok(text);
     }
-    let text = txn::Plan::read(root, rel)?;
+    let text = ws.read_file(rel)?;
     with_op(|o| o.read.insert(rel.into(), text.clone()));
     txn::fault::run("read_once");
     Ok(text)
@@ -211,13 +278,7 @@ pub(crate) fn made() {
 pub(crate) fn begin() -> Result<(), String> {
     made();
     txn::fault::run("accept");
-    match gate() {
-        Some(g) if g.state.load(Ordering::SeqCst) != ACCEPTED && (Instant::now() >= g.until() || !g.step(ACCEPTED)) => {
-            g.refuse();
-            Err(g.error())
-        }
-        _ => Ok(()),
-    }
+    gate().map_or(Ok(()), |g| g.accept())
 }
 
 fn with_op<T>(f: impl FnOnce(&mut Op) -> T) -> Option<T> {
@@ -229,6 +290,11 @@ pub(crate) fn base() -> Option<Arc<Snapshot>> {
     with_op(|o| o.base.clone())
 }
 
+/// What to hand to [`saver::Saver::accept`] for the write on this thread.
+pub(crate) fn planned_after() -> u64 {
+    with_op(|o| o.from).unwrap_or_default()
+}
+
 /// The loaded snapshot that write started from.
 pub(crate) fn loaded() -> Option<Arc<Snapshot>> {
     with_op(|o| o.loaded.clone())
@@ -236,6 +302,11 @@ pub(crate) fn loaded() -> Option<Arc<Snapshot>> {
 
 pub(crate) fn has_lock() -> bool {
     with_op(|o| o.lock.is_some()).unwrap_or(false)
+}
+
+/// Let go of that lock: the write is planned again.
+pub(crate) fn release() {
+    with_op(|o| o.lock = None);
 }
 
 /// What other processes wrote since the snapshot this write plans on, looked
@@ -279,12 +350,24 @@ pub(crate) fn or_catch_up(error: String) -> String {
     error
 }
 
+/// `error`, or plan again when another write was answered since the plan began:
+/// the files read for it may have that one, and what it was planned on not.
+pub(crate) fn unless_newer(ws: &Workspace, error: String) -> String {
+    if answered_since(ws) { newer() } else { error }
+}
+
+/// Whether another write was answered since the plan of this one began.
+pub(crate) fn answered_since(ws: &Workspace) -> bool {
+    let from = with_op(|o| o.from);
+    ws.saver().is_some_and(|s| s.accepting() && from.is_some_and(|from| s.number() > from))
+}
+
 /// Compare files this write depends on with the snapshot; stop and plan again
 /// when one differs.
 pub(crate) fn current<'a>(ws: &Workspace, files: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
     let mut read = Vec::new();
     for rel in files {
-        read.push((rel.to_string(), self::read(&ws.root, rel)?));
+        read.push((rel.to_string(), self::read(ws, rel)?));
     }
     current_as(ws, read)
 }
@@ -300,6 +383,17 @@ pub(crate) fn current_as(ws: &Workspace, mut files: Vec<(String, Option<Vec<u8>>
 /// again when the state it planned on was out of date; nothing is written
 /// before it stops doing so. An `op` inside another is part of it.
 pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    run(ws, false, f)
+}
+
+/// [`op`] for a write that looks for its target in the graph and may be answered
+/// before it is saved: the graph has every write answered before it. (It takes
+/// longer right after another write; memory entries do without.)
+pub fn op_on_all<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
+    run(ws, true, f)
+}
+
+fn run<T>(ws: &Workspace, all: bool, f: impl Fn() -> Result<T, String>) -> Result<T, String> {
     struct End;
     impl Drop for End {
         fn drop(&mut self) {
@@ -309,17 +403,30 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
     if base().is_some() {
         return f();
     }
+    // (a server may begin to accept while this runs)
+    let all = || all && ws.saver().is_some();
+    let mut from = 0;
+    let mut write_base = || {
+        if all() {
+            // in this order: what comes in between is planned again
+            from = ws.saver().map_or(0, |s| s.number());
+            ws.show_accepted();
+        }
+        ws.write_base().map(|(loaded, base)| (loaded, base, from))
+    };
     let mut caught_up = false;
-    let mut start = || match ws.write_base() {
-        Err(_) if !std::mem::replace(&mut caught_up, true) && ws.catch_up() => ws.write_base(),
+    let mut start = || match write_base() {
+        Err(_) if !std::mem::replace(&mut caught_up, true) && ws.catch_up() => write_base(),
         r => r,
     };
-    let (mut loaded, mut base) = start()?;
+    let (mut loaded, mut base, mut from) = start()?;
     let (mut lock, mut others) = (None, None);
-    for _ in 0..ROUNDS {
+    // a write that is answered first keeps nobody out while it is planned again;
+    // each round is short, and the time limit ends them too
+    for _ in 0..if all() { 4 * ROUNDS } else { ROUNDS } {
         OP.with(|o| {
             *o.borrow_mut() =
-                Some(Op { loaded: loaded.clone(), base: base.clone(), again: None, others: others.take(), lock: lock.take(), read: HashMap::new() })
+                Some(Op { loaded: loaded.clone(), base: base.clone(), from, again: None, others: others.take(), lock: lock.take(), read: HashMap::new() })
         });
         let end = End;
         let r = f();
@@ -329,19 +436,26 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
         lock = op.lock;
         let not_found = || matches!(&r, Err(e) if matches!(crate::server::error_code(e), "not_found" | "ambiguous"));
         match op.again {
-            Some(Again::Files(files)) => match ws.with_files(&base, files) {
-                Ok(b) => (base, others) = (b, op.others),
-                // the changed files do not load without other outside changes
-                Err(e) => {
-                    lock = None;
-                    if caught_up || !ws.catch_up() {
-                        return Err(e);
-                    }
-                    caught_up = true;
-                    (loaded, base) = ws.write_base()?;
+            Some(Again::Files(mut files)) => {
+                if all() {
+                    // the change may be an answered write: then the graph has it by now
+                    (loaded, base, from) = write_base()?;
+                    files = files.into_iter().map(|(p, _)| ws.read_file(&p).map(|now| (p, now))).collect::<Result<_, _>>()?;
                 }
-            },
-            Some(Again::Newer) => (loaded, base) = ws.write_base()?,
+                match ws.with_files(&base, files) {
+                    Ok(b) => (base, others) = (b, op.others),
+                    // the changed files do not load without other outside changes
+                    Err(e) => {
+                        lock = None;
+                        if caught_up || !ws.catch_up() {
+                            return Err(e);
+                        }
+                        caught_up = true;
+                        (loaded, base, from) = write_base()?;
+                    }
+                }
+            }
+            Some(Again::Newer) => (loaded, base, from) = write_base()?,
             None if !not_found() => return r,
             // nothing was written yet: load what waits, then look again
             _ => {
@@ -350,7 +464,7 @@ pub fn op<T>(ws: &Workspace, f: impl Fn() -> Result<T, String>) -> Result<T, Str
                     return r;
                 }
                 caught_up = true;
-                (loaded, base) = ws.write_base()?;
+                (loaded, base, from) = write_base()?;
             }
         }
     }

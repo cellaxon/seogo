@@ -1079,6 +1079,55 @@ fn a_log_behind_a_filter_keeps_its_lines() {
     }
 }
 
+/// While a sync puts the log and the index right, a server answers writes that are
+/// saved later. They are in no commit, and nothing of the sync is lost by them.
+#[test]
+fn writes_answered_during_a_sync_stay_out_of_its_index_and_come_after() {
+    use seogo::saver::{PATIENCE, Saver, Settings};
+    let (fx, _b, wb, _t) = two_wikis("false");
+    let wb = std::sync::Arc::new(wb);
+    // (the last line of the log gets another link, and one next to it is added)
+    wiki_move(&fx.ws, "t-seed");
+    wiki_move(&fx.ws, "c-seed");
+    wiki_new(&fx.ws, "a-one");
+    share(&fx.ws);
+    wiki_new(&wb, "d-near");
+    let long = std::time::Duration::from_secs(3600);
+    let s = Saver::start(&wb, Settings { quiet: long, max_delay: long, dir: None }, true).unwrap();
+    let later = wb.clone();
+    seogo::txn::fault::on("sync_rebased", move || {
+        let c = common::hr();
+        let o = wiki_opts(&c);
+        let v = seogo::wiki::page_create(&later, "e-later", "Text.", None, &o).unwrap();
+        assert_eq!(v["status"], "accepted", "{v}");
+        seogo::wiki::page_archive(&later, "f-seed", "old", &o).unwrap();
+    });
+    let r = sync::sync(&wb, false).unwrap();
+    assert_eq!((&r["ok"], &r["wiki_commit"]["files"]), (&json!(true), &json!([WIKI_LOG, INDEX])), "{r}");
+    let index = text_at(&wb, INDEX);
+    for (page, is_there) in [
+        ("pages/c-seed.md", false),
+        ("pages/moved/c-seed.md", true),
+        ("pages/a-one.md", true),
+        ("pages/d-near.md", true),
+        ("pages/e-later.md", false),
+        ("pages/f-seed.md", true),
+    ] {
+        assert_eq!(index.contains(&format!("({page})")), is_there, "{page}: {index}");
+    }
+    assert!(!text_at(&wb, WIKI_LOG).contains("e-later"));
+    assert_eq!(git(&wb.root, &["status", "--porcelain", "--untracked-files=no"]), "");
+    let f = s.flush(&wb, PATIENCE);
+    assert_eq!((&f["ok"], &f["saved"], &f["conflicts"]), (&json!(true), &json!(2), &json!(0)), "{f}");
+    let (index, log) = (text_at(&wb, INDEX), text_at(&wb, WIKI_LOG));
+    assert!(index.contains("(pages/e-later.md)") && !index.contains("(pages/f-seed.md)") && !index.contains("(pages/c-seed.md)"), "{index}");
+    for line in ["create [d-near]", "create [a-one]", "create [e-later]", "archive [f-seed]", "move [c-seed]", "create [t-seed]"] {
+        assert_eq!(log.matches(line).count(), 1, "{line}: {log}");
+    }
+    share(&wb);
+    index_is_right(&wb);
+}
+
 /// seogo ends right after the rebase: the next sync still makes the index again.
 #[test]
 fn a_sync_that_ends_after_the_rebase_is_gone_on_with() {
@@ -2172,6 +2221,8 @@ fn a_lock_that_was_left_does_not_stop_the_next_commit() {
     make_older(&lock, HOUR);
     let (status, detail) = doctor_item(&fx.ws, "git locks");
     assert!(status == "warn" && detail.contains("index.lock") && detail.contains("does not touch"), "{detail}");
+    let steps = ["git status", "stop the seogo servers", "delete the locks", "put those files back", "start the servers again"];
+    assert!(steps.map(|p| detail.find(p).expect(p)).is_sorted(), "{detail}");
     assert!(lock.exists());
 }
 
@@ -2372,7 +2423,6 @@ fn a_commit_of_seogo_without_files_that_are_still_there_is_not_pushed() {
     let m = r["message"].as_str().unwrap();
     assert!(code == 1 && r.get("push").is_none() && m.contains("two.md") && !m.contains("one.md") && m.contains(".gitignore"), "{r}");
     assert_eq!(r["deleted_but_there"], json!([{"commit": checked, "count": 1, "files": ["two.md"]}]));
-    assert!(sync::push(&fx.ws, &checked, "origin/main").unwrap_err().contains("two.md"));
     assert_eq!(on_remote(a), remote);
     // back in git: it goes out
     git(a, &["add", "two.md"]);
@@ -2386,4 +2436,43 @@ fn a_commit_of_seogo_without_files_that_are_still_there_is_not_pushed() {
     git(a, &["commit", "-q", "-m", "seogo: 2026-01-02 changes (1 audit entries, 2 files)"]);
     let (code, r) = seogo_cmd(a, &PUSH);
     assert!(code == 0 && pushed(&r), "{r}");
+}
+
+/// One that comes when the sync has looked already is seen before the lock is
+/// free: what is pushed was looked at whole.
+#[test]
+fn such_a_commit_that_comes_during_the_sync_is_not_pushed() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root().to_path_buf();
+    fx.write("two.md", "text\n");
+    git(&a, &["add", "two.md"]);
+    git(&a, &["commit", "-q", "-m", "a file"]);
+    assert_eq!(nightly(&a).0, 0);
+    let remote = on_remote(&a);
+    let root = a.clone();
+    seogo::txn::fault::on("sync_rebase", move || {
+        git(&root, &["rm", "-q", "--cached", "two.md"]);
+        git(&root, &["commit", "-q", "-m", "seogo: 2026-01-01 changes (1 audit entries, 1 files)"]);
+    });
+    let mut r = sync::sync(&fx.ws, false).unwrap();
+    sync::push_into(&fx.ws, &mut r);
+    assert_eq!((&r["ok"], &r["deleted_but_there"][0]["files"], &r["push"]["pushed"]), (&json!(false), &json!(["two.md"]), &json!(false)), "{r}");
+    assert_eq!(on_remote(&a), remote);
+}
+
+/// A page that was moved, and one that is made with its old name while the sync
+/// is about to push: the deletion was meant, so it goes out.
+#[test]
+fn a_file_that_is_made_again_after_the_sync_does_not_stop_the_push() {
+    let (fx, _b, _t) = two_pcs();
+    let a = fx.root();
+    let c = common::hr();
+    let o = seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None };
+    seogo::wiki::page_move(&fx.ws, "Gamma", &seogo::wiki::PageMove { dir: Some("later"), ..Default::default() }, &o).unwrap();
+    let mut r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && git(a, &["ls-files"]).contains("wiki/pages/later/gamma.md"), "{r}");
+    fx.write("wiki/pages/gamma.md", "# Another\n");
+    sync::push_into(&fx.ws, &mut r);
+    assert_eq!((&r["ok"], &r["push"]["pushed"]), (&json!(true), &json!(true)), "{r}");
+    assert_eq!(on_remote(a), r["head"].as_str().unwrap());
 }

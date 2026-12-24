@@ -10,6 +10,7 @@ use crate::store::{Prepared, Snapshot, Workspace, Written};
 use crate::txn::{self, Context, Plan};
 use crate::util::{self, value_str};
 use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub use crate::commit::{commit, commit_skipped};
@@ -74,14 +75,43 @@ fn no_new_errors(known: &[String], after: &Snapshot) -> Result<(), String> {
     if new.is_empty() { Ok(()) } else { Err(new.join("; ")) }
 }
 
+/// Whether who leaves with this plan does not keep the workspace, as the config
+/// file says it now.
+fn may_leave(ws: &Workspace, plan: &Plan, base: &Snapshot) -> Result<(), String> {
+    if !plan.leaving.is_empty()
+        && let Some(keeper) = crate::keeper::on_disk(ws)
+    {
+        let mut cfg = (*base.cfg).clone();
+        cfg.persona.keeper = keeper;
+        for i in plan.leaving.iter().filter_map(|(ty, id)| base.graph.node(ty, id)) {
+            not_the_keeper(&cfg, &base.graph, i)?;
+        }
+    }
+    Ok(())
+}
+
 /// Get a plan ready to be written: take the write lock, make sure the plan was
 /// made on the files as they are now, and check it.
 fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -> Result<Prepared, String> {
     let (Some(loaded), Some(base)) = (accept::loaded(), accept::base()) else { return Err("a write runs inside accept::op".into()) };
+    let alone = accept::alone(ws);
     crate::txn::fault::run("planned");
+    if let Some(s) = ws.saver() {
+        // answered writes of the same files come first: they have to be in them
+        let ahead = || ws.waiting().paths().any(|p| plan.files.iter().any(|f| f.rel == p));
+        if ahead() {
+            // saving takes the lock
+            accept::release();
+            let left = s.flush_until(ws, crate::saver::PATIENCE, accept::look_until(0.8));
+            if ahead() {
+                return Err(accept::not_accepted(&format!("answered writes of the same files have to be saved first ({})", value_str(&left["error"]))));
+            }
+            return Err(accept::newer());
+        }
+    }
     let first = !accept::has_lock();
     if first {
-        accept::hold(crate::calllog::phase("write.lock", || accept::writer_for(ws, plan))?);
+        accept::hold(crate::calllog::phase("write.lock", || accept::writer_for(ws, plan, alone))?);
         // a journal that cannot be finished blocks every write
         txn::recover_locked(&ws.root, audit_log, protected)?;
     }
@@ -105,13 +135,7 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     if !moved.is_empty() {
         return Err(accept::changed(moved));
     }
-    if let Some(i) = plan.leaving.as_ref().and_then(|(ty, id)| base.graph.node(ty, id))
-        && let Some(keeper) = crate::keeper::on_disk(ws)
-    {
-        let mut cfg = (*base.cfg).clone();
-        cfg.persona.keeper = keeper;
-        not_the_keeper(&cfg, &base.graph, i)?;
-    }
+    may_leave(ws, plan, &base)?;
     let after = crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
         .map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
     Ok((loaded, after))
@@ -183,9 +207,163 @@ fn show(ws: &Workspace, cfg: &Config, plan: Plan, prepared: Prepared) {
     ws.seen_all(cfg);
 }
 
+/// Whether nothing but the wiki is made from the files of a plan. Whatever
+/// their text is, the workspace loads: only event logs, registries and the
+/// sources of the types can have an error ([`Graph::load_errors`]).
+///
+/// [`Graph::load_errors`]: crate::graph::Graph::load_errors
+fn only_wiki(cfg: &Config, plan: &Plan) -> Result<bool, String> {
+    let raw = cfg.wiki.as_ref().and_then(|w| w.raw_dir.as_deref()).map(|d| d.trim_end_matches('/'));
+    let one = |pattern: &crate::config::Patterns, path: &str| -> Result<bool, String> {
+        for p in pattern.list() {
+            if util::glob(&p)?.is_match(path) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    for f in plan.changed() {
+        let known = plan.derived.contains(&f.rel) || crate::wiki::is_page(cfg, &f.rel) || raw.is_some_and(|d| crate::config::in_folder(&f.rel, d));
+        if !known || cfg.resources.as_ref().is_some_and(|r| r.registry == f.rel) {
+            return Ok(false);
+        }
+        for s in cfg.types.iter().flat_map(|t| &t.sources) {
+            let used = match s {
+                SourceDef::Files { pattern, .. } => one(pattern, &f.rel)?,
+                // a new file can make a new folder
+                SourceDef::Dirs { pattern, .. } => {
+                    let mut any = false;
+                    for (i, _) in f.rel.match_indices('/') {
+                        any |= one(pattern, &f.rel[..i])?;
+                    }
+                    any
+                }
+                SourceDef::Records { path, .. } | SourceDef::Sections { path, .. } => *path == f.rel,
+                SourceDef::Events(e) => e.path == f.rel,
+                SourceDef::Inline { .. } => false,
+            };
+            if used {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Longest text of a file in a write that is answered before it is saved.
+const MOST_TEXT: usize = 1 << 20;
+
+/// Have a plan accepted now and saved later, where the server does that and the
+/// plan can be. None: it is to be made at once.
+#[allow(clippy::too_many_arguments)]
+fn accept_plan(
+    ws: &Workspace,
+    cfg: &Config,
+    plan: &Plan,
+    o: &Opts,
+    gate: &str,
+    targets: &[String],
+    code: Option<&str>, // and `gate` is what it confirms
+    notice: Option<&str>,
+) -> Result<Option<Value>, String> {
+    use crate::accept_log::FileOp;
+    use crate::saver::No;
+    let (Some(later), Some(saver)) = (&plan.later, ws.saver().filter(|s| s.accepting())) else { return Ok(None) };
+    let changed = plan.changed();
+    let mut files = Vec::new();
+    for f in changed.iter().filter(|f| !plan.derived.contains(&f.rel)) {
+        let text = |t: &Option<Vec<u8>>| t.clone().map(String::from_utf8).transpose();
+        // the log of answered writes takes only text, and no big files
+        let (Ok(before), Ok(after)) = (text(&f.before), text(&f.after)) else { return Ok(None) };
+        if [&before, &after].into_iter().flatten().any(|t| t.len() > MOST_TEXT) {
+            return Ok(None);
+        }
+        let path = f.rel.clone();
+        files.push(match (before, after) {
+            (before, Some(after)) => FileOp::Put { path, before, after },
+            (Some(before), None) => FileOp::Remove { path, before },
+            (None, None) => continue,
+        });
+    }
+    files.extend(later.files.iter().cloned());
+    if changed.is_empty() || files.is_empty() {
+        return Ok(None);
+    }
+    txn::fault::run("planned");
+    let base = accept::base().ok_or("a write runs inside accept::op")?;
+    let mut after = None;
+    if !only_wiki(cfg, plan)? {
+        let checked = crate::calllog::phase("write.check", || check_plan(ws, &base, plan))
+            .map_err(|e| accept::unless_newer(ws, accept::or_catch_up(format!("verification failed, nothing written: {e}"))))?;
+        after = Some(checked);
+    }
+    if let Some(c) = code {
+        crate::approval::given(&ws.root, c, gate)?;
+    }
+    let hash = |t: &Option<Vec<u8>>| t.as_ref().map(|t| txn::sha256(t));
+    // what the index and the log will say is known when they are saved
+    let said = |f: &&txn::FileChange| match plan.derived.contains(&f.rel) {
+        true => json!({"path": f.rel}),
+        false => json!({"path": f.rel, "before": hash(&f.before), "after": hash(&f.after)}),
+    };
+    let mut answer = json!({"ok": true, "changed": changed.iter().map(said).collect::<Vec<_>>()});
+    if let Some(n) = notice {
+        answer["notice"] = json!(n);
+    }
+    add_all(&mut answer, &plan.says);
+    if let Some(n) = crate::undo::keep(ws, cfg, plan, o, gate, targets, after.as_deref()) {
+        answer["undo_note"] = json!(n);
+    }
+    let (all, records) = (later.all, later.records);
+    let rest = (all || records).then(|| -> crate::saver::Rest {
+        let cfg = cfg.clone();
+        Box::new(move |p| {
+            let wiki = || cfg.wiki.as_ref().is_some_and(|w| w.log.as_deref() == Some(p)) || crate::wiki::is_page(&cfg, p);
+            all && wiki() || records && record_files(&cfg).any(|r| r == p)
+        })
+    });
+    let w = crate::saver::Later { tool: o.tool, records, caller: Some(o.caller), targets: targets.to_vec(), files, date: today(cfg), confirm: code, answer };
+    let from = accept::planned_after();
+    accept::made();
+    // until it is answered, nobody makes them the keeper
+    let _keeper = (!plan.leaving.is_empty()).then(crate::keeper::change);
+    may_leave(ws, plan, &base)?;
+    crate::txn::fault::run("planned_later");
+    match crate::saver::answer_first(saver, from, rest, w) {
+        Ok(v) => {
+            if let Some(c) = code {
+                // the log says that it is used: a kill before this changes nothing
+                let _ = crate::approval::take(&ws.root, c, gate);
+            }
+            Ok(Some(v))
+        }
+        Err(No::Again) => Err(accept::newer()),
+        Err(No::Closed(_)) => Ok(None),
+        Err(no) => Err(no.text()),
+    }
+}
+
+fn add_all(v: &mut Value, more: &Map<String, Value>) {
+    if let Some(o) = v.as_object_mut() {
+        o.extend(more.clone());
+    }
+}
+
 /// Run a plan: preview on dry run, confirmation gate, check, write to the
 /// files ([`Plan::apply_locked`]), show it in memory ([`show`]).
 pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
+    let says = plan.says.clone();
+    let mut r = make(ws, cfg, plan, o, gate, targets, notice).inspect_err(|e| crate::undo::failed(ws, e))?;
+    if r["status"] != "accepted" {
+        add_all(&mut r, &says);
+        if r["ok"] == true {
+            r = crate::tools::said(ws, r, false);
+        }
+    }
+    Ok(r)
+}
+
+fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
     let extra = protected_paths(ws, cfg);
     for f in plan.changed() {
         if let Some(p) = txn::protected(&f.rel, &extra) {
@@ -193,18 +371,27 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
         }
     }
     // the plan must not rest on an old copy of a file it changes
-    accept::current_as(ws, plan.files.iter().map(|f| (f.rel.clone(), f.before.clone())).collect())?;
+    // (where it is answered first, lines and the index are added to whatever
+    // those files say when it is saved: other writes may come in between)
+    let first = plan.later.is_some() && ws.saver().is_some_and(|s| s.accepting());
+    let rests = plan.files.iter().filter(|f| !first || !plan.derived.contains(&f.rel));
+    accept::current_as(ws, rests.map(|f| (f.rel.clone(), f.before.clone())).collect())?;
     let code = match confirmed(ws, cfg, &plan, o, gate, &targets, notice.as_deref())? {
         Go::Answer(preview) => return Ok(preview),
         Go::Write { approval } => approval,
     };
+    if let Some(answer) = accept_plan(ws, cfg, &plan, o, gate, &targets, code.as_deref(), notice.as_deref())? {
+        return Ok(answer);
+    }
     // tests compare the check before the write with the one it replaced
     let old_check = txn::fault::hit("check_after_write");
     let prepared = if plan.changed().is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };
+    let undo_note = crate::undo::keep(ws, cfg, &plan, o, gate, &targets, prepared.as_ref().map(|p| &*p.1));
     accept::begin()?;
     if let Some(code) = code {
         crate::approval::take(&ws.root, &code, gate)?;
     }
+    let purged: Vec<String> = if gate.ends_with(":purge") { plan.changed().iter().map(|f| f.rel.clone()).collect() } else { Vec::new() };
     let ctx =
         Context { root: &ws.root, audit_log: &cfg.write.audit_log, actor: &o.caller.actor, room: &o.caller.room, tool: o.tool, targets, protected: &extra };
     let res = match prepared {
@@ -226,9 +413,15 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
             r?
         }
     };
+    if !purged.is_empty() {
+        crate::undo::purged(&ws.root, &purged);
+    }
     let mut out = json!({"ok": true, "changed": res["changed"]});
     if let Some(n) = notice {
         out["notice"] = json!(n);
+    }
+    if let Some(n) = undo_note {
+        out["undo_note"] = json!(n);
     }
     Ok(out)
 }
@@ -383,7 +576,7 @@ fn doc_plan(ws: &Workspace, cfg: &Config, plan: &mut Plan, ty: &str, folder: &st
         if folder.is_empty() {
             return Err("node has no folder for docs".into());
         }
-        plan.put_text(&ws.root, &format!("{folder}/{name}"), text)?;
+        plan.put_text(ws, &format!("{folder}/{name}"), text)?;
     }
     Ok(())
 }
@@ -391,12 +584,42 @@ fn doc_plan(ws: &Workspace, cfg: &Config, plan: &mut Plan, ty: &str, folder: &st
 /// The event logs and the resource registry: which nodes there are and what
 /// their fields say is decided on these files as they are now.
 pub(crate) fn current_records(ws: &Workspace, cfg: &Config) -> Result<(), String> {
-    let logs = cfg.types.iter().filter_map(events_of).map(|e| e.path.as_str());
-    accept::current(ws, logs.chain(cfg.resources.as_ref().map(|r| r.registry.as_str())))
+    accept::current(ws, record_files(cfg))
+}
+
+fn record_files(cfg: &Config) -> impl Iterator<Item = &str> {
+    cfg.types.iter().filter_map(events_of).map(|e| e.path.as_str()).chain(cfg.resources.as_ref().map(|r| r.registry.as_str()))
+}
+
+/// The plan of a node or resource write: it may be answered before it is saved,
+/// and rests on what the event logs and the registry say.
+pub(crate) fn records_plan() -> Plan {
+    Plan { later: Some(txn::Later { records: true, ..Default::default() }), ..Default::default() }
+}
+
+/// Add an event. A write that waits adds it to what the file says by then.
+pub(crate) fn add_event(ws: &Workspace, plan: &mut Plan, rel: &str, line: &str) -> Result<(), String> {
+    plan.append_line(ws, rel, line)?;
+    add_later(plan, rel, line);
+    Ok(())
+}
+
+/// [`add_event`] for all the events of a write that a caller confirms with a
+/// code: of them only `known` is in it ([`Plan::append_timed_lines`]).
+pub(crate) fn add_timed_events(ws: &Workspace, plan: &mut Plan, rel: &str, lines: &[String], known: &str) -> Result<(), String> {
+    plan.append_timed_lines(ws, rel, lines, known)?;
+    lines.iter().for_each(|l| add_later(plan, rel, l));
+    Ok(())
+}
+
+fn add_later(plan: &mut Plan, rel: &str, line: &str) {
+    if let Some(l) = &mut plan.later {
+        l.files.push(crate::accept_log::FileOp::Line { path: rel.into(), line: line.into(), replace: Vec::new() });
+    }
 }
 
 pub fn node_create(ws: &Workspace, ty: &str, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    accept::op(ws, || create(ws, ty, fields.clone(), docs.clone(), o))
+    accept::op_on_all(ws, || create(ws, ty, fields.clone(), docs.clone(), o))
 }
 
 fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
@@ -404,6 +627,7 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
     let cfg = &s.cfg;
     writable(cfg)?;
     current_records(ws, cfg)?;
+    txn::fault::run("looked");
     no_secrets(cfg, &fields, &docs)?;
     let t = type_def(cfg, ty)?;
     let ev = events_of(t).ok_or_else(|| format!("type {ty} has no event log; create is not supported"))?;
@@ -420,7 +644,10 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
         // before a sync; check and sync report it), otherwise a ULID
         None => match w.id_width {
             Some(width) => {
-                let max = s.graph.of_type(ty).filter_map(|(_, n)| n.id.parse::<u64>().ok()).max().unwrap_or(0);
+                // the number of a write that was kept aside has been answered too
+                let aside = crate::saver::kept_targets(&ws.root);
+                let aside = aside.iter().filter_map(|t| t.strip_prefix(ty)?.strip_prefix(':')?.parse::<u64>().ok());
+                let max = s.graph.of_type(ty).filter_map(|(_, n)| n.id.parse::<u64>().ok()).chain(aside).max().unwrap_or(0);
                 format!("{:0width$}", max + 1)
             }
             None => util::ulid(),
@@ -452,18 +679,18 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
             Some(r) => format!("{r}/{name}"),
             None => name,
         };
-        if ws.root.join(&folder).exists() {
-            return Err(format!("{folder} already exists"));
+        if ws.exists(&folder) {
+            return Err(accept::unless_newer(ws, format!("{folder} already exists")));
         }
     }
-    let mut plan = Plan::default();
+    let mut plan = records_plan();
     if !given && w.id_width.is_none() {
         // a new ULID on every call
         plan.volatile(id.clone());
     }
     let date = effective_date(cfg, ev, o.date)?;
     let line = event_line(&event(&mut plan, ev, &date, &w.create, &id, fields.clone()));
-    plan.append_line(&ws.root, &ev.path, &line)?;
+    add_event(ws, &mut plan, &ev.path, &line)?;
     if !folder.is_empty() {
         let mut all_docs = Map::new();
         // template values: the new fields plus the type's derived fields
@@ -480,7 +707,7 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
         }
         if let Some(tpls) = cfg.write.templates.get(ty) {
             for (doc, tpl_path) in tpls {
-                let tpl = util::read_text(&ws.root.join(tpl_path))?;
+                let tpl = ws.read_text(tpl_path)?;
                 let text = util::render_template(&tpl, |k| match k {
                     "id" => Some(id.clone()),
                     "date" => Some(today(cfg)),
@@ -494,10 +721,9 @@ fn create(ws: &Workspace, ty: &str, mut fields: Map<String, Value>, docs: Map<St
         }
         doc_plan(ws, cfg, &mut plan, ty, &folder, &all_docs, true)?;
     }
-    let mut r = finish(ws, cfg, plan, o, "node_create", vec![format!("{ty}:{id}")], cfg.write.notices.get(ty).cloned())?;
-    r["id"] = json!(id);
-    r["target"] = json!({"type": ty, "id": id});
-    Ok(r)
+    plan.says.insert("id".into(), json!(id));
+    plan.says.insert("target".into(), json!({"type": ty, "id": id}));
+    finish(ws, cfg, plan, o, "node_create", vec![format!("{ty}:{id}")], cfg.write.notices.get(ty).cloned())
 }
 
 fn existing<'a>(s: &'a crate::store::Snapshot, id: &str, ty: Option<&str>) -> Result<(usize, &'a Node), String> {
@@ -516,7 +742,7 @@ fn lifecycle(
     o: &Opts,
     gate: &str,
 ) -> Result<Value, String> {
-    accept::op(ws, || lifecycle_once(ws, id, ty, which, change.clone(), o, gate))
+    accept::op_on_all(ws, || lifecycle_once(ws, id, ty, which, change.clone(), o, gate))
 }
 
 fn lifecycle_once(
@@ -535,7 +761,7 @@ fn lifecycle_once(
     no_secrets(cfg, &fields, &docs)?;
     let (i, n) = existing(&s, id, ty)?;
     let t = type_def(cfg, &n.ty)?;
-    let mut plan = Plan::default();
+    let mut plan = records_plan();
     let mut lists = Map::new();
     match events_of(t) {
         Some(ev) => {
@@ -550,7 +776,7 @@ fn lifecycle_once(
             };
             if which == "end" {
                 not_the_keeper(cfg, &s.graph, i)?;
-                plan.leaving = Some((n.ty.clone(), n.id.clone()));
+                plan.leaving.push((n.ty.clone(), n.id.clone()));
             }
             check_event_fields(ev, w, &fields)?;
             lists = list_changes(w, n, &fields);
@@ -566,7 +792,7 @@ fn lifecycle_once(
             {
                 let date = effective_date(cfg, ev, o.date)?;
                 let line = event_line(&event(&mut plan, ev, &date, &op, &n.id, changed));
-                plan.append_line(&ws.root, &ev.path, &line)?;
+                add_event(ws, &mut plan, &ev.path, &line)?;
             }
         }
         None if o.date.is_some() => return Err(format!("type {} has no event log; date cannot be set", n.ty)),
@@ -575,17 +801,19 @@ fn lifecycle_once(
     }
     doc_plan(ws, cfg, &mut plan, &n.ty, &folder_of(n), &docs, false)?;
     if plan.changed().is_empty() {
-        return Ok(json!({"ok": true, "changed": [], "note": "nothing to change", "target": bundle::target_json(n)}));
+        let r = json!({"ok": true, "changed": [], "note": "nothing to change", "target": bundle::target_json(n)});
+        // what it says already may wait itself
+        let waits = ws.waiting().paths().any(|p| record_files(cfg).any(|r| r == p) || n.docs.iter().any(|d| d.path == p));
+        return Ok(crate::tools::said(ws, r, waits));
     }
     let resting = (which == "suspend" && crate::persona::keeps(cfg, &s.graph, i)).then(|| format!("{} keeps this workspace. {HAND_OVER}", n.label));
     let notice: Vec<String> = cfg.write.notices.get(&n.ty).cloned().into_iter().chain(resting).collect();
     let notice = (!notice.is_empty()).then(|| notice.join(" "));
-    let mut r = finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], notice)?;
-    r["target"] = bundle::target_json(n);
+    plan.says.insert("target".into(), bundle::target_json(n));
     if !lists.is_empty() {
-        r["lists"] = Value::Object(lists);
+        plan.says.insert("lists".into(), Value::Object(lists));
     }
-    Ok(r)
+    finish(ws, cfg, plan, o, gate, vec![format!("{}:{}", n.ty, n.id)], notice)
 }
 
 const HAND_OVER: &str = "Ask the user who takes over, then call workspace_keeper with that person's id.";
@@ -647,7 +875,7 @@ pub fn node_update(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<Strin
 }
 
 pub fn node_replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    accept::op(ws, || replace(ws, id, ty, fields.clone(), docs.clone(), o))
+    accept::op_on_all(ws, || replace(ws, id, ty, fields.clone(), docs.clone(), o))
 }
 
 fn replace(ws: &Workspace, id: &str, ty: Option<&str>, fields: Map<String, Value>, docs: Map<String, Value>, o: &Opts) -> Result<Value, String> {
@@ -671,7 +899,7 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
         return Err("reason is required".into());
     }
     if purge {
-        return accept::op(ws, || {
+        return accept::op_on_all(ws, || {
             let s = ws.snapshot()?;
             let (i, n) = existing(&s, id, ty)?;
             not_the_keeper(&s.cfg, &s.graph, i)?;
@@ -681,11 +909,11 @@ pub fn node_delete(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, pur
             if events_of(type_def(&s.cfg, &n.ty)?).is_some() {
                 return Err(format!("{} nodes come from an event log and are never purged; archive them instead", n.ty));
             }
-            let mut plan = Plan::default();
-            plan.leaving = Some((n.ty.clone(), n.id.clone()));
+            // not answered first: what is purged would stay in the log of those
+            let mut plan = Plan { leaving: vec![(n.ty.clone(), n.id.clone())], ..Default::default() };
             for d in &n.docs {
                 if !d.path.is_empty() {
-                    plan.put(&ws.root, &d.path, None)?;
+                    plan.put(ws, &d.path, None)?;
                 }
             }
             finish(ws, &s.cfg, plan, o, "node_end:purge", vec![format!("{}:{}", n.ty, n.id)], None)
@@ -706,6 +934,192 @@ pub fn node_suspend(ws: &Workspace, id: &str, ty: Option<&str>, reason: &str, re
         f.insert("reason".into(), json!(reason));
     }
     lifecycle(ws, id, ty, if resume { "resume" } else { "suspend" }, (f, Map::new()), o, if resume { "node_resume" } else { "node_suspend" })
+}
+
+// ------------------------------------------------------------------ undo
+
+/// The texts of a write as they were before it ([`crate::undo`]); a file it
+/// made goes.
+pub(crate) fn put_back(ws: &Workspace, plan: &mut Plan, f: &crate::undo::FileRec, texts: &crate::undo::Texts) -> Result<(), String> {
+    if !f.had {
+        return plan.put(ws, &f.path, None);
+    }
+    let text = texts.get(&f.path).ok_or_else(|| format!("the text of {} before the write is not there", f.path))?;
+    match accept::read(ws, &f.path)? {
+        // with the line ends the file has now
+        Some(_) => plan.put_text(ws, &f.path, text),
+        None => plan.put(ws, &f.path, Some(text.clone().into_bytes())),
+    }
+}
+
+/// What undoes a write of nodes or resources, and the gate of that.
+pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, texts: &crate::undo::Texts) -> Result<(Plan, Vec<&'static str>), String> {
+    let cfg = &s.cfg;
+    let mut plan = records_plan();
+    let any_made = r.makes_node();
+    if any_made {
+        plan.says.insert("note".into(), json!("what the write made is archived, not deleted; its files stay"));
+    }
+    // the registry gets the hash back too, so the file is that one byte for byte
+    let registered = |t: &str| {
+        let hash = json!(txn::sha256(t.as_bytes()));
+        r.group == "resource" && r.nodes.iter().filter_map(|n| n.before.as_ref()).any(|b| b.fields.get("sha256") == Some(&hash))
+    };
+    for f in r.files.iter().filter(|f| f.had || !any_made) {
+        match texts.get(&f.path).filter(|t| f.had && registered(t)) {
+            Some(t) => plan.put(ws, &f.path, Some(t.clone().into_bytes()))?,
+            None => put_back(ws, &mut plan, f, texts)?,
+        }
+    }
+    let reason = format!("undo of {}", r.id);
+    let mut gates = Vec::new();
+    let mut wanted = Vec::new();
+    // the lines of the registry, also without their times, are added at once
+    let (mut lines, mut same, mut taken) = (Vec::new(), Vec::new(), None);
+    for n in &r.nodes {
+        let made = n.before.is_none();
+        let mut gate = if r.group == "resource" { "resource_update" } else { "node_update" };
+        // later than the line it undoes, whatever the clock says
+        let mut last = n.recorded.clone();
+        let mut recorded = || {
+            let now = util::now_rfc3339();
+            let t = last.take().filter(|l| *l >= now).and_then(|l| util::just_after(&l)).unwrap_or(now);
+            last = Some(t.clone());
+            t
+        };
+        let back: Map<String, Value> = match &n.before {
+            Some(b) => b.fields.iter().filter(|(k, v)| n.after.fields.get(*k) != Some(*v)).map(|(k, v)| (k.clone(), v.clone())).collect(),
+            None => Map::new(),
+        };
+        let date = today(cfg).max(r.date.clone());
+        let status;
+        if let Some(rc) = cfg.resources.as_ref().filter(|rc| rc.node_type == n.ty) {
+            status = n.before.as_ref().map_or("archived".to_string(), |b| b.status.clone());
+            let (date, at) = resources::after(s, [&n.id]);
+            let mut e = obj_of(json!({"date": date, "recorded": at, "op": if made { "archive" } else { "update" }, "id": n.id}));
+            if made {
+                gate = "resource_delete";
+                e.insert("reason".into(), json!(reason));
+            } else {
+                if status != n.after.status {
+                    if status == "active" {
+                        let node = s.graph.node(&n.ty, &n.id).map(|i| &s.graph.nodes[i]);
+                        node.map_or(Ok(()), |node| taken.get_or_insert_with(|| Taken::new(s, rc, r)).free(node))?;
+                    }
+                    // 0.3.1 and earlier read it the same way
+                    e.insert("status".into(), json!(status));
+                }
+                e.extend(back.clone());
+            }
+            lines.push(event_line(&e));
+            e.insert("recorded".into(), json!(""));
+            same.push(event_line(&e));
+        } else {
+            let ev = events_of(type_def(cfg, &n.ty)?).ok_or_else(|| format!("type {} has no event log any more", n.ty))?;
+            let w = ev.write.as_ref().ok_or_else(|| format!("type {}: events.write is not configured", n.ty))?;
+            let (now, ended) = (&n.after.status, &ev.ended_value);
+            status = n.before.as_ref().map_or_else(|| ended.clone(), |b| b.status.clone());
+            let mut ops: Vec<(String, Map<String, Value>)> = Vec::new();
+            let mut at = now.clone();
+            if at == *ended && status != *ended {
+                ops.push((w.reopen.clone(), back.clone()));
+                at = ev.active_value.clone();
+                gate = "node_restore";
+            } else if !back.is_empty() {
+                ops.push((w.update.clone(), back.clone()));
+            }
+            if at != status {
+                let (op, its) = if status == *ended {
+                    if let Some(i) = s.graph.node(&n.ty, &n.id) {
+                        not_the_keeper(cfg, &s.graph, i)?;
+                    }
+                    plan.leaving.push((n.ty.clone(), n.id.clone()));
+                    (w.end.clone(), "node_end")
+                } else if status == ev.dormant_value {
+                    (w.suspend.clone().ok_or("this type has no suspend op")?, "node_suspend")
+                } else {
+                    (w.resume.clone().ok_or("this type has no resume op")?, "node_resume")
+                };
+                ops.push((op, Map::new()));
+                if gate != "node_restore" {
+                    gate = its;
+                }
+            }
+            for (op, mut fields) in ops {
+                if ev.exclude_fields.iter().any(|f| f == "reason") {
+                    fields.insert("reason".into(), json!(reason));
+                }
+                let mut e = event(&mut plan, ev, &date, &op, &n.id, fields);
+                if let Some(f) = &ev.recorded {
+                    let t = recorded();
+                    plan.volatile(t.clone());
+                    e.insert(f.clone(), json!(t));
+                }
+                add_event(ws, &mut plan, &ev.path, &event_line(&e))?;
+            }
+        }
+        gates.push(gate);
+        wanted.push((n, status, back));
+    }
+    if let Some(rc) = cfg.resources.as_ref().filter(|_| !lines.is_empty()) {
+        add_timed_events(ws, &mut plan, &rc.registry, &lines, &same.join("\n"))?;
+    }
+    // the logs are read in the order of their dates and times, and another PC
+    // may have added lines: look at what comes of it
+    let base = accept::base().ok_or("a write runs inside accept::op")?;
+    let after = check_plan(ws, &base, &plan).map_err(|e| accept::or_catch_up(format!("verification failed, nothing written: {e}")))?;
+    for (n, status, back) in wanted {
+        let is = crate::undo::state(&after, &n.ty, &n.id, &back.keys().cloned().collect::<Vec<_>>());
+        if is.is_none_or(|is| is.status != status || is.fields != back) {
+            return Err(format!("cannot undo: {} {} would not be as it was, because of other lines in its log", n.ty, n.id));
+        }
+    }
+    if gates.is_empty() {
+        // only documents
+        gates.push("node_update");
+    }
+    Ok((plan, gates))
+}
+
+fn obj_of(v: Value) -> Map<String, Value> {
+    if let Value::Object(o) = v { o } else { Map::new() }
+}
+
+/// What the active resources have: their paths, and of a `single` kind the owner.
+/// None of those that an undo archives: they make room.
+struct Taken {
+    paths: HashMap<String, String>,
+    owners: HashMap<[String; 3], String>,
+}
+
+fn whose(n: &Node) -> [String; 3] {
+    ["kind", "owner_type", "owner"].map(|k| n.get_str(k))
+}
+
+impl Taken {
+    fn new(s: &Snapshot, rc: &crate::config::ResourcesConfig, r: &crate::undo::Record) -> Taken {
+        let go: HashSet<&str> = r.nodes.iter().filter(|m| m.before.as_ref().is_none_or(|b| b.status != "active")).map(|m| m.id.as_str()).collect();
+        let mut t = Taken { paths: HashMap::new(), owners: HashMap::new() };
+        for (_, n) in s.graph.of_type(&rc.node_type).filter(|(_, n)| n.get_str("status") == "active" && !go.contains(n.id.as_str())) {
+            t.paths.insert(n.get_str("path"), n.id.clone());
+            if rc.kinds.iter().any(|k| k.single && k.name == n.get_str("kind")) {
+                t.owners.insert(whose(n), n.id.clone());
+            }
+        }
+        t
+    }
+
+    /// Whether this one can be active again.
+    fn free(&self, n: &Node) -> Result<(), String> {
+        let path = n.get_str("path");
+        if let Some(x) = self.paths.get(&path) {
+            return Err(format!("cannot undo: {path} is registered again as {x}"));
+        }
+        match self.owners.get(&whose(n)) {
+            Some(x) => Err(format!("cannot undo: {x} is the {} of {} by now", n.get_str("kind"), n.get_str("owner"))),
+            None => Ok(()),
+        }
+    }
 }
 
 // ------------------------------------------------------------------ resources
@@ -734,6 +1148,9 @@ pub(crate) fn mime(path: &str) -> &'static str {
 /// read. Only regular files up to `max_bytes`.
 pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Vec<u8>, String> {
     let p = Path::new(src);
+    if let Some(data) = waiting_import(ws, rc, src)? {
+        return Ok(data);
+    }
     if std::fs::symlink_metadata(if p.is_absolute() { p.to_path_buf() } else { ws.root.join(src) }).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{src} is a symlink"));
     }
@@ -773,6 +1190,25 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
     std::fs::read(&path).map_err(|e| format!("{src}: {e}"))
 }
 
+/// The text of a source an answered write changes: its file may not say it yet.
+/// None: it is read from there.
+fn waiting_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Option<Vec<u8>>, String> {
+    let p = Path::new(src);
+    let rel = if p.is_absolute() { p.strip_prefix(&ws.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default() } else { src.into() };
+    let rel = rel.replace('\\', "/");
+    if !ws.waiting().has(&rel) {
+        return Ok(None);
+    }
+    if let Some(pp) = txn::protected(&rel, &protected_paths(ws, &*ws.config()?)) {
+        return Err(format!("{src} is inside protected path {pp}"));
+    }
+    let data = accept::read(ws, &rel)?.ok_or_else(|| format!("{src}: no such file"))?;
+    if data.len() as u64 > rc.max_bytes {
+        return Err(format!("{src} is {} bytes, over [resources] max_bytes = {}", data.len(), rc.max_bytes));
+    }
+    Ok(Some(data))
+}
+
 /// The protected path a file inside the workspace is in, checked on the
 /// name as given and on its real name on disk (which resolves Windows short
 /// names and case), or None.
@@ -798,7 +1234,7 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 
 /// [`resource_register`] with values for the `fields` of the kind.
 pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
-    let mut v = accept::op(ws, || register(ws, a, fields, o))?;
+    let mut v = accept::op_on_all(ws, || register(ws, a, fields, o))?;
     // without the lock: git may be busy
     if let Some(note) = v["path"].as_str().and_then(|rel| crate::ingit::note(ws, a.kind, &[rel])) {
         v["git"] = json!(note);
@@ -816,7 +1252,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
     resources::check_fields(kind, fields)?;
     let oi = bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?;
     let owner = &s.graph.nodes[oi];
-    let mut plan = Plan::default();
+    let mut plan = records_plan();
     let (rel, hash, bytes) = match kind.mode.as_str() {
         "link" => {
             let rel = &resources::settled(ws, a.path.ok_or("link resources need `path` (workspace-relative)")?);
@@ -827,11 +1263,15 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
             if let Some(pp) = protected_on_disk(ws, &p, &protected_paths(ws, cfg)) {
                 return Err(format!("{rel} is inside protected path {pp}"));
             }
-            if !std::fs::symlink_metadata(&p).map(|m| m.is_file()).unwrap_or(false) {
-                return Err(format!("{rel} is not a regular file"));
+            if let Some(data) = waiting_import(ws, rc, rel)? {
+                (rel.to_string(), txn::sha256(&data), data.len() as u64)
+            } else {
+                if !std::fs::symlink_metadata(&p).map(|m| m.is_file()).unwrap_or(false) {
+                    return Err(format!("{rel} is not a regular file"));
+                }
+                let (hash, bytes) = txn::sha256_file(&p, rc.max_bytes)?;
+                (rel.to_string(), hash, bytes)
             }
-            let (hash, bytes) = txn::sha256_file(&p, rc.max_bytes)?;
-            (rel.to_string(), hash, bytes)
         }
         "copy" => {
             let src = a.source.ok_or("copy resources need `source`")?;
@@ -842,10 +1282,10 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
             let (hash, bytes) = (txn::sha256(&data), data.len() as u64);
             // the ones before stay, and two PCs that each choose a "face.png" have two files
             let rel = place(&if kind.single { resources::named_by_content(&file, &hash) } else { file });
-            if accept::read(&ws.root, &rel)?.is_some_and(|there| !kind.single || there != data) {
+            if accept::read(ws, &rel)?.is_some_and(|there| !kind.single || there != data) {
                 return Err(format!("{rel} already exists"));
             }
-            plan.put(&ws.root, &rel, Some(data))?;
+            plan.put(ws, &rel, Some(data))?;
             (rel, hash, bytes)
         }
         m => return Err(format!("unknown resource mode {m}")),
@@ -867,21 +1307,20 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &O
     plan.volatile(recorded.clone());
     let file = resources::File { rel: &rel, hash: &hash, bytes };
     let ev = resources::register_event(kind, owner, &file, a.description, fields, &id, (&date, &recorded));
-    plan.append_line(&ws.root, &rc.registry, &ev)?;
+    add_event(ws, &mut plan, &rc.registry, &ev)?;
     for old in &before {
         let ev = json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{id} was chosen")});
-        plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))?;
+        add_event(ws, &mut plan, &rc.registry, &event_line(ev.as_object().unwrap()))?;
     }
-    let mut r = finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)?;
-    r["id"] = json!(id);
-    r["owner"] = bundle::target_json(owner);
+    plan.says.insert("id".into(), json!(id));
+    plan.says.insert("owner".into(), bundle::target_json(owner));
     if !fields.is_empty() || kind.single || kind.local_only.is_some() {
-        r["path"] = json!(rel);
+        plan.says.insert("path".into(), json!(rel));
     }
     if !before.is_empty() {
-        r["archived"] = json!(before);
+        plan.says.insert("archived".into(), json!(before));
     }
-    Ok(r)
+    finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)
 }
 
 pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, replace_with: Option<&str>, o: &Opts) -> Result<Value, String> {
@@ -891,7 +1330,7 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
 
 /// Change one registered file, or some of them in the same way.
 pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
-    accept::op(ws, || change_resources(ws, c, o))
+    accept::op_on_all(ws, || change_resources(ws, c, o))
 }
 
 fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
@@ -910,7 +1349,7 @@ fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<V
         resources::archive_others(&s, rc, kind, owner, &ids)
     };
     let mut before = Vec::new();
-    let mut plan = Plan::default();
+    let mut plan = records_plan();
     let mut ev = json!({"date": "", "recorded": "", "op": "update", "id": ""});
     if let Some(d) = c.description {
         ev["description"] = json!(d);
@@ -928,7 +1367,7 @@ fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<V
             return Err("only copied resources can be replaced; linked files belong to their owner".into());
         }
         let data = read_import(ws, rc, src)?;
-        plan.put(&ws.root, &n.get_str("path"), Some(data.clone()))?;
+        plan.put(ws, &n.get_str("path"), Some(data.clone()))?;
         ev["sha256"] = json!(txn::sha256(&data));
         ev["bytes"] = json!(data.len());
     }
@@ -947,20 +1386,19 @@ fn change_resources(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<V
     let lines = |events: &[Value]| events.iter().map(|e| event_line(e.as_object().unwrap())).collect::<Vec<_>>();
     let text = lines(&events);
     events.iter_mut().for_each(|e| e["recorded"] = json!(""));
-    plan.append_timed_lines(&ws.root, &rc.registry, &text, &lines(&events).join("\n"))?;
-    let gone: Vec<String> = nodes.iter().map(|n| n.get_str("path")).filter(|p| c.status.is_some() && !ws.root.join(p).is_file()).collect();
-    let mut r = finish(ws, cfg, plan, o, "resource_update", ids, None)?;
+    add_timed_events(ws, &mut plan, &rc.registry, &text, &lines(&events).join("\n"))?;
+    let gone: Vec<String> = nodes.iter().map(|n| n.get_str("path")).filter(|p| c.status.is_some() && !ws.is_file(p)).collect();
     if let Some(first) = gone.first() {
-        r["note"] = json!(format!("{} of the files are not on this PC, e.g. {first}", gone.len()));
+        plan.says.insert("note".into(), json!(format!("{} of the files are not on this PC, e.g. {first}", gone.len())));
     }
     if !before.is_empty() {
-        r["archived"] = json!(before);
+        plan.says.insert("archived".into(), json!(before));
     }
-    Ok(r)
+    finish(ws, cfg, plan, o, "resource_update", ids, None)
 }
 
 pub fn resource_delete(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
-    accept::op(ws, || delete_resource(ws, id, reason, purge, o))
+    accept::op_on_all(ws, || delete_resource(ws, id, reason, purge, o))
 }
 
 fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts) -> Result<Value, String> {
@@ -971,7 +1409,8 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
     let rc = cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
     let n = &s.graph.nodes[i];
-    let mut plan = Plan::default();
+    // what is purged would stay in the log of answered writes
+    let mut plan = if purge { Plan::default() } else { records_plan() };
     // two PCs may have registered one path each: then the file is not only this one's
     let path = |n: &Node| util::nfc(&n.get_str("path")).to_lowercase();
     let shared = s.graph.of_type(&rc.node_type).find(|(_, m)| m.id != n.id && m.get_str("status") != "purged" && path(m) == path(n)).map(|(_, m)| m.id.clone());
@@ -981,7 +1420,7 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
             return Err("only copied resources can be purged; linked files belong to their owner".into());
         }
         if shared.is_none() {
-            plan.put(&ws.root, &n.get_str("path"), None)?;
+            plan.put(ws, &n.get_str("path"), None)?;
         }
     }
     // without this one, those that only count as archived would be back
@@ -993,7 +1432,7 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
     plan.volatile(recorded.clone());
     let mut line = |op: &str, id: &str, reason: &str| {
         let ev = json!({"date": date, "recorded": recorded, "op": op, "id": id, "reason": reason});
-        plan.append_line(&ws.root, &rc.registry, &event_line(ev.as_object().unwrap()))
+        add_event(ws, &mut plan, &rc.registry, &event_line(ev.as_object().unwrap()))
     };
     line(op, id, reason)?;
     for m in &more {
@@ -1036,6 +1475,10 @@ pub(crate) fn resource_page(
     Ok(json!({"count": out.len(), "resources": out}))
 }
 
+/// What is said about a file that an answered write changes.
+pub(crate) const NOT_YET: &str = "answered, but not in its file yet. It is safe: do not write it again. Before you open or edit the file by its path, \
+                                  call workspace_flush (`seogo flush` where there is no such tool)";
+
 fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     let mut v = json!({"id": n.id});
     for (k, x) in &n.fields {
@@ -1045,8 +1488,14 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
     }
     let abs = ws.root.join(n.get_str("path"));
     v["absolute_path"] = json!(abs.to_string_lossy().replace('\\', "/"));
-    v["exists"] = json!(abs.is_file());
-    if !abs.is_file() {
+    // the file of an answered write may not be there yet
+    let waiting = ws.waiting().has(&n.get_str("path")).then(|| ws.read_file(&n.get_str("path")).ok().flatten());
+    let here = waiting.as_ref().map_or_else(|| abs.is_file(), Option::is_some);
+    v["exists"] = json!(here);
+    if here && waiting.is_some() {
+        v["note"] = json!(NOT_YET);
+    }
+    if !here {
         v["note"] = json!("missing on this PC (excluded from git or not synced yet; see `seogo doctor`)");
     }
     if verify {
@@ -1058,6 +1507,12 @@ fn resource_json(ws: &Workspace, n: &Node, verify: bool) -> Value {
 /// Whether the file of a registered resource is still the one registered.
 pub(crate) fn verify_hash(ws: &Workspace, n: &Node, v: &mut Value) {
     let abs = ws.root.join(n.get_str("path"));
+    if ws.waiting().has(&n.get_str("path"))
+        && let Ok(Some(t)) = ws.read_file(&n.get_str("path"))
+    {
+        v["hash_ok"] = json!(txn::sha256(&t) == n.get_str("sha256"));
+        return;
+    }
     let max = ws.config().ok().and_then(|c| c.resources.as_ref().map(|r| r.max_bytes)).unwrap_or(u64::MAX);
     match txn::sha256_file(&abs, max) {
         Ok((h, _)) => v["hash_ok"] = json!(h == n.get_str("sha256")),

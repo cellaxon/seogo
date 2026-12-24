@@ -195,6 +195,10 @@ impl Text {
             out.push(format!("- {}", self.say("no_repository", &[])));
             return;
         }
+        let waits = number(&v["waiting"]["writes"]);
+        if waits > 0 && v["waiting"]["late"] == false {
+            out.push(format!("- {}", self.n("waits", waits)));
+        }
         let commits = list(&v["commits"]);
         if !commits.is_empty() {
             let times = commits.iter().rev().take(MAX_NAMES).rev().map(|c| self.time(&c["time"])).collect::<Vec<_>>().join(", ");

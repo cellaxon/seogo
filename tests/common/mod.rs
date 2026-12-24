@@ -39,7 +39,8 @@ fn copy_dir(from: &Path, to: &Path) {
         if e.file_type().unwrap().is_dir() {
             copy_dir(&e.path(), &t);
         } else {
-            std::fs::copy(e.path(), &t).unwrap();
+            // (not fs::copy: on Windows that keeps the time, and a checkout may be old)
+            std::fs::write(&t, std::fs::read(e.path()).unwrap()).unwrap();
             #[cfg(unix)]
             std::fs::set_permissions(&t, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
         }
@@ -82,6 +83,20 @@ pub fn fixture() -> Fx {
 
 pub fn hr() -> Caller {
     Caller { role: "hr".into(), room: "HR".into(), actor: "tester".into() }
+}
+
+pub fn age_files(dir: &Path) -> usize {
+    let mut n = 0;
+    for e in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+        if e.file_type().unwrap().is_dir() {
+            n += age_files(&e.path());
+        } else {
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            std::fs::File::options().write(true).open(e.path()).unwrap().set_modified(old).unwrap();
+            n += 1;
+        }
+    }
+    n
 }
 
 /// The indexes (without their locks) seogo has for its git commands right now.

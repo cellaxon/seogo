@@ -270,6 +270,26 @@ fn changes_of_a_killed_server_are_written_by_the_next_start() {
 }
 
 #[test]
+fn a_change_that_comes_during_a_sync_stays_in_the_pending_file() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("m.db");
+    let s = std::rc::Rc::new(MemSqliteStore::open(&db).unwrap());
+    insert(&*s, &item("a", "p1", "One.", "2026-12-22T00:00:01.000Z"));
+    let other = s.clone();
+    seogo::txn::fault::on("memory_synced", move || insert(&*other, &item("b", "p1", "Two.", "2026-12-22T00:00:02.000Z")));
+    s.sync_now().unwrap();
+    assert_eq!((s.pending(), file_text(&db, "b")), (1, None));
+    // whenever the server is killed now, the row is in the file
+    let text = std::fs::read_to_string(&pending_files(&db)[0]).unwrap();
+    assert!(text.contains("One.") && text.contains("Two."), "nothing was taken out of it meanwhile: {text}");
+    std::rc::Rc::into_inner(s).unwrap().abandon();
+    let s = MemSqliteStore::open(&db).unwrap();
+    assert_eq!((s.stats().recovered, file_text(&db, "b").as_deref()), (1, Some("Two.")));
+    s.sync_now().unwrap();
+    assert_eq!(std::fs::metadata(&pending_files(&db)[0]).unwrap().len(), 0);
+}
+
+#[test]
 fn recovery_keeps_a_later_command_line_write() {
     let d = tempfile::tempdir().unwrap();
     let db = d.path().join("m.db");
@@ -282,6 +302,65 @@ fn recovery_keeps_a_later_command_line_write() {
     let s2 = MemSqliteStore::open(&db).unwrap();
     assert_eq!(s2.stats().recovered, 0);
     assert_eq!(file_text(&db, "a").as_deref(), Some("cli later"));
+}
+
+/// A server answered and was ended before it wrote to the database. A copy of
+/// the store has that entry too, and a target that is replaced does not get
+/// its old one back at the next start.
+#[test]
+fn a_migrate_takes_what_an_ended_server_left() {
+    use seogo::migrate::migrate;
+    let d = tempfile::tempdir().unwrap();
+    let left = |name: &str, text: &str| {
+        let db = d.path().join(name).join("m.db");
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        insert(&file(&db), &item(&format!("{name}-1"), "p1", "Written.", "2026-12-22T00:00:00.000Z"));
+        let s = MemSqliteStore::open(&db).unwrap();
+        insert(&s, &item(&format!("{name}-2"), "p1", text, "2026-12-22T00:00:01.000Z"));
+        s.abandon();
+        db
+    };
+    let spec = |db: &Path| format!("sqlite:{}", db.display());
+    let texts = |db: &Path| -> Vec<String> { file(db).all().unwrap().into_iter().map(|m| m.text).collect() };
+    let (from, to) = (left("from", "Answered."), left("to", "Replaced."));
+
+    // the preview counts it and writes nothing
+    let copy = format!("markdown:{}", d.path().join("copy").display());
+    let r = migrate(&spec(&from), &copy, false, false, true, &[]).unwrap();
+    assert_eq!((&r["source_entries"], texts(&from).len(), pending_files(&from).len()), (&json!(2), 1, 1), "{r}");
+    let r = migrate(&spec(&from), &copy, false, false, false, &[]).unwrap();
+    assert_eq!((&r["source_entries"], &r["target_entries_after"], &r["verified"]), (&json!(2), &json!(2), &json!(true)), "{r}");
+
+    let r = migrate(&copy, &spec(&to), false, true, true, &[]).unwrap();
+    assert_eq!(r["target_entries_before"], 2, "{r}");
+    migrate(&copy, &spec(&to), false, true, false, &[]).unwrap();
+    drop(MemSqliteStore::open(&to).unwrap());
+    let mut now = texts(&to);
+    now.sort();
+    assert_eq!(now, ["Answered.", "Written."]);
+}
+
+/// What cannot be read is not left out without a word. A last line that was
+/// cut short is of a write that nobody was told about.
+#[test]
+fn a_migrate_stops_at_a_pending_file_it_cannot_read() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("m.db");
+    let s = MemSqliteStore::open(&db).unwrap();
+    insert(&s, &item("a", "p1", "Answered.", "2026-12-22T00:00:01.000Z"));
+    s.abandon();
+    let p = pending_files(&db).remove(0);
+    let good = std::fs::read_to_string(&p).unwrap();
+    let to = format!("markdown:{}", d.path().join("copy").display());
+    let run = |dry| seogo::migrate::migrate(&format!("sqlite:{}", db.display()), &to, false, false, dry, &[]);
+    std::fs::write(&p, format!("{{\"id\": \n{good}")).unwrap();
+    for dry in [true, false] {
+        let e = run(dry).unwrap_err();
+        assert!(e.contains("line 1 could not be read; nothing changed"), "{e}");
+    }
+    assert!(p.is_file() && file(&db).all().unwrap().is_empty());
+    std::fs::write(&p, format!("{good}{{\"id\": ")).unwrap();
+    assert_eq!(run(false).unwrap()["source_entries"], 1);
 }
 
 // ------------------------------------------------------------ the real server
@@ -453,4 +532,25 @@ fn immediate_mode_writes_the_file_before_answering() {
     let v = s.call("memory_add", json!({"id": "0001", "text": "Straight to the file.", "room": "Dev", "actor": "a"}));
     assert!(v.get("memory_sync").is_none(), "{v}");
     assert_eq!(texts_in_file(&fx), vec!["Straight to the file."]);
+}
+
+/// The database is in somebody's home, and they may not look into the folder of
+/// all homes: that one cannot be flushed and need not be.
+#[cfg(unix)]
+#[test]
+fn a_folder_above_that_may_not_be_read_is_no_obstacle() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let d = tempfile::tempdir().unwrap();
+    let homes = d.path().join("homes");
+    let db = homes.join("me/m.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mode = |m: u32| std::fs::set_permissions(&homes, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o311);
+    // root may read everything: then this shows nothing
+    println!("may be read: {}", std::fs::read_dir(&homes).is_ok());
+    let r = MemSqliteStore::open(&db).map(|s| insert(&s, &item("a", "p", "tea", "2026-12-22T00:00:00.000Z")));
+    let kept = r.is_ok() && file(&db).get("a").is_ok_and(|m| m.is_some());
+    mode(0o755);
+    r.unwrap();
+    assert!(kept);
 }

@@ -53,6 +53,31 @@ fn remove_dir_link(link: &Path) {
     std::fs::remove_dir(link).unwrap();
 }
 
+/// What a kill leaves next to a file is removed, also when it was cut in the
+/// middle and is not the text the journal speaks of. Files of others stay.
+#[test]
+fn half_written_staged_files_are_removed() {
+    for (state, name, text) in [("staging", "0", "new\n"), ("staging", "0", "ne"), ("committing", "restore-0123456789abcdef", "ol")] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.md"), "old\n").unwrap();
+        let dir = crash(root, "sub/a.md", "new\n");
+        edit_journal(&dir, |j| j["state"] = state.into());
+        if state == "staging" {
+            // nothing was replaced yet
+            std::fs::write(root.join("sub/a.md"), "old\n").unwrap();
+        }
+        let left = root.join(format!("sub/.seogo-tmp-{}-{name}", dir.file_name().unwrap().to_string_lossy()));
+        let other = root.join("sub/.seogo-tmp-9-9-9-0");
+        std::fs::write(&left, text).unwrap();
+        std::fs::write(&other, "other").unwrap();
+        txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("sub/a.md")).unwrap(), "old\n");
+        assert!(!left.exists() && other.exists(), "{state} {name} {text}");
+    }
+}
+
 /// A journal path that leaves the workspace is refused; nothing outside is
 /// touched and writes stay blocked until a person looks.
 #[test]
@@ -195,6 +220,29 @@ fn a_write_whose_commit_cannot_be_recorded_fails_and_rolls_back() {
     assert!(txn::leftovers(root).is_empty());
     let log = std::fs::read_to_string(root.join(".seogo/audit.jsonl")).unwrap();
     assert!(log.contains("\"rolled_back\":true"), "{log}");
+}
+
+/// The journal says `committed` but may not be on disk, and cannot be made to say
+/// otherwise: the old files are not put back, or a kill on the way would leave them
+/// for a write that counts.
+#[test]
+fn a_commit_that_cannot_be_taken_back_is_left_as_it_is() {
+    let d = tempfile::tempdir().unwrap();
+    // (the names of the points are for every thread: only this folder)
+    let root = d.path().canonicalize().unwrap();
+    let root = root.as_path();
+    std::fs::write(root.join("a.md"), "old\n").unwrap();
+    let mut plan = Plan::default();
+    plan.put(root, "a.md", Some(b"new\n".to_vec())).unwrap();
+    txn::fault::set_in("flush_committed", root);
+    txn::fault::set_in("mark_taken_back", root);
+    let e = plan.apply(&ctx(root), || Ok(())).unwrap_err();
+    assert!(e.contains("nor that it is taken back"), "{e}");
+    assert_eq!((std::fs::read_to_string(root.join("a.md")).unwrap().as_str(), txn::leftovers(root).len()), ("new\n", 1));
+    // the journal still says `committed`, so the next write finishes it
+    txn::recover(root, ".seogo/audit.jsonl", &[]).unwrap();
+    assert_eq!((std::fs::read_to_string(root.join("a.md")).unwrap().as_str(), txn::leftovers(root).len()), ("new\n", 0));
+    assert!(!std::fs::read_to_string(root.join(".seogo/audit.jsonl")).unwrap().contains("\"rolled_back\":true"));
 }
 
 /// A rollback that cannot be noted in the audit log is not finished: the

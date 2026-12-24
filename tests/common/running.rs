@@ -53,19 +53,19 @@ pub fn serve(fx: &super::common::Fx) -> (Server, u16) {
 
 /// A server with its own state folder: it does not know of the others.
 pub fn serve_with(fx: &super::common::Fx, state: &str) -> (Server, u16) {
+    serve_as(fx, state, |c| c.spawn().unwrap())
+}
+
+/// `start` runs the command. What answers on the port is taken for the
+/// server only when it knows the token and is that process.
+pub fn serve_as(fx: &super::common::Fx, state: &str, start: impl Fn(&mut Command) -> Child) -> (Server, u16) {
     let file = fx.ws.config().unwrap().server.token_file.clone();
     // another test may take the free port first: then this server ends
     for _ in 0..5 {
         let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let mut s = Server(
-            command(fx)
-                .env("SEOGO_STATE_DIR", fx.dir.path().join(state))
-                .args(["serve", "--http", "--port", &port.to_string()])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
+        let mut c = command(fx);
+        c.env("SEOGO_STATE_DIR", fx.dir.path().join(state)).args(["serve", "--http", "--port", &port.to_string()]);
+        let mut s = Server(start(c.stdout(Stdio::null()).stderr(Stdio::null())));
         while s.0.try_wait().unwrap().is_none() {
             if let Some(t) = seogo::client::read_token(&file)
                 && let Ok((200, h)) = seogo::client::get(port, &format!("/health/{t}"), Duration::from_millis(200), Duration::from_secs(5))

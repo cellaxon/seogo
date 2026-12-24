@@ -27,8 +27,11 @@ pub fn call(ws: Workspace, tool: &str, mut args: Map<String, Value>, id: Option<
             return Err("--request-id differs from request_id in --json".into());
         }
     }
-    if writes && Seogo::writes(tool).is_some() && args.get("dry_run") != Some(&json!(true)) && args.get("request_id").is_none_or(Value::is_null) {
+    let mut made = false;
+    let looks = args.get("dry_run") == Some(&json!(true)) || server::only_shows(tool, &args);
+    if writes && Seogo::writes(tool).is_some() && !looks && args.get("request_id").is_none_or(Value::is_null) {
         args.insert("request_id".into(), json!(requests::new_id()));
+        made = true;
     }
     if !direct {
         match client::call(&ws, tool, &args, Caller::Command, wait)? {
@@ -46,6 +49,10 @@ pub fn call(ws: Workspace, tool: &str, mut args: Map<String, Value>, id: Option<
             }
             Reach::Refused { why, .. } | Reach::Silent { why, .. } => eprintln!("seogo: no answer from the server ({why}); reading the files directly"),
         }
+    }
+    // only the error of a server that does not answer names a number made here
+    if made {
+        args.remove("request_id");
     }
     server::call_tool(ws, tool, Value::Object(args))
 }
@@ -148,7 +155,8 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
     let owner = planned["would_add"]["owner"].as_str().unwrap_or_default();
     let date = a.date.clone().unwrap_or_else(|| ticket.date.clone());
     let until = Instant::now() + Duration::from_secs(a.lock_wait);
-    let written = writer::hold(&ws.root, Duration::from_secs(a.lock_wait)).and_then(|_writer| {
+    let wait = Duration::from_secs(a.lock_wait);
+    let written = seogo::accept::settled(ws, wait).and_then(|_| writer::hold(&ws.root, wait)).and_then(|_writer| {
         tools::memory_lock_free(ws, owner, until.saturating_duration_since(Instant::now()))?;
         add(ws, a, Some(&date), Some(&caller))
     });

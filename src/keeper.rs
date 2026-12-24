@@ -19,7 +19,7 @@ pub const TOOL: &str = "workspace_keeper";
 
 /// Make the person `id` the keeper. Nothing in their own files changes.
 pub fn set(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
-    accept::op(ws, || set_once(ws, id, o))
+    accept::op_on_all(ws, || set_once(ws, id, o))
 }
 
 fn set_once(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
@@ -44,7 +44,7 @@ fn set_once(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
     };
     let keeper = json!({"before": before, "after": who(i)});
     if cfg.persona.keeper.as_deref() == Some(&n.id) {
-        return Ok(json!({"ok": true, "changed": [], "note": "nothing to change", "keeper": keeper}));
+        return Ok(crate::tools::said(ws, json!({"ok": true, "changed": [], "note": "nothing to change", "keeper": keeper}), false));
     }
 
     let by_hand = |why: &str| format!("{why}; change it by hand: `keeper = \"{}\"` in `[persona]` of {}", n.id, util::display_path(&ws.config_path));
@@ -69,9 +69,10 @@ fn set_once(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
         Go::Write { approval } => approval,
     };
     let loaded = accept::loaded().ok_or("a write runs inside accept::op")?;
+    let alone = accept::alone(ws);
     let first = !accept::has_lock();
     if first {
-        accept::hold(accept::writer_for(ws, &plan)?);
+        accept::hold(accept::writer_for(ws, &plan, alone)?);
         txn::recover_locked(&ws.root, &cfg.write.audit_log, &write::protected_paths(ws, cfg))?;
     }
     if Plan::read(&ws.root, &rel)?.as_ref() != Some(&old) {
@@ -85,6 +86,11 @@ fn set_once(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
     if !others.is_empty() {
         return Err(accept::changed(others));
     }
+    let _change = change();
+    txn::fault::run("keeper_checked");
+    if accept::answered_since(ws) {
+        return Err(accept::newer());
+    }
     accept::begin()?;
     if let Some(code) = approval {
         crate::approval::take(&ws.root, &code, TOOL)?;
@@ -92,7 +98,14 @@ fn set_once(ws: &Workspace, id: &str, o: &Opts) -> Result<Value, String> {
     let changed = json!([{"path": rel, "before": txn::sha256(&old), "after": plan.files[0].after.as_deref().map(txn::sha256)}]);
     plan.replace_config(ws, &cfg.write.audit_log, o, &targets)?;
     ws.recheck();
-    Ok(json!({"ok": true, "changed": changed, "keeper": keeper}))
+    Ok(crate::tools::said(ws, json!({"ok": true, "changed": changed, "keeper": keeper}), false))
+}
+
+/// Held while the keeper changes, and while somebody leaves with a write that is
+/// answered before it is saved: such a write takes no write lock.
+pub(crate) fn change() -> std::sync::MutexGuard<'static, ()> {
+    static CHANGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    CHANGE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The keeper as the config file says it now: a change of a moment ago may not

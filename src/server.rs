@@ -309,6 +309,10 @@ write_req! {
 }
 
 write_req! {
+    pub struct FlushReq {}
+}
+
+write_req! {
     pub struct MemoryForgetReq {
         /// Memory id.
         pub id: String,
@@ -625,6 +629,29 @@ write_req! {
 }
 
 write_req! {
+    pub struct WriteResolveReq {
+        /// Which one: the `op` from the list or from wiki_page_get's `conflict`.
+        #[serde(default)]
+        pub op: Option<String>,
+        /// `person`, `seogo` or `text`.
+        #[serde(default)]
+        pub keep: Option<String>,
+        /// The full new text of the page, with keep=`text`.
+        #[serde(default)]
+        pub text: Option<String>,
+    }
+}
+
+write_req! {
+    pub struct UndoReq {
+        /// The write to undo: the `request_id` in its answer. None: list the last
+        /// writes of this room.
+        #[serde(default)]
+        pub id: Option<String>,
+    }
+}
+
+write_req! {
     pub struct WikiPageMoveReq {
         /// Page path, title or file name.
         pub id: String,
@@ -666,7 +693,15 @@ pub fn error_json(message: &str) -> String {
     let m = message.to_lowercase();
     let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
     let (code, hint) = if message.starts_with(crate::accept::NOT_ACCEPTED) {
-        ("not_accepted", "nothing was written and nothing will be: send the same request again")
+        ("not_accepted", "this try writes nothing, now or later: send the same request again, with the same request_id")
+    } else if message.starts_with("cannot undo") {
+        if message.contains(crate::undo::AGAIN) {
+            ("conflict", crate::undo::LATER)
+        } else if message.contains("not found among") {
+            ("not_found", "workspace_undo without id lists the last writes of this room with their numbers")
+        } else {
+            ("unavailable", "the message says why; write the right content with the usual tool. The same undo is refused again")
+        }
     } else if message.starts_with(crate::requests::REUSED) {
         ("request_id_reused", "use a new request_id for a new write; to repeat a write, send exactly the same arguments")
     } else if has(&["not approved yet", "approval "]) {
@@ -853,12 +888,17 @@ fn dry_view(mut v: Value, diff: bool) -> Value {
 
 // ------------------------------------------------------------------ server
 
+/// Whether this call of a write tool only lists or shows something.
+pub fn only_shows(tool: &str, args: &Map<String, Value>) -> bool {
+    crate::resolve::only_shows(tool, args.get("keep")) || crate::undo::only_shows(tool, args.get("id"))
+}
+
 /// The permission group of a write tool.
 fn write_group(tool: &str) -> &'static str {
     match tool.split('_').next().unwrap_or("") {
         "memory" => "memory",
         "resource" => "resource",
-        "wiki" => "wiki",
+        "wiki" | "write" => "wiki",
         "workspace" => perms::WORKSPACE,
         _ => "persona",
     }
@@ -1004,17 +1044,24 @@ impl Seogo {
     }
 
     /// on_change hook after a successful write.
-    fn changed(&self, caller: &Caller, tool: &str, detail: &Value) {
-        if !self.hooks.on_change.is_empty() {
-            let v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
-            crate::schedule::spawn_hook(&self.ws.root, self.hooks.on_change.clone(), "SEOGO_CHANGE", v.to_string());
+    fn changed(&self, caller: &Caller, tool: &str, detail: &Value, answer: &Value) {
+        if self.hooks.on_change.is_empty() {
+            return;
+        }
+        let v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
+        let (root, argv) = (self.ws.root.clone(), self.hooks.on_change.clone());
+        let run = move || crate::schedule::spawn_hook(&root, argv, "SEOGO_CHANGE", v.to_string());
+        // a hook looks at the files: it has to wait for them
+        match (self.ws.saver(), answer["op"].as_str()) {
+            (Some(s), Some(op)) => s.when_saved(op, run),
+            _ => run(),
         }
     }
 
     fn wrote(&self, caller: &Caller, tool: &str, diff: bool, v: Result<Value, String>) -> Result<String, String> {
         let v = v.map_err(fail)?;
         if v["ok"] == true {
-            self.changed(caller, tool, &v["changed"]);
+            self.changed(caller, tool, &v["changed"], &v);
         }
         ok(dry_view(v, diff))
     }
@@ -1062,16 +1109,28 @@ impl Seogo {
             "resource" => cfg.resources.is_some() && (!write_tool || cfg.write.enabled),
             "wiki" => cfg.wiki.as_ref().is_some_and(|w| !write_tool || (w.any_writable() && cfg.write.enabled)),
             "node" => !write_tool || cfg.write.enabled,
+            // where every answered write is in the files there is nothing to save
+            _ if name == crate::saver::FLUSH => self.ws.saver().is_some() || self.ws.starts_later().is_some(),
+            _ if name == crate::undo::TOOL => cfg.write.enabled || cfg.memory.as_ref().is_some_and(|m| !m.read_only),
             // listed only where some role may use it
             "workspace" => !write_tool || (cfg.write.enabled && cfg.permissions.roles.iter().any(|r| r.groups.iter().any(|g| g == perms::WORKSPACE))),
             "file" => cfg.files.as_ref().is_some_and(|f| !f.roots.is_empty()),
+            _ if name == crate::resolve::TOOL => {
+                self.ws.saver().is_some() || self.ws.starts_later().is_some() || !crate::saver::conflicts(&self.ws.root).is_empty()
+            }
             _ => true,
         };
         if !configured {
             return false;
         }
-        if write_tool && let Some(role) = bound_role {
+        if write_tool
+            && ![crate::saver::FLUSH, crate::resolve::TOOL].contains(&name)
+            && let Some(role) = bound_role
+        {
             let group = write_group(name);
+            if name == crate::undo::TOOL {
+                return cfg.permissions.roles.iter().find(|r| r.name == role).is_some_and(|r| r.groups.iter().any(|g| g != "read"));
+            }
             return cfg.permissions.roles.iter().find(|r| r.name == role).is_some_and(|r| r.groups.iter().any(|g| g == group));
         }
         true
@@ -1277,6 +1336,58 @@ impl Seogo {
     }
 
     #[tool(
+        description = "Put answered writes that still wait into the files now. Only needed before something else reads the files; tools see every answered write.",
+        annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    fn workspace_flush(&self, Parameters(r): Parameters<FlushReq>) -> Result<String, String> {
+        // whoever may write anything
+        let may = |g: &str| self.auth(g, None, &r.who(), !r.dry_run);
+        ["resource", "wiki", "persona"].into_iter().find_map(|g| may(g).ok()).map_or_else(|| may("memory"), Ok).map_err(fail)?;
+        if r.dry_run {
+            return ok(crate::saver::for_agent(self.ws.saver().map_or(Value::Null, |s| s.status(&self.ws.root))));
+        }
+        crate::accept::begin().map_err(fail)?;
+        ok(crate::saver::for_agent(crate::saver::flush_here(&self.ws, false, None)))
+    }
+
+    #[tool(
+        description = "Answered writes that are not in the files, because someone else changed the same lines meanwhile. Without op: the list. With op: its texts (base: what it started from, seogo: what it wanted, person: what the file said). keep settles it: person leaves the file, seogo writes the kept text, text writes `text` (both put together).",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn write_resolve(&self, Parameters(r): Parameters<WriteResolveReq>) -> Result<String, String> {
+        // whoever may only write memory can look, and leave a file as it is
+        let write = !matches!(r.keep.as_deref(), None | Some("person"));
+        let c = self.auth("wiki", None, &r.who(), true).or_else(|e| if write { Err(e) } else { self.auth("memory", None, &r.who(), true) }).map_err(fail)?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, "write_resolve", r.diff, crate::resolve::resolve(&self.ws, r.op.as_deref(), r.keep.as_deref(), r.text.as_deref(), &o))
+    }
+
+    #[tool(
+        description = "Undo one write of any tool with a new write: texts and values go back, what it made is archived. Refused, and nothing changed, when somebody changed the same thing since. Without id (room, room_token and actor are needed): the last writes of this room and whether each can be undone. An undo can be undone too.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn workspace_undo(&self, Parameters(r): Parameters<UndoReq>) -> Result<String, String> {
+        let who = r.who();
+        let Some(id) = r.id.as_deref() else {
+            // whoever may write anything sees what this room wrote with it
+            let mut c = self.auth("memory", None, &who, true);
+            for g in ["wiki", "resource", "persona"] {
+                c = c.or_else(|_| self.auth(g, None, &who, true));
+            }
+            let room = c.map_err(fail)?.room;
+            return ok(crate::undo::recent(&self.ws, &room, |g, t| self.auth(g, t, &who, true).is_ok()).map_err(fail)?);
+        };
+        // the same permission as the write itself
+        let mut c = None;
+        for (group, ty) in crate::undo::needs(&self.ws, id).map_err(fail)? {
+            c = Some(self.auth(&group, ty.as_deref(), &who, true).map_err(fail)?);
+        }
+        let c = c.ok_or_else(|| fail(format!("cannot undo {id}: its record is damaged; nothing was changed")))?;
+        let o = wiki::WriteOpts { caller: &c, dry_run: r.dry_run, confirm: r.confirm.as_deref() };
+        self.wrote(&c, crate::undo::TOOL, r.diff, crate::undo::undo(&self.ws, id, &o))
+    }
+
+    #[tool(
         description = "Add one dated fact to a node's memory (idempotent).",
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
@@ -1298,7 +1409,7 @@ impl Seogo {
         )
         .map_err(fail)?;
         if !r.dry_run && v.get("duplicate").is_none() {
-            self.changed(&c, "memory_add", &json!([v["item"]["owner"]]));
+            self.changed(&c, "memory_add", &json!([v["item"]["owner"]]), &v);
         }
         ok(v)
     }
@@ -1311,7 +1422,7 @@ impl Seogo {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
         let v = tools::memory_update(&self.ws, &r.id, &r.text, r.dry_run, Some(&c)).map_err(fail)?;
         if !r.dry_run {
-            self.changed(&c, "memory_update", &json!([v["item"]["owner"]]));
+            self.changed(&c, "memory_update", &json!([v["item"]["owner"]]), &v);
         }
         ok(v)
     }
@@ -1324,7 +1435,7 @@ impl Seogo {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
         let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run, Some(&c)).map_err(fail)?;
         if !r.dry_run {
-            self.changed(&c, "memory_forget", &json!([v["archived"]["owner"]]));
+            self.changed(&c, "memory_forget", &json!([v["archived"]["owner"]]), &v);
         }
         ok(v)
     }
@@ -1340,7 +1451,10 @@ impl Seogo {
         ok(page_list(v, "items", r.offset.unwrap_or(0), lim(r.limit, 200).map_err(fail)?, r.max_bytes.unwrap_or(DEFAULT_MAX_BYTES), "memory_list"))
     }
 
-    #[tool(description = "Search memory entries.", annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false))]
+    #[tool(
+        description = "Search memory entries for all words of text. When none has them all, similar entries come instead, marked `similar: true`.",
+        annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
+    )]
     fn memory_search(&self, Parameters(r): Parameters<MemorySearchReq>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         let v = tools::memory_search(&self.ws, &r.text, r.id.as_deref(), r.include_archived).map_err(fail)?;
@@ -1737,11 +1851,30 @@ impl Seogo {
         use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock};
         let run = |request| handle.block_on(self.tool_router.call(rmcp::handler::server::tool::ToolCallContext::new(self, request, context)));
         let args = request.arguments.get_or_insert_with(Default::default);
-        let id = match args.get("request_id").and_then(Value::as_str) {
-            Some(id) if args.get("dry_run") != Some(&Value::Bool(true)) => id,
-            _ => return run(request),
+        // saving again is right: an old answer would say nothing about now
+        if only_shows(&request.name, args) || args.get("dry_run") == Some(&Value::Bool(true)) || request.name == crate::saver::FLUSH {
+            return run(request);
+        }
+        let Some(id) = args.get("request_id").and_then(Value::as_str) else {
+            // every answer has a number: it is the one to undo the write with
+            let own = crate::requests::Own::new();
+            let mut r = run(request);
+            if let Ok(CallToolResponse::Complete(res)) = &mut r
+                && res.is_error != Some(true)
+                && let Some(Ok(mut v)) = res.content.first().and_then(|c| c.as_text()).map(|t| serde_json::from_str::<Value>(&t.text))
+                && v.is_object()
+                // nothing was written yet
+                && v.get("confirmation_required").is_none()
+            {
+                v["request_id"] = json!(own.0);
+                res.content = vec![ContentBlock::text(v.to_string())];
+            }
+            return r;
         };
         match Request::new(id, &request.name, args).and_then(|r| start(&self.ws, &r)) {
+            Err(e) if request.name == crate::undo::TOOL && e.starts_with(crate::requests::REUSED) => {
+                Ok(tool_error(&format!("{e}. The number of the write to undo goes in `id`; request_id is a new number for the undo")))
+            }
             Err(e) => Ok(tool_error(&e)),
             Ok(Start::Done(answer)) => Ok(match self.may_repeat(&request.name, args) {
                 Ok(()) => CallToolResult::success(vec![ContentBlock::text(answer)]).into(),
@@ -1771,6 +1904,10 @@ impl Seogo {
     fn may_repeat(&self, tool: &str, args: &Map<String, Value>) -> Result<(), String> {
         let s = |k: &str| args.get(k).and_then(Value::as_str).map(String::from);
         let who = Who { room: s("room"), room_token: s("room_token"), actor: s("actor") };
+        if tool == crate::undo::TOOL {
+            let needs = crate::undo::needs(&self.ws, &s("id").unwrap_or_default())?;
+            return needs.into_iter().try_for_each(|(g, t)| self.auth(&g, t.as_deref(), &who, true).map(|_| ()));
+        }
         self.auth(write_group(tool), s("type").as_deref(), &who, true).map(|_| ())
     }
 
@@ -1804,7 +1941,7 @@ impl Seogo {
             Err(e) => return Ok(tool_error(&e)),
         };
         let read_only = self.tool_router.get(&name).and_then(|t| t.annotations.as_ref()).and_then(|a| a.read_only_hint) == Some(true);
-        // these read the files as they are now: no change waits for them
+        // these look at the files themselves, not at the graph: no change waits for them
         let on_disk = name.starts_with("file_");
         let read_bound = bound.clone();
         if let Some((room, token)) = bound
@@ -1828,6 +1965,9 @@ impl Seogo {
         let tool = name.clone();
         let queued = std::time::Instant::now();
         let gate = (!read_only).then(|| crate::accept::Gate::new(self.accept));
+        if let Some(g) = &gate {
+            g.may_repeat(request.arguments.as_ref().is_some_and(|a| a.get("request_id").is_some_and(|id| !id.is_null())));
+        }
         let worker_gate = gate.clone();
         let mut worker = tokio::task::spawn_blocking(move || {
             let waited = queued.elapsed();
@@ -2119,7 +2259,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;
-    if !cfg.hooks.on_change.is_empty() || !cfg.hooks.on_commit.is_empty() {
+    if !cfg.hooks.on_change.is_empty() || !cfg.hooks.on_commit.is_empty() || !cfg.hooks.on_conflict.is_empty() {
         eprintln!("seogo: [hooks] in the workspace config is ignored; put hooks in {}", crate::util::display_path(&crate::local::path(&ws.root)));
     }
     let port = port.unwrap_or(cfg.server.port);
@@ -2143,9 +2283,16 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     // warm up (fails fast on a broken config)
     ws.snapshot()?;
     ws.memory()?;
+    // answered writes: accepted by this server from now on, or left by the last one
+    let accept = crate::saver::Settings::for_workspace(&ws.root)?;
+    let saves = http && (accept.is_some() || crate::accept_place::mark(&ws.root).map_or(true, |m| m.is_some()));
     // memory entries `seogo memory add` queued while it could not write
-    if !second && cfg.memory.as_ref().is_some_and(|m| !m.read_only) && !crate::pending::files(&ws.root).is_empty() {
-        let r = crate::pending::apply(&ws);
+    let no_queue = second || cfg.memory.as_ref().is_none_or(|m| m.read_only);
+    let queued = move |ws: &Workspace| {
+        if no_queue || crate::pending::files(&ws.root).is_empty() {
+            return;
+        }
+        let r = crate::pending::apply(ws);
         eprintln!(
             "seogo: pending memory entries: {} written, {} already there, {} failed, {} left",
             r["applied"].as_array().map_or(0, Vec::len),
@@ -2153,10 +2300,15 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
             r["failed"].as_array().map_or(0, Vec::len),
             r["left"]
         );
+    };
+    if !saves {
+        queued(&ws);
     }
     // outside changes are applied in the background (falls back to a check
     // on every call where folders cannot be watched)
     crate::watch::start(&ws, log.clone());
+    crate::undo::sweep_from_now_on();
+    crate::page::let_go_when_idle(&ws);
     let last_lines = log.clone();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     if !http {
@@ -2186,6 +2338,20 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     let started = crate::util::now_rfc3339();
     let info = json!({"pid": std::process::id(), "port": port, "workspace": crate::util::display_path(&ws.root), "started": started});
     crate::util::replace_file(&info_path, info.to_string().as_bytes())?;
+    if saves {
+        let accepting = accept.is_some();
+        let settings = accept.unwrap_or_default();
+        match crate::saver::Saver::start(&ws, settings.clone(), accepting) {
+            Ok(s) if accepting => eprintln!("seogo: writes are answered from {}", crate::util::display_path(&s.mark.log)),
+            Ok(_) => {}
+            // nothing is written past answered writes: `accept::writer`
+            Err(e) => {
+                eprintln!("seogo: writes are not answered early yet; this is tried again: {e}");
+                crate::saver::Saver::start_later(&ws, settings, accepting, e, queued);
+            }
+        }
+        queued(&ws);
+    }
     let ws_flush = ws.clone();
     let res = rt.block_on(async move {
         use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager};
@@ -2204,6 +2370,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                 // file reads run off the async threads
                 let root = crate::util::display_path(&ws.root);
                 let ws_watch = ws.watcher().cloned();
+                let saver = crate::saver::health(&ws);
                 let snap = tokio::task::spawn_blocking(move || ws.snapshot().map(|s| (s.graph.nodes.len(), s.load_ms as u64, s.loaded_at.clone(), ws.memory_sync_status())))
                     .await
                     .unwrap_or_else(|e| Err(format!("health check failed: {e}")));
@@ -2218,6 +2385,9 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                 }
                 if let Some(s) = sync {
                     v["memory_sync"] = s;
+                }
+                if let Some(w) = saver {
+                    v["writes"] = w;
                 }
                 axum::Json(v)
             }
@@ -2306,7 +2476,13 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                 shutdown_signal().await;
                 // write memory changes at once: open connections may keep
                 // the graceful shutdown waiting
-                let _ = tokio::task::spawn_blocking(move || ws_end.close_memory()).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(s) = ws_end.saver() {
+                        s.stop(&ws_end, SAVE_AT_END);
+                    }
+                    ws_end.close_memory()
+                })
+                .await;
             })
             .await
             .map_err(|e| e.to_string())
@@ -2321,6 +2497,10 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
 fn csv(s: Option<&String>) -> Vec<String> {
     s.map(|x| x.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default()
 }
+
+/// How long a server that is asked to end goes on saving answered writes. The
+/// next one saves what is left.
+const SAVE_AT_END: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Whether a client's workspace folder is the one this server serves.
 fn serves(ws: &Workspace, folder: &str) -> bool {
@@ -2354,6 +2534,17 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
     }
     if Path::new(&c.config).canonicalize().ok() != seogo.ws.config_path.canonicalize().ok() {
         return (StatusCode::PRECONDITION_FAILED, "this server uses another config file").into_response();
+    }
+    // asked by the commands that need the files to be complete, not by an agent:
+    // whoever has the server's token may
+    if c.tool == crate::saver::FLUSH && c.client != "stdio" {
+        let stop = c.args.get("stop") == Some(&json!(true));
+        // a part of it: the command says how far it is, and asks for the next
+        let part = (c.args.get("part") == Some(&json!(true))).then(|| crate::saver::Further::of(&c.args));
+        return match tokio::task::spawn_blocking(move || crate::saver::flush_here(&seogo.ws, stop, part)).await {
+            Ok(v) => axum::Json(json!({"seogo": env!("CARGO_PKG_VERSION"), "is_error": false, "text": v.to_string()})).into_response(),
+            Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        };
     }
     (seogo.via, seogo.client) = ("http", Some(if c.client == "stdio" { "stdio" } else { "cli" }));
     if c.source == "cli" {
@@ -2958,6 +3149,14 @@ fn settle(log: &Option<Arc<crate::calllog::CallLog>>) {
 /// Call one tool through the real MCP protocol in this process (`seogo call`
 /// without a server). Returns (is_error, text).
 pub fn call_tool(ws: Workspace, name: &str, args: Value) -> Result<(bool, String), String> {
+    // what a killed server left comes first. The call itself has only a part of its limit for that
+    if Seogo::writes(name) == Some(true)
+        && args["dry_run"] != true
+        && !args.as_object().is_some_and(|a| only_shows(name, a))
+        && let Err(e) = crate::accept::settled(&ws, crate::txn::command_wait())
+    {
+        return Ok((true, error_json(&crate::accept::not_started(&e))));
+    }
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     let log = crate::calllog::CallLog::open_default().map(Arc::new);
     let mut seogo = Seogo::new(Arc::new(ws)).with_log(log.clone());

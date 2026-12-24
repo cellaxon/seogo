@@ -1,6 +1,6 @@
 [package]
 name = "seogo"
-version = "0.3.1"
+version = "0.4.0-dev"
 authors = ["CELLAXON Inc. and seogo contributors"]
 edition = "2024"
 # Oldest Rust that builds seogo; CI checks it (see docs/compatibility.md).
@@ -27,7 +27,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 sha2 = "0.11.3"
 # the line diff of a dry run (txn::line_diff)
-similar = { version = "3.3.0", default-features = false, features = ["std"] }
+similar = { version = "3.3.0", default-features = false, features = ["std", "text"] }
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "io-std", "io-util", "signal", "net", "time"] }
 toml = "1.2.3"
 # names and texts whose accents or Korean letters are written in two ways (util::nfc); rmcp uses it too
@@ -38,9 +38,9 @@ yaml-rust2 = "0.13.2"
 # the link count of an open file (util::link_count), the job objects that end
 # the server with seogow (src/bin/seogow.rs) and git with all it started
 # (src/child.rs), the priority of a server
-# (src/priority.rs), a lock that leaves a file readable
-# (memory::sqlite_mem) and the time zone and language of the PC (src/pc.rs); std has no API for them
-windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Time"] }
+# (src/priority.rs), the time since the start (util::booted), a lock that leaves a
+# file readable (memory::sqlite_mem) and the time zone and language of the PC (src/pc.rs); std has no API for them
+windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time"] }
 
 [features]
 # Failure injection for seogo's own tests (`txn::fault`). Not part of the

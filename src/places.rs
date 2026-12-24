@@ -6,7 +6,7 @@
 //! otherwise it is a rule on the kind, which takes the registered files alone.
 
 use crate::persona;
-use crate::store::Snapshot;
+use crate::store::{Snapshot, Workspace};
 use crate::util;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -100,26 +100,37 @@ struct Pure<'a> {
     people: &'a People,
     /// Files that belong in git.
     wanted: Vec<String>,
+    /// What answered writes put there that are not saved yet.
+    unsaved: std::sync::Arc<crate::waiting::Waiting>,
+}
+
+/// Whether a file with this name may go with the pictures.
+fn goes_along(name: &str) -> bool {
+    name.starts_with('.') || ["Thumbs.db", "desktop.ini"].contains(&name) || crate::files::media(name).is_some()
 }
 
 impl Pure<'_> {
     fn is(&self, folder: &str) -> bool {
         // a rule is a pattern: such a name would be read as one
-        !folder.is_empty() && !folder.contains(['*', '?', '[', ']', '{', '}', '\\', '!', '#']) && !self.wanted.iter().any(|f| within(f, folder)) && {
-            let mut dirs = vec![self.root.join(folder)];
-            while let Some(d) = dirs.pop() {
-                for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let Ok(ty) = e.file_type() else { return false };
-                    if ty.is_dir() {
-                        dirs.push(e.path());
-                    } else if !name.starts_with('.') && !["Thumbs.db", "desktop.ini"].contains(&&*name) && crate::files::media(&name).is_none() {
-                        return false;
+        !folder.is_empty()
+            && !folder.contains(['*', '?', '[', ']', '{', '}', '\\', '!', '#'])
+            && !self.wanted.iter().any(|f| within(f, folder))
+            && self.unsaved.paths().all(|f| !within(f, folder) || goes_along(f.rsplit('/').next().unwrap_or(f)))
+            && {
+                let mut dirs = vec![self.root.join(folder)];
+                while let Some(d) = dirs.pop() {
+                    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        let Ok(ty) = e.file_type() else { return false };
+                        if ty.is_dir() {
+                            dirs.push(e.path());
+                        } else if !goes_along(&name) {
+                            return false;
+                        }
                     }
                 }
+                true
             }
-            true
-        }
     }
 
     /// The same for a folder that many people share.
@@ -129,13 +140,14 @@ impl Pure<'_> {
 }
 
 /// `files`: registered pictures, or some that are about to be.
-pub(crate) fn of(s: &Snapshot, root: &Path, files: &[&str]) -> Places {
+pub(crate) fn of(s: &Snapshot, ws: &Workspace, files: &[&str]) -> Places {
+    let root = ws.root.as_path();
     let people = People::new(s);
     let rc = s.cfg.resources.as_ref();
     let in_git = |kind: &str| rc.is_some_and(|r| r.kinds.iter().any(|k| k.name == kind && k.local_only == Some(false)));
     let registered = rc.into_iter().flat_map(|r| s.graph.of_type(&r.node_type)).map(|(_, n)| n);
     let wanted = registered.filter(|n| n.get_str("status") == "active" && in_git(&n.get_str("kind"))).map(|n| n.get_str("path")).collect();
-    let pure = Pure { root, people: &people, wanted };
+    let pure = Pure { root, people: &people, wanted, unsaved: ws.unsaved() };
 
     let mut dirs: BTreeMap<&str, usize> = BTreeMap::new();
     for f in files {

@@ -180,6 +180,18 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Put every write that is answered but still waits into the files now
+    /// (`[accept] mode = "async"`). Exit code 1 when something is left.
+    Flush {
+        /// Also answer no more writes early until the server is restarted: before
+        /// an older seogo or `mode = "sync"` takes over.
+        #[arg(long)]
+        stop: bool,
+        /// Go on without the answered writes in an accept log that is gone for
+        /// good. Not when its drive is only not connected.
+        #[arg(long)]
+        accept_loss: bool,
+    },
     /// Share with other PCs: commit seogo's changes, pull with rebase, check;
     /// push only with --push after confirmation. Tags are never pushed.
     Sync {
@@ -394,7 +406,7 @@ enum MemCmd {
         #[arg(long)]
         all: bool,
     },
-    /// Search entries.
+    /// Search entries for all words of a text (or similar entries, marked so, when none has them all).
     Search {
         #[arg(long)]
         text: String,
@@ -423,6 +435,9 @@ enum MemCmd {
 const STACK: usize = 8 << 20;
 
 fn main() {
+    // before any thread: the time to die counts from the start of the program
+    #[cfg(feature = "fault-injection")]
+    seogo::txn::fault::die_as_told();
     let work = || match run(Cli::parse()) {
         Ok(c) => c,
         Err(e) => {
@@ -713,7 +728,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                     if svc.read_only {
                         return Err("the memory store is read-only".into());
                     }
-                    let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
+                    let _lock = (!dry_run).then(|| ws.write_lock()).transpose()?;
                     svc.backend.upgrade(dry_run)?
                 }
                 MemCmd::Review { since, days } => migrate::review(&ws, since.as_deref(), days.unwrap_or(7))?,
@@ -739,6 +754,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             let r = runs::noted(&root_of(&ws_arg), "commit", dry_run, None, || write::commit(&workspace()?, dry_run))?;
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
+        }
+        Cmd::Flush { stop, accept_loss } => {
+            let r = seogo::saver::flush_command(&workspace()?, stop, accept_loss)?;
+            print(&r);
+            Ok(if r["ok"] == true { 0 } else { 1 })
         }
         Cmd::Sync { dry_run, push, yes, plan } => {
             let r = runs::noted(&root_of(&ws_arg), "sync", dry_run, Some(push), || {
@@ -835,7 +855,7 @@ fn run(cli: Cli) -> Result<i32, String> {
         }
         Cmd::Mirror { compare, dry_run } => {
             let ws = workspace()?;
-            let _lock = (!dry_run).then(|| seogo::txn::write_lock(&ws.root)).transpose()?;
+            let _lock = (!dry_run).then(|| ws.write_lock()).transpose()?;
             let v = seogo::setup::mirror(&ws, dry_run, compare)?;
             print(&v);
             Ok(if v["error"].is_null() { 0 } else { 1 })

@@ -1,6 +1,10 @@
 //! Workspace files by path: `file_find` and `file_read`.
 mod common;
+use seogo::accept_log::{Accept, FileOp};
 use seogo::files::{self, FileReadReq};
+use seogo::saver::{PATIENCE, Saver, Settings};
+use seogo::store::Workspace;
+use seogo::wiki::{self, PageMove, WriteOpts};
 use serde_json::{Value, json};
 
 const GUIDE: &str = include_str!("fixtures/files/guide.md");
@@ -569,4 +573,128 @@ fn a_long_line_is_shown_in_part() {
     let v = find(&fx, json!({"text": "needle"}));
     let t = v["hits"][0]["text"].as_str().unwrap();
     assert!(t.contains("needle") && t.len() < 700, "{}", t.len());
+}
+
+/// What the file tools and a catalog say, without what is only about the file on disk.
+fn seen(ws: &Workspace) -> (Vec<Value>, Value, Value) {
+    let find = |args: Value| {
+        let mut v = files::find(ws, &serde_json::from_value(args).unwrap(), 0, files::FIND_TIME).unwrap();
+        v.as_object_mut().unwrap().remove("unsaved_note");
+        for h in v["hits"].as_array_mut().unwrap() {
+            let h = h.as_object_mut().unwrap();
+            h.remove("unsaved");
+            h.remove("modified");
+        }
+        v
+    };
+    let all = find(json!({}));
+    let text = |h: &Value| {
+        let r = serde_json::from_value(json!({"paths": [h["path"]]})).unwrap();
+        let mut f = files::read(ws, &r, 0).unwrap()["files"][0].clone();
+        assert_eq!(f["bytes"], h["bytes"], "{f}");
+        f.as_object_mut().unwrap().retain(|k, _| k != "unsaved" && k != "modified");
+        f
+    };
+    (all["hits"].as_array().unwrap().iter().map(text).collect(), find(json!({"text": "(?i)delta|alpha|note", "regex": true})), all)
+}
+
+fn photo(ws: &Workspace, args: Value) -> Value {
+    let mut args = args;
+    args["kind"] = json!("photo");
+    seogo::catalog::of(ws, &serde_json::from_value(args).unwrap()).unwrap().unwrap()
+}
+
+/// With `[accept]` a write is answered before its file has it. Nobody gets the old text
+/// without being told: the answers are those of the time after saving.
+#[test]
+fn what_is_answered_and_not_saved_is_shown_and_named() {
+    let fx = opened("roots = [\"docs\", \"wiki\", \"made\"]\n\n[[resources.catalogs]]\nname = \"photo\"\nfile = \"docs/photos.json\"\nitems = \"[]\"\n");
+    fx.write("docs/old.md", "An old note.\n");
+    fx.write("docs/log.md", "one note\n");
+    let list = |names: &[&str]| json!(names.iter().map(|n| json!({"path": format!("docs/{n}")})).collect::<Vec<_>>()).to_string();
+    let (before, after) = (list(&["a.svg", "gone.svg"]), list(&["a.svg", "gone.svg", "new.svg"]));
+    fx.write("docs/photos.json", &before);
+    // a name in two spellings: with a combining accent, and composed
+    let (apart, composed) = ("docs/caf\u{65}\u{301}.md", "docs/caf\u{e9}.md");
+    fx.write(apart, "Coffee.\n");
+    fx.write("docs/a.svg", "<svg/>");
+    fx.write("docs/gone.svg", "<svg/>");
+    let ws = std::sync::Arc::new(Workspace::open(fx.root(), None).unwrap());
+    let long = std::time::Duration::from_secs(3600);
+    let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: None }, true).unwrap();
+    let hr = common::hr();
+    let o = WriteOpts { caller: &hr, dry_run: false, confirm: None };
+    wiki::page_create(&ws, "Delta Plan", "# Delta\n\nLinks to [[Alpha]].", None, &o).unwrap();
+    wiki::page_update(&ws, "Alpha", "# Alpha\n\nA new note.\n", &o).unwrap();
+    wiki::page_move(&ws, "Beta", &PageMove { slug: Some("beta-two"), ..Default::default() }, &o).unwrap();
+    let put = |path: &str, before: Option<&str>, after: &str| FileOp::Put { path: path.into(), before: before.map(String::from), after: after.into() };
+    let gone = |path: &str, before: &str| FileOp::Remove { path: path.into(), before: before.into() };
+    let write = Accept {
+        op: "1".into(),
+        records: false,
+        at: seogo::util::now_rfc3339(),
+        date: "2026-01-05".into(),
+        request: None,
+        tool: "test_write".into(),
+        room: "HR".into(),
+        actor: "t".into(),
+        targets: Vec::new(),
+        confirm: None,
+        files: vec![
+            put("made/deep/first.md", None, "The first note here.\n"),
+            put("docs/photos.json", Some(&before), &after),
+            put("docs/new.svg", None, "<svg></svg>"),
+            gone("docs/gone.svg", "<svg/>"),
+            gone(apart, "Coffee.\n"),
+            put(composed, None, "Coffee note.\n"),
+            put("docs/.env", None, "note for nobody\n"),
+            gone("docs/old.md", "An old note.\n"),
+            FileOp::Line { path: "docs/log.md".into(), line: "two notes".into(), replace: Vec::new() },
+        ],
+        answer: json!({}),
+    };
+    s.accept(s.number(), write).unwrap();
+
+    let raw = |path: &str| files::read(&ws, &serde_json::from_value(json!({"paths": [path]})).unwrap(), 0);
+    let v = raw("wiki/pages/alpha.md").unwrap();
+    assert!(v["files"][0]["text"].as_str().unwrap().contains("A new note.") && !fx.read("wiki/pages/alpha.md").contains("A new note."), "{v}");
+    assert!(v["files"][0]["unsaved"] == true && v["files"][0]["modified"].is_string(), "{v}");
+    assert!(v["unsaved_note"].as_str().unwrap().contains("do not write them again"), "{v}");
+    assert!(raw("wiki/index.md").unwrap()["files"][0]["text"].as_str().unwrap().contains("(pages/delta-plan.md)"));
+    assert!(raw("docs/guide.md").unwrap().get("unsaved_note").is_none());
+    for old in ["docs/old.md", "wiki/pages/beta.md"] {
+        assert!(fx.root().join(old).is_file());
+        assert_eq!(raw(old).unwrap_err().code(), "not_found", "{old}");
+    }
+    assert!(raw(composed).unwrap()["files"][0]["text"].as_str().unwrap().contains("Coffee note."));
+    assert_eq!(raw(apart).unwrap_err().code(), "not_found");
+    // a closed file stays closed, also while it waits
+    assert_eq!(raw("docs/.env").unwrap_err().code(), "forbidden_path");
+    assert!(!seen(&ws).2.to_string().contains(".env"));
+    if cfg!(windows) {
+        assert_eq!(raw("docs/OLD.md").unwrap_err().code(), "not_found");
+        assert_eq!(raw("Wiki/Pages/ALPHA.md").unwrap()["files"][0]["unsaved"], true);
+    }
+    let v = files::find(&ws, &serde_json::from_value(json!({"path": "made/**", "text": "first note"})).unwrap(), 0, files::FIND_TIME).unwrap();
+    assert!(v["total"] == 1 && v["hits"][0]["unsaved"] == true && v["unsaved_note"].is_string() && v.get("skipped").is_none(), "{v}");
+    // the list of a catalog, and its files: one is picked when it can be opened
+    let v = photo(&ws, json!({}));
+    let there: Vec<&Value> = v["resources"].as_array().unwrap().iter().map(|r| &r["exists"]).collect();
+    assert_eq!(there, [true, false, true], "{v}");
+    assert!(v["resources"][2]["note"].as_str().unwrap().contains("workspace_flush"), "{v}");
+    let picks = |ws: &Workspace| photo(ws, json!({"pick": 3}))["resources"].as_array().unwrap().len();
+    assert_eq!(picks(&ws), 1);
+    // another process, which only sees the log
+    let other = Workspace::open(fx.root(), None).unwrap();
+    let waiting = seen(&ws);
+    assert_eq!(seen(&other), waiting);
+    assert_eq!(picks(&other), 1);
+
+    let r = s.flush(&ws, PATIENCE);
+    assert!(r["ok"] == true && r["conflicts"] == 0, "{r}");
+    assert_eq!(seen(&ws), waiting);
+    assert_eq!(seen(&other), waiting);
+    assert!(raw("wiki/pages/alpha.md").unwrap()["files"][0].get("unsaved").is_none());
+    assert_eq!(picks(&ws), 2);
+    s.stop(&ws, PATIENCE);
 }

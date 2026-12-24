@@ -7,14 +7,66 @@ use crate::config::{Config, SourceDef};
 use crate::graph::Graph;
 use crate::inputs::{self, Changes, Inputs};
 use crate::memory::{self, MemoryItem};
+use crate::touched::Touched;
 use crate::util;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// A good reload: what the next one may use again.
+pub(super) struct Last {
+    pub(super) cfg: Arc<Config>,
+    pub(super) inputs: Arc<Inputs>,
+    memories: Arc<Vec<MemoryItem>>,
+    /// The memory store's signature from before it was read.
+    memory: String,
+    /// The answered writes that were not in the files then: the entries have them.
+    waited: Vec<String>,
+}
+
+impl Last {
+    pub(super) fn of(s: &Snapshot, memory: String, waited: Vec<String>) -> Last {
+        Last { cfg: s.cfg.clone(), inputs: s.inputs.clone(), memories: s.memories.clone(), memory, waited }
+    }
+}
+
+/// What a reload may use from the last one.
+pub(super) struct Reuse {
+    pub(super) touched: Touched,
+    /// The memory entries, when nothing changed there: their folder, if they
+    /// are files.
+    memories: Option<(Arc<Vec<MemoryItem>>, std::path::PathBuf)>,
+}
+
 impl Workspace {
+    /// The writes that are answered and not in the files yet.
+    pub(super) fn waiting_ops(&self) -> Vec<String> {
+        self.waiting().writes().iter().map(|w| w.op.clone()).collect()
+    }
+
+    /// The memory store's part of the signature.
+    pub(super) fn memory_signature(&self) -> String {
+        self.memory().ok().flatten().map(|m| m.backend.signature()).unwrap_or_default()
+    }
+
+    /// Look at the paths that changed since `last`: (whether any of it is not
+    /// as it was read, the memory signature now, what a reload may use again).
+    pub(super) fn look_at(&self, last: &Last, touched: Touched, waited: &[String]) -> (bool, String, Reuse) {
+        let files = self.memory().ok().flatten().filter(|m| m.backend.kind() == "markdown");
+        let dir = files.and(last.cfg.memory.as_ref()).map(|m| self.root.join(m.path.trim_end_matches('/')));
+        let same = dir.filter(|d| touched.trusts_folder(d) && last.waited == waited);
+        let memory = if same.is_some() { last.memory.clone() } else { self.memory_signature() };
+        let changed = memory != last.memory || last.inputs.differs(&touched);
+        (changed, memory, Reuse { touched, memories: same.map(|d| (last.memories.clone(), d)) })
+    }
+
     /// Cheap signature of every source the graph depends on.
     pub fn signature(&self, cfg: &Config) -> u64 {
+        self.signature_with(cfg, &self.memory_signature())
+    }
+
+    /// [`Workspace::signature`] with a known part for the memory store.
+    pub(super) fn signature_with(&self, cfg: &Config, memory: &str) -> u64 {
         let mut s = String::new();
         let st = |p: &Path, s: &mut String| {
             let (t, l) = util::stamp(p);
@@ -76,15 +128,20 @@ impl Workspace {
                 }
             }
         }
-        if let Ok(Some(m)) = self.memory() {
-            s.push_str(&m.backend.signature());
-        }
+        s.push_str(memory);
         util::fnv64(s.as_bytes())
     }
 
     /// `base` with these files as they are now.
     pub(crate) fn with_files(&self, base: &Arc<Snapshot>, files: Vec<(String, Option<Vec<u8>>)>) -> Result<Arc<Snapshot>, String> {
         self.view(base, &base.cfg, files.into_iter().map(|(p, c)| (self.root.join(p), c)).collect(), &[])
+    }
+
+    /// The workspace as its files are, without what waits (and without the
+    /// memory entries). Nobody sees it.
+    pub(crate) fn as_saved(&self, cfg: &Arc<Config>) -> Result<Arc<Snapshot>, String> {
+        let last = lock(&self.inputs).clone();
+        self.build(cfg, inputs::From::Disk(last, Changes::default(), None), || Ok(Default::default())).0
     }
 
     /// Build `base` again with changed files and memory entries, from memory.
@@ -102,21 +159,40 @@ impl Workspace {
         crate::calllog::phase("snapshot.in_memory", || self.build(cfg, inputs::From::Memory(base.inputs.clone(), files), || Ok(memories)).0)
     }
 
-    /// Load everything from disk (unchanged files from the last load).
-    pub(super) fn load(&self, cfg: &Arc<Config>) -> Result<Arc<Snapshot>, String> {
+    /// Load everything from disk (unchanged files from the last load), with the
+    /// waiting writes on top. With [`Reuse`] only what changed is looked at.
+    /// Without it, when a file that was found is gone, the folders are read once more.
+    pub(super) fn load(&self, cfg: &Arc<Config>, reuse: Option<Reuse>) -> Result<Arc<Snapshot>, String> {
+        let all = reuse.is_none();
+        let (r, read) = self.load_once(cfg, reuse);
+        let (r, read) = if all && r.is_err() && read.vanished && !inputs::expired() {
+            inputs::look_again();
+            self.load_once(cfg, None)
+        } else {
+            (r, read)
+        };
+        if !inputs::expired() {
+            *lock(&self.inputs) = read;
+        }
+        r
+    }
+
+    fn load_once(&self, cfg: &Arc<Config>, reuse: Option<Reuse>) -> (Result<Arc<Snapshot>, String>, Arc<Inputs>) {
         let last = lock(&self.inputs).clone();
-        let (r, read) = self.build(cfg, inputs::From::Disk(last), || {
+        let (touched, memories) = reuse.map_or((None, None), |r| (Some(r.touched), r.memories));
+        self.build(cfg, inputs::From::Disk(last, self.waiting_changes(), touched), || {
             crate::calllog::phase("load.memory", || {
+                if let Some((all, dir)) = memories
+                    && inputs::keep(&dir)
+                {
+                    return Ok(all);
+                }
                 Ok(Arc::new(match self.memory()? {
                     Some(m) => m.backend.all()?,
                     None => Vec::new(),
                 }))
             })
-        });
-        if !inputs::expired() {
-            *lock(&self.inputs) = read;
-        }
-        r
+        })
     }
 
     fn build(
@@ -126,7 +202,8 @@ impl Workspace {
         memories: impl FnOnce() -> Result<Arc<Vec<MemoryItem>>, String>,
     ) -> (Result<Arc<Snapshot>, String>, Arc<Inputs>) {
         let start = Instant::now();
-        let (r, read) = inputs::record(from, || {
+        let derived = lock(&self.waiting).derived().map(|p| self.root.join(p)).collect();
+        let (r, read) = inputs::record(from, derived, || {
             let memories = memories()?;
             let graph = crate::calllog::phase("load.graph", || Graph::build(cfg, &self.root, &memories))?;
             Ok((graph, memories))

@@ -109,6 +109,85 @@ fn nothing_to_look_at_is_said_only_when_everything_is_known() {
     assert_eq!(bold(&v), "**Nothing to look at.**");
 }
 
+/// Writes that a server answered: those that wait as they should are only counted,
+/// and whoever reads "nothing" can rely on it.
+#[test]
+fn answered_writes_that_are_not_in_the_files_are_said() {
+    use seogo::saver::{self, PATIENCE, Saver, Settings};
+    let fx = repository();
+    known_for_days(&fx);
+    remember(&fx);
+    let long = std::time::Duration::from_secs(3600);
+    let start = || {
+        let ws = std::sync::Arc::new(seogo::store::Workspace::open(fx.root(), None).unwrap());
+        let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: None }, true).unwrap();
+        (ws, s)
+    };
+    let (ws, s) = start();
+    // (what it says on stderr comes after the summary)
+    let json = || -> Value {
+        let out = seogo(&fx, &["summary", "--format", "json"]).1;
+        serde_json::Deserializer::from_str(&out).into_iter().next().unwrap().unwrap()
+    };
+    let v = json();
+    assert_eq!((&v["waiting"]["writes"], &v["kept_aside"], codes(&v)), (&json!(0), &json!(0), vec![]), "{v}");
+    let c = common::hr();
+    seogo::wiki::page_update(&ws, "Beta", "# Beta\n\nOne.\n", &seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None }).unwrap();
+    // (a server notes the call)
+    let now = util::now_rfc3339();
+    let call = json!({"ts": now, "tool": "wiki_page_update", "ms": 1.0, "ok": true, "wrote": true, "workspace": util::display_path(fx.root())});
+    std::fs::write(fx.dir.path().join("logs").join(format!("calls-{}.jsonl", &now[..10])), call.to_string() + "\n").unwrap();
+    let v = json();
+    assert_eq!((&v["waiting"]["writes"], &v["waiting"]["late"], codes(&v)), (&json!(1), &json!(false), vec![]), "{v}");
+    let text = seogo(&fx, &["summary"]).1;
+    assert!(text.contains("**Nothing to look at.**") && text.contains("saved into the files soon: 1"), "{text}");
+    // the server is gone: nobody saves it
+    s.stop(&ws, std::time::Duration::ZERO);
+    let v = json();
+    assert_eq!((&v["waiting"]["late"], codes(&v)), (&json!(true), vec!["waiting"]), "{v}");
+    // the log of them cannot be read
+    let log = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log;
+    let away = log.with_extension("away");
+    std::fs::rename(&log, &away).unwrap();
+    let v = json();
+    assert!(v["waiting"].is_null() && why_unknown(&v, "waiting") == ["error"], "{v}");
+    std::fs::rename(&away, &log).unwrap();
+    // someone else changed the same lines
+    let (ws, s) = start();
+    std::fs::write(fx.root().join("wiki/pages/beta.md"), "# Beta\n\nTheirs.\n").unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["conflicts"], 1);
+    assert_eq!(saver::conflicts(fx.root()).len(), 1);
+    let v = json();
+    assert_eq!((&v["waiting"]["writes"], &v["kept_aside"]), (&json!(0), &json!(1)), "{v}");
+    assert!(codes(&v).contains(&"kept_aside"), "{v}");
+}
+
+/// Answered at 21:59 and saved at 22:03: the summary of 22:00 has it, and only that one.
+#[test]
+fn a_write_counts_when_it_is_answered_whenever_it_is_saved() {
+    use seogo::saver::{PATIENCE, Saver, Settings};
+    let fx = common::fixture();
+    audit(fx.root(), json!({"time": ago(9 * 86_400), "tool": "wiki_page_update", "room": "Dev", "targets": ["wiki/pages/beta.md"], "files": []}));
+    let long = std::time::Duration::from_secs(3600);
+    let ws = std::sync::Arc::new(seogo::store::Workspace::open(fx.root(), None).unwrap());
+    let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: None }, true).unwrap();
+    let c = common::hr();
+    let begin = util::now_secs() - 5;
+    seogo::wiki::page_create(&ws, "Late", "x", None, &seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None }).unwrap();
+    let ten = util::now_secs() + 1;
+    let of = |v: &Value| (v["writes"]["total"].clone(), v["writes"]["rooms"][0]["room"].clone(), v["pages"]["created"].clone());
+    let first = summary::collect(&ws, (begin, ten)).unwrap();
+    assert_eq!((of(&first), &first["waiting"]["writes"]), ((json!(1), json!("HR"), json!(["wiki/pages/late.md"])), &json!(1)), "{first}");
+    while util::now_secs() <= ten {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(s.flush(&ws, PATIENCE)["saved"], 1);
+    let next = summary::collect(&ws, (ten, util::now_secs() + 5)).unwrap();
+    assert_eq!((&next["writes"]["total"], &next["waiting"]["writes"]), (&json!(0), &json!(0)), "{next}");
+    // once, and the same as before
+    assert_eq!(of(&summary::collect(&ws, (begin, ten)).unwrap()), of(&first));
+}
+
 /// The disk is so busy that git does not answer in time.
 #[test]
 fn a_git_that_does_not_answer_is_said_first() {

@@ -110,6 +110,15 @@ fn outcome(r: &Result<Value, String>, commits: Vec<Value>) -> Map<String, Value>
         // the answer has only a few of those that stay out of git
         out["skipped_count"] = json!(skipped.len() as u64 + commit["more_kept_out"].as_u64().unwrap_or(0));
     }
+    // answered writes that could not be saved: how many, not each of them
+    if commit["waiting_left"].is_object() {
+        let w = &commit["waiting_left"];
+        let mut left = json!({"left": w["left"], "saved": w["saved"], "conflicts": w["conflicts"], "error": short(&util::value_str(&w["error"]))});
+        if !w["set_aside"].is_null() {
+            left["set_aside"] = w["set_aside"].clone();
+        }
+        out["waiting_left"] = left;
+    }
     // the files git could not merge in the rebase of a sync, which was then taken back
     if let Some(files) = v["conflicts"].as_array() {
         name(&mut out, "rebase_conflicts", &files.iter().collect::<Vec<_>>());
@@ -225,6 +234,11 @@ mod tests {
         assert_eq!(of(sync), want);
         let pushed = json!({"ok": true, "outgoing": 3, "push": {"pushed": true, "commits": 3}, "commit": {"ok": true, "skipped": []}});
         assert_eq!(of(pushed), json!({"ok": true, "commits": commits(), "skipped": [], "skipped_count": 0, "pushed": true, "outgoing": 0}));
+        // answered writes that wait are counted; there can be thousands
+        let failed = json!([{"op": "o", "path": "a.md", "error": "at https://me:hidden@example.com/x"}]);
+        let left = json!({"ok": false, "left": 1, "saved": 2, "conflicts": 0, "failed": failed, "error": "at https://me:hidden@example.com/x"});
+        let v = of(json!({"ok": false, "message": "m", "commit": {"ok": false, "error": "e", "waiting_left": left}}));
+        assert_eq!(v["waiting_left"], json!({"left": 1, "saved": 2, "conflicts": 0, "error": "at https://example.com/x"}));
         // it failed before it looked for files: which are left out is not known
         assert_eq!(of(json!({"ok": false, "error": "busy"})), json!({"ok": false, "commits": commits(), "error": "busy"}));
     }

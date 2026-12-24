@@ -115,6 +115,25 @@ class LeakcheckTest(unittest.TestCase):
         self.assertIn("README.ko.md:1: credential", out)
         self.assertNotIn("non-fixture Hangul", out)
 
+    def test_hangul_in_the_tables_of_the_memory_search_only(self):
+        ko = "\ud55c\uad6d\uc5b4"
+        d = self.root / "src" / "memory"
+        d.mkdir(parents=True)
+        (d / "korean.toml").write_text(f'a = "{ko}"\n', encoding="utf-8")
+        code, out = leakcheck(self.root)
+        self.assertEqual(code, 0, out)
+        for rel in ("src/memory/loose.rs", "src/memory/korean2.toml", "src/korean.toml", "korean.toml"):
+            p = self.root / rel
+            p.write_text(f"{ko}\n", encoding="utf-8")
+            code, out = leakcheck(self.root)
+            self.assertEqual(code, 1, out)
+            self.assertIn(f"{rel}:1: non-fixture Hangul", out)
+            p.unlink()
+        (d / "korean.toml").write_text(f"{ko} {KEY}\n", encoding="utf-8")
+        code, out = leakcheck(self.root)
+        self.assertEqual(code, 1, out)
+        self.assertIn("src/memory/korean.toml:1: credential", out)
+
     def test_only_what_github_writes_itself_is_not_compared_with_the_deny_list(self):
         deny = self.root / ".git" / "deny.txt"
         deny.write_text("zorblat\nquuxly\n", encoding="utf-8")

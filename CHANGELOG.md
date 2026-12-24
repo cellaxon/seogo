@@ -2,7 +2,67 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## Unreleased (0.4.0)
+
+In development; it reports itself as `0.4.0-dev`. Going back to 0.3.1:
+[compatibility.md](docs/compatibility.md#going-back-from-040-to-031).
+
+### Writes can be answered before they are in the files (off by default)
+
+- `[accept] mode = "async"` in the local config: the HTTP server answers `memory_add`, `memory_update`,
+  `memory_forget`, the five wiki writes and the writes of nodes and resources when they are in a log on disk, and puts them into the files after 10 minutes without a call, at the
+  latest after 30 minutes. Reads see them at once; `file_read` and `file_find` mark such a file with `unsaved`. A killed server loses none and saves none twice. See
+  [write-guarantees.md](docs/write-guarantees.md#writes-that-are-answered-first).
+- `seogo flush` and the tool `workspace_flush` (listed only with this setting) save what waits now. `seogo commit`, `seogo sync` and
+  every command that writes do so by themselves. What cannot be saved makes `commit` and `sync` end with exit code 1;
+  `sync` then stops before the pull.
+- When someone else changed a wiki page meanwhile, changes of different lines are put together, a few seconds after the change. For the same lines their file stays,
+  and seogo's text is kept aside until the new tool `write_resolve` (listed only with this setting or when there is one) settles it.
+  The local config's `[hooks] on_conflict` can tell somebody.
+- Big files, files that are no text, purges and a change of the keeper are answered when they are saved: `status` says `accepted` or `saved`
+  ([the table](docs/write-guarantees.md#writes-that-are-answered-first)).
+- A file that another program has open delays only its own writes. They are saved about 2 seconds after it is closed;
+  `seogo flush` and `seogo doctor` name the file meanwhile.
+- An accept log that is not there, or not whole, is an error everywhere and not an empty one. `seogo flush --accept-loss` goes on
+  without it.
+- `seogo call` without a server takes up to 30 seconds to save what a killed server left, not a part of one call's limit. When that
+  cannot be done, the error no longer says that the request will never be written: an earlier try with its `request_id` may count.
+- A server that starts while a command saves those writes begins to answer first when the command is done, not only after a restart.
+  Until then `/health` and `seogo doctor` say `starting`.
+- `seogo flush`, `commit` and `sync` wait for as long as saving gets on, also when one transaction takes minutes on a hard disk, and say
+  once a minute how much is left.
+- `seogo summary` counts an answered write on the day of its answer, says how many wait, and lists under what to look at those that should be saved by now and those that were
+  kept aside. The wiki log has the time of the answer, not of the saving.
+- On Linux and macOS saving flushes each folder once for a whole batch, not once for each file: ten new pages take 33 flushes to disk instead of 81 (counted on Linux; nothing was measured or tested on macOS).
+- `seogo call write_resolve` without `keep` only looks, so it saves nothing first.
+- While a git works or left its `index.lock`, nothing is saved; after a minute the answers (`storage_warning`) and `/health` say so.
+- Before going back to an older seogo run `seogo flush --stop`, settle the conflicts it names, and
+  remove `[accept]` from the local config and `[files]`, `[[resources.catalogs]]` and the other new settings from `seogo.toml`: 0.3.1
+  refuses them. All of them are in [compatibility.md](docs/compatibility.md#going-back-from-040-to-031).
+- `seogo migrate` and `seogo export` stop and name `seogo flush` while answered writes of either workspace are not in the files.
+- Without the setting nothing changes, except that `memory_add` to an owner with many entries is faster: files that did
+  not change are no longer read again to find a duplicate.
+
+### Undo a write
+
+- New tool `workspace_undo`: give it the `request_id` in the answer of a write, and a new write puts back what was there before. What the write made is
+  archived, not deleted. When somebody changed the same thing since, it is refused and nothing changes. Without `id` it lists the last writes of the room.
+  Photos registered in one call go back together, and a portrait gives way to the one before it. An undo is checked, approved and logged like any write and can be undone itself. For 7 days, on the PC that made the write. See
+  [write-guarantees.md](docs/write-guarantees.md#undoing-a-write).
+- To make that possible seogo keeps the old texts of its writes on this PC, outside the workspace: at most 7 days and 64 MiB. An answer has
+  `undo_note` when its write cannot be undone (a purge, a file that is no text or too big, a text that looks like a secret).
+- The answer of every write now has a `request_id`, also when the caller gave none. Before, only `seogo call` and stdio servers added one. A number that
+  seogo made up is for the undo only: sent as the `request_id` of a request it is refused.
+
+### The memory search finds similar entries when nothing matches exactly
+
+- When no entry holds every word as written, `memory_search` and `seogo memory search` now look for similar ones:
+  other Korean particles and verb endings, other spacing, most words of a question, and loan words in
+  Hangul or Latin letters. Of 116 made-up Korean questions they find 109 instead of 56.
+- Such an answer has two new fields, `similar: true` and `note`. A search that found something before gives the same
+  answer as before, in the same order and without these fields.
+- **A script that takes an empty answer to mean "not known"** should look at `similar` too.
+- A search without an exact match takes longer, about 0.1 seconds with 10,000 entries.
 
 ### A first person
 
@@ -77,6 +137,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `resource_list` looks on the disk only for the files it shows. With `pick` it draws from the files of those who are here now.
 - Nothing changes without the new settings, except the answer of `node_get`. Older versions read the registry as before, but
   refuse a `seogo.toml` with the new settings; see [config.md](docs/config.md#resources).
+
+### Fixed: entries and texts that could be lost
+
+- `seogo migrate` and `seogo export` left out memories that a server had answered but not yet written to its sqlite file when it
+  was ended, and said `"verified": true`. Now they are written first (`--dry-run` only counts them), and nothing is changed when
+  they cannot be read. A sqlite target replaced with `--force` no longer gets such old entries back at the next start.
+- The first write to the wiki replaced a page at `[wiki] index` that a person had written. Now seogo changes only an index that it
+  made (it has the line `generated by seogo`) or an empty one; the answer (`notice`) and `seogo check` say when it leaves one alone.
+  Change to make: when seogo should keep a list you wrote, move its text to another page and delete the file.
 
 ### A guide for the pictures of people
 
@@ -244,6 +313,40 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   show the plan in a chat and run what the person agreed to; `--yes` runs whatever the plan is by then. The plan also shows the
   change of every `AGENTS.md` section it would replace, and the file the room tokens go to.
 
+### `seogo sync --push` does not stop for a page that is made again
+
+- When a page was moved and another one was made with its old name just before the push, the push stopped with
+  `deleted_but_there` advice that did not fit. seogo now looks for such files only while nobody else can write.
+- When a sync that was ended leaves files that only `git reset --hard` puts back, its message says to stop the server first.
+
+### A killed server with a sqlite memory store loses no change
+
+- A change that was answered while the memory was being written to the database file could be lost when the server was
+  killed right then. It stays in the pending file now. The file's format is the same.
+
+### Less memory for files
+
+- The texts of wiki pages are no longer all in memory: links, titles and hashes are, and a text is read from its file
+  when it is asked for and dropped after 10 minutes without use. Writes that are answered but not saved stay.
+- The text of any other file is in memory once instead of twice. The copy in lower case, which only `node_search`
+  needs, is made by the first search and dropped after 10 minutes too.
+- The first search after such a pause reads the pages, so it takes longer than the next ones.
+- A reload no longer looks through unchanged wiki pages for links and front matter again.
+
+### Nothing is left behind by a kill
+
+- Fixed: when seogo was killed while it wrote a new file next to an old one, the unfinished `.seogo-tmp-...` file stayed in the
+  workspace for good. The next write or server start now removes it.
+
+### Other
+
+- Changes made outside seogo are loaded faster: a server looks only at the paths the file watcher
+  reported, and at each file once. Everything is still checked every `full_check_minutes`, also
+  when changes keep coming, and after a lost event or a watch error. The call log has `checked`
+  and `paths_looked_at` for every apply. Details: [config.md](docs/config.md#background-work-and-the-file-watcher).
+- The new step `disk.sync` in the call log is the time a write spent flushing files to disk, so a write that was slow
+  only because the disk was busy can be told apart.
+
 ### Fixed
 
 - `seogo commit`, also the nightly one, reads the files it commits and no longer every file of the repository. In a
@@ -277,6 +380,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `seogo sync` says what to do when git was ended in the middle of a rebase and left its lock: `--abort` and `--continue`,
   which it named, both fail then.
 - On Linux and macOS, a rebase finishes when `seogo sync` itself is ended, as on Windows.
+- A request that was sent again with its `request_id` and could not start within 5 seconds was told that it "will not be written later", also when
+  nobody had looked yet whether the first try counts. Now it says so only when that is known.
+- A write or read that came while `seogo sync` put files away for a moment could fail with "cannot find the file" of a page it had nothing to
+  do with. The folders are read once more then.
 
 ## 0.3.1 (2026-12-24)
 

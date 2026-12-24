@@ -242,7 +242,8 @@ not start.
      (it takes in what is new on the remote; `--dry-run` does not look at these commits). An answer with
      `"ok": true` and without `held_commits` is fine, also when the file keeps an entry; otherwise a person looks at the commits first.
 
-   Details: [going back from 0.3.0 to 0.2.1](compatibility.md#going-back-from-030-to-021).
+   Details: [going back from 0.3.0 to 0.2.1](compatibility.md#going-back-from-030-to-021). From 0.4.0 with `[accept]`, do
+   [section 4](#4-writes-that-are-saved-later) before this step; until then `.seogo/local/txn` holds the folder `accept-log`.
 4. [ ] **Stop** the HTTP server and the stdio servers, as in section 2. Then **look into `.seogo/local/txn` once more**,
    because a write may have come in meanwhile. If it is not empty, start the server of the new version again, which
    finishes the rollback, and stop it.
@@ -271,12 +272,19 @@ not start.
 Files written by the new version stay as they are, unless its CHANGELOG says otherwise. The folder
 of request numbers in the state folder can stay too.
 
-## 4. In a later version: writes that are saved later
+## 4. Writes that are saved later
 
-Planned, not in seogo yet: a server that accepts a write first and saves it to the files a little later. When that
-exists, two steps are added before "stop" in sections 2 and 3:
+Only where this PC's local config says `[accept] mode = "async"`
+([write-guarantees.md](write-guarantees.md#writes-that-are-answered-first)). In sections 2 and 3, before "stop":
 
-- have the server save everything it still holds, and wait until it says that nothing is left;
-- let it give up being the [writer](write-guarantees.md#one-writer-at-a-time), so that `commit`, `sync` and the next server can write.
+- run `seogo flush`. It must end with exit code 0 and `left: 0`. A newer or equal version also saves by itself what
+  is left when it starts; this step shows a problem while the old version still runs. If it says that answered writes are
+  missing, connect the drive of the accept log; `--accept-loss` is only for a log that is gone for good;
+- before going back to a version without `seogo flush` (0.3.1 and earlier), run `seogo flush --stop` instead. With
+  another exit code than 0 do not go back: the error names the writes that are not in the files. The answer must also say
+  `conflicts: 0`; if not, settle them with `write_resolve` first, for they are not in the files either and the exit code is 0 all the same.
+  Then remove `[accept]`, and `on_conflict` in `[hooks]`, from the local config
+  ([the order](compatibility.md#going-back-from-040-to-031)).
 
-Until then every write that was answered is already in the files or, with sqlite, in the files of step 5.
+If `--stop` was forgotten, an older version refuses to change files and to commit and names the folder of the waiting writes; it
+does not refuse memory writes. Do not delete that folder: start the newer version again and run the command.

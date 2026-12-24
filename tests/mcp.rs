@@ -561,6 +561,34 @@ fn http_connections_can_be_bound_to_a_room() {
     assert!(r.to_string().contains("not known"), "{r}");
 }
 
+/// Saving what waits is for everybody, also where no role may change the
+/// workspace, and is listed only where answered writes can wait. The keeper is
+/// changed by a role that may, whatever waits; a write is undone by whoever may write.
+#[test]
+fn the_tools_for_answered_writes_are_listed_where_there_are_some() {
+    let fx = common::fixture();
+    let dev = seogo::perms::issue_room_token(&fx.ws.config().unwrap(), "Dev").unwrap();
+    let listed = || {
+        let (_srv, port, token) = start_http(&fx);
+        [String::new(), format!("?room_token={dev}")].map(|bound| {
+            let v = HttpSession::start(port, &format!("/mcp/{token}{bound}"), "").request("tools/list", json!({}));
+            let has = |name: &str| v["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name);
+            [has("workspace_flush"), has("write_resolve"), has("workspace_keeper"), has("workspace_undo")]
+        })
+    };
+    assert_eq!(listed(), [[false, false, false, true]; 2]);
+    let name = seogo::local::path(fx.root()).file_name().unwrap().to_owned();
+    let file = fx.dir.path().join("config").join("workspaces").join(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "[accept]\nmode = \"async\"\n").unwrap();
+    assert_eq!(listed(), [[true, true, false, true]; 2]);
+    let more = "groups = [\"read\", \"memory\", \"persona\", \"resource\", \"wiki\"]";
+    let cfg = fx.read("seogo.toml");
+    assert!(cfg.contains(more));
+    fx.write("seogo.toml", &cfg.replacen(more, &more.replace("\"wiki\"", "\"wiki\", \"workspace\""), 1));
+    assert_eq!(listed(), [[true, true, true, true], [true, true, false, true]]);
+}
+
 // ------------------------------------------------------------------ CLI (clap, seogo call)
 
 fn cli(fx: &common::Fx, args: &[&str]) -> (i32, String, String) {
@@ -641,6 +669,10 @@ fn design_tool_table_matches_the_server() {
     let section = doc.split("## 6. Tool summary").nth(1).unwrap().split("\n## ").next().unwrap();
     let mut listed: Vec<String> = section.lines().filter_map(|l| l.strip_prefix("| `")).filter_map(|l| l.split('`').next()).map(String::from).collect();
     listed.sort();
+    // in the table, but not offered while nothing is answered first
+    for later in [seogo::saver::FLUSH, seogo::resolve::TOOL] {
+        listed.remove(listed.iter().position(|t| t == later).unwrap());
+    }
     assert_eq!(listed, have);
 }
 

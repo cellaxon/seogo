@@ -81,10 +81,13 @@ Added in 0.3.0 (0.2.1 refuses them):
 | `context_bundle` `mode="size"` | MCP tool argument | n/a |
 | `[requests]` | local config (per PC, outside the workspace) | no |
 
-Added after 0.3.1 (0.3.1 refuses them):
+Added in 0.4.0, in development (0.3.1 refuses them):
 
 | setting or argument | where | shared |
 |---|---|---|
+| `[accept]` | local config (per PC, outside the workspace) | no |
+| `on_conflict` in `[hooks]` | local config (per PC, outside the workspace) | no |
+| `workspace_flush`, `write_resolve`, `workspace_undo` | MCP tools | n/a |
 | `[files]` | `seogo.toml` | yes |
 | `file_find`, `file_read` | MCP tools | n/a |
 | `[[resources.catalogs]]` | `seogo.toml` | yes |
@@ -119,6 +122,27 @@ do not wait for a commit or sync of another process; two memory writes still nev
 A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server
 answers `invalid_argument` (unknown field).
+
+### Going back from 0.4.0 to 0.3.1
+
+The workspace files keep their formats. **0.3.1 reads nothing in a workspace whose `seogo.toml` has a setting that came
+after it:** `[files]`, `[[resources.catalogs]]`, `single`, `use`, `fields` and `owner_fields` of `[[resources.kinds]]`, `[persona]`, `list` of a field, `not_in_bundles` of a `sections` source, and of bundles `layout`,
+`people`, `max_basics`, `rules_from`, `lead_where`, `lead_from`, `keeper`, `pick_random`, `recent_memories`, `memories_always`, `memories_on_demand` and `warn_member_bytes`. Remove them first, put `min_seogo` back, and share that with the other PCs. When the local config has neither
+`[accept]` nor `on_conflict` in `[hooks]`, then install 0.3.1 and restart the servers. Otherwise ask the rooms to pause their writes and do this first, in this order, **while 0.4.0
+is still installed**:
+
+1. Run `seogo flush --stop`. With another exit code than 0 do not go back: the error names the writes that are not in the files.
+2. Look at `conflicts` in its answer. **It can be more than 0 although the exit code is 0 and `left` is 0:** when someone else
+   changed the same lines, saving keeps an answered write aside instead of putting it into the files. Settle them with `write_resolve`
+   (it works after step 1 too), and do not go back before `seogo flush --stop`, run once more, says `"conflicts": 0`. 0.3.1 does not know
+   `.seogo/local/conflicts/` and does not mention it.
+3. Remove `[accept]`, and `on_conflict` in `[hooks]`, from the local config; 0.3.1 does not start with them. Then install 0.3.1
+   and restart the servers.
+
+Without step 1, 0.3.1 and earlier refuse every node, wiki and resource write and `seogo commit` while answered writes wait,
+and name the folder of the waiting writes. They do not refuse memory writes. **Do not delete the folder
+`.seogo/local/txn/accept-log`**, although the end of that error speaks of deleting a folder: install 0.4.0 again and start with step 1.
+To go back further, do this first and then the steps below.
 
 ### Going back from 0.3.1 to 0.3.0
 

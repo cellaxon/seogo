@@ -1,7 +1,9 @@
 //! Workspace files by path, for agents that look something up: `file_find` and
 //! `file_read`.
 //!
-//! Every call reads the disk; nothing is kept, and nothing here writes. Only
+//! Every call reads the disk; nothing is kept, and nothing here writes. An
+//! answered write that is not in its file yet is shown as if it were, and the
+//! answer says so ([`Workspace::unsaved`]). Only
 //! the folders in `[files] roots` are open ([`Open`]): not what is outside
 //! them, not `.git` or `.seogo`, not a link, and not a file whose name says
 //! that it holds keys or passwords. A line that looks like a secret is
@@ -10,6 +12,7 @@
 use crate::config::{Config, FilesConfig, in_folder};
 use crate::store::Workspace;
 use crate::util;
+use crate::waiting::Waiting;
 use rmcp::schemars;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -90,7 +93,7 @@ impl From<String> for Refused {
 /// Names compare as the usual file system of this system does, and accents and
 /// Korean letters are the same in both ways to write them: a Mac may have
 /// written the name on disk in the one, a person the settings in the other.
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     let s = util::nfc(s);
     if cfg!(any(windows, target_os = "macos")) { s.to_lowercase() } else { s.into_owned() }
 }
@@ -126,7 +129,10 @@ pub(crate) fn private(rel: &str) -> bool {
 }
 
 /// The files that are open to agents.
-pub(crate) struct Open {
+pub(crate) struct Open<'a> {
+    ws: &'a Workspace,
+    /// What the answered writes change that are not in the files yet.
+    unsaved: Arc<Waiting>,
     root: PathBuf,
     files: FilesConfig,
     /// `[settings] exclude`: folder names. A root may lie below such a folder.
@@ -138,11 +144,20 @@ pub(crate) struct Found {
     /// As it is named on disk.
     pub rel: String,
     pub path: PathBuf,
-    pub meta: std::fs::Metadata,
+    pub bytes: u64,
+    pub modified: Option<String>,
+    /// What it says is not in the file yet.
+    pub unsaved: bool,
 }
 
-impl Open {
-    pub fn of(ws: &Workspace, cfg: &Arc<Config>) -> Result<Open, Refused> {
+impl Found {
+    fn on_disk(rel: String, path: PathBuf, meta: &std::fs::Metadata) -> Found {
+        Found { rel, path, bytes: meta.len(), modified: meta.modified().ok().map(util::rfc3339_of), unsaved: false }
+    }
+}
+
+impl<'a> Open<'a> {
+    pub fn of(ws: &'a Workspace, cfg: &Arc<Config>) -> Result<Open<'a>, Refused> {
         let files = cfg.files.clone().filter(|f| !f.roots.is_empty()).ok_or_else(|| {
             Refused::new(
                 "unavailable",
@@ -150,7 +165,7 @@ impl Open {
                 "read files with your own tools; `[files] roots` in seogo.toml opens folders",
             )
         })?;
-        Ok(Open { root: ws.root.clone(), files, names: cfg.settings.exclude.iter().map(|n| fold(n)).collect() })
+        Ok(Open { ws, unsaved: ws.unsaved(), root: ws.root.clone(), files, names: cfg.settings.exclude.iter().map(|n| fold(n)).collect() })
     }
 
     /// Whether the settings open this path (a file or a folder).
@@ -171,6 +186,17 @@ impl Open {
         )
     }
 
+    /// A file of an answered write, by the name the write has for it. None: it removes the file.
+    fn waiting(&self, rel: String) -> Result<Option<Found>, String> {
+        let path = crate::txn::safe_path(&self.root, &rel)?;
+        if self.unsaved.derived().any(|p| p == rel) && !self.ws.loaded().is_some_and(|r| r.is_ok()) {
+            return Err("it is made from the answered writes, and the workspace cannot be loaded now".into());
+        }
+        let Some(text) = self.ws.read_file(&rel)? else { return Ok(None) };
+        let modified = self.unsaved.last(&rel).map(String::from);
+        Ok(Some(Found { rel, path, bytes: text.len() as u64, modified, unsaved: true }))
+    }
+
     pub fn file(&self, rel: &str) -> Result<Found, Refused> {
         let hint = "give the path of the file itself, relative to the workspace, or read it with your own tool";
         // before anything is looked at: what is in a closed place is not said
@@ -181,6 +207,13 @@ impl Open {
         }
         let path = crate::txn::safe_path(&self.root, rel).map_err(|e| Refused::new("forbidden_path", e, hint))?;
         let missing = || Refused::new("not_found", format!("no file {rel:?}"), "check the path; it is relative to the workspace");
+        if let Some(name) = waits(&self.unsaved, rel) {
+            if !self.has(&name) {
+                return Err(self.closed(rel));
+            }
+            let found = self.waiting(name).map_err(|e| Refused::new("unavailable", format!("{rel:?}: {e}"), "`seogo check` says more"));
+            return found?.ok_or_else(missing);
+        }
         // a name found on a Mac's disk is often written back with composed characters
         let path = match path.exists() || rel.is_ascii() {
             true => path,
@@ -199,8 +232,15 @@ impl Open {
         if !meta.is_file() {
             return Err(Refused::argument(format!("{rel:?} is a folder, not a file")));
         }
-        Ok(Found { rel: name, path: real, meta })
+        Ok(Found::on_disk(name, real, &meta))
     }
+}
+
+/// The name by which a write that is not saved yet has this file: this one, or another
+/// spelling of it. Both may wait, when a file gets its name in composed characters.
+pub(crate) fn waits(unsaved: &Waiting, rel: &str) -> Option<String> {
+    let same = |p: &&str| fold(p) == fold(rel);
+    unsaved.paths().find(|p| *p == rel).or_else(|| unsaved.paths().find(same)).map(String::from)
 }
 
 // ------------------------------------------------------------------ what a file holds
@@ -407,11 +447,11 @@ pub fn read(ws: &Workspace, r: &FileReadReq, default_bytes: usize) -> Result<Val
         .iter()
         .take_while(|f| {
             let fits = size < room || size == 0;
-            size += f.as_ref().map_or(0, |f| if media(&f.rel).is_some() { 0 } else { f.meta.len() });
+            size += f.as_ref().map_or(0, |f| if media(&f.rel).is_some() { 0 } else { f.bytes });
             fits
         })
         .count();
-    let texts = together(&found[..fits], |f| f.as_ref().ok().map(contents));
+    let texts = together(&found[..fits], |f| f.as_ref().ok().map(|f| contents(ws, f)));
     let (mut files, mut left, mut next) = (Vec::new(), max, None);
     let rest = |i: usize, offset: usize| Some(json!({"paths": r.paths[i..], "offset": offset}));
     for (i, (f, text)) in found.into_iter().zip(texts).enumerate() {
@@ -437,6 +477,7 @@ pub fn read(ws: &Workspace, r: &FileReadReq, default_bytes: usize) -> Result<Val
         next = rest(files.len(), 0);
     }
     let mut out = json!({"files": files});
+    say_unsaved(&mut out, "files");
     if let Some(mut n) = next {
         n["hint"] = json!(
             "call file_read again with these paths and this offset (and the same lines, section or toc); if `modified` of a file is not the same then, read it from offset 0"
@@ -455,18 +496,39 @@ enum Part {
 }
 
 /// What is in the file, or why it is not shown.
-fn contents(f: &Found) -> Result<String, String> {
+fn contents(ws: &Workspace, f: &Found) -> Result<String, String> {
     if let Some(kind) = media(&f.rel) {
         return Err(kind.into());
     }
-    if f.meta.len() > MAX_READ {
+    if f.bytes > MAX_READ {
         return Err(format!("over {} MiB", MAX_READ >> 20));
     }
-    std::fs::read(&f.path).map_err(|e| format!("cannot be read: {e}")).and_then(|b| text_of(b).map_err(String::from))
+    let bytes = match f.unsaved {
+        // (saved meanwhile: then this is what the file says)
+        true => ws.read_file(&f.rel).and_then(|t| t.ok_or_else(|| "it was removed".into())),
+        false => std::fs::read(&f.path).map_err(|e| e.to_string()),
+    };
+    bytes.map_err(|e| format!("cannot be read: {e}")).and_then(|b| text_of(b).map_err(String::from))
 }
 
 fn about(f: &Found) -> Value {
-    json!({"path": f.rel, "bytes": f.meta.len(), "modified": f.meta.modified().ok().map(util::rfc3339_of)})
+    let mut v = json!({"path": f.rel, "bytes": f.bytes, "modified": f.modified});
+    if f.unsaved {
+        v["unsaved"] = json!(true);
+    }
+    v
+}
+
+/// What to do about an answered write that is not in its file yet. The tool is not
+/// there in a server next to the one that has the log.
+pub(crate) const SAFE: &str = "They are safe: do not write them again. Before you open or edit such a file by its path, \
+                               call workspace_flush (`seogo flush` where there is no such tool)";
+
+/// Say what `unsaved` in these entries means.
+fn say_unsaved(v: &mut Value, key: &str) {
+    if v[key].as_array().is_some_and(|a| a.iter().any(|x| x["unsaved"] == true)) {
+        v["unsaved_note"] = json!(format!("files with `unsaved` are shown with answered writes that are not in the file yet. {SAFE}"));
+    }
 }
 
 /// One file of the answer. `place`: which file it is and the bytes that are left.
@@ -689,7 +751,7 @@ fn list(open: &Open, wanted: Option<&Wanted>, dir: &str) -> (Looked, Vec<String>
         } else if kind.is_file() && wanted.is_none_or(|w| w.file(&rel)) {
             match entry.metadata() {
                 _ if name.to_str().is_none() => skip(&rel, "its name is not Unicode".into()),
-                Ok(meta) => out.files.push(Found { rel, path: entry.path(), meta }),
+                Ok(meta) => out.files.push(Found::on_disk(rel, entry.path(), &meta)),
                 Err(e) => skip(&rel, format!("cannot be read: {e}")),
             }
         }
@@ -706,7 +768,10 @@ fn walk(open: &Open, wanted: Option<&Wanted>, end: Instant) -> Looked {
         match crate::txn::safe_path(&open.root, d) {
             _ if !open.has(d) => all.skipped.push((d.clone(), "closed by the settings".into())),
             Err(why) => all.skipped.push((d.clone(), why)),
-            Ok(p) if !p.is_dir() => all.skipped.push((d.clone(), "there is no such folder".into())),
+            // an answered write may make it
+            Ok(p) if !p.is_dir() && !open.unsaved.paths().any(|p| in_folder(&fold(p), &fold(d))) => {
+                all.skipped.push((d.clone(), "there is no such folder".into()))
+            }
             Ok(_) => dirs.push(d.clone()),
         }
     }
@@ -724,6 +789,21 @@ fn walk(open: &Open, wanted: Option<&Wanted>, end: Instant) -> Looked {
             all.files.extend(found.files);
             all.skipped.extend(found.skipped);
             dirs.extend(more);
+        }
+    }
+    let waiting: Vec<&str> = open.unsaved.paths().filter(|p| open.has(p) && wanted.is_none_or(|w| w.file(p))).collect();
+    if !waiting.is_empty() {
+        use std::collections::HashSet;
+        let exact: HashSet<&str> = waiting.iter().copied().collect();
+        // the disk may have it in another spelling, but not one that is there next to it
+        let there: HashSet<String> = all.files.iter().filter(|f| exact.contains(&*f.rel)).map(|f| f.rel.clone()).collect();
+        let other: HashSet<String> = waiting.iter().filter(|p| !there.contains(**p)).map(|p| fold(p)).collect();
+        all.files.retain(|f| !exact.contains(&*f.rel) && !other.contains(&fold(&f.rel)));
+        for p in waiting {
+            match open.waiting(p.to_string()) {
+                Ok(f) => all.files.extend(f),
+                Err(why) => all.skipped.push((p.to_string(), why)),
+            }
         }
     }
     all.files.sort_by(|a, b| a.rel.cmp(&b.rel));
@@ -829,10 +909,10 @@ pub fn find(ws: &Workspace, r: &FileFindReq, default_bytes: usize, time: Duratio
         if let Some(kind) = media(&f.rel) {
             return Scan::Media(kind);
         }
-        if f.meta.len() > most {
-            return Scan::Skip(format!("{} bytes, over files.max_file_mb", f.meta.len()));
+        if f.bytes > most {
+            return Scan::Skip(format!("{} bytes, over files.max_file_mb", f.bytes));
         }
-        let text = match contents(f) {
+        let text = match contents(ws, f) {
             Ok(t) => t,
             Err(why) => return Scan::Skip(why),
         };
@@ -867,11 +947,14 @@ pub fn find(ws: &Workspace, r: &FileFindReq, default_bytes: usize, time: Duratio
         if end <= next {
             continue;
         }
-        let text = contents(f).map(|t| crate::tools::hide_secrets(t, &cfg.settings).0).unwrap_or_default();
+        let text = contents(ws, f).map(|t| crate::tools::hide_secrets(t, &cfg.settings).0).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
         let mut full = false;
         for (i, at) in hits_in(&text, &re).into_iter().take(end - first).skip(next - first) {
             let mut v = json!({"path": f.rel, "line": i + 1, "text": piece(lines[i], at)});
+            if f.unsaved {
+                v["unsaved"] = json!(true);
+            }
             if context > 0 {
                 let some = |x: &[&str]| x.iter().map(|l| piece(l, 0)).collect::<Vec<_>>();
                 v["before"] = json!(some(&lines[i.saturating_sub(context)..i]));
@@ -920,6 +1003,7 @@ fn found(open: &Open, mut v: Value, page: Page, looked: Looked, r: &FileFindReq,
     }
     v["count"] = json!(page.hits.len());
     v["hits"] = json!(page.hits);
+    say_unsaved(&mut v, "hits");
     if next < total {
         v["truncated"] = json!(true);
         v["next"] = json!({"offset": next, "hint": format!("call file_find again with offset={next}")});

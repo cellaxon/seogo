@@ -102,6 +102,8 @@ what is not known.
 | `commit_failed`, `sync_failed` | a run failed, with the error, how often, and when it worked again. A failed `sync --push` worked again only when a later sync pushed, or had nothing left to push |
 | `commit_unfinished`, `sync_unfinished` | a run began more than an hour ago and did not end: it was stopped |
 | `commit_running`, `sync_running` | a run began less than an hour ago and has not ended: it still runs, or it was stopped |
+| `waiting` | [answered writes](../write-guarantees.md#writes-that-are-answered-first) are not in the files although they should be: the oldest waits longer than `max_delay_minutes`, or no server is there that will save them. Nothing is lost; `seogo doctor` says why |
+| `kept_aside` | answered writes were kept aside because someone else changed the same lines, until `write_resolve` settles them |
 | `skipped_suspect` | a file is left out of the commits, probably by mistake: seogo writes it itself (the wiki index and log), or only its line ends differ from what seogo wrote |
 | `skipped` | files left out because they were changed outside seogo |
 | `kept_out` | files that are not to go into git (`local_only = true`), but no rule excludes them |
@@ -112,7 +114,7 @@ what is not known.
 | `no_upstream` | the repository has a remote, but the branch is not connected to it, so nothing is pushed |
 | `detached` | no branch is checked out, so nothing can be committed or pushed |
 
-Then come the writes of each room, new and changed pages, memory entries, commits, what is not committed and not pushed **now**
+Then come the writes of each room, new and changed pages, memory entries, answered writes that are saved soon, commits, what is not committed and not pushed **now**
 (also with `--date`), and writes that failed or took 10 seconds or longer.
 
 - `--format json` gives the same as codes and numbers. Each entry of `attention` has a `code` and a `count`. Later versions may add codes and
@@ -124,6 +126,9 @@ Then come the writes of each room, new and changed pages, memory entries, commit
   written, and `seogo memory add` leaves no call log without a server).
 - The last 24 hours fit a job that runs at the same time every day. For one that does not, make the summary after midnight with
   `--date` of the day before.
+- With `[accept] mode = "async"` a write is in the audit log when it is saved, and counts for the time of its answer. Those that wait
+  count too, so that a write that is saved after the summary is in the one of its day. How many they are now is in `waiting`
+  (`writes`, `oldest`, `late`). A slow write is one whose answer took long, not its saving.
 - It counts what was written on this PC, by its audit log; only the commits are also those pulled from other PCs. Failed commits are known from the
   [notes of their runs](../server-outage.md#the-runs-of-commit-and-sync), failed writes from the
   [call log](../config.md#call-log-per-pc), which has the calls of servers in the last 14 days.
@@ -139,6 +144,8 @@ Each entry of `unknown` has `what`, `why` and `detail` (a sentence in English); 
 |---|---|---|
 | `audit` | `writes`, `pages`, `memory`, `other` | `no_audit_log`: this PC has none |
 | `memory` | `memory`, of an SQLite store | |
+| `waiting` | `waiting`: the log of answered writes cannot be read, or has damaged lines | |
+| `kept_aside` | `kept_aside` | |
 | `runs` | failed commits and syncs in `attention` | `no_runs`: no run was noted yet. Someone who commits only with git has this every day, until `seogo commit` ran once. `noted_since`: only runs since `time` are noted |
 | `commits` | `commits` | |
 | `uncommitted` | `uncommitted` | `no_audit_log`; `log_replaced`: the audit log is another one than at the last commit, so only a part is counted |

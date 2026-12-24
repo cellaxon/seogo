@@ -146,6 +146,7 @@ fn write_private_at(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
+    crate::txn::fault::run("private_file");
     // a fresh name every time: never opens (or truncates) an existing file
     let mut o = std::fs::OpenOptions::new();
     o.create_new(true).write(true);

@@ -35,14 +35,54 @@ pub struct Plan {
     /// appended to a log, the wiki index). When such a file changes before the
     /// write, the write is planned again; for any other it is a conflict.
     pub derived: std::collections::BTreeSet<String>,
+    /// How the derived files change when the write is answered first and saved
+    /// later ([`crate::saver`]). None: it is only made at once.
+    pub(crate) later: Option<Later>,
+    /// What the tool adds to the answer.
+    pub(crate) says: serde_json::Map<String, Value>,
     /// Lines with the time of the call in them that were appended last: file ->
     /// (the end of the file, what of it is in the confirmation code). `volatile`
     /// would also leave out other text of the same minute, and only until that
     /// minute is over.
-    timed: std::collections::BTreeMap<String, (Vec<u8>, String)>,
-    /// (type, id) of who leaves with this write: somebody else must keep the
-    /// workspace by the time it is written.
-    pub(crate) leaving: Option<(String, String)>,
+    pub(crate) timed: std::collections::BTreeMap<String, (Vec<u8>, String)>,
+    /// (type, id) of everybody who leaves with this write: somebody else must
+    /// keep the workspace by the time it is written.
+    pub(crate) leaving: Vec<(String, String)>,
+}
+
+/// See [`Plan::later`].
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Later {
+    /// The changes of the derived files.
+    pub files: Vec<crate::accept_log::FileOp>,
+    /// The plan depends on what every wiki page and the log say.
+    pub all: bool,
+    /// It depends on what the event logs and the resource registry say.
+    pub records: bool,
+}
+
+/// Where a plan reads what a file says: the folder itself, or a workspace, whose
+/// answered writes may not be in the files yet.
+pub trait Files {
+    fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String>;
+}
+
+impl Files for Path {
+    fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        Plan::read(self, rel)
+    }
+}
+
+impl Files for PathBuf {
+    fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        Plan::read(self, rel)
+    }
+}
+
+impl Files for crate::store::Workspace {
+    fn now(&self, rel: &str) -> Result<Option<Vec<u8>>, String> {
+        crate::accept::read(self, rel)
+    }
 }
 
 pub struct Context<'a> {
@@ -186,6 +226,20 @@ pub(crate) fn line_end(text: &[u8]) -> &'static str {
     if last.is_some_and(|i| text[..i].ends_with(b"\r")) { "\r\n" } else { "\n" }
 }
 
+/// Whether two contents are the same, or the same text with other line ends:
+/// `git checkout` may have written it with those.
+pub(crate) fn same_text(a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
+    let text = |t: Option<&[u8]>| t.and_then(|t| std::str::from_utf8(t).ok()).map(|t| t.replace("\r\n", "\n"));
+    a == b || text(a).is_some_and(|a| text(b).is_some_and(|b| a == b))
+}
+
+/// What to write for a whole `text` into a file that says `now`; see [`Plan::put_text`].
+pub(crate) fn as_text(now: Option<Vec<u8>>, text: &str) -> Vec<u8> {
+    let Some(now) = now else { return text.as_bytes().to_vec() };
+    let text = text.replace("\r\n", "\n");
+    if std::str::from_utf8(&now).is_ok_and(|n| n.replace("\r\n", "\n") == text) { now } else { text.replace('\n', line_end(&now)).into_bytes() }
+}
+
 impl Plan {
     pub fn read(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
         let p = safe_path(root, rel)?;
@@ -197,7 +251,7 @@ impl Plan {
     }
 
     /// Set the new content of a file (reads its current content once).
-    pub fn put(&mut self, root: &Path, rel: &str, after: Option<Vec<u8>>) -> Result<(), String> {
+    pub fn put<F: Files + ?Sized>(&mut self, files: &F, rel: &str, after: Option<Vec<u8>>) -> Result<(), String> {
         if let Some(p) = protected(rel, &[]) {
             return Err(format!("{rel} is inside protected path {p}"));
         }
@@ -205,7 +259,7 @@ impl Plan {
             f.after = after;
             return Ok(());
         }
-        let before = crate::accept::read(root, rel)?;
+        let before = files.now(rel)?;
         self.files.push(FileChange { rel: rel.to_string(), before, after });
         Ok(())
     }
@@ -214,34 +268,28 @@ impl Plan {
     /// line ends it has (`git checkout` may have written it with CRLF), and a
     /// text that differs only in them changes nothing: git would name the file
     /// as changed and have nothing to commit.
-    pub fn put_text(&mut self, root: &Path, rel: &str, text: &str) -> Result<(), String> {
-        let after = match self.content(root, rel)? {
-            Some(now) => {
-                let text = text.replace("\r\n", "\n");
-                if std::str::from_utf8(&now).is_ok_and(|n| n.replace("\r\n", "\n") == text) { now } else { text.replace('\n', line_end(&now)).into_bytes() }
-            }
-            None => text.as_bytes().to_vec(),
-        };
-        self.put(root, rel, Some(after))
+    pub fn put_text<F: Files + ?Sized>(&mut self, files: &F, rel: &str, text: &str) -> Result<(), String> {
+        let after = as_text(self.content(files, rel)?, text);
+        self.put(files, rel, Some(after))
     }
 
     /// Current planned content of a file.
-    pub fn content(&self, root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
+    pub fn content<F: Files + ?Sized>(&self, files: &F, rel: &str) -> Result<Option<Vec<u8>>, String> {
         match self.files.iter().find(|f| f.rel == rel) {
             Some(f) => Ok(f.after.clone()),
-            None => crate::accept::read(root, rel),
+            None => files.now(rel),
         }
     }
 
     /// The line ends as the last one of the file does: `git checkout` may have
     /// written it with CRLF, and a file with both is like nothing git writes.
-    pub fn append_line(&mut self, root: &Path, rel: &str, line: &str) -> Result<(), String> {
-        self.append_lines(root, rel, &[line.to_string()]).map(|_| ())
+    pub fn append_line<F: Files + ?Sized>(&mut self, files: &F, rel: &str, line: &str) -> Result<(), String> {
+        self.append_lines(files, rel, &[line.to_string()]).map(|_| ())
     }
 
     /// [`Plan::append_line`] for many lines at once. Returns what was added.
-    fn append_lines(&mut self, root: &Path, rel: &str, lines: &[String]) -> Result<Vec<u8>, String> {
-        let mut cur = self.content(root, rel)?.unwrap_or_default();
+    fn append_lines<F: Files + ?Sized>(&mut self, files: &F, rel: &str, lines: &[String]) -> Result<Vec<u8>, String> {
+        let mut cur = self.content(files, rel)?.unwrap_or_default();
         let end = line_end(&cur).as_bytes();
         if !cur.is_empty() && !cur.ends_with(b"\n") {
             cur.extend_from_slice(end);
@@ -253,19 +301,19 @@ impl Plan {
         }
         let added = cur[from..].to_vec();
         self.derived.insert(rel.to_string());
-        self.put(root, rel, Some(cur))?;
+        self.put(files, rel, Some(cur))?;
         Ok(added)
     }
 
     /// [`Plan::append_line`] for a line that has the time in it: of this line only
     /// `known` is in the confirmation code.
-    pub fn append_timed_line(&mut self, root: &Path, rel: &str, line: &str, known: &str) -> Result<(), String> {
-        self.append_timed_lines(root, rel, &[line.to_string()], known)
+    pub fn append_timed_line<F: Files + ?Sized>(&mut self, files: &F, rel: &str, line: &str, known: &str) -> Result<(), String> {
+        self.append_timed_lines(files, rel, &[line.to_string()], known)
     }
 
-    /// [`Plan::append_timed_line`] for many lines at once.
-    pub fn append_timed_lines(&mut self, root: &Path, rel: &str, lines: &[String], known: &str) -> Result<(), String> {
-        let added = self.append_lines(root, rel, lines)?;
+    /// [`Plan::append_timed_line`] for many lines at once. One call for each file.
+    pub fn append_timed_lines<F: Files + ?Sized>(&mut self, files: &F, rel: &str, lines: &[String], known: &str) -> Result<(), String> {
+        let added = self.append_lines(files, rel, lines)?;
         self.timed.insert(rel.to_string(), (added, known.to_string()));
         Ok(())
     }
@@ -383,6 +431,26 @@ impl Plan {
     /// [`Plan::apply`] while the caller holds the write lock and has finished
     /// earlier transactions ([`recover_locked`]).
     pub(crate) fn apply_locked(&self, ctx: &Context, verify: impl FnOnce() -> Result<(), String>) -> Result<Value, String> {
+        let entry = |stamp: &str, files: &[Value]| {
+            vec![
+                json!({"time": util::now_rfc3339(), "txn": stamp, "actor": ctx.actor, "room": ctx.room, "tool": ctx.tool, "targets": ctx.targets, "files": files}),
+            ]
+        };
+        self.apply_noted(ctx, false, entry, verify)
+    }
+
+    /// [`Plan::apply_locked`] with audit entries of the caller's own (each with
+    /// the transaction's id, which it gets with the changed files): one
+    /// transaction may be several answered writes ([`crate::saver`]). With
+    /// `lasting` every step is on disk before the next one: the journal and the
+    /// audit entries before the first file changes, the files before this returns.
+    pub(crate) fn apply_noted(
+        &self,
+        ctx: &Context,
+        lasting: bool,
+        entries: impl FnOnce(&str, &[Value]) -> Vec<Value>,
+        verify: impl FnOnce() -> Result<(), String>,
+    ) -> Result<Value, String> {
         let changed = self.changed();
         for f in &changed {
             if let Some(p) = protected(&f.rel, ctx.protected) {
@@ -441,7 +509,12 @@ impl Plan {
             discard(ctx.root, &dir, j, false);
             Err(err)
         };
+        let names = |dir: &Path| [dir, &txn_root(ctx.root)].into_iter().try_for_each(sync_folder).map_err(|e| format!("{}: {e}", util::display_path(dir)));
         journal.save(&dir)?;
+        // what a power failure leaves of the staged files or the audit entries has its journal
+        if lasting && let Err(e) = names(&dir) {
+            return abort(&journal, e);
+        }
         // stage new contents and copy old ones (the target is never missing)
         for (f, jf) in changed.iter().zip(&journal.files) {
             let path = safe_path(ctx.root, &f.rel)?;
@@ -453,6 +526,7 @@ impl Plan {
                 if let Err(e) = util::write_new_file(&ctx.root.join(tmp), data) {
                     return abort(&journal, format!("{tmp}: {e}"));
                 }
+                fault::run("txn_staging");
             }
             if let (Some(before), Some(b)) = (&f.before, &jf.backup)
                 && let Err(e) = util::write_new_file(&dir.join(b), before)
@@ -462,8 +536,10 @@ impl Plan {
         }
         fault::run("txn_staged");
         // opened by another program since [`lock_when_free`] looked? Rare, and the
-        // last moment to stop with nothing to take back
-        if let Err(e) = wait_free(ctx.root, self, BUSY, "txn_waits_locked") {
+        // last moment to stop with nothing to take back. A write that is answered
+        // already is tried again anyway
+        let busy = if lasting { BUSY_LOCKED } else { BUSY };
+        if let Err(e) = wait_free(ctx.root, self, busy, "txn_waits_locked") {
             return abort(&journal, e);
         }
         // audit first: if the log cannot be written nothing changes
@@ -471,13 +547,17 @@ impl Plan {
             .iter()
             .map(|f| json!({"path": f.rel, "before": f.before.as_ref().map(|b| sha256(b)), "after": f.after.as_ref().map(|b| sha256(b))}))
             .collect();
-        let entry =
-            json!({"time": util::now_rfc3339(), "txn": stamp, "actor": ctx.actor, "room": ctx.room, "tool": ctx.tool, "targets": ctx.targets, "files": files});
-        if let Err(e) = append_audit(ctx.root, ctx.audit_log, &entry) {
-            return abort(&journal, e);
+        if let Err(e) = append_audits(ctx.root, ctx.audit_log, &entries(&stamp, &files), lasting) {
+            // some of several entries may be there, also after a failed flush
+            return match lasting.then(|| unaudit(ctx.root, ctx.audit_log, &stamp, &never(&stamp))) {
+                None | Some(Ok(())) => abort(&journal, e),
+                Some(Err(u)) => Err(format!("{e}; {u}")),
+            };
         }
+        fault::run("txn_audited");
         journal.state = "committing".into();
-        if let Err(e) = journal.save(&dir) {
+        let named = || if lasting { sync_name(&dir.join("journal.json")) } else { Ok(()) };
+        if let Err(e) = journal.save(&dir).and_then(|()| named()) {
             // the audit entry is already written: mark it as never applied
             let note = json!({"time": util::now_rfc3339(), "txn": stamp, "rolled_back": true, "complete": true, "recovered": false});
             return match append_audit(ctx.root, ctx.audit_log, &note) {
@@ -488,7 +568,7 @@ impl Plan {
         }
         // commit: one atomic rename (or remove) per file
         let mut failure: Option<String> = None;
-        let until = std::time::Instant::now() + BUSY;
+        let until = std::time::Instant::now() + busy;
         for (n, f) in changed.iter().enumerate() {
             fault::run("txn_replace");
             if let Err(e) = replace(ctx.root, f, journal.files[n].tmp.as_deref(), until) {
@@ -497,6 +577,13 @@ impl Plan {
                 journal.files[n..].iter_mut().for_each(|f| f.settled = true);
                 break;
             }
+            fault::run("txn_renaming");
+        }
+        if lasting
+            && failure.is_none()
+            && let Err(e) = keep_names(ctx.root, changed.iter().map(|f| f.rel.as_str()), &new_dirs, true)
+        {
+            failure = Some(format!("the new files could not be brought to disk, rolled back: {e}"));
         }
         if failure.is_none()
             && let Err(e) = verify()
@@ -513,14 +600,28 @@ impl Plan {
         // rename). If that fails the write did not happen: roll back.
         journal.state = "committed".into();
         let marked = if fault::hit("mark_committed") { Err("injected failure".to_string()) } else { journal.save(&dir) };
-        if let Err(e) = marked {
+        // on disk before anybody hears of it: what a power failure leaves as
+        // `committing` is rolled back
+        let file = dir.join("journal.json");
+        let flush = || if lasting { sync_name(&file) } else { Ok(()) };
+        let failed = |point: &str| if fault::hit_at(point, &file) { Err("injected failure".to_string()) } else { Ok(()) };
+        let says_so = marked.is_ok();
+        if let Err(e) = marked.and_then(|()| failed("flush_committed")).and_then(|()| flush()) {
             journal.state = "committing".into();
+            // the journal says `committed`: a kill while the old files are put back
+            // would leave them for the new ones. First it has to say otherwise
+            if says_so && let Err(j) = failed("mark_taken_back").and_then(|()| journal.save(&dir)).and_then(|()| flush()) {
+                return Err(format!(
+                    "could not record the commit ({e}), nor that it is taken back ({j}); the new files are left in place, and the next write finishes this one or takes it back"
+                ));
+            }
             let err = format!("could not record the commit ({e}); rolled back");
             return Err(match roll_back(ctx.root, ctx.audit_log, &dir, &mut journal, false, BUSY) {
                 Ok(()) => err,
                 Err(kept) => format!("{err}; {}", kept.why),
             });
         }
+        fault::run("txn_committed");
         // cleanup is safe to retry: a `committed` journal is never rolled back
         let cleaned = if fault::hit("cleanup") { Err(std::io::Error::other("injected failure")) } else { remove_txn_dir(&dir) };
         let mut out = json!({"changed": files});
@@ -530,6 +631,73 @@ impl Plan {
         }
         Ok(out)
     }
+}
+
+/// Bring new, renamed and removed names in a folder to disk. Windows has no
+/// such call for a folder; there it is done by flushing the renamed file.
+pub(crate) fn sync_folder(_dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    crate::calllog::disk_sync(|| std::fs::File::open(_dir)?.sync_all())?;
+    Ok(())
+}
+
+/// [`sync_folder`] for a folder and those above it, `levels` in all, which may be new
+/// too: without their names a power failure takes everything in them. One that
+/// may not be looked into is not seogo's and was there before, like those above it.
+pub(crate) fn sync_folders(dir: &Path, levels: usize) -> std::io::Result<()> {
+    for d in dir.ancestors().take(levels) {
+        match sync_folder(d) {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => break,
+            r => r?,
+        }
+    }
+    Ok(())
+}
+
+/// Flush a file that has its content already, with its name. A scanner that looks
+/// at the new file lets it go in a moment.
+pub(crate) fn sync_file(path: &Path) -> Result<(), String> {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let flush = || {
+        // Windows flushes only what is open for writing
+        let f = OpenOptions::new().read(true).write(cfg!(windows)).open(path)?;
+        crate::calllog::disk_sync(|| f.sync_all())?;
+        path.parent().map_or(Ok(()), sync_folder)
+    };
+    while_busy(path, until, flush).map_err(|e| format!("{}: {e}", util::display_path(path)))
+}
+
+/// Whether a name gets to disk only with a flush of its file: Windows has no other way.
+fn by_file() -> bool {
+    cfg!(windows) || fault::by_file()
+}
+
+/// Bring the new name of a file to disk whose content was flushed before it was
+/// renamed, here and now. Not for one that another process left: its content may
+/// be in memory alone ([`sync_file`]).
+pub(crate) fn sync_name(path: &Path) -> Result<(), String> {
+    if by_file() {
+        return sync_file(path);
+    }
+    path.parent().map_or(Ok(()), sync_folder).map_err(|e| format!("{}: {e}", util::display_path(path)))
+}
+
+/// Bring what a transaction renamed, made and removed to disk: each folder once.
+/// `flushed`: the contents were, here and now, before they got their names.
+fn keep_names<'a>(root: &Path, changed: impl Iterator<Item = &'a str>, new_dirs: &[PathBuf], flushed: bool) -> Result<(), String> {
+    if fault::hit("keep_names") {
+        return Err("injected failure".into());
+    }
+    let mut folders: std::collections::BTreeSet<PathBuf> = new_dirs.iter().filter_map(|d| d.parent()).map(PathBuf::from).collect();
+    for rel in changed {
+        let path = safe_path(root, rel)?;
+        if (by_file() || !flushed) && path.exists() {
+            sync_file(&path)?;
+        } else {
+            folders.extend(path.parent().filter(|d| d.exists()).map(PathBuf::from));
+        }
+    }
+    folders.iter().try_for_each(|d| sync_folder(d).map_err(|e| format!("{}: {e}", util::display_path(d))))
 }
 
 /// How long a write waits for files that another program has open: before it has
@@ -553,7 +721,7 @@ fn is_busy(e: &std::io::Error) -> bool {
 
 /// Whether another program has the file open without sharing its removal, which
 /// a rename over it needs. Elsewhere than on Windows an open file can be replaced.
-fn held(path: &Path) -> bool {
+pub(crate) fn held(path: &Path) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt as _;
@@ -798,7 +966,9 @@ pub(crate) fn command_wait() -> std::time::Duration {
 /// Become the writer of the workspace ([`crate::writer`]) for a command, which
 /// waits longer than a write tool ([`crate::accept::LIMIT`]).
 pub fn write_lock(root: &Path) -> Result<writer::Held, String> {
-    writer::hold(root, command_wait()).map_err(|e| format!("{e}; nothing was written"))
+    let held = writer::hold(root, command_wait()).map_err(|e| format!("{e}; nothing was written"))?;
+    crate::accept_place::nobody_left(root)?;
+    Ok(held)
 }
 
 /// `.seogo`, `.seogo/local` and `.seogo/local/txn` must be real folders
@@ -856,11 +1026,54 @@ pub mod fault {
         static POINTS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
         static HOOKS: RefCell<Vec<(&'static str, Hook)>> = RefCell::new(Vec::new());
     }
+    static DIES: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    static PLACES: std::sync::Mutex<Vec<(&str, std::path::PathBuf)>> = std::sync::Mutex::new(Vec::new());
+    /// [`set`] for whichever thread gets there with a file in `dir`.
+    pub fn set_in(point: &'static str, dir: &std::path::Path) {
+        PLACES.lock().unwrap().push((point, dir.into()));
+    }
+    pub(crate) fn hit_at(point: &str, path: &std::path::Path) -> bool {
+        let mut v = PLACES.lock().unwrap();
+        let found = v.iter().position(|(p, dir)| *p == point && path.starts_with(dir));
+        found.map(|i| v.remove(i)).is_some() || hit(point)
+    }
+    /// End the process, as a kill does, when any thread reaches the named step.
+    pub fn die_at(point: &str) {
+        *DIES.lock().unwrap() = Some(point.into());
+    }
+    /// [`die_at`] for a seogo program: `SEOGO_TEST_DIE` is `<step>@<milliseconds>`;
+    /// it dies at the first such step after that time.
+    pub fn die_as_told() {
+        let Ok(told) = std::env::var("SEOGO_TEST_DIE") else { return };
+        let Some((point, ms)) = told.split_once('@').and_then(|(p, ms)| Some((p.to_string(), ms.parse().ok()?))) else { return };
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            die_at(&point);
+        });
+    }
+    /// `SEOGO_TEST_SLOW`: every flush to disk takes this many milliseconds longer.
+    pub(crate) fn slow() {
+        static BY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let ms = *BY.get_or_init(|| std::env::var("SEOGO_TEST_SLOW").ok().and_then(|s| s.parse().ok()).unwrap_or(0));
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
+    /// `SEOGO_TEST_BY_FILE`: names get to disk as on Windows (`tests/power.rs`).
+    pub(crate) fn by_file() -> bool {
+        std::env::var_os("SEOGO_TEST_BY_FILE").is_some()
+    }
+    pub(crate) fn dies_at(point: &str) -> bool {
+        DIES.lock().unwrap().as_deref() == Some(point)
+    }
     /// Run `f` once when the named step is reached on this thread.
     pub fn on(point: &'static str, f: impl FnOnce() + 'static) {
         HOOKS.with(|h| h.borrow_mut().push((point, Box::new(f))));
     }
     pub(crate) fn run(point: &str) {
+        if dies_at(point) {
+            std::process::abort();
+        }
         let hook = HOOKS.with(|h| {
             let mut v = h.borrow_mut();
             v.iter().position(|(p, _)| *p == point).map(|i| v.remove(i).1)
@@ -891,9 +1104,23 @@ pub mod fault {
 #[cfg(not(feature = "fault-injection"))]
 pub(crate) mod fault {
     #[inline(always)]
+    pub(crate) fn slow() {}
+    #[inline(always)]
+    pub(crate) fn by_file() -> bool {
+        false
+    }
+    #[inline(always)]
     pub(crate) fn run(_point: &str) {}
     #[inline(always)]
     pub(crate) fn hit(_point: &str) -> bool {
+        false
+    }
+    #[inline(always)]
+    pub(crate) fn hit_at(_point: &str, _path: &std::path::Path) -> bool {
+        false
+    }
+    #[inline(always)]
+    pub(crate) fn dies_at(_point: &str) -> bool {
         false
     }
 }
@@ -946,21 +1173,31 @@ fn tmp_name(rel: &str, stamp: &str, n: usize) -> String {
     format!("{dir}.seogo-tmp-{stamp}-{n}")
 }
 
-/// Drop a transaction that changed nothing yet. With `check`, a staged file
-/// is removed only if it holds what the journal says it staged.
-fn discard(root: &Path, dir: &Path, j: &Journal, check: bool) {
-    for f in &j.files {
-        if let Some(t) = &f.tmp
-            && let Ok(p) = safe_path(root, t)
-        {
-            let ours = !check || std::fs::read(&p).is_ok_and(|d| Some(sha256(&d)) == f.after);
-            if ours {
-                let _ = std::fs::remove_file(p);
-            }
+/// Drop a transaction that changed nothing yet. `recovered`: another process
+/// made it and was stopped at any point.
+fn discard(root: &Path, dir: &Path, j: &Journal, recovered: bool) {
+    if recovered {
+        remove_staged(root, j);
+    } else {
+        for p in j.files.iter().filter_map(|f| safe_path(root, f.tmp.as_ref()?).ok()) {
+            let _ = std::fs::remove_file(p);
         }
     }
     remove_new_dirs(root, j);
     let _ = remove_txn_dir(dir);
+}
+
+/// Remove what a stopped transaction left next to its files: staged ones and
+/// copies on their way back, complete or not. Its number is in their names; what
+/// is a link, or has another name too, is not seogo's.
+fn remove_staged(root: &Path, j: &Journal) {
+    let ours = format!(".seogo-tmp-{}-", j.txn);
+    let folders: std::collections::BTreeSet<PathBuf> = j.files.iter().filter_map(|f| Some(safe_path(root, &f.path).ok()?.parent()?.to_path_buf())).collect();
+    for e in folders.iter().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten() {
+        if e.file_name().to_string_lossy().starts_with(&ours) && read_regular(&e.path()).is_ok() {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 /// Remove the folders a transaction created, if they are empty.
@@ -1156,13 +1393,22 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
             let _ = std::fs::remove_file(p);
         }
     }
+    // a staged file tells the next try that its target was never replaced
+    if recovered && done {
+        remove_staged(root, j);
+    }
     let note = json!({"time": util::now_rfc3339(), "txn": j.txn, "rolled_back": true, "complete": done, "recovered": recovered});
     let noted = if fault::hit("rollback_note") {
         Err("injected failure".to_string())
-    } else if done || !again {
-        append_audit(root, audit_log, &note)
+    } else if done {
+        // the old files are on disk before the note says so; some may be what
+        // another process or a person put back
+        keep_names(root, j.files.iter().map(|f| f.path.as_str()), &[], false).and_then(|()| append_audit(root, audit_log, &note))
+    } else if again {
+        // the note may have failed the first time, or a kill came before it
+        unaudit(root, audit_log, &j.txn, &note)
     } else {
-        Ok(())
+        append_audit(root, audit_log, &note)
     };
     if done {
         // without the note the audit log says that the write is in place, so the
@@ -1188,7 +1434,7 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
 
 /// The files of earlier writes that could not be put back yet, because another
 /// program has them open.
-fn not_undone(root: &Path) -> Vec<String> {
+pub(crate) fn not_undone(root: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return Vec::new() };
     let journals = rd.flatten().filter_map(|e| serde_json::from_slice::<Journal>(&read_regular(&e.path().join("journal.json")).ok()?).ok());
     let open = journals.filter(|j| matches!(j.state.as_str(), "committing" | "rollback_failed"));
@@ -1209,11 +1455,17 @@ fn not_undone(root: &Path) -> Vec<String> {
 pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     // a server starts also while another process stays the writer
     check_local_chain(root)?;
-    if !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|mut d| d.next().is_none()) {
+    if !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e))) {
         return Ok(Vec::new());
     }
-    let _lock = write_lock(root)?;
+    // also while answered writes wait: they start from what was there before
+    let _lock = writer::hold(root, command_wait())?;
     recover_locked(root, audit_log, protected)
+}
+
+/// The mark that answered writes wait ([`crate::accept_place`]) is no journal.
+fn is_mark(e: &std::fs::DirEntry) -> bool {
+    e.file_name() == crate::accept_place::MARK
 }
 
 pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
@@ -1228,6 +1480,9 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
     let mut dirs = Vec::new();
     for e in rd {
         let e = e.map_err(|e| format!("{}: {e}", util::display_path(&txns)))?;
+        if is_mark(&e) {
+            continue;
+        }
         let ft = e.file_type().map_err(|err| format!("{}: {err}", util::display_path(&e.path())))?;
         if !ft.is_dir() || ft.is_symlink() {
             return Err(format!("{} is not a journal folder; move it away, then retry", util::display_path(&e.path())));
@@ -1271,7 +1526,7 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
         match j.state.as_str() {
             "staging" => {
                 // stopped between the audit entry and the first change
-                if let Err(e) = unaudit(root, audit_log, &j.txn) {
+                if let Err(e) = unaudit(root, audit_log, &j.txn, &never(&j.txn)) {
                     bad.push(format!("{}: {e}", j.txn));
                     continue;
                 }
@@ -1292,23 +1547,25 @@ pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String])
     }
     if !bad.is_empty() {
         let done = if out.is_empty() { "nothing else was changed".to_string() } else { format!("finished before stopping: {}", out.join("; ")) };
-        return Err(format!(
-            "{BLOCKED}: an interrupted write left a journal seogo will not act on by itself ({}); {done}. If a file was changed: compare the backup in that folder with it, put into the file what you want to keep, then delete the folder; reads and memory entries go on meanwhile (`seogo check` lists it; see docs/write-guarantees.md)",
-            bad.join("; ")
-        ));
+        return Err(format!("{BLOCKED}: an interrupted write left a journal seogo will not act on by itself ({}); {done}{UNBLOCK}", bad.join("; ")));
     }
     Ok(out)
 }
 
-/// Note in the audit log that a transaction never happened, if it is there.
-fn unaudit(root: &Path, audit_log: &str, txn: &str) -> Result<(), String> {
+/// What is noted of a transaction that never happened.
+fn never(txn: &str) -> Value {
+    json!({"time": util::now_rfc3339(), "txn": txn, "rolled_back": true, "complete": true, "recovered": true})
+}
+
+/// Add this note to the audit log if the transaction is there without one.
+fn unaudit(root: &Path, audit_log: &str, txn: &str, note: &Value) -> Result<(), String> {
     let text = crate::audit::text(&safe_path(root, audit_log)?)?;
     let entries: Vec<Value> =
         text.lines().filter(|l| l.contains(txn)).filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v["txn"] == txn).collect();
     if entries.is_empty() || entries.iter().any(|v| v["rolled_back"] == true) {
         return Ok(());
     }
-    append_audit(root, audit_log, &json!({"time": util::now_rfc3339(), "txn": txn, "rolled_back": true, "complete": true, "recovered": true}))
+    append_audit(root, audit_log, note)
 }
 
 /// A journal save file: `journal.json.tmp-` and 16 lowercase hex digits
@@ -1397,6 +1654,9 @@ fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
 /// use their own per-owner lock and no journal (docs/write-guarantees.md).
 pub const BLOCKED: &str = "file writes are blocked (node, resource and wiki writes, event-log changes and `seogo commit`; memory entries are not)";
 
+/// How a person puts that right.
+pub(crate) const UNBLOCK: &str = ". If a file was changed: compare the backup in that folder with it, put into the file what you want to keep, then delete the folder; reads and memory entries go on meanwhile (`seogo check` lists it; see docs/write-guarantees.md)";
+
 /// What a folder in `.seogo/local/txn/` means for the next write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Leftover {
@@ -1419,7 +1679,7 @@ pub enum Leftover {
 pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftover)> {
     let mut out = Vec::new();
     let Ok(rd) = std::fs::read_dir(txn_root(root)) else { return out };
-    for e in rd.filter_map(|e| e.ok()) {
+    for e in rd.filter_map(|e| e.ok()).filter(|e| !is_mark(e)) {
         let dir = e.path();
         let status = (|| {
             let text = match read_regular(&dir.join("journal.json")) {
@@ -1457,8 +1717,9 @@ pub fn leftover_status(root: &Path, protected: &[String]) -> Vec<(String, Leftov
 /// Transactions left by a crash or a failed rollback (`.seogo/local/txn/*`).
 /// `seogo check` reports them; the backups inside hold the old contents.
 pub fn leftovers(root: &Path) -> Vec<String> {
-    let mut out: Vec<String> =
-        std::fs::read_dir(txn_root(root)).map(|rd| rd.filter_map(|e| e.ok()).map(|e| util::display_path(&e.path())).collect()).unwrap_or_default();
+    let mut out: Vec<String> = std::fs::read_dir(txn_root(root))
+        .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| !is_mark(e)).map(|e| util::display_path(&e.path())).collect())
+        .unwrap_or_default();
     out.sort();
     out
 }
@@ -1466,25 +1727,38 @@ pub fn leftovers(root: &Path) -> Vec<String> {
 /// Append one entry. The entry of a numbered request names the number
 /// ([`crate::requests`]).
 pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), String> {
+    // without this note a write that was taken back counts as saved
+    append_audits(root, audit_log, std::slice::from_ref(entry), entry["rolled_back"] == true)
+}
+
+/// [`append_audit`] for several entries at once; with `lasting` they are on
+/// disk when this returns.
+fn append_audits(root: &Path, audit_log: &str, entries: &[Value], lasting: bool) -> Result<(), String> {
     let path = safe_path(root, audit_log)?;
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("audit: {e}"))?;
     }
-    // every entry gets an id; `seogo commit` remembers its position by id
-    let mut entry = entry.clone();
-    if let Some(o) = entry.as_object_mut()
-        && !o.contains_key("id")
-    {
-        let mut m = serde_json::Map::new();
-        m.insert("id".into(), json!(util::ulid()));
-        m.extend(std::mem::take(o));
-        *o = m;
-    }
-    if let Some((id, hash)) = crate::requests::current()
-        && entry["rolled_back"] != true
-    {
-        entry["request_id"] = json!(id);
-        entry["request_hash"] = json!(hash);
+    let mut text = String::new();
+    for entry in entries {
+        // every entry gets an id; `seogo commit` remembers its position by id
+        let mut entry = entry.clone();
+        if let Some(o) = entry.as_object_mut()
+            && !o.contains_key("id")
+        {
+            let mut m = serde_json::Map::new();
+            m.insert("id".into(), json!(util::ulid()));
+            m.extend(std::mem::take(o));
+            *o = m;
+        }
+        if let Some((id, hash)) = crate::requests::current()
+            && entry["rolled_back"] != true
+        {
+            entry["request_id"] = json!(id);
+            if !hash.is_empty() {
+                entry["request_hash"] = json!(hash);
+            }
+        }
+        text.push_str(&format!("{entry}\n"));
     }
     let mut f = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("audit: {e}"))?;
     // never append through a second name of a file elsewhere
@@ -1503,7 +1777,11 @@ pub fn append_audit(root: &Path, audit_log: &str, entry: &Value) -> Result<(), S
     };
     let start = if whole().map_err(|e| format!("audit: {e}"))? { "" } else { "\n" };
     // in one piece: other processes append too
-    f.write_all(format!("{start}{entry}\n").as_bytes()).map_err(|e| format!("audit: {e}"))
+    f.write_all(format!("{start}{text}").as_bytes()).map_err(|e| format!("audit: {e}"))?;
+    if lasting {
+        crate::calllog::disk_sync(|| f.sync_all()).and_then(|()| path.parent().map_or(Ok(()), sync_folder)).map_err(|e| format!("audit: {e}"))?;
+    }
+    Ok(())
 }
 
 /// How two texts differ, line by line.

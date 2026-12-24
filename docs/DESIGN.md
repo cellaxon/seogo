@@ -1,6 +1,6 @@
 # seogo design
 
-Status: describes seogo 0.3.1. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
+Status: describes seogo 0.4.0, in development. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
 
 ## 1. Product definition
 
@@ -128,13 +128,25 @@ One structure everywhere (config, `node_search`, `node_get`, bundle cases). Tool
 - All sources are read at start. A cheap signature (path, mtime, size of every source file and
   folder listing) tells whether anything changed; then the graph is reloaded. The CLI compares it
   before every call. A server watches the source folders instead and applies changes in the
-  background when it is idle (at the latest after a set delay); reads answer from the loaded
+  background when it is idle (at the latest after a set delay), looking only at the reported paths,
+  with the signature of everything compared every 10 minutes; reads answer from the loaded
   snapshot at once and say when changes are waiting. Writes compare only the files they change
   and check the result in memory; `workspace_check` compares the signature first. See [config.md](config.md#background-work-and-the-file-watcher).
 - Search: in-memory, case-insensitive, all terms must match; results are grouped by node with
   the matching passages (doc, line, snippet). Memory search uses SQLite FTS5 (trigram) when the
   SQLite backend is selected and an equivalent scan for Markdown; final matching is shared so
   both backends return the same results.
+- Similar memory entries: only when no entry holds every word as written, `memory_search` looks
+  through the same entries (owner, archived or not, answered but not saved yet) once more with
+  looser rules (`src/memory/loose.rs`): spaces and signs do not count; Korean particles and verb
+  endings do not count; in a query of three words or more, question words do not count and more than half of the words
+  are enough, rare ones counting more; a loan word matches the same word in the other script by the sound of
+  its consonants. Such an answer has `similar: true` and a `note`; order and paging are as always. An answer of the
+  exact search never changes, and nothing that decides by what it finds (such as the duplicate check of
+  `memory_add`) uses the looser one. A query of more than 50 words is not searched for this way. The
+  word tables are in `src/memory/korean.toml`. The looser search reads every entry, so a query
+  that finds nothing as written takes about 2.5 to 3.5 times as long (with 10,000 entries on one PC
+  130 ms instead of 53 with Markdown, 69 ms instead of 21 with SQLite).
 - `as_of` (planned): replay event logs only up to a date for point-in-time questions.
 
 ### 2.8 Write safety (applies to every write tool)
@@ -312,9 +324,10 @@ the next sync. So that a server that is killed (Task Manager, `kill -9`,
 stopping the seogow task, a crash) or loses power does not lose it, every
 change is first appended to `.locks/<db>.pending-<pid>-<n>.jsonl` and flushed
 to disk (`fsync`) before the write call returns; the file is emptied after
-each sync. The next server start writes the rows of pending files whose server
-is gone (later `updated` wins, so a newer command-line write is kept) and
-deletes them; `seogo doctor` reports them meanwhile. What remains:
+a sync that left nothing unwritten. The next server start writes the rows of
+pending files whose server is gone (later `updated` wins, so a newer
+command-line write is kept) and deletes them; `seogo doctor` reports them
+meanwhile. What remains:
 
 - Until a server starts again, other readers of the file (the command line,
   `seogo export`) do not see a killed server's last changes. `seogo commit`
@@ -358,7 +371,14 @@ database file while the server runs.
   the numbers, one small file each in `<state dir>/requests/<workspace>/` (per PC, outside the
   workspace), shared by servers and the command line. See
   [write-guarantees.md](write-guarantees.md#one-write-per-request-number).
+- Undo: `src/undo.rs` keeps for every write with a number what was there before, one small file each in
+  `<state dir>/undo/<workspace>/`, and plans the write that undoes it from that. It is recorded in the two places every
+  write goes through (`write::finish` and the memory tools), so an undo has a record like any write. See
+  [write-guarantees.md](write-guarantees.md#undoing-a-write).
 - Single instance per workspace: exclusive lock file + port bind check.
+- Memory: of a wiki page the snapshot has the links, front matter and hash. The text is read from the file when a read
+  needs it and dropped after 10 minutes without use (`src/page.rs`); a file changed since the snapshot was loaded is
+  answered as it is now. Writes that are answered but not saved keep their text in memory.
 - Concurrency: reads use an immutable snapshot. Writes of every process take the workspace's writer
   lock (`src/writer.rs`): an OS lock on `.seogo/local/write.lock`, in-process turns for the
   threads of one process, and `keep` for a process that must stay the writer between writes. See
@@ -419,7 +439,8 @@ upstream:
    HEAD is left as it was and the conflicting files are listed. git gets 30 minutes for this
    (5 for other commands): ended in the middle it leaves some files new and some old. Should that
    happen and seogo cannot take it back (`rebase_aborted: false`), the message says what is how and
-   which commands put it back;
+   which steps put it back (when only a reset can do it, the servers of the workspace are stopped
+   first, because they would save answered writes into these files);
 5. if there are commits to push, put the wiki log and index right and commit that if one changed
    (`wiki_commit`). A merge by lines can bring back the index line of a page that was moved or
    archived, so the index is made again from the pages git has. In the log it can bring back a line
@@ -679,6 +700,9 @@ or writes the connection's room may not do, are not listed.
 | `workspace_types` | - | types, counts, fields, relations, bundles; with people also `prepare` and `rooms` | |
 | `workspace_check` | - | errors and warnings; with people also `prepare` | |
 | `workspace_guide` | `topic?, lang?` | how to set the workspace up in a conversation, as text: what is there and what comes next, or one topic; the same as `seogo guide` | |
+| `workspace_flush` | - | puts answered writes that wait into the files: `ok`, `saved`, `left`, `conflicts`. Listed only where the server [answers writes first](write-guarantees.md#writes-that-are-answered-first) | yes |
+| `write_resolve` | `op?, keep? (person, seogo, text), text?` | answered writes that were kept aside because someone else changed the same lines: the list, the texts of one, or how it was settled. Listed where the server answers writes first, or when there is one | yes, with `keep` |
+| `workspace_undo` | `id?` | undoes the write with that `request_id` by a new write, or says why it cannot; without `id` the last writes of the room and whether each can be undone ([undoing a write](write-guarantees.md#undoing-a-write)) | yes, with `id` |
 | `node_get` | `id` or `ids` or `type`+`filter`, `fields?`, `docs?`, `limit?`, `offset?`, `max_bytes?` | one node (docs cut at `max_bytes`, `offset` reads on) or a list; an ambiguous `id` or `ids` entry is an `ambiguous` error with candidates (2.4) | |
 | `node_search` | `text, type?, filter?, limit?, offset?, max_bytes?` | nodes with passages | |
 | `node_related` | `id, type?, relation?, depth?, related_type?, limit?, offset?, max_bytes?` | connected nodes with relation, direction, depth and `via`/`via_type`; `related_type` keeps only nodes of that type (the walk still passes through others) | |
@@ -689,7 +713,7 @@ or writes the connection's room may not do, are not listed.
 | `memory_update` | `id, text` | new entry + archived old (append mode) | yes |
 | `memory_forget` | `id, reason` | archived entry | yes |
 | `memory_list` | `id? (owner), status?, tag?, since?, limit?, offset?, max_bytes?` | entries | |
-| `memory_search` | `text, id? (owner), include_archived?, limit?, offset?, max_bytes?` | entries | |
+| `memory_search` | `text, id? (owner), include_archived?, limit?, offset?, max_bytes?` | entries that hold every word; when there are none, similar ones with `similar: true` and a `note` | |
 | `node_create` | `type, fields, docs?` | new id, changed files | yes |
 | `node_update` | `id, type?, fields?, docs?, replace?` | changed files, resolved target | yes |
 | `node_end` | `id, type?, reason, purge?` | archived (default) or purged | yes |

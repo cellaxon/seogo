@@ -158,12 +158,17 @@ pub(crate) fn walk_glob_now(root: &Path, glob: &str, exclude: &[String], want_di
 
 /// (mtime nanos, len) of a path, or (0, u64::MAX) when missing.
 pub fn stamp(path: &Path) -> (u128, u64) {
+    crate::inputs::stamp(path)
+}
+
+/// [`stamp`] on the disk, and whether the path is a file.
+pub(crate) fn stamp_now(path: &Path) -> ((u128, u64), bool) {
     match std::fs::metadata(path) {
         Ok(m) => {
             let t = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos()).unwrap_or(0);
-            (t, m.len())
+            ((t, m.len()), m.is_file())
         }
-        Err(_) => (0, u64::MAX),
+        Err(_) => ((0, u64::MAX), false),
     }
 }
 
@@ -249,6 +254,24 @@ pub fn is_ulid(s: &str) -> bool {
 
 pub fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// When this PC started, in seconds since 1970, where a rename that was on
+/// disk can be gone after a power failure (None: not here).
+pub(crate) fn booted() -> Option<i64> {
+    // a test that says when it was, also where names are safe (tests/power.rs)
+    #[cfg(feature = "fault-injection")]
+    if let Some(s) = std::env::var("SEOGO_TEST_BOOTED").ok().and_then(|s| s.parse().ok()) {
+        return Some(s);
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: a call without arguments that reads a counter
+        let up = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+        Some(now_secs() - (up / 1000) as i64)
+    }
+    #[cfg(not(windows))]
+    None
 }
 
 /// Today as YYYY-MM-DD at the given UTC offset.
@@ -451,7 +474,7 @@ pub fn random_hex() -> String {
 pub fn write_new_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    let r = f.write_all(data).and_then(|_| f.sync_all());
+    let r = f.write_all(data).and_then(|_| crate::calllog::disk_sync(|| f.sync_all()));
     if r.is_err() {
         drop(f);
         let _ = std::fs::remove_file(path);

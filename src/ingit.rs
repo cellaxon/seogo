@@ -8,7 +8,6 @@ use crate::git;
 use crate::places;
 use crate::store::{Snapshot, Workspace};
 use std::collections::{BTreeSet, HashSet};
-use std::path::Path;
 use std::time::Duration;
 
 /// A write is not held up longer than this by a busy git.
@@ -47,7 +46,8 @@ pub(crate) struct Found {
 }
 
 /// `files`: the paths, of kinds that say something of git.
-fn look<'a>(s: &Snapshot, root: &Path, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>, String> {
+fn look<'a>(s: &Snapshot, ws: &Workspace, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>, String> {
+    let root = ws.root.as_path();
     let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
     let mut tracked = HashSet::new();
     // many: the whole list is one command, and the paths would be dozens
@@ -91,7 +91,7 @@ fn look<'a>(s: &Snapshot, root: &Path, files: &[(&'a str, &ResourceKind)]) -> Re
         (w.waiting, w.open) = crate::setup::have_a_rule(root, kinds, w.open);
     }
     if !w.open.is_empty() {
-        w.rules = places::of(s, root, &w.open).rules.iter().map(|p| format!("path = \"{p}\"")).collect();
+        w.rules = places::of(s, ws, &w.open).rules.iter().map(|p| format!("path = \"{p}\"")).collect();
         if w.rules.is_empty() {
             let kinds: BTreeSet<&str> = files.iter().filter(|(p, _)| w.open.contains(p)).map(|(_, k)| k.name.as_str()).collect();
             w.rules = kinds.iter().map(|k| format!("kind = \"{k}\"")).collect();
@@ -164,12 +164,12 @@ impl Wrong<'_> {
 }
 
 /// For `check`: all registered files in use. In a git repository only.
-pub(crate) fn problems(s: &Snapshot, root: &Path) -> Vec<String> {
-    let f = found(s, root);
+pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> Vec<String> {
+    let f = found(s, ws);
     f.wrong.into_iter().chain(f.told).chain(f.waits.map(|(text, _)| text)).collect()
 }
 
-pub(crate) fn found(s: &Snapshot, root: &Path) -> Found {
+pub(crate) fn found(s: &Snapshot, ws: &Workspace) -> Found {
     let nothing = Found::default();
     let Some(rc) = &s.cfg.resources else { return nothing };
     let files: Vec<(String, &ResourceKind)> = s
@@ -182,7 +182,7 @@ pub(crate) fn found(s: &Snapshot, root: &Path) -> Found {
     if files.is_empty() {
         return nothing;
     }
-    match look(s, root, &files) {
+    match look(s, ws, &files) {
         Ok(w) => Found { waits: w.waits().map(|t| (t, w.waiting.len())), wrong: w.wrong(), told: w.told() },
         Err(e) => Found { told: vec![format!("could not ask git about the registered files: {e}")], ..Default::default() },
     }
@@ -203,7 +203,7 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
         return None;
     }
     let s = ws.snapshot().ok()?;
-    let w = git::within(LIMIT, || look(&s, &ws.root, &files)).ok()?;
+    let w = git::within(LIMIT, || look(&s, ws, &files)).ok()?;
     let texts: Vec<String> = w.wrong().into_iter().chain(w.told()).chain(w.waits()).collect();
     (!texts.is_empty()).then(|| texts.join(". "))
 }

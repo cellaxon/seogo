@@ -201,7 +201,7 @@ fn commits_daily(ws: &Workspace) -> bool {
 fn offers_interview(cfg: &Config, g: &Graph) -> bool {
     const CALL: &str = "workspace_guide(topic=\"interview\"";
     cfg.write.enabled
-        && room_type(cfg).is_some_and(|t| g.of_type(&t.name).any(|(_, n)| persona::working(cfg, n) && n.docs.iter().any(|d| d.text.contains(CALL))))
+        && room_type(cfg).is_some_and(|t| g.of_type(&t.name).any(|(_, n)| persona::working(cfg, n) && n.docs.iter().any(|d| d.text().contains(CALL))))
 }
 
 /// The topic that comes next. One person is the one seogo came with; one room
@@ -395,7 +395,7 @@ fn facts(cfg: &Config, g: &Graph, owners: &[&str]) -> String {
     let Some(kind) = cfg.memory.as_ref().map(|m| m.node_type.as_str()) else { return String::new() };
     let about = |n: &crate::graph::Node| owners.contains(&n.get_str("owner").as_str()) && n.get_str("status") == "active";
     let line = |n: &crate::graph::Node| {
-        let text = n.docs.iter().find(|d| d.name == "text").map(|d| d.text.as_str()).unwrap_or_default();
+        let text = n.docs.iter().find(|d| d.name == "text").map(|d| d.text()).unwrap_or_default();
         format!("\"{}\"", text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect::<String>())
     };
     let all: Vec<String> = g.of_type(kind).filter(|(_, n)| about(n)).map(|(_, n)| line(n)).collect();
@@ -582,12 +582,12 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
     let mut now = vec![("photos.portraits", have(&no_portrait)), ("photos.references", have(&no_reference))];
     let extra = files.iter().filter(|n| n.get_str("kind") == photo.name).count();
     now.push(("photos.extra", say(l, "photos.count", &[("n", &extra.to_string()), ("people", &owners(photo).len().to_string())])));
-    let gone: Vec<String> = files.iter().map(|n| n.get_str("path")).filter(|p| !ws.root.join(p).is_file()).collect();
+    let gone: Vec<String> = files.iter().map(|n| n.get_str("path")).filter(|p| !ws.is_file(p)).collect();
     if !gone.is_empty() {
         now.push(("photos.gone", some(gone.iter().take(3).cloned().collect(), gone.len())));
     }
     let registered: Vec<String> = files.iter().filter(|n| n.get_str("kind") == photo.name).map(|n| n.get_str("path")).collect();
-    let places = places::of(&s, &ws.root, &registered.iter().map(String::as_str).collect::<Vec<_>>());
+    let places = places::of(&s, ws, &registered.iter().map(String::as_str).collect::<Vec<_>>());
     let place = match &places.put {
         Place::Shared(above) if above.is_empty() => say(l, "photos.place", &[]),
         Place::Shared(above) => format!("{above}/{}", say(l, "photos.place", &[])),
@@ -604,7 +604,7 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         now.push(("photos.waiting", say(l, "photos.folders", &[("folders", &rest.len().to_string()), ("n", &n)])));
     }
     let in_git = crate::git::git(&ws.root, &["rev-parse", "--git-dir"]).is_ok();
-    let found = if in_git { crate::ingit::found(&s, &ws.root) } else { Default::default() };
+    let found = if in_git { crate::ingit::found(&s, ws) } else { Default::default() };
     now.extend(found.wrong.iter().chain(&found.told).map(|w| ("photos.git-wrong", w.clone())));
     // the user does it in a terminal, at any time: no step waits for it
     now.extend(found.waits.map(|(_, n)| ("photos.git-wrong", say(l, "photos.git-apply", &[("n", &n.to_string())]))));

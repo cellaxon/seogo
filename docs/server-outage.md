@@ -207,6 +207,7 @@ still runs. The end has:
 | `skipped`, `skipped_count` | the first 20 files left out, with why, and how many there were |
 | `error` | when it failed, without passwords in addresses and lines that look like secrets |
 | `rebase_conflicts`, `rebase_conflicts_count` | the first 20 files that git could not merge in a sync, and how many there were. The sync took its rebase back |
+| `waiting_left` | when [answered writes](write-guarantees.md#writes-that-are-answered-first) could not be saved: how many are `left`, and the `error` of the first |
 | `mirror` | of a sync with a mirror on this PC: `ok`, how many files were `left` and how many `differ`, and the `error`. The `ok` of the run is about the commits and the push |
 | `push` | of a sync: whether it was to push too (`--push`). The start has it as well |
 | `pushed`, `outgoing` | of a sync that came that far: the commits that are only on this PC |

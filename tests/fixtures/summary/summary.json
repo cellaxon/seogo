@@ -5,6 +5,8 @@
   "utc_offset_hours": 9,
   "attention": [
     {"code": "commit_failed", "time": "2026-01-05T14:30:00.000Z", "detail": "git read-tree 1a2b3c: stopped after 120s", "count": 2, "last": "2026-01-05T14:50:00.000Z", "worked_later": null},
+    {"code": "waiting", "count": 3, "time": "2026-01-05T13:00:00.000Z"},
+    {"code": "kept_aside", "count": 1},
     {"code": "skipped_suspect", "suspect": "generated", "count": 1, "paths": ["wiki/log.md"]},
     {"code": "skipped", "count": 1, "paths": ["wiki/theirs.md"]},
     {"code": "kept_out", "count": 3, "paths": ["photos/a.jpg", "photos/b.jpg", "photos/c.jpg"]},
@@ -29,6 +31,8 @@
   },
   "memory": {"added": 38, "updated": 0, "archived": 1, "owners": 12, "in_rooms": true},
   "repository": true,
+  "waiting": {"writes": 3, "oldest": "2026-01-05T13:00:00.000Z", "late": true},
+  "kept_aside": 1,
   "commits": [
     {"commit": "1a2b3c4", "time": "2026-01-05T04:21:00.000Z", "files": 9},
     {"commit": "5d6e7f8", "time": "2026-01-05T06:44:00.000Z", "files": 5}

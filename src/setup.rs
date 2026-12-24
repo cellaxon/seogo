@@ -645,7 +645,10 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
     let mut up = Vec::new();
     let mut down = Vec::new();
     let mut differ = Vec::new();
-    let local: Vec<(String, String, Option<usize>)> = classify(ws, setup).into_iter().filter(|(_, st, _)| st == "exclude").collect();
+    // a write that was answered meanwhile, and saved after this, decides what its file says
+    let waiting = ws.unsaved();
+    let waits = |rel: &str| crate::files::waits(&waiting, rel).is_some();
+    let local: Vec<(String, String, Option<usize>)> = classify(ws, setup).into_iter().filter(|(rel, st, _)| st == "exclude" && !waits(rel)).collect();
     let mut seen = Seen::load(&ws.root, dir);
     let mut compared = 0;
     // files that could not be read or copied, e.g. open in another program:
@@ -703,7 +706,7 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
         if dry_run || gone.is_some() { 0 } else { clear_half_copies(&ws.root, dir, half, there.iter().chain(local.iter().map(|(rel, ..)| rel)), &mut seen) };
     for rel in there {
         let size = std::fs::metadata(dir.join(&rel)).map(|m| m.len()).unwrap_or(0);
-        if rules.store_of(&rel, size).0 != "exclude" || ws.root.join(&rel).exists() {
+        if rules.store_of(&rel, size).0 != "exclude" || ws.root.join(&rel).exists() || waits(&rel) {
             continue;
         }
         if crate::txn::protected(&rel, &protected).is_some() {
@@ -1387,7 +1390,7 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
         items.push(item("persona", "info", w));
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
-    items.push(watch_item(&cfg));
+    items.extend(server_items(&cfg));
     // a journal left by an interrupted write or a failed rollback: only one
     // seogo will not act on needs a person
     let protected = ws.config().map(|c| crate::write::protected_paths(ws, &c)).unwrap_or_default();
@@ -1547,7 +1550,7 @@ fn backup_items(ws: &Workspace, items: &mut Vec<Value>) {
             item(
                 "git locks",
                 "warn",
-                format!("left by a git that was ended? Nobody can commit while they are there: {names}. seogo does not touch them; when no git is running, delete them"),
+                format!("left by a git that was ended? Nobody can commit while they are there: {names}. seogo does not touch them. When no git is running, look at `git status`. If it shows changes that nobody made: stop the seogo servers of this workspace, delete the locks, put those files back, start the servers again. If not: delete them"),
             )
         }
         Ok(l) if l.own > 0 => item(
@@ -1603,6 +1606,7 @@ fn waits(name: &str, n: usize, oldest: Option<i64>, detail: &str) -> Value {
 /// pending queue, files `seogo commit` keeps leaving out, and calls clients
 /// reported as timed out or failed (last 7 days).
 fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
+    items.extend(crate::saver::doctor_items(&ws.root).into_iter().map(|(status, detail)| item("answered writes", status, detail)));
     if cfg.memory.is_some() {
         let p = crate::pending::list(&ws.root);
         let n = p["pending"].as_u64().unwrap_or(0);
@@ -1628,7 +1632,7 @@ fn outage_items(ws: &Workspace, cfg: &Config, items: &mut Vec<Value>) {
     if skipped.len() < all
         && let Ok(s) = ws.snapshot()
     {
-        let texts = crate::ingit::problems(&s, &ws.root);
+        let texts = crate::ingit::problems(&s, ws);
         if !texts.is_empty() {
             items.push(item(
                 "kept out of git",
@@ -1860,21 +1864,32 @@ pub fn call_log_item(dir: Option<&Path>) -> Value {
     item("call log", if r.server_failed > 0 || r.slow > 0 || r.long_reloads > 0 { "warn" } else { "ok" }, detail)
 }
 
-/// The running HTTP server's file watcher (from its /health): watching or
-/// checking every call, changes waiting, the last apply, overflows and
-/// errors; a warning when it falls behind or runs at low priority. A stdio
+/// What the running HTTP server says of itself (from its /health). Its file
+/// watcher: watching or checking every call, changes waiting, the last apply,
+/// overflows and errors; a warning when it falls behind or runs at low
+/// priority. And whether it cannot answer writes first yet. A stdio
 /// server is not asked (its watcher is in the call log).
-pub fn watch_item(cfg: &crate::config::Config) -> Value {
+pub fn server_items(cfg: &crate::config::Config) -> Vec<Value> {
     let port = cfg.server.port;
     let Some(token) = crate::client::read_token(&cfg.server.token_file) else {
-        return item("watch", "info", "no server token on this PC; the watcher runs inside `seogo serve`");
+        return vec![item("watch", "info", "no server token on this PC; the watcher runs inside `seogo serve`")];
     };
     let health =
         crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_millis(300), std::time::Duration::from_secs(10));
     let Ok((200, body)) = health else {
-        return item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"));
+        return vec![item("watch", "info", format!("no server answers on port {port}; a stdio server records its applies in the call log"))];
     };
-    watch_report(&serde_json::from_str(&body).unwrap_or_default())
+    let v: Value = serde_json::from_str(&body).unwrap_or_default();
+    let mut items = vec![watch_report(&v)];
+    if v["writes"]["state"] == "starting" {
+        let why = v["writes"]["last_error"].as_str().unwrap_or_default();
+        items.push(item(
+            "answered writes",
+            "warn",
+            format!("the server answers writes only when they are in the files, until it has their log; it goes on trying: {why}"),
+        ));
+    }
+    items
 }
 
 /// The `watch` item for a server's /health answer.
@@ -2029,7 +2044,7 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
         !ch.is_empty(),
         if ch.is_empty() { "current".into() } else { format!("update the seogo block in {}", ch.join(", ")) },
         &mut || {
-            let _lock = crate::txn::write_lock(&ws.root)?;
+            let _lock = ws.write_lock()?;
             ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", ")))
         },
     );

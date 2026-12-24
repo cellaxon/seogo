@@ -20,8 +20,13 @@ struct Mcp {
 
 impl Mcp {
     fn start(fx: &common::Fx, args: &[&str]) -> Mcp {
+        Mcp::patient(fx, args, "20")
+    }
+
+    /// `secs`: how long it waits for the HTTP server's answer.
+    fn patient(fx: &common::Fx, args: &[&str], secs: &str) -> Mcp {
         let mut c = command(fx);
-        c.env("SEOGO_TEST_FORWARD_SECS", "1").arg("serve").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.env("SEOGO_TEST_FORWARD_SECS", secs).arg("serve").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut p = c.spawn().unwrap();
         let (to, from) = (p.stdin.take().unwrap(), BufReader::new(p.stdout.take().unwrap()));
         let mut m = Mcp { _server: Server(p), to, from, id: 0 };
@@ -118,7 +123,7 @@ fn a_stdio_server_uses_the_http_server_whenever_one_runs() {
 #[test]
 fn a_stdio_server_never_writes_around_a_server_that_does_not_answer() {
     let fx = common::fixture();
-    let mut m = Mcp::start(&fx, &[]);
+    let mut m = Mcp::patient(&fx, &[], "1");
     // it hangs
     let held = std::sync::Mutex::new(Vec::new());
     let lock = fake(&fx, move |_, s| held.lock().unwrap().push(s));
@@ -200,7 +205,13 @@ fn append(mut call: impl FnMut(&str, &Value) -> (i32, Value), fx: &common::Fx, t
 fn processes_that_write_at_once_lose_nothing() {
     const EACH: usize = 6;
     let fx = common::fixture();
-    assert_eq!(call(&fx, "wiki_page_create", &page(&fx, "shared"), &[]).0, 0);
+    // a busy disk: nothing was written, send it again
+    let first = (0..5)
+        .inspect(|n| println!("the first write, try {}", n + 1))
+        .map(|_| call(&fx, "wiki_page_create", &page(&fx, "shared"), &[]))
+        .find(|(_, v, _)| v["error"]["code"] != "not_accepted");
+    let (code, v, err) = first.expect("never accepted");
+    assert_eq!(code, 0, "{v} {err}");
     let (_a, _) = serve(&fx);
     let (_b, _) = serve_with(&fx, "state-b");
     // the second server of one state folder ends by itself
@@ -459,27 +470,29 @@ fn an_entry_added_during_a_migrate_is_not_lost() {
 #[cfg(unix)]
 #[test]
 fn a_lock_ends_when_it_is_let_go_also_while_a_child_starts() {
-    use seogo::{memory, txn, writer};
+    use seogo::{accept_log, memory, txn, writer};
     use std::io::Read as _;
     use std::os::unix::process::CommandExt as _;
     let d = tempfile::tempdir().unwrap();
     let (root, file) = (d.path(), d.path().join("a.lock"));
-    let (server, other) = (root.join("server"), root.join("other"));
+    let (server, other, log) = (root.join("server"), root.join("other"), root.join("log"));
     let long = Duration::from_secs(5);
     let locks = (
         txn::lock_file(&file, long).unwrap(),
         writer::hold(root, long).unwrap(),
         memory::hold_presence("markdown", &server).unwrap(),
         memory::exclusive_presence("markdown", &other).unwrap(),
+        accept_log::Log::open(&log, root, false, long).unwrap().0,
     );
     let (mut forked, tell) = std::os::unix::net::UnixStream::pair().unwrap();
+    // it waits until everything was looked at, however slow the disk is
+    tell.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
     let mut slow = Command::new("true");
-    // SAFETY: between fork and exec only a write to an open socket and a sleep
+    // SAFETY: between fork and exec only a write to and a read from an open socket
     unsafe {
         slow.pre_exec(move || {
             (&tell).write_all(b"x")?;
-            std::thread::sleep(Duration::from_secs(1));
-            Ok(())
+            (&tell).read_exact(&mut [0])
         })
     };
     let child = std::thread::spawn(move || slow.status().unwrap());
@@ -490,8 +503,10 @@ fn a_lock_ends_when_it_is_let_go_also_while_a_child_starts() {
         writer::hold(root, Duration::ZERO).is_ok(),
         memory::exclusive_presence("markdown", &server).is_ok(),
         memory::exclusive_presence("markdown", &other).is_ok(),
+        accept_log::Log::open(&log, root, true, Duration::ZERO).is_ok(),
     ];
     assert!(!child.is_finished(), "the child started too soon to show anything");
-    assert_eq!(free, [true; 4], "file, writer, presence of a server, presence of a migrate");
+    assert_eq!(free, [true; 5], "file, writer, presence of a server, presence of a migrate, log of answered writes");
+    forked.write_all(b"x").unwrap();
     assert!(child.join().unwrap().success());
 }
