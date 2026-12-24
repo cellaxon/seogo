@@ -511,7 +511,7 @@ in `adapters/`).
   memory entries, files `seogo commit` keeps leaving out, client-reported incidents
   ([server-outage.md](server-outage.md)).
 - `seogo setup` prints the plan (`ok`, `would`, `skipped`, `manual`) and changes nothing; each
-  command step lists its commands. `seogo setup --apply` asks on the terminal (or takes `--yes`)
+  command step lists its commands. `seogo setup --apply` asks on the terminal (or takes `--yes`, or the code of the plan with `--plan`)
   and then writes the managed blocks, creates missing tokens, runs each command step's check and,
   when it fails, its register commands, and runs `git lfs install --local` when rules use lfs.
 - Storage rules become a generated block in `.gitignore` (excluded patterns; `!` re-includes for

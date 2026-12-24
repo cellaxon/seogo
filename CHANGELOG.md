@@ -48,6 +48,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   `seogo setup --apply` works right after it. Before, it ended with "no .seogo/setup.toml". One that is there is kept.
 - `seogo setup --apply` starts the server when `autostart` is on and none runs (Windows). Before, it came only with the next
   login, and an agent connected until then found no server. A port that another program has is named.
+- `seogo setup` gives its plan a code, and `seogo setup --apply --plan <code>` carries out exactly that plan. An agent can so
+  show the plan in a chat and run what the person agreed to; `--yes` runs whatever the plan is by then.
 
 ### Fixed
 

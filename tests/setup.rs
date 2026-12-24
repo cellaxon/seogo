@@ -315,6 +315,56 @@ fn mirror_copies_excluded_files_both_ways_and_never_overwrites() {
     assert!(!mirror.join("media/keep/c.jpg").exists() && !mirror.join("media/notes.md").exists(), "only excluded files");
 }
 
+/// `--plan`: an agent shows the plan in a chat and carries out exactly that one.
+#[test]
+fn a_plan_is_carried_out_by_its_code_only_while_it_is_the_same() {
+    let fx = common::fixture();
+    git_repo(fx.root());
+    let client = |branch: &str| {
+        format!(
+            "schema_version = 1\n[agents]\n[[clients]]\nname = \"c\"\ncheck = [\"git\", \"rev-parse\", \"--verify\", \"-q\", \"refs/heads/{branch}\"]\nregister = [\"git\", \"init\", \"-q\", \"{branch}\"]\n"
+        )
+    };
+    let code = |v: &serde_json::Value| v["plan"].as_str().unwrap_or_else(|| panic!("{v}")).to_string();
+    fx.write(".seogo/setup.toml", &client("one"));
+    let first = code(&setup::setup(&fx.ws, false).unwrap());
+    assert_eq!(first, code(&setup::setup(&fx.ws, false).unwrap()), "the same plan has the same code");
+    // another command, or another text in a file it changes: another plan
+    fx.write(".seogo/setup.toml", &client("two"));
+    let r = setup::apply_plan(&fx.ws, false, &first).unwrap();
+    assert!(r["ok"] == false && r["applied"] == false && r["error"].as_str().unwrap().contains("Nothing has run"), "{r}");
+    let second = code(&r);
+    fx.write("AGENTS.md", "# Ours\n");
+    let third = code(&setup::apply_plan(&fx.ws, false, &second).unwrap());
+    assert_ne!(second, third);
+    fx.write(".gitignore", "# ours\n");
+    let fourth = code(&setup::apply_plan(&fx.ws, false, &third).unwrap());
+    assert_ne!(third, fourth);
+    assert!(!fx.root().join("one").exists() && !fx.root().join("two").exists(), "nothing has run");
+    assert_eq!(fx.read("AGENTS.md"), "# Ours\n");
+    // the command line: without a terminal it names the code, never --yes
+    let run = |args: &[&str]| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+            .args([&["--workspace", fx.root().to_str().unwrap(), "setup"], args].concat())
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (o.status.code().unwrap(), String::from_utf8_lossy(&o.stderr).to_string())
+    };
+    let (_, said) = run(&["--apply"]);
+    assert!(said.contains("--plan") && !said.contains("--yes") && !fx.root().join("two").exists(), "{said}");
+    assert_eq!(run(&["--apply", "--plan", "0123"]).0, 1);
+    assert_eq!(run(&["--plan", &fourth]).0, 2, "--plan without --apply");
+    assert!(!fx.root().join("two").exists());
+    // the plan that was shown
+    let done = setup::apply_plan(&fx.ws, false, &fourth).unwrap();
+    assert!(done["ok"] == true && done["applied"] == true, "{done}");
+    assert!(fx.root().join("two").exists() && fx.read("AGENTS.md").starts_with("# Ours\n\n<!-- seogo:agents"), "{done}");
+    // done: the code again does nothing and is no error
+    let again = setup::apply_plan(&fx.ws, false, &fourth).unwrap();
+    assert!(again["ok"] == true && again["applied"] == false && again["plan"].is_null(), "{again}");
+}
+
 /// `seogo doctor` and the `seogo setup` plan never run a command from the
 /// committed setup.toml (a clone or pull could plant one); only
 /// `seogo setup --apply` does.

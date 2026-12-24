@@ -161,7 +161,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   get <id>   search <text>   aliases
   import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
   memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes]]
-  setup [--apply [--yes]] [--recheck]   doctor   mirror [--dry-run]
+  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```
 

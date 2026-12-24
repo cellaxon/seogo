@@ -206,6 +206,10 @@ enum Cmd {
         apply: bool,
         #[arg(long, requires = "apply")]
         yes: bool,
+        /// Carry out exactly the plan that was shown, by its code (`plan` in the
+        /// answer of `seogo setup`). If anything changed since, nothing runs.
+        #[arg(long, value_name = "CODE", requires = "apply", conflicts_with = "yes")]
+        plan: Option<String>,
         /// Check again the command steps this PC recorded as set up.
         #[arg(long)]
         recheck: bool,
@@ -662,8 +666,13 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             Ok(0)
         }
-        Cmd::Setup { apply, yes, recheck } => {
+        Cmd::Setup { apply, yes, plan: code, recheck } => {
             let ws = workspace()?;
+            if let Some(code) = code {
+                let r = seogo::setup::apply_plan(&ws, recheck, &code)?;
+                print(&r);
+                return Ok(if r["ok"] == true { 0 } else { 1 });
+            }
             // the plan runs nothing; the commands it lists run only after confirmation
             let plan = seogo::setup::setup_with(&ws, false, recheck)?;
             let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
@@ -671,7 +680,10 @@ fn run(cli: Cli) -> Result<i32, String> {
                 && pending
                 && (yes || {
                     eprintln!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
-                    confirm("run the commands and carry out the actions marked \"would\" above?")?
+                    confirm(
+                        "run the commands and carry out the actions marked \"would\" above?",
+                        "show the plan to the person who owns this PC, then pass --plan with its code",
+                    )?
                 });
             let r = if go { seogo::setup::setup_with(&ws, true, recheck)? } else { plan };
             print(&r);
@@ -710,10 +722,11 @@ fn run(cli: Cli) -> Result<i32, String> {
 }
 
 /// Ask a yes/no question on the terminal. Without a terminal the answer is no.
-fn confirm(question: &str) -> Result<bool, String> {
+/// `how`: what to do then.
+fn confirm(question: &str, how: &str) -> Result<bool, String> {
     use std::io::{BufRead, IsTerminal, Write};
     if !std::io::stdin().is_terminal() {
-        eprintln!("{question} (no terminal; pass --yes to confirm)");
+        eprintln!("{question} (no terminal; {how})");
         return Ok(false);
     }
     eprint!("{question} [y/N] ");

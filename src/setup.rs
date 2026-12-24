@@ -1557,7 +1557,8 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
     let v = Vars::of(ws, &cfg, &setup);
     let mut actions: Vec<Value> = Vec::new();
     // managed blocks
-    let ch = ensure_blocks(ws, true)?;
+    let text = ensure_some(ws, true, None)?;
+    let ch: Vec<&str> = text.iter().map(|(f, _)| f.as_str()).collect();
     act(
         &mut actions,
         apply,
@@ -1569,6 +1570,9 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
             ensure_blocks(ws, false).map(|c| format!("updated {}", c.join(", ")))
         },
     );
+    if let Some(a) = actions.last_mut().filter(|a| a["status"] == "would") {
+        a["result"] = json!(result_of(&text.iter().map(|(f, t)| format!("{f}\0{t}\0")).collect::<String>()));
+    }
     if let Some(a) = &setup.agents {
         agents_action(ws, &a.file, apply, &mut actions);
     }
@@ -1655,7 +1659,43 @@ pub fn setup_with(ws: &Workspace, apply: bool, recheck: bool) -> Result<Value, S
         });
     }
     let failed = actions.iter().any(|a| a["status"] == "failed");
-    Ok(json!({"ok": !failed, "applied": apply, "actions": actions}))
+    let mut out = json!({"ok": !failed, "applied": apply, "actions": actions});
+    if !apply && let Some(code) = plan_code(&ws.root, &out) {
+        let again = if recheck { " --recheck" } else { "" };
+        out["plan"] = json!(code);
+        out["next"] = json!(format!(
+            "nothing has run yet; show the actions marked \"would\" to the person who owns this PC, and only after they agreed run `seogo setup --apply{again} --plan {code}`"
+        ));
+    }
+    Ok(out)
+}
+
+/// What a file will hold, for [`plan_code`].
+fn result_of(text: &str) -> String {
+    crate::txn::sha256(text.as_bytes())[..32].to_string()
+}
+
+/// The code of a plan: everything `--apply` would do in this folder, with the
+/// commands and the new contents of the files. None when there is nothing to do.
+fn plan_code(root: &Path, plan: &Value) -> Option<String> {
+    let would: Vec<&Value> = plan["actions"].as_array()?.iter().filter(|a| a["status"] == "would").collect();
+    (!would.is_empty()).then(|| result_of(&json!([crate::util::display_path(root), would]).to_string()))
+}
+
+/// `seogo setup --apply --plan <code>`: carry out exactly the plan that was
+/// shown. When it is another one by now, nothing runs and the new plan comes
+/// back. The code says that both are the same, not that a person agreed.
+pub fn apply_plan(ws: &Workspace, recheck: bool, code: &str) -> Result<Value, String> {
+    let mut plan = setup_with(ws, false, recheck)?;
+    match plan["plan"].as_str() {
+        None => Ok(plan),
+        Some(now) if now == code => setup_with(ws, true, recheck),
+        Some(_) => {
+            plan["ok"] = json!(false);
+            plan["error"] = json!("this is not the plan of that code: something changed since, or the code is wrong. Nothing has run; show the new plan");
+            Ok(plan)
+        }
+    }
 }
 
 /// The seogo sections of the agent instructions file: missing and untouched
@@ -1677,6 +1717,9 @@ fn agents_action(ws: &Workspace, file: &str, apply: bool, actions: &mut Vec<Valu
         },
     };
     actions.push(json!({"step": file, "status": status, "detail": detail, "sections": plan.to_json()["sections"]}));
+    if let (Some(text), false, Some(a)) = (&plan.new_text, apply, actions.last_mut()) {
+        a["result"] = json!(result_of(text));
+    }
     if plan.count(crate::agents::Status::Modified) > 0 {
         actions.push(json!({
             "step": format!("{file} edited sections"),
