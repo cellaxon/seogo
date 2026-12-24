@@ -67,6 +67,10 @@ HANGUL_OK_FILES = (
     "locales/init/ko/rules/records.md",
     "locales/init/ko/rules/talk.md",
     "locales/init/ko/personal/invent.md",
+    "locales/init/ko/world.md",
+    "locales/init/ko/closed/ask.md",
+    "locales/init/ko/closed/records.md",
+    "locales/init/ko/closed/unknown.md",
     "locales/init/ko/personal/ask.md",
     "locales/init/ko/personal/unknown.md",
 )

@@ -24,6 +24,10 @@ e.g. a small bakery, a primary school, a family by the sea, a country of floatin
 world_name = "What is it called?"
 world_facts = "What must everybody know about it, in one line?"
 you = "Who are you in it, and what should they call you? e.g. the owner, Sora"
+# what the world is and its name together, for the configuration and the rule
+world_label = "{name}, {kind}"
+# added to the rule `personal` when people decide for themselves
+invent_world = "Read the world first, and make up nothing that does not fit it."
 # the names in the configuration until there is an answer
 world_default = "World"
 user_default = "User"

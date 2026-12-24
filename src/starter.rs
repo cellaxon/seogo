@@ -22,6 +22,10 @@ struct Texts {
     rules: [(&'static str, &'static str); 4],
     /// The rule `personal`, by the answer to its question.
     personal: [(&'static str, &'static str); 3],
+    /// Instead of those of the same name where nothing can be written down.
+    closed: [(&'static str, &'static str); 3],
+    /// The rule about the world, with `@NAME@` for what it is.
+    world: &'static str,
 }
 
 macro_rules! text {
@@ -51,6 +55,8 @@ macro_rules! texts {
                 ("ask", text!($code, "personal/ask.md")),
                 ("unknown", text!($code, "personal/unknown.md")),
             ],
+            closed: [("records", text!($code, "closed/records.md")), ("ask", text!($code, "closed/ask.md")), ("unknown", text!($code, "closed/unknown.md"))],
+            world: text!($code, "world.md"),
         }
     };
 }
@@ -58,8 +64,8 @@ macro_rules! texts {
 /// The first one is used when nothing is asked for.
 const LANGUAGES: &[Texts] = &[texts!("en"), texts!("ko")];
 const CONFIG: &str = include_str!("../locales/init/personas.toml");
+const WORLD: &str = include_str!("../locales/init/world.toml");
 const FACE: &[u8] = include_bytes!("../locales/init/seorangi-face-512.webp");
-const FACE_SMALL: &[u8] = include_bytes!("../locales/init/seorangi-face-160.webp");
 
 /// The id of the first person and of the first room, and the folder of each.
 const PERSON: (&str, &str) = ("0001", "0001-guide");
@@ -67,7 +73,7 @@ const ROOM: (&str, &str) = ("01", "01-home");
 
 /// Files and folders of the workspace that `init` writes to. When one of them
 /// is there, the folder has people of its own and gets nobody.
-const PLACES: &[&str] = &["people", "people.jsonl", "rooms", "rooms.jsonl", "rules", "templates", "resources.jsonl"];
+const PLACES: &[&str] = &["people", "people.jsonl", "rooms", "rooms.jsonl", "rules", "templates", "resources.jsonl", "memories", "memory.db"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -86,7 +92,9 @@ struct Names {
     world_name: String,
     world_facts: String,
     you: String,
+    world_label: String,
     world_default: String,
+    invent_world: String,
     user_default: String,
 }
 
@@ -105,9 +113,15 @@ pub struct World {
 }
 
 impl World {
-    /// What is written down, each with the id of its owner.
+    /// Whether the user said anything. Without, the folder has no world.
+    pub fn is_known(&self) -> bool {
+        [&self.kind, &self.name, &self.facts, &self.user].iter().any(|t| !t.trim().is_empty())
+    }
+
+    /// What is written down, each with the id of its owner. What the world is
+    /// and its name are in the configuration and in the rule.
     pub fn memories(&self) -> Vec<(&'static str, &str)> {
-        let all = [("world", &self.kind), ("world", &self.facts), ("user", &self.user)];
+        let all = [("world", &self.facts), ("user", &self.user)];
         all.into_iter().map(|(owner, text)| (owner, text.trim())).filter(|(_, text)| !text.is_empty()).collect()
     }
 }
@@ -127,15 +141,20 @@ pub struct Starter {
     /// One of [`PERSONAL`].
     pub personal: &'static str,
     pub world: World,
+    /// Whether memories can be written.
+    pub remembers: bool,
 }
 
 pub fn languages() -> impl Iterator<Item = &'static str> {
     LANGUAGES.iter().map(|t| t.code)
 }
 
-/// The rule for each answer of [`PERSONAL`], in a language or the first one.
-pub fn personal_rules(language: &str) -> &'static [(&'static str, &'static str)] {
-    &LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]).personal
+/// The rule for each answer of [`PERSONAL`] that this folder can have, in a
+/// language or the first one. `remembers`: memories can be written.
+pub fn personal_rules(language: &str, remembers: bool) -> Vec<(&'static str, &'static str)> {
+    let t = LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]);
+    let all: &[(&str, &str)] = if remembers { &t.personal } else { &t.closed };
+    all.iter().copied().filter(|(answer, _)| PERSONAL.contains(answer)).collect()
 }
 
 /// What is in the way of a first person in this folder.
@@ -163,11 +182,16 @@ impl Starter {
             .find(|t| t.code == language)
             .ok_or_else(|| format!("unknown language {language} (known: {})", languages().collect::<Vec<_>>().join(", ")))?;
         let names = toml::from_str(texts.names).map_err(|e| format!("locales/init/{language}/names.toml: {e}"))?;
-        Ok(Starter { texts, names, personal: "unknown", world: World::default() })
+        Ok(Starter { texts, names, personal: "unknown", remembers: true, world: World::default() })
     }
 
     pub fn name(&self) -> &str {
         &self.names.name
+    }
+
+    /// The name of the first room.
+    pub fn room(&self) -> &str {
+        &self.names.room
     }
 
     /// The question that [`PERSONAL`] answers.
@@ -181,18 +205,32 @@ impl Starter {
         WorldQuestions { kind: n.world.trim(), name: &n.world_name, facts: &n.world_facts, user: &n.you }
     }
 
+    /// What the world is, with its name: people have to recognize it in a question.
+    fn world_name(&self) -> String {
+        let line = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (kind, name) = (line(&self.world.kind), line(&self.world.name));
+        match (kind.is_empty(), name.is_empty()) {
+            (false, false) => util::render_template(&self.names.world_label, |key| match key {
+                "kind" => Some(kind.clone()),
+                "name" => Some(name.clone()),
+                _ => None,
+            }),
+            (true, true) => self.names.world_default.clone(),
+            _ => kind + &name,
+        }
+    }
+
     /// The types, relations and bundles for `seogo.toml`.
     pub fn config(&self) -> String {
         let n = &self.names;
-        // last: the name is what somebody typed, in quotes that fit it
-        let world = Some(self.world.name.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|w| !w.is_empty());
-        let world = toml::Value::from(world.unwrap_or_else(|| n.world_default.clone())).to_string();
-        CONFIG
-            .replace("@LANGUAGE@", &n.language_line)
-            .replace("@VOICE@", &n.voice_line)
-            .replace("@NOTES@", &n.notes)
-            .replace("@USER@", &n.user_default)
-            .replace("@WORLD@", &world)
+        let text = CONFIG.replace("@LANGUAGE@", &n.language_line).replace("@VOICE@", &n.voice_line).replace("@NOTES@", &n.notes);
+        if !self.world.is_known() {
+            return text.replace("@WORLD@", "");
+        }
+        let quoted = |t: String| toml::Value::from(t).to_string();
+        // what somebody typed comes last: nothing in it is replaced
+        let world = WORLD.replace("@USER@", &quoted(n.user_default.clone())).replace("@NAME@", &quoted(self.world_name()));
+        text.replace("rules = [\"common\", \"personal\"]", "rules = [\"common\", \"personal\", \"world\"]").replace("@WORLD@", &world)
     }
 
     /// Every file, with its path in the workspace.
@@ -215,22 +253,32 @@ impl Starter {
             (format!("{person}/PROFILE.md"), fill(t.profile, &n.name)),
             (format!("{person}/NOTES.md"), fill(t.notes, &n.name)),
             (avatar.clone(), FACE.to_vec()),
-            (format!("{person}/avatar-160.webp"), FACE_SMALL.to_vec()),
             (format!("{room}/ROOM.md"), fill(t.room, &n.room)),
             // a new person or room starts from these; the places are filled in by the write tools
             ("templates/person/PROFILE.md".into(), t.new_profile.into()),
             ("templates/person/NOTES.md".into(), t.new_notes.into()),
             ("templates/room/ROOM.md".into(), t.room.into()),
         ];
-        out.extend(t.rules.iter().map(|(id, text)| (format!("rules/{id}/RULE.md"), (*text).into())));
-        out.extend(t.personal.iter().filter(|(answer, _)| *answer == self.personal).map(|(_, text)| ("rules/personal/RULE.md".into(), (*text).into())));
+        let fits = |(name, text): &(&str, &'static str)| {
+            let closed = t.closed.iter().find(|(n, _)| !self.remembers && n == name);
+            Vec::from(closed.map_or(*text, |(_, c)| c))
+        };
+        out.extend(t.rules.iter().map(|r| (format!("rules/{}/RULE.md", r.0), fits(r))));
+        let mut personal = t.personal.iter().find(|r| r.0 == self.personal).map(fits).unwrap_or_default();
+        if self.world.is_known() {
+            if self.personal == "invent" {
+                personal.extend(format!("- {}\n", n.invent_world).into_bytes());
+            }
+            out.push(("rules/world/RULE.md".into(), t.world.replace("@NAME@", &self.world_name()).into()));
+        }
+        out.push(("rules/personal/RULE.md".into(), personal));
         out.push((
             "resources.jsonl".into(),
             line(json!({"date": today, "recorded": now, "op": "register", "id": format!("r-{}", util::ulid()), "owner": PERSON.0, "owner_type": "person", "kind": "avatar", "path": avatar, "sha256": crate::txn::sha256(FACE), "bytes": FACE.len(), "mime": "image/webp", "description": n.name, "mode": "link"})),
         ));
         out.push((
             "rooms.jsonl".into(),
-            line(json!({"date": today, "op": "open", "id": ROOM.0, "folder": ROOM.1, "name": n.room, "purpose": n.purpose, "first": [PERSON.0], "rules": ["records"], "recorded": now, "event": util::ulid()})),
+            line(json!({"date": today, "op": "open", "id": ROOM.0, "folder": ROOM.1, "name": n.room, "purpose": n.purpose, "first": [PERSON.0], "rules": ["records"], "desk": true, "recorded": now, "event": util::ulid()})),
         ));
         out.push((
             "people.jsonl".into(),

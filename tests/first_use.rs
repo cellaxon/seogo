@@ -2,7 +2,7 @@
 //! missing config says what to do, and the example of the README works.
 mod common;
 use seogo::store::Workspace;
-use seogo::{server, tools};
+use seogo::{server, tools, write};
 use std::path::Path;
 
 fn put(root: &Path, rel: &str, text: &str) {
@@ -284,8 +284,11 @@ fn init_asks_about_personal_details() {
             init_with_options(d.path(), &server::InitOptions { personal: some(answer), access: some(access), ..starter(lang) }, "").unwrap();
             let text = rule(d.path());
             assert!(bundle(d.path()).contains(text.trim_end()), "{lang} {answer}");
-            // all tell to look first and to keep what is new apart
-            assert!(text.contains("memory_search") && text.contains("tags=[\"personal\"]"), "{lang} {answer}: {text}");
+            // all tell to look first and to keep what is new apart, and name no tool that is not there
+            let keeps = access != "read-only";
+            assert_eq!((text.contains("memory_search"), text.contains("tags=[\"personal\"]")), (keeps, keeps), "{lang} {answer}: {text}");
+            let texts = bundle(d.path());
+            assert!(keeps || !texts.contains("memory_"), "{lang} {answer}: {texts}");
         }
     }
     // asked in the language of the first person; Enter takes the proposal, no answer makes nothing up
@@ -303,60 +306,76 @@ fn init_asks_about_personal_details() {
     assert!(!out.contains("made-up people") && rule(d.path()).contains("Make nothing up"), "{out}");
 }
 
-/// The world the people live in can be anything. What the user said is kept as
-/// it is, in memories; the code knows no kind of world.
+/// The world the people live in can be anything. Its name is in the
+/// configuration and in the rule, what the user said in memories, and the call
+/// that the rule names finds it. The code knows no kind of world.
 #[test]
 fn init_asks_about_the_world() {
     let some = |s: &str| Some(s.to_string());
-    let kept = |root: &Path, owner: &str| -> Vec<String> {
+    let read = |root: &Path, rel: &str| std::fs::read_to_string(root.join(rel)).unwrap();
+    let clean = |root: &Path| {
         let ws = Workspace::open(root, None).unwrap();
         let v = tools::check(&ws).unwrap();
         assert_eq!((&v["ok"], &v["warnings"]), (&true.into(), &serde_json::json!([])), "{v}");
-        let v = tools::memory_list(&ws, Some(owner), &seogo::memory::ListFilter::default()).unwrap();
-        let mut texts: Vec<String> = v["items"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
-        texts.sort();
-        texts
+        ws
+    };
+    let kept = |root: &Path, owner: &str| -> Vec<String> {
+        let v = tools::memory_list(&clean(root), Some(owner), &seogo::memory::ListFilter::default()).unwrap();
+        v["items"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string()).collect()
     };
     let name = |root: &Path| {
-        let ws = Workspace::open(root, None).unwrap();
-        let s = tools::snap(&ws).unwrap();
-        s.graph.nodes.iter().find(|n| n.ty == "world" && n.id == "world").unwrap().fields["name"].as_str().unwrap().to_string()
+        let s = tools::snap(&clean(root)).unwrap();
+        s.graph.nodes.iter().find(|n| n.ty == "world" && n.id == "world").map(|n| n.label.clone())
     };
+    let room = |root: &Path| tools::bundle_with(&clean(root), &seogo::bundle::Request { name: "session", target: "01", ..Default::default() }).unwrap();
     let worlds = [
-        ["a small bakery", "Corner \"Crumb\" Bakery", "It is in Harbour Street. Closed on Mondays.", "the owner, Sora"],
-        ["a country of floating islands", "The Drift \\ 'Nine Isles'", "Nobody has seen the ground.", "a traveller, Sora"],
+        ["a small bakery", "Corner \"Crumb\" @USER@", "It is in Harbour Street. Closed on Mondays.", "the owner, Sora"],
+        ["a country of floating islands", "The Drift \\ 'Nine {name}'", "Nobody has seen the ground.", "a traveller, Sora"],
     ];
     for lang in seogo::starter::languages() {
         for [kind, called, facts, user] in worlds {
             // typed, and the same as options
             let d = tempfile::tempdir().unwrap();
             let out = init_with_options(d.path(), &starter(lang), &format!("{kind}\n{called}\n{facts}\n{user}\n")).unwrap();
-            assert!(out.contains("3 memories"), "{out}");
+            assert!(out.contains("2 memories"), "{out}");
             let e = tempfile::tempdir().unwrap();
             let o = server::InitOptions { world: some(kind), world_name: some(called), world_facts: some(facts), user: some(user), ..starter(lang) };
             init_with_options(e.path(), &o, "").unwrap();
-            let mut both = vec![kind.to_string(), facts.to_string()];
-            both.sort();
             for root in [d.path(), e.path()] {
-                assert_eq!((name(root).as_str(), kept(root, "world"), kept(root, "user")), (called, both.clone(), vec![user.to_string()]));
+                let label = name(root).unwrap();
+                assert!(label.contains(kind) && label.contains(called), "{label}");
+                let texts = room(root);
+                assert!(texts.contains(&label) && !texts.contains("@NAME@") && !texts.contains(facts), "{texts}");
+                assert!(read(root, "rules/personal/RULE.md").trim_end().lines().last().unwrap().contains(if lang == "ko" {
+                    "\u{c138}\u{acc4}\u{ad00}"
+                } else {
+                    "the world"
+                }));
+                assert_eq!((kept(root, "world"), kept(root, "user")), (vec![facts.to_string()], vec![user.to_string()]));
+                // the call as the rule has it
+                assert!(texts.contains(r#"node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])"#), "{texts}");
+                let filter = serde_json::json!({"owner": ["world", "user"], "status": "active"});
+                let v = seogo::server::call_tool(clean(root), "node_get", serde_json::json!({"type": "memory", "filter": filter, "docs": ["text"]})).unwrap();
+                assert!(!v.0 && v.1.contains(facts) && v.1.contains(user), "{}", v.1);
             }
         }
-        // Enter everywhere: no name and no facts are asked for, nothing is written down
-        let d = tempfile::tempdir().unwrap();
-        let out = init_with_options(d.path(), &starter(lang), "\n\n").unwrap();
-        assert!(!out.contains("memories)") && kept(d.path(), "world").is_empty() && !name(d.path()).is_empty(), "{out}");
+        // Enter everywhere, or nobody there: no name and no facts are asked for, and there is no world
+        for typed in ["\n\n", ""] {
+            let d = tempfile::tempdir().unwrap();
+            init_with_options(d.path(), &starter(lang), typed).unwrap();
+            assert!(name(d.path()).is_none() && !d.path().join("rules/world").exists() && !read(d.path(), "seogo.toml").contains("world"));
+            assert!(!room(d.path()).contains("\"world\""));
+        }
         // only who the user is
         let d = tempfile::tempdir().unwrap();
         init_with_options(d.path(), &starter(lang), "\nSora\n").unwrap();
+        assert!(!name(d.path()).unwrap().is_empty());
         assert_eq!((kept(d.path(), "world").len(), kept(d.path(), "user")), (0, vec!["Sora".to_string()]));
         // a name that is also the id of the other part
         let d = tempfile::tempdir().unwrap();
-        init_with_options(d.path(), &starter(lang), "a school\nuser\n\nSora\n").unwrap();
-        assert_eq!((kept(d.path(), "world"), kept(d.path(), "user")), (vec!["a school".to_string()], vec!["Sora".to_string()]));
-        // nobody answers
-        let d = tempfile::tempdir().unwrap();
-        init_with_options(d.path(), &starter(lang), "").unwrap();
-        assert!(kept(d.path(), "user").is_empty());
+        let o = server::InitOptions { world_name: some("user"), world_facts: some("Small."), user: some("Sora"), ..starter(lang) };
+        init_with_options(d.path(), &o, "\n").unwrap();
+        assert_eq!((kept(d.path(), "world"), kept(d.path(), "user")), (vec!["Small.".to_string()], vec!["Sora".to_string()]));
     }
     // where nothing can be written down it is not asked, and an option is refused
     let closed = server::InitOptions { access: some("read-only"), personal: None, ..starter("en") };
@@ -369,6 +388,89 @@ fn init_asks_about_the_world() {
     let e =
         init_with_options(d.path(), &server::InitOptions { starter: some("no"), personal: None, world: some("a school"), ..starter("en") }, "").unwrap_err();
     assert!(e.contains("--world") && files(d.path()).is_empty(), "{e}");
+}
+
+/// A wrong answer is asked for again. A wrong option, or nobody there to
+/// answer again, is an error, and nothing is written.
+#[test]
+fn init_asks_again() {
+    let d = tempfile::tempdir().unwrap();
+    let answers = "people\npersonas\nkorean\nen\nmaybe\nyes\neverything\nfull\nperhaps\nask\n\n\nabc\n47999\n";
+    let out = init_with_options(d.path(), &server::InitOptions::default(), answers).unwrap();
+    for wrong in
+        ["unknown preset people", "unknown language korean", "not \"maybe\"", "unknown access level everything", "unknown answer perhaps", "not \"abc\""]
+    {
+        assert!(out.contains(wrong), "{wrong}: {out}");
+    }
+    assert!(std::fs::read_to_string(d.path().join("seogo.toml")).unwrap().contains("port = 47999"));
+
+    let d = tempfile::tempdir().unwrap();
+    let e = init_with_options(d.path(), &server::InitOptions::default(), "people\n").unwrap_err();
+    assert!(e.contains("unknown preset people"), "{e}");
+    let some = |s: &str| Some(s.to_string());
+    let e = init_with_options(d.path(), &server::InitOptions { port: some("abc"), ..starter("en") }, "47999\n").unwrap_err();
+    assert!(e.contains("port") && files(d.path()).is_empty(), "{e}");
+    let e = init_with_options(d.path(), &server::InitOptions { rooms: some("yes"), ..starter("en") }, "").unwrap_err();
+    assert!(e.contains("names of the rooms") && files(d.path()).is_empty(), "{e}");
+}
+
+/// What is in `.gitignore` stays byte for byte, in whatever encoding.
+#[test]
+fn init_only_adds_to_gitignore() {
+    // a comment in cp949, and no line end at the end
+    let old = b"# \xc7\xd1\xb1\xdb\r\nnode_modules/\r\nsecret.env";
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(".gitignore");
+    std::fs::write(&path, old).unwrap();
+    init_with_options(d.path(), &starter("en"), "").unwrap();
+    let new = std::fs::read(&path).unwrap();
+    assert!(new.starts_with(old) && new[old.len()..].starts_with(b"\n") && new.ends_with(b"/.seogo/local/\n"), "{}", String::from_utf8_lossy(&new));
+    assert!(!server::ensure_gitignore(d.path()).unwrap(), "added once");
+
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(".gitignore");
+    let utf16 = b"\xff\xfes\0e\0c\0r\0e\0t\0";
+    std::fs::write(&path, utf16).unwrap();
+    let e = init_with_options(d.path(), &starter("en"), "").unwrap_err();
+    assert!(e.contains("UTF-16") && files(d.path()) == [".gitignore"] && std::fs::read(&path).unwrap() == utf16, "{e}");
+}
+
+/// The dates are those of this PC, the first room may write when others get
+/// the right, and the keeper's line goes with the field, not with one room.
+#[test]
+fn the_first_room_is_ready_for_the_keeper() {
+    let some = |s: &str| Some(s.to_string());
+    for lang in seogo::starter::languages() {
+        let d = tempfile::tempdir().unwrap();
+        init_with_options(d.path(), &server::InitOptions { rooms: some("HR"), ..starter(lang) }, "").unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        let cfg = ws.config().unwrap();
+        assert_eq!(cfg.settings.utc_offset_hours, seogo::pc::utc_offset_hours().unwrap());
+        let rooms: Vec<&str> = cfg.permissions.rooms.iter().map(|r| r.room.as_str()).collect();
+        let home = seogo::starter::Starter::new(lang).unwrap().room().to_string();
+        assert_eq!(rooms, [home.as_str(), "HR"]);
+        let setup = seogo::setup::load(d.path()).unwrap().unwrap();
+        assert_eq!(setup.rooms, rooms);
+
+        let d = tempfile::tempdir().unwrap();
+        init_with_options(d.path(), &starter(lang), "").unwrap();
+        let ws = Workspace::open(d.path(), None).unwrap();
+        let c = seogo::perms::Caller { role: "editor".into(), room: String::new(), actor: "t".into() };
+        let o = |tool| write::Opts { caller: &c, tool, dry_run: false, confirm: None, date: None };
+        let obj = |v: serde_json::Value| v.as_object().unwrap().clone();
+        write::node_create(
+            &ws,
+            "room",
+            obj(serde_json::json!({"name": "Office", "purpose": "work", "slug": "office", "desk": true})),
+            Default::default(),
+            &o("node_create"),
+        )
+        .unwrap();
+        write::node_update(&ws, "0001", Some("person"), obj(serde_json::json!({"rooms": ["02"]})), Default::default(), &o("node_update")).unwrap();
+        let req = seogo::bundle::Request { name: "session", target: "02", ..Default::default() };
+        let card = tools::bundle_chosen(&ws, &req, &seogo::speaker::Ask { message: Some("How is the weather?"), pick: None }).unwrap().text;
+        assert!(card.lines().any(|l| l.contains("Questions about this workspace") && l.contains("(0001)")), "{card}");
+    }
 }
 
 /// A folder with people of its own gets nobody, and says why; an option that

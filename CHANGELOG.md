@@ -17,7 +17,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   [config.md](docs/config.md#persona).
 - `seogo init` asks what world the people live in (a bakery, a school, a country of floating islands), what must be known about it,
   and who you are in it (`--world`, `--world-name`, `--world-facts`, `--user`). The world is the background everybody shares. The
-  answers are kept as memories of the new type `world`; every question may be left empty.
+  answers become a type `world`, a rule for every room that says when to read it, and memories. Every question may be left empty.
+- `seogo init` asks again after a wrong answer, writes the time zone of the PC into `utc_offset_hours` (it was 0), and with
+  `--rooms` lets the first room write too.
+- Fixed: `seogo init` emptied a `.gitignore` that is not UTF-8. Now it only adds its lines, and stops at one in UTF-16.
 - `seogo init` writes `seogo.toml` last and takes back what it wrote when a step fails, so it can be run again.
 
 ### Push what was shown

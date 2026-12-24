@@ -24,6 +24,10 @@ world = """
 world_name = "그 세계의 이름은 무엇인가요?"
 world_facts = "모두가 꼭 알아야 할 것은 무엇인가요? (한 줄에)"
 you = "그 세계에서 당신은 누구이고, 뭐라고 부르면 될까요? 예: 대표, 소라 님"
+# what the world is and its name together, for the configuration and the rule
+world_label = "{kind} {name}"
+# added to the rule `personal` when people decide for themselves
+invent_world = "정하기 전에 세계관을 먼저 읽고, 어긋나지 않게 정한다."
 # the names in the configuration until there is an answer
 world_default = "세계관"
 user_default = "사용자"

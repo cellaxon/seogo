@@ -161,7 +161,7 @@ fn the_topics_fit_a_new_folder() {
             ("where", vec!["`people.jsonl`, `people/[0-9]*-*`", "`rules/*`", "`memories`", "`seogo.toml`"]),
             ("members", vec!["`rooms`", "`lists`", "`first`"]),
             ("rules", vec!["`common`", "`records`, `talk`, `work`", "`RULE.md`", "`rules`"]),
-            ("memory", vec!["`memory_add`"]),
+            ("memory", vec!["`memory_add`", "docs/config.md#a-world"]),
             ("personal", vec!["`personal`", "`invent`", "`ask`", "`unknown`", "tag=\"personal\"", "`RULE.md`", "\n## "]),
             ("care", vec!["`push_plan`"]),
             ("keeper", vec![name.as_str(), "`workspace_keeper`"]),
@@ -174,6 +174,52 @@ fn the_topics_fit_a_new_folder() {
             }
         }
         assert!(guide(&ws, None, Some(lang)).unwrap().contains(&format!("{name} (0001)")));
+    }
+}
+
+/// A folder where the tools may not write, and one where each write needs the
+/// token of a room: no topic sends an agent to a call that would be refused.
+#[test]
+fn the_topics_fit_what_may_be_written() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let some = |s: &str| Some(s.to_string());
+    for lang in guide::languages() {
+        for (access, rooms) in [("read-only", None), ("memory", None), ("full", some("HR")), ("full", None)] {
+            let root = d.path().join(format!("{lang}-{access}-{}", rooms.is_some()));
+            std::fs::create_dir(&root).unwrap();
+            let o = seogo::server::InitOptions {
+                preset: some("personas"),
+                starter: some("yes"),
+                lang: some(lang),
+                access: some(access),
+                rooms: rooms.clone(),
+                port: some("47999"),
+                ..Default::default()
+            };
+            seogo::server::init_options(&root, &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+            let ws = seogo::store::Workspace::open(&root, None).unwrap();
+            let text = |topic: &str| guide(&ws, Some(topic), Some(lang)).unwrap();
+            for topic in ["person", "room", "members", "rules", "keeper", "memory", "personal"] {
+                let (text, what) = (text(topic), format!("{lang} {access} {rooms:?} {topic}"));
+                let memory = matches!(topic, "memory" | "personal");
+                for tool in ["`node_update`", "`node_suspend`", "`node_end`", "`node_restore`"] {
+                    assert!(access == "full" || !text.contains(tool), "{what} {tool}: {text}");
+                }
+                assert!(access != "read-only" || !text.contains("`memory_") && !text.contains("memory_add("), "{what}: {text}");
+                assert_eq!(text.contains("`room_token`"), rooms.is_some(), "{what}: {text}");
+                assert!(!memory || access == "read-only" || text.contains("memory_add"), "{what}: {text}");
+                assert!(!text.contains('{') || memory, "{what}: a place that was not filled in: {text}");
+            }
+            if access == "read-only" {
+                for (topic, part) in
+                    [("person", "`leave`"), ("person", "`people.jsonl`"), ("room", "`close`"), ("rules", "`rooms.jsonl`"), ("rules", "`rules/*`")]
+                {
+                    assert!(text(topic).contains(part), "{lang} {topic} {part}: {}", text(topic));
+                }
+                assert!(!text("personal").contains("`invent`:") && text("personal").contains("`unknown`:"));
+            }
+        }
     }
 }
 
