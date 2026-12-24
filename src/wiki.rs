@@ -508,7 +508,8 @@ pub(crate) struct Logs {
 /// Put into `plan` the log without the lines that git's merge by lines has too
 /// many: a line that one PC deleted comes back when the other adds one next to
 /// it, and a line that a move wrote again with another link is there twice. No
-/// line is added. A line that both PCs have stays at least once. A log that is
+/// line is added. A line that both PCs have stays at least once, and one that is
+/// in none of the three stays: nobody knows where it comes from. A log that is
 /// not in the folder as git has it (a filter, e.g. git-crypt) is left alone.
 pub(crate) fn log_again(ws: &Workspace, plan: &mut Plan, log: &str, of: &Logs) -> Result<(), String> {
     let now = text_of(ws, log)?;
@@ -529,7 +530,10 @@ pub(crate) fn log_again(ws: &Workspace, plan: &mut Plan, log: &str, of: &Logs) -
             times.entry(key).or_default()[i] += 1;
         }
     }
-    let surplus = |[ours, theirs, base, now]: [i64; 4]| now - (ours + theirs - base).max(i64::from(ours > 0 && theirs > 0));
+    let surplus = |[ours, theirs, base, now]: [i64; 4]| match (ours, theirs, base) {
+        (0, 0, 0) => 0,
+        _ => now - (ours + theirs - base).max(i64::from(ours > 0 && theirs > 0)),
+    };
     let mut over: HashMap<String, i64> = times.into_iter().map(|(k, n)| (k, surplus(n))).collect();
     let mut lines: Vec<&str> = now.lines().collect();
     // first the line whose page is not there any more
