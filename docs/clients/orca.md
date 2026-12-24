@@ -19,6 +19,9 @@ The bot gets the tools of the workspace and a section in `~/.orca/bots/<bot>/SOU
 the room before an answer, and what to do when a tool fails. Open a new chat after that: an open one may not see the tools. See
 [connections](../config.md#connections) for the options and what is never written.
 
+A chat for another room: `seogo setup --open-chat "<room>"` shows the plan, with `--apply` it opens a chat with exactly the name of the room.
+`seogo doctor` names chats whose title is nearly the name of a room.
+
 By hand:
 
 ```sh

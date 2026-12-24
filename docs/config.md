@@ -1130,6 +1130,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--home-room <room>` | The room its main chat belongs to, by name or id. Needed only when the workspace has several rooms. |
 | `--lang en\|ko` | The language of the section. Default: `SEOGO_LANG`, else `en`. |
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
+| `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. Works without `--connect` when one connection is there. |
 
 They are part of the plan like every other step: without `--apply` nothing changes, and the plan shows the difference in the
 file and the commands (the address with the token as `<token>`). `seogo setup --apply` on a terminal asks which one to connect
@@ -1144,6 +1145,9 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused.
+- **`seogo doctor`** looks at the connections with the commands that list something: are the tools there with the address of this
+  workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title), which
+  rooms have no chat. When the client does not answer, it says that it cannot tell.
 - **Connect only a folder you trust.** The connected agent reads the rooms and people of the folder and acts on them with its own rights, also
   on texts that come with a later `git pull`.
 
