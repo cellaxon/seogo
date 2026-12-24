@@ -536,6 +536,13 @@ agent reads them when it needs them, so a new fact counts in every room at once 
    company?" is about the world. Then add `"world"` to `rules` of the bundle with `wrap`.
 3. The first facts: tell them to an agent, or `seogo memory add --owner world --text "..." --room <room> --actor <who>`.
 
+In a workspace that is in use, do the same in this order: the type and `owner_types`, the first facts, then the rule and its name in
+`rules`. So no room is sent to an empty world. `seogo check` warns when the rule is there and no bundle shows it.
+
+- **Another name**: change `name` in the record and the name in the rule. Keep the `id`: the facts belong to it, and `check` does
+  not notice facts whose id is gone.
+- **Remove it**: take `"world"` out of `rules`, delete the section, then the type and its name in `owner_types`. The facts stay in the
+  memory store and nobody is told to read them. To archive them, call `memory_forget` for each before you delete the type.
 - One call reads all items: `node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])`. For
   another item add a record, and its id to `owner` in the rule. The answer has 50 facts at most and says under `next` how to go
   on.
