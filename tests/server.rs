@@ -21,6 +21,7 @@ fn init_generates_valid_configs() {
         let p = server::init_with(d.path(), &mut input, &mut out).unwrap_or_else(|e| panic!("{preset}/{access}: {e}"));
         let cfg = seogo::config::Config::load(&p).unwrap();
         assert_eq!(cfg.server.port, 47999);
+        assert_eq!(cfg.persona.types, if preset == "personas" { vec!["person"] } else { vec![] });
         match access {
             "read-only" => assert!(cfg.memory.is_none() && !cfg.write.enabled),
             "memory" => assert!(!cfg.memory.as_ref().unwrap().read_only && !cfg.write.enabled),
@@ -31,9 +32,23 @@ fn init_generates_valid_configs() {
             assert!(cfg.permissions.require_room && cfg.permissions.confirm.contains(&"node_end".to_string()));
         }
         assert_eq!(cfg.schema_version, Some(seogo::config::SCHEMA_VERSION));
+        // `seogo setup` works right after `seogo init`
+        let s = seogo::setup::load(d.path()).unwrap().expect("init writes .seogo/setup.toml");
+        assert!(s.server.autostart && s.server.port == Some(47999) && s.agents.is_some());
+        assert_eq!(s.rooms, cfg.permissions.rooms.iter().map(|r| r.room.clone()).collect::<Vec<_>>(), "each room that writes gets a token");
         assert!(std::fs::read_to_string(d.path().join(".gitignore")).unwrap().contains("/.seogo/local/"), "per-PC state is ignored");
         assert!(server::init_with(d.path(), &mut std::io::Cursor::new(Vec::new()), &mut Vec::new()).is_err(), "never overwrites");
     }
+}
+
+/// A setup.toml that is already there (a folder taken over from another PC) is kept.
+#[test]
+fn init_keeps_a_setup_file() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join(".seogo")).unwrap();
+    std::fs::write(d.path().join(".seogo/setup.toml"), "schema_version = 1\n").unwrap();
+    server::init_with(d.path(), &mut std::io::Cursor::new(Vec::new()), &mut Vec::new()).unwrap();
+    assert_eq!(std::fs::read_to_string(d.path().join(".seogo/setup.toml")).unwrap(), "schema_version = 1\n");
 }
 
 #[test]
@@ -54,27 +69,8 @@ fn git(dir: &std::path::Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).trim().to_string()
 }
 
-/// Give every fixture file mode 0644, as a normal checkout has. The copy keeps
-/// the source mode, and on some mounts (WSL, Docker on Windows) every file
-/// shows as 0777: git would record 100755 while seogo's atomic rename writes
-/// 0644 files, so the staged mode would differ from HEAD.
-#[cfg(unix)]
-fn normalize_modes(dir: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    for e in std::fs::read_dir(dir).unwrap() {
-        let e = e.unwrap();
-        if e.file_type().unwrap().is_dir() {
-            normalize_modes(&e.path());
-        } else {
-            std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
-    }
-}
-
 fn git_repo(fx: &common::Fx) {
     let r = fx.root();
-    #[cfg(unix)]
-    normalize_modes(r);
     git(r, &["init", "-q", "-b", "work"]);
     git(r, &["config", "user.name", "Test"]);
     git(r, &["config", "user.email", "test@example.com"]);
@@ -136,6 +132,7 @@ fn commit_refuses_during_merge_or_detached_head() {
 fn scheduled_commit_runs_once_and_logs() {
     let fx = common::fixture();
     git_repo(&fx);
+    assert!(schedule::tick(&fx.ws, seogo::util::now_secs()).is_none(), "off; turned on below while the workspace is open");
     let cfg = fx.read("seogo.toml").replace("[commit]\n", "[commit]\nschedule = { enabled = true, at = \"00:00\", window_minutes = 1440 }\n");
     fx.write("seogo.toml", &cfg);
     let c = common::hr();

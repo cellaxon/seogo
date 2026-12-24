@@ -40,6 +40,11 @@ pub struct Plan {
     pub(crate) later: Option<Later>,
     /// What the tool adds to the answer.
     pub(crate) says: serde_json::Map<String, Value>,
+    /// Lines with the time of the call in them that were appended last: file ->
+    /// (the end of the file, what of it is in the confirmation code). `volatile`
+    /// would also leave out other text of the same minute, and only until that
+    /// minute is over.
+    pub(crate) timed: std::collections::BTreeMap<String, (Vec<u8>, String)>,
 }
 
 /// See [`Plan::later`].
@@ -205,6 +210,19 @@ pub fn sha256_file(path: &Path, max: u64) -> Result<(String, u64), String> {
     Ok((h.finalize().iter().map(|b| format!("{b:02x}")).collect(), total))
 }
 
+/// How the last line of a text that has one ends.
+pub(crate) fn line_end(text: &[u8]) -> &'static str {
+    let last = text.iter().rposition(|b| *b == b'\n');
+    if last.is_some_and(|i| text[..i].ends_with(b"\r")) { "\r\n" } else { "\n" }
+}
+
+/// What to write for a whole `text` into a file that says `now`; see [`Plan::put_text`].
+pub(crate) fn as_text(now: Option<Vec<u8>>, text: &str) -> Vec<u8> {
+    let Some(now) = now else { return text.as_bytes().to_vec() };
+    let text = text.replace("\r\n", "\n");
+    if std::str::from_utf8(&now).is_ok_and(|n| n.replace("\r\n", "\n") == text) { now } else { text.replace('\n', line_end(&now)).into_bytes() }
+}
+
 impl Plan {
     pub fn read(root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
         let p = safe_path(root, rel)?;
@@ -229,6 +247,15 @@ impl Plan {
         Ok(())
     }
 
+    /// [`Plan::put`] for a text that seogo writes as a whole. The file keeps the
+    /// line ends it has (`git checkout` may have written it with CRLF), and a
+    /// text that differs only in them changes nothing: git would name the file
+    /// as changed and have nothing to commit.
+    pub fn put_text<F: Files + ?Sized>(&mut self, files: &F, rel: &str, text: &str) -> Result<(), String> {
+        let after = as_text(self.content(files, rel)?, text);
+        self.put(files, rel, Some(after))
+    }
+
     /// Current planned content of a file.
     pub fn content<F: Files + ?Sized>(&self, files: &F, rel: &str) -> Result<Option<Vec<u8>>, String> {
         match self.files.iter().find(|f| f.rel == rel) {
@@ -237,15 +264,28 @@ impl Plan {
         }
     }
 
+    /// The line ends as the last one of the file does: `git checkout` may have
+    /// written it with CRLF, and a file with both is like nothing git writes.
     pub fn append_line<F: Files + ?Sized>(&mut self, files: &F, rel: &str, line: &str) -> Result<(), String> {
         let mut cur = self.content(files, rel)?.unwrap_or_default();
+        let end = line_end(&cur).as_bytes();
         if !cur.is_empty() && !cur.ends_with(b"\n") {
-            cur.push(b'\n');
+            cur.extend_from_slice(end);
         }
         cur.extend_from_slice(line.as_bytes());
-        cur.push(b'\n');
+        cur.extend_from_slice(end);
         self.derived.insert(rel.to_string());
         self.put(files, rel, Some(cur))
+    }
+
+    /// [`Plan::append_line`] for a line that has the time in it: of this line only
+    /// `known` is in the confirmation code.
+    pub fn append_timed_line<F: Files + ?Sized>(&mut self, files: &F, rel: &str, line: &str, known: &str) -> Result<(), String> {
+        self.append_line(files, rel, line)?;
+        let text = self.content(files, rel)?.unwrap_or_default();
+        let end = line.len() + line_end(&text).len();
+        self.timed.insert(rel.to_string(), (text[text.len() - end..].to_vec(), known.to_string()));
+        Ok(())
     }
 
     pub fn changed(&self) -> Vec<&FileChange> {
@@ -272,7 +312,11 @@ impl Plan {
             s.push('\0');
             s.push_str(&f.before.as_ref().map(|b| sha256(b)).unwrap_or_default());
             s.push('\0');
-            s.push_str(&f.after.as_ref().map(|a| sha256(&self.masked(a))).unwrap_or_default());
+            let after = f.after.as_ref().map(|a| match self.timed.get(&f.rel).and_then(|(end, known)| Some((a.strip_suffix(&end[..])?, known))) {
+                Some((text, known)) => sha256(&[&self.masked(text)[..], b"\x01", known.as_bytes()].concat()),
+                None => sha256(&self.masked(a)),
+            });
+            s.push_str(&after.unwrap_or_default());
             s.push('\n');
         }
         // 128 bits of SHA-256: two different plans never share a code
@@ -653,7 +697,7 @@ fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> 
                 longest = (longest * 2).min(10);
             }
             // closed right after the last try, or access is denied for good
-            Err(e) if once_more && is_busy(&e) && !open_elsewhere(path, &e) => once_more = false,
+            Err(e) if once_more && is_busy(&e) && !held(path) => once_more = false,
             r => return r,
         }
     }

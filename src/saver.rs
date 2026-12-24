@@ -582,6 +582,11 @@ pub(crate) fn damaged_note(root: &Path) -> Option<String> {
     ))
 }
 
+/// After so many seconds an answered write should be in the files.
+pub(crate) fn late_after(root: &Path) -> i64 {
+    Settings::for_workspace(root).ok().flatten().unwrap_or_default().max_delay.as_secs() as i64 + 300
+}
+
 /// What `seogo doctor` says: (status, detail). Nothing where writes are
 /// answered when they are in the files and none is left from another time.
 pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
@@ -604,8 +609,7 @@ pub fn doctor_items(root: &Path) -> Vec<(&'static str, String)> {
                 out.push(match left.first() {
                     None => ("ok", format!("no answered write waits (log: {place})")),
                     Some(at) => {
-                        let late = settings.clone().unwrap_or_default().max_delay.as_secs() as i64 + 300;
-                        let old = util::rfc3339_secs(at).is_some_and(|t| util::now_secs() - t > late);
+                        let old = util::rfc3339_secs(at).is_some_and(|t| util::now_secs() - t > late_after(root));
                         let what = format!("{} answered write(s) wait in {place}, the oldest since {at}", left.len());
                         match owner {
                             true if !old => ("ok", what),
@@ -1492,8 +1496,12 @@ impl Saver {
         if sound(fits)? {
             return Ok(Vec::new());
         }
-        if ws.waiting().writes().iter().any(|w| is_record(w) && !known.contains(&w.op)) {
-            return Err(Failed::These("it depends on other answered writes that are not in the files yet".into()));
+        let waiting = ws.waiting();
+        let mut others = waiting.writes().iter().filter(|w| is_record(w) && !known.contains(&w.op)).peekable();
+        if others.peek().is_some() {
+            // the flush that asks may be about this write and not about those
+            let open = open_file(&ws.root, others.flat_map(|w| &w.files)).map(|p| format!(": {p} {}", txn::HELD));
+            return Err(Failed::These(format!("it depends on other answered writes that are not in the files yet{}", open.unwrap_or_default())));
         }
         // one may need another that comes later: try again as long as it helps
         let (mut good, mut left) = (Vec::new(), std::mem::take(fits));
@@ -1536,7 +1544,8 @@ impl Saver {
         }
         pages.extend(plan.files.iter().map(|(p, (_, after))| (p.clone(), after.clone())));
         let Some((index, text)) = crate::wiki::index_with(&s, w, &pages)? else { return Ok(()) };
-        plan.change(of, &index, Some(text.into_bytes()))?;
+        let text = txn::as_text(plan.file(&index)?.clone(), &text);
+        plan.change(of, &index, Some(text))?;
         if !others.is_empty() {
             // the graph has them from now on, and need not be told again
             ws.note_write(crate::store::Written { files: others, ..Default::default() });

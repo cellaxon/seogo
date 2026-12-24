@@ -209,6 +209,36 @@ mod open_elsewhere {
         clean(root);
     }
 
+    /// A PC that stands still during a look: the time to wait is over. The write
+    /// is done if the file was closed meanwhile, and refused if it is still open.
+    #[test]
+    fn a_file_closed_during_the_last_look_is_written() {
+        for closed in [true, false] {
+            let d = folder();
+            let root = d.path();
+            let opened = Rc::new(RefCell::new(Some(open(&root.join("a.md")).unwrap())));
+            let to_close = opened.clone();
+            txn::fault::on("txn_waits", move || {
+                // longer than a write waits
+                std::thread::sleep(Duration::from_millis(2500));
+                if closed {
+                    drop(to_close.borrow_mut().take());
+                }
+            });
+            let r = write(root, &[("a.md", Some("seogo\n"))]);
+            assert_eq!(opened.borrow().is_none(), closed, "the write did not wait: {r:?}");
+            if closed {
+                r.unwrap();
+            } else {
+                let e = r.unwrap_err();
+                assert!(e.contains("a.md is open in another program") && e.contains("nothing was written"), "{e}");
+            }
+            assert_eq!(read(root, "a.md"), if closed { "seogo\n" } else { "old\n" });
+            drop(opened);
+            clean(root);
+        }
+    }
+
     /// Open for 3 seconds, or for good: only the writes to this file fail.
     #[test]
     fn a_file_that_stays_open_stops_only_its_own_writes() {

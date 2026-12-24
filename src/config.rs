@@ -45,6 +45,34 @@ pub struct Config {
     pub commit: CommitConfig,
     #[serde(default)]
     pub hooks: HooksConfig,
+    #[serde(default)]
+    pub persona: PersonaConfig,
+}
+
+/// Workspaces with people: agents answer as one of them ([`crate::persona`]).
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct PersonaConfig {
+    /// false: no rule in the server instructions, no card, no `prepare`.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Node types that are people. Empty: the bundle members that own memories.
+    #[serde(default)]
+    pub types: Vec<String>,
+    /// Fields that say in a few words who somebody is, in this order.
+    #[serde(default = "default_basics")]
+    pub basics: Vec<String>,
+    /// Replaces the rule in the server instructions. `{bundles}` is filled in.
+    #[serde(default)]
+    pub rule: Option<String>,
+    /// Replaces the lines of the card (not its heading). `{room}`,
+    /// `{speakers}` and `{next}` are filled in.
+    #[serde(default)]
+    pub card: Option<String>,
+}
+
+fn default_basics() -> Vec<String> {
+    ["role", "language", "voice"].map(String::from).to_vec()
 }
 
 /// `Default` for a table whose fields have serde defaults: the same values as
@@ -61,6 +89,7 @@ macro_rules! default_from_empty_table {
 default_from_empty_table!(Permissions);
 default_from_empty_table!(WriteConfig);
 default_from_empty_table!(ImportConfig);
+default_from_empty_table!(PersonaConfig);
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
@@ -598,6 +627,10 @@ pub enum SourceDef {
         /// Heading levels that start a section (default [2]).
         #[serde(default = "default_levels")]
         levels: Vec<usize>,
+        /// Ids of sections with an anchor that no bundle shows on purpose
+        /// (`check` does not name them).
+        #[serde(default)]
+        not_in_bundles: Vec<String>,
     },
     /// Append-only event log (JSONL). Events are replayed in order.
     Events(Box<EventsDef>),
@@ -722,6 +755,10 @@ pub struct FieldSpec {
     /// string (default), bool, integer or date (YYYY-MM-DD).
     #[serde(rename = "type", default)]
     pub kind: FieldKind,
+    /// The value is a list; the type and the limits below are those of each
+    /// item. A write gives the whole list.
+    #[serde(default)]
+    pub list: bool,
     /// Allowed values (strings compare as written).
     #[serde(default)]
     pub values: Vec<String>,
@@ -980,6 +1017,16 @@ pub struct BundleDef {
     /// this many bytes (none = never).
     #[serde(default)]
     pub warn_bytes: Option<usize>,
+    /// `check` and `doctor` name the members whose docs and memories are
+    /// larger than this many bytes (none = never).
+    #[serde(default)]
+    pub warn_member_bytes: Option<usize>,
+    /// "card" (default): with people as members the text starts with a card,
+    /// then the target's doc, the rules, the members and long lists. "plain":
+    /// rules, target, members, without a card. The bundle that is asked for
+    /// decides, not the ones it wraps.
+    #[serde(default)]
+    pub layout: Option<String>,
     pub cases: Vec<CaseDef>,
 }
 
@@ -1053,7 +1100,7 @@ pub struct CaseDef {
     /// Filter applied to members.
     #[serde(default)]
     pub member_where: Option<Value>,
-    /// Members must be named by the caller (`people`); otherwise only the
+    /// Members must be named by the caller (`ids`); otherwise only the
     /// target doc and `pick_docs` are returned.
     #[serde(default)]
     pub pick: bool,
@@ -1097,9 +1144,35 @@ pub struct CaseDef {
     /// Append active memories of each member.
     #[serde(default)]
     pub memories: bool,
+    /// Only the latest N of them; `memories_always` do not count.
+    #[serde(default)]
+    pub recent_memories: Option<usize>,
+    /// Memories with one of these tags are always shown.
+    #[serde(default)]
+    pub memories_always: Option<Vec<String>>,
+    /// Memories with one of these tags are only counted.
+    #[serde(default)]
+    pub memories_on_demand: Vec<String>,
+    /// With a card and nobody named: "basic" (default) gives a line about
+    /// each member, "full" the texts of all of them.
+    #[serde(default)]
+    pub people: Option<String>,
+    /// With more members than this only those of `lead_where` get a line
+    /// (default [`crate::persona::MAX_BASICS`]).
+    #[serde(default)]
+    pub max_basics: Option<usize>,
+    /// For a message that calls nobody: this many members at random speak.
+    #[serde(default)]
+    pub pick_random: Option<usize>,
+    /// The members who lead the room.
+    #[serde(default)]
+    pub lead_where: Option<Value>,
     /// Replaces the bundle's `warn_bytes` for the targets of this case.
     #[serde(default)]
     pub warn_bytes: Option<usize>,
+    /// Replaces the bundle's `warn_member_bytes` for the targets of this case.
+    #[serde(default)]
+    pub warn_member_bytes: Option<usize>,
 }
 
 fn default_rule_type() -> String {
@@ -1288,6 +1361,12 @@ impl Config {
             if t.sources.is_empty() {
                 return Err(format!("type {} has no sources", t.name));
             }
+            for w in t.sources.iter().filter_map(|s| if let SourceDef::Events(e) = s { e.write.as_ref() } else { None }) {
+                let in_name = |k: &str| w.folder.as_ref().is_some_and(|f| f.contains(&format!("{{{k}}}")));
+                if let Some((k, _)) = w.fields.iter().find(|(k, s)| s.list && in_name(k)) {
+                    return Err(format!("type {}: the list {k} cannot be part of `folder`", t.name));
+                }
+            }
         }
         if let Some(m) = &self.memory {
             if !matches!(m.backend.as_str(), "markdown" | "sqlite") {
@@ -1314,6 +1393,9 @@ impl Config {
                 || self.resources.as_ref().is_some_and(|r| r.node_type == n)
                 || self.wiki.as_ref().is_some_and(|w| w.node_type == n)
         };
+        if let Some(t) = self.persona.types.iter().find(|t| !names.contains(t.as_str())) {
+            return Err(format!("persona.types: unknown type {t}"));
+        }
         for r in &self.relations {
             let (f, t) = r.ends();
             if !known(f) || !known(t) {
@@ -1330,7 +1412,32 @@ impl Config {
             if b.warn_bytes.iter().chain(b.cases.iter().filter_map(|c| c.warn_bytes.as_ref())).any(|n| *n == 0) {
                 return Err(format!("bundle {}: warn_bytes must be more than 0 (leave it out for no warning)", b.name));
             }
+            if let Some(l) = b.layout.as_ref().filter(|l| !matches!(l.as_str(), "card" | "plain")) {
+                return Err(format!("bundle {}: layout must be card or plain, got {l}", b.name));
+            }
+            if let Some(p) = b.cases.iter().filter_map(|c| c.people.as_ref()).find(|p| !matches!(p.as_str(), "basic" | "full")) {
+                return Err(format!("bundle {}: people must be basic or full, got {p}", b.name));
+            }
+            if b.warn_member_bytes.iter().chain(b.cases.iter().filter_map(|c| c.warn_member_bytes.as_ref())).any(|n| *n == 0) {
+                return Err(format!("bundle {}: warn_member_bytes must be more than 0 (leave it out for no warning)", b.name));
+            }
             for c in &b.cases {
+                if c.pick_random.is_some_and(|n| !(1..=crate::speaker::MAX_PICK).contains(&n)) {
+                    return Err(format!("bundle {}: pick_random is 1 to {}", b.name, crate::speaker::MAX_PICK));
+                }
+                if c.recent_memories.is_some() && c.memories_always.is_none() {
+                    return Err(format!(
+                        "bundle {}: recent_memories needs memories_always, the tags of the memories that must never be left out, e.g. [\"decisions\"] ([] when there are none)",
+                        b.name
+                    ));
+                }
+                let allowed = self.memory.as_ref().map(|m| m.allowed_tags.as_slice()).unwrap_or_default();
+                let mut tags = c.memories_always.iter().flatten().chain(&c.memories_on_demand);
+                if let Some(t) = tags.find(|t| !allowed.is_empty() && !allowed.contains(t)) {
+                    return Err(format!("bundle {}: {t:?} is not in memory.allowed_tags", b.name));
+                }
+                // read only when the room is large: a mistake would show up late
+                crate::filter::Filter::parse(c.lead_where.as_ref()).map_err(|e| format!("bundle {}: lead_where: {e}", b.name))?;
                 for (key, full, named) in [("rules", &c.rules, &c.rules_on_demand), ("docs", &c.docs, &c.docs_on_demand)] {
                     if let Some(x) = named.iter().find(|x| full.contains(&x.name)) {
                         return Err(format!("bundle {}: {:?} is in both {key} and {key}_on_demand", b.name, x.name));

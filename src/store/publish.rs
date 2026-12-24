@@ -481,7 +481,8 @@ impl Workspace {
             // made from all the others: it is what the loaded graph says
             let s = crate::accept::base().or_else(|| self.loaded().and_then(Result::ok));
             if let Some(t) = s.and_then(|s| s.inputs.text(&self.root.join(rel))) {
-                return Ok(Some(t.as_bytes().to_vec()));
+                // with the line ends it will have
+                return Ok(Some(crate::txn::as_text(crate::txn::Plan::read(&self.root, rel)?, &t)));
             }
         }
         self.with_waiting(waiting, rel)

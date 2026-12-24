@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use seogo::store::Workspace;
-use seogo::{migrate, server, tools, util, write};
+use seogo::{migrate, runs, server, summary, tools, util, write};
 use std::path::PathBuf;
 
 mod cli;
@@ -53,6 +53,15 @@ enum Cmd {
         room: Option<String>,
         #[arg(long, value_delimiter = ',')]
         people: Vec<String>,
+        /// The message to answer: whom it calls speaks. Reads the files directly, like --pick and --have.
+        #[arg(long = "for", conflicts_with = "size")]
+        message: Option<String>,
+        /// Take this many members at random: besides --people, or when --for calls nobody.
+        #[arg(long, conflicts_with = "size")]
+        pick: Option<usize>,
+        /// Leave out what the conversation has: "room" and people.
+        #[arg(long, value_delimiter = ',')]
+        have: Vec<String>,
         #[arg(long, value_delimiter = ',')]
         include: Vec<String>,
         #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
@@ -195,6 +204,33 @@ enum Cmd {
         /// Confirm the push without asking.
         #[arg(long, requires = "push")]
         yes: bool,
+        /// Push only what `push_plan` in the answer of `seogo sync` showed, by its code.
+        #[arg(long, requires = "push", conflicts_with_all = ["yes", "dry_run"], value_name = "CODE")]
+        plan: Option<String>,
+    },
+    /// What was written, by room, and whether it is committed and pushed: for a
+    /// person to read. The last 24 hours, one day or some days. Only reads.
+    Summary {
+        /// One day (YYYY-MM-DD), by the clock of the workspace.
+        #[arg(long, conflicts_with = "days")]
+        date: Option<String>,
+        /// The last N days (default 1, at most 31).
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=31))]
+        days: Option<u32>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::summary::text::languages()))]
+        lang: Option<String>,
+        #[arg(long, default_value = "markdown", value_parser = ["markdown", "json"])]
+        format: String,
+    },
+    /// How to set the workspace up, step by step, as an agent reads it (tool
+    /// `workspace_guide`): without a topic what comes next. Only reads.
+    Guide {
+        #[arg(value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::TOPICS))]
+        topic: Option<String>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::guide::languages()))]
+        lang: Option<String>,
     },
     /// Set this PC up from .seogo/setup.toml (shows the plan; --apply carries it out).
     Setup {
@@ -203,6 +239,10 @@ enum Cmd {
         apply: bool,
         #[arg(long, requires = "apply")]
         yes: bool,
+        /// Carry out exactly the plan that was shown, by its code (`plan` in the
+        /// answer of `seogo setup`). If anything changed since, nothing runs.
+        #[arg(long, value_name = "CODE", requires = "apply", conflicts_with = "yes")]
+        plan: Option<String>,
         /// Check again the command steps this PC recorded as set up.
         #[arg(long)]
         recheck: bool,
@@ -426,7 +466,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&v);
             Ok(if v["ok"].as_bool() == Some(true) { 0 } else { 1 })
         }
-        Cmd::Bundle { name, target, room, people, include, format, direct, size, time, with_room_token } => {
+        Cmd::Bundle { name, target, room, people, message, pick, have, include, format, direct, size, time, with_room_token } => {
             // project client settings (.seogo/client.toml), found from the current folder upwards
             let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
             let client = seogo::client::find(&cwd)?;
@@ -443,7 +483,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             ws.hold_memory = false;
             if size {
                 let name = name.or(cc.bundle.clone()).unwrap_or_else(|| "room".into());
-                let req = seogo::bundle::Request { name: &name, target: "", people: &people, include: &include, recent_memories: None };
+                let req = seogo::bundle::Request { name: &name, people: &people, include: &include, have: &have, ..Default::default() };
                 print(&tools::bundle_sizes(&ws, &name, target.as_deref().or(room.as_deref()), &req)?);
                 return Ok(0);
             }
@@ -457,7 +497,8 @@ fn run(cli: Cli) -> Result<i32, String> {
             let t = std::time::Instant::now();
             let mut source = "files";
             let mut text = None;
-            if !direct {
+            // an older server would not know these and send something else
+            if !direct && message.is_none() && pick.is_none() && have.is_empty() {
                 let port = cc.port.unwrap_or(cfg.server.port);
                 let token_file = cc.token_file.clone().unwrap_or_else(|| cfg.server.token_file.clone());
                 if let Some(token) = seogo::client::read_token(&token_file) {
@@ -470,7 +511,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
             let mut text = match text {
                 Some(t) => t,
-                None => tools::bundle(&ws, &name, &target, &people, &include)?,
+                None => {
+                    let req = seogo::bundle::Request { name: &name, target: &target, people: &people, include: &include, have: &have, ..Default::default() };
+                    let ask = seogo::speaker::Ask { message: message.as_deref(), pick };
+                    tools::bundle_chosen(&ws, &req, &ask)?.text
+                }
             };
             if time {
                 eprintln!("{source}: {} ms, {} bytes", t.elapsed().as_millis(), text.len());
@@ -627,7 +672,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             }
         }
         Cmd::Commit { dry_run } => {
-            let r = write::commit(&workspace()?, dry_run)?;
+            let r = runs::noted(&root_of(&ws_arg), "commit", dry_run, None, || write::commit(&workspace()?, dry_run))?;
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
@@ -636,23 +681,54 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
-        Cmd::Sync { dry_run, push, yes } => {
-            let ws = workspace()?;
-            let mut r = seogo::sync::sync(&ws, dry_run)?;
-            let ok = r["ok"] == true;
-            if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
-                let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")))?;
-                if go {
-                    seogo::sync::push_into(&ws, &mut r);
-                } else {
-                    r["push"] = serde_json::json!({"pushed": false, "note": "not confirmed"});
+        Cmd::Sync { dry_run, push, yes, plan } => {
+            let r = runs::noted(&root_of(&ws_arg), "sync", dry_run, Some(push), || {
+                let ws = workspace()?;
+                let mut r = seogo::sync::sync(&ws, dry_run)?;
+                let ok = r["ok"] == true;
+                if ok
+                    && push
+                    && !dry_run
+                    && let Some(code) = &plan
+                {
+                    seogo::sync::push_shown(&ws, &mut r, code);
+                } else if ok && push && !dry_run && r["outgoing"].as_u64().unwrap_or(0) > 0 {
+                    let how = "a scheduled job passes --yes; in a chat show `push_plan`, then pass --plan with its code";
+                    let go = yes || confirm(&format!("push {} commit(s) to {}?", r["outgoing"], r["upstream"].as_str().unwrap_or("upstream")), how)?;
+                    if go {
+                        seogo::sync::push_into(&ws, &mut r);
+                    } else {
+                        r["push"] = serde_json::json!({"pushed": false, "note": "not confirmed"});
+                    }
                 }
-            }
+                Ok(r)
+            })?;
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
-        Cmd::Setup { apply, yes, recheck } => {
+        Cmd::Summary { date, days, lang, format } => {
             let ws = workspace()?;
+            let offset = ws.config()?.settings.utc_offset_hours;
+            let v = summary::collect(&ws, summary::period(date.as_deref(), days, offset, util::now_secs())?)?;
+            if format == "json" {
+                print(&v);
+            } else {
+                let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
+                print!("{}", summary::text::markdown(&v, summary::text::language(lang.as_deref())));
+            }
+            Ok(0)
+        }
+        Cmd::Guide { topic, lang } => {
+            print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
+            Ok(0)
+        }
+        Cmd::Setup { apply, yes, plan: code, recheck } => {
+            let ws = workspace()?;
+            if let Some(code) = code {
+                let r = seogo::setup::apply_plan(&ws, recheck, &code)?;
+                print(&r);
+                return Ok(if r["ok"] == true { 0 } else { 1 });
+            }
             // the plan runs nothing; the commands it lists run only after confirmation
             let plan = seogo::setup::setup_with(&ws, false, recheck)?;
             let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
@@ -660,9 +736,17 @@ fn run(cli: Cli) -> Result<i32, String> {
                 && pending
                 && (yes || {
                     eprintln!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
-                    confirm("run the commands and carry out the actions marked \"would\" above?")?
+                    confirm(
+                        "run the commands and carry out the actions marked \"would\" above?",
+                        "show the plan to the person who owns this PC, then pass --plan with its code",
+                    )?
                 });
-            let r = if go { seogo::setup::setup_with(&ws, true, recheck)? } else { plan };
+            let r = match plan["plan"].as_str() {
+                // on the terminal the person agreed to the plan that was shown, not to what the files say by now
+                Some(code) if go && !yes => seogo::setup::apply_plan(&ws, recheck, code)?,
+                _ if go => seogo::setup::setup_with(&ws, true, recheck)?,
+                _ => plan,
+            };
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
@@ -699,10 +783,11 @@ fn run(cli: Cli) -> Result<i32, String> {
 }
 
 /// Ask a yes/no question on the terminal. Without a terminal the answer is no.
-fn confirm(question: &str) -> Result<bool, String> {
+/// `how`: what to do then.
+fn confirm(question: &str, how: &str) -> Result<bool, String> {
     use std::io::{BufRead, IsTerminal, Write};
     if !std::io::stdin().is_terminal() {
-        eprintln!("{question} (no terminal; pass --yes to confirm)");
+        eprintln!("{question} (no terminal; {how})");
         return Ok(false);
     }
     eprint!("{question} [y/N] ");

@@ -1,0 +1,532 @@
+//! `seogo summary`: what was written, whether it is committed and pushed, and
+//! what a person should look at.
+
+mod common;
+#[path = "common/repository.rs"]
+mod repository;
+
+use repository::{git, repository};
+use seogo::{summary, tools, txn, util};
+use serde_json::{Value, json};
+use std::path::Path;
+
+const LOG: &str = ".seogo/local/audit.jsonl";
+
+fn audit(root: &Path, e: Value) {
+    txn::append_audit(root, LOG, &e).unwrap();
+}
+
+fn write(root: &Path, time: &str, room: &str, tool: &str, targets: &[&str]) {
+    audit(root, json!({"time": time, "txn": format!("t-{time}"), "actor": "Ada", "room": room, "tool": tool, "targets": targets, "files": []}));
+}
+
+fn day(fx: &common::Fx, date: &str) -> Value {
+    summary::collect(&fx.ws, summary::period(Some(date), None, 0, util::now_secs()).unwrap()).unwrap()
+}
+
+/// The last `days` days, as they are now.
+fn last(fx: &common::Fx, days: u32) -> Value {
+    summary::collect(&fx.ws, summary::period(None, Some(days), 0, util::now_secs()).unwrap()).unwrap()
+}
+
+fn ago(secs: u64) -> String {
+    util::rfc3339_of(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))
+}
+
+/// A commit that began then; without an end it was stopped, or still runs.
+fn began(fx: &common::Fx, secs_ago: u64, ended: bool) {
+    let (id, time) = (format!("r{secs_ago}"), ago(secs_ago));
+    let note = |state: &str| json!({"id": id, "time": time, "cmd": "commit", "state": state, "ok": if ended { json!(true) } else { Value::Null }});
+    txn::append_audit(fx.root(), ".seogo/local/runs.jsonl", &note("start")).unwrap();
+    if ended {
+        txn::append_audit(fx.root(), ".seogo/local/runs.jsonl", &note("end")).unwrap();
+    }
+}
+
+/// A PC on which seogo has worked for some days: its logs are there.
+fn known_for_days(fx: &common::Fx) {
+    began(fx, 3 * 86_400, true);
+    std::fs::create_dir_all(fx.dir.path().join("logs")).unwrap();
+    std::fs::write(fx.dir.path().join("logs").join(format!("calls-{}.jsonl", &util::now_rfc3339()[..10])), "").unwrap();
+}
+
+fn remember(fx: &common::Fx) {
+    let m = tools::memory_add(&fx.ws, tools::NewMemory { owner: "0001", text: "Worth a backup.", source: "t", ..Default::default() }).unwrap();
+    tools::audit_memory(&fx.ws, &common::hr(), "memory_add", "0001", &[m["item"]["id"].as_str().unwrap()], &Default::default()).unwrap();
+}
+
+/// Why each thing of `what` is not known.
+fn why_unknown<'a>(v: &'a Value, what: &str) -> Vec<&'a str> {
+    v["unknown"].as_array().unwrap().iter().filter(|u| u["what"] == what).map(|u| u["why"].as_str().unwrap()).collect()
+}
+
+fn codes(v: &Value) -> Vec<&str> {
+    v["attention"].as_array().unwrap().iter().map(|a| a["code"].as_str().unwrap()).collect()
+}
+
+/// A command as a nightly job runs it, with its own state folders.
+fn seogo(fx: &common::Fx, args: &[&str]) -> (bool, String) {
+    seogo_with(fx, args, &[])
+}
+
+fn seogo_with(fx: &common::Fx, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    for (k, d) in [("SEOGO_CONFIG_DIR", "config"), ("SEOGO_STATE_DIR", "state"), ("SEOGO_LOG_DIR", "logs")] {
+        c.env(k, fx.dir.path().join(d));
+    }
+    c.env_remove("SEOGO_LANG").envs(env.iter().copied()).arg("--workspace").arg(fx.root()).args(args).stdin(std::process::Stdio::null());
+    let o = c.output().unwrap();
+    (o.status.success(), String::from_utf8(o.stdout).unwrap() + &String::from_utf8_lossy(&o.stderr))
+}
+
+#[test]
+fn the_text_in_each_language() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/summary");
+    let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap().replace("\r\n", "\n");
+    let v: Value = serde_json::from_str(&read("summary.json")).unwrap();
+    for l in summary::text::languages() {
+        pretty(&summary::text::markdown(&v, l), &read(&format!("{l}.md")));
+    }
+}
+
+/// Many read only the first lines. "Nothing" is there only when all is known.
+#[test]
+fn nothing_to_look_at_is_said_only_when_everything_is_known() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/summary/summary.json");
+    let mut v: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    v["attention"] = json!([]);
+    let bold = |v: &Value| -> String {
+        let text = summary::text::markdown(v, "en");
+        text.lines().filter(|l| l.starts_with("**")).nth(1).unwrap().to_string()
+    };
+    let all = v["unknown"].take();
+    for u in all.as_array().unwrap() {
+        v["unknown"] = json!([u]);
+        let part = if u["what"] == "runs" { "failed commits and syncs" } else { "memory" };
+        assert_eq!(bold(&v), format!("**No problem was found, but this is not known: {part}.**"));
+    }
+    v["unknown"] = json!([]);
+    assert_eq!(bold(&v), "**Nothing to look at.**");
+}
+
+/// Writes that a server answered: those that wait as they should are only counted,
+/// and whoever reads "nothing" can rely on it.
+#[test]
+fn answered_writes_that_are_not_in_the_files_are_said() {
+    use seogo::saver::{self, PATIENCE, Saver, Settings};
+    let fx = repository();
+    known_for_days(&fx);
+    remember(&fx);
+    let long = std::time::Duration::from_secs(3600);
+    let start = || {
+        let ws = std::sync::Arc::new(seogo::store::Workspace::open(fx.root(), None).unwrap());
+        let s = Saver::start(&ws, Settings { quiet: long, max_delay: long, dir: None }, true).unwrap();
+        (ws, s)
+    };
+    let (ws, s) = start();
+    // (what it says on stderr comes after the summary)
+    let json = || -> Value {
+        let out = seogo(&fx, &["summary", "--format", "json"]).1;
+        serde_json::Deserializer::from_str(&out).into_iter().next().unwrap().unwrap()
+    };
+    let v = json();
+    assert_eq!((&v["waiting"]["writes"], &v["kept_aside"], codes(&v)), (&json!(0), &json!(0), vec![]), "{v}");
+    let c = common::hr();
+    seogo::wiki::page_update(&ws, "Beta", "# Beta\n\nOne.\n", &seogo::wiki::WriteOpts { caller: &c, dry_run: false, confirm: None }).unwrap();
+    let v = json();
+    assert_eq!((&v["waiting"]["writes"], &v["waiting"]["late"], codes(&v)), (&json!(1), &json!(false), vec![]), "{v}");
+    let text = seogo(&fx, &["summary"]).1;
+    assert!(text.contains("**Nothing to look at.**") && text.contains("saved into the files soon: 1"), "{text}");
+    // the server is gone: nobody saves it
+    s.stop(&ws, std::time::Duration::ZERO);
+    let v = json();
+    assert_eq!((&v["waiting"]["late"], codes(&v)), (&json!(true), vec!["waiting"]), "{v}");
+    // the log of them cannot be read
+    let log = seogo::accept_place::mark(fx.root()).unwrap().unwrap().log;
+    let away = log.with_extension("away");
+    std::fs::rename(&log, &away).unwrap();
+    let v = json();
+    assert!(v["waiting"].is_null() && why_unknown(&v, "waiting") == ["error"], "{v}");
+    std::fs::rename(&away, &log).unwrap();
+    // someone else changed the same lines
+    let (ws, s) = start();
+    std::fs::write(fx.root().join("wiki/pages/beta.md"), "# Beta\n\nTheirs.\n").unwrap();
+    assert_eq!(s.flush(&ws, PATIENCE)["conflicts"], 1);
+    assert_eq!(saver::conflicts(fx.root()).len(), 1);
+    let v = json();
+    assert_eq!((&v["waiting"]["writes"], &v["kept_aside"]), (&json!(0), &json!(1)), "{v}");
+    assert!(codes(&v).contains(&"kept_aside"), "{v}");
+}
+
+/// The disk is so busy that git does not answer in time.
+#[test]
+fn a_git_that_does_not_answer_is_said_first() {
+    let fx = repository();
+    known_for_days(&fx);
+    remember(&fx);
+    let ask = |args: &[&str]| seogo_with(&fx, args, &[("SEOGO_TEST_GIT_SECS", "status 0")]).1;
+    let v: Value = serde_json::from_str(&ask(&["summary", "--format", "json"])).unwrap();
+    assert_eq!((codes(&v), why_unknown(&v, "uncommitted")), (vec![], vec!["error"]), "{v}");
+    assert!(v["uncommitted"].is_null() && v["push"]["outgoing"] == 0, "{v}");
+    let text = ask(&["summary"]);
+    assert!(text.contains("**No problem was found, but this is not known: files not committed.**"), "{text}");
+    assert!(!text.contains("Nothing to look at"), "{text}");
+    // no git command at all answers: each part is named
+    let v = seogo_with(&fx, &["summary", "--format", "json"], &[("SEOGO_TEST_GIT_SECS", "rev-parse 0")]).1;
+    let v: Value = serde_json::from_str(&v).unwrap();
+    for what in ["commits", "push", "uncommitted"] {
+        assert_eq!(why_unknown(&v, what), ["error"], "{v}");
+    }
+    assert!(v["commits"].is_null() && v["push"].is_null(), "{v}");
+}
+
+/// The nightly commit was killed at 23:33, and the summary is made at 23:35 of
+/// this night and of the next one, in which the run did not begin any more.
+#[test]
+fn a_killed_commit_is_seen_in_that_night_and_the_next() {
+    let day = 86_400;
+    for (secs_ago, code) in [(300, "commit_running"), (3900, "commit_unfinished"), (day + 300, "commit_unfinished")] {
+        let fx = repository();
+        began(&fx, 3 * day, true);
+        began(&fx, secs_ago, false);
+        let v = last(&fx, 1);
+        assert_eq!(codes(&v), [code], "{secs_ago}: {v}");
+        assert!(!summary::text::markdown(&v, "en").contains("Nothing to look at"), "{v}");
+    }
+    // and not for ever
+    let fx = repository();
+    began(&fx, 3 * day, true);
+    began(&fx, day + 3900, false);
+    assert_eq!(codes(&last(&fx, 1)), Vec::<&str>::new());
+}
+
+/// Commits were not noted before this version: whether one failed is not known.
+#[test]
+fn the_time_before_the_first_note_is_not_known() {
+    let fx = repository();
+    let a = fx.root();
+    // a new workspace: there was nothing to commit
+    assert_eq!(why_unknown(&last(&fx, 7), "runs"), Vec::<&str>::new());
+    write(a, &ago(3 * 86_400), "Dev", "memory_add", &["0001"]);
+    assert_eq!(why_unknown(&last(&fx, 7), "runs"), ["no_runs"]);
+    began(&fx, 86_400 + 600, true);
+    let v = last(&fx, 7);
+    assert_eq!((codes(&v), why_unknown(&v, "runs")), (vec![], vec!["noted_since"]), "{v}");
+    let (en, ko) = (summary::text::markdown(&v, "en"), summary::text::markdown(&v, "ko"));
+    assert!(en.contains("this is not known: failed commits and syncs") && !en.contains("Nothing to look at"), "{en}");
+    assert_ne!(en.lines().nth(4), ko.lines().nth(4));
+    // since then everything is noted
+    assert_eq!(why_unknown(&last(&fx, 1), "runs"), Vec::<&str>::new());
+}
+
+/// Why nothing is pushed: a choice, or something a person should look at.
+#[test]
+fn commits_that_go_nowhere_are_said() {
+    let fx = repository();
+    let a = fx.root();
+    known_for_days(&fx);
+    let look = || {
+        let v = last(&fx, 1);
+        (v["push"]["why"].clone(), codes(&v).join(" "))
+    };
+    assert_eq!(look(), (Value::Null, String::new()));
+    git(a, &["branch", "--unset-upstream"]);
+    assert_eq!(look(), (json!("no_upstream"), "no_upstream".into()));
+    git(a, &["checkout", "-q", "--detach"]);
+    assert_eq!(look(), (json!("detached"), "detached".into()));
+    git(a, &["checkout", "-q", "main"]);
+    git(a, &["remote", "remove", "origin"]);
+    assert_eq!(look(), (json!("no_remote"), String::new()));
+}
+
+/// A call log that someone turned off is no warning, and no "none" either.
+#[test]
+fn a_call_log_that_is_off_is_said_once() {
+    let fx = repository();
+    known_for_days(&fx);
+    remember(&fx);
+    let off = [("SEOGO_LOG", "off")];
+    let v: Value = serde_json::from_str(&seogo_with(&fx, &["summary", "--format", "json"], &off).1).unwrap();
+    assert_eq!((&v["calls"], &v["failures"], &v["slow"], &v["unknown"]), (&json!({"why": "off"}), &Value::Null, &Value::Null, &json!([])), "{v}");
+    let text = seogo_with(&fx, &["summary"], &off).1;
+    assert!(text.contains("**Nothing to look at.**") && text.contains("because the call log is turned off"), "{text}");
+    assert!(!text.contains("Writes that failed: none"), "{text}");
+}
+
+#[test]
+fn left_out_files_are_not_none_when_the_state_cannot_be_read() {
+    let fx = repository();
+    assert_eq!(last(&fx, 1)["skipped"], json!([]));
+    fx.write(".seogo/local/commit-state.json", "{");
+    let v = last(&fx, 1);
+    assert_eq!((&v["skipped"], why_unknown(&v, "skipped")), (&Value::Null, vec!["error"]), "{v}");
+}
+
+/// The nightly push failed. A sync without `--push` does not make up for it.
+#[test]
+fn a_failed_push_is_over_only_when_something_pushed() {
+    let fx = repository();
+    let run = |secs_ago: u64, push: bool, end: Value| {
+        let mut l = json!({"id": format!("p{secs_ago}"), "time": ago(secs_ago), "cmd": "sync", "state": "end", "push": push});
+        l.as_object_mut().unwrap().extend(end.as_object().unwrap().clone());
+        txn::append_audit(fx.root(), ".seogo/local/runs.jsonl", &l).unwrap();
+    };
+    let of = |push: bool| -> Value {
+        let v = last(&fx, 1);
+        v["attention"].as_array().unwrap().iter().find(|a| a["push"] == push).unwrap_or_else(|| panic!("{v}")).clone()
+    };
+    let refused = json!({"ok": false, "error": "refused", "pushed": false, "outgoing": 1});
+    run(5000, true, refused.clone());
+    // the same error of a sync that was not to push is another matter
+    run(4000, false, refused);
+    run(3000, false, json!({"ok": true, "pushed": false, "outgoing": 2}));
+    assert!(of(true)["worked_later"].is_null() && of(false)["worked_later"].is_string(), "{}", of(true));
+    let text = summary::text::markdown(&last(&fx, 1), "en");
+    assert!(text.contains("No run of seogo has pushed since."), "{text}");
+    run(2000, true, json!({"ok": true, "pushed": true, "outgoing": 0}));
+    assert!(of(true)["worked_later"].is_string(), "{}", of(true));
+    assert!(of(true)["worked_later"].as_str() > of(false)["worked_later"].as_str(), "{}", of(true));
+}
+
+/// The first line that differs says more than two whole texts.
+fn pretty(got: &str, want: &str) {
+    for (g, w) in got.lines().zip(want.lines()) {
+        assert_eq!(g, w);
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
+fn writes_are_counted_by_room_and_page() {
+    let fx = common::fixture();
+    let a = fx.root();
+    write(a, "2026-01-04T23:59:59.999Z", "Dev", "memory_add", &["0001"]);
+    for (time, owner) in [("2026-01-05T00:00:00.000Z", "0001"), ("2026-01-05T08:00:00.000Z", "0001"), ("2026-01-05T09:00:00.000Z", "0002")] {
+        write(a, time, "Dev", "memory_add", &[owner]);
+    }
+    for (time, tool, targets) in [
+        ("2026-01-05T10:00:00.000Z", "wiki_page_create", &["wiki/pages/plan.md"][..]),
+        ("2026-01-05T10:01:00.000Z", "wiki_page_update", &["wiki/pages/plan.md"][..]),
+        ("2026-01-05T10:02:00.000Z", "wiki_page_update", &["wiki/pages/beta.md"][..]),
+        ("2026-01-05T10:03:00.000Z", "wiki_page_update", &["wiki/pages/beta.md"][..]),
+        ("2026-01-05T10:04:00.000Z", "wiki_page_move", &["wiki/pages/new.md", "wiki/pages/gamma.md"][..]),
+    ] {
+        write(a, time, "Ops", tool, targets);
+    }
+    // taken back, and seogo's own notes: no writes
+    write(a, "2026-01-05T11:00:00.000Z", "Ops", "wiki_page_update", &["wiki/pages/alpha.md"]);
+    audit(a, json!({"time": "2026-01-05T11:00:01.000Z", "txn": "t-2026-01-05T11:00:00.000Z", "rolled_back": true}));
+    audit(a, json!({"time": "2026-01-05T12:00:00.000Z", "actor": "seogo", "room": "", "tool": "sync", "targets": ["origin/main"], "pulled": ["a.md"]}));
+    // answered on this day, saved on the next
+    audit(
+        a,
+        json!({"time": "2026-01-06T00:10:00.000Z", "accepted_at": "2026-01-05T23:50:00.000Z", "actor": "Bo", "room": "Ops", "tool": "node_update", "targets": ["0001"], "files": []}),
+    );
+    let v = day(&fx, "2026-01-05");
+    assert_eq!(v["writes"]["total"], 9, "{v}");
+    let ops = json!({"room": "Ops", "count": 6, "tools": {"node_update": 1, "wiki_page_create": 1, "wiki_page_move": 1, "wiki_page_update": 3}});
+    assert_eq!(v["writes"]["rooms"], json!([ops, {"room": "Dev", "count": 3, "tools": {"memory_add": 3}}]));
+    assert_eq!(v["pages"]["created"], json!(["wiki/pages/plan.md"]));
+    assert_eq!(v["pages"]["changed"], json!([{"path": "wiki/pages/beta.md", "writes": 2}]));
+    assert_eq!(v["pages"]["moved"], json!([{"from": "wiki/pages/gamma.md", "to": "wiki/pages/new.md"}]));
+    assert_eq!(v["memory"], json!({"added": 3, "updated": 0, "archived": 0, "owners": 2, "in_rooms": true}));
+    // no repository: known, and no warning every day
+    assert_eq!((&v["repository"], &v["push"]["why"]), (&json!(false), &json!("no_repository")), "{v}");
+    assert!(v["uncommitted"].is_null() && v["commits"].is_null(), "{v}");
+    for what in ["commits", "uncommitted", "push", "runs"] {
+        assert_eq!(why_unknown(&v, what), Vec::<&str>::new(), "{v}");
+    }
+    assert!(summary::text::markdown(&v, "en").contains("in no git repository"));
+}
+
+/// The commit of the night ran into the time limit. The next one worked, and the
+/// day still shows it; so does a run that was ended in the middle.
+#[test]
+fn a_failed_night_is_seen_after_a_commit_that_works() {
+    let fx = repository();
+    let run = |id: &str, cmd: &str, start: &str, end: Option<(&str, Value)>| {
+        let mut lines = vec![json!({"id": id, "time": start, "cmd": cmd, "state": "start"})];
+        if let Some((time, mut v)) = end {
+            v["id"] = json!(id);
+            v["time"] = json!(time);
+            v["cmd"] = json!(cmd);
+            v["state"] = json!("end");
+            lines.push(v);
+        }
+        for l in lines {
+            txn::append_audit(fx.root(), ".seogo/local/runs.jsonl", &l).unwrap();
+        }
+    };
+    let stopped = || json!({"ok": false, "error": "git read-tree 1a2b3c: stopped after 120s"});
+    run("1", "commit", "2026-01-05T23:30:00.000Z", Some(("2026-01-05T23:32:00.000Z", stopped())));
+    run("2", "commit", "2026-01-05T23:50:00.000Z", Some(("2026-01-05T23:52:00.000Z", stopped())));
+    run("3", "sync", "2026-01-05T23:55:00.000Z", None);
+    let v = day(&fx, "2026-01-05");
+    assert_eq!(codes(&v), ["commit_failed", "sync_unfinished"], "{v}");
+    let first = &v["attention"][0];
+    assert_eq!((&first["count"], &first["worked_later"]), (&json!(2), &Value::Null), "{v}");
+    assert_eq!((&first["time"], &first["last"]), (&json!("2026-01-05T23:30:00.000Z"), &json!("2026-01-05T23:50:00.000Z")));
+    // a commit that works later does not end the sync that did not
+    run("4", "commit", "2026-01-06T01:41:00.000Z", Some(("2026-01-06T01:42:00.000Z", json!({"ok": true}))));
+    let v = day(&fx, "2026-01-05");
+    assert_eq!(v["attention"][0]["worked_later"], "2026-01-06T01:41:00.000Z", "{v}");
+    assert!(v["attention"][1]["worked_later"].is_null(), "{v}");
+    // it was sure on the next day that the sync was stopped
+    assert_eq!(codes(&day(&fx, "2026-01-06")), ["sync_unfinished"]);
+    // a note names only the first files it left out: said, not taken for all
+    let left = json!({"ok": true, "skipped": [{"path": "a.md", "why": "w"}], "skipped_count": 3});
+    run("5", "commit", "2026-01-08T01:41:00.000Z", Some(("2026-01-08T01:42:00.000Z", left)));
+    let v = day(&fx, "2026-01-08");
+    assert_eq!(v["skipped"].as_array().unwrap().len(), 1, "{v}");
+    assert!(v["unknown"].as_array().unwrap().iter().any(|u| u["what"] == "skipped"), "{v}");
+    // the daily commit of a server is in the audit log
+    audit(
+        fx.root(),
+        json!({"time": "2026-01-07T23:30:00.000Z", "actor": "seogo", "room": "", "tool": "scheduled_commit", "targets": [], "files": [], "result": stopped()}),
+    );
+    let v = day(&fx, "2026-01-07");
+    assert_eq!((codes(&v), &v["writes"]["total"]), (vec!["commit_failed"], &json!(0)), "{v}");
+}
+
+/// What a workspace has after its log was left out: git wrote it with CRLF, and
+/// seogo 0.3.1 added its lines with LF.
+#[test]
+fn a_left_out_file_that_seogo_wrote_is_probably_a_mistake() {
+    let fx = repository();
+    let a = fx.root();
+    git(a, &["config", "core.autocrlf", "true"]);
+    let sha = |t: &str| txn::sha256(t.as_bytes());
+    let crlf = |t: &str| t.replace("\r\n", "\n").replace('\n', "\r\n");
+    let (log, page, mixed, theirs) = ("wiki/log.md", "wiki/pages/alpha.md", "wiki/pages/beta.md", "wiki/pages/gamma.md");
+    fx.write(log, "# Log\n");
+    git(a, &["add", "-A"]);
+    git(a, &["commit", "-q", "-m", "log"]);
+    let last = "2026-01-05T02:21:00.000Z";
+    let mut state = json!({"last_id": "last", "pending": {}, "skipped": {}});
+    let mut leave = |path: &str, starts: &[String], after: String, why: &str| {
+        state["pending"][path] = json!({"starts": starts, "before": starts.first(), "after": after, "gap": false});
+        state["skipped"][path] = json!({"why": why, "first": last, "last": last});
+    };
+    let (before, after) = ("had uncommitted changes before seogo wrote it", "changed by someone else after seogo wrote it");
+    fx.write(log, "# Log\r\n- a line\n");
+    leave(log, &[sha("# Log\r\n")], sha("# Log\r\n- a line\n"), before);
+    // git wrote it anew after seogo did
+    let seogos = fx.read(page).replace("\r\n", "\n") + "more\n";
+    fx.write(page, &crlf(&seogos));
+    leave(page, &[sha(&fx.read(page))], sha(&seogos), after);
+    // git wrote it, then seogo added a line
+    let gits = crlf(&fx.read(mixed));
+    fx.write(mixed, &(gits.clone() + "more\n"));
+    leave(mixed, &[sha(&gits)], sha(&fx.read(mixed)), before);
+    // and one that a person did change
+    fx.write(theirs, &(fx.read(theirs) + "a sentence of a person\nmore\n"));
+    leave(theirs, &[sha("something else\n")], sha(&fx.read(theirs)), before);
+    audit(a, json!({"id": "last", "time": last, "actor": "Ada", "room": "Ops", "tool": "wiki_page_update", "targets": [page], "files": []}));
+    fx.write(".seogo/local/commit-state.json", &state.to_string());
+
+    let v = day(&fx, "2026-01-05");
+    let why: Vec<_> = v["skipped"].as_array().unwrap().iter().map(|s| json!([s["path"], s["why"], s["suspect"], s["now"]])).collect();
+    let want = [
+        json!([log, "changed_before", "generated", true]),
+        json!([page, "changed_after", "line_ends", true]),
+        json!([mixed, "changed_before", "line_ends", true]),
+        json!([theirs, "changed_before", null, true]),
+    ];
+    assert_eq!(why, want, "{v}");
+    assert_eq!(codes(&v), ["skipped_suspect", "skipped_suspect", "skipped", "not_pushed"], "{v}");
+    assert_eq!((&v["attention"][0]["paths"], &v["attention"][0]["count"]), (&json!([log]), &json!(1)));
+    assert_eq!(v["uncommitted"]["files"], 4, "{v}");
+    // a person commits them: nothing is left out any more
+    git(a, &["add", "-A"]);
+    git(a, &["commit", "-q", "-m", "all"]);
+    let v = day(&fx, "2026-01-05");
+    assert!(v["skipped"].as_array().unwrap().iter().all(|s| s["now"] == false), "{v}");
+    assert_eq!(codes(&v), ["not_pushed"], "{v}");
+}
+
+/// The whole way with the real commands: before the commit, after it, after the push.
+#[test]
+fn the_nightly_job_ends_with_a_summary() {
+    let fx = repository();
+    let a = fx.root();
+    let look = || -> Value { serde_json::from_str(&seogo(&fx, &["summary", "--format", "json"]).1).unwrap() };
+    remember(&fx);
+    let state = || {
+        let mut all: Vec<_> = std::fs::read_dir(a.join(".seogo/local")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        all.sort();
+        (all, std::fs::read(a.join(".git/index")).unwrap())
+    };
+    let before = state();
+    let v = look();
+    assert_eq!(state(), before, "a summary changes nothing");
+    assert_eq!((&v["uncommitted"]["files"], &v["uncommitted"]["writes"], &v["push"]["outgoing"]), (&json!(1), &json!(1), &json!(0)), "{v}");
+    assert_eq!((why_unknown(&v, "runs"), &v["calls"]["why"]), (vec!["no_runs"], &json!("not_logged")), "{v}");
+
+    known_for_days(&fx);
+    assert!(seogo(&fx, &["commit"]).0);
+    let v = look();
+    assert_eq!((&v["uncommitted"]["files"], &v["commits"][0]["files"]), (&json!(0), &json!(1)), "{v}");
+    assert_eq!((codes(&v), &v["unknown"]), (vec!["not_pushed"], &json!([])), "{v}");
+
+    // another PC pushed first: the rebase gives the noted commit a new id, which is no loss
+    let noted = git(a, &["rev-parse", "HEAD"]);
+    let b = fx.dir.path().join("b");
+    git(fx.dir.path(), &["clone", "-q", fx.dir.path().join("remote.git").to_str().unwrap(), b.to_str().unwrap()]);
+    std::fs::write(b.join("theirs.txt"), "theirs\n").unwrap();
+    git(&b, &["add", "theirs.txt"]);
+    git(&b, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "theirs"]);
+    git(&b, &["push", "-q"]);
+    let (ok, said) = seogo(&fx, &["sync", "--push", "--yes"]);
+    assert!(ok, "{said}");
+    assert!(fx.read(".seogo/local/runs.jsonl").contains(&noted) && !git(a, &["log", "--format=%H"]).contains(&noted));
+    let v = look();
+    assert!(v["commits"].as_array().unwrap().iter().any(|c| c["files"] == 1) && v["unknown"] == json!([]), "{v}");
+    assert_eq!((codes(&v), &v["push"]["outgoing"]), (vec![], &json!(0)), "{v}");
+    assert!(v["push"]["last"].is_string(), "{v}");
+    let (ok, text) = seogo(&fx, &["summary"]);
+    assert!(ok && text.contains("Nothing to look at.") && text.contains("| HR | 1 | memory added 1 |"), "{text}");
+    let (ok, ko) = seogo(&fx, &["summary", "--lang", "ko"]);
+    assert!(ok && ko != text && ko.contains("| HR | 1 |"), "{ko}");
+    assert!(!seogo(&fx, &["summary", "--days", "32"]).0);
+    assert!(!seogo(&fx, &["summary", "--date", "2026-13-01"]).0);
+}
+
+#[test]
+fn failed_and_slow_writes_come_from_the_call_log() {
+    let fx = common::fixture();
+    let here = util::display_path(fx.root());
+    let now = util::now_rfc3339();
+    let call = |v: Value| {
+        let mut line = json!({"ts": now, "call": "c", "tool": "wiki_page_update", "ms": 12.0, "ok": true, "wrote": true, "workspace": here, "args": {}});
+        line.as_object_mut().unwrap().extend(v.as_object().unwrap().clone());
+        line.to_string() + "\n"
+    };
+    let conflict = json!({"ok": false, "wrote": false, "error": {"code": "conflict", "chars": 9, "hash": "x"}});
+    let mut dry = conflict.clone();
+    dry["args"] = json!({"dry_run": true});
+    let mut elsewhere = conflict.clone();
+    elsewhere["workspace"] = json!("another workspace");
+    let read = json!({"ts": now, "tool": "node_get", "ms": 99000.0, "ok": true, "workspace": here}).to_string() + "\n";
+    let lines = [call(json!({})), call(json!({"ms": 12345.6})), call(conflict.clone()), call(conflict), call(dry), call(elsewhere), read];
+    let dir = seogo::calllog::default_dir().unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("calls-{}.jsonl", &now[..10])), lines.concat()).unwrap();
+    let v = summary::collect(&fx.ws, summary::period(None, None, 0, util::now_secs()).unwrap()).unwrap();
+    assert_eq!(v["failures"], json!([{"tool": "wiki_page_update", "code": "conflict", "count": 2}]), "{v}");
+    assert_eq!(v["slow"], json!({"writes": 1, "of": 4, "max_ms": 12346}), "{v}");
+    assert_eq!(v["calls"], json!({"why": null}));
+    // no log of the writes is not shown as none that failed. `seogo memory add`
+    // leaves none without a server: that is no warning every day
+    let before = ago(5 * 86_400);
+    write(fx.root(), &before, "Dev", "memory_add", &["0001"]);
+    let v = day(&fx, &before[..10]);
+    assert_eq!((&v["failures"], &v["calls"]["why"], why_unknown(&v, "calls")), (&Value::Null, &json!("not_logged"), vec![]), "{v}");
+    assert!(!summary::text::markdown(&v, "en").contains("Writes that failed: none"));
+    // but a write that is always logged; the log has only calls of another workspace
+    let elsewhere = json!({"ts": before, "tool": "node_update", "ms": 1.0, "ok": true, "wrote": true, "workspace": "another workspace"});
+    std::fs::write(dir.join(format!("calls-{}.jsonl", &before[..10])), elsewhere.to_string() + "\n").unwrap();
+    write(fx.root(), &before, "Dev", "node_update", &["0001"]);
+    let v = day(&fx, &before[..10]);
+    assert!(v["calls"].is_null(), "{v}");
+    assert_eq!((&v["failures"], &v["slow"], why_unknown(&v, "calls")), (&Value::Null, &Value::Null, vec!["no_calls"]), "{v}");
+}
