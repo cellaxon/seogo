@@ -830,6 +830,9 @@ Files that are not in git do not come to other PCs and are in no backup of the r
 or a backup of your own. The mirror folder can be on another drive or a network share. A file that git has already stays there until
 a person takes it out with `git rm --cached`, and older commits keep it.
 
+An agent takes you through all of this one question at a time: ask it to sort the pictures, or read the steps with
+`seogo guide photos`.
+
 When two PCs each chose a file of a `single` kind and are then merged, the one chosen last counts, and at the same time the
 one with the greater id. The others count as archived; `seogo check` names them until `resource_delete` writes it down.
 

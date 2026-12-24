@@ -61,6 +61,15 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - Nothing changes without the new settings, except the answer of `node_get`. Older versions read the registry as before, but
   refuse a `seogo.toml` with the new settings; see [config.md](docs/config.md#resources).
 
+### A guide for the pictures of people
+
+- `workspace_guide` (and `seogo guide`) has the topic `photos`: what is there and what is missing, then one question at a time: the
+  portrait by its number, references when new pictures are to be made, all other photos after a preview, and once whether they
+  should go into git. It reads from the folder where it stopped. When `seogo.toml` has no place for pictures, it says what to add.
+- `resource_register` says the `size` of many files, also in the preview.
+- A folder that `seogo init` makes for `personas` has the kinds `portrait`, `reference` and `photo` instead of `avatar`. Folders that
+  are there stay as they are.
+
 ### Photos in git or not
 
 - `local_only` of a kind now has a meaning: `true` = its files stay out of git, `false` = they belong in it. When git does something
