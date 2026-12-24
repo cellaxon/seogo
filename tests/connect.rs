@@ -24,10 +24,27 @@ struct Client {
     ran: RefCell<Vec<String>>,
     /// Commands with this word fail, and what they say.
     broken: RefCell<Option<(&'static str, &'static str)>>,
+    /// A field that is missing in every entry of a list: (list, field).
+    without: RefCell<Option<(&'static str, &'static str)>>,
+    /// Says that it removed something and did not.
+    lazy: RefCell<bool>,
     asked: RefCell<usize>,
 }
 
 impl Client {
+    /// The answer with a list, as the program gives it.
+    fn list(&self, name: &str, mut all: Vec<Value>) -> Result<String, String> {
+        let mut key = name;
+        if let Some((_, field)) = self.without.borrow().filter(|(list, _)| *list == name) {
+            match field.split_once('.') {
+                _ if field.is_empty() => key = "other",
+                Some((a, b)) => all.iter_mut().for_each(|x| drop(x[a].as_object_mut().unwrap().remove(b).unwrap())),
+                None => all.iter_mut().for_each(|x| drop(x.as_object_mut().unwrap().remove(field).unwrap())),
+            }
+        }
+        Ok(json!({"ok": true, "result": {key: all}}).to_string())
+    }
+
     fn answer(&self, argv: &[String]) -> Result<String, String> {
         *self.asked.borrow_mut() += 1;
         if let Some((_, says)) = self.broken.borrow().filter(|(word, _)| argv.iter().any(|a| a == word)) {
@@ -41,7 +58,7 @@ impl Client {
             if has("list") {
                 let all: Vec<Value> =
                     jobs.iter().map(|j| json!({"id": j[0], "name": j[1], "prompt": j[2], "bot": {"botId": format!("id-{}", j[4])}})).collect();
-                return Ok(json!({"ok": true, "result": {"automations": all}}).to_string());
+                return self.list("automations", all);
             }
             self.ran.borrow_mut().push(argv[2].clone());
             match argv[2].as_str() {
@@ -56,18 +73,18 @@ impl Client {
                         j[3] = after("--time");
                     }
                 }
-                "remove" => jobs.retain(|j| j[0] != argv[3]),
+                "remove" => jobs.retain(|j| *self.lazy.borrow() || j[0] != argv[3]),
                 x => panic!("{x}"),
             }
             return Ok("{}".into());
         }
         if has("list") {
             let bots: Vec<Value> = self.bots.iter().map(|b| json!({"name": b, "id": format!("id-{b}")})).collect();
-            return Ok(json!({"ok": true, "result": {"bots": bots}}).to_string());
+            return self.list("bots", bots);
         }
         if has("chats") {
             let chats: Vec<Value> = self.chats.borrow().iter().map(|c| json!({"title": c.0, "home": c.1, "closed": c.2})).collect();
-            return Ok(json!({"ok": true, "result": {"chats": chats}}).to_string());
+            return self.list("chats", chats);
         }
         if has("send") {
             assert!(has("new") && after("--to").starts_with("bot:"), "{argv:?}");
@@ -79,10 +96,13 @@ impl Client {
             self.tools.borrow_mut().push((bot, after("--name"), url));
         } else if has("rm") {
             self.ran.borrow_mut().push("rm".into());
-            self.tools.borrow_mut().retain(|(b, n, _)| *b != bot || *n != after("rm"));
+            self.tools.borrow_mut().retain(|(b, n, _)| *self.lazy.borrow() || *b != bot || *n != after("rm"));
         } else {
+            if !self.bots.contains(&bot) {
+                return Err("invalid_argument".into());
+            }
             let own: Vec<Value> = self.tools.borrow().iter().filter(|t| t.0 == bot).map(|t| json!({"name": t.1, "detail": t.2})).collect();
-            return Ok(json!({"ok": true, "result": {"own": own}}).to_string());
+            return self.list("own", own);
         }
         Ok("{}".into())
     }
@@ -130,6 +150,8 @@ impl Fx {
             jobs: RefCell::default(),
             ran: RefCell::default(),
             broken: RefCell::default(),
+            without: RefCell::default(),
+            lazy: RefCell::default(),
             asked: RefCell::default(),
         };
         let fx = Fx { dir, ws, client };
@@ -329,6 +351,87 @@ fn a_connection_is_not_taken_back_blindly() {
     assert!(fx.client.tools.borrow().is_empty() && fx.read("Helper") == SOUL);
 }
 
+/// Whatever is missing in the lists: nothing that is still there is called
+/// done or forgotten, and it goes on when the lists are as they were.
+#[test]
+fn a_list_that_is_not_understood_ends_nothing() {
+    let jobs = ["", "id", "name", "prompt", "bot", "bot.botId"].map(|f| ("automations", f));
+    let rest = [("own", ""), ("own", "name"), ("own", "detail"), ("bots", ""), ("bots", "name"), ("bots", "id")];
+    let off = Ask { nightly: Some("off".into()), ..Ask::default() };
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    let fx = Fx::connected("Helper");
+    let path = connect::record_path(&fx.ws.root);
+    let (text, tools) = (fx.read("Helper"), fx.client.tools.borrow().clone());
+    let bare = std::fs::read_to_string(&path).unwrap();
+    fx.setup(Go::Apply, &Ask { nightly: Some("push".into()), ..Ask::default() }).unwrap();
+    let job = fx.client.jobs.borrow().clone();
+    let full = std::fs::read_to_string(&path).unwrap();
+    let no_id: String = full.split_inclusive('\n').filter(|l| !l.starts_with("id = ")).collect();
+    assert!(full.contains("\nid = ") && !no_id.contains("\nid = ") && !bare.contains("sha"), "{full}");
+    for (list, field) in jobs.into_iter().chain(rest) {
+        for (kind, record) in [("noted", &full), ("no id", &no_id), ("not noted", &bare)] {
+            for ask in [&off, &none] {
+                let what = format!("{list} without {field:?}, {kind}, {}", ask.options());
+                std::fs::write(&path, record).unwrap();
+                fx.write("Helper", &text);
+                (*fx.client.tools.borrow_mut(), *fx.client.jobs.borrow_mut()) = (tools.clone(), job.clone());
+                *fx.client.without.borrow_mut() = Some((list, field));
+                let all_gone = || fx.client.jobs.borrow().is_empty() && (ask.nightly.is_some() || fx.client.tools.borrow().is_empty());
+                // (without the list of the bots `--nightly off` does not even begin)
+                let v = fx.setup(Go::Apply, ask).unwrap_or_else(|e| json!({"ok": false, "error": e}));
+                assert!(v["ok"] == false || all_gone(), "{what}: {v}");
+                if !fx.client.jobs.borrow().is_empty() {
+                    assert_eq!(noted(&fx), toml::from_str::<connect::Record>(record).unwrap().connections[0].nightly, "{what}: {v}");
+                }
+                *fx.client.without.borrow_mut() = None;
+                let v = fx.setup(Go::Apply, ask).unwrap();
+                assert!(v["ok"] == true && all_gone(), "{what}, again: {v}");
+            }
+        }
+    }
+}
+
+/// Gone is what the list does not show any more.
+#[test]
+fn tools_are_gone_when_the_list_says_so() {
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    let fx = Fx::connected("Helper");
+    *fx.client.lazy.borrow_mut() = true;
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == false && status(&fx.step(&v, "tools")) == "failed", "{v}");
+    assert_eq!(connect::record(&fx.ws.root).unwrap().unwrap().connections.len(), 1);
+    // an address of another port: it stays, and that is said
+    let fx = Fx::connected("Helper");
+    fx.client.tools.borrow_mut()[0].2 = "http://127.0.0.1:1/mcp/0123456789abcdef0123456789abcdef".into();
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    let s = fx.step(&v, "tools");
+    assert!(status(&s) == "manual" && s["detail"].as_str().unwrap().contains("stays"), "{v}");
+    assert!(!v.to_string().contains("0123456789abcdef0123") && fx.client.tools.borrow().len() == 1, "{v}");
+}
+
+/// A bot that was removed in the program, or has another name there now.
+#[test]
+fn a_bot_that_is_gone_can_be_disconnected() {
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    for renamed in [false, true] {
+        let mut fx = Fx::connected("Helper");
+        let text = fx.read("Helper");
+        std::fs::remove_dir_all(fx.file("Helper").parent().unwrap()).unwrap();
+        fx.client.bots = vec!["Other".into()];
+        fx.write("Other", if renamed { &text } else { SOUL });
+        // a list without names does not say that it is gone
+        *fx.client.without.borrow_mut() = Some(("bots", "name"));
+        let v = fx.setup(Go::Apply, &none).unwrap();
+        assert!(v["ok"] == false && connect::record(&fx.ws.root).unwrap().unwrap().connections.len() == 1, "{v}");
+        *fx.client.without.borrow_mut() = None;
+        let v = fx.setup(Go::Apply, &none).unwrap();
+        let s = fx.step(&v, "tools");
+        assert_eq!((v["ok"].clone(), status(&s)), (json!(true), if renamed { "manual" } else { "info" }), "{v}");
+        assert_eq!(s["detail"].as_str().unwrap().contains("=Other"), renamed, "{v}");
+        assert!(connect::record(&fx.ws.root).unwrap().unwrap().none, "{v}");
+    }
+}
+
 /// A program that hangs is waited for once.
 #[test]
 fn a_client_that_hangs_is_asked_once() {
@@ -403,6 +506,8 @@ fn a_name_is_only_a_name() {
             jobs: RefCell::default(),
             ran: RefCell::default(),
             broken: RefCell::default(),
+            without: RefCell::default(),
+            lazy: RefCell::default(),
             asked: RefCell::default(),
         }
     };
@@ -523,6 +628,13 @@ fn a_chat_is_opened_for_a_room_once() {
     assert_eq!(status(&fx.step(&v, "chat Design")), "done", "a closed chat does not count: {v}");
     assert_eq!(fx.client.chats.borrow().last().unwrap().0, "Design");
     assert!(fx.client.ran.borrow()[0].contains("\"Design\""));
+    // chats that cannot be told apart: no second one is opened
+    for field in ["title", "home", "closed"] {
+        *fx.client.without.borrow_mut() = Some(("chats", field));
+        let v = fx.setup(Go::Apply, &open("Design")).unwrap();
+        assert!(status(&fx.step(&v, "chat Design")) == "failed" && fx.client.ran.borrow().len() == 1, "{field}: {v}");
+    }
+    *fx.client.without.borrow_mut() = None;
     // there now, and the main chat is there anyway
     for (room, step) in [("Design", "chat Design"), ("Home", "chat Home")] {
         let v = fx.setup(Go::Apply, &open(room)).unwrap();
@@ -716,7 +828,7 @@ fn a_folder_has_one_job() {
     assert!(fx.setup(Go::Plan, &nightly("Other", "push")).unwrap_err().contains("Helper"));
     let v = fx.setup(Go::Apply, &nightly("Other", "off")).unwrap();
     assert!(v["ok"] == true && fx.client.jobs.borrow().len() == 1, "the job of the first one stays: {v}");
-    // the job of a folder that is not there any more: removed when nobody edited it, and only this bot's
+    // a job for a folder that is not there: only named, until this folder gets one
     let job = fx.client.jobs.borrow()[0].clone();
     let root = fx.ws.root.to_string_lossy().replace('\\', "/").trim_start_matches("//?/").to_string();
     let moved = |id: &str, bot: &str, more: &str| {
@@ -724,9 +836,94 @@ fn a_folder_has_one_job() {
     };
     let elsewhere = fx.dir.path().to_string_lossy().replace('\\', "/");
     let other_folder = ["d".into(), "seogo nightly other d".into(), job[2].replace(&root, &elsewhere), job[3].clone(), "Helper".into()];
-    fx.client.jobs.borrow_mut().extend([moved("a", "Helper", ""), moved("b", "Helper", " Mine."), moved("c", "Other", ""), other_folder]);
-    let v = fx.setup(Go::Apply, &fx.ask("Helper")).unwrap();
-    let ids: Vec<String> = fx.client.jobs.borrow().iter().map(|j| j[0].clone()).collect();
-    assert_eq!(ids, [job[0].as_str(), "b", "c", "d"], "{v}");
+    // on a drive that is not connected: the folder above is not there either
+    let mut far = moved("e", "Helper", "");
+    far[2] = far[2].replace("-old", "-drive/deep/ws");
+    fx.client.jobs.borrow_mut().extend([moved("a", "Helper", ""), moved("b", "Helper", " Mine."), moved("c", "Other", ""), other_folder, far]);
+    let ids = || fx.client.jobs.borrow().iter().map(|j| j[0].clone()).collect::<Vec<_>>();
+    for ask in [Ask::default(), fx.ask("Helper")] {
+        let v = fx.setup(Go::Apply, &ask).unwrap();
+        assert_eq!(ids(), [job[0].as_str(), "a", "b", "c", "d", "e"], "{v}");
+        assert!(v.to_string().contains("old a"), "{v}");
+    }
+    let v = fx.setup(Go::Apply, &nightly("Helper", "commit")).unwrap();
+    assert_eq!(ids(), [job[0].as_str(), "b", "c", "d", "e"], "{v}");
+    assert!(v.to_string().contains("cannot be seen now"), "{v}");
     assert!(v["actions"].as_array().unwrap().iter().any(|s| s["status"] == "manual" && s["detail"].as_str().unwrap().contains("old b")), "{v}");
+}
+
+/// The job is found by its id, or by the folder: a name that was changed in
+/// the program, or a folder in other letters, makes no second one.
+#[test]
+fn a_job_with_another_name_is_still_the_job() {
+    let off = Ask { nightly: Some("off".into()), ..Ask::default() };
+    for (id, name) in [(true, "Every evening"), (false, "Every evening"), (false, "seogo nightly WS ")] {
+        let fx = Fx::connected("Helper");
+        fx.setup(Go::Apply, &Ask { nightly: Some("push".into()), ..Ask::default() }).unwrap();
+        let path = connect::record_path(&fx.ws.root);
+        if !id {
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, text.split_inclusive('\n').filter(|l| !l.starts_with("id = ")).collect::<String>()).unwrap();
+        }
+        // another job of the user that only reads the folder does not count
+        let mut job = fx.client.jobs.borrow()[0].clone();
+        let hash = job[1].rsplit(' ').next().unwrap().to_string();
+        let folder = job[2].split('"').nth(1).unwrap().to_string();
+        let news = ["n".into(), "News".into(), format!("Run `seogo --workspace \"{folder}\" summary`."), "08:00".into(), "Helper".into()];
+        job[1] = if name.ends_with(' ') { format!("{name}{hash}") } else { name.into() };
+        if cfg!(windows) {
+            job[2] = job[2].replace(&folder, &folder.to_uppercase());
+        }
+        *fx.client.jobs.borrow_mut() = vec![job, news.clone()];
+        let v = fx.setup(Go::Apply, &Ask::default()).unwrap();
+        assert!(v["ok"] == true && fx.client.jobs.borrow().len() == 2, "{v}");
+        let v = fx.setup(Go::Apply, &off).unwrap();
+        assert!(v["ok"] == true && *fx.client.jobs.borrow() == [news], "{name}: {v}");
+    }
+}
+
+/// Which of several it is cannot be told: none is removed, and all are named.
+#[test]
+fn of_several_jobs_none_is_guessed() {
+    let fx = Fx::connected("Helper");
+    fx.setup(Go::Apply, &Ask { nightly: Some("push".into()), ..Ask::default() }).unwrap();
+    let path = connect::record_path(&fx.ws.root);
+    let full = std::fs::read_to_string(&path).unwrap();
+    let mut second = fx.client.jobs.borrow()[0].clone();
+    (second[0], second[1]) = ("j-two".into(), "Second".into());
+    fx.client.jobs.borrow_mut().push(second.clone());
+    std::fs::write(&path, full.split_inclusive('\n').filter(|l| !l.starts_with("id = ")).collect::<String>()).unwrap();
+    let before = noted(&fx);
+    for ask in [Ask { nightly: Some("off".into()), ..Ask::default() }, Ask { connect: Some("none".into()), ..Ask::default() }] {
+        let v = fx.setup(Go::Apply, &ask).unwrap();
+        let s = fx.step(&v, "nightly");
+        assert!(v["ok"] == false && status(&s) == "failed" && s["detail"].as_str().unwrap().contains("j-two"), "{v}");
+        assert_eq!((fx.client.jobs.borrow().len(), noted(&fx)), (2, before.clone()));
+    }
+    // with the id it is known; the other one is named
+    std::fs::write(&path, &full).unwrap();
+    let v = fx.setup(Go::Apply, &Ask { connect: Some("none".into()), ..Ask::default() }).unwrap();
+    let s = fx.step(&v, "besides");
+    assert!(status(&s) == "manual" && s["detail"].as_str().unwrap().contains("Second") && *fx.client.jobs.borrow() == [second], "{v}");
+}
+
+/// Done is what the list shows afterwards; and a bot that is gone keeps no job.
+#[test]
+fn a_job_is_gone_when_the_list_says_so() {
+    let mut fx = Fx::connected("Helper");
+    fx.setup(Go::Apply, &Ask { nightly: Some("push".into()), ..Ask::default() }).unwrap();
+    let before = noted(&fx);
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    *fx.client.lazy.borrow_mut() = true;
+    for ask in [&Ask { nightly: Some("off".into()), ..Ask::default() }, &none] {
+        let v = fx.setup(Go::Apply, ask).unwrap();
+        assert!(v["ok"] == false && fx.step(&v, "nightly")["detail"].as_str().unwrap().contains("still lists"), "{v}");
+        assert_eq!(noted(&fx), before);
+    }
+    *fx.client.lazy.borrow_mut() = false;
+    fx.client.bots = vec!["Other".into()];
+    let v = fx.setup(Go::Apply, &Ask::default()).unwrap();
+    assert!(status(&fx.step(&v, "nightly")) == "failed" && fx.client.jobs.borrow().len() == 1, "not taken for another bot's: {v}");
+    let v = fx.setup(Go::Apply, &none).unwrap();
+    assert!(v["ok"] == true && fx.client.jobs.borrow().is_empty() && connect::record(&fx.ws.root).unwrap().unwrap().none, "{v}");
 }
