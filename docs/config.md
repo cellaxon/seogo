@@ -197,11 +197,14 @@ Each entry of `fields` (`[types.sources.write.fields] team = { values = ["01", "
 | key | type | default | meaning |
 |---|---|---|---|
 | `type` | string | `"string"` | `string`, `bool`, `integer` or `date` (`YYYY-MM-DD`). |
+| `list` | bool | `false` | The value is a list, e.g. `rooms = ["01", "02"]`. The other keys hold for each item. |
 | `values` | array of strings | `[]` | Allowed values (compared as written). |
 | `pattern` | regex | none | A string value must match. |
 | `max_len` | integer | `500` | Maximum length in characters. |
 
-Written values are always one line, without control characters or `|`.
+Written values are always one line, without control characters or `|`. A list has at most 200 different items, and a write
+gives all of them: it replaces the list that was there, and `[]` empties it. A relation of the kind `field` follows each
+item, and a filter with `eq` or `in` matches when one item does. A list cannot be part of `folder`.
 
 #### Id rule (`id = { ... }`)
 

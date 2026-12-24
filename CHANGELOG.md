@@ -19,6 +19,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   not come again while others match (kept in memory, so a restart forgets them). See
   [config.md](docs/config.md#resources).
 
+### Lists in the fields of a node
+
+- `node_create`, `node_update` and `node_restore` take a list for a field with `list = true` in
+  `[types.sources.write.fields]`, e.g. the rooms of a person. Before, they took only single values, so somebody in two rooms
+  had to be written by hand. See [config.md](docs/config.md#typessources).
+
 ### A shorter tool list
 
 - `node_query` and `resource_get` are not listed any more; `node_get` does both (`type` with `filter`; a resource by its
