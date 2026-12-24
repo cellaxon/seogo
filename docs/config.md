@@ -388,7 +388,7 @@ prepares the room and brings the texts of the person who answers. The first that
 Without `ids`, `for` and `pick` there are only basics.
 
 - **A name is a call only when that is certain.** First come the people who are spoken to: `@name`, a name with a comma at the start
-  of a sentence, a greeting before it, in Korean also a calling ending. When there are none: the one person whose full name is in
+  of a sentence, a greeting before it, in Korean also a calling ending (a name that ends in "i" may lose it there). When there are none: the one person whose full name is in
   the message, or whose name has a Korean title. Of several who are only spoken about none is certain. Anything else may be an
   ordinary word ("Will you check this?"), also a piece of a label (`alias_split`: a team, a role) and a nickname; the card then
   says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members or all of

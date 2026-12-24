@@ -119,6 +119,8 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
 /// How a name is known, over all the members who have it.
 struct Known {
     members: Vec<usize>,
+    /// Those who have it with an "i" behind it, which a call leaves out.
+    without_i: Vec<usize>,
     /// As it is written.
     name: Vec<char>,
     /// With the surname, or of two words: hardly an ordinary word.
@@ -132,6 +134,12 @@ fn is_hangul(c: char) -> bool {
 /// The syllable ends in a consonant.
 fn has_final(c: char) -> bool {
     is_hangul(c) && !(c as u32 - 0xAC00).is_multiple_of(28)
+}
+
+/// How a call writes a name that ends in "i" behind a consonant: without it,
+/// so that <name>i becomes <name>-a.
+fn without_i(name: &str) -> Option<&str> {
+    name.strip_suffix('\u{C774}').filter(|n| n.chars().last().is_some_and(has_final))
 }
 
 fn low(c: char) -> char {
@@ -404,7 +412,14 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
     let mut known: HashMap<String, Known> = HashMap::new();
     for &i in members {
         for (name, full) in names(cfg, &g.nodes[i]) {
-            let k = known.entry(name.to_lowercase()).or_insert_with(|| Known { members: vec![], name: name.chars().collect(), full: false });
+            let new = |n: &str| Known { members: vec![], without_i: vec![], name: n.chars().collect(), full: false };
+            if let Some(n) = without_i(&name) {
+                let k = known.entry(n.to_lowercase()).or_insert_with(|| new(n));
+                if !k.without_i.contains(&i) {
+                    k.without_i.push(i);
+                }
+            }
+            let k = known.entry(name.to_lowercase()).or_insert_with(|| new(&name));
             k.full |= full;
             if !k.members.contains(&i) {
                 k.members.push(i);
@@ -430,6 +445,13 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
         for k in by_first.get(&low(text[at])).into_iter().flatten() {
             let Some(name_end) = matches_at(&text, at, &k.name) else { continue };
             let Some((after, stop)) = after(&text, name_end, k.name[k.name.len() - 1]) else { continue };
+            let mut who = k.members.clone();
+            if after == After::Call {
+                who.extend(k.without_i.iter().filter(|i| !k.members.contains(i)));
+            }
+            if who.is_empty() {
+                continue;
+            }
             let greeted = greeted(&text, at);
             let first = greeted || starts_sentence(&text, at);
             let (after, stop) = if after == After::Job && !first { (After::Word, stop) } else { (after, stop) };
@@ -447,7 +469,7 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
             let person = titled || (k.full && whole);
             let comma = stop.is_some_and(|s| is_comma(text.get(s)));
             let end = stop.unwrap_or(name_end);
-            hits.push(Hit { start: at, end, members: k.members.clone(), spoken, person, like: same || spoken || person || k.full, comma });
+            hits.push(Hit { start: at, end, members: who, spoken, person, like: same || spoken || person || k.full, comma });
         }
     }
     // "Ada" inside "Ada Lovelace" is the same call

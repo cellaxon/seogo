@@ -22,6 +22,8 @@ records = [
   { id = "0010", name = "별", team = "Crew" },
   { id = "0011", name = "kit", team = "Crew" },
   { id = "0012", name = "서랑이", team = "Crew", nick = ["랑이", "Seorangi"] },
+  { id = "0013", name = "다솜이", team = "Crew" },
+  { id = "0014", name = "다솜", team = "Crew" },
 ]
 
 # names inside a label that has a team and a role too, and nicknames that are words

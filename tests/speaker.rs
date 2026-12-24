@@ -15,7 +15,7 @@ fn a_name_is_a_call_only_when_that_is_certain() {
     let ws = Workspace::open(dir.path(), None).unwrap();
     let s = ws.snapshot().unwrap();
     let all: Vec<usize> = s.graph.of_type("person").chain(s.graph.of_type("mate")).map(|(i, _)| i).collect();
-    assert_eq!(all.len(), 16);
+    assert_eq!(all.len(), 18);
     let ids = |list: &[usize]| {
         let mut v: Vec<&str> = list.iter().map(|i| s.graph.nodes[*i].id.as_str()).collect();
         v.sort();
