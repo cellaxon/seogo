@@ -10,7 +10,7 @@ use crate::txn::fault;
 use crate::{setup, util};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -505,39 +505,37 @@ fn units(bin: &Path) -> Result<Vec<Server>, String> {
         all.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| FOLDERS.contains(k)).map(|(k, v)| (k.into(), v.into())).collect();
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).map(PathBuf::from);
     let dirs = [var("XDG_CONFIG_HOME"), var("HOME").map(|h| h.join(".config"))].into_iter().flatten().map(|d| d.join("systemd/user"));
-    let mut found = BTreeMap::new();
-    for e in dirs.flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()) {
-        let name = e.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".service")
-            && let Ok(text) = std::fs::read_to_string(e.path())
-            && let Some(s) = unit(&name, &text, bin, &given)
-        {
-            found.entry(name).or_insert(s);
-        }
-    }
-    let mut out: Vec<Server> = found.into_values().collect();
+    let names = dirs.flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten());
+    let names: BTreeSet<String> = names.map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".service")).collect();
+    // as systemd reads it: the file and what `systemctl edit` put beside it. (`show`
+    // gives the command without its quotes, so the text is read)
+    let mut out: Vec<Server> = names.iter().filter_map(|n| unit(n, &systemctl(&["cat", n]).ok()?, bin)).collect();
     for s in &mut out {
+        s.env = environment(&show(s, "Environment")?, &given);
         s.running = matches!(show(s, "ActiveState")?.as_str(), "active" | "activating" | "reloading");
     }
     Ok(out)
 }
 
-/// A unit file as [`crate::service::Unit::systemd`] writes it.
-fn unit(name: &str, text: &str, bin: &Path, given: &BTreeMap<String, String>) -> Option<Server> {
-    let mut env = given.clone();
-    let mut argv = Vec::new();
-    for (k, v) in text.lines().filter_map(|l| l.trim().split_once('=')) {
-        match k.trim() {
-            "Environment" => {
-                let set = words(v, false).into_iter().filter_map(|w| w.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())));
-                env.extend(set.filter(|(k, _)| FOLDERS.contains(&k.as_str())));
-            }
-            "ExecStart" => argv = words(v, true),
-            _ => {}
-        }
-    }
+/// The [`FOLDERS`] of a unit: `shown` is its `Environment` as `systemctl show` has it,
+/// with every file and `%h` worked in.
+fn environment(shown: &str, given: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let set = words(&shown.replace('%', "%%"), false);
+    let set = set.iter().filter_map(|w| w.split_once('=')).filter(|(k, _)| FOLDERS.contains(k)).map(|(k, v)| (k.to_string(), v.to_string()));
+    given.clone().into_iter().chain(set).collect()
+}
+
+/// A unit as [`crate::service::Unit::systemd`] writes it, with the files that change
+/// it behind it: a later `ExecStart` wins, and an empty one takes back those before.
+fn unit(name: &str, text: &str, bin: &Path) -> Option<Server> {
+    // (a comment inside of a long line does not end it)
+    let text: String = text.lines().filter(|l| !l.trim_start().starts_with(['#', ';'])).map(|l| format!("{l}\n")).collect();
+    let text = text.replace("\\\n", " ");
+    let command = text.lines().filter_map(|l| l.trim().split_once('=')).rfind(|(k, _)| k.trim() == "ExecStart")?.1;
+    let argv = words(command, true);
     let (exe, args) = argv.split_first()?;
     let s = serve(args).filter(|s| s.http && is_inside(Path::new(exe), bin))?;
+    let env = BTreeMap::new();
     Some(Server { name: name.into(), at: String::new(), workspace: s.workspace?, config: s.config, env, running: false, others: None })
 }
 
@@ -797,9 +795,17 @@ mod tests {
             env: vec![("SEOGO_STATE_DIR".into(), "/s/1 $2 3%".into())],
         };
         let given = BTreeMap::from([("SEOGO_STATE_DIR".to_string(), "/other".to_string()), ("SEOGO_LOG_DIR".to_string(), "/logs".to_string())]);
-        let s = unit("seogo-x.service", &u.systemd().unwrap(), d.path(), &given).unwrap();
-        assert_eq!((s.workspace.as_str(), s.env["SEOGO_STATE_DIR"].as_str(), s.env["SEOGO_LOG_DIR"].as_str()), (u.workspace.as_str(), "/s/1 $2 3%", "/logs"));
-        assert!(unit("seogo-x.service", &u.systemd().unwrap(), Path::new("/elsewhere"), &given).is_none());
+        let text = u.systemd().unwrap();
+        assert_eq!(unit("seogo-x.service", &text, d.path()).unwrap().workspace, u.workspace);
+        assert!(unit("seogo-x.service", &text, Path::new("/elsewhere")).is_none());
+        // what `systemctl edit` adds
+        let changed = |edit: &str| unit("seogo-x.service", &format!("{text}\n# override.conf\n{edit}"), d.path());
+        assert_eq!(changed("[Service]\nEnvironment=SEOGO_LOG_DIR=/x\n").unwrap().workspace, u.workspace);
+        let other = format!("[Service]\nExecStart=\nExecStart=\"{}\" --workspace \\\n  # why\n  /srv/two serve --http\n", u.exe);
+        assert_eq!(changed(&other).unwrap().workspace, "/srv/two");
+        assert!(changed("[Service]\nExecStart=\n").is_none());
+        let env = environment(r#""SEOGO_STATE_DIR=/s/1 \$2 3%" OTHER=x"#, &given);
+        assert_eq!((env["SEOGO_STATE_DIR"].as_str(), env["SEOGO_LOG_DIR"].as_str(), env.len()), ("/s/1 $2 3%", "/logs", 2));
         let a = agent("dev.seogo.x", &u.launchd().unwrap(), d.path()).unwrap();
         assert_eq!((a.workspace.as_str(), a.env["SEOGO_STATE_DIR"].as_str()), (u.workspace.as_str(), "/s/1 $2 3%"));
         assert_eq!(Manager::Launchd.by_hand(&a), "launchctl kickstart -k gui/$(id -u)/dev.seogo.x");

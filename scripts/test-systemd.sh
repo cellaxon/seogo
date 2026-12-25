@@ -15,7 +15,8 @@ unit=""
 end() {
     if [ -n "$unit" ]; then
         systemctl --user disable --now "$unit" 2>/dev/null || true
-        rm -f "$HOME/.config/systemd/user/$unit"
+        rm -f "$HOME/.config/systemd/user/$unit" "$HOME/.config/systemd/user/$unit.d/override.conf"
+        [ ! -d "$HOME/.config/systemd/user/$unit.d" ] || rmdir "$HOME/.config/systemd/user/$unit.d"
         systemctl --user daemon-reload
         systemctl --user reset-failed "$unit" 2>/dev/null || true
     fi
@@ -75,6 +76,14 @@ listen() { # a client that listens, to the end of the server
 }
 if [ -n "$older" ]; then
     new=$("$exe" --version | cut -d' ' -f2)
+    # as `systemctl edit` does: the server has another state folder than its unit file says
+    state2="$dir/state 2 \$HOME 5%"
+    mkdir -p "$state2" "$HOME/.config/systemd/user/$unit.d"
+    printf '[Service]\nEnvironment="SEOGO_STATE_DIR=%s"\n' "$(echo "$state2" | sed 's/%/%%/g')" > "$HOME/.config/systemd/user/$unit.d/override.conf"
+    systemctl --user daemon-reload
+    systemctl --user restart "$unit"
+    seogo2() { SEOGO_STATE_DIR="$state2" "$exe" --workspace "$ws" "$@"; }
+    for _ in 1 2 3 4 5 6 7 8 9 10; do seogo2 status | grep -q '"ok":true' && break; sleep 1; done
     for step in "--from $older" --back; do
         listen
         was=$(systemctl --user show "$unit" --property=MainPID --value)
@@ -83,9 +92,9 @@ if [ -n "$older" ]; then
         # shellcheck disable=SC2086
         "$by" update --into "$dir/bin" $step --yes > "$dir/update.json" 2> "$dir/update.txt" </dev/null || { cat "$dir/update.json" "$dir/update.txt"; fail "update $step"; }
         now=$("$exe" --version | cut -d' ' -f2)
-        seogo status | grep -q "\"version\":\"$now\"" || fail "the server has $now"
+        seogo2 status | grep -q "\"version\":\"$now\"" || fail "the server has $now"
         [ "$(systemctl --user is-active "$unit")" = active ] && [ "$(systemctl --user show "$unit" --property=MainPID --value)" != "$was" ] || fail "a new process"
-        ok "seogo update $step: $now runs, while a client listened"
+        ok "seogo update $step: $now runs with the settings of systemctl edit, while a client listened"
     done
     [ "$now" = "$new" ] || fail "back to $new, not $now"
 fi
