@@ -222,7 +222,8 @@ fn a_number_is_remembered_across_restarts_and_for_one_content_only() {
     // a write that failed wrote nothing: its number is free again
     let failed = hr(&fx, json!({"id": "no-such-page", "text": "x"}));
     assert_eq!(call(&fx, "wiki_page_update", &failed, &["--request-id", "once-0002"]).0, 1);
-    assert_eq!(call(&fx, "wiki_page_create", &page(&fx, "Free"), &["--request-id", "once-0002"]).0, 0);
+    let (code, v, err) = call(&fx, "wiki_page_create", &page(&fx, "Free"), &["--request-id", "once-0002"]);
+    assert_eq!(code, 0, "{v} {err}");
 }
 
 #[test]
