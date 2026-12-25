@@ -2874,16 +2874,32 @@ pub fn render_init(a: &InitAnswers) -> String {
     s
 }
 
-/// The `.seogo/setup.toml` of a new workspace: `seogo setup` starts the server,
-/// creates the tokens of the rooms that write, and keeps AGENTS.md current.
-fn render_setup(a: &InitAnswers) -> String {
-    let rooms: Vec<toml::Value> = a.rooms.iter().map(|(r, _)| toml::Value::from(r.replace('"', ""))).collect();
+/// The `.seogo/setup.toml` of a workspace that has none: `seogo setup` starts the
+/// server, creates the tokens of the rooms that write, and keeps AGENTS.md current.
+fn render_setup(rooms: &[String], port: u16) -> String {
+    let rooms: Vec<toml::Value> = rooms.iter().map(|r| toml::Value::from(r.replace('"', ""))).collect();
     format!(
-        "# How a PC is set up for this folder: `seogo setup` shows the plan, `seogo setup --apply` carries it out.\n# No secrets and no paths of one PC here. See docs/config.md.\nschema_version = 1\nmin_seogo = \"{}\"\n# rooms that need a token on every PC\nrooms = {}\n\n[server]\nport = {}\n# start the HTTP server at login\nautostart = true\n\n# keep seogo's sections of the agent instructions current\n[agents]\nfile = \"AGENTS.md\"\n",
-        env!("CARGO_PKG_VERSION"),
+        "# How a PC is set up for this folder: `seogo setup` shows the plan, `seogo setup --apply` carries it out.\n# No secrets and no paths of one PC here. See docs/config.md.\nschema_version = 1\n# older versions cannot read this folder\nmin_seogo = \"{}\"\n# rooms that need a token on every PC\nrooms = {}\n\n[server]\nport = {port}\n# start the HTTP server at login\nautostart = true\n\n# keep seogo's sections of the agent instructions current\n[agents]\nfile = \"AGENTS.md\"\n",
+        crate::setup::OLDEST_SEOGO,
         toml::Value::from(rooms),
-        a.port
     )
+}
+
+/// `seogo init` in a folder that is a workspace already (a clone): the
+/// `.seogo/setup.toml` it needs and does not have.
+pub fn missing_setup(ws: &Workspace) -> Result<Option<String>, String> {
+    if ws.root.join(crate::setup::SETUP_FILE).exists() {
+        return Ok(None);
+    }
+    let cfg = ws.config()?;
+    let rooms: Vec<String> = cfg.permissions.rooms.iter().map(|r| r.room.clone()).collect();
+    Ok(Some(render_setup(&rooms, cfg.server.port)))
+}
+
+/// Write what [`missing_setup`] showed.
+pub fn write_setup(ws: &Workspace, text: &str) -> Result<(), String> {
+    let mut new = starter::New::default();
+    new.file(&ws.root, crate::setup::SETUP_FILE, text.as_bytes())
 }
 
 /// The questions of `seogo init`.
@@ -2892,6 +2908,14 @@ struct Questions<'a> {
     output: &'a mut dyn std::io::Write,
     /// The input is over: nobody answers any more.
     ended: bool,
+}
+
+impl InitOptions {
+    /// Whether something was said about a new workspace.
+    pub fn given(&self) -> bool {
+        let InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port } = self;
+        [preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port].iter().any(|o| o.is_some())
+    }
 }
 
 impl Questions<'_> {
@@ -2982,8 +3006,6 @@ pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output
     if let Some(s) = &answers.starter {
         remember_world(dir, s).iter().for_each(|l| q.say(l));
     }
-    q.say("Next: seogo check   then   seogo setup --apply   (shows what it does on this PC and asks first)");
-    q.say("Then connect an agent: seogo token prints the MCP URL (with --room <name>: the token of a room that may write)");
     Ok(path)
 }
 
@@ -3050,7 +3072,12 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     } else {
         q.choose(&usual(&o.memory, "markdown"), "memory backend", "Memory backend: markdown | sqlite", "markdown", &["markdown", "sqlite"])?
     };
-    let port = q.until(&o.port, "HTTP port", "47821", |a| a.parse::<u16>().map_err(|_| format!("port must be a number up to 65535, not {a:?}")))?;
+    let usual_port = crate::config::ServerConfig::default().port;
+    let free = crate::service::free_port(usual_port);
+    if free != usual_port && o.port.is_none() {
+        q.say(&format!("The usual port {usual_port} is used on this PC."));
+    }
+    let port = q.until(&o.port, "HTTP port", &free.to_string(), |a| a.parse::<u16>().map_err(|_| format!("port must be a number up to 65535, not {a:?}")))?;
     let utc_offset_hours = crate::pc::utc_offset_hours().unwrap_or(0);
     Ok(InitAnswers { preset, access, rooms, confirm, memory_backend, port, utc_offset_hours, starter })
 }
@@ -3199,7 +3226,8 @@ fn init_write(dir: &Path, a: &InitAnswers, config: &str, utc_offset_hours: i32, 
     if setup.exists() {
         said.push(format!("kept {}", setup.display()));
     } else {
-        new.file(dir, crate::setup::SETUP_FILE, render_setup(a).as_bytes())?;
+        let rooms: Vec<String> = a.rooms.iter().map(|(r, _)| r.clone()).collect();
+        new.file(dir, crate::setup::SETUP_FILE, render_setup(&rooms, a.port).as_bytes())?;
         said.push(format!("wrote {}", setup.display()));
     }
     if ensure_gitignore(dir)? {

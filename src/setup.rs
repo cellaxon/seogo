@@ -25,6 +25,10 @@ use std::time::Duration;
 
 pub const SETUP_FILE: &str = ".seogo/setup.toml";
 pub const SETUP_SCHEMA_VERSION: u32 = 1;
+/// The oldest seogo that reads and writes a new workspace of this version
+/// (docs/release-checklist.md, "Format versions"): raised together with a format,
+/// not with every version, or a PC that has not been upgraded is locked out.
+pub const OLDEST_SEOGO: &str = "0.4.0";
 const CMD_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Deserialize, Default, Clone)]

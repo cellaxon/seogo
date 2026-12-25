@@ -28,7 +28,9 @@ Run these in a clean checkout of `main`.
   and whether that file is shared. New tool arguments go there too.
 - [ ] **Format versions.** A change of `schema_version`, `seogo-memory/1` or the files under
   `.seogo/local/` needs a line in compatibility.md that says how an older version reads it, and
-  whether going back needs a step.
+  whether going back needs a step. When an older version cannot read what `seogo init` or this
+  version writes, raise `OLDEST_SEOGO` in `src/setup.rs` to the first one that can: it is the
+  `min_seogo` of new folders. Do not raise it otherwise.
 - [ ] **`min_seogo`.** Versions up to 0.2.1 name only the unknown key; later ones also name the version
   the workspace needs ([details](compatibility.md#mixed-versions)). The release notes must say
   which settings to add only after every PC has the new version, with `min_seogo` raised in the

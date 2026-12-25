@@ -225,7 +225,7 @@ It needs a git repository. seogo commits only the files it wrote itself.
 ## Use the workspace on another PC
 
 1. The folder travels with git. Look whether it has a remote and whether everything is committed and pushed (`seogo summary` says so). How to push: topic `care`.
-2. On the other PC the user installs seogo, clones the repository and runs `seogo check`, then `seogo setup --apply` in a terminal.
+2. On the other PC the user installs seogo, clones the repository and runs `seogo init <folder>` in a terminal: it checks the folder and sets up that PC.
 3. Tokens do not travel. Each PC makes its own. Never copy them and never put them into the repository.
 4. Which agent is connected is chosen again on each PC.
 5. `seogo sync` on each PC commits what is there and merges the changes of the other. The first time, say so and ask.

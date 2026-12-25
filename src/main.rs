@@ -282,8 +282,11 @@ enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Write seogo.toml for this folder. Asks what the options do not answer.
+    /// Begin: make a folder for a team, or join one that is there (a clone), and set this PC up for it. Asks what the options
+    /// do not answer, and shows what it does on this PC before it does it.
     Init {
+        /// The folder; it is made when it is not there. Without it: this one.
+        dir: Option<PathBuf>,
         /// What this folder is.
         #[arg(long, value_parser = ["notes", "personas", "wiki"])]
         preset: Option<String>,
@@ -805,41 +808,15 @@ fn run(cli: Cli) -> Result<i32, String> {
         Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, nightly, nightly_at } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
-            let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
-            let host = connect::Host::new(connect::home(), &run);
-            let mut ask = connect::Ask { connect, home_room, lang, own_text, open_chat, nightly, nightly_at };
+            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, nightly, nightly_at };
             if let Some(code) = code {
+                let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
+                let host = connect::Host::new(connect::home(), &run);
                 let r = seogo::setup::setup_connected(&ws, Go::Code(&code), recheck, &ask, &host)?;
                 print(&r);
                 return Ok(if r["ok"] == true { 0 } else { 1 });
             }
-            if apply
-                && !yes
-                && ask.connect.is_none()
-                && ask.nightly.is_none()
-                && std::io::IsTerminal::is_terminal(&std::io::stdin())
-                && let Some(a) = connect::questions(&ws, &*ws.config()?, &host, &mut prompt)?
-            {
-                ask = connect::Ask { open_chat: ask.open_chat, ..a };
-            }
-            // the plan runs nothing; the commands it lists run only after confirmation
-            let plan = seogo::setup::setup_connected(&ws, Go::Plan, recheck, &ask, &host)?;
-            let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
-            let go = apply
-                && pending
-                && (yes || {
-                    eprintln!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
-                    confirm(
-                        "run the commands and carry out the actions marked \"would\" above?",
-                        "show the plan to the person who owns this PC, then pass --plan with its code",
-                    )?
-                });
-            let r = match plan["plan"].as_str() {
-                // on the terminal the person agreed to the plan that was shown, not to what the files say by now
-                Some(code) if go && !yes => seogo::setup::setup_connected(&ws, Go::Code(code), recheck, &ask, &host)?,
-                _ if go => seogo::setup::setup_connected(&ws, Go::Apply, recheck, &ask, &host)?,
-                _ => plan,
-            };
+            let r = setup_this_pc(&ws, apply, yes, recheck, ask)?;
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
@@ -868,19 +845,123 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
-        Cmd::Init { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port } => {
+        Cmd::Init { dir, preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port } => {
             let port = port.map(|p| p.to_string());
-            server::init_interactive(
-                &root_of(&ws_arg),
-                &server::InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port },
-            )?;
-            Ok(0)
+            let o = server::InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port };
+            init(&ws_arg, dir, &o)
         }
         Cmd::Service { action } => {
             server::service(&workspace()?, &action)?;
             Ok(0)
         }
     }
+}
+
+/// `seogo setup`: ask what is open, show the plan, and with `apply` carry it out
+/// after a yes.
+fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask: seogo::connect::Ask) -> Result<serde_json::Value, String> {
+    use seogo::{connect, setup::Go};
+    let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
+    let host = connect::Host::new(connect::home(), &run);
+    if apply
+        && !yes
+        && ask.connect.is_none()
+        && ask.nightly.is_none()
+        && std::io::IsTerminal::is_terminal(&std::io::stdin())
+        && let Some(a) = connect::questions(ws, &*ws.config()?, &host, &mut prompt)?
+    {
+        ask = connect::Ask { open_chat: ask.open_chat, ..a };
+    }
+    // the plan runs nothing; the commands it lists run only after confirmation
+    let plan = seogo::setup::setup_connected(ws, Go::Plan, recheck, &ask, &host)?;
+    let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
+    let go = apply
+        && pending
+        && (yes || {
+            eprintln!("{}", serde_json::to_string_pretty(&plan).unwrap_or_default());
+            confirm(
+                "run the commands and carry out the actions marked \"would\" above?",
+                "show the plan to the person who owns this PC, then pass --plan with its code",
+            )?
+        });
+    match plan["plan"].as_str() {
+        // on the terminal the person agreed to the plan that was shown, not to what the files say by now
+        Some(code) if go && !yes => seogo::setup::setup_connected(ws, Go::Code(code), recheck, &ask, &host),
+        _ if go => seogo::setup::setup_connected(ws, Go::Apply, recheck, &ask, &host),
+        _ => Ok(plan),
+    }
+}
+
+/// `seogo init [DIR]`: a new workspace, or this PC joins one. Then, with a person
+/// at the terminal, `seogo setup`.
+fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions) -> Result<i32, String> {
+    let person = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    if dir.is_some() && ws_arg.is_some() {
+        return Err("give the folder once: `seogo init <folder>` or `seogo --workspace <folder> init`".into());
+    }
+    let root = dir.clone().unwrap_or_else(|| root_of(ws_arg));
+    let made = dir.is_some() && !root.exists();
+    if made {
+        std::fs::create_dir_all(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+    }
+    // the next commands work in the folder
+    let go_there = dir.as_ref().map(|d| format!("cd \"{}\"", d.display()));
+    if root.join("seogo.toml").exists() {
+        if o.given() {
+            return Err(format!(
+                "{} is there already, and the options are for a new folder; to change it, edit it. `seogo init` without options sets this PC up for the folder",
+                root.join("seogo.toml").display()
+            ));
+        }
+        let ws = Workspace::open(&root, None)?;
+        println!("{} is a seogo folder already; this sets this PC up for it.", util::display_path(&ws.root));
+        if let Some(text) = server::missing_setup(&ws)? {
+            println!("It has no {} yet, which says how a PC is set up. This is the usual one:\n\n{text}", seogo::setup::SETUP_FILE);
+            if !confirm("write it? (It goes to the other PCs with the next commit.)", "a person runs `seogo init` in a terminal, or writes this file")? {
+                println!("Nothing was written.");
+                return Ok(1);
+            }
+            server::write_setup(&ws, &text)?;
+        }
+    } else if let Err(e) = server::init_interactive(&root, o) {
+        if made {
+            // (only when it is empty)
+            let _ = std::fs::remove_dir(&root);
+        }
+        return Err(e);
+    }
+    let ws = Workspace::open(&root, None)?;
+    let c = seogo::tools::check(&ws)?;
+    if c["ok"] != true {
+        print(&c);
+        return Err("the folder has errors: correct them, then run `seogo init` again".into());
+    }
+    for w in c["warnings"].as_array().into_iter().flatten().filter_map(|w| w.as_str()) {
+        println!("note: {w}");
+    }
+    if !person {
+        println!("Next:");
+        go_there.iter().for_each(|c| println!("  {c}"));
+        println!("  seogo setup      shows what it would do on this PC. Show that to the person who owns it; its last lines say how to go on after a yes");
+        return Ok(0);
+    }
+    println!("\nNow this PC: seogo shows first what it is going to do.");
+    let r = setup_this_pc(&ws, true, false, false, Default::default())?;
+    let open = r["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
+    if r["ok"] != true || !open {
+        print(&r);
+    }
+    if r["ok"] != true || open {
+        println!("\n{}", if open { "Nothing was done on this PC. When you want it:" } else { "Not everything worked: see \"failed\" above. Then again:" });
+        go_there.iter().for_each(|c| println!("  {c}"));
+        println!("  seogo setup --apply");
+        return Ok(if r["ok"] == true { 0 } else { 1 });
+    }
+    println!("\nDone. {}", seogo::connect::next(&ws));
+    if let Some(c) = go_there {
+        println!("The commands of seogo work in the folder: {c}");
+    }
+    Ok(0)
 }
 
 /// Ask on the terminal; the end of the input is an empty answer.

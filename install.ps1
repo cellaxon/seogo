@@ -7,7 +7,8 @@
 # (or from -BaseUrl, which may be a local folder), verifies the checksum, installs
 # seogo.exe (and seogow.exe, which runs it without a console window for the
 # autostart and commit tasks) into -InstallDir (default
-# %LOCALAPPDATA%\Programs\seogo\bin) and adds it to the user PATH.
+# %LOCALAPPDATA%\Programs\seogo\bin) and adds it to the user PATH and to the PATH
+# of this window (-NoPath: to neither).
 param(
     [string]$Version = $(if ($env:SEOGO_VERSION) { $env:SEOGO_VERSION } else { "latest" }),
     [string]$InstallDir = $(if ($env:SEOGO_INSTALL_DIR) { $env:SEOGO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\seogo\bin" }),
@@ -66,10 +67,13 @@ try {
         $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
         if (-not (($userPath -split ";") -contains $InstallDir)) {
             [Environment]::SetEnvironmentVariable("Path", ($(if ($userPath) { "$userPath;" } else { "" }) + $InstallDir), "User")
-            Write-Host "seogo: added $InstallDir to your user PATH (open a new terminal)"
+            Write-Host "seogo: added $InstallDir to your user PATH"
         }
+        # this window read the PATH when it was opened
+        if (-not (($env:Path -split ";") -contains $InstallDir)) { $env:Path = "$InstallDir;$env:Path" }
+        Write-Host "seogo: go on in this window. Programs that were open before, like Orca, know seogo after a restart."
     }
-    Write-Host "next: seogo init, then seogo serve --http (see README)"
+    Write-Host "next: seogo init my-team      makes a folder for your team and sets this PC up for it"
 }
 finally {
     Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

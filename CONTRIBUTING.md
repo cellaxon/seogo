@@ -66,7 +66,7 @@ First go through [docs/release-checklist.md](docs/release-checklist.md#1-before-
 3. After the release workflow finishes, follow the README install steps on a clean Windows,
    macOS and Linux machine once (`install.sh` / `install.ps1`, `seogo --version`,
    `seogo init`, `seogo check`) and verify one artifact with
-   `gh attestation verify <file> --repo github.com/cellaxon/seogo`.
+   `gh attestation verify <file> --repo cellaxon/seogo`.
 
 ## License
 

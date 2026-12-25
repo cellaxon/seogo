@@ -10,6 +10,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   (`systemctl --user stop`, Ctrl+C) waited for it without a limit. Now it saves what it answered, gives calls that run 3 seconds, and ends.
 - The unit that `seogo service install` prints keeps a `$` in a path, and has the folder settings of the terminal. The launch agent is started again only
   after a failure.
+- `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
+- The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
 
 ### Added
 
@@ -19,6 +21,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **`seogo setup --apply` starts the server on Linux and macOS too, now and at every login** (when `autostart` is on): a systemd unit or a launch agent of
   your user. The plan shows the file and the commands first, and a file that is there is kept. The macOS part is **not tested**.
   [config.md](docs/config.md#the-server-at-login).
+- **`seogo init my-team` does the whole beginning.** It makes the folder, asks its questions, checks the folder, and in a terminal goes on with this PC as
+  `seogo setup --apply` does: it asks for the bot, shows the plan, and carries it out after a yes. In a folder that is a workspace already (a clone) it asks
+  only about this PC, and offers the usual `.seogo/setup.toml` when there is none. Without a terminal it does nothing on the PC and prints the next command.
+  - Orca without a bot is no longer passed over: seogo says how to make one and looks again.
+  - The proposed port is the next free one when 47821 is used on this PC.
+  - The installers: seogo works in the same window at once (Windows), or after one line to paste (macOS, Linux).
 - `seogo setup` looks whether another program has the port before it registers anything, and names the folder when it is another seogo server.
 
 ## 0.4.0 (2026-12-25)

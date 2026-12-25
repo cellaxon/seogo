@@ -192,6 +192,18 @@ pub fn folder_on(port: u16) -> Option<String> {
     })
 }
 
+/// The first port from `first` on that no program has and no server of another
+/// folder of this PC had last.
+pub fn free_port(first: u16) -> u16 {
+    let said = std::fs::read_dir(crate::server::state_dir()).into_iter().flatten().flatten();
+    let known: std::collections::BTreeSet<u64> = said
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".start.json"))
+        .filter_map(|e| serde_json::from_str::<Value>(&std::fs::read_to_string(e.path()).ok()?).ok()?["port"].as_u64())
+        .collect();
+    let free = |p: &u16| !known.contains(&u64::from(*p)) && std::net::TcpListener::bind(("127.0.0.1", *p)).is_ok();
+    (first..=first.saturating_add(200)).find(free).unwrap_or(first)
+}
+
 /// Why the server of `ws` cannot have `port`, when a program has it.
 pub fn port_taken(ws: &Workspace, port: u16) -> Option<String> {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));

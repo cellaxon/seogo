@@ -706,3 +706,110 @@ fn only_what_is_settled_is_not_asked_again() {
     let stamp = guide.split_once("`interview-").unwrap().1.split('-').next().unwrap();
     assert!(stamp.len() == 14 && stamp.chars().all(|c| c.is_ascii_digit()), "{stamp}");
 }
+
+/// `seogo` in the folder `at` of `d`, with folders of its own and without a terminal: (exit code, output, errors).
+fn seogo(d: &Path, at: &str, args: &[&str]) -> (i32, String, String) {
+    let o = command(d, env!("CARGO_BIN_EXE_seogo")).current_dir(d.join(at)).args(args).output().unwrap();
+    (o.status.code().unwrap(), String::from_utf8_lossy(&o.stdout).into(), String::from_utf8_lossy(&o.stderr).into())
+}
+
+fn command(d: &Path, program: &str) -> std::process::Command {
+    let mut c = std::process::Command::new(program);
+    c.current_dir(d).stdin(std::process::Stdio::null()).env_remove("SEOGO_WORKSPACE");
+    for v in ["HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "SEOGO_CONFIG_DIR", "SEOGO_STATE_DIR", "SEOGO_LOG_DIR"] {
+        c.env(v, d.join("pc"));
+    }
+    c
+}
+
+/// `seogo init DIR` makes the folder, and the same command again joins it.
+/// Without a terminal nothing is done on the PC, and the next command is told.
+#[test]
+fn init_makes_a_folder_and_joins_one() {
+    let d = tempfile::tempdir().unwrap();
+    let d = d.path();
+    let (code, out, err) = seogo(d, "", &["init", "my team"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("cd \"my team\"") && out.contains("seogo setup ") && !out.contains("Done."), "{out}");
+    let ws = d.join("my team");
+    let before = files(&ws);
+    let set = std::fs::read_to_string(ws.join(".seogo/setup.toml")).unwrap();
+    // not the version that runs: a PC with an older one that reads the folder is not locked out
+    assert!(set.contains(&format!("min_seogo = \"{}\"", seogo::setup::OLDEST_SEOGO)), "{set}");
+    assert!(!d.join("pc").join("workspaces").exists(), "no token without a yes");
+
+    let (code, out, err) = seogo(d, "", &["init", "my team"]);
+    assert_eq!((code, files(&ws)), (0, before.clone()), "{out}{err}");
+    assert!(out.contains("already") && out.contains("seogo setup "), "{out}");
+    let (code, out, _) = seogo(d, "my team", &["init"]);
+    assert!(code == 0 && !out.contains("cd "), "{out}");
+    // options for a new folder would be ignored here
+    let (code, _, err) = seogo(d, "", &["init", "my team", "--preset", "wiki"]);
+    assert!(code != 0 && err.contains("for a new folder"), "{err}");
+    let (code, _, err) = seogo(d, "", &["--workspace", "my team", "init", "other"]);
+    assert!(code != 0 && err.contains("once") && !d.join("other").exists(), "{err}");
+    // a new folder that came to nothing is gone again; one that was there stays
+    std::fs::create_dir(d.join("there")).unwrap();
+    for name in ["new", "there"] {
+        assert_ne!(seogo(d, "", &["init", name, "--preset", "notes", "--personal", "ask"]).0, 0);
+    }
+    assert!(!d.join("new").exists() && d.join("there").is_dir());
+
+    // the plan of a folder without git
+    let (code, out, err) = seogo(d, "my team", &["setup"]);
+    assert!(code == 0 && out.contains("\"plan\""), "{out}{err}");
+}
+
+/// A clone without `.seogo/setup.toml` gets the usual one, but only when a person says so.
+#[test]
+fn a_clone_without_a_setup_file_is_offered_one() {
+    let d = tempfile::tempdir().unwrap();
+    let ws = d.path().join("ws");
+    std::fs::create_dir(&ws).unwrap();
+    init_with_options(&ws, &server::InitOptions { rooms: Some("Dev,HR".into()), port: Some("47990".into()), ..starter("en") }, "").unwrap();
+    let usual = std::fs::read_to_string(ws.join(".seogo/setup.toml")).unwrap();
+    std::fs::remove_file(ws.join(".seogo/setup.toml")).unwrap();
+    let (code, out, err) = seogo(d.path(), "", &["init", "ws"]);
+    assert!(code == 1 && out.contains("port = 47990") && out.contains("Nothing was written"), "{out}{err}");
+    assert!(!ws.join(".seogo/setup.toml").exists());
+    let open = Workspace::open(&ws, None).unwrap();
+    let text = server::missing_setup(&open).unwrap().unwrap();
+    assert_eq!(text, usual, "the same as init writes");
+    server::write_setup(&open, &text).unwrap();
+    assert!(server::missing_setup(&open).unwrap().is_none());
+}
+
+/// A port that a program has, or a server of another folder had, is not proposed.
+#[test]
+fn init_proposes_a_free_port() {
+    let state = common::isolate_state().join("state");
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let used = l.local_addr().unwrap().port();
+    let next = seogo::service::free_port(used);
+    assert!(next > used, "{next}");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("0123.start.json"), format!("{{\"port\": {next}}}")).unwrap();
+    assert!(seogo::service::free_port(next) > next);
+}
+
+/// At a terminal `init` goes on with the PC. Enter at every question, which is
+/// also what an agent sends that runs it there, does nothing on the PC.
+#[cfg(target_os = "linux")]
+#[test]
+fn init_at_a_terminal_asks_before_it_changes_the_pc() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let line = format!("{} init my-team", env!("CARGO_BIN_EXE_seogo"));
+    let mut p = command(d.path(), "script")
+        .args(["-qec", &line, "/dev/null"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("script (util-linux) gives the command a terminal");
+    p.stdin.take().unwrap().write_all("\n".repeat(30).as_bytes()).unwrap();
+    let o = p.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(o.status.success() && out.contains("Now this PC") && out.contains("[y/N]"), "{out}");
+    assert!(out.contains("Nothing was done on this PC") && out.contains("seogo setup --apply"), "{out}");
+    assert!(d.path().join("my-team/seogo.toml").is_file() && !d.path().join("pc/workspaces").exists());
+}
