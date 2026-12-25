@@ -255,6 +255,22 @@ pub fn member_sizes(cfg: &Config, g: &Graph, name: &str, t: usize) -> Result<Opt
     Ok(Some((warn, sizes)))
 }
 
+/// Members (graph index) without one of the docs that `require_docs` asks for, except
+/// the first of `docs`: without that one the bundle fails.
+pub(crate) fn missing_docs(cfg: &Config, g: &Graph, name: &str, t: usize) -> Result<Vec<(usize, String)>, String> {
+    if !pick_case(find(cfg, name)?, &g.nodes[t])?.require_docs {
+        return Ok(Vec::new());
+    }
+    let r = room(cfg, g, name, &g.nodes[t].id)?;
+    let docs: Vec<&String> = r.case.docs.iter().skip(1).chain(r.case.docs_on_demand.iter().map(|d| &d.name)).collect();
+    let of = |i: &usize| docs.iter().filter(|d| is_missing(&g.nodes[*i], d)).map(|d| (*i, d.to_string())).collect::<Vec<_>>();
+    Ok(r.members.iter().flat_map(of).collect())
+}
+
+fn is_missing(n: &Node, doc: &str) -> bool {
+    n.doc(doc).is_none_or(|x| util::is_blank(&x.text()))
+}
+
 /// The target of a bundle and the case of it and of each bundle it wraps,
 /// the innermost last.
 pub(crate) fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), String> {
@@ -718,7 +734,7 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         member_texts(cfg, g, case, req, &docs, &sent, &mut body)?;
     }
     if card && case.require_docs && req.people.is_empty() && !case.pick && chosen.len() < all.len() {
-        // a missing doc fails the room, also while its person is only a line
+        // a missing first doc fails the room, also while its person is only a line
         member_texts(cfg, g, case, req, &case.docs, &all, &mut Rendered::default())?;
     }
     if !card || !body.text.is_empty() {
@@ -864,22 +880,27 @@ fn member_texts(cfg: &Config, g: &Graph, case: &CaseDef, req: &Request, docs: &[
     for &i in chosen {
         let n = &g.nodes[i];
         body.block(Part::Layout, "", Some(i), &n.render_maps(&case.item_heading, &cfg.maps));
-        let find_doc = |d: &str| {
-            let doc = n.doc(d);
-            if case.require_docs && doc.is_none_or(|x| util::is_blank(&x.text())) {
-                return Err(format!("{}: {d} missing or empty", n.label));
-            }
-            Ok(doc)
-        };
+        // the first doc says who this is; without another one the room goes on
+        let missing = |d: &str| case.require_docs && is_missing(n, d);
+        let not_there = |d: &str| format!("({d} of this person is missing or empty)");
         for d in docs {
-            let Some(doc) = find_doc(d)? else { continue };
+            if missing(d) {
+                if case.docs.first() == Some(d) {
+                    return Err(format!("{}: {d} missing or empty", n.label));
+                }
+                body.block(Part::Docs, d, Some(i), &not_there(d));
+                continue;
+            }
+            let Some(doc) = n.doc(d) else { continue };
             let heading = util::render_template(&case.doc_heading, |k| if k == "doc" { Some(d.clone()) } else { n.get(k).map(|v| util::value_str(&v)) });
             body.block(Part::Docs, d, Some(i), &heading);
             body.block(Part::Docs, d, Some(i), &doc.text());
         }
         let mut lines = String::new();
         for d in case.docs_on_demand.iter().filter(|d| !docs.contains(&d.name)) {
-            if let Some(doc) = find_doc(&d.name)? {
+            if missing(&d.name) {
+                lines.push_str(&format!("\n- {}", not_there(&d.name)));
+            } else if let Some(doc) = n.doc(&d.name) {
                 lines.push_str(&on_demand_line(&d.name, d, n, &d.name, &doc.text()));
             }
         }

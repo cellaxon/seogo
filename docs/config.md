@@ -337,7 +337,7 @@ docs and memories.
 | `doc_heading` | string | `"## {doc}"` | Heading template per doc. |
 | `footer` | string | `""` | Text at the end. |
 | `summary` | bool | `false` | Add a member table (label, id, docs, details). |
-| `require_docs` | bool | `false` | Fail if a member doc is missing or blank. |
+| `require_docs` | bool | `false` | Fail if the first of `docs` is missing or blank for a member. Another one that is missing is named in the text and in `seogo check` (up to 0.4.0 it failed too). |
 | `min_members` | integer | `0` | Fail with fewer members. |
 | `count_pattern` | string | none | Text that must appear in the target doc; `{n}` is the member count (e.g. `"Members: {n}"`). |
 | `consistent_with` | array of strings | `[]` | The member set must equal the set reached through these relations; otherwise the bundle fails ("regenerate needed"). |
@@ -385,7 +385,7 @@ when `ids` names them, and the card says that they are only for reading.
   the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
 - **`pick_docs`** come while nobody is named in `ids` or chosen for `for`, a file over 8,000 bytes not even then: the card names it.
   `include=["<file>"]` gets one at any time.
-- **`require_docs`** looks at the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
+- **`require_docs`** looks at the first of the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
 - `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
   told to look for it, and so do the lines about whom the card is not for and what was left out.
 - `layout = "plain"` gives the text of earlier versions.
@@ -540,7 +540,7 @@ rules_on_demand = [
 - Keep in full what every answer needs and what must not be missed: who speaks, tone, language,
   things never to do. An agent that does not read a rule in time breaks it without noticing.
 - `rules_on_demand` needs `wrap`, like `rules`. A name in both lists is an error.
-- `require_docs` holds for `docs_on_demand` too.
+- `require_docs` looks at `docs_on_demand` too: one that is missing is named, and the room goes on.
 - To make only one section of a member doc on demand, move it into a file of its own and list that
   file in the type's `docs`.
 - An older seogo refuses these settings; see [compatibility.md](compatibility.md#mixed-versions).

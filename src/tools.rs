@@ -470,6 +470,14 @@ pub fn bundle_sizes(ws: &Workspace, name: &str, target: Option<&str>, req: &bund
     Ok(json!({"bundle": name, "targets": targets}))
 }
 
+/// The warning for people without a doc that `require_docs` asks for.
+fn missing_doc(doc: &str, who: &std::collections::BTreeSet<&str>) -> String {
+    const NAMED: usize = 5;
+    let names: Vec<&str> = who.iter().take(NAMED).copied().collect();
+    let more = if who.len() > NAMED { format!(" and {} more", who.len() - NAMED) } else { String::new() };
+    format!("{doc} is missing or empty for {}{more}: a room goes on without it and says so. Write it, or take it out of `docs` of the bundle", names.join(", "))
+}
+
 /// The warning for a bundle text over its `warn_bytes`: how large, and the
 /// parts that take the most.
 fn large_bundle(name: &str, n: &crate::graph::Node, r: &bundle::Rendered, warn: usize) -> String {
@@ -748,6 +756,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     let mut large: Vec<String> = Vec::new();
     let mut omits = std::collections::BTreeSet::new();
     let mut members: Vec<String> = Vec::new();
+    // doc -> who does not have it
+    let mut no_doc: std::collections::BTreeMap<String, std::collections::BTreeSet<&str>> = Default::default();
     crate::calllog::phase("check.bundles", || {
         for b in &s.cfg.bundles {
             // by limit: a case may have its own
@@ -764,6 +774,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
                 let req = bundle::Request { name: &b.name, target: &n.id, ..Default::default() };
                 match bundle::render_marked(&s.cfg, g, &req) {
                     Ok(r) => {
+                        for (m, doc) in bundle::missing_docs(&s.cfg, g, &b.name, i).unwrap_or_default() {
+                            no_doc.entry(doc).or_default().insert(&g.nodes[m].label);
+                        }
                         for d in &n.docs {
                             omits.extend(bundle::omit_problem(&d.text()).map(|p| format!("{} {} ({}): {p}; nothing is left out", n.ty, n.id, d.name)));
                         }
@@ -794,6 +807,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             kept.len()
         ));
     }
+    let no_doc: Vec<String> = no_doc.iter().map(|(doc, who)| missing_doc(doc, who)).collect();
+    warnings.extend(no_doc.iter().cloned());
     warnings.extend(large.iter().cloned());
     warnings.extend(members.iter().cloned());
     warnings.extend(omits);
