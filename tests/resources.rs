@@ -972,6 +972,32 @@ fn a_registered_file_that_belongs_in_git_is_committed() {
     assert_eq!(write::commit(&fx.ws, false).unwrap()["registered"]["files"], 1);
 }
 
+/// `seogo doctor --fix` commits what it showed. Pictures that were only registered
+/// are for the next `seogo commit`: a person who said yes did not see them.
+#[test]
+fn a_fix_commits_only_the_files_it_showed() {
+    let fx = photos_in_git();
+    for n in ["a", "b", "c"] {
+        fx.write(&format!("media/ada/{n}.png"), n);
+        photo(&fx, "0001", &format!("media/ada/{n}.png"), json!({})).unwrap();
+    }
+    let log = ".seogo/local/audit.jsonl";
+    let (today, before) = (seogo::util::now_rfc3339(), seogo::util::rfc3339_days_ago(4));
+    fx.write(log, &fx.read(log).replace(&format!("\"time\":\"{}", &today[..10]), &format!("\"time\":\"{}", &before[..10])));
+    let plan = seogo::mend::plan(&fx.ws).unwrap();
+    let shown = plan["fixes"].as_array().unwrap().iter().find(|f| f["code"] == "uncommitted").unwrap_or_else(|| panic!("{plan}")).clone();
+    let head = git(&fx, &["rev-parse", "HEAD"]).trim().to_string();
+    let v = seogo::mend::apply(&fx.ws, plan["plan"].as_str().unwrap()).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    let done = git(&fx, &["log", "--name-only", "--format=", &format!("{head}..HEAD")]);
+    let mut done: Vec<&str> = done.lines().filter(|l| !l.is_empty() && !l.starts_with(".git")).collect();
+    done.sort();
+    assert_eq!((json!(done), &shown["count"]), (shown["names"].clone(), &json!(done.len())), "{plan}");
+    assert_eq!(done, [REGISTRY]);
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert!(c["registered"]["files"] == 3 && in_head(&fx, "media/ada/c.png"), "{c}");
+}
+
 /// Somebody takes a picture out of git: it is not put in again while that waits
 /// to be committed, and not counted.
 #[test]

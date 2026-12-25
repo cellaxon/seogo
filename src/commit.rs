@@ -929,23 +929,21 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     commit_as(ws, dry_run, None)
 }
 
-/// [`commit`], when it takes exactly what was shown ([`content_of`]); else nothing is committed.
+/// [`commit`] of exactly what was shown ([`content_of`]); when that is something else by
+/// now, nothing is committed. Files that were only registered are not in it: nobody
+/// saw them here, and the next [`commit`] takes them.
 pub(crate) fn commit_shown(ws: &Workspace, shown: &str) -> Result<Value, String> {
     commit_as(ws, false, Some(shown))
 }
 
-/// What a commit would take now. Changes nothing and takes no lock.
+/// What [`commit_shown`] would take now. Changes nothing and takes no lock.
 pub(crate) fn would_commit(ws: &Workspace, cfg: &Config) -> Result<Value, String> {
-    let mut report = commit_now(ws, cfg, true, Vec::new())?;
-    if report["ok"] == true {
-        commit_registered(ws, cfg, true, &mut report);
-    }
-    Ok(report)
+    commit_now(ws, cfg, true, Vec::new())
 }
 
 /// One name for the files of a report of [`would_commit`] and what they hold.
 pub(crate) fn content_of(report: &Value) -> String {
-    txn::sha256(json!([report["content"], report["registered"]]).to_string().as_bytes())
+    value_str(&report["content"])
 }
 
 fn commit_as(ws: &Workspace, dry_run: bool, shown: Option<&str>) -> Result<Value, String> {
@@ -963,7 +961,7 @@ fn commit_as(ws: &Workspace, dry_run: bool, shown: Option<&str>) -> Result<Value
             }
         }
         let mut report = commit_now(ws, &cfg, dry_run, waiting.notes)?;
-        if report["ok"] == true {
+        if report["ok"] == true && shown.is_none() {
             commit_registered(ws, &cfg, dry_run, &mut report);
         }
         if let Some(left) = waiting.left {
