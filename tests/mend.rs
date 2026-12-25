@@ -165,6 +165,8 @@ fn the_start_at_login_shows_its_commands() {
         assert!(f["steps"][0]["commands"].to_string().contains("schtasks"), "{f}");
         let t = mend::fix_text(&plan, None);
         assert!(t.contains("schtasks") && t.contains("at every login"), "{t}");
+        let t = mend::text(&json!({"items": []}), &plan, None);
+        assert!(!t.contains("schtasks") && t.contains("at every login"), "{t}");
     }
 }
 

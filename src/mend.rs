@@ -257,7 +257,9 @@ pub fn text(doctor: &Value, plan: &Value, lang: Option<&str>) -> String {
     }
     if !fixes.is_empty() {
         out.push(format!("**{}**\n", say("can_fix", fixes.len())));
-        out.extend(fixes.iter().map(|f| line(f, lang)));
+        // (the commands are shown by `--fix`, before the question)
+        let short = |f: &Value| json!({"code": f["code"], "count": f["count"], "names": f["names"], "file": f["file"]});
+        out.extend(fixes.iter().map(|f| line(&short(f), lang)));
         out.push(format!("\n{}\n", say("how_fix", 0)));
     }
     if !person.is_empty() {
