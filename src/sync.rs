@@ -676,7 +676,11 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             }
         }
     }
-    add_plan(ws, &mut report, &head, &up);
+    if let Some(why) = crate::private::holds_push(&root, &cfg, &up, &head)? {
+        warn(&mut report, format!("a push would be refused: {why}"));
+    } else {
+        add_plan(ws, &mut report, &head, &up);
+    }
     Ok(report)
 }
 
@@ -807,6 +811,9 @@ pub fn push(ws: &Workspace, commit: &str, up: &str) -> Result<Value, String> {
     git(&ws.root, &["merge-base", "--is-ancestor", commit, "HEAD"]).map_err(|_| format!("the checked commit {commit} is not on the branch any more"))?;
     if let Some((c, what)) = crate::held::between(&ws.root, up, commit)?.first() {
         return Err(crate::held::advice(c, what));
+    }
+    if let Some(why) = crate::private::holds_push(&ws.root, &*ws.config()?, up, commit)? {
+        return Err(why);
     }
     let n = count(&ws.root, &format!("{up}..{commit}"))?;
     if n == 0 {

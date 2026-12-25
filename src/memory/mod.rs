@@ -77,6 +77,15 @@ pub enum Change {
     },
 }
 
+impl Change {
+    /// The entry it is about.
+    pub fn id(&self) -> &str {
+        match self {
+            Change::Insert(m) | Change::Replace { item: m, .. } => &m.id,
+        }
+    }
+}
+
 pub trait Backend: Send + Sync {
     fn kind(&self) -> &'static str;
     fn location(&self) -> &Path;
@@ -288,6 +297,8 @@ pub struct MemoryService {
     pub allowed_tags: Vec<String>,
     pub max_chars: usize,
     pub utc_offset_hours: i32,
+    /// Owners whose entries stay on this PC ([`crate::private`]).
+    pub private: Vec<String>,
     _presence: Option<Locked>,
 }
 
@@ -318,6 +329,7 @@ impl MemoryService {
             allowed_tags: cfg.allowed_tags.clone(),
             max_chars: cfg.max_chars,
             utc_offset_hours,
+            private: Vec::new(),
             _presence: presence,
         }
     }
@@ -459,7 +471,8 @@ impl MemoryService {
         let text = self.check_text(text)?;
         let old = self.existing(id)?;
         let now = self.now_after(&old);
-        if self.update_mode == "replace" {
+        // (of a private entry no older text is kept as an entry)
+        if self.update_mode == "replace" || crate::private::is_owner(&self.private, &old.owner) {
             let mut item = old.clone();
             item.text = text;
             item.updated = now;

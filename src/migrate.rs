@@ -183,6 +183,9 @@ pub fn import(ws: &Workspace, owner: Option<&str>, file: Option<&str>, dry_run: 
                 return Err("memory store is read-only (memory.read_only = true)".into());
             }
             let changes: Vec<Change> = items.into_iter().map(Change::Insert).collect();
+            if crate::private::is_owner(&svc.private, &oid) {
+                failed.extend(crate::private::rules_in_place(ws, &cfg).map(Value::from));
+            }
             svc.backend.apply(&oid, &changes)?;
         }
     }
@@ -319,6 +322,15 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     });
     if dry_run {
         return Ok(report);
+    }
+    // a new folder of private entries must not be open to git
+    if let Some(root) = workspace_of(&tp).or_else(|| workspace_of(&sp)).filter(|r| r.join("seogo.toml").is_file()) {
+        let cfg = crate::config::Config::load_for(&root, &root.join("seogo.toml"))?;
+        if let Some(fence) = crate::private::Fence::at(&root, &cfg, &tk, &tp) {
+            for owner in result.iter().map(|m| m.owner.as_str()).collect::<std::collections::BTreeSet<_>>() {
+                fence.before_write(owner, result.iter().filter(|m| m.owner == owner).map(|m| m.id.as_str()))?;
+            }
+        }
     }
     crate::txn::fault::run("migrate_read");
     dst.replace_all(&result)?;

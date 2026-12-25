@@ -40,6 +40,7 @@ pub mod persona;
 mod pictures;
 mod places;
 pub mod priority;
+mod private;
 pub mod requests;
 pub mod resolve;
 pub mod resources;

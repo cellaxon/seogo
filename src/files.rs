@@ -137,6 +137,8 @@ pub(crate) struct Open<'a> {
     files: FilesConfig,
     /// `[settings] exclude`: folder names. A root may lie below such a folder.
     names: Vec<String>,
+    /// The folders of private memory: `memory_list` with that owner shows it.
+    memory: Vec<String>,
 }
 
 /// A file that may be read.
@@ -165,7 +167,14 @@ impl<'a> Open<'a> {
                 "read files with your own tools; `[files] roots` in seogo.toml opens folders",
             )
         })?;
-        Ok(Open { ws, unsaved: ws.unsaved(), root: ws.root.clone(), files, names: cfg.settings.exclude.iter().map(|n| fold(n)).collect() })
+        Ok(Open {
+            ws,
+            unsaved: ws.unsaved(),
+            root: ws.root.clone(),
+            files,
+            names: cfg.settings.exclude.iter().map(|n| fold(n)).collect(),
+            memory: crate::private::places(cfg),
+        })
     }
 
     /// Whether the settings open this path (a file or a folder).
@@ -175,7 +184,10 @@ impl<'a> Open<'a> {
             let root = fold(root);
             in_folder(&rel, &root) && !rel[root.len()..].split('/').any(|p| self.names.iter().any(|n| n == p))
         };
-        self.files.roots.iter().any(below) && !self.files.exclude.iter().any(|x| in_folder(&rel, &fold(x))) && !private(&rel)
+        self.files.roots.iter().any(below)
+            && !self.files.exclude.iter().any(|x| in_folder(&rel, &fold(x)))
+            && !private(&rel)
+            && !self.memory.iter().any(|m| crate::private::below(m, &rel))
     }
 
     fn closed(&self, rel: &str) -> Refused {

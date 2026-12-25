@@ -570,14 +570,19 @@ fn ensure_some(ws: &Workspace, dry_run: bool, only: Option<&[String]>) -> Result
     let cfg = ws.config()?;
     let setup = load(&ws.root)?;
     let (ignore, attrs) = blocks(ws, &cfg, setup.as_ref());
+    // without setup.toml .gitignore is managed only for a sqlite memory store
+    // (its database must not be committed) and private memory; else it keeps the init line
+    let managed = setup.is_some() || cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite");
+    let private = crate::private::ignore_lines(&cfg);
+    let ignored = |t: &str| -> Result<String, String> {
+        let t = if managed { crate::gitfiles::with_block(t, &ignore)? } else { t.to_string() };
+        crate::gitfiles::with_private(&t, &private)
+    };
     let want = |f: &str| only.is_none_or(|o| o.iter().any(|x| x == f));
     let wiki = crate::gitfiles::wiki_files(&cfg);
     let mut changed = Vec::new();
-    // without setup.toml .gitignore is managed only for a sqlite memory store
-    // (its database must not be committed); else it keeps the init line
-    if (setup.is_some() || cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite"))
-        && want(".gitignore")
-        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", |t| crate::gitfiles::with_block(t, &ignore), dry_run)?
+    if want(".gitignore")
+        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", ignored, dry_run)?
     {
         changed.push((".gitignore".to_string(), t));
     }

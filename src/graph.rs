@@ -881,7 +881,7 @@ fn apply_extract(fields: &mut Map<String, Value>, field: &str, re: &Regex, all: 
     }
 }
 
-fn record_key(obj: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn record_key(obj: &Map<String, Value>, key: &str) -> Option<String> {
     let k = if key.contains('{') { util::render_template(key, |f| obj.get(f).map(value_str)) } else { obj.get(key).map(value_str).unwrap_or_default() };
     (!k.is_empty()).then_some(k)
 }

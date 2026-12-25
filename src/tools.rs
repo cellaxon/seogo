@@ -822,6 +822,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
         }
         warnings.extend(crate::calllog::phase("check.git_resources", || crate::ingit::problems(&s, ws)));
     }
+    let (wrong, open) = crate::calllog::phase("check.private", || crate::private::problems(&s, ws));
+    errors.extend(wrong);
+    warnings.extend(open);
     if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() || !s.cfg.hooks.on_conflict.is_empty() {
         warnings.push(format!(
             "[hooks] in the workspace config is ignored (a pulled change must not add commands); put hooks in {}",
@@ -920,6 +923,7 @@ pub fn memory_owner_exact(ws: &Workspace, owner: &str) -> Result<(String, Value)
             return Err(e);
         }
     };
+    crate::private::refuse_unkept(&s.cfg, &s.graph.nodes[i])?;
     Ok((s.graph.nodes[i].id.clone(), bundle::target_json(&s.graph.nodes[i])))
 }
 
@@ -1059,7 +1063,7 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
     let svc = memsvc(ws)?;
     let (owner, target) = memory_owner_exact(ws, owner)?;
     let alone = crate::accept::alone(ws);
-    let later = if dry_run { None } else { later(ws, &svc) };
+    let later = if dry_run { None } else { later(ws, &svc, &owner) };
     let _writer = if dry_run || later.is_some() { None } else { Some(crate::accept::writer(ws, alone)?) };
     // idempotent: same owner, date and normalised text; nothing can be added
     // between the look and the write
@@ -1088,6 +1092,7 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
         // nothing is accepted any more: write it now
         return accepted.map_or_else(|| add_memory(ws, m), Ok);
     }
+    let v = fenced(ws, &svc, &owner, v);
     svc.insert(&item)?;
     wrote(ws, [&item]);
     let v = undoable(ws, said_saved(ws, with_sync(&svc, v)), "memory_add", caller, &owner, &[Change::Insert(item.clone())]);
@@ -1099,12 +1104,34 @@ const ROUNDS: usize = 5;
 
 /// Who accepts a memory write now and saves it later, when that is how this
 /// server answers. A store in a protected folder is written as before: the
-/// saver would refuse its files.
-fn later<'a>(ws: &'a Workspace, svc: &crate::memory::MemoryService) -> Option<&'a Arc<crate::saver::Saver>> {
+/// saver would refuse its files. A private entry is never accepted: its text would be
+/// in a log, and in a file of its own when it meets another change.
+fn later<'a>(ws: &'a Workspace, svc: &crate::memory::MemoryService, owner: &str) -> Option<&'a Arc<crate::saver::Saver>> {
+    if crate::private::is_owner(&svc.private, owner) {
+        return None;
+    }
     let cfg = ws.config().ok()?;
     let file = format!("{}/x/x.md", cfg.memory.as_ref()?.path.trim_end_matches('/'));
     let free = || crate::txn::protected(&file, &crate::write::protected_paths(ws, &cfg)).is_none();
     ws.saver().filter(|s| svc.backend.kind() == "markdown" && !svc.read_only && s.accepting() && free())
+}
+
+/// The owner of an entry ("" when there is none: the write says so).
+fn owner_of(svc: &crate::memory::MemoryService, id: &str) -> Result<String, String> {
+    Ok(svc.backend.get(id)?.map(|m| m.owner).unwrap_or_default())
+}
+
+/// Before a private entry is written: the rules of the workspace that keep it out of
+/// git. The answer says when they could not be put in place; the store has its own
+/// check. The caller has the writer lock.
+fn fenced(ws: &Workspace, svc: &crate::memory::MemoryService, owner: &str, mut v: Value) -> Value {
+    if crate::private::is_owner(&svc.private, owner) {
+        v["private"] = json!(true);
+        if let Some(w) = ws.config().ok().and_then(|cfg| crate::private::rules_in_place(ws, &cfg)) {
+            v["private_note"] = json!(w);
+        }
+    }
+    v
 }
 
 /// Have a planned memory write accepted. None: plan it again, or write it now
@@ -1191,7 +1218,7 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
     refuse_secrets(text, &secret_settings(ws))?;
     let svc = memsvc(ws)?;
     let alone = crate::accept::alone(ws);
-    if !dry_run && let Some(s) = later(ws, &svc) {
+    if !dry_run && let Some(s) = later(ws, &svc, &owner_of(&svc, id)?) {
         for _ in 0..ROUNDS {
             let from = s.number();
             let (new, old, changes) = svc.plan_update(id, text)?;
@@ -1206,21 +1233,21 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let (new, old, changes) = svc.plan_update(id, text)?;
-    if !dry_run {
-        svc.backend.apply(&new.owner, &changes)?;
-    }
     if dry_run {
-        return Ok(json!({"dry_run": true, "mode": svc.update_mode, "item": new, "archived": old}));
+        let mode = if changes.len() == 1 { "replace" } else { "append" };
+        return Ok(json!({"dry_run": true, "mode": mode, "item": new, "archived": old}));
     }
+    let v = fenced(ws, &svc, &new.owner, json!({"item": new, "archived": old}));
+    svc.backend.apply(&new.owner, &changes)?;
     wrote(ws, [Some(&new), old.as_ref()].into_iter().flatten());
-    let v = undoable(ws, said_saved(ws, with_sync(&svc, json!({"item": new, "archived": old}))), "memory_update", caller, &new.owner, &changes);
+    let v = undoable(ws, said_saved(ws, with_sync(&svc, v)), "memory_update", caller, &new.owner, &changes);
     Ok(audited(ws, v, caller, "memory_update", &new.owner, &[&new.id, id], &before))
 }
 
 pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     let svc = memsvc(ws)?;
     let alone = crate::accept::alone(ws);
-    if !dry_run && let Some(s) = later(ws, &svc) {
+    if !dry_run && let Some(s) = later(ws, &svc, &owner_of(&svc, id)?) {
         for _ in 0..ROUNDS {
             let from = s.number();
             let (item, change) = svc.plan_forget(id, reason)?;
@@ -1235,14 +1262,13 @@ pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, call
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let (item, change) = svc.plan_forget(id, reason)?;
-    if !dry_run {
-        svc.backend.apply(&item.owner, std::slice::from_ref(&change))?;
-    }
     if dry_run {
         return Ok(json!({"dry_run": true, "would_archive": item}));
     }
+    let v = fenced(ws, &svc, &item.owner, json!({"archived": item}));
+    svc.backend.apply(&item.owner, std::slice::from_ref(&change))?;
     wrote(ws, [&item]);
-    let v = undoable(ws, said_saved(ws, with_sync(&svc, json!({"archived": item}))), "memory_forget", caller, &item.owner, &[change]);
+    let v = undoable(ws, said_saved(ws, with_sync(&svc, v)), "memory_forget", caller, &item.owner, &[change]);
     Ok(audited(ws, v, caller, "memory_forget", &item.owner, &[id], &before))
 }
 
@@ -1306,7 +1332,7 @@ pub(crate) fn memory_undo(
     }
     let caller = Some(o.caller);
     let alone = crate::accept::alone(ws);
-    if let Some(s) = later(ws, &svc) {
+    if let Some(s) = later(ws, &svc, &owner) {
         for _ in 0..ROUNDS {
             let from = s.number();
             let changes = plan()?;
@@ -1322,9 +1348,10 @@ pub(crate) fn memory_undo(
     let items = items(&changes);
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     let before = memory_files_before(ws, &ids);
+    let v = fenced(ws, &svc, &owner, answer(&changes));
     svc.backend.apply(&owner, &changes)?;
     wrote(ws, &items);
-    let v = undoable(ws, said_saved(ws, with_sync(&svc, answer(&changes))), crate::undo::TOOL, caller, &owner, &changes);
+    let v = undoable(ws, said_saved(ws, with_sync(&svc, v)), crate::undo::TOOL, caller, &owner, &changes);
     Ok(audited(ws, v, caller, crate::undo::TOOL, &owner, &ids, &before))
 }
 
