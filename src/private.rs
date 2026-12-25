@@ -326,6 +326,7 @@ pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> (Vec<String>, Vec<String
         warnings.extend(open_places(&ws.root, cfg));
     }
     warnings.extend(still_closed(&ws.root, cfg));
+    warnings.extend(crate::kept::waiting(&ws.root));
     (errors, warnings)
 }
 
@@ -461,7 +462,11 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
     let items = family(&svc.backend.all()?, id);
     let Some(first) = items.first() else {
         if dry_run || !gone(&locks).contains(id) {
-            return Err(format!("memory {id} not found"));
+            // "not found" would be read as "deleted"
+            return Err(match crate::kept::waiting(&ws.root) {
+                Some(w) => format!("memory {id} is not in the folder now, and was not deleted: {w}. Then call again"),
+                None => format!("memory {id} not found"),
+            });
         }
         // a run before this one may not have come to the end
         crate::accept::begin()?;

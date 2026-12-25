@@ -781,7 +781,8 @@ in `seogo.toml`. Where it comes from a file or an event log, seogo writes no mem
 
 git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. So `seogo sync` sets the private
 files aside in `.seogo/local/` before the rebase and puts them back after it. If a sync is ended in the middle, the next sync, write or start of the server does
-that. A plain `git pull` is without this care: it deletes the files, and only git's history has them then.
+that. A plain `git pull` is without this care: it deletes the files, and only git's history has them then. While they
+are set aside, `seogo check` says so, `memory_forget` does not call an entry deleted that is only away, and `seogo export` brings them back first.
 
 ### `[permissions]`
 

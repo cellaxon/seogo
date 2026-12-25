@@ -245,6 +245,11 @@ pub fn export(ws: &Workspace, to: &str, merge: bool, force: bool, dry_run: bool,
     if private_only && private.is_empty() {
         return Err("no owner has memory = \"private\" in seogo.toml".into());
     }
+    crate::kept::recover_now(&ws.root);
+    // a copy that is not whole looks like one that is
+    if private_only && let Some(w) = crate::kept::waiting(&ws.root) {
+        return Err(format!("nothing was exported: {w}"));
+    }
     // after a clone or pull the entries may be in the exported files only
     if m.export_dir().is_some_and(|d| ws.root.join(d).is_dir()) {
         ws.memory()?;

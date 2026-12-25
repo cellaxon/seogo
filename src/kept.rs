@@ -274,6 +274,22 @@ pub(crate) fn recover_now(root: &Path) {
     }
 }
 
+/// For who would miss them: files that are set aside, and when they come back.
+pub(crate) fn waiting(root: &Path) -> Option<String> {
+    if !waits(root) {
+        return None;
+    }
+    // (without a list the copy was not finished, and nothing was taken away)
+    let list: Value = serde_json::from_slice(&std::fs::read(folder(root).join(LIST)).ok()?).unwrap_or_default();
+    let n = list["files"].as_array().map_or_else(|| "some".to_string(), |f| f.len().to_string());
+    let when = if git::rebasing(root) {
+        "git is in the middle of a rebase: finish it (`git rebase --continue`) or take it back (`git rebase --abort`), then run `seogo sync`"
+    } else {
+        "a sync runs or was ended in the middle; the next `seogo sync` or `seogo memory list` puts them back"
+    };
+    Some(format!("{n} file(s) of private memory are set aside in {} and may be missing in the folder: {when}", util::display_path(&folder(root))))
+}
+
 /// Delete the copies of entries that are deleted for good: those that are still there.
 pub(crate) fn forget(root: &Path, ids: &[String]) -> Vec<String> {
     fn walk(d: &Path, ids: &[String], left: &mut Vec<String>) {

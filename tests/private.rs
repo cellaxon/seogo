@@ -825,3 +825,32 @@ fn doctor_on_another_pc_says_how_private_memory_gets_there() {
     add(&fx, OWNER, "Likes tea.");
     assert!(!says(&fx));
 }
+
+/// While a rebase that was ended has private files set aside, nobody is told that
+/// they are not there; an export brings them back first.
+#[test]
+fn files_that_are_set_aside_are_not_passed_over() {
+    let (fx, other, ids) = from_before();
+    made_private(&fx);
+    let want = texts(fx.root());
+    pushes(&other, "notes.md", "x\n");
+    let o = command(&fx).arg("sync").env("SEOGO_TEST_DIE", "sync_rebased@0").output().unwrap();
+    assert!(!o.status.success() && texts(fx.root()).is_empty(), "{o:?}");
+    let warned = || cli(&fx, &["check"])["warnings"].to_string().contains("3 file(s) of private memory are set aside");
+    assert!(warned());
+    let out = fx.dir.path().join("copy");
+    let to = format!("markdown:{}", out.display());
+    let export = || run(&fx, &["export", "--private-only", "--to", &to], "");
+    // git still has it
+    let git_works = fx.root().join(".git/rebase-merge");
+    std::fs::create_dir(&git_works).unwrap();
+    let (code, v, err) = export();
+    assert!(code != 0 && format!("{v}{err}").contains("nothing was exported: 3 file(s)"), "{v} {err}");
+    let (code, v, err) = call(&fx, "memory_forget", &hr(&fx, json!({"id": ids[0], "purge": true, "reason": "a test"})), &[]);
+    assert!(code != 0 && format!("{v}{err}").contains("was not deleted: 3 file(s)"), "{v} {err}");
+    std::fs::remove_dir(&git_works).unwrap();
+    let (code, v, err) = export();
+    assert!(code == 0 && v["target_entries_after"] == 3, "{v} {err}");
+    assert_eq!(texts(fx.root()), want);
+    assert!(!warned());
+}
