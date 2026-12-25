@@ -27,6 +27,7 @@ pub const TOPICS: &[&str] = &[
     "members",
     "rules",
     "memory",
+    "private",
     "personal",
     "photos",
     "keeper",
@@ -86,6 +87,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "members" => members(&*ws.config()?, l),
         "rules" => rules(ws, l)?,
         "memory" if !remembers(&*ws.config()?) => say(l, "memory.none", &[]),
+        "private" => private(ws, l)?,
         "personal" => personal(ws, l)?,
         "interview" => interview(ws, l)?,
         "world" => world(ws, l)?,
@@ -108,7 +110,7 @@ fn with_room(cfg: &Config, topic: &str) -> bool {
     let writes = match topic {
         "person" | "room" | "members" | "rules" | "keeper" | "photos" => cfg.write.enabled,
         "memory" => remembers(cfg),
-        "personal" | "interview" | "world" => cfg.write.enabled || remembers(cfg),
+        "private" | "personal" | "interview" | "world" => cfg.write.enabled || remembers(cfg),
         _ => false,
     };
     writes && (cfg.permissions.require_room || !cfg.permissions.rooms.is_empty())
@@ -344,6 +346,34 @@ fn personal(ws: &Workspace, l: &str) -> Result<String, String> {
     Ok(say(l, "personal", &[("now", &now), ("how", &how), ("memories", &memories), ("texts", &texts.join("\n\n"))]))
 }
 
+/// The private owner people write to, and whether the rule `world` says so already.
+fn private_owner(cfg: &Config, g: &Graph) -> Option<(String, bool)> {
+    let owner = crate::private::owners(cfg).into_iter().find(|o| cfg.memory.iter().flat_map(|m| &m.owner_types).any(|t| g.node(t, o).is_some()))?;
+    let told = rule_type(cfg, &room_cases(cfg), "").0.is_some_and(|t| g.of_type(&t.name).any(|(_, n)| n.docs.iter().any(|d| d.text().contains(&owner))));
+    Some((owner, told))
+}
+
+/// What stays on this PC: where it is written, and the rule for it.
+fn private(ws: &Workspace, l: &str) -> Result<String, String> {
+    const RULE: &str = "world";
+    let s = ws.snapshot()?;
+    let (cfg, g) = (&s.cfg, &s.graph);
+    if !remembers(cfg) {
+        return Ok(say(l, "memory.none", &[]));
+    }
+    let there = private_owner(cfg, g);
+    let owner = there.as_ref().map_or(crate::starter::PRIVATE, |(o, _)| o);
+    let now = say(l, if there.is_some() { "private.there" } else { "private.missing" }, &[("owner", owner), ("record", &crate::starter::private_record(l)?)]);
+    let (ty, how) = rule_type(cfg, &room_cases(cfg), l);
+    let how = match ty {
+        _ if there.as_ref().is_some_and(|(_, told)| *told) => say(l, "private.told", &[]),
+        Some(t) if g.node(&t.name, RULE).is_some() => say(l, "private.rule", &[("name", RULE), ("how", &how)]),
+        _ => say(l, "private.no-rule", &[]),
+    };
+    let text = format!("```markdown\n{}\n```", crate::starter::private_rule(l, owner).trim_end());
+    Ok(say(l, "private", &[("now", &now), ("how", &how), ("text", &text)]))
+}
+
 /// The worlds of the list, for a conversation that suggests one.
 fn samples(l: &str) -> Result<String, String> {
     let line = |(i, w): (usize, crate::starter::Sample)| {
@@ -424,7 +454,12 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     // a list with the question in it gets it asked, whatever stands above the list
     let settled = !facts(&cfg, &s.graph, &["world"]).is_empty();
     let question = say(l, &if settled { "interview.world-settled".to_string() } else { format!("interview.world{kind}") }, &[]);
-    let questions = say(l, &format!("interview.questions{kind}"), &[("world", &question)]);
+    let private = match private_owner(&cfg, &s.graph) {
+        Some((_, false)) => format!("\n{}", say(l, "interview.private", &[])),
+        Some((_, true)) => format!("\n{}", say(l, "interview.private-settled", &[])),
+        None => String::new(),
+    };
+    let questions = say(l, &format!("interview.questions{kind}"), &[("world", &question), ("private", &private)]);
     // an offer at the end for those who have pictures, not one more question
     let pictures = if cfg.write.enabled && person_type(&cfg).is_some() {
         let any = std::fs::read_dir(ws.root.join("photos")).is_ok_and(|mut d| d.next().is_some());

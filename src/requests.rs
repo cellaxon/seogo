@@ -369,6 +369,38 @@ fn lock(path: &Path) -> Result<txn::Locked, String> {
     }
 }
 
+/// These memory entries were deleted for good. An answer with one of them says only
+/// that from now on; the number stays, or a client that sends it again would have the
+/// entry added again. Gives the files that could not be changed.
+pub(crate) fn forget(root: &Path, ids: &[String]) -> Vec<String> {
+    let Ok(dir) = folder(root) else { return Vec::new() };
+    // the request that deletes them is still being answered
+    let own = current().map(|(id, _)| file_name(&id));
+    let mut left = Vec::new();
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".jsonl") || own.as_ref() == Some(&name) {
+            continue;
+        }
+        let path = e.path();
+        let change = || -> Result<(), String> {
+            let mut f = lock(&path)?;
+            let mut text = String::new();
+            f.read_to_string(&mut text).map_err(|e| e.to_string())?;
+            if !ids.iter().any(|i| text.contains(i.as_str())) {
+                return Ok(());
+            }
+            let first = text.lines().next().unwrap_or_default();
+            let answer = json!({"answer": json!({"ok": true, "purged": true, "note": "this request was carried out; what it wrote was deleted for good since"}).to_string()});
+            clear(&mut f).and_then(|()| f.write_all(format!("{first}\n{answer}\n").as_bytes())).and_then(|()| f.sync_data()).map_err(|e| e.to_string())
+        };
+        if change().is_err() {
+            left.push(util::display_path(&path));
+        }
+    }
+    left
+}
+
 /// Delete old numbers, at most once a day.
 fn prune(dir: &Path, keep: Duration) {
     let age = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());

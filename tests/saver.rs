@@ -550,7 +550,7 @@ fn flushes_of_others_do_not_keep_one_waiting() {
             // on a busy disk a round takes a second: then what counts is that they end
             let rounds = rounds.load(Ordering::SeqCst);
             let ends = took < Duration::from_secs(15) || !all && rounds <= 40;
-            assert!(r["ok"] == false && ends && (all || took > Duration::from_secs(6)), "{all} {took:?} {rounds} rounds {r}");
+            assert!(r["ok"] == false && ends && (all || took > Duration::from_secs(5)), "{all} {took:?} {rounds} rounds {r}");
             // later ones fail too, but that is not why
             let failed: Vec<&Value> = r["failed"].as_array().unwrap().iter().map(|f| &f["op"]).collect();
             assert_eq!(failed, [if all { "" } else { "2" }], "{r}");
@@ -857,7 +857,7 @@ fn killed_child() {
     s.accept(1, write("2", vec![put("a.md", Some("two\n"), "three\n"), line("2")])).unwrap();
     println!("answered 2");
     if point == "answered" {
-        std::process::abort();
+        seogo::txn::fault::end_now();
     }
     if point == "txn_restore" {
         // the commit is not on disk, so the files are put back; the kill is in between

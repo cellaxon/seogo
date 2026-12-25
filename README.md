@@ -182,8 +182,8 @@ may not have the tools.) It worked when the answer begins with a name label:
 
 > **🐱 [Librarian] Seorangi**: Hi. I'm Seorangi, the librarian cat of this room. It's pretty empty in here. Mind if I ask a few things?
 
-Say yes. At most six questions follow, one at a time: what this place is for, what world its people live in, who you
-are, who else is there. You can skip any of them, or say "you decide". You see a summary first, and nothing is written before your yes.
+Say yes. At most seven questions follow, one at a time: what this place is for, what world its people live in, who you
+are, who else is there, what should stay on this PC. You can skip any of them, or say "you decide". You see a summary first, and nothing is written before your yes.
 
 | If something is wrong | Look at |
 |---|---|
@@ -224,6 +224,8 @@ More: [seogo with Orca](docs/clients/orca.md) (daily commit, disconnecting, by h
   lossless migration in both directions. A SQLite store travels through git too: `seogo commit`
   and `seogo sync` export it as entry files, and a clone rebuilds the database from them. The first commit
   puts every entry into git; ignore the export folder in `.gitignore` to keep memory out.
+- **Private memory** — what you say about health, money or family can stay on this PC: never in a commit, a push, a search or
+  an export, and deleted for good when you ask. It is not encrypted. [How](docs/config.md#private-memory).
 - **Pictures of your people** — one portrait each, references for new pictures, and all other photos with a
   scene and a description. Ask your agent to sort the pictures; it goes one question at a time and goes on where you
   stopped. seogo keeps the list, finds photos by person or scene, and picks one at random. Your files are not moved or deleted.
@@ -246,9 +248,9 @@ seogo [--workspace DIR] [--config FILE] <command>
   serve [--http|--stdio] [--port N] [--direct]   status   token [--room NAME]   check
   bundle [name] [target] [--room R] [--format markdown|json] [--direct] [--size]
   get <id>   search <text>   aliases
-  import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
+  import [--dry-run]   export --to <b:path> [--private-only]   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
   memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
-  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]
+  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run] [--private yes|no]
   update [--to VERSION | --from DIR | --back] [--plan <code>]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```

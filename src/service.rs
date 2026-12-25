@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// How long a server waits for the lock of one that has ended.
+pub(crate) const LET_GO: Duration = Duration::from_secs(30);
+
 fn paths(root: &Path) -> (PathBuf, PathBuf) {
     let (dir, key) = (crate::server::state_dir(), crate::server::instance_key(root));
     (dir.join(format!("{key}.start.lock")), dir.join(format!("{key}.start.json")))
@@ -30,6 +33,11 @@ pub struct Seen {
 }
 
 impl Seen {
+    /// Whether there is a process with the number it wrote down.
+    fn process_runs(&self) -> bool {
+        self.says["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).is_some_and(crate::update::servers::alive)
+    }
+
     fn text(&self, field: &str) -> &str {
         self.says[field].as_str().unwrap_or("?")
     }
@@ -82,7 +90,27 @@ impl Attempt {
     pub fn begin(root: &Path) -> Result<Attempt, String> {
         let (lock, file) = paths(root);
         // a command that looks holds the lock for a moment
-        let lock = match crate::txn::lock_file(&lock, Duration::from_millis(500)) {
+        let mut got = crate::txn::lock_file(&lock, Duration::from_millis(500));
+        // the server that wrote its number there has ended: on a busy PC the lock goes
+        // a little later, or a command that looks has it for longer
+        let until = Instant::now() + LET_GO;
+        let left = || seen(root).is_some_and(|s| s.alive && !s.process_runs());
+        while got.is_err() && Instant::now() < until && left() {
+            got = crate::txn::lock_file(&lock, Duration::from_millis(500));
+        }
+        if let Err(e) = &got
+            && left()
+        {
+            // nobody else writes there any more: who waits for this server reads why
+            let mut a =
+                Attempt { file, says: json!({"pid": std::process::id(), "version": crate::util::version(), "started": util::now_rfc3339()}), _lock: None };
+            let why = format!("the server before has ended, and its lock is still held: {e}");
+            a.says["state"] = json!("failed");
+            a.says["error"] = json!(why);
+            let _ = util::replace_file(&a.file, a.says.to_string().as_bytes());
+            return Err(why);
+        }
+        let lock = match got {
             Ok(l) => Some(l),
             Err(_) if seen(root).is_some_and(|s| s.alive) => return Err(crate::server::already_running(root)),
             Err(e) => {

@@ -224,7 +224,9 @@ impl Workspace {
         memory::guard_location(&path, &cfg.settings.protected_paths)?;
         // every setting the service is built from: a changed tag list, limit
         // or time zone must not keep serving the old rules
-        let key = format!("{}|{m:?}|{}", path.display(), cfg.settings.utc_offset_hours);
+        let private = crate::private::owners(&cfg);
+        let fence = crate::private::Fence::of(&self.root, &cfg);
+        let key = format!("{}|{m:?}|{}|{private:?}", path.display(), cfg.settings.utc_offset_hours);
         let mut slot = self.memory.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((k, svc)) = slot.as_ref()
             && *k == key
@@ -238,7 +240,7 @@ impl Workspace {
             eprintln!("seogo: memory sync: {e}");
         }
         let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].clone());
-        let svc = if m.backend == "sqlite" {
+        let mut svc = if m.backend == "sqlite" {
             // servers: the presence lock first (a migration must not run
             // meanwhile), and a copy in memory, written to the file when idle
             let presence = self.hold_memory.then(|| memory::hold_presence(&m.backend, &path)).transpose()?;
@@ -251,13 +253,14 @@ impl Workspace {
                 memory::open(&m.backend, &path)?
             };
             // git carries a copy of the entries as files (`seogo commit`)
-            let backend = memory::export::Exported::open(backend, &path, owner_type, fresh)?;
+            let backend = memory::export::Exported::fenced(backend, &path, owner_type, fresh, fence)?;
             MemoryService::with_presence(Box::new(backend), m, cfg.settings.utc_offset_hours, presence)
         } else {
             memory::parse_spec(&format!("{}:{}", m.backend, path.display()))?;
             let store = memory::markdown::MarkdownStore::open_typed(&path, &m.active_heading, &m.archived_heading, owner_type)?;
-            MemoryService::new(Box::new(store.over(&self.root, self.waiting.clone())), m, cfg.settings.utc_offset_hours, self.hold_memory)?
+            MemoryService::new(Box::new(store.over(&self.root, self.waiting.clone(), fence)), m, cfg.settings.utc_offset_hours, self.hold_memory)?
         };
+        svc.private = private;
         let svc = Arc::new(svc);
         *slot = Some((key, svc.clone()));
         Ok(Some(svc))

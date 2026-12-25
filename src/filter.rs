@@ -28,6 +28,16 @@ pub enum Filter {
 }
 
 impl Filter {
+    /// Whether it asks for this value of the field by name.
+    pub fn names(&self, field: &str, value: &str) -> bool {
+        match self {
+            Filter::All(l) | Filter::Any(l) => l.iter().any(|f| f.names(field, value)),
+            Filter::Eq(k, v) => k == field && value_str(v) == value,
+            Filter::In(k, l) => k == field && l.iter().any(|v| value_str(v) == value),
+            _ => false,
+        }
+    }
+
     pub fn parse(v: Option<&Value>) -> Result<Filter, String> {
         match v {
             None | Some(Value::Null) => Ok(Filter::True),

@@ -860,6 +860,7 @@ fn member_texts(cfg: &Config, g: &Graph, case: &CaseDef, req: &Request, docs: &[
         body.block(Part::Layout, "", None, &s);
     }
     let mem_type = cfg.memory.as_ref().map(|m| (m.node_type.clone(), m.owner_relation.clone()));
+    let private = crate::private::owners(cfg);
     for &i in chosen {
         let n = &g.nodes[i];
         body.block(Part::Layout, "", Some(i), &n.render_maps(&case.item_heading, &cfg.maps));
@@ -890,7 +891,15 @@ fn member_texts(cfg: &Config, g: &Graph, case: &CaseDef, req: &Request, docs: &[
         {
             let mut mems: Vec<&Node> =
                 g.follow(i, &format!("<-{rel}")).into_iter().map(|m| &g.nodes[m]).filter(|m| &m.ty == mt && m.get_str("status") == "active").collect();
-            if !mems.is_empty() {
+            // shown only to who asked for that owner
+            if !mems.is_empty() && crate::private::is_owner(&private, &n.id) && n.id != req.target {
+                body.block(
+                    Part::Memories,
+                    "",
+                    Some(i),
+                    &format!("## memories\nprivate, not shown here; memory_list with id={} reads them", serde_json::Value::from(n.id.as_str())),
+                );
+            } else if !mems.is_empty() {
                 mems.sort_by_key(|m| (m.get_str("date"), m.get_str("created"), m.id.clone()));
                 let mut s = String::from("## memories");
                 s.push_str(&choose_memories(case, req, n, &mut mems));

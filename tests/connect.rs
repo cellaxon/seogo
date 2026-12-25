@@ -290,6 +290,31 @@ fn a_section_is_replaced_only_when_nobody_edited_it() {
     assert_eq!(fx.read("Helper"), edited);
 }
 
+/// What an earlier seogo wrote is replaced when nobody changed it, and an edited one
+/// is shown with what is new.
+#[test]
+fn a_section_of_an_earlier_seogo_gets_the_new_text() {
+    let fx = Fx::connected("Helper");
+    let now = fx.read("Helper");
+    let doc = seogo::agents::Doc::parse(&now).unwrap();
+    let s = doc.sections().next().unwrap();
+    let line = s.body.lines().find(|l| l.contains("MEMORY.md")).unwrap();
+    let old = s.body.replace(&format!("{line}\n"), "");
+    let sha = seogo::agents::sha(&old);
+    let earlier = now.replace(&s.body, &old).replace(&format!("v={} sha={}", s.v, s.sha.as_ref().unwrap()), &format!("v=1 sha={sha}"));
+    assert!(earlier.contains("v=1 sha=") && !earlier.contains("MEMORY.md"));
+    let edited = earlier.replace("**Room:**", "**My rooms:**");
+    fx.write("Helper", &edited);
+    let v = fx.setup(Go::Apply, &Ask::default()).unwrap();
+    let step = fx.step(&v, "SOUL.md");
+    assert!(status(&step) == "manual" && step["diff"].as_str().unwrap().contains("MEMORY.md"), "{v}");
+    assert_eq!(fx.read("Helper"), edited);
+    fx.write("Helper", &earlier);
+    let v = fx.setup(Go::Apply, &Ask::default()).unwrap();
+    assert_eq!(status(&fx.step(&v, "SOUL.md")), "done", "{v}");
+    assert_eq!(fx.read("Helper"), now);
+}
+
 /// A bot with instructions of its own about this, and one of another folder.
 #[test]
 fn other_instructions_are_left_alone() {

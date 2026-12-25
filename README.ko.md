@@ -182,8 +182,8 @@ systemd가 답하지 않는다고 나오면 `my-team`에서 터미널을 하나 
 
 > **🐱 [사서] 서랑이**: 안녕. 여기 아직 텅 비었는데, 몇 가지만 물어봐도 될까?
 
-좋다고 하세요. 이곳을 무엇에 쓸지, 인물들이 어떤 세계에 사는지, 당신은 누구인지, 또 누가 있으면 좋을지를 한 번에
-하나씩, 많아야 여섯 가지 묻습니다. 건너뛰어도 되고 "알아서 해 줘"라고 해도 됩니다. 먼저 요약을 보여 주고, 좋다고 한
+좋다고 하세요. 이곳을 무엇에 쓸지, 인물들이 어떤 세계에 사는지, 당신은 누구인지, 또 누가 있으면 좋을지, 이 PC에만
+둘 것이 있는지를 한 번에 하나씩, 많아야 일곱 가지 묻습니다. 건너뛰어도 되고 "알아서 해 줘"라고 해도 됩니다. 먼저 요약을 보여 주고, 좋다고 한
 뒤에만 적습니다.
 
 | 안 되면 | 볼 것 |
@@ -225,6 +225,8 @@ systemd가 답하지 않는다고 나오면 `my-team`에서 터미널을 하나 
   양방향으로 손실 없이 옮길 수 있습니다. SQLite를 골라도 기억은 git으로 옮겨집니다. `seogo commit`과
   `seogo sync`가 항목별 파일로 내보내 함께 커밋하고, 새로 clone한 폴더는 그 파일로 DB를 다시 만듭니다.
   첫 커밋 때 모든 기억이 git에 들어갑니다. 넣지 않으려면 내보내기 폴더를 `.gitignore`에 적으세요.
+- **이 PC에만 두는 기억** — 건강, 돈, 가족 이야기는 이 PC에만 둘 수 있습니다. 커밋, 푸시, 검색, 내보내기에 들어가지
+  않고, 원하면 아주 지웁니다. 암호화하지는 않습니다. [방법](docs/config.md#private-memory).
 - **인물 사진** — 사람마다 대표 사진 하나, 새 그림을 만들 때 보는 레퍼런스, 장면과 설명을 적은
   추가 사진. 에이전트에게 사진을 정리해 달라고 하면 한 번에 하나씩 묻고, 멈춘 곳부터 이어 갑니다. 목록은 seogo가
   관리하고, 사람이나 장면으로 찾거나 무작위로 한 장을 고릅니다. 원래 파일은 옮기거나 지우지 않습니다.
@@ -247,9 +249,9 @@ seogo [--workspace DIR] [--config FILE] <command>
   serve [--http|--stdio] [--port N] [--direct]   status   token [--room NAME]   check
   bundle [name] [target] [--room R] [--format markdown|json] [--direct] [--size]
   get <id>   search <text>   aliases
-  import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
+  import [--dry-run]   export --to <b:path> [--private-only]   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
   memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
-  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]
+  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run] [--private yes|no]
   update [--to VERSION | --from DIR | --back] [--plan <code>]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```

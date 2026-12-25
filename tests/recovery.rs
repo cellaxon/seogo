@@ -615,7 +615,8 @@ fn local_state_folders_must_not_be_links() {
     remove_dir_link(&made);
     assert!(sink.is_dir(), "only the link was removed");
     // `.seogo/local` itself
-    std::fs::remove_dir(root.join(".seogo").join("local")).unwrap();
+    // (it has a `.gitignore`)
+    std::fs::remove_dir_all(root.join(".seogo").join("local")).unwrap();
     assert!(dir_link(&sink, &root.join(".seogo").join("local")));
     assert!(txn::local_folder(&root, &[], true).unwrap_err().contains("is a link"));
     assert!(txn::write_lock(&root).is_err());

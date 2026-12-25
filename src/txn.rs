@@ -1005,7 +1005,8 @@ pub fn check_local_chain(root: &Path) -> Result<(), String> {
 /// `local` and each of `sub`) must be a real folder, not a link or a
 /// junction, so per-PC state (journals, locks, approvals, setup and
 /// schedule state) is never read from or written to a place outside the
-/// workspace. With `create`, missing folders are made (and checked again);
+/// workspace. `local` has a `.gitignore` of its own: some of what is there is
+/// private, and the one of the workspace may be without the rule. With `create`, missing folders are made (and checked again);
 /// without it a missing folder ends the check and its path is returned.
 pub fn local_folder(root: &Path, sub: &[&str], create: bool) -> Result<PathBuf, String> {
     let mut cur = root.to_path_buf();
@@ -1032,6 +1033,13 @@ pub fn local_folder(root: &Path, sub: &[&str], create: bool) -> Result<PathBuf, 
                     break;
                 }
                 Err(e) => return Err(format!("{}: {e}", util::display_path(&cur))),
+            }
+        }
+        if create && *seg == "local" {
+            let file = cur.join(".gitignore");
+            if std::fs::symlink_metadata(&file).is_err() {
+                // (without it the rule of the workspace is still there)
+                let _ = std::fs::write(&file, "*\n");
             }
         }
     }
@@ -1064,6 +1072,18 @@ pub mod fault {
     /// End the process, as a kill does, when any thread reaches the named step.
     pub fn die_at(point: &str) {
         *DIES.lock().unwrap() = Some(point.into());
+    }
+    /// End this process as a kill does. On Windows `abort` is no such end: the
+    /// error reporting of the system may hold the process, with its locks, for as
+    /// long as it looks at it.
+    pub fn end_now() -> ! {
+        #[cfg(windows)]
+        // SAFETY: plain Win32 calls with a pseudo handle
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            TerminateProcess(GetCurrentProcess(), 3);
+        }
+        std::process::abort()
     }
     /// [`die_at`] for a seogo program: `SEOGO_TEST_DIE` is `<step>@<milliseconds>`;
     /// it dies at the first such step after that time.
@@ -1128,7 +1148,7 @@ pub mod fault {
     }
     pub(crate) fn run(point: &str) {
         if dies_at(point) {
-            std::process::abort();
+            end_now();
         }
         let hook = HOOKS.with(|h| {
             let mut v = h.borrow_mut();
@@ -1515,8 +1535,17 @@ pub(crate) fn not_undone(root: &Path) -> Vec<String> {
 pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     // a server starts also while another process stays the writer
     check_local_chain(root)?;
-    if !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e))) {
-        return Ok(Vec::new());
+    let nothing = || !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e)));
+    if nothing() {
+        if !crate::kept::waits(root) {
+            return Ok(Vec::new());
+        }
+        // a sync that still runs puts its files back itself, and after one that was
+        // ended every read of private entries tries again: a server does not wait
+        return match writer::hold(root, std::time::Duration::ZERO) {
+            Ok(_lock) => recover_locked(root, audit_log, protected),
+            Err(_) => Ok(Vec::new()),
+        };
     }
     // also while answered writes wait: they start from what was there before
     let _lock = writer::hold(root, command_wait())?;
@@ -1531,6 +1560,12 @@ fn is_mark(e: &std::fs::DirEntry) -> bool {
 pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     check_local_chain(root)?;
+    match crate::kept::recover(root) {
+        Ok(0) => {}
+        Ok(n) => out.push(format!("a sync that was ended: {n} file(s) that are not in git are back in the folder")),
+        // no reason to stop a write: they are safe where they are
+        Err(e) => out.push(format!("a sync that was ended: files that are not in git could not be put back yet ({e})")),
+    }
     let txns = txn_root(root);
     let rd = match std::fs::read_dir(&txns) {
         Ok(rd) => rd,

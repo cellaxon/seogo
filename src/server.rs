@@ -138,7 +138,7 @@ pub struct Empty {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideReq {
-    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, personal, photos (pictures of people), keeper, care, nightly or other-pc; none: what is there and what to do next.
+    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, private, personal, photos (pictures of people), keeper, care, nightly or other-pc; none: what is there and what to do next.
     pub topic: Option<String>,
     /// Language the user speaks (en, ko).
     pub lang: Option<String>,
@@ -317,6 +317,10 @@ write_req! {
         /// Memory id.
         pub id: String,
         pub reason: String,
+        /// Delete it for good, with its older texts and the copies seogo made.
+        /// Only for the memory of a private owner; the reason is not kept.
+        #[serde(default)]
+        pub purge: bool,
     }
 }
 
@@ -1465,11 +1469,18 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Archive (never delete) a memory entry with a reason.",
-        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+        description = "Archive a memory entry with a reason. purge=true deletes one of a private owner for good (asks first).",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     fn memory_forget(&self, Parameters(r): Parameters<MemoryForgetReq>) -> Result<String, String> {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
+        if r.purge {
+            let v = tools::memory_purge(&self.ws, &r.id, r.dry_run, r.confirm.as_deref(), Some(&c)).map_err(fail)?;
+            if v["owner"].is_string() {
+                self.changed(&c, "memory_forget", &json!([v["owner"]]), &v);
+            }
+            return ok(v);
+        }
         let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run, Some(&c)).map_err(fail)?;
         if !r.dry_run {
             self.changed(&c, "memory_forget", &json!([v["archived"]["owner"]]), &v);
@@ -2348,6 +2359,15 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
 fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut crate::service::Attempt>) -> Result<(), String> {
     #[cfg(feature = "fault-injection")]
     if attempt.is_some() {
+        // a test that is ended in the middle leaves no server behind
+        if let Some(test) = crate::txn::fault::number("SEOGO_TEST_ENDS_WITH").and_then(|p| u32::try_from(p).ok()) {
+            std::thread::spawn(move || {
+                while crate::update::servers::alive(test) {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                std::process::exit(1);
+            });
+        }
         let told = crate::txn::fault::program();
         std::thread::sleep(std::time::Duration::from_millis(told["slow_start_ms"].as_u64().unwrap_or(0)));
         let not_here = told["fails_in"].as_str().is_some_and(|f| ws.root.file_name().is_some_and(|n| n == f));
@@ -2432,8 +2452,15 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
     }
     let (lock_path, info_path) = instance_paths(&ws);
     std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
-    // a command that looks whether a server runs holds the lock for a moment
-    let Ok(lock) = crate::txn::lock_file(&lock_path, std::time::Duration::from_millis(500)) else {
+    // a command that looks whether a server runs holds the lock for a moment, and
+    // one that has ended may still have it on a busy PC
+    let before = std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let before = before.and_then(|v| u32::try_from(v["pid"].as_u64()?).ok());
+    let wait = match before {
+        Some(p) if !crate::update::servers::alive(p) => crate::service::LET_GO,
+        _ => std::time::Duration::from_millis(500),
+    };
+    let Ok(lock) = crate::txn::lock_file(&lock_path, wait) else {
         return Err(already_running(&ws.root));
     };
     let token = load_or_create_token(&cfg.server.token_file)?;
@@ -2824,6 +2851,7 @@ pub struct InitOptions {
     pub world_facts: Option<String>,
     pub user: Option<String>,
     pub call: Option<String>,
+    pub private: Option<String>,
     pub rooms: Option<String>,
     pub confirm: Option<String>,
     pub memory: Option<String>,
@@ -2941,8 +2969,8 @@ struct Questions<'a> {
 impl InitOptions {
     /// Whether something was said about a new workspace.
     pub fn given(&self) -> bool {
-        let InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port } = self;
-        [preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port].iter().any(|o| o.is_some())
+        let InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, private, rooms, confirm, memory, port } = self;
+        [preset, starter, lang, access, personal, world, world_name, world_facts, user, call, private, rooms, confirm, memory, port].iter().any(|o| o.is_some())
     }
 }
 
@@ -3031,6 +3059,14 @@ pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output
         }
     };
     said.iter().for_each(|l| q.say(l));
+    // the rules for the database and for private memory have to be there before
+    // somebody adds the whole folder to git
+    let rules = || crate::setup::ensure_blocks_in(&Workspace::open(dir, None)?, &[".gitignore".into()]);
+    if cfg.memory.is_some()
+        && let Err(e) = rules()
+    {
+        q.say(&format!(".gitignore has no rules for the memory store yet: {e}"));
+    }
     if let Some(s) = &answers.starter {
         remember_world(dir, s).iter().for_each(|l| q.say(l));
     }
@@ -3067,6 +3103,12 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
         }
         None if world_options(o) => {
             return Err("--world, --world-name, --world-facts, --user and --call go with a first person, and here nobody is put in".into());
+        }
+        None if o.private.is_some() => {
+            return Err(
+                "--private writes a rule for the first person and all who come after, and here nobody is put in; `seogo guide private` says how to set it up"
+                    .into(),
+            );
         }
         None => {}
     }
@@ -3133,7 +3175,7 @@ fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option
 /// wants that. With an option for any of it nothing is asked: what the options
 /// do not say stays open.
 fn init_rest(s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), String> {
-    let given = o.personal.is_some() || world_options(o);
+    let given = o.personal.is_some() || o.private.is_some() || world_options(o);
     let ask = !given
         && (!s.writes || {
             q.say(&s.later());
@@ -3142,12 +3184,21 @@ fn init_rest(s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), 
     s.world = init_world(s, o, q, ask)?;
     let personal = if ask { None } else { o.personal.clone().or_else(|| Some("unknown".into())) };
     s.personal = init_personal(s, &personal, q)?;
+    let personal = o.personal.is_some() || (ask && !q.ended);
+    if !s.remembers && o.private.as_deref().is_some_and(|v| v.trim().to_lowercase().starts_with('y')) {
+        return Err("--private yes needs access memory or full: nothing can be written down here".into());
+    }
+    if s.remembers && (ask || o.private.is_some()) {
+        // never when nobody answered
+        s.private = q.yes(&o.private, s.private_question(), "yes")? && !(q.ended && o.private.is_none());
+    }
     // only what there is an answer to: what was skipped may be asked again
     let some = |texts: [&String; 2]| texts.iter().any(|t| !t.trim().is_empty());
     s.settled = [
         o.world.is_some() || some([&s.world.kind, &s.world.name]),
         o.user.is_some() || o.call.is_some() || some([&s.world.user, &s.world.call]),
-        o.personal.is_some() || (ask && !q.ended),
+        personal,
+        o.private.is_some() || (ask && !q.ended),
     ];
     Ok(())
 }

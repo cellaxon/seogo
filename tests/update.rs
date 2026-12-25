@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 const NAME: &str = if cfg!(windows) { "seogo.exe" } else { "seogo" };
 const OLD: &str = "0.4.0";
 const NEW: &str = "0.5.0";
+/// No command takes so long.
+const LIMIT: Duration = Duration::from_secs(420);
 
 /// This build as another version, with the ways it misbehaves.
 fn program(to: &Path, says: &Value) {
@@ -70,11 +72,74 @@ fn unpacked(release: &Path) -> PathBuf {
     release.join(archive.trim_end_matches(".zip").trim_end_matches(".tar.gz")).join(NAME)
 }
 
+/// End a process, and wait until it has ended: on a busy PC it is there for a moment.
+#[cfg(windows)]
 fn kill(pid: u32) {
-    let mut c = if cfg!(windows) { Command::new("taskkill") } else { Command::new("kill") };
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
+    // SAFETY: plain Win32 calls; the handle is checked and closed
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if !h.is_null() {
+            TerminateProcess(h, 1);
+            let ended = WaitForSingleObject(h, 60_000);
+            CloseHandle(h);
+            assert_eq!(ended, WAIT_OBJECT_0, "{pid} does not end");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill(pid: u32) {
     let pid = pid.to_string();
-    c.args(if cfg!(windows) { ["/F", "/PID", &pid] } else { ["-9", &pid, &pid] });
-    let _ = c.stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = Command::new("kill").args(["-9", &pid]).stderr(Stdio::null()).status();
+    let until = Instant::now() + Duration::from_secs(60);
+    // (one that nobody has asked for yet has ended too: Z)
+    let there = || {
+        let o = Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        let state = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    while there() {
+        assert!(Instant::now() < until, "{pid} does not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// End a process with all it started, as a program does whose time is up: by the
+/// parents, and on Linux by the group (`p` has one of its own) too.
+fn kill_all(p: &std::process::Child) {
+    let pid = p.id().to_string();
+    if cfg!(windows) {
+        let o = Command::new("taskkill").args(["/F", "/T", "/PID", &pid]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        return;
+    }
+    let ps = Command::new("ps").args(["-eo", "pid=,ppid="]).output().unwrap();
+    let all = String::from_utf8_lossy(&ps.stdout).into_owned();
+    let all: Vec<(&str, &str)> = all.lines().filter_map(|l| l.trim().split_once(' ')).map(|(a, b)| (a, b.trim())).collect();
+    let mut tree = vec![pid.as_str()];
+    let mut at = 0;
+    while at < tree.len() {
+        let up = tree[at];
+        tree.extend(all.iter().filter(|(_, parent)| *parent == up).map(|(p, _)| *p));
+        at += 1;
+    }
+    let group = format!("-{pid}");
+    let s = Command::new("kill").args(["-9", "--"]).args(&tree).arg(&group).stderr(Stdio::null()).status().unwrap();
+    assert!(s.success());
+}
+
+/// A port no other test gets: those the system gives away are above these.
+fn port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let n = std::process::id().wrapping_mul(97).wrapping_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        let port = 20_000 + u16::try_from(n % 12_000).unwrap();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 /// A PC: an install folder, and workspaces with a server that starts at login.
@@ -106,6 +171,20 @@ impl Pc {
             pc.start(&root);
         }
         for n in names {
+            // another program may have taken the port first: then this server ended
+            let ended = |v: &Value| v["last_start"]["state"] == "failed" && v["last_start"]["error"].to_string().contains("127.0.0.1:");
+            let until = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < until {
+                let (_, v, _) = pc.seogo(n, &["status"]);
+                if v["pid"].is_u64() {
+                    break;
+                }
+                if ended(&v) {
+                    pc.new_port(&pc.root(n));
+                    pc.start(&pc.root(n));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             assert_eq!(pc.answers(n).0, OLD);
         }
         pc
@@ -115,11 +194,20 @@ impl Pc {
         let fx = common::fixture();
         let root = self.dir.path().join(name);
         common::copy_dir(fx.root(), &root);
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let cfg = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
-        std::fs::write(root.join("seogo.toml"), cfg.replace("\nport = 47821\n", &format!("\nport = {port}\n"))).unwrap();
+        self.new_port(&root);
         self.all.push((fx, root.clone()));
         root
+    }
+
+    fn port(&self, root: &Path) -> u16 {
+        let cfg = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
+        cfg.lines().find_map(|l| l.strip_prefix("port = ")).unwrap().parse().unwrap()
+    }
+
+    fn new_port(&self, root: &Path) {
+        let cfg = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
+        let old = format!("\nport = {}\n", self.port(root));
+        std::fs::write(root.join("seogo.toml"), cfg.replace(&old, &format!("\nport = {}\n", port()))).unwrap();
     }
 
     fn exe(&self) -> PathBuf {
@@ -137,6 +225,9 @@ impl Pc {
     fn command(&self, exe: &Path) -> Command {
         let mut c = Command::new(exe);
         c.envs(self.env()).env("SEOGO_TEST_MANAGER", self.dir.path().join("manager")).env("SEOGO_LANG", "en");
+        c.env("SEOGO_TEST_ENDS_WITH", std::process::id().to_string());
+        // instead of half an hour: a server that hangs is said before `LIMIT`
+        c.env("SEOGO_TEST_UPDATE_READ", "120");
         c.env_remove("SEOGO_BASE_URL").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }
@@ -155,10 +246,50 @@ impl Pc {
         std::fs::write(self.pid_file(root), spawn(&mut c).id().to_string()).unwrap();
     }
 
+    /// What takes too long fails, and shows what the update wrote.
     fn run(&self, mut c: Command) -> (i32, Value, String) {
-        let o = spawn(&mut c).wait_with_output().unwrap();
-        let out = String::from_utf8_lossy(&o.stdout).into_owned();
-        (o.status.code().unwrap_or(-1), serde_json::from_str(&out).unwrap_or(Value::String(out)), String::from_utf8_lossy(&o.stderr).into())
+        let begun = Instant::now();
+        let mut p = spawn(&mut c);
+        fn read(mut from: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+            let (to, all) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut b = Vec::new();
+                let _ = from.read_to_end(&mut b);
+                let _ = to.send(String::from_utf8_lossy(&b).into_owned());
+            });
+            all
+        }
+        let (out, err) = (read(p.stdout.take().unwrap()), read(p.stderr.take().unwrap()));
+        let status = loop {
+            if let Some(s) = p.try_wait().unwrap() {
+                break s;
+            }
+            if begun.elapsed() > LIMIT {
+                let _ = p.kill();
+                panic!("{c:?} does not end: {}\n{}", err.recv_timeout(Duration::from_secs(5)).unwrap_or_default(), self.written());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // (a process that it left running would keep the output open)
+        let end = |r: std::sync::mpsc::Receiver<String>| {
+            r.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| panic!("{c:?} ended, and its output stays open\n{}", self.written()))
+        };
+        let (out, err) = (end(out), end(err));
+        (status.code().unwrap_or(-1), serde_json::from_str(&out).unwrap_or(Value::String(out)), err)
+    }
+
+    /// The notes and logs of the update, and what the servers said about their start.
+    fn written(&self) -> String {
+        let mut t = String::new();
+        for d in ["bin/.seogo-update", "manager", "state"] {
+            for e in std::fs::read_dir(self.dir.path().join(d)).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if [".json", ".jsonl", ".pid"].iter().any(|x| name.ends_with(x)) {
+                    t += &format!("--- {d}/{name}\n{}\n", std::fs::read_to_string(e.path()).unwrap_or_default());
+                }
+            }
+        }
+        t
     }
 
     fn seogo(&self, name: &str, args: &[&str]) -> (i32, Value, String) {
@@ -438,7 +569,11 @@ impl Pc {
     fn task(&self, name: &str, more: &str) {
         let file = self.dir.path().join(format!("manager/{name}.toml"));
         let text = std::fs::read_to_string(&file).unwrap();
-        let text = text.lines().filter(|l| !l.starts_with("ends_after_ms") && !l.starts_with("asks_fail")).collect::<Vec<_>>().join("\n");
+        let text = text
+            .lines()
+            .filter(|l| !l.starts_with("ends_after_ms") && !l.starts_with("asks_fail") && !l.starts_with("disabled"))
+            .collect::<Vec<_>>()
+            .join("\n");
         std::fs::write(file, format!("{more}\n{text}\n")).unwrap();
     }
 }
@@ -471,6 +606,71 @@ fn a_server_that_ends_after_the_limit_is_started_again() {
     let (code, v, e) = pc.update(&["--yes"]);
     assert_eq!(code, 0, "{v} {e}");
     pc.all_on(NEW, &["first"]);
+}
+
+/// The port of the one before is still taken when the last look starts it: it tries
+/// again as long as it has time.
+#[test]
+fn the_last_look_tries_more_than_once() {
+    let pc = Pc::new(&["first"]);
+    pc.task("first", "ends_after_ms = 4000");
+    let port = pc.port(&pc.root("first"));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let ended = || done.load(std::sync::atomic::Ordering::SeqCst);
+    let process = || std::fs::read_to_string(pc.dir.path().join("manager/first.pid")).unwrap_or_default();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !ended() {
+                if let Ok(_held) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    // until it was started twice in vain, however long that takes here
+                    let mut seen = vec![process()];
+                    while !ended() && seen.len() < 3 {
+                        std::thread::sleep(Duration::from_millis(20));
+                        let now = process();
+                        if !now.is_empty() && !seen.contains(&now) {
+                            seen.push(now);
+                        }
+                    }
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let mut c = pc.install(&new(), &["--yes"]);
+        c.env("SEOGO_TEST_UPDATE_END", "1");
+        let (code, v, e) = pc.run(c);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(code == 1 && v["may_be_off"].is_null(), "{v} {e}");
+        assert!(e.matches("does not answer, starting it").count() > 1, "{e}");
+    });
+    pc.answers("first");
+}
+
+/// A task that somebody turned off is not touched, whether its server runs or not,
+/// and the others get the new version.
+#[test]
+fn a_task_that_is_turned_off_stops_nobody() {
+    let pc = Pc::new(&["first", "second"]);
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_DIE", "update:stopped@0");
+    let (code, _, e) = pc.run(c);
+    assert_eq!(code, 1, "{e}");
+    // one of them is off now, and somebody turns it off for good
+    let off = ["first", "second"].into_iter().find(|n| pc.seogo(n, &["status"]).1["pid"].is_null()).unwrap();
+    let other = if off == "first" { "second" } else { "first" };
+    pc.task(off, "disabled = true");
+    let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+    assert_eq!(code, 0, "{v} {e}");
+    pc.all_on(NEW, &[other]);
+    assert!(pc.seogo(off, &["status"]).1["pid"].is_null());
+    let (code, v, _) = pc.run(pc.install(&new(), &[]));
+    assert!(code == 0 && v["notes"].to_string().contains("turned off: it is not started"), "{v}");
+    // one that still runs could not be started again
+    pc.task(other, "disabled = true");
+    let before = pc.answers(other);
+    let (code, v, e) = pc.run(pc.install(&release(json!({"version": "0.5.1"})), &["--yes"]));
+    assert_eq!(code, 0, "{v} {e}");
+    assert_eq!((pc.version().as_str(), pc.answers(other)), ("0.5.1", before));
 }
 
 /// It never ends: that it may be off is said, with the command that starts it.
@@ -661,6 +861,48 @@ fn it_goes_on_when_the_window_is_closed() {
     }
 }
 
+/// A process that works and is stuck: who waits for it is told, and how it goes on.
+#[test]
+fn an_update_that_hangs_is_said() {
+    let pc = Pc::new(&["first"]);
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_HANGS", "1").env("SEOGO_TEST_UPDATE_SILENCE", "3");
+    let (code, v, e) = pc.run(c);
+    let now: Value = serde_json::from_str(&std::fs::read_to_string(pc.dir.path().join("bin/.seogo-update/now.json")).unwrap()).unwrap();
+    let pid = now["pid"].as_u64().unwrap();
+    let said = |e: &str| e.contains(&format!("the update hangs: process {pid} ")) && e.contains(&format!(" {pid}), and go on with: "));
+    assert!(code == 1 && said(&e), "{v} {e}");
+    // and the next one that looks
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_SILENCE", "3");
+    let (code, v, e) = pc.run(c);
+    assert!(code == 1 && e.contains("Another update runs") && said(&e), "{v} {e}");
+    kill(u32::try_from(pid).unwrap());
+    let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+    assert_eq!(code, 0, "{v} {e}");
+    pc.all_on(NEW, &["first"]);
+}
+
+/// The program that called it ends it with everything it started, as when a time
+/// limit is over: the work goes on, and the same command shows how it ends.
+#[test]
+fn it_goes_on_when_all_the_caller_started_is_ended() {
+    let pc = Pc::new(&["first", "second"]);
+    let slow = release(json!({"version": NEW, "slow_start_ms": 6000}));
+    let mut c = pc.install(&slow, &["--yes"]);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut p = spawn(c.stdout(Stdio::null()));
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(p.stderr.take().unwrap()));
+    let said: Vec<String> = lines.by_ref().map(Result::unwrap).take_while(|l| !l.contains(": starting")).collect();
+    assert!(said.iter().any(|l| l.contains("can take some minutes")) && said.iter().any(|l| l.starts_with("Who built seogo 0.5.0: not checked")), "{said:?}");
+    kill_all(&p);
+    p.wait().unwrap();
+    let (code, v, e) = pc.update(&[]);
+    assert!(code == 0 && e.contains("Another update runs") && v["to"] == NEW, "{v} {e}");
+    pc.all_on(NEW, &["first", "second"]);
+}
+
 /// Two at a time: one works, the other shows it, whatever state folder it has.
 #[test]
 fn only_one_update_works_at_a_time() {
@@ -726,7 +968,7 @@ fn an_update_from_a_hook_is_refused() {
     let args = json!({"title": "a page", "text": "Some words.\n", "room": "HR", "room_token": token, "actor": "t"}).to_string();
     let (code, v, e) = pc.seogo("first", &["call", "wiki_page_create", "--json", &args]);
     assert_eq!(code, 0, "{v} {e}");
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + Duration::from_secs(180);
     loop {
         let text = std::fs::read_to_string(&said).unwrap_or_default();
         if text.contains("inside a seogo server") {

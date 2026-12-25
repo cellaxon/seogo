@@ -25,9 +25,11 @@ world_name = "그 세계의 이름은 무엇인가요?"
 world_facts = "모두가 꼭 알아야 할 것은 무엇인가요? (여러 개면 / 로 나눕니다)"
 you = "그 세계에서 당신은 누구인가요? 예: 대표, 이웃"
 call = "인물들이 당신을 뭐라고 부르면 될까요? 예: 대표님, 소라 님"
+# asked by `seogo init`, yes or no
+private = "건강, 돈, 가족 이야기는 git에 넣지 않고 이 PC에만 따로 적어 둘까요?"
 # asked before these: the rest in the first conversation, or here
 later = """
-나머지(인물들이 사는 세계, 당신이 누구인지, 기록에 없는 개인적인 것을 물었을 때)는 언제 정할까요?
+나머지(인물들이 사는 세계, 당신이 누구인지, 기록에 없는 개인적인 것을 물었을 때, 이 PC에만 둘 것)는 언제 정할까요?
   later : 첫 대화에서 {name}에게 이야기하며 정합니다
   now   : 지금 여기서 정합니다"""
 # what the world is and its name together, for the configuration and the rule
@@ -37,13 +39,14 @@ world_unknown = "아직 정하지 않음"
 # the names in the configuration
 world_default = "세계관"
 user_default = "사용자"
+private_default = "사용자, 이 PC에만"
 # how the answers are written down, one memory each
 world_memory = "이 세계: {world}"
 user_memory = "이 세계에서 사용자의 역할: {user}"
 call_memory = "사용자를 부르는 말: {call}"
 # in that line: nothing is settled yet, or `seogo init` settled some of `interview_parts`
 interview_open = ["아직 하지 않음", "여기 아직 텅 비었는데, 몇 가지만 물어봐도 될까?"]
-interview_parts = ["세계관", "사용자", "개인적인 것의 방식"]
+interview_parts = ["세계관", "사용자", "개인적인 것의 방식", "이 PC에만 둘 것"]
 interview_rest = ["아직 하지 않음(`seogo init`에서 정한 것은 다시 묻지 않는다: @PARTS@)", "아직 사람이 거의 없는데, 몇 가지만 물어봐도 될까?"]
 # in that line, where each write needs the token of a room
 interview_token = " 쓸 때는 방 준비 글에 있는 `room`과 `room_token`도 함께 넣는다. 준비 글에 토큰이 없으면 이 줄을 고치지 않고, 인터뷰를 권하지도 않고, 그 말도 하지 않는다."

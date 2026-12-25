@@ -132,6 +132,11 @@ answers `invalid_argument` (unknown field).
 `seogo update --back`, or install 0.4.0 and restart the servers. The formats are the same, in the workspace and in `.seogo/local/`, also with `[accept]`. 0.4.0
 does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.json`, `<config dir>/pc-id`, nor in the state folder `*.start.json` and `programs/`; they can stay.
 
+**With [private memory](config.md#private-memory)** 0.4.0 reads the folder and does not know that an owner is private. Its commits and pushes still have no private
+file, because the two ignore rules hold for every program (tested with the released 0.4.0, also with SQLite). Leave both rules where they are. What only 0.5.0 does: 0.4.0 names the owner of such
+a write in the commit message (never the text), shows the texts in searches, `workspace_undo` and `memory review`, puts them into `seogo export`, does not
+delete one for good, and copies them to a mirror when the rules in `.seogo/setup.toml` mark that folder as `exclude`. With `[accept]` its log has the text until it is saved.
+
 These parts of `seogo update` stay as they are, because an installer and other versions rely on them: `--from <folder>` with an archive and its
 `SHA256SUMS`, `--into <install folder>`, and the exit codes 0 (done), 1 (failed) and 3 (only shown). Its texts and its JSON may change.
 Of its own files, a later version may add fields to `<install folder>/.seogo-update/run.json` and `<state folder>/programs/*/program.json`: 0.5.0 passes over those

@@ -30,6 +30,10 @@ pub struct Server {
     /// The [`FOLDERS`] it has; the others are not set.
     pub env: BTreeMap<String, String>,
     pub running: bool,
+    /// Somebody turned the task off: it cannot be started, and one that runs still
+    /// does not come back.
+    #[serde(default)]
+    pub disabled: bool,
     /// Why this user cannot stop it.
     pub others: Option<String>,
 }
@@ -396,7 +400,7 @@ while ($todo.Count) {
     $p = $x.Task.Principals.Principal
     foreach ($a in @($x.Task.Actions.Exec)) {
       if (-not $a) { continue }
-      $null = $tasks.Add(@{ name = $t.Name; at = $f.Path; state = [int]$t.State; exe = [Environment]::ExpandEnvironmentVariables([string]$a.Command)
+      $null = $tasks.Add(@{ name = $t.Name; at = $f.Path; state = [int]$t.State; enabled = [bool]$t.Enabled; exe = [Environment]::ExpandEnvironmentVariables([string]$a.Command)
         args = [Environment]::ExpandEnvironmentVariables([string]$a.Arguments); user = [string]$p.UserId; level = [string]$p.RunLevel })
     }
   }
@@ -434,7 +438,16 @@ fn tasks(bin: &Path) -> Result<(Vec<Server>, Vec<Process>), String> {
         } else {
             None
         };
-        Some(Server { name: text(t, "name"), at: text(t, "at"), workspace: s.workspace?, config: s.config, env: env.clone(), running: t["state"] == 4, others })
+        Some(Server {
+            name: text(t, "name"),
+            at: text(t, "at"),
+            workspace: s.workspace?,
+            config: s.config,
+            env: env.clone(),
+            running: t["state"] == 4,
+            disabled: t["enabled"] == false,
+            others,
+        })
     });
     Ok((servers.collect(), windows_processes(&v["procs"])))
 }
@@ -536,7 +549,7 @@ fn unit(name: &str, text: &str, bin: &Path) -> Option<Server> {
     let (exe, args) = argv.split_first()?;
     let s = serve(args).filter(|s| s.http && is_inside(Path::new(exe), bin))?;
     let env = BTreeMap::new();
-    Some(Server { name: name.into(), at: String::new(), workspace: s.workspace?, config: s.config, env, running: false, others: None })
+    Some(Server { name: name.into(), at: String::new(), workspace: s.workspace?, config: s.config, env, running: false, disabled: false, others: None })
 }
 
 /// The words of a line of a unit. In a command `$$` is a `$`.
@@ -588,7 +601,7 @@ fn agent(name: &str, text: &str, bin: &Path) -> Option<Server> {
     let env = names.zip(strings(vars)).filter(|(k, _)| FOLDERS.contains(&k.as_str())).collect();
     let (exe, args) = argv.split_first()?;
     let s = serve(args).filter(|s| s.http && is_inside(Path::new(exe), bin))?;
-    Some(Server { name: name.into(), at: String::new(), workspace: s.workspace?, config: s.config, env, running: true, others: None })
+    Some(Server { name: name.into(), at: String::new(), workspace: s.workspace?, config: s.config, env, running: true, disabled: false, others: None })
 }
 
 // ------------------------------------------------------------------ processes
@@ -637,7 +650,7 @@ fn from_ps() -> Result<Vec<Process>, String> {
 }
 
 #[cfg(windows)]
-pub(super) fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
     // SAFETY: plain Win32 calls; the handle is checked and closed
@@ -652,8 +665,17 @@ pub(super) fn alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(unix)]
-pub(super) fn alive(pid: u32) -> bool {
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    // SAFETY: signal 0 only asks
+    i32::try_from(pid).is_ok_and(|p| unsafe { kill(p, 0) } == 0)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn alive(pid: u32) -> bool {
     match std::fs::read(format!("/proc/{pid}/stat")) {
         // one that ended and that nobody has asked for yet
         Ok(b) => String::from_utf8_lossy(&b).rsplit_once(')').is_none_or(|(_, r)| !matches!(r.split_whitespace().next(), Some("Z" | "X"))),
@@ -681,7 +703,7 @@ fn kill(pid: u32) {
 }
 
 /// A folder that stands for the tasks of a PC: `<name>.toml` is a server,
-/// `<name>.pid` the process it has. `ends_after_ms`: how long that takes to end.
+/// `<name>.pid` the process it has. `disabled`: somebody turned it off. `ends_after_ms`: how long that takes to end.
 /// `asks_fail`: so many questions whether it runs fail after it was told to.
 #[cfg(feature = "fault-injection")]
 mod test {
@@ -728,15 +750,30 @@ mod test {
                 let text = |k: &str| t.get(k).and_then(|v| v.as_str()).map(String::from);
                 is_inside(Path::new(&text("exe")?), bin).then_some(())?;
                 let env = t.get("env")?.as_table()?.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect();
-                let mut s =
-                    Server { name, at: String::new(), workspace: text("workspace")?, config: text("config"), env, running: false, others: text("others") };
+                let mut s = Server {
+                    name,
+                    at: String::new(),
+                    workspace: text("workspace")?,
+                    config: text("config"),
+                    env,
+                    running: false,
+                    disabled: turned_off(&t),
+                    others: text("others"),
+                };
                 s.running = pid(dir, &s).is_some_and(alive);
                 Some(s)
             })
             .collect()
     }
 
+    fn turned_off(t: &toml::Table) -> bool {
+        t.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+    }
+
     pub fn start(dir: &Path, s: &Server) -> Result<(), String> {
+        if read(dir, &s.name).is_some_and(|t| turned_off(&t)) {
+            return Err("it is turned off".into());
+        }
         // as a task that runs already
         if pid(dir, s).is_some_and(alive) {
             return Ok(());

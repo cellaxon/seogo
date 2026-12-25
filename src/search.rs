@@ -1,6 +1,5 @@
 //! In-memory full-text search over node docs and string fields.
 
-use crate::filter::Filter;
 use crate::graph::{Graph, Node};
 use serde::Serialize;
 use serde_json::Value;
@@ -25,14 +24,15 @@ pub struct Hit {
 }
 
 /// Every term must occur somewhere in the node (docs or string fields);
-/// passages are paragraphs containing at least one term, best first.
-pub fn search(g: &Graph, text: &str, types: &[String], filter: &Filter, limit: usize, snippet_chars: usize) -> Vec<Hit> {
+/// passages are paragraphs containing at least one term, best first. `wanted`: which
+/// nodes are looked at.
+pub fn search(g: &Graph, text: &str, types: &[String], wanted: impl Fn(&Node) -> bool, limit: usize, snippet_chars: usize) -> Vec<Hit> {
     let terms: Vec<String> = text.split_whitespace().map(|t| t.to_lowercase()).collect();
     if terms.is_empty() {
         return Vec::new();
     }
     let mut hits = Vec::new();
-    let nodes: Vec<&Node> = g.nodes.iter().filter(|n| (types.is_empty() || types.contains(&n.ty)) && n.matches(filter)).collect();
+    let nodes: Vec<&Node> = g.nodes.iter().filter(|n| (types.is_empty() || types.contains(&n.ty)) && wanted(n)).collect();
     crate::page::warm(nodes.iter().flat_map(|n| &n.docs));
     for n in nodes {
         let fields_text: String = n

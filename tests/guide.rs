@@ -603,7 +603,7 @@ fn the_interview_ends_with_the_pictures() {
     let d = tempfile::tempdir().unwrap();
     let ws = with_pictures(d.path(), "en");
     let text = || guide(&ws, Some("interview"), Some("en")).unwrap();
-    assert!(text().contains("There are pictures in the folder `photos/`") && text().contains("Six questions at most"));
+    assert!(text().contains("There are pictures in the folder `photos/`") && text().contains("Seven questions at most"));
     std::fs::remove_dir_all(d.path().join("photos")).unwrap();
     assert!(text().contains("Only when the user said that they have pictures") && !text().contains("There are pictures in"));
 }

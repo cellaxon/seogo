@@ -570,14 +570,19 @@ fn ensure_some(ws: &Workspace, dry_run: bool, only: Option<&[String]>) -> Result
     let cfg = ws.config()?;
     let setup = load(&ws.root)?;
     let (ignore, attrs) = blocks(ws, &cfg, setup.as_ref());
+    // without setup.toml .gitignore is managed only for a sqlite memory store
+    // (its database must not be committed) and private memory; else it keeps the init line
+    let managed = setup.is_some() || cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite");
+    let private = crate::private::ignore_lines(&cfg);
+    let ignored = |t: &str| -> Result<String, String> {
+        let t = if managed { crate::gitfiles::with_block(t, &ignore)? } else { t.to_string() };
+        crate::gitfiles::with_private(&t, &private)
+    };
     let want = |f: &str| only.is_none_or(|o| o.iter().any(|x| x == f));
     let wiki = crate::gitfiles::wiki_files(&cfg);
     let mut changed = Vec::new();
-    // without setup.toml .gitignore is managed only for a sqlite memory store
-    // (its database must not be committed); else it keeps the init line
-    if (setup.is_some() || cfg.memory.as_ref().is_some_and(|m| m.backend == "sqlite"))
-        && want(".gitignore")
-        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", |t| crate::gitfiles::with_block(t, &ignore), dry_run)?
+    if want(".gitignore")
+        && let Some(t) = crate::gitfiles::ensure(&ws.root, ".gitignore", ignored, dry_run)?
     {
         changed.push((".gitignore".to_string(), t));
     }
@@ -643,6 +648,11 @@ fn mirror_now(ws: &Workspace, dry_run: bool, compare: bool) -> Result<Value, Str
     mirror_in(ws, &setup, &dir, dry_run, compare)
 }
 
+/// `seogo mirror --private yes|no`.
+pub fn allow_private_mirror(ws: &Workspace, yes: bool) -> Result<Value, String> {
+    crate::private::allow_mirror(ws, yes)
+}
+
 /// [`mirror`] with this folder.
 pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compare: bool) -> Result<Value, String> {
     let rules = Rules::new(&setup.resources.tracking, registered_kinds(ws));
@@ -652,7 +662,12 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
     // a write that was answered meanwhile, and saved after this, decides what its file says
     let waiting = ws.unsaved();
     let waits = |rel: &str| crate::files::waits(&waiting, rel).is_some();
-    let local: Vec<(String, String, Option<usize>)> = classify(ws, setup).into_iter().filter(|(rel, st, _)| st == "exclude" && !waits(rel)).collect();
+    // private memory needs a word of its own, whatever the rules say
+    let cfg = ws.config()?;
+    let places = crate::private::places(&cfg);
+    let private = |rel: &str| places.iter().any(|p| crate::private::below(p, rel));
+    let local: Vec<(String, String, Option<usize>)> =
+        classify(ws, setup).into_iter().filter(|(rel, st, _)| st == "exclude" && !waits(rel) && !private(rel)).collect();
     let mut seen = Seen::load(&ws.root, dir);
     let mut compared = 0;
     // files that could not be read or copied, e.g. open in another program:
@@ -703,14 +718,13 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
             }
         }
     }
-    let cfg = ws.config()?;
     let protected = crate::write::protected_paths(ws, &cfg);
     let (there, half) = if gone.is_none() { walk(dir, &[]) } else { Default::default() };
     let cleared =
         if dry_run || gone.is_some() { 0 } else { clear_half_copies(&ws.root, dir, half, there.iter().chain(local.iter().map(|(rel, ..)| rel)), &mut seen) };
     for rel in there {
         let size = std::fs::metadata(dir.join(&rel)).map(|m| m.len()).unwrap_or(0);
-        if rules.store_of(&rel, size).0 != "exclude" || ws.root.join(&rel).exists() || waits(&rel) {
+        if rules.store_of(&rel, size).0 != "exclude" || ws.root.join(&rel).exists() || waits(&rel) || private(&rel) {
             continue;
         }
         if crate::txn::protected(&rel, &protected).is_some() {
@@ -747,6 +761,11 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
     if n > 0 {
         v["left"] = json!(left);
         v["left_count"] = json!(n);
+    }
+    match crate::private::mirror(ws, dir, dry_run) {
+        Ok(None) => {}
+        Ok(Some(p)) => v["private"] = p,
+        Err(e) => errors.push(format!("private memory: {e}")),
     }
     if cleared > 0 {
         v["half_copies_deleted"] = json!(cleared);
@@ -1472,6 +1491,9 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
             }
         }
         Err(e) => items.push(item("workspace", "error", e)),
+    }
+    if let Some(w) = crate::private::no_copy(ws, &cfg) {
+        items.push(item("private memory", "warn", w));
     }
     if let Some(w) = crate::persona::undecided(&cfg) {
         items.push(item("persona", "warn", w));

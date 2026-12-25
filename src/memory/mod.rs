@@ -77,6 +77,15 @@ pub enum Change {
     },
 }
 
+impl Change {
+    /// The entry it is about.
+    pub fn id(&self) -> &str {
+        match self {
+            Change::Insert(m) | Change::Replace { item: m, .. } => &m.id,
+        }
+    }
+}
+
 pub trait Backend: Send + Sync {
     fn kind(&self) -> &'static str;
     fn location(&self) -> &Path;
@@ -96,6 +105,11 @@ pub trait Backend: Send + Sync {
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String>;
     /// Replace the whole store content (used by migrate --force/--merge).
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String>;
+    /// Delete these entries of one owner for good, with everything the store kept of
+    /// them. The answer names what could not be cleaned.
+    fn purge(&self, _owner: &str, _ids: &[String]) -> Result<Vec<String>, String> {
+        Err(format!("the {} backend deletes nothing", self.kind()))
+    }
     /// Cheap change detector for cache invalidation.
     fn signature(&self) -> String;
     /// Stored entries that could not be read (reported, never fatal).
@@ -288,6 +302,8 @@ pub struct MemoryService {
     pub allowed_tags: Vec<String>,
     pub max_chars: usize,
     pub utc_offset_hours: i32,
+    /// Owners whose entries stay on this PC ([`crate::private`]).
+    pub private: Vec<String>,
     _presence: Option<Locked>,
 }
 
@@ -318,6 +334,7 @@ impl MemoryService {
             allowed_tags: cfg.allowed_tags.clone(),
             max_chars: cfg.max_chars,
             utc_offset_hours,
+            private: Vec::new(),
             _presence: presence,
         }
     }
@@ -406,13 +423,18 @@ impl MemoryService {
         Ok(item)
     }
 
+    /// The lock folder of the store.
+    pub(crate) fn locks(&self) -> PathBuf {
+        let at = self.backend.location();
+        if self.backend.kind() == "markdown" { at.join(".locks") } else { sqlite_mem::state_dir(at) }
+    }
+
     /// Held while an add looks for a duplicate and writes, so two adds of
     /// one owner (a call that timed out at the client but still runs, and
     /// its retry in another process) cannot both miss each other.
     pub fn add_lock(&self, owner: &str) -> Result<Locked, String> {
         safe_owner(owner)?;
-        let at = self.backend.location();
-        let dir = if self.backend.kind() == "markdown" { at.join(".locks") } else { sqlite_mem::state_dir(at) };
+        let dir = self.locks();
         lock_dir(&dir)?;
         crate::accept::lock_file(&dir.join(format!("{owner}.add.lock")))
     }
@@ -459,7 +481,8 @@ impl MemoryService {
         let text = self.check_text(text)?;
         let old = self.existing(id)?;
         let now = self.now_after(&old);
-        if self.update_mode == "replace" {
+        // (of a private entry no older text is kept as an entry)
+        if self.update_mode == "replace" || crate::private::is_owner(&self.private, &old.owner) {
             let mut item = old.clone();
             item.text = text;
             item.updated = now;
@@ -522,13 +545,29 @@ impl MemoryService {
         Ok((item, change))
     }
 
+    /// Whether a list or a search for this owner, or for all, may return it: a
+    /// private entry only for its owner.
+    fn shows(&self, m: &MemoryItem, owner: Option<&str>) -> bool {
+        owner.map_or_else(|| !crate::private::is_owner(&self.private, &m.owner), |o| m.owner == o)
+    }
+
+    /// Whether there are private entries in use.
+    pub fn has_private(&self) -> Result<bool, String> {
+        for o in &self.private {
+            if self.backend.candidates(&[], Some(o))?.iter().any(|m| m.owner == *o && m.status == ACTIVE) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn list(&self, owner: Option<&str>, f: &ListFilter) -> Result<Vec<MemoryItem>, String> {
         let status = f.status.clone().unwrap_or_else(|| ACTIVE.into());
         let mut items: Vec<MemoryItem> = self
             .backend
             .all()?
             .into_iter()
-            .filter(|m| owner.is_none_or(|o| m.owner == o))
+            .filter(|m| self.shows(m, owner))
             .filter(|m| status == "all" || m.status == status)
             .filter(|m| f.tag.as_ref().is_none_or(|t| m.tags.contains(t)))
             .filter(|m| f.since.as_ref().is_none_or(|s| m.date.as_str() >= s.as_str()))
@@ -568,7 +607,7 @@ impl MemoryService {
     /// The entries a search may return.
     fn searchable(&self, terms: &[String], owner: Option<&str>, include_archived: bool) -> Result<Vec<MemoryItem>, String> {
         let mut items = self.backend.candidates(terms, owner)?;
-        items.retain(|m| owner.is_none_or(|o| m.owner == o) && (include_archived || m.status == ACTIVE));
+        items.retain(|m| self.shows(m, owner) && (include_archived || m.status == ACTIVE));
         Ok(items)
     }
 }

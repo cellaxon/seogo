@@ -23,6 +23,7 @@
 
 use super::markdown::{self, MarkdownStore};
 use super::{ACTIVE, ARCHIVED, Backend, Change, MemoryItem};
+use crate::private::Fence;
 use crate::util;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -119,6 +120,9 @@ pub struct Exported {
     inner: Box<dyn Backend>,
     dir: PathBuf,
     files: MarkdownStore,
+    /// Private entries are in the store only: they are neither written to files
+    /// nor taken from them.
+    fence: Option<Fence>,
     state_path: PathBuf,
     /// The folder as this process last took it in, and what it found.
     seen: Mutex<(String, Status)>,
@@ -197,11 +201,16 @@ impl Exported {
     /// database was just created, so whatever this PC remembers about the
     /// folder does not count. Files that are new to the store are taken in.
     pub fn open(inner: Box<dyn Backend>, db: &Path, owner_type: Option<String>, fresh: bool) -> Result<Exported, String> {
+        Self::fenced(inner, db, owner_type, fresh, None)
+    }
+
+    /// [`Exported::open`] for a workspace that may have private memory.
+    pub(crate) fn fenced(inner: Box<dyn Backend>, db: &Path, owner_type: Option<String>, fresh: bool, fence: Option<Fence>) -> Result<Exported, String> {
         let name = db.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let dir = db.with_file_name(dir_of(&name));
         let files = MarkdownStore::open_typed(&dir, "Active", "Archived", owner_type)?;
         let state_path = super::sqlite_mem::state_dir(db).join(format!("{name}.export.json"));
-        let x = Exported { inner, dir, files, state_path, seen: Mutex::new(Default::default()) };
+        let x = Exported { inner, dir, files, fence, state_path, seen: Mutex::new(Default::default()) };
         let force = fresh || {
             // a database put in place of the one the state describes
             let base = x.load_state().base;
@@ -291,10 +300,13 @@ impl Exported {
         // what a server has not written yet, so a row changed since is noticed
         self.inner.flush()?;
         let under: HashMap<String, MemoryItem> = self.inner.all()?.into_iter().map(|m| (m.id.clone(), m)).collect();
-        let (rows, notes) = self.inner.accepted()?;
+        let (mut rows, notes) = self.inner.accepted()?;
+        let private = |m: &MemoryItem| self.fence.as_ref().is_some_and(|f| f.has(&m.owner));
+        rows.retain(|m| !private(m));
         let mut report = Report { notes, ..Default::default() };
         let mut store: BTreeMap<String, MemoryItem> = rows.into_iter().map(|m| (m.id.clone(), m)).collect();
-        let (files, mut problems) = self.files.scan();
+        let (mut files, mut problems) = self.files.scan();
+        files.retain(|m| !private(m));
         // an id in two files: neither is taken, neither is written
         let mut count: HashMap<String, usize> = HashMap::new();
         for m in &files {
@@ -476,7 +488,23 @@ impl Backend for Exported {
         self.inner.get(id)
     }
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
+        if let Some(f) = &self.fence {
+            f.before_write(owner, changes.iter().map(Change::id))?;
+        }
         self.inner.apply(owner, changes)
+    }
+    fn purge(&self, owner: &str, ids: &[String]) -> Result<Vec<String>, String> {
+        let _lock = self.lock(crate::txn::LOCK_TIMEOUT)?;
+        // files from before the owner was private
+        let mut left = if self.dir.join(owner).is_dir() { self.files.purge(owner, ids)? } else { Vec::new() };
+        let mut state = self.load_state();
+        state.base.retain(|id, _| !ids.contains(id));
+        state.conflicts.retain(|c| !ids.contains(&c.id));
+        if self.state_path.exists() {
+            self.save_state(&state)?;
+        }
+        left.extend(self.inner.purge(owner, ids)?);
+        Ok(left)
     }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
         self.inner.replace_all(items)

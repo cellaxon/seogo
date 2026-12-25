@@ -18,10 +18,17 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **Private memory: what stays on this PC.** The memories of an owner with `memory = "private"` in `seogo.toml` never go into a commit, a commit message, a push, a
+  normal export or the committed copy of a database. Two ignore rules keep them out of `git add -A` and of an older seogo too. Lists, searches, bundles, `workspace_undo`
+  and `seogo memory review` leave the texts out unless the call names the owner. `memory_forget` with `purge=true` deletes one for good after a confirmation, with
+  its older texts. `seogo mirror --private yes` allows a copy in the mirror, `seogo export --private-only` makes one by hand. A new folder has the place
+  for it (`user-private`), and `seogo init` and the first interview ask whether to use it (topic `private` of `workspace_guide`). The files are not
+  encrypted, and every room can read them. An owner whose memories are in git can become private later: `seogo sync` keeps the files on every PC when the commit
+  takes them out of git. [config.md](docs/config.md#private-memory).
 - **`seogo update`: a newer version with one command.** It gets the release, compares its checksum and (with `gh`) who built it before it runs it, reads the
   folder of every server on this PC with it, shows the plan and asks. Then it replaces the program and restarts the servers one at a time: answered writes are
   saved, no write is cut off, and a server counts as started when it answers with the new version. When one does not start, all go back. The work goes on when the
-  window is closed, and a run that was cut off goes on when it is called again. `--back`, `--to`, `--from`, and `--plan <code>` for agents.
+  window is closed or the command is ended with all it started, and a run that was cut off goes on when it is called again. One that hangs is said after two minutes, with how to end it and go on. `--back`, `--to`, `--from`, and `--plan <code>` for agents.
   Servers started by hand and stdio servers are named and left alone. A server that was told to end is never left off without a word: it is waited for and
   started again, and one that does not answer at the end is named with the command that starts it. The plan says whether it was checked who built the program. On macOS it replaces the program and says how to restart. [README](README.md#quick-start).
 - **The installers take over from an installed seogo** with `seogo update`, so also 0.4.0 and 0.3.x are upgraded by the usual line. Without a terminal they install
@@ -29,16 +36,22 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   over a newer one (`-Older` and `--older` do it).
 - **A server that does not start says why.** `seogo serve --http` keeps `<key>.start.json` next to its lock in the state folder: whether it still reads the
   folder, serves, or why it ended. `seogo setup --apply`, `seogo status` (`starting`, `last_start`) and `seogo doctor` (`server start`) read it, so a slow start
-  is no longer taken for a failed one. A second server of a folder ends at once, also while the first one still reads.
+  is no longer taken for a failed one. A second server of a folder ends at once, also while the first one still reads;
+  one that follows a server that has ended waits until the lock of that one is free.
 - **`seogo setup --apply` starts the server on Linux and macOS too, now and at every login** (when `autostart` is on): a systemd unit or a launch agent of
   your user. The plan shows the file and the commands first, and a file that is there is kept. The macOS part is **not tested**.
   [config.md](docs/config.md#the-server-at-login).
+- **The section that `seogo setup --connect` writes for a bot says three more things.** What the owner decides or asks to remember goes into the folder and not into
+  the memory files of the bot; a chat that has gone on without a person is put right with the next answer; and a long text is read to its end. A section
+  that nobody edited gets the new text with the next `seogo setup --apply`. In a folder without private memory the bot does not write down what is private, and asks
+  first whether to make a place for it.
 - **`seogo init my-team` does the whole beginning.** It makes the folder, asks its questions, checks the folder, and in a terminal goes on with this PC as
   `seogo setup --apply` does: it asks for the bot, shows the plan, and carries it out after a yes. In a folder that is a workspace already (a clone) it asks
   only about this PC, and offers the usual `.seogo/setup.toml` when there is none. Without a terminal it does nothing on the PC and prints the next command.
   - Orca without a bot is no longer passed over: seogo says how to make one and looks again.
   - The proposed port is the next free one when 47821 is used on this PC.
   - The installers: seogo works in the same window at once (Windows), or after one line to paste (macOS, Linux).
+- `.seogo/local/` has a `.gitignore` of its own, so git leaves it out also where the rule of the workspace is missing.
 - **Which seogo do the other PCs have?** `seogo sync` writes a small file for this PC, `.seogo/pcs/<number>.toml` (a random number, the version, the day, and
   a name if you gave one), when the version changed and it sends other commits anyway. `seogo doctor` lists the `other PCs` and warns about one that is
   older than `min_seogo`. `seogo setup --pc-name` gives the name. To have none of it, let git ignore `.seogo/pcs/`. [config.md](docs/config.md#other-pcs).

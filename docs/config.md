@@ -636,13 +636,13 @@ rules say comes first, e.g. that nobody speaks as a person there; then the works
 - `init` leaves the rest to the first conversation, unless you answer `now`: the world the people live in (the background everybody
   shares, whatever it is), who you are in it, and `personal`. As options: `--world` takes one of the samples (`company`, `school`,
   `village`, `kingdom`, `ship`; another option replaces that part of it) or your own words, with `--world-name`, `--world-facts`
-  (` / ` between several), `--user` and `--call`. With any of these, or `--personal`, nothing of this is asked, and what you left
+  (` / ` between several), `--user` and `--call`; `--private yes` for [what stays on this PC](#private-memory). With any of these, or `--personal`, nothing of this is asked, and what you left
   out stays open. The answers are memories, and the rule `rules/world` names the world ([a world](#a-world) says how it works and how
   to change it). The type `world` and the rule are there in every new folder where memories can be written.
 - The first interview: with `--access full` the last line of the first room's `ROOM.md` lets whoever answers there offer it, once
   in a conversation and at most twice. What you ask for comes first. After a no, after the second offer or when it is done, the
-  line is removed. Say "let's do the interview" at any time, or run `seogo guide interview`: at most six questions (what the folder
-  is for, the world, you, people, rooms, personal details), each of which may be skipped, then a summary, and only after your yes
+  line is removed. Say "let's do the interview" at any time, or run `seogo guide interview`: at most seven questions (what the folder
+  is for, the world, you, people, rooms, personal details, what stays on this PC), each of which may be skipped, then a summary, and only after your yes
   is anything written. The card of the room that names the keeper says where the interview is, also when the line is gone. In a folder
   made with `--rooms` it is offered only where the preparation of the room holds a `room_token`. `seogo guide world` shows the
   samples for a folder that is in use already.
@@ -723,6 +723,65 @@ there, so their memories do not count.
 | `doc_tags` | table | `{}` | Doc name -> tag for entries without a mapped section. |
 | `skip` | array of regexes | `[]` | Bullets matching any of these are placeholders, not entries. |
 | `dated` | regex | `'^(\d{4}-\d{2}-\d{2})\s+(.+)$'` | A dated bullet; group 1 is the date, group 2 the text. |
+
+#### Private memory
+
+What the user says about health, money or family should often not travel with the folder. The memories of an owner that is marked
+**private** stay on this PC. It is a field of a record of that owner, so there is no new setting:
+
+```toml
+[[types]]
+name = "world"
+label = "{name}"
+[[types.sources]]
+kind = "inline"
+records = [
+  { id = "world", name = "Reedwater, a village of glass houses" },
+  { id = "user", name = "The user" },
+  { id = "user-private", name = "The user, on this PC only", memory = "private" },
+]
+```
+
+`world` has to be in `owner_types`. A folder that `seogo init` makes has the owner `user-private` from the start, and asks (`--private yes|no`, or the first
+interview) whether people should use it. After a yes a section at the end of the rule `world` tells them what belongs there. In a folder
+that is in use, add the record and put in that section; `seogo guide private` has the text and says where. The field works only on records
+in `seogo.toml`. Where it comes from a file or an event log, seogo writes no memory for that owner and `seogo check` says why.
+
+**What seogo does with it**
+
+- **Git never gets it.** `seogo commit` and `seogo sync` leave the entries out, whatever `.gitignore` and `[commit] paths` say, also of the committed copy of a
+  SQLite store, and no commit message names them. Before the first entry is written, seogo puts a `.gitignore` with `*` into the owner's folder and a rule into
+  the `.gitignore` of the workspace, which also hold for `git add -A` and for older versions. When git would take the file all the same, nothing is written.
+  `git add -f` cannot be stopped: `seogo check` then has an error, and `seogo sync` does not push as long as a commit that is not pushed yet has such a file.
+- **It shows only to who asks for it.** `memory_search`, `memory_list`, `node_search`, `node_get` over a type, the bundle of a room, `workspace_undo` and
+  `seogo memory review` leave the texts out; an answer says that something was left out. `memory_list(id="user-private")` reads them.
+- **An update replaces the text**, also with `update_mode = "append"`. The text before stays only in the undo record of this PC, for up to 7 days.
+- **Delete for good:** `memory_forget` with `purge=true` and a `reason` shows what goes and gives a code; the same call with `confirm` deletes the entry, its older
+  versions, the undo records, the kept answers, what waits, the free space of the database, and the copy in the mirror. Only the id is kept, so that no
+  other copy brings it back. `left` in the answer names what could not be cleaned. The chat itself, backups and copies you made are not in seogo's reach.
+- **The normal `seogo export` leaves it out** and says how many. `seogo export --private-only --to markdown:<folder>` makes a copy to carry to another PC, where
+  `seogo migrate --from markdown:<folder> --to <store> --merge` adds it.
+- **The mirror gets it only after a word of its own**, because that folder may be in a cloud: `seogo mirror --private yes` on each PC, for the mirror folder it has
+  now. `--private no` ends it; copies that are there stay. A SQLite store is not copied: use the export.
+
+**What it is not**
+
+- **Not encrypted, no secret store.** Every program that runs as you can read the files, and backup programs copy them. Passwords do not belong there.
+- **Not hidden from a room.** Every room and agent that can read memories can read these. A room says its own name, so leaving some out would only look safe.
+- **There is one copy.** `git clean -fdx` deletes ignored files, so it deletes private memory. `seogo doctor` says once when there is no copy.
+- **It does not work backwards.** Marking an owner that has memories in git takes them out of the next commits, not out of the history:
+  `seogo check` names the files that git still has.
+
+**To take an owner's memories out of git**
+
+1. Let every PC run `seogo sync`.
+2. Add `memory = "private"` to the record and run `git rm -r --cached memories/<owner>`. **Commit both together, in one commit.** With only one of the two, the sync
+   of another PC fails, or its new entries of that owner go into git.
+3. Get the commit on the other PCs with `seogo sync`. The files stay there too, with the last text that was in git.
+
+git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. So `seogo sync` sets the private
+files aside in `.seogo/local/` before the rebase and puts them back after it. If a sync is ended in the middle, the next sync, write or start of the server does
+that. A plain `git pull` is without this care: it deletes the files, and only git's history has them then.
 
 ### `[permissions]`
 
@@ -1182,7 +1241,7 @@ ignored yet; `seogo doctor` reports excluded files that are committed.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on; `seogo sync` then ends with exit code 1, and `seogo doctor` and `seogo summary` say so. |
+| `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. [Private memory](#private-memory) is not copied unless `seogo mirror --private yes` allows it on this PC. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on; `seogo sync` then ends with exit code 1, and `seogo doctor` and `seogo summary` say so. |
 
 ---
 

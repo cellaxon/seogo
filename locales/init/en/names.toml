@@ -25,9 +25,11 @@ world_name = "What is it called?"
 world_facts = "What must everybody know about it? (put / between several facts)"
 you = "Who are you in it? e.g. the owner, a neighbour"
 call = "What should they call you? e.g. Boss, Sora"
+# asked by `seogo init`, yes or no
+private = "Health, money, family matters: shall what you say about them be written down on this PC only, outside git?"
 # asked before these: the rest in the first conversation, or here
 later = """
-The rest (the world your people live in, who you are, what they do about details nobody wrote down): when?
+The rest (the world your people live in, who you are, what they do about details nobody wrote down, what stays on this PC): when?
   later : in your first conversation, with {name}
   now   : here"""
 # what the world is and its name together, for the configuration and the rule
@@ -37,13 +39,14 @@ world_unknown = "not chosen yet"
 # the names in the configuration
 world_default = "World"
 user_default = "User"
+private_default = "User, on this PC only"
 # how the answers are written down, one memory each
 world_memory = "This world: {world}"
 user_memory = "The user's part in this world: {user}"
 call_memory = "What to call the user: {call}"
 # in that line: nothing is settled yet, or `seogo init` settled some of `interview_parts`
 interview_open = ["not done yet", "It's pretty empty in here. Mind if I ask a few things?"]
-interview_parts = ["the world", "who the user is", "personal details"]
+interview_parts = ["the world", "who the user is", "personal details", "what stays on this PC"]
 interview_rest = ["not done yet, but what `seogo init` settled (@PARTS@) is not asked again", "There's hardly anybody here yet. Mind if I ask a few things?"]
 # in that line, where each write needs the token of a room
 interview_token = " With `node_update` also give the `room` and the `room_token` that the preparation of this room holds, too. When it holds no token, change nothing, do not offer the interview, and say nothing about that."

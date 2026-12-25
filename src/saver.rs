@@ -942,6 +942,14 @@ impl Saver {
         self.state().accepting
     }
 
+    /// Have the segments of the log go whose writes are all saved. (Those that were
+    /// finished at the last call go at this one.)
+    pub(crate) fn sweep_log(&self) {
+        for _ in 0..2 {
+            let _ = self.to.send(Msg::Sweep);
+        }
+    }
+
     /// Run `f` when this accepted write is in the files; now, if it is there.
     /// Not when it was kept aside, and not after a restart.
     pub fn when_saved(&self, op: &str, f: impl FnOnce() + Send + 'static) {

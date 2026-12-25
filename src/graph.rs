@@ -241,6 +241,7 @@ impl Graph {
             Ok(())
         })?;
         if let Some(m) = &cfg.memory {
+            let private = crate::private::owners(cfg);
             for item in memories {
                 let mut fields = Map::new();
                 for (k, v) in item.to_fields() {
@@ -252,7 +253,8 @@ impl Graph {
                     id: item.id.clone(),
                     fields,
                     docs: vec![Doc::new("text", String::new(), item.text.clone())],
-                    label: item.text.chars().take(60).collect(),
+                    // a label is shown where nobody asked for the text
+                    label: if crate::private::is_owner(&private, &item.owner) { crate::private::LABEL.into() } else { item.text.chars().take(60).collect() },
                     sources: 1,
                 });
                 g.index.insert((m.node_type.clone(), item.id.clone()), idx);
@@ -881,7 +883,7 @@ fn apply_extract(fields: &mut Map<String, Value>, field: &str, re: &Regex, all: 
     }
 }
 
-fn record_key(obj: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn record_key(obj: &Map<String, Value>, key: &str) -> Option<String> {
     let k = if key.contains('{') { util::render_template(key, |f| obj.get(f).map(value_str)) } else { obj.get(key).map(value_str).unwrap_or_default() };
     (!k.is_empty()).then_some(k)
 }

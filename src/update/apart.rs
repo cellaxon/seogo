@@ -1,11 +1,49 @@
 //! A process that goes on when the window or the agent that started it ends.
-use std::process::{Child, Command, Stdio};
+use serde_json::json;
+use std::io::Write as _;
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 /// Start `c` apart from this process: without its output, its console and its
 /// session, and (Windows) outside the job of this process if that lets it.
 pub fn spawn(mut c: Command) -> std::io::Result<Child> {
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     os::spawn(c)
+}
+
+/// How long a seogo that only starts another one, or looks, may take.
+const SHORT: Duration = Duration::from_secs(120);
+
+/// Wait for a [`spawn`]ed process that has little to do. None: it did not end in
+/// time, and was ended.
+pub fn wait(child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
+    let until = Instant::now() + SHORT;
+    loop {
+        if let Some(s) = child.try_wait()? {
+            return Ok(Some(s));
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The argument of the seogo between: the one it starts does the work.
+pub const BETWEEN: &str = "--between";
+
+/// Start this program again with the same arguments, write its number into `log`,
+/// and end. What does the work then has no parent any more: `taskkill /T` and others
+/// that end a program with all it started find those by their parent.
+pub fn between(log: &Path) -> Result<i32, String> {
+    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    c.args(std::env::args_os().skip(1).filter(|a| a != BETWEEN));
+    let child = spawn(c).map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new().append(true).open(log).map_err(|e| e.to_string())?;
+    f.write_all(format!("{}\n", json!({"pid": child.id()})).as_bytes()).map_err(|e| e.to_string())?;
+    Ok(0)
 }
 
 /// Whether what this process starts can end with the window: it runs in a job
@@ -39,7 +77,7 @@ mod os {
         let Ok(exe) = std::env::current_exe() else { return true };
         let mut c = Command::new(exe);
         c.args(["update", LOOK]);
-        super::spawn(c).and_then(|mut p| p.wait()).map_or(true, |s| !s.success())
+        super::spawn(c).and_then(|mut p| wait(&mut p)).map_or(true, |s| s.is_none_or(|s| !s.success()))
     }
 
     pub fn in_job() -> bool {

@@ -17,6 +17,10 @@ pub const BEGIN: &str = "# >>> seogo (generated from seogo.toml; edits here are 
 pub const END: &str = "# <<< seogo <<<";
 const WIKI_BEGIN: &str = "# >>> seogo wiki (generated from seogo.toml; edits here are replaced) >>>";
 const WIKI_END: &str = "# <<< seogo wiki <<<";
+/// In `.gitignore`. A block of its own as well: seogo 0.4.0 and older would take the
+/// lines out of the first one.
+const PRIVATE_BEGIN: &str = "# >>> seogo private memory (generated from seogo.toml; edits here are replaced) >>>";
+const PRIVATE_END: &str = "# <<< seogo private memory <<<";
 
 /// A gitattributes pattern anchored at the workspace root.
 pub fn pattern(rel: &str) -> String {
@@ -93,6 +97,11 @@ pub fn with_blocks(text: &str, lines: &[String], wiki: &[String]) -> Result<Stri
     let open = wiki.iter().filter(|f| !others.lines().any(|l| says_merge(l, f)));
     let lines: Vec<String> = open.map(|f| format!("{} merge=union", pattern(f))).collect();
     block_in(&text, &lines, WIKI_BEGIN, WIKI_END)
+}
+
+/// `text` of a `.gitignore` with these lines in the block for private memory.
+pub(crate) fn with_private(text: &str, lines: &[String]) -> Result<String, String> {
+    block_in(text, lines, PRIVATE_BEGIN, PRIVATE_END)
 }
 
 /// `text` with the managed block replaced (or appended, or removed when empty).

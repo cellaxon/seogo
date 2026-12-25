@@ -29,6 +29,7 @@
 
 use super::{ACTIVE, ARCHIVED, Backend, Change, MemoryItem, apply_changes, safe_owner};
 use crate::accept_log::FileOp;
+use crate::private::Fence;
 use crate::util;
 use crate::waiting::{Shared, Waiting};
 use serde_json::{Map, Value};
@@ -55,6 +56,7 @@ pub struct MarkdownStore {
     problems: Mutex<Vec<String>>,
     /// The workspace and its answered writes that are not in the files yet.
     over: Option<(PathBuf, Shared)>,
+    fence: Option<Fence>,
     /// The entries as they were last read, by owner and file name.
     read: Mutex<HashMap<String, HashMap<String, Read>>>,
 }
@@ -125,14 +127,19 @@ impl MarkdownStore {
             before_commit: Mutex::new(None),
             problems: Mutex::new(Vec::new()),
             over: None,
+            fence: None,
             read: Default::default(),
         })
     }
 
     /// The store of a workspace whose writes may be answered before they are in
     /// the files.
-    pub(crate) fn over(self, root: &Path, waiting: Shared) -> Self {
-        MarkdownStore { over: Some((root.to_path_buf(), waiting)), ..self }
+    pub(crate) fn over(self, root: &Path, waiting: Shared, fence: Option<Fence>) -> Self {
+        MarkdownStore { over: Some((root.to_path_buf(), waiting)), fence, ..self }
+    }
+
+    fn fenced<'a>(&self, owner: &str, ids: impl Iterator<Item = &'a str>) -> Result<(), String> {
+        self.fence.as_ref().map_or(Ok(()), |f| f.before_write(owner, ids))
     }
 
     fn kept(&self) -> std::sync::MutexGuard<'_, HashMap<String, HashMap<String, Read>>> {
@@ -603,6 +610,7 @@ impl MarkdownStore {
                 }
             }
             ops.push(Op { path: path.clone(), before: Some(before), after: None });
+            self.fenced(&owner, items.iter().map(|m| m.id.as_str()))?;
             self.write_all(&ops)?;
         }
         Ok(serde_json::json!({"dry_run": dry_run, "owners": owners, "entries": entries, "problems": problems}))
@@ -934,8 +942,43 @@ impl Backend for MarkdownStore {
         safe_owner(owner)?;
         let _lock = crate::accept::lock_file(&self.lock_path(owner)?)?;
         let ops = self.ops(owner, changes)?;
+        self.fenced(owner, changes.iter().map(Change::id))?;
         crate::accept::begin()?;
         self.write_all(&ops)
+    }
+    fn purge(&self, owner: &str, ids: &[String]) -> Result<Vec<String>, String> {
+        safe_owner(owner)?;
+        let _lock = crate::accept::lock_file(&self.lock_path(owner)?)?;
+        let mut ops = Vec::new();
+        for id in ids {
+            let path = self.item_file(owner, id)?;
+            if let Ok(b) = std::fs::read(&path) {
+                ops.push(Op { path, before: Some(b), after: None });
+            }
+        }
+        let legacy = self.legacy_file(owner)?;
+        if let Ok(b) = std::fs::read(&legacy) {
+            let mut items = self.parse(owner, &crate::inputs::decode(&legacy, b.clone())?)?;
+            let all = items.len();
+            items.retain(|m| !ids.contains(&m.id));
+            if items.len() < all {
+                let after = (!items.is_empty()).then(|| self.render(owner, &items));
+                ops.push(Op { path: legacy, before: Some(b), after });
+            }
+        }
+        self.write_all(&ops)?;
+        // what a process that was killed while it wrote one of them left
+        let half = |n: &str| ids.iter().any(|i| n.starts_with(&format!(".{i}.md."))) || n.starts_with(&format!(".{owner}.md."));
+        let mut left = Vec::new();
+        for d in [self.dir.join(owner), self.dir.clone()] {
+            for f in std::fs::read_dir(d).into_iter().flatten().flatten().filter(|f| half(&f.file_name().to_string_lossy())) {
+                if let Err(e) = std::fs::remove_file(f.path()) {
+                    left.push(format!("{}: {e}", util::display_path(&f.path())));
+                }
+            }
+        }
+        self.kept().remove(owner);
+        Ok(left)
     }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
         // the whole store as one change: staged first, switched together

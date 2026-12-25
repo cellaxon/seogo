@@ -11,5 +11,7 @@ kind = "inline"
 records = [
   { id = "world", name = @NAME@ },
   { id = "user", name = @USER@ },
+  # its memories stay on this PC: git and `seogo sync` never get them
+  { id = "user-private", name = @PRIVATE@, memory = "private" },
 ]
 

@@ -11,7 +11,9 @@ const GUIDE: &str = include_str!("fixtures/files/guide.md");
 
 fn opened(files: &str) -> common::Fx {
     let fx = common::fixture();
-    let cfg = fx.read("seogo.toml").replace("[files]\nroots = [\"docs\"]", &format!("[files]\n{files}"));
+    // never as long as before: a file that changes twice in one tick of the clock and
+    // keeps its length looks like the same file
+    let cfg = fx.read("seogo.toml").replace("[files]\nroots = [\"docs\"]", &format!("# {}\n[files]\n{files}", "-".repeat(80)));
     fx.write("seogo.toml", &cfg);
     fx.write("docs/guide.md", GUIDE);
     fx

@@ -533,17 +533,21 @@ fn staged_as_written(index: Option<&Entry>, head: Option<&Entry>, want: Option<S
     }
 }
 
-/// Whether `[commit] paths` has this file.
+/// Whether `[commit] paths` has this file. Private memory never is, whatever it says.
 pub(crate) fn takes(cfg: &Config, path: &str) -> bool {
+    if crate::private::has(cfg, path) {
+        return false;
+    }
     let globs = &cfg.commit.paths;
     globs.is_empty() || globs.iter().filter_map(|p| util::glob_regex(p).ok()).any(|g| g.is_match(path))
 }
 
 /// Whether a file that seogo wrote belongs into its commits: `[commit] paths`
-/// has it, or it is the config. Of that seogo writes only who the keeper is
-/// ([`crate::keeper`]), and left out it would stop every sync.
+/// has it, or it is the config or `.gitignore`. Of those seogo writes only who the
+/// keeper is ([`crate::keeper`]) and the rules for private memory
+/// ([`crate::private::rules_in_place`]), and left out they would stop every sync.
 fn commits(ws: &Workspace, cfg: &Config, path: &str) -> bool {
-    takes(cfg, path) || ws.config_path.strip_prefix(&ws.root).is_ok_and(|r| r.to_string_lossy().replace('\\', "/") == path)
+    takes(cfg, path) || path == ".gitignore" || ws.config_path.strip_prefix(&ws.root).is_ok_and(|r| r.to_string_lossy().replace('\\', "/") == path)
 }
 
 fn commit_state_path(root: &Path) -> std::path::PathBuf {
@@ -718,6 +722,9 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
         new.iter().filter(|e| e["rolled_back"] == true).filter_map(|e| e["txn"].as_str().map(String::from)).collect();
     // files a sync pulled are no writes of seogo
     new.retain(|e| e["rolled_back"] != true && e["pulled"].is_null() && !e["txn"].as_str().is_some_and(|t| rolled_back.contains(t)));
+    // nor is private memory anything for a commit: no file, no line in its message
+    let private = crate::private::owners(cfg);
+    new.retain(|e| !e["targets"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|t| crate::private::is_owner(&private, t)));
     let text_of = |v: &Value| v.as_str().map(String::from);
     let mut files = std::collections::BTreeMap::new();
     for (path, v) in state["pending"].as_object().into_iter().flatten() {
@@ -762,6 +769,7 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
             }
         }
     }
+    files.retain(|p, _| !crate::private::has(cfg, p));
     Ok(SinceCommit { state, first_sha, entries: count, last_id, new, files, notes })
 }
 
@@ -1019,6 +1027,12 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     let mut notes: Vec<String> = recovered.iter().map(|r| format!("recovered an interrupted write: {r}")).collect();
     notes.extend(waiting);
     notes.extend(since.notes.iter().cloned());
+    if in_git && let Some(fence) = crate::private::Fence::of(&ws.root, cfg) {
+        notes.extend(crate::private::open_places(&ws.root, cfg));
+        if !dry_run && let Err(e) = fence.close_all() {
+            notes.push(format!("the folder of private memory cannot be kept out of git: {e}"));
+        }
+    }
     let mut summary: Vec<String> = new
         .iter()
         .map(|e| {
@@ -1045,7 +1059,7 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     let own = include
         .iter()
         .map(|(p, _)| p)
-        .find(|p| !takes(cfg, p))
+        .find(|p| !takes(cfg, p) && *p != ".gitignore")
         .map(|p| format!("{p} is committed although [commit] paths does not list it: {} changed who keeps this workspace", crate::keeper::TOOL));
     // the exported entry files: compared with the store, not the audit log
     skipped.extend(memory.skipped);

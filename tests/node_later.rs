@@ -892,7 +892,7 @@ fn killed_child() {
         println!("answered {n}");
     }
     if point == "answered" {
-        std::process::abort();
+        seogo::txn::fault::end_now();
     }
     fault::die_at(point);
     s.unwrap().flush(&ws, PATIENCE);
