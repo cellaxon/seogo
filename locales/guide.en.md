@@ -543,7 +543,7 @@ No role here may use `workspace_keeper`. After a yes, write `keeper = "<id>"` un
 
 Always `dry_run=true` first, then a yes, then without it.
 
-- Another name: `node_rename`. It also changes the folder, the photos, the texts and the memories. Show the words and the numbered places of its answer, ask what is open, and call again until it gives a code; ask once, then the same call with `confirm`.
+- Another name: `node_rename`. It also changes the folder, the photos, the texts and the memories. Show the words and the numbered places of its answer, ask what is open, and call again until it gives a code; ask once, then the same call with `confirm`. When the answer has `chats`, say with the question that the open chats are told and answer once each; after the yes run the command in `next` and do not ask again.
 - Another role or text: `node_update` with `fields` or `docs`. A text is sent whole. {renamed}
 - Pause: `node_suspend`, and back with `node_resume`. Not every kind can pause.
 - Leave, or close a room: `node_end` with a `reason`. Files and memories stay, and `node_restore` brings it back. When the answer asks for a confirmation, tell the user what it needs; never confirm for them.

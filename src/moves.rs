@@ -56,6 +56,21 @@ impl Record {
     }
 }
 
+impl Record {
+    /// Who has another name now than before this change: (old, new).
+    pub fn names(&self, cfg: &Config, g: &graph::Graph) -> Vec<(String, String)> {
+        let of = |(i, node): (usize, &String)| {
+            let (ty, id) = node.split_once(':')?;
+            let field = graph::name_field(cfg.types.iter().find(|t| t.name == ty)?)?;
+            let now = &g.nodes[g.node(ty, id)?].get_str(field);
+            let full = || self.words.iter().filter(|w| w.who == i && w.kind == Kind::Full);
+            let old = &full().find(|w| w.new == *now).or_else(|| full().next())?.old;
+            (util::norm(old) != util::norm(now)).then(|| (old.clone(), now.clone()))
+        };
+        self.nodes.iter().enumerate().filter_map(of).collect()
+    }
+}
+
 fn is_id(s: &str) -> bool {
     s.len() == 26 && s.bytes().all(|b| b.is_ascii_alphanumeric())
 }
@@ -475,7 +490,8 @@ pub(crate) fn said(ws: &crate::store::Workspace, s: &Settled) -> Option<String> 
             who.join(", ")
         )
     });
-    let all: Vec<String> = s.note().into_iter().chain(more).collect();
+    let chats = if s.new.is_empty() { None } else { crate::connect::tell_note(ws, None) };
+    let all: Vec<String> = s.note().into_iter().chain(more).chain(chats).collect();
     (!all.is_empty()).then(|| all.join("; "))
 }
 

@@ -320,6 +320,10 @@ enum Cmd {
         /// Open a chat for every room that has none, one after another. In each the agent answers once.
         #[arg(long, conflicts_with = "open_chat")]
         open_chats: bool,
+        /// After a changed name: tell the open chats of its rooms to prepare the room again. The number is `id` in
+        /// the answer of node_rename. In each the agent answers once.
+        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["open_chat", "open_chats"])]
+        tell_chats: Option<String>,
         /// How the other PCs of this folder see this one, with the version of its seogo ("" = only a number). It is sent
         /// with the next `seogo sync`; in a public repository everybody sees it.
         #[arg(long, value_name = "NAME")]
@@ -1042,10 +1046,26 @@ fn run(cli: Cli) -> Result<i32, String> {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
-        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, open_chats, nightly, nightly_at, pc_name, receive } => {
+        Cmd::Setup {
+            apply,
+            yes,
+            plan: code,
+            recheck,
+            connect,
+            home_room,
+            lang,
+            own_text,
+            open_chat,
+            open_chats,
+            tell_chats,
+            nightly,
+            nightly_at,
+            pc_name,
+            receive,
+        } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
-            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, open_chats, nightly, nightly_at, pc_name, receive };
+            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, open_chats, tell_chats, nightly, nightly_at, pc_name, receive };
             if let Some(code) = code {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
                 let host = connect::Host::new(connect::home(), &run);
@@ -1164,7 +1184,8 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
         && !ask.only_receive()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, &mut prompt)?
     {
-        ask = connect::Ask { open_chat: ask.open_chat, open_chats: ask.open_chats, pc_name: ask.pc_name, receive: ask.receive, ..a };
+        ask =
+            connect::Ask { open_chat: ask.open_chat, open_chats: ask.open_chats, tell_chats: ask.tell_chats, pc_name: ask.pc_name, receive: ask.receive, ..a };
     }
     if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_receive() && seogo::pcs::to_ask(&ws.root) {
         ask.pc_name = pc_name(&ws.root)?;

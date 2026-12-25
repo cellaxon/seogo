@@ -18,6 +18,8 @@ pub struct Texts {
     pub plain: &'static str,
     /// The first message of a new chat.
     pub hello: &'static str,
+    /// What an open chat hears when a name in its room changed.
+    pub renamed: &'static str,
     /// What the job of the daily commit does.
     pub nightly: &'static str,
 }
@@ -30,6 +32,7 @@ pub const ADAPTERS: &[Embedded] = &[Embedded {
             people: include_str!("orca/people.en.md"),
             plain: include_str!("orca/plain.en.md"),
             hello: include_str!("orca/hello.en.md"),
+            renamed: include_str!("orca/renamed.en.md"),
             nightly: include_str!("orca/nightly.en.md"),
         },
         Texts {
@@ -37,6 +40,7 @@ pub const ADAPTERS: &[Embedded] = &[Embedded {
             people: include_str!("orca/people.ko.md"),
             plain: include_str!("orca/plain.ko.md"),
             hello: include_str!("orca/hello.ko.md"),
+            renamed: include_str!("orca/renamed.ko.md"),
             nightly: include_str!("orca/nightly.ko.md"),
         },
     ],

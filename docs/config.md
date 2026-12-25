@@ -620,6 +620,10 @@ A person is found by a former name from then on, with a note who it is now. When
 Everything changes or nothing: when it is ended in the middle, the next command or start of the server puts the files back, or, when the files are done, finishes the memories. A photo that
 another program has open stops it before anything changes. `workspace_undo` takes it back for 7 days, unless something was written there since; then give the old name with `node_rename`.
 
+**Open chats** still have the old name. On a PC with a [connection](#connections) `next` in the answer is the command that tells them: `seogo setup --apply --tell-chats <number> --plan <code>`. It goes to
+the open chats of the rooms the person is in, and of all rooms when a text that every room gets has the name. The first answer says so (`chats`), so one yes is enough. The chat the command runs in
+cannot be told and is named instead. The server sends nothing by itself: for 30 days `seogo summary` says how many rooms are left and with which command, on every PC for its own chats.
+
 **Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, right after it receives, and later when something turns up
 in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Let every PC sync before you change a name, and upgrade all of them first. Memories that
 only one PC has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
@@ -1466,6 +1470,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
 | `--open-chat <room>` | Open a chat with the name of this room (named here by its name or number) as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
 | `--open-chats` | The same for every room that has no chat, one after another. The plan starts with their number: **in each chat the agent answers once**, and that is usage. It stops at the first that fails; the same command again goes on and leaves out what is open. Rooms that ended are left out. |
+| `--tell-chats <number>` | After a [changed name](#changing-a-name): tell the open chats of its rooms to prepare the room again. The number is `id` in the answer of `node_rename`. **In each the agent answers once.** Whoever was told is noted, so the same command again goes only to those it missed. |
 | `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 
@@ -1498,7 +1503,7 @@ The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of t
 One seogo at a time opens chats of a folder; another one says so and opens nothing. A chat that was opened less than two minutes ago is not opened again, also when the client does
 not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. The chats can be opened all the same.
 
-`--open-chat` and `--open-chats` alone do nothing but open chats: the other steps of `seogo setup` are not in that plan. seogo
+`--open-chat`, `--open-chats` and `--tell-chats` alone do nothing but that: the other steps of `seogo setup` are not in that plan. seogo
 never closes a chat, and opens none by itself: `seogo doctor` only says which rooms have none, as somebody may have closed one on purpose.
 When `node_create` makes a room on a PC with a connection, `next` in its answer is the command that opens the chat of this room,
 with the code of its plan. One yes to "make the room and open its chat" is enough then: the code fits this one chat, and when the

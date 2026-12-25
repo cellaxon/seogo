@@ -35,6 +35,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **Another name for a person or a room, everywhere at once** (`node_rename`, `seogo rename`): the fields, the folder and the photos in it, the texts, the registry and the memories. It shows
   every place first and asks about the ones that may mean somebody else. All of it is done or nothing, also when it is ended in the middle, and `workspace_undo` takes it back. Other PCs move the
   photos that git does not have by themselves. [config.md](docs/config.md#changing-a-name).
+- **Open chats hear of a changed name.** `next` in the answer of `node_rename` is a command that tells the open chats of its rooms to prepare the room again; the yes to the new name counts
+  for that too. `seogo summary` names what is left, also on the other PCs. [config.md](docs/config.md#changing-a-name).
 - **People are found by a former name**, with a note who it is now. A message that calls somebody by the old name reaches them.
 - **Several people answer one message.** "Sora, Ben, Seorangi. What do you think?" calls all three; before, the last name was missed. In a new
   folder a question to everyone ("What does everyone think?") brings everyone in the room, and three people in a room of more than five. Rooms you have stay as they are; one line in the

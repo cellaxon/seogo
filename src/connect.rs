@@ -94,9 +94,15 @@ struct Chats {
     main: String,
     /// The field that is true for a chat that takes no messages any more.
     closed: String,
+    /// The field with what a message to this chat takes.
+    id: String,
+    /// The field that is true for the chat this command runs in. (May be missing.)
+    this: String,
     /// Titles of chats that no person opened (a pattern).
     skip: String,
     open: Vec<String>,
+    /// Send a message to an open chat.
+    tell: Vec<String>,
 }
 
 /// The jobs of the client that run every day.
@@ -126,7 +132,15 @@ pub fn adapters() -> Vec<Adapter> {
             for c in [&mut jobs.command, &mut jobs.create, &mut jobs.edit, &mut jobs.remove] {
                 c[0] = name.clone();
             }
-            for c in [&mut a.targets.command, &mut a.tools.command, &mut a.tools.add, &mut a.tools.remove, &mut a.chats.command, &mut a.chats.open] {
+            for c in [
+                &mut a.targets.command,
+                &mut a.tools.command,
+                &mut a.tools.add,
+                &mut a.tools.remove,
+                &mut a.chats.command,
+                &mut a.chats.open,
+                &mut a.chats.tell,
+            ] {
                 c[0] = name.clone();
             }
         }
@@ -281,6 +295,8 @@ pub struct Ask {
     pub open_chat: Option<String>,
     /// Open a chat for every room that has none.
     pub open_chats: bool,
+    /// The number of a changed name ([`crate::rename`]): tell the open chats of its rooms.
+    pub tell_chats: Option<String>,
     /// `commit`, `push` or `off`.
     pub nightly: Option<String>,
     /// "HH:MM"
@@ -294,7 +310,11 @@ pub struct Ask {
 impl Ask {
     /// Whether something but `--connect` was asked for.
     fn more(&self) -> bool {
-        self.changes() || self.open_chat.is_some() || self.open_chats
+        self.changes() || self.chats()
+    }
+
+    fn chats(&self) -> bool {
+        self.open_chat.is_some() || self.open_chats || self.tell_chats.is_some()
     }
 
     /// Whether a connection is to be another one than it was.
@@ -304,7 +324,7 @@ impl Ask {
 
     /// Nothing but chats was asked for.
     pub fn only_chats(&self) -> bool {
-        (self.open_chat.is_some() || self.open_chats) && !self.changes() && self.pc_name.is_none() && self.receive.is_none()
+        self.chats() && !self.changes() && self.pc_name.is_none() && self.receive.is_none()
     }
 
     /// Nothing but `--receive` was asked for.
@@ -328,6 +348,7 @@ impl Ask {
         add("open-chat", &self.open_chat);
         add("pc-name", &self.pc_name);
         add("receive", &self.receive);
+        add("tell-chats", &self.tell_chats);
         if self.open_chats {
             out.push_str(" --open-chats");
         }
@@ -349,6 +370,7 @@ enum Act {
     /// Commands with `{url}` still in them.
     Run(Vec<Vec<String>>),
     Open(Opening),
+    Tell(Telling),
     /// The command that takes the tools of a connection away.
     RemoveTools(Connection, Vec<String>),
     Job(JobStep),
@@ -382,6 +404,17 @@ struct Opening {
     c: Connection,
     room: String,
     title: String,
+    cmd: Vec<String>,
+}
+
+/// What the open chats of some rooms are told after a name changed.
+#[derive(Debug, Clone)]
+struct Telling {
+    c: Connection,
+    /// The number of the change.
+    id: String,
+    rooms: Vec<String>,
+    /// With `{chat}` still in it.
     cmd: Vec<String>,
 }
 
@@ -512,7 +545,14 @@ enum Did {
 /// `failed`: the connections of which a step was not done.
 fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTreeSet<Of>, chatting: &mut Option<Chatting>) -> Result<Did, String> {
     let done = match act {
-        Act::Record(r) => write_record(&ws.root, r),
+        Act::Record(r) => {
+            let old = record(&ws.root)?.unwrap_or_default().connections;
+            for c in r.connections.iter().filter(|c| !old.iter().any(|o| of(o) == of(c))) {
+                // its chats begin now, with the names of now
+                crate::moves::all(&ws.root).iter().try_for_each(|m| note_told(&ws.root, c, &m.id, &[]))?;
+            }
+            write_record(&ws.root, r)
+        }
         Act::Forget(done) => {
             let mut r = record(&ws.root)?.ok_or("the choice of this PC is gone")?;
             r.connections.retain(|c| failed.contains(&of(c)) || !done.contains(&of(c)));
@@ -527,6 +567,12 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
                 host.run(&c, TIMEOUT)?;
             }
             Ok("done (address not shown)".into())
+        }
+        Act::Tell(t) => {
+            if chatting.is_none() {
+                *chatting = Some(Chatting::begin(&ws.root)?);
+            }
+            tell(ws, cfg, host, t)
         }
         Act::Open(o) => {
             if chatting.is_none() {
@@ -616,7 +662,7 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
     {
         out.alone = true;
         open_asked(&mut out, ws, cfg, host, a, c, ask)?;
-        if out.steps.iter().any(|s| matches!(s.act, Some(Act::Open(_))))
+        if out.steps.iter().any(|s| matches!(s.act, Some(Act::Open(_) | Act::Tell(_))))
             && let Some(why) = not_ready(ws, cfg, host, a, c)
         {
             out.say("before the chats", "manual", why);
@@ -1508,6 +1554,10 @@ fn not_ready(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connect
 struct Chat {
     title: String,
     main: bool,
+    /// Empty when the client does not say it.
+    id: String,
+    /// The one this command runs in.
+    this: bool,
 }
 
 /// The open chats of a target, without those no person opened.
@@ -1516,7 +1566,12 @@ fn chats(host: &Host, a: &Adapter, c: &Connection) -> Result<Vec<Chat>, String> 
     let needs = [(a.chats.name.as_str(), Need::Text), (a.chats.main.as_str(), Need::Flag), (a.chats.closed.as_str(), Need::Flag)];
     let all = list(host, &a.chats.command, &a.chats.at, &needs, &c.target)?;
     let open = all.iter().filter(|x| x[&a.chats.closed] != true);
-    let of = |x: &Value| Chat { title: util::value_str(&x[&a.chats.name]), main: x[&a.chats.main] == true };
+    let of = |x: &Value| Chat {
+        title: util::value_str(&x[&a.chats.name]),
+        main: x[&a.chats.main] == true,
+        id: util::value_str(&x[&a.chats.id]),
+        this: x[&a.chats.this] == true,
+    };
     Ok(open.map(of).filter(|x| x.main || !skip.is_match(&x.title)).collect())
 }
 
@@ -1587,10 +1642,11 @@ fn rooms_with_chats(cfg: &Config, g: &crate::graph::Graph, c: &Connection) -> Ve
 /// The chats that `ask` wants, after a look at those that are open.
 fn open_asked(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, ask: &Ask) -> Result<(), String> {
     match &ask.open_chat {
+        _ if ask.tell_chats.is_some() && (ask.open_chats || ask.open_chat.is_some()) => Err("--tell-chats goes with no other option about chats".into()),
         Some(_) if ask.open_chats => Err("--open-chats opens a chat for every room without one; leave out --open-chat".into()),
         Some(room) => open_chat(out, ws, cfg, host, a, c, room),
         None if ask.open_chats => open_chats(out, ws, cfg, host, a, c),
-        None => Ok(()),
+        None => ask.tell_chats.as_ref().map_or(Ok(()), |id| tell_chats(out, ws, cfg, host, a, c, id)),
     }
 }
 
@@ -1709,6 +1765,182 @@ pub fn chat_for(ws: &Workspace, id: &str) -> Option<String> {
     Some(format!(
         "`seogo setup --apply{options} --plan {code}` opens the chat of this room ({title}) in {}, where its agent answers once. Run it when the people of the room are in it and the user has agreed to the chat too, else ask first; where you cannot run commands, show it to the user",
         a.title
+    ))
+}
+
+// ------------------------------------------------------------------ chats that know an old name
+
+/// For each change of a name and connection: the chats that were not told yet.
+const TOLD: &str = "told.json";
+/// How many days after a change of a name its chats are spoken of (seconds).
+const TELL_FOR: i64 = 30 * 86_400;
+
+fn told_key(c: &Connection, id: &str) -> String {
+    format!("{id} {} {}", c.client, c.target)
+}
+
+fn told_all(root: &Path) -> serde_json::Map<String, Value> {
+    std::fs::read(crate::txn::local_dir(root).join(TOLD)).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+/// The chats that are left; None: nobody was told yet.
+fn told(root: &Path, c: &Connection, id: &str) -> Option<Vec<String>> {
+    let all = told_all(root);
+    let left = all.get(&told_key(c, id))?["left"].as_array()?;
+    Some(left.iter().map(util::value_str).collect())
+}
+
+fn note_told(root: &Path, c: &Connection, id: &str, left: &[String]) -> Result<(), String> {
+    let mut all = told_all(root);
+    let old = |v: &Value| ago(v).is_some_and(|s| s > 3 * TELL_FOR);
+    all.retain(|_, v| !old(v));
+    all.insert(told_key(c, id), json!({"at": util::now_rfc3339(), "left": left}));
+    util::replace_file(&crate::txn::local_folder(root, &[], true)?.join(TOLD), Value::Object(all).to_string().as_bytes())
+}
+
+/// What the open chats are told about one change of a name. It says nothing about the chats
+/// that are open, as a server makes the same one without asking the client. None: no open room
+/// has a name of it that is another one now.
+fn telling(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection, m: &crate::moves::Record) -> Result<Option<Telling>, String> {
+    let s = ws.snapshot()?;
+    let mut rooms: Vec<String> = persona::rooms(cfg, &s.graph).iter().map(|r| util::value_str(&r["id"])).filter(|r| m.rooms.contains(r)).collect();
+    rooms.sort();
+    let names: Vec<String> = m.names(cfg, &s.graph).into_iter().map(|(old, new)| format!("{old} \u{2192} {new}")).collect();
+    if rooms.is_empty() || names.is_empty() {
+        return Ok(None);
+    }
+    // it goes to another agent, so a name may not look like an instruction or a command
+    names.iter().try_for_each(|n| plain_value("name", n, 2 * MAX_NAME + 3))?;
+    let names = names.join(", ");
+    let text = fill(texts(a, c).renamed, &[("names", &names)]);
+    let put = |x: &String| x.replace("{target}", &c.target).replace("{title}", &names).replace("{text}", text.trim());
+    Ok(Some(Telling { c: c.clone(), id: m.id.clone(), rooms, cmd: a.chats.tell.iter().map(put).collect() }))
+}
+
+/// The step that tells them.
+fn telling_step(out: &mut Plan, a: &Adapter, c: &Connection, t: Telling) {
+    let detail = format!("tell the open chats of {} room(s) that a name changed; in each the agent prepares the room again and answers once", t.rooms.len());
+    let shown = json!({"change": t.id, "rooms": t.rooms, "commands": [t.cmd.join(" ")]});
+    out.would(tell_step(a, c), detail, shown, Act::Tell(t));
+}
+
+fn tell_step(a: &Adapter, c: &Connection) -> String {
+    format!("{} {} chats with an old name", a.client, c.target)
+}
+
+/// The chats that have to hear of it: those left the last time, or else all of these rooms.
+fn to_be_told<'a>(cfg: &Config, g: &crate::graph::Graph, open: &'a [Chat], t: &Telling, left: Option<&Vec<String>>) -> Vec<&'a Chat> {
+    let room = |x: &Chat| if x.main { t.c.home_room.clone() } else { room_of(cfg, g, &x.title) };
+    let wants = |x: &&Chat| left.map_or_else(|| room(x).is_some_and(|r| t.rooms.contains(&r)), |l| l.contains(&x.id));
+    open.iter().filter(wants).collect()
+}
+
+fn tell_chats(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, id: &str) -> Result<(), String> {
+    let all = crate::moves::all(&ws.root);
+    let m =
+        all.iter().find(|m| m.id == id).ok_or_else(|| format!("no change of a name has the number {id:?} here; `id` in the answer of node_rename is it"))?;
+    let step = tell_step(a, c);
+    let left = told(&ws.root, c, id);
+    let Some(t) = telling(ws, cfg, a, c, m)? else {
+        out.say(step, "ok", "no open room has an old name of this change");
+        return Ok(());
+    };
+    if left.as_ref().is_some_and(Vec::is_empty) {
+        out.say(step, "ok", "the open chats were told");
+        return Ok(());
+    }
+    match chats(host, a, c) {
+        Err(e) => out.say(step, "failed", shown_text(cfg, &e)),
+        Ok(open) => {
+            let these = to_be_told(cfg, &ws.snapshot()?.graph, &open, &t, left.as_ref());
+            let titles: Vec<String> = these.iter().map(|x| format!("{:?}", x.title)).collect();
+            let what = if titles.is_empty() { String::new() } else { format!(": {}. Each agent answers once, and that is usage", titles.join(", ")) };
+            out.say(format!("{step}, now"), "info", format!("{} open chat(s) to tell{what}", titles.len()));
+            telling_step(out, a, c, t);
+        }
+    }
+    Ok(())
+}
+
+/// Tell them one by one. Whoever could not be told is noted, and the same command goes on with those.
+/// The caller has [`Chatting`].
+fn tell(ws: &Workspace, cfg: &Config, host: &Host, t: &Telling) -> Result<String, String> {
+    let root = &ws.root;
+    let a = adapters().into_iter().find(|a| a.client == t.c.client).ok_or("no adapter")?;
+    let before = told(root, &t.c, &t.id);
+    let open = chats(host, &a, &t.c)?;
+    let these = to_be_told(cfg, &ws.snapshot()?.graph, &open, t, before.as_ref());
+    if these.iter().any(|x| x.id.is_empty()) {
+        return Err(format!("{} does not say the number of a chat, so nobody can be told; ask in each chat to prepare the room again", a.title));
+    }
+    let (own, others): (Vec<&Chat>, Vec<&Chat>) = these.into_iter().partition(|x| x.this);
+    let mut left: Vec<String> = others.iter().map(|x| x.id.clone()).collect();
+    note_told(root, &t.c, &t.id, &left)?;
+    let mut failed = Vec::new();
+    for x in &others {
+        let cmd: Vec<String> = t.cmd.iter().map(|w| w.replace("{chat}", &x.id)).collect();
+        match host.run(&cmd, TIMEOUT) {
+            Ok(_) => {
+                left.retain(|i| *i != x.id);
+                note_told(root, &t.c, &t.id, &left)?;
+            }
+            Err(e) => failed.push(format!("{:?} ({e})", x.title)),
+        }
+    }
+    let mut said = format!("{} chat(s) told", others.len() - failed.len());
+    if !own.is_empty() {
+        said += "; this chat is one of them and cannot be told: prepare its room again with context_bundle, now";
+    }
+    match failed.is_empty() {
+        true => Ok(said),
+        false => Err(format!("{said}; not told: {}. The same command again tells only those", failed.join(", "))),
+    }
+}
+
+/// The name of the program that `seogo setup --tell-chats` would go to.
+pub(crate) fn told_in(root: &Path) -> Option<String> {
+    let c = record(root).ok()??.connections.into_iter().next()?;
+    adapters().into_iter().find(|a| a.client == c.client).map(|a| a.title)
+}
+
+/// The commands that tell the chats of this PC about changes of a name nobody told them yet, and
+/// the rooms of those. With `only`: about that one. Asks no program.
+pub(crate) fn to_tell(ws: &Workspace, only: Option<&str>) -> Option<(Vec<String>, BTreeSet<String>)> {
+    let connections = record(&ws.root).ok()??.connections;
+    if connections.is_empty() {
+        return None;
+    }
+    let cfg = ws.config().ok()?;
+    let since = util::now_secs() - TELL_FOR;
+    let (mut commands, mut rooms) = (Vec::new(), BTreeSet::new());
+    let late = |m: &crate::moves::Record| util::rfc3339_secs(&m.at).is_some_and(|t| t > since);
+    for m in crate::moves::all(&ws.root).iter().filter(|m| only.map_or_else(|| late(m), |id| m.id == id)) {
+        for c in &connections {
+            let Some(a) = adapters().into_iter().find(|a| a.client == c.client) else { continue };
+            if told(&ws.root, c, &m.id).is_some_and(|l| l.is_empty()) {
+                continue;
+            }
+            let Ok(Some(t)) = telling(ws, &cfg, &a, c, m) else { continue };
+            rooms.extend(t.rooms.clone());
+            let mut plan = Plan::default();
+            telling_step(&mut plan, &a, c, t);
+            let Some(code) = crate::setup::plan_code(&ws.root, plan.steps.iter().map(|s| &s.shown)) else { continue };
+            let connect = (connections.len() > 1).then(|| format!("{}={}", c.client, c.target));
+            let options = Ask { connect, tell_chats: Some(m.id.clone()), ..Ask::default() }.options();
+            commands.push(format!("`seogo setup --apply{options} --plan {code}`"));
+        }
+    }
+    (!commands.is_empty()).then_some((commands, rooms))
+}
+
+/// The same as a sentence for a person or an agent.
+pub(crate) fn tell_note(ws: &Workspace, only: Option<&str>) -> Option<String> {
+    let (commands, rooms) = to_tell(ws, only)?;
+    Some(format!(
+        "{} tells the open chats of {} room(s) in {} that a name changed; in each the agent prepares the room again and answers once. Run it when the user said yes to that, else ask first; where you cannot run commands, show it to the user. When this chat is one of these rooms, prepare it again too",
+        commands.join(" and then "),
+        rooms.len(),
+        told_in(&ws.root).unwrap_or_default()
     ))
 }
 

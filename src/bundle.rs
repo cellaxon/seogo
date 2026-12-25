@@ -486,6 +486,17 @@ fn target_rules(g: &Graph, case: &CaseDef, t: usize) -> (Vec<usize>, Vec<String>
     (found, unknown)
 }
 
+/// Whether what a room is prepared with, apart from the texts of its members, comes from one of
+/// these files: its document, the rules around it, its lists.
+pub fn reads_one_of(cfg: &Config, g: &Graph, t: usize, files: &std::collections::HashSet<&str>) -> bool {
+    let has = |i: usize| g.nodes[i].docs.iter().any(|d| files.contains(d.path.as_str()));
+    cfg.bundles.iter().filter(|b| b.target == g.nodes[t].ty).filter_map(|b| pick_case(b, &g.nodes[t]).ok()).any(|case| {
+        g.nodes[t].doc(&case.target_doc).is_some_and(|d| files.contains(d.path.as_str()))
+            || case.rules.iter().filter_map(|r| rule_node(g, case, r).ok()).chain(target_rules(g, case, t).0).any(has)
+            || case.pick && case.pick_docs.iter().any(|p| files.contains(p.as_str()))
+    })
+}
+
 /// What is wrong in the fields that `rules_from` and `lead_from` read: a name
 /// that is no rule, or nobody of the room.
 pub fn target_problems(cfg: &Config, g: &Graph) -> Vec<String> {

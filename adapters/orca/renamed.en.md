@@ -1,0 +1,1 @@
+A name in this room changed: {names}. The room card and the texts this chat got before are old. Prepare the room again with context_bundle, without `have`, and answer in one line that it is ready. There is no other task.

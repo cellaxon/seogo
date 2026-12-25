@@ -1191,8 +1191,13 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
             v["notice"] = json!(n);
         }
     }
-    let rooms = rooms_with(s, &renamed);
+    let rooms = rooms_with(s, &renamed, &puts.iter().map(|p| p.0.as_str()).collect());
     if !rooms.is_empty() {
+        if let Some(program) = crate::connect::told_in(root) {
+            v["chats"] = json!(format!(
+                "the yes to this is also one to telling the open chats of these rooms in {program}: `next` of the last answer has the command. In each the agent prepares the room again and answers once; say so"
+            ));
+        }
         v["rooms"] = json!(rooms.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>());
         todo.push("prepare the rooms again in chats that are open: they still have the old name".into());
     }
@@ -1358,8 +1363,9 @@ fn facts(ws: &Workspace, cfg: &Config, all: &[(usize, Who)]) -> Result<Vec<Memor
     Ok(out)
 }
 
-/// The rooms that have one of these as a member: (id, name).
-pub(crate) fn rooms_with(s: &Snapshot, who: &HashSet<usize>) -> Vec<(String, String)> {
+/// The rooms that have one of these as a member, or whose text comes from one of these
+/// files: (id, name).
+fn rooms_with(s: &Snapshot, who: &HashSet<usize>, files: &HashSet<&str>) -> Vec<(String, String)> {
     let targets: HashSet<&str> = persona::bundles(&s.cfg).iter().map(|b| b.target.as_str()).collect();
     let active = |n: &Node| {
         let ev = s.cfg.types.iter().find(|t| t.name == n.ty).and_then(events);
@@ -1368,7 +1374,7 @@ pub(crate) fn rooms_with(s: &Snapshot, who: &HashSet<usize>) -> Vec<(String, Str
     let mut out: Vec<(String, String)> = Vec::new();
     for (i, n) in s.graph.nodes.iter().enumerate().filter(|(_, n)| targets.contains(n.ty.as_str()) && active(n)) {
         let near = s.graph.edges.iter().any(|e| (e.from == i && who.contains(&e.to)) || (e.to == i && who.contains(&e.from)));
-        if near || who.contains(&i) {
+        if near || who.contains(&i) || bundle::reads_one_of(&s.cfg, &s.graph, i, files) {
             out.push((n.id.clone(), n.label.clone()));
         }
     }
@@ -1566,6 +1572,9 @@ pub(crate) fn after(ws: &Workspace, v: &mut Value) {
     match go_on(ws) {
         Ok(d) => {
             v["memories"] = json!(d.changed);
+            if let Some(next) = d.ids.last().and_then(|id| crate::connect::tell_note(ws, Some(id))) {
+                v["next"] = json!(next);
+            }
             if !d.other.is_empty() {
                 v["memories_changed_meanwhile"] = json!(d.other);
             }
@@ -1637,6 +1646,8 @@ pub(crate) fn memories_left(ws: &Workspace, who: &[String]) -> Result<usize, Str
 pub struct Done {
     pub changed: usize,
     pub other: Vec<String>,
+    /// The numbers of the changes it finished.
+    pub ids: Vec<String>,
 }
 
 /// Whether a change of a name still has to be finished here.
@@ -1680,6 +1691,7 @@ pub fn go_on(ws: &Workspace) -> Result<Done, String> {
             let rest: Rest = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", util::display_path(&path)))?;
             if let Some(r) = &rest.record {
                 moves::write(&ws.root, &*ws.config()?, r, &rest.caller())?;
+                done.ids.push(r.id.clone());
             }
             txn::fault::run("rename_record");
             for e in &rest.edits {
