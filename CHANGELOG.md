@@ -20,6 +20,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Changed
 
+- **`seogo commit` stops when the list of registered files is broken or gone** and a kind has `local_only = true`: a photo that is to stay out of git could get in.
+  [config.md](docs/config.md#resources).
 - **A person without a style document no longer stops the room.** With `require_docs = true` only the first of `docs` is needed: without it nobody knows who
   that is, and the bundle fails as before. Another one that is missing, also one of `docs_on_demand`, is named where that person speaks, and `seogo check`
   warns. A PC with 0.4.0 or older still refuses such a room.

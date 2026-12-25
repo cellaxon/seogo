@@ -936,6 +936,9 @@ five names. It leaves out a file that is not the one that was registered any mor
 others that `file_read` refuses) keeps any registered file out, also a copied one, until a person adds it with `git add`.
 `--dry-run` tells what would be taken by the size of the files, without reading them.
 
+When a line of the registry is broken, or the registry was there and is gone, `seogo commit` commits nothing and says why: seogo could not tell which
+files are to stay out of git. This holds only in a folder that has a kind with `local_only = true`, and not in one that never had a registry.
+
 To take one out of git again, archive its registration (`resource_delete`) or list it in `.gitignore`. After `git rm --cached` alone it is left out only until
 that is committed; then it is a registered file that git does not have.
 

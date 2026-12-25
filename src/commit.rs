@@ -683,6 +683,8 @@ struct SinceCommit {
     /// The entries since then, without writes that were rolled back.
     new: Vec<Value>,
     files: std::collections::BTreeMap<String, Noted>,
+    /// The last write of the list of registered files, of the whole log, left one there.
+    registry: bool,
     notes: Vec<String>,
 }
 
@@ -696,6 +698,11 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
     let text = crate::audit::text(&ws.root.join(&cfg.write.audit_log))?;
     let mut entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let first_sha = text.lines().next().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
+    let list = cfg.resources.as_ref().map(|r| r.registry.as_str());
+    let back: std::collections::HashSet<&str> = entries.iter().filter(|e| e["rolled_back"] == true).filter_map(|e| e["txn"].as_str()).collect();
+    let stayed = |e: &&Value| e["rolled_back"] != true && !e["txn"].as_str().is_some_and(|t| back.contains(t));
+    let mut written = entries.iter().rev().filter(stayed).flat_map(|e| e["files"].as_array().into_iter().flatten());
+    let registry = list.is_some_and(|l| written.find(|f| f["path"] == l).is_some_and(|f| f["after"].is_string()));
     let mut notes = Vec::new();
     let start = if let Some(id) = state["last_id"].as_str() {
         match entries.iter().position(|e| e["id"].as_str() == Some(id)) {
@@ -770,7 +777,7 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
         }
     }
     files.retain(|p, _| !crate::private::has(cfg, p));
-    Ok(SinceCommit { state, first_sha, entries: count, last_id, new, files, notes })
+    Ok(SinceCommit { state, first_sha, entries: count, last_id, new, files, registry, notes })
 }
 
 /// See [`uncommitted`].
@@ -1085,6 +1092,9 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
             return Ok(json!({"ok": false, "dry_run": dry_run, "error": error, "memory_export": {"error": e}}));
         }
     };
+    if in_git && let Some(why) = crate::ingit::unsure(ws, cfg, since.registry)? {
+        return Ok(json!({"ok": false, "dry_run": dry_run, "error": why}));
+    }
     let Chosen { mut include, mut skipped, pending } = choose(ws, cfg, in_git, latest)?;
     let own = include
         .iter()

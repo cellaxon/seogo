@@ -131,6 +131,9 @@ pub struct Graph {
     pub(crate) resource_times: HashMap<String, (String, String)>,
     /// Registered files that only count as archived ([`one_of_each`]).
     pub(crate) set_aside: HashSet<String>,
+    /// Lines of the registry that leave open which file they are about, or what
+    /// kind it is: such a file may be one that stays out of git.
+    pub(crate) unclear: Vec<String>,
 }
 
 pub enum Lookup {
@@ -342,6 +345,13 @@ fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph)
             continue;
         }};
     }
+    macro_rules! lost {
+        ($e:expr) => {{
+            let e: String = $e;
+            g.unclear.push(e.clone());
+            skip!(e)
+        }};
+    }
     let mut order: Vec<String> = Vec::new();
     let mut map: HashMap<String, Map<String, Value>> = HashMap::new();
     // replay in (date, recorded, line) order so lines merged from several PCs
@@ -353,8 +363,8 @@ fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph)
         }
         let o = match serde_json::from_str::<Value>(line) {
             Ok(Value::Object(o)) => o,
-            Ok(_) => skip!(format!("{}:{}: not an object", r.registry, n + 1)),
-            Err(e) => skip!(format!("{}:{}: {e}", r.registry, n + 1)),
+            Ok(_) => lost!(format!("{}:{}: not an object", r.registry, n + 1)),
+            Err(e) => lost!(format!("{}:{}: {e}", r.registry, n + 1)),
         };
         let key = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         lines.push((key("date"), key("recorded"), n, o));
@@ -374,8 +384,13 @@ fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph)
         g.resource_times.entry(id.clone()).and_modify(|t| *t = time.clone().max(t.clone())).or_insert(time);
         match op.as_str() {
             "register" => {
-                if map.contains_key(&id) {
-                    skip!(format!("{}:{}: resource {id} registered twice", r.registry, n + 1));
+                if let Some(f) = map.get(&id) {
+                    let e = format!("{}:{}: resource {id} registered twice", r.registry, n + 1);
+                    // (a merge may leave the same line twice)
+                    if ["path", "kind"].iter().any(|k| f.get(*k) != o.get(*k)) {
+                        lost!(e)
+                    }
+                    skip!(e);
                 }
                 let mut f = o.clone();
                 f.remove("op");
@@ -389,7 +404,7 @@ fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph)
                 if o.get("status").and_then(Value::as_str) == Some("active") {
                     active.insert(id.clone(), (date, recorded));
                 }
-                let Some(f) = map.get_mut(&id) else { skip!(format!("{}:{}: unknown resource {id}", r.registry, n + 1)) };
+                let Some(f) = map.get_mut(&id) else { lost!(format!("{}:{}: unknown resource {id}", r.registry, n + 1)) };
                 for (k, v) in o {
                     if k != "op" && k != "id" {
                         f.insert(k.clone(), v.clone());
@@ -399,7 +414,13 @@ fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph)
                     f.insert("status".into(), Value::String(if op == "purge" { "purged" } else { "archived" }.into()));
                 }
             }
-            other => skip!(format!("{}:{}: unknown op {other}", r.registry, n + 1)),
+            other => {
+                let e = format!("{}:{}: unknown op {other}", r.registry, n + 1);
+                if !map.contains_key(&id) || o.contains_key("path") || o.contains_key("kind") {
+                    lost!(e)
+                }
+                skip!(e)
+            }
         }
     }
     one_of_each(r, &mut map, &active, g);

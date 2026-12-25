@@ -854,6 +854,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             Ok(_) => {}
             Err(e) => errors.push(e),
         }
+        errors.extend(crate::ingit::gone(ws, &s.cfg, false));
         warnings.extend(crate::calllog::phase("check.git_resources", || crate::ingit::problems(&s, ws)));
     }
     let (wrong, open) = crate::calllog::phase("check.private", || crate::private::problems(&s, ws));

@@ -286,6 +286,42 @@ pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
         .collect())
 }
 
+/// Why it cannot be told which registered files stay out of git: a line of the
+/// registry is broken, or the registry is gone. `written`: seogo wrote it before.
+/// None in a folder that never had one, or where no kind stays out.
+pub(crate) fn unsure(ws: &Workspace, cfg: &Config, written: bool) -> Result<Option<String>, String> {
+    let Some(rc) = cfg.resources.as_ref().filter(|r| r.kinds.iter().any(|k| k.local_only == Some(true))) else { return Ok(None) };
+    let file = &rc.registry;
+    if let Some(why) = gone(ws, cfg, written) {
+        return Ok(Some(format!("{why}. Nothing was committed")));
+    }
+    let unclear = graph::resources(ws, rc)?.unclear;
+    Ok(unclear.first().map(|first| {
+        format!(
+            "{} line(s) of {file} cannot be used ({first}), {OPEN}. Nothing was committed. Correct them: `git diff {file}` shows what changed, `seogo check` names each line",
+            unclear.len()
+        )
+    }))
+}
+
+const OPEN: &str = "so a file with local_only = true could get into git, where it is hard to take out again";
+
+/// See [`unsure`]: git has the registry, or seogo wrote it, and it is not there.
+pub(crate) fn gone(ws: &Workspace, cfg: &Config, written: bool) -> Option<String> {
+    let file = &cfg.resources.as_ref().filter(|r| r.kinds.iter().any(|k| k.local_only == Some(true)))?.registry;
+    if !matches!(ws.read_file(file), Ok(None)) {
+        return None;
+    }
+    let paths = [file.as_str()];
+    let in_git = || {
+        let has = |r: Result<HashMap<String, git::Entry>, String>| r.is_ok_and(|m| !m.is_empty());
+        has(git::index_blobs(&ws.root, &paths, &[])) || has(git::tree_blobs(&ws.root, "HEAD", &paths))
+    };
+    (written || in_git()).then(|| {
+        format!("the list of the registered files ({file}) was there and is gone, {OPEN}. Put it back (`git checkout HEAD -- {file}`, or from a copy); if this folder has no registered files any more, an empty file says so")
+    })
+}
+
 /// The registered files with the name of one that holds secrets.
 pub(crate) fn secret(ws: &Workspace) -> Result<HashSet<String>, String> {
     let cfg = ws.config()?;
