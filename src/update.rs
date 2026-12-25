@@ -35,6 +35,10 @@ pub const DONE: i32 = 0;
 pub const FAILED: i32 = 1;
 pub const SHOWN: i32 = 3;
 
+/// What the person has to know where [`apart::bound`] says so.
+const BOUND: &str = "this ends when the window or the program that runs it ends, and a server may then stay off: keep that open until it is done. \
+    If it is cut off, call it again";
+
 /// How long a check of the plan counts.
 const FRESH: i64 = 300;
 /// A check reads the whole folder.
@@ -538,7 +542,7 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
     }
     let m = Manager::here();
     let last = place.read::<Shown>("plan.json");
-    let p = prepare(place, &m, to, &mut |code| {
+    let mut p = prepare(place, &m, to, &mut |code| {
         last.as_ref().filter(|s| s.code == code && util::now_secs() - s.at < FRESH && a.plan.is_some()).map(|s| s.checks.clone())
     })?;
     if p.problems.is_empty() && p.to.is_in(&place.bin) && p.restarts().count() == 0 {
@@ -553,6 +557,9 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
             println!("{}", pretty(&json!({"ok": true, "applied": false, "to": p.to.version, "left_alone": p.others, "note": "nothing to do"})));
         }
         return Ok(DONE);
+    }
+    if apart::bound() {
+        p.notes.push(BOUND.into());
     }
     let checks = p.items.iter().filter_map(|i| Some((key(&i.server), i.check.clone()?))).collect();
     place.write("plan.json", &Shown { code: p.code.clone(), at: util::now_secs(), to: p.to.dir.clone(), checks })?;
@@ -573,9 +580,6 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         match confirm {
             Some(ask) => {
                 print!("{}", p.text(place, &m));
-                if apart::bound() {
-                    println!("  Do not close this window meanwhile: what it starts ends with it.");
-                }
                 if let Some(e) = v["error"].as_str() {
                     println!("{e}");
                     return Ok(FAILED);
@@ -592,6 +596,7 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
             }
         }
     }
+    p.notes.iter().filter(|n| *n == BOUND).for_each(|n| eprintln!("Note: {n}"));
     eprintln!("If this is cut off, it goes on with: {}", paste(&p.worker.exe(), "update"));
     let log = place.dir.join(format!("log-{}.jsonl", util::random_hex()));
     std::fs::write(&log, "").map_err(|e| format!("{}: {e}", util::display_path(&log)))?;

@@ -294,6 +294,24 @@ fn going_back_needs_a_folder_that_can_be_read() {
     assert_eq!(pc.answers("first"), (NEW.into(), before.unwrap().into()));
 }
 
+/// Where the work ends with the window, everybody who may say yes is told: also an
+/// agent, that gets the plan as JSON.
+#[test]
+fn a_plan_says_when_it_ends_with_the_window() {
+    let pc = Pc::new(&["first"]);
+    let run = |more: &[&str], bound: bool| {
+        let mut c = pc.install(&new(), more);
+        if bound {
+            c.env("SEOGO_TEST_UPDATE_BOUND", "1");
+        }
+        pc.run(c)
+    };
+    let (code, v, e) = run(&[], true);
+    assert!(code == 3 && v["notes"].to_string().contains("a server may then stay off"), "{v} {e}");
+    let (code, v, e) = run(&["--yes"], true);
+    assert!(code == 0 && e.contains("a server may then stay off"), "{v} {e}");
+}
+
 /// What is not the archive of the list, or not there, is not installed.
 #[test]
 fn a_broken_download_changes_nothing() {

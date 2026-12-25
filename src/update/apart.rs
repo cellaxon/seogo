@@ -11,7 +11,7 @@ pub fn spawn(mut c: Command) -> std::io::Result<Child> {
 /// Whether what this process starts can end with the window: it runs in a job
 /// that does not let it go.
 pub fn bound() -> bool {
-    os::bound()
+    crate::txn::fault::number("SEOGO_TEST_UPDATE_BOUND").is_some() || os::bound()
 }
 
 /// For [`bound`]: whether this process is in a job.
