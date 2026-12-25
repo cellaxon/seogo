@@ -602,13 +602,25 @@ fn entries_taken_out_of_git_stay_over_a_sync() {
     pushes(&other, "notes.md", "x\n");
     let args = hr(&fx, json!({"id": OWNER, "text": "Zanzibar, meanwhile."})).to_string();
     let mut c = command(&fx);
-    c.args(["call", "memory_add", "--json", &args]).env("SEOGO_TEST_LOCK_SECS", "100").stdout(std::process::Stdio::null());
-    let (tell, child) = std::sync::mpsc::channel();
-    seogo::txn::fault::on("sync_rebase", move || tell.send(c.spawn().unwrap()).unwrap());
+    c.args(["call", "memory_add", "--json", &args]).env("SEOGO_TEST_LOCK_SECS", "100");
+    // git takes seogo.toml away for a moment: who starts just then writes nothing and
+    // tries again
+    let writes = move || {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let o = c.output().unwrap();
+            if o.status.success() {
+                return;
+            }
+            assert!(std::time::Instant::now() < until, "{o:?}");
+        }
+    };
+    let (tell, writer) = std::sync::mpsc::channel();
+    seogo::txn::fault::on("sync_rebase", move || tell.send(std::thread::spawn(writes)).unwrap());
     let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
     let v = seogo::sync::sync(&ws, false).unwrap();
     assert!(v["ok"] == true && v["incoming"] == 1, "{v}");
-    assert!(child.recv().unwrap().wait().unwrap().success());
+    writer.recv().unwrap().join().unwrap();
     let mut after = texts(fx.root());
     let late: Vec<String> = after.keys().filter(|k| !before.contains_key(*k)).cloned().collect();
     assert!(late.len() == 1 && after.remove(&late[0]).unwrap().contains("meanwhile"), "{late:?}");
