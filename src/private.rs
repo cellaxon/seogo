@@ -427,6 +427,7 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
             return Err(format!("memory {id} not found"));
         }
         // a run before this one may not have come to the end
+        crate::accept::begin()?;
         let (left, notes) = clean(ws, &cfg, &svc, &svc.private, &[id.to_string()], &[]);
         return Ok(answer(json!({"purged": [], "already": id}), left, notes));
     };
@@ -453,6 +454,8 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
         }
         return Ok(v);
     }
+    // from here on no answer says that nothing was done
+    crate::accept::begin()?;
     // first the note: whatever ends this in the middle, nothing brings the entry back
     note_gone(&locks, &ids)?;
     txn::fault::run("purge_noted");

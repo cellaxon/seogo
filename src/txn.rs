@@ -1536,8 +1536,16 @@ pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec
     // a server starts also while another process stays the writer
     check_local_chain(root)?;
     let nothing = || !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e)));
-    if !crate::kept::waits(root) && nothing() {
-        return Ok(Vec::new());
+    if nothing() {
+        if !crate::kept::waits(root) {
+            return Ok(Vec::new());
+        }
+        // a sync that still runs puts its files back itself, and after one that was
+        // ended every read of private entries tries again: a server does not wait
+        return match writer::hold(root, std::time::Duration::ZERO) {
+            Ok(_lock) => recover_locked(root, audit_log, protected),
+            Err(_) => Ok(Vec::new()),
+        };
     }
     // also while answered writes wait: they start from what was there before
     let _lock = writer::hold(root, command_wait())?;

@@ -750,3 +750,48 @@ fn a_pc_that_gets_the_commit_goes_back_as_it_was() {
     assert!(!other.join(format!("memories/{OWNER}/.gitignore")).exists());
     nothing_set_aside(&other);
 }
+
+/// A purge that has begun is never answered with "nothing was written", however long
+/// the disk takes.
+#[test]
+fn a_slow_purge_says_that_it_was_made() {
+    for store in [Markdown, Sqlite] {
+        let fx = world(store);
+        let id = add(&fx, OWNER, &format!("a word about {MARK}"));
+        let (_server, _) = serve_as(&fx, "state", |c| c.env("SEOGO_TEST_SLOW", "1500").spawn().unwrap());
+        let mut args = hr(&fx, json!({"id": id, "purge": true, "reason": "a test"}));
+        args["confirm"] = ok(&fx, "memory_forget", args.clone())["confirm"].clone();
+        let there = || ok(&fx, "memory_list", json!({"id": OWNER}))["count"] == 1;
+        // a busy PC: it did not begin in time, and then it really changed nothing
+        let made = (0..5).any(|_| {
+            let begun = std::time::Instant::now();
+            let (code, v, err) = call(&fx, "memory_forget", &args, &[]);
+            if v["error"]["code"] == "not_accepted" {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                assert!(there(), "{store:?}: {v}");
+                return false;
+            }
+            assert!(code == 0 && v["purged"] == json!([id]), "{store:?}: {v} {err}");
+            assert!(begun.elapsed() > std::time::Duration::from_secs(5), "{store:?}: too fast to show anything");
+            true
+        });
+        assert!(made && !there(), "{store:?}");
+    }
+}
+
+/// A sync of another process has its files set aside: a server starts meanwhile.
+#[test]
+fn a_server_does_not_wait_for_a_sync_that_runs() {
+    let fx = world(Markdown);
+    let kept = fx.root().join(".seogo/local/private-kept");
+    std::fs::create_dir_all(&kept).unwrap();
+    let held = seogo::writer::hold(fx.root(), std::time::Duration::from_secs(5)).unwrap();
+    let begun = std::time::Instant::now();
+    // (a server that would wait does so for this long)
+    let (_server, _) = serve_as(&fx, "state", |s| s.env("SEOGO_TEST_LOCK_SECS", "60").spawn().unwrap());
+    assert!(begun.elapsed() < std::time::Duration::from_secs(40), "{:?}", begun.elapsed());
+    assert!(kept.exists());
+    drop(held);
+    ok(&fx, "memory_list", json!({"id": OWNER}));
+    assert!(!kept.exists());
+}
