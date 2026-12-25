@@ -12,6 +12,7 @@ pub const EXE: &str = env!("CARGO_BIN_EXE_seogo");
 pub fn command(fx: &super::common::Fx) -> Command {
     let mut c = Command::new(EXE);
     c.arg("--workspace").arg(fx.root());
+    c.env("SEOGO_TEST_ENDS_WITH", std::process::id().to_string());
     // commands give up on a lock sooner than for a person (debug builds)
     c.env("SEOGO_TEST_LOCK_SECS", "4");
     for (k, d) in [("SEOGO_CONFIG_DIR", "config"), ("SEOGO_STATE_DIR", "state"), ("SEOGO_LOG_DIR", "logs")] {

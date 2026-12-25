@@ -2359,6 +2359,15 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
 fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut crate::service::Attempt>) -> Result<(), String> {
     #[cfg(feature = "fault-injection")]
     if attempt.is_some() {
+        // a test that is ended in the middle leaves no server behind
+        if let Some(test) = crate::txn::fault::number("SEOGO_TEST_ENDS_WITH").and_then(|p| u32::try_from(p).ok()) {
+            std::thread::spawn(move || {
+                while crate::update::servers::alive(test) {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                std::process::exit(1);
+            });
+        }
         let told = crate::txn::fault::program();
         std::thread::sleep(std::time::Duration::from_millis(told["slow_start_ms"].as_u64().unwrap_or(0)));
         let not_here = told["fails_in"].as_str().is_some_and(|f| ws.root.file_name().is_some_and(|n| n == f));

@@ -77,6 +77,18 @@ fn kill(pid: u32) {
     let _ = c.stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// A port no other test gets: those the system gives away are above these.
+fn port() -> u16 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let n = std::process::id().wrapping_mul(97).wrapping_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst));
+        let port = 20_000 + u16::try_from(n % 12_000).unwrap();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
+
 /// A PC: an install folder, and workspaces with a server that starts at login.
 struct Pc {
     dir: tempfile::TempDir,
@@ -106,6 +118,20 @@ impl Pc {
             pc.start(&root);
         }
         for n in names {
+            // another program may have taken the port first: then this server ended
+            let ended = |v: &Value| v["last_start"]["state"] == "failed" && v["last_start"]["error"].to_string().contains("127.0.0.1:");
+            let until = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < until {
+                let (_, v, _) = pc.seogo(n, &["status"]);
+                if v["pid"].is_u64() {
+                    break;
+                }
+                if ended(&v) {
+                    pc.new_port(&pc.root(n));
+                    pc.start(&pc.root(n));
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
             assert_eq!(pc.answers(n).0, OLD);
         }
         pc
@@ -115,11 +141,20 @@ impl Pc {
         let fx = common::fixture();
         let root = self.dir.path().join(name);
         common::copy_dir(fx.root(), &root);
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let cfg = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
-        std::fs::write(root.join("seogo.toml"), cfg.replace("\nport = 47821\n", &format!("\nport = {port}\n"))).unwrap();
+        self.new_port(&root);
         self.all.push((fx, root.clone()));
         root
+    }
+
+    fn port(&self, root: &Path) -> u16 {
+        let cfg = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
+        cfg.lines().find_map(|l| l.strip_prefix("port = ")).unwrap().parse().unwrap()
+    }
+
+    fn new_port(&self, root: &Path) {
+        let cfg = std::fs::read_to_string(root.join("seogo.toml")).unwrap();
+        let old = format!("\nport = {}\n", self.port(root));
+        std::fs::write(root.join("seogo.toml"), cfg.replace(&old, &format!("\nport = {}\n", port()))).unwrap();
     }
 
     fn exe(&self) -> PathBuf {
@@ -137,6 +172,7 @@ impl Pc {
     fn command(&self, exe: &Path) -> Command {
         let mut c = Command::new(exe);
         c.envs(self.env()).env("SEOGO_TEST_MANAGER", self.dir.path().join("manager")).env("SEOGO_LANG", "en");
+        c.env("SEOGO_TEST_ENDS_WITH", std::process::id().to_string());
         c.env_remove("SEOGO_BASE_URL").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }

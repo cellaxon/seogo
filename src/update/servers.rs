@@ -637,7 +637,7 @@ fn from_ps() -> Result<Vec<Process>, String> {
 }
 
 #[cfg(windows)]
-pub(super) fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
     // SAFETY: plain Win32 calls; the handle is checked and closed
@@ -652,8 +652,17 @@ pub(super) fn alive(pid: u32) -> bool {
     }
 }
 
-#[cfg(unix)]
-pub(super) fn alive(pid: u32) -> bool {
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(crate) fn alive(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    // SAFETY: signal 0 only asks
+    i32::try_from(pid).is_ok_and(|p| unsafe { kill(p, 0) } == 0)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn alive(pid: u32) -> bool {
     match std::fs::read(format!("/proc/{pid}/stat")) {
         // one that ended and that nobody has asked for yet
         Ok(b) => String::from_utf8_lossy(&b).rsplit_once(')').is_none_or(|(_, r)| !matches!(r.split_whitespace().next(), Some("Z" | "X"))),
