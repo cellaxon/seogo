@@ -112,7 +112,7 @@ fn people_can_be_added_when_agents_do_not_answer_as_them() {
 #[test]
 fn the_texts_name_commands_that_exist() {
     let seogo = |args: &[&str]| {
-        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(args).output().unwrap();
+        let o = common::seogo().args(args).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
     };
     let code = regex::Regex::new("`seogo ([a-z]+)([^`]*)`").unwrap();

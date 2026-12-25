@@ -7,8 +7,6 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::time::Duration;
 
-const EXE: &str = env!("CARGO_BIN_EXE_seogo");
-
 struct Stdio1 {
     child: Child,
     stdin: ChildStdin,
@@ -21,7 +19,7 @@ impl Stdio1 {
         Self::start_env(fx, &[])
     }
     fn start_env(fx: &common::Fx, env: &[(&str, &str)]) -> Stdio1 {
-        let mut child = Command::new(EXE)
+        let mut child = common::seogo()
             .args(["--workspace", fx.root().to_str().unwrap(), "serve"])
             .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
             .env("SEOGO_LOG_DIR", fx.dir.path().join("logs"))
@@ -592,7 +590,7 @@ fn the_tools_for_answered_writes_are_listed_where_there_are_some() {
 // ------------------------------------------------------------------ CLI (clap, seogo call)
 
 fn cli(fx: &common::Fx, args: &[&str]) -> (i32, String, String) {
-    let o = Command::new(EXE)
+    let o = common::seogo()
         .arg("--workspace")
         .arg(fx.root())
         .args(args)
@@ -956,7 +954,7 @@ fn stdio_calls_are_logged_without_secrets_and_check_answers() {
     assert_eq!(refused["args"]["text"], "str:16");
     assert_eq!(refused["args"]["confirm"], "str:15");
     // doctor reads the same folder
-    let o = Command::new(EXE).arg("--workspace").arg(fx.root()).arg("doctor").env("SEOGO_LOG_DIR", &logs).output().unwrap();
+    let o = common::seogo().arg("--workspace").arg(fx.root()).arg("doctor").env("SEOGO_LOG_DIR", &logs).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     let item = v["items"].as_array().unwrap().iter().find(|i| i["check"] == "call log").unwrap().clone();
     assert!(item["detail"].as_str().unwrap().contains("3 calls, 1 failed (0 not caused by the request)"), "{item}");

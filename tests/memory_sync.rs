@@ -8,7 +8,7 @@ use seogo::memory::{self, Backend, Change, MemoryItem};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 /// A store whose idle job runs on its own scheduler with these settings.
@@ -365,8 +365,6 @@ fn a_migrate_stops_at_a_pending_file_it_cannot_read() {
 
 // ------------------------------------------------------------ the real server
 
-const EXE: &str = env!("CARGO_BIN_EXE_seogo");
-
 fn sqlite_fixture(extra: &str) -> common::Fx {
     let fx = common::fixture();
     let cfg = fx.read("seogo.toml");
@@ -385,7 +383,7 @@ struct Server {
 
 impl Server {
     fn start(fx: &common::Fx, env: &[(&str, &str)]) -> Server {
-        let mut child = Command::new(EXE)
+        let mut child = common::seogo()
             .args(["--workspace", fx.root().to_str().unwrap(), "serve"])
             .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
             .env("SEOGO_LOG", "off")
@@ -455,7 +453,7 @@ fn texts_in_file(fx: &common::Fx) -> Vec<String> {
 const NO_IDLE: &[(&str, &str)] = &[("SEOGO_IDLE_QUIET_MS", "600000"), ("SEOGO_IDLE_MAX_DELAY_MS", "600000")];
 
 fn cli_add(fx: &common::Fx, owner: &str, text: &str) {
-    let o = Command::new(EXE)
+    let o = common::seogo()
         .args(["--workspace", fx.root().to_str().unwrap(), "memory", "add", "--owner", owner, "--text", text, "--room", "Dev", "--actor", "a"])
         .env("SEOGO_STATE_DIR", fx.dir.path().join("state"))
         .env("SEOGO_LOG", "off")
