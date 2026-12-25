@@ -3,7 +3,7 @@
 use crate::config::{BundleDef, CaseDef, Config, OnDemand};
 use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
-use crate::util;
+use crate::{names, util};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -356,7 +356,10 @@ impl From<LookupError> for String {
 /// they differ in type, else with an id.
 pub fn resolve_read(g: &Graph, key: &str, types: &[String]) -> Result<usize, LookupError> {
     match g.lookup(key, types) {
-        Lookup::Found(i) => Ok(i),
+        Lookup::Found(i) => {
+            names::note(g.name_note(key, types, i));
+            Ok(i)
+        }
         Lookup::Missing => {
             let what = if types.is_empty() { "node".to_string() } else { types.join("/") };
             Err(LookupError { message: format!("no {what} matches {key:?}"), hint: None, candidates: vec![] })
@@ -391,6 +394,16 @@ pub fn ambiguity(g: &Graph, key: &str, c: &[usize]) -> LookupError {
     LookupError { message: format!("{key:?} is ambiguous: it matches {}{more}; {how}", names.join(", ")), hint: Some(hint), candidates }
 }
 
+/// Who has this name now, or else the only one who had it before: for names in a
+/// text that is older than the change.
+pub fn resolve_former(g: &Graph, key: &str, types: &[String]) -> Option<usize> {
+    let found = match g.lookup_exact(key, types) {
+        Lookup::Missing if !g.formerly(key, types).is_empty() => g.lookup(key, types),
+        l => l,
+    };
+    if let Lookup::Found(i) = found { Some(i) } else { None }
+}
+
 /// Resolve a write target: exact id or registered alias only. On failure the
 /// error lists what a read lookup would have matched, as candidates.
 pub fn resolve_exact(g: &Graph, key: &str, types: &[String]) -> Result<usize, String> {
@@ -398,6 +411,13 @@ pub fn resolve_exact(g: &Graph, key: &str, types: &[String]) -> Result<usize, St
     match g.lookup_exact(key, types) {
         Lookup::Found(i) => Ok(i),
         Lookup::Ambiguous(c) => Err(ambiguity(g, key, &c).message),
+        Lookup::Missing if !g.formerly(key, types).is_empty() => {
+            let old = g.formerly(key, types);
+            Err(format!(
+                "{key:?} is a former name, and a write does not take one: now {}. Call again with the id",
+                old.iter().map(label).collect::<Vec<_>>().join(", ")
+            ))
+        }
         Lookup::Missing => {
             let cands: Vec<usize> = match g.lookup(key, types) {
                 Lookup::Found(i) => vec![i],

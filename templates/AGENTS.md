@@ -57,7 +57,7 @@ the ways described below.
    earlier context was lost (for example after a summary).
 <!-- seogo:agents end id=room-prep -->
 
-<!-- seogo:agents begin id=tools v=6 -->
+<!-- seogo:agents begin id=tools v=7 -->
 ## seogo tools and write rights {#seogo-tools}
 
 - **Read**: `workspace_ping` (is the server up; loads nothing),
@@ -72,8 +72,8 @@ the ways described below.
 - **Memory**: `memory_add`, `memory_update`, `memory_forget`, `memory_list`,
   `memory_search`.
 - **People and other nodes**: `node_create`, `node_update` (`replace=true`
-  replaces a document), `node_end`, `node_restore`, `node_suspend`,
-  `node_resume`.
+  replaces a document), `node_rename` (another name, everywhere at once),
+  `node_end`, `node_restore`, `node_suspend`, `node_resume`.
 - **Resources**: `resource_register`, `resource_update`, `resource_delete`,
   `resource_list` (also catalogs, e.g. of photos: `where`,
   `pick`); one resource with a hash check: `node_get`.

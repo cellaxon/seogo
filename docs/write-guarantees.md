@@ -137,6 +137,7 @@ answered with `saved` too when the log cannot take it at the moment.
 | `memory_add`<br>`memory_update`<br>`memory_forget` | `accepted` |
 | `wiki_page_create`<br>`wiki_page_update`<br>`wiki_page_move`<br>`wiki_page_archive`<br>`wiki_ingest` | `accepted` |
 | `node_create`<br>`node_update`<br>`node_suspend`<br>`node_resume`<br>`node_end`<br>`node_restore` | `accepted` |
+| `node_rename` | `saved` |
 | `node_end` (purge) | `saved` |
 | `resource_register` (a link)<br>`resource_register` (a folder, a pattern or a catalog)<br>`resource_register` (a text of up to 1 MiB) | `accepted` |
 | `resource_register` (another file) | `saved` |

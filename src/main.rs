@@ -178,6 +178,45 @@ enum Cmd {
         #[arg(long)]
         list: bool,
     },
+    /// Give somebody, a room or another node another name everywhere: fields, folder, photos, texts and memories.
+    /// Asks what is open and shows everything before it writes.
+    Rename {
+        /// Id or current name.
+        #[arg(required_unless_present = "from")]
+        id: Option<String>,
+        #[arg(long)]
+        name: Option<String>,
+        /// The name in the name of the folder, e.g. "yun-gaon".
+        #[arg(long)]
+        slug: Option<String>,
+        /// Another word for the same: old=new, or old= to leave it as it is.
+        #[arg(long)]
+        word: Vec<String>,
+        /// A JSON file with the `changes` of several at once.
+        #[arg(long, conflicts_with_all = ["id", "name", "slug", "word"])]
+        from: Option<PathBuf>,
+        /// The numbered places to change too: 1,2 or all or none.
+        #[arg(long)]
+        choose: Option<String>,
+        /// Files, folders and memories that stay as they are.
+        #[arg(long, value_delimiter = ',')]
+        skip: Vec<String>,
+        /// Records of the past to change as well: paths or "dated".
+        #[arg(long, value_delimiter = ',')]
+        past: Vec<String>,
+        /// Only the memories on this PC, after another PC changed the name.
+        #[arg(long)]
+        memory: bool,
+        /// Go on although another PC has an older seogo.
+        #[arg(long)]
+        old_pcs: bool,
+        /// Only count where the old names are left; changes nothing.
+        #[arg(long, conflicts_with_all = ["name", "slug", "word", "from", "memory"])]
+        left: bool,
+        /// The code of what was shown (without a terminal).
+        #[arg(long)]
+        confirm: Option<String>,
+    },
     /// Commit files seogo changed since the last commit (never pushes).
     Commit {
         #[arg(long)]
@@ -569,6 +608,103 @@ fn approve_interactive(ws: &Workspace, code: &str) -> Result<i32, String> {
     Ok(0)
 }
 
+fn chosen(c: &str) -> serde_json::Value {
+    match c.trim() {
+        "" => serde_json::json!("none"),
+        c @ ("all" | "none") => serde_json::json!(c),
+        c => c.split(',').map(|n| serde_json::json!(n.trim())).collect(),
+    }
+}
+
+/// `seogo rename`: what is open is asked one by one, everything is shown, and one yes
+/// writes it. Without a terminal it prints what the tool answers.
+fn rename(ws: &Workspace, mut r: seogo::rename::Req, code: Option<String>) -> Result<i32, String> {
+    use std::io::{BufRead as _, IsTerminal as _, Write as _};
+    let person = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let caller = seogo::perms::Caller { role: String::new(), room: String::new(), actor: "seogo rename".into() };
+    let go = |r: &seogo::rename::Req, code: Option<&str>| {
+        let o = write::Opts { caller: &caller, tool: seogo::rename::TOOL, dry_run: false, confirm: code, date: None };
+        seogo::rename::rename(ws, r, &|_, _| Ok(()), &o)
+    };
+    let end = |mut v: serde_json::Value| {
+        seogo::rename::shorten(&mut v);
+        print(&v);
+        Ok(if v["ok"] == false { 1 } else { 0 })
+    };
+    if !person || code.is_some() {
+        return end(go(&r, code.as_deref())?);
+    }
+    let ask = |q: &str| -> Result<Option<String>, String> {
+        print!("{q}");
+        std::io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut line = String::new();
+        let n = std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
+        Ok((n > 0).then(|| line.trim().to_string()))
+    };
+    loop {
+        let v = go(&r, None)?;
+        if v["ok"] == true {
+            return end(v);
+        }
+        let mut asked = false;
+        for (c, shown) in r.changes.iter_mut().zip(v["changes"].as_array().into_iter().flatten()) {
+            if v["needs"].is_null() {
+                break;
+            }
+            let who = format!("{} {}", shown["id"].as_str().unwrap_or(""), shown["name"]["after"].as_str().unwrap_or(""));
+            if shown["slug"]["after"].is_null()
+                && let Some(old) = shown["slug"]["before"].as_str()
+            {
+                let Some(new) = ask(&format!("{who}: the name in the folder is {old:?} now. New: "))? else { return Ok(1) };
+                c.slug = Some(new);
+                asked = true;
+                break; // the suggestions follow from it
+            }
+            for w in shown["words"].as_array().into_iter().flatten().filter(|w| w["state"] == "open" || w["state"] == "suggested") {
+                let old = w["old"].as_str().unwrap_or("").to_string();
+                let new = w["new"].as_str().unwrap_or("").to_string();
+                let q = if new.is_empty() {
+                    format!("{who}: {old:?} becomes (Enter leaves it as it is): ")
+                } else {
+                    format!("{who}: {old:?} becomes [{new}] (- leaves it as it is): ")
+                };
+                let Some(a) = ask(&q)? else { return Ok(1) };
+                let a = if a.is_empty() { new } else { a };
+                c.words.insert(old, if a.is_empty() || a == "-" { serde_json::Value::Null } else { serde_json::json!(a) });
+                asked = true;
+            }
+        }
+        if asked {
+            continue;
+        }
+        let mut shown = v.clone();
+        seogo::rename::shorten(&mut shown);
+        if let Some(o) = shown.as_object_mut() {
+            for k in ["files", "next", "confirmation_required", "approval"] {
+                o.remove(k);
+            }
+        }
+        println!("{}", seogo::approval::printable(&serde_json::to_string_pretty(&shown).unwrap()));
+        let Some(code) = v["confirm"].as_str() else { return Ok(1) };
+        if r.choose.is_none() && v["choose"]["count"].as_u64().is_some_and(|n| n > 0) {
+            let Some(a) = ask("Which of the numbered places change too? (1,2 or all; Enter for none): ")? else { return Ok(1) };
+            r.choose = Some(chosen(&a));
+            if !a.is_empty() && a != "none" {
+                continue;
+            }
+        }
+        if !matches!(ask("Do all of this? [y/N] ")?.as_deref(), Some("y" | "Y" | "yes")) {
+            println!("Nothing was changed.");
+            return Ok(1);
+        }
+        if ws.config().is_ok_and(|c| seogo::perms::needs_confirm(&c, seogo::rename::TOOL) && c.permissions.approval != "code") {
+            // the person who could approve it is the one who says yes here
+            seogo::approval::approve(&ws.root, code)?;
+        }
+        return end(go(&r, Some(code))?);
+    }
+}
+
 fn print(v: &serde_json::Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap());
 }
@@ -582,7 +718,11 @@ fn run(cli: Cli) -> Result<i32, String> {
         if let Some(why) = seogo::swap::go_on(&root_of(&ws_arg), std::time::Duration::ZERO) {
             eprintln!("seogo: {why}");
         }
-        open(ws_arg.clone())
+        let ws = open(ws_arg.clone())?;
+        if let Some(why) = seogo::moves::tidy(&ws, std::time::Duration::ZERO) {
+            eprintln!("seogo: {why}");
+        }
+        Ok::<_, String>(ws)
     };
     if !matches!(cli.command, None | Some(Cmd::Serve { .. })) {
         seogo::writer::set_role("a seogo command");
@@ -817,6 +957,31 @@ fn run(cli: Cli) -> Result<i32, String> {
                     Ok(0)
                 }
             }
+        }
+        Cmd::Rename { id, left: true, .. } => {
+            print(&seogo::rename::left(&workspace()?, &id.unwrap_or_default())?);
+            Ok(0)
+        }
+        Cmd::Rename { id, name, slug, word, from, choose, skip, past, memory, old_pcs, left: _, confirm } => {
+            let changes = match from {
+                Some(f) => {
+                    let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+                    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", f.display()))?;
+                    let list = if v.is_array() { v } else { v["changes"].clone() };
+                    serde_json::from_value(list).map_err(|e| format!("{}: {e}", f.display()))?
+                }
+                None => {
+                    let words = word.iter().map(|w| {
+                        let (old, new) = w.split_once('=').ok_or_else(|| format!("--word {w:?}: write old=new"))?;
+                        Ok((old.trim().to_string(), if new.trim().is_empty() { serde_json::Value::Null } else { serde_json::json!(new.trim()) }))
+                    });
+                    let words = words.collect::<Result<_, String>>()?;
+                    vec![seogo::rename::Change { id: id.unwrap_or_default(), name, slug, words, ..Default::default() }]
+                }
+            };
+            let choose = choose.map(|c| chosen(&c));
+            let r = seogo::rename::Req { changes, choose, skip, past, scope: memory.then(|| "memory".into()), old_pcs, offset: 0 };
+            rename(&workspace()?, r, confirm)
         }
         Cmd::Commit { dry_run } => {
             let r = runs::noted(&root_of(&ws_arg), "commit", dry_run, None, || write::commit(&workspace()?, dry_run))?;

@@ -74,6 +74,9 @@ pub(crate) struct Record {
     pub files: Vec<FileRec>,
     pub nodes: Vec<NodeRec>,
     pub memory: Vec<MemRec>,
+    /// Of a change of a name: the files that went elsewhere, and the memories.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moving: Option<crate::rename::Moved>,
     /// seogo made the number up: the caller did not know it before the answer.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     own: bool,
@@ -408,7 +411,7 @@ fn end(ws: &Workspace, mut r: Record, texts: &Texts) -> Option<String> {
     let texts = if r.cannot.is_some() { &Texts::new() } else { texts };
     if r.cannot.is_some() {
         // the values may be what must not be kept
-        (r.nodes, r.memory) = (Vec::new(), Vec::new());
+        (r.nodes, r.memory, r.moving) = (Vec::new(), Vec::new(), None);
     }
     let kept = if txn::fault::hit("undo_record") { Err("injected failure".into()) } else { put(&ws.root, &r, texts) };
     let why = match (r.cannot, kept) {
@@ -460,6 +463,7 @@ fn lines<'a>(cfg: &'a Config, plan: &Plan) -> Result<Vec<(&'a str, String, Optio
                 let own = |k: &str| {
                     k == ev.op
                         || k == ev.key
+                        || k == crate::graph::FORMER
                         || ev.exclude_fields.iter().any(|x| x == k)
                         || [&ev.order, &ev.event_id, &ev.recorded].into_iter().flatten().any(|x| x == k)
                 };
@@ -509,10 +513,10 @@ pub(crate) fn keep(
     after: Option<&Snapshot>,
 ) -> Option<String> {
     let mut r = start(o.tool, Some(o.caller), group_of(gate))?;
-    let changed = plan.changed();
-    if changed.is_empty() {
+    if plan.is_empty() {
         return None;
     }
+    r.moving = crate::rename::Moved::of(plan);
     (r.gate, r.targets) = (gate.into(), targets.to_vec());
     r.date = o.date.unwrap_or_default().max(&util::today(cfg.settings.utc_offset_hours)).to_string();
     let mut texts = Texts::new();
@@ -557,13 +561,29 @@ fn tell(r: &mut Record, texts: &mut Texts, cfg: &Config, plan: &Plan, after: Opt
             }
         }
     }
-    if texts.values().map(String::len).sum::<usize>() > MOST_TEXTS {
-        return Err("it changed too much text".into());
+    let memories = r.moving.iter().flat_map(|m| &m.rest.edits).flat_map(|e| [&e.before, &e.text]);
+    if texts.values().chain(memories.clone()).map(String::len).sum::<usize>() > MOST_TEXTS {
+        return Err(TOO_MUCH.into());
+    }
+    for t in memories {
+        no_secret("a memory", t, cfg)?;
     }
     for (k, v) in r.nodes.iter().flat_map(|n| n.before.iter().chain([&n.after])).flat_map(|s| &s.fields) {
         no_secret(k, &value_str(v), cfg)?;
     }
     Ok(())
+}
+
+const TOO_MUCH: &str = "it changed too much text";
+
+/// Whether a plan has more text than a record keeps.
+pub(crate) fn too_much(plan: &Plan) -> Option<String> {
+    let texts = || plan.changed().into_iter().filter(|f| !plan.derived.contains(&f.rel));
+    let big = |t: &Option<Vec<u8>>| t.as_ref().is_some_and(|t| t.len() > MOST_TEXT);
+    match texts().find(|f| big(&f.before) || big(&f.after)) {
+        Some(f) => Some(format!("{} is too big", f.rel)),
+        None => (texts().filter_map(|f| f.before.as_ref()).map(Vec::len).sum::<usize>() > MOST_TEXTS).then(|| TOO_MUCH.into()),
+    }
 }
 
 fn no_secret(what: &str, text: &str, cfg: &Config) -> Result<(), String> {
@@ -639,6 +659,10 @@ fn what(r: &Record) -> String {
             out.extend(more(r.files.len(), "file(s)"));
         }
     }
+    if let Some(m) = &r.moving {
+        out.extend((!m.files.is_empty()).then(|| format!("{} more file(s) to another place", m.files.len())));
+        out.extend((!m.rest.edits.is_empty()).then(|| format!("{} memory entries", m.rest.edits.len())));
+    }
     for m in &r.memory {
         let text: String = m.after.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let short: String = text.chars().take(50).collect();
@@ -661,6 +685,9 @@ impl Record {
 
     /// It moved one file: (from, to).
     pub fn moved(&self) -> Option<(&str, &str)> {
+        if self.moving.is_some() {
+            return None;
+        }
         let mut gone = self.files.iter().filter(|f| f.after.is_none());
         let mut new = self.files.iter().filter(|f| !f.had);
         match (gone.next(), gone.next(), new.next(), new.next()) {
@@ -704,7 +731,9 @@ fn blocked(ws: &Workspace, r: &Record) -> Result<Option<String>, String> {
             crate::resolve::TOOL
         )));
     }
-    let instead = if r.makes_node() {
+    let instead = if r.moving.is_some() {
+        "; node_rename with the old name changes it back and keeps what was written since"
+    } else if r.makes_node() {
         if r.group == "resource" { "; resource_delete archives it" } else { "; node_end archives it" }
     } else if r.moved().is_some() {
         "; wiki_page_move can move the page back"
@@ -713,7 +742,8 @@ fn blocked(ws: &Workspace, r: &Record) -> Result<Option<String>, String> {
     } else {
         ""
     };
-    for f in &r.files {
+    let lists = lists_since(ws, r)?;
+    for f in r.files.iter().filter(|f| !lists.contains(&f.path)) {
         if accept::read(ws, &f.path)?.as_deref().map(hash) != f.after {
             return Ok(Some(format!("{} {AGAIN}{instead}", f.path)));
         }
@@ -727,6 +757,9 @@ fn blocked(ws: &Workspace, r: &Record) -> Result<Option<String>, String> {
             return Ok(Some(format!("{k} of {} {} {AGAIN}{instead}", n.ty, n.id)));
         }
     }
+    if let Some(why) = r.moving.as_ref().map_or(Ok(None), |m| m.blocked(ws, &r.files))? {
+        return Ok(Some(format!("{why}{instead}")));
+    }
     if !r.memory.is_empty() {
         let svc = ws.memory()?.ok_or("no [memory] store configured")?;
         for m in &r.memory {
@@ -738,6 +771,19 @@ fn blocked(ws: &Workspace, r: &Record) -> Result<Option<String>, String> {
     Ok(None)
 }
 
+/// Lists of people that a change of a name wrote and that a script made again since:
+/// they do not keep the rest from going back.
+fn lists_since(ws: &Workspace, r: &Record) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for l in r.moving.iter().flat_map(|m| &m.rest.lists) {
+        let after = r.files.iter().find(|f| f.path == *l).map(|f| &f.after);
+        if after.is_some_and(|a| a.is_some()) && accept::read(ws, l)?.as_deref().map(hash) != *after.unwrap() {
+            out.push(l.clone());
+        }
+    }
+    Ok(out)
+}
+
 /// What a caller has to be allowed to write to undo this: (group, type).
 pub fn needs(ws: &Workspace, id: &str) -> Result<Vec<(String, Option<String>)>, String> {
     let r = read_head(&record_of(&ws.root, id)?).filter(|r| r.id == id).ok_or_else(|| damaged(id))?;
@@ -746,6 +792,9 @@ pub fn needs(ws: &Workspace, id: &str) -> Result<Vec<(String, Option<String>)>, 
 
 impl Record {
     fn needs(&self) -> Vec<(String, Option<String>)> {
+        if let Some(m) = &self.moving {
+            return m.rest.needs.clone();
+        }
         match self.types.is_empty() {
             true => vec![(self.group.clone(), None)],
             false => self.types.iter().map(|t| (self.group.clone(), Some(t.clone()))).collect(),
@@ -818,7 +867,7 @@ pub fn undo(ws: &Workspace, id: &str, o: &WriteOpts) -> Result<Value, String> {
             UNDOING.with(|u| *u.borrow_mut() = None);
         }
     }
-    let (r, texts) = load(&ws.root, id)?;
+    let (mut r, texts) = load(&ws.root, id)?;
     UNDOING.with(|u| *u.borrow_mut() = Some(id.into()));
     let _end = End;
     let not = |why: String| format!("cannot undo {id}: {why}; nothing was changed");
@@ -826,7 +875,14 @@ pub fn undo(ws: &Workspace, id: &str, o: &WriteOpts) -> Result<Value, String> {
         let check = || blocked(ws, &r)?.map_or(Ok(()), |why| Err(not(why)));
         return crate::tools::memory_undo(ws, &r, &check, o);
     }
-    accept::op_on_all(ws, || {
+    if r.moving.is_some() {
+        // the memories come after the files, and the files move at once
+        crate::rename::go_on(ws)?;
+        crate::rename::save_first(ws)?;
+    }
+    let lists = lists_since(ws, &r)?;
+    r.files.retain(|f| !lists.contains(&f.path));
+    let mut v = accept::op_on_all(ws, || {
         let s = ws.snapshot()?;
         let cfg = &s.cfg;
         if !cfg.write.enabled {
@@ -845,9 +901,13 @@ pub fn undo(ws: &Workspace, id: &str, o: &WriteOpts) -> Result<Value, String> {
         }
         let (mut plan, back) = match r.group.as_str() {
             "wiki" => crate::wiki::undo_plan(ws, &s, &r, &texts, o.caller)?,
-            _ => crate::write::undo_plan(ws, &s, &r, &texts)
+            _ => crate::write::undo_plan(ws, &s, &r, &texts, o.caller)
                 .map_err(|e| if e.starts_with("cannot undo") { not(e["cannot undo: ".len()..].into()) } else { e })?,
         };
+        if !lists.is_empty() {
+            let say = format!("these lists of people were made again since and stay as they are; run the script that makes them: {}", lists.join(", "));
+            plan.says.insert("lists".into(), json!(say));
+        }
         plan.says.insert("undone".into(), json!({"id": id, "tool": r.tool, "what": r.what}));
         // the approval the write needed, or else that of what is done now
         let gates = || std::iter::once(r.gate.as_str()).chain(back.iter().copied());
@@ -855,7 +915,11 @@ pub fn undo(ws: &Workspace, id: &str, o: &WriteOpts) -> Result<Value, String> {
         let targets: Vec<String> = r.targets.iter().rev().cloned().collect();
         let wo = crate::write::Opts { caller: o.caller, tool: TOOL, dry_run: o.dry_run, confirm: o.confirm, date: None };
         crate::write::finish(ws, cfg, plan, &wo, gate, targets, None)
-    })
+    })?;
+    if r.moving.is_some() && v["ok"] == true {
+        crate::rename::after(ws, &mut v);
+    }
+    Ok(v)
 }
 
 #[cfg(test)]

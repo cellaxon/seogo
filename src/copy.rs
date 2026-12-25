@@ -51,6 +51,8 @@ impl Copy {
             // new commits are on the disk before the branch has them
             "core.fsync=all".into(),
             "rebase.updateRefs=false".into(),
+            // a new file in a folder that got another name goes along
+            "merge.directoryRenames=true".into(),
             "submodule.recurse=false".into(),
             "advice.detachedHead=false".into(),
             "gc.auto=0".into(),

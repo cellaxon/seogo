@@ -64,6 +64,7 @@ pub const SHIPPED: &[(&str, u32, &str)] = &[
     ("tools", 3, "349264f34c51"),
     ("tools", 4, "e4d94f59b25c"),
     ("tools", 5, "a6b9db603366"),
+    ("tools", 6, "0ab3ba49723b"),
     ("outage", 1, "48f6bf278522"),
     ("outage", 2, "efb090d14556"),
     ("memory", 1, "fe5552ac2886"),
@@ -546,7 +547,8 @@ pub fn scan_tool_names(text: &str, tools: &[String]) -> Vec<NameUse> {
     let is_tool = |n: &str| tools.iter().any(|t| t == n);
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
-        let low = line.to_lowercase();
+        // (the tool that renames says nothing about old names of tools)
+        let low = line.to_lowercase().replace(crate::rename::TOOL, "");
         if low.contains("rename") || low.contains("old name") {
             continue;
         }

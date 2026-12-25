@@ -599,6 +599,33 @@ In a workspace that is in use, do the same in this order: the type and `owner_ty
 - Where memory is read-only, leave the line about writing out of the rule.
 - No setting here is new, so seogo 0.3.1 reads such a workspace too.
 
+### Changing a name
+
+`node_rename` (or `seogo rename <id> --name "..." --slug ...`) gives somebody, a room or another node with an event log another name everywhere. The id stays, so memories, photos and
+relations stay with it. It changes:
+
+- the fields of the node that have the name, in one line of its log, and the fields of others that mention it;
+- its folder, the folders of its registered files, and the names of files and folders in them; the registry follows;
+- texts: documents of nodes, wiki pages that are not read-only, and files in `[files] roots`, with the Korean particle behind the name;
+- memories, also private ones (the answer only counts those). One new memory says when the name changed.
+
+**Nothing is written without a yes.** The first answer lists every word that is part of the name (the given name, the folder name, other spellings) and what is still open. seogo makes up no
+spelling in other letters. The second one shows every line, and has the code for `confirm`. A place that may mean somebody else has a number and stays as it is unless `choose` names it.
+
+**What stays:** records of the past, that is texts whose file name or folder begins with a date or that have `date` at their top (`past = ["dated"]` takes them in); read-only wiki pages and
+`raw_dir`; files outside these places; earlier lines of logs; git history. `skip` leaves out files, folders and memories. `seogo.toml` is never changed: the answer names the lines.
+
+A person is found by a former name from then on, with a note who it is now. When somebody else has that name today, both are named. Writes take no former name.
+
+Everything changes or nothing: when it is ended in the middle, the next command or start of the server puts the files back, or, when the files are done, finishes the memories. A photo that
+another program has open stops it before anything changes. `workspace_undo` takes it back for 7 days, unless something was written there since; then give the old name with `node_rename`.
+
+**Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, right after it receives, and later when something turns up
+in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Let every PC sync before you change a name, and upgrade all of them first. Memories that
+only one PC has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
+
+`seogo rename <id> --left` counts where former names still are. Several at once, also two who swap names: up to 20 in `changes`, or `seogo rename --from names.json`.
+
 ### `[persona]`
 
 In a workspace with people (personas) an agent should answer as one of them, always: also a short question, a check or a
@@ -800,7 +827,7 @@ files where they are ([the same for other files that go out of git](#receiving-f
 | `rooms` | array of tables | `[]` | Rooms that get a role with their room token (below). |
 | `room_tokens_file` | string | this workspace's own file | File outside the workspace mapping room tokens to room names (`token = "room"` lines). Default `<config dir>/workspaces/<folder>-<hash>.rooms.toml`. `%APPDATA%`-style variables are expanded. `seogo token --room <name>` creates entries (under a lock next to the file). A path inside the workspace is refused when the config loads, and a file that does not parse or holds a value that is not a token is never rewritten. |
 | `require_room` | bool | `false` | Write tools must name the calling room. |
-| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
+| `confirm` | array of strings | `[]` | Operations that need a confirmation: a write tool name or `tool:variant`: `node_create`, `node_update`, `node_update:replace`, `node_end`, `node_end:purge`, `node_restore`, `node_suspend`, `node_resume`, `node_rename` (also when only `node_update` is named), `resource_register`, `resource_update`, `resource_delete`, `resource_delete:purge`, `wiki_ingest`, `wiki_page_create`, `wiki_page_update`, `wiki_page_archive`, `wiki_page_move`, `workspace_keeper`. Unknown names are an error. The names from before the tool rename (`node_replace`, `node_delete`, `node_delete:purge`, `page_create`, `page_update`, `page_archive`) still work; `seogo check` warns. |
 | `approval` | string | `"terminal"` | How `confirm` operations are approved: `terminal` (a person runs `seogo approve <code>` in an interactive terminal) or `code` (resending the dry-run code is enough; the agent has the code, so it can approve by itself, and only its instructions stop it. Use `terminal` when you need a hard guard). |
 
 `[[permissions.roles]]`:

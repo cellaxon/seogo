@@ -1,0 +1,135 @@
+# Test fixture: made-up people whose names are in many places.
+schema_version = 1
+[settings]
+utc_offset_hours = 0
+exclude = [".git", ".seogo", "memories", "assets", "backup"]
+
+[[types]]
+name = "person"
+label = "{tag}"
+aliases = ["name", "tag", "full", "folder", "nick"]
+alias_split = '[\[\]·()]|—'
+require_all_sources = true
+default_docs = ["PROFILE.md"]
+[[types.sources]]
+kind = "events"
+path = "people.jsonl"
+key = "id"
+order = "date"
+recorded = "recorded"
+event_id = "eid"
+create = ["hire"]
+update = ["change"]
+end = ["leave"]
+reopen = ["return"]
+ended_value = "left"
+clear_value = "-"
+[types.sources.write]
+create = "hire"
+update = "change"
+end = "leave"
+reopen = "return"
+id_width = 4
+folder_field = "folder"
+folder = "{id}-{slug}"
+folder_root = "people"
+required = ["name", "tag", "slug"]
+[[types.sources]]
+kind = "dirs"
+pattern = "people/[0-9]*-*"
+id = { from = "name", pattern = '^(\d{4})-' }
+docs = ["PROFILE.md", "NOTES.md"]
+detail = ["*-profile.md"]
+extract = [{ field = "doc_tag", doc = "PROFILE.md", pattern = '^- 이름표:\s*(.+)$' }]
+[[types.checks]]
+kind = "equal_fields"
+fields = ["tag", "doc_tag"]
+
+[[types]]
+name = "room"
+label = "{name}"
+aliases = ["name"]
+[[types.sources]]
+kind = "events"
+path = "rooms.jsonl"
+key = "id"
+order = "date"
+create = ["open"]
+update = ["change"]
+end = ["close"]
+reopen = ["open-again"]
+[types.sources.write]
+create = "open"
+update = "change"
+end = "close"
+reopen = "open-again"
+id_width = 2
+folder_field = "folder"
+folder = "{id}-{slug}"
+folder_root = "rooms"
+required = ["name", "slug"]
+[[types.sources]]
+kind = "dirs"
+pattern = "rooms/[0-9]*-*"
+id = { from = "name", pattern = '^(\d\d)-' }
+docs = ["ROOM.md"]
+
+[[types]]
+name = "rule"
+label = "{heading}"
+[[types.sources]]
+kind = "sections"
+path = "RULES.md"
+levels = [2]
+
+[[relations]]
+kind = "table"
+name = "lists"
+from = "room"
+to = "person"
+doc = "ROOM.md"
+pattern = '^(\d{4})$'
+target_field = "id"
+
+[persona]
+types = ["person"]
+
+[[bundles]]
+name = "room"
+target = "room"
+[[bundles.cases]]
+members = ["lists"]
+target_doc = "ROOM.md"
+docs = ["PROFILE.md"]
+memories = true
+
+[memory]
+backend = "markdown"
+path = "memories"
+read_only = false
+owner_types = ["person"]
+
+[write]
+enabled = true
+docs = { person = ["PROFILE.md", "NOTES.md"], room = ["ROOM.md"] }
+
+[resources]
+registry = "resources.jsonl"
+kinds = [
+  { name = "photo", mode = "link", owner_types = ["person"] },
+]
+
+[wiki]
+pages = ["wiki/**/*.md"]
+page_dir = "wiki/pages"
+raw_dir = "wiki/raw"
+index = "wiki/index.md"
+log = "wiki/log.md"
+read_only = false
+roots = ["wiki/index.md"]
+
+[files]
+roots = ["docs"]
+
+[commit]
+paths = ["people.jsonl", "rooms.jsonl", "resources.jsonl", "RULES.md", "people/**", "rooms/**", "memories/**", "wiki/**", "docs/**"]

@@ -110,6 +110,9 @@ Added in 0.4.0 (0.3.1 refuses them):
 | `keeper` in `[persona]` and in `[[bundles.cases]]` | `seogo.toml` | yes |
 | `workspace_keeper` | MCP tool | n/a |
 | The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
+| `node_rename` | MCP tool | n/a |
+| `node_rename` in `[permissions] confirm` | `seogo.toml` | yes (not needed: `node_update` there holds for it too) |
+| `.seogo/moves/<number>.json`, `_former` in a line of an event log | files of the workspace | yes; versions before 0.5.0 do not read them |
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
 | `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
@@ -138,6 +141,10 @@ does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.
 
 **While `.seogo/local/receive.json` is there**, a `seogo sync` was ended in the middle of changing the folder. 0.4.0 does not know that file: the files that are new already look like changes of a
 person, and its sync stops. Nothing is lost. Run `seogo check` with 0.5.0 first; it finishes that.
+
+**After a [change of a name](config.md#changing-a-name)** 0.4.0 finds nobody by a former name, and does not move files that git does not have when the change comes from another PC: photos
+stay in the folder with the old name, and when that is the folder of a person, its sync says that the person is there twice and takes nothing until it is upgraded again. When a change was
+ended in the middle, 0.4.0 refuses to write; run `seogo check` with 0.5.0 first, which finishes it (`.seogo/local/rename-*.json` are the memories that are left).
 
 0.4.0 deletes a file that others took out of git, as `git pull` does.
 

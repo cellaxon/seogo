@@ -4,6 +4,7 @@ use crate::config::{CheckDef, Config, EventsDef, IdRule, RelationDef, SourceDef,
 use crate::filter::Filter;
 use crate::inputs::read_page;
 use crate::memory::MemoryItem;
+use crate::names;
 use crate::page::Page;
 use crate::util::{self, norm, read_text, rel, value_str};
 use regex::Regex;
@@ -99,6 +100,12 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     index: HashMap<(String, String), usize>,
     aliases: HashMap<String, Vec<usize>>,
+    /// What people are called: the given or first name in an alias.
+    called: HashMap<String, Vec<usize>>,
+    /// Names that a node had before and has no more ([`FORMER`]).
+    former: HashMap<String, Vec<usize>>,
+    /// The same for each node, as they were written.
+    former_of: HashMap<usize, Vec<String>>,
     pub edges: Vec<Edge>,
     pub out: Vec<Vec<usize>>,
     pub inc: Vec<Vec<usize>>,
@@ -142,33 +149,41 @@ pub enum Lookup {
     Missing,
 }
 
+/// The field of an event line that has the names somebody had before.
+pub(crate) const FORMER: &str = "_former";
+
+fn push_new<T: PartialEq>(list: &mut Vec<T>, v: T) {
+    if !list.contains(&v) {
+        list.push(v);
+    }
+}
+
 impl Graph {
     pub fn node(&self, ty: &str, id: &str) -> Option<usize> {
         self.index.get(&(ty.to_string(), id.to_string())).copied()
     }
 
     /// Resolve an id or alias, optionally restricted to some types: exact id,
-    /// then exact normalised alias, then a unique substring of an alias. The
-    /// first step that matches anything decides; when it matches more than
+    /// then exact normalised alias, then a former name, then a unique substring
+    /// of an alias. The first step that matches anything decides; when it matches more than
     /// one node (an id two types share, a name a room and a team share) the
     /// answer is ambiguous, never a pick.
     pub fn lookup(&self, key: &str, types: &[String]) -> Lookup {
         let ok = |i: &usize| types.is_empty() || types.contains(&self.nodes[*i].ty);
-        // exact id first
-        let exact: Vec<usize> = self.nodes.iter().enumerate().filter(|(i, n)| n.id == key && ok(i)).map(|(i, _)| i).collect();
-        if exact.len() == 1 {
-            return Lookup::Found(exact[0]);
-        }
-        if exact.len() > 1 {
-            // the same id in several types: a later step must not pick one of them
-            return Lookup::Ambiguous(exact);
-        }
+        // (the same id in several types: a later step must not pick one of them)
+        let exact = self.lookup_exact(key, types);
         let k = norm(key);
-        if k.is_empty() {
-            return Lookup::Missing;
+        if k.is_empty() || !matches!(exact, Lookup::Missing) {
+            return exact;
         }
-        let mut hits: Vec<usize> = self.aliases.get(&k).map(|v| v.iter().copied().filter(|i| ok(i)).collect()).unwrap_or_default();
-        if hits.is_empty() {
+        let mut hits = self.formerly(key, types);
+        if !hits.is_empty() {
+            // somebody else may be called that now
+            for i in self.called.get(&k).into_iter().flatten().filter(|i| ok(i)) {
+                push_new(&mut hits, *i);
+            }
+            hits.sort();
+        } else {
             let mut set: Vec<usize> = Vec::new();
             for (alias, ids) in &self.aliases {
                 if alias.contains(&k) {
@@ -208,6 +223,33 @@ impl Graph {
             1 => Lookup::Found(hits[0]),
             _ => Lookup::Ambiguous(hits),
         }
+    }
+
+    /// Who had this name before, and has it no more.
+    pub fn formerly(&self, key: &str, types: &[String]) -> Vec<usize> {
+        let ok = |i: &usize| types.is_empty() || types.contains(&self.nodes[*i].ty);
+        self.former.get(&norm(key)).into_iter().flatten().copied().filter(ok).collect()
+    }
+
+    /// The names this node had before.
+    pub fn former_names(&self, i: usize) -> &[String] {
+        self.former_of.get(&i).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether one of these nodes has this name or alias now.
+    pub(crate) fn is_name_of(&self, name: &str, of: &[usize]) -> bool {
+        self.aliases.get(&norm(name)).is_some_and(|v| v.iter().any(|i| of.contains(i)))
+    }
+
+    /// What to say when `key` is a name from before: who has another one now, or
+    /// who had this one before the node that was found.
+    pub fn name_note(&self, key: &str, types: &[String], found: usize) -> Option<String> {
+        let old = self.formerly(key, types);
+        let who = |i: &usize| format!("{} ({} {})", self.nodes[*i].label, self.nodes[*i].ty, self.nodes[*i].id);
+        if old.contains(&found) {
+            return Some(format!("{key:?} is a former name: now {}. A room or text you got before may still have the old one", who(&found)));
+        }
+        (!old.is_empty()).then(|| format!("{key:?} was the name of somebody else before: {}", old.iter().map(who).collect::<Vec<_>>().join(", ")))
     }
 
     pub fn of_type<'a>(&'a self, ty: &'a str) -> impl Iterator<Item = (usize, &'a Node)> + 'a {
@@ -573,6 +615,15 @@ impl Places {
     }
 }
 
+/// Whether the log says that somebody has this folder.
+fn folder_now(cfg: &Config, root: &Path, t: &TypeDef, name: &str) -> bool {
+    t.sources.iter().any(|s| {
+        let SourceDef::Events(ev) = s else { return false };
+        let Some(field) = ev.write.as_ref().and_then(|w| w.folder_field.as_ref()) else { return false };
+        replay(cfg, root, t, ev).is_ok_and(|(all, _)| all.iter().any(|(_, f)| f.get(field).is_some_and(|v| *v == name)))
+    })
+}
+
 fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<(), String> {
     let ex = &cfg.settings.exclude;
     let start = g.nodes.len();
@@ -603,10 +654,15 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             }
             SourceDef::Dirs { pattern, id, docs, detail, extract } => {
                 let extracts = compile_extracts(extract)?;
+                // what another program still has open there
+                let left = crate::moves::left_behind(root);
                 for p in pattern.list() {
                     for path in util::walk_glob(root, &p, ex, true)? {
                         let r = rel(root, &path);
                         let (name, _) = file_name_parts(&path);
+                        if left.contains(&r) && !folder_now(cfg, root, t, &name) {
+                            continue;
+                        }
                         let Some(nid) = id_from(id, &name, &name, &r)? else { continue };
                         let mut list = Vec::new();
                         for d in docs {
@@ -732,7 +788,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
                 }
             }
             SourceDef::Events(ev) => {
-                let (records, problems) = replay(cfg, root, ev).map_err(|e| no_file(t, &ev.path, &root.join(&ev.path), e))?;
+                let (records, problems) = replay(cfg, root, t, ev).map_err(|e| no_file(t, &ev.path, &root.join(&ev.path), e))?;
                 g.load_errors.extend(problems);
                 for (k, fields) in records {
                     upsert(g, &t.name, k, fields, Vec::new());
@@ -783,6 +839,7 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
     // aliases
     let split = t.alias_split.as_deref().map(util::regex).transpose().map_err(|e| format!("alias_split: {e}"))?;
     for i in range {
+        let old = g.nodes[i].fields.remove(FORMER);
         let n = &g.nodes[i];
         let mut keys: Vec<String> = vec![n.id.clone(), n.get_str("_name")];
         for a in &t.aliases {
@@ -799,14 +856,18 @@ fn load_type(cfg: &Config, root: &Path, t: &TypeDef, g: &mut Graph) -> Result<()
             }
         }
         keys.extend(extra);
-        for k in keys {
-            let k = norm(&k);
-            if k.is_empty() {
-                continue;
+        let called: Vec<String> = keys.iter().filter_map(|k| names::called_by(k)).map(|k| norm(&k)).collect();
+        let keys: Vec<String> = keys.iter().map(|k| norm(k)).filter(|k| !k.is_empty()).collect();
+        for w in old.iter().filter_map(Value::as_array).flatten().map(value_str) {
+            let k = norm(&w);
+            if !k.is_empty() && !keys.contains(&k) && !called.contains(&k) {
+                push_new(g.former.entry(k).or_default(), i);
+                push_new(g.former_of.entry(i).or_default(), w);
             }
-            let list = g.aliases.entry(k).or_default();
-            if !list.contains(&i) {
-                list.push(i);
+        }
+        for (list, words) in [(&mut g.called, called), (&mut g.aliases, keys)] {
+            for k in words {
+                push_new(list.entry(k).or_default(), i);
             }
         }
     }
@@ -978,10 +1039,52 @@ fn no_file(t: &TypeDef, path: &str, full: &Path, e: String) -> String {
 /// Replayed records: (key, fields) in first-seen order.
 pub type Replayed = Vec<(String, Map<String, Value>)>;
 
-/// Replay an append-only event log into (key, fields) in first-seen order.
+/// The field with the name of a node: `name`, or else the one its label is or its
+/// first alias.
+pub(crate) fn name_field(t: &TypeDef) -> Option<&str> {
+    let label = t.label.as_deref().unwrap_or("");
+    if t.aliases.iter().any(|a| a == "name") || label.contains("{name}") {
+        return Some("name");
+    }
+    let only = label.strip_prefix('{').and_then(|l| l.strip_suffix('}')).filter(|l| !l.contains(['{', '[', '.']) && *l != "id");
+    only.or_else(|| t.aliases.first().map(String::as_str))
+}
+
+/// The names that a line takes from a node: those it lists itself, else the old
+/// name, what the node was called and the parts of its aliases that have that
+/// name in them. Other parts are a team or a role.
+fn names_before(t: &TypeDef, split: Option<&Regex>, before: &Map<String, Value>, data: &Map<String, Value>, told: Option<Value>) -> Vec<String> {
+    if let Some(told) = told {
+        return told.as_array().into_iter().flatten().map(value_str).collect();
+    }
+    let Some(field) = name_field(t) else { return Vec::new() };
+    let old = before.get(field).map(value_str).unwrap_or_default();
+    if util::is_blank(&old) || data.get(field).is_none_or(|new| value_str(new) == old) {
+        return Vec::new();
+    }
+    let mut out = vec![old.clone()];
+    out.extend(names::called_by(&old));
+    for a in &t.aliases {
+        let values = match before.get(a) {
+            Some(Value::Array(v)) => v.iter().map(value_str).collect(),
+            Some(v) => vec![value_str(v)],
+            None => vec![],
+        };
+        for v in values {
+            let parts = split.into_iter().flat_map(|re| re.split(&v)).map(|p| p.trim().to_string());
+            for p in parts.chain([v.clone()]).filter(|p| p.contains(&old)).collect::<Vec<_>>() {
+                push_new(&mut out, p);
+            }
+        }
+    }
+    out
+}
+
+/// Replay an append-only event log into (key, fields) in first-seen order. The
+/// names that a node had before are its field [`FORMER`].
 /// A line that cannot be applied is skipped and its problem returned in the
 /// second list; only an unreadable file is an error.
-pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<(Replayed, Vec<String>), String> {
+pub fn replay(cfg: &Config, root: &Path, t: &TypeDef, ev: &EventsDef) -> Result<(Replayed, Vec<String>), String> {
     let mut problems: Vec<String> = Vec::new();
     macro_rules! skip {
         ($e:expr) => {{
@@ -995,6 +1098,8 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<(Replayed, Ve
     let mut order: Vec<String> = Vec::new();
     let mut state: HashMap<String, Map<String, Value>> = HashMap::new();
     let mut created_at: HashMap<String, String> = HashMap::new();
+    let mut former: HashMap<String, Vec<String>> = HashMap::new();
+    let split = t.alias_split.as_deref().map(util::regex).transpose().map_err(|e| format!("alias_split: {e}"))?;
     let status = &ev.status_field;
     // parse every line first, then replay in (date, recorded, event id, line)
     // order: lines merged from several PCs give the same result on every PC
@@ -1077,6 +1182,7 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<(Replayed, Ve
             created_at.insert(key.clone(), at.clone());
             let mut f = Map::new();
             f.insert(ev.key.clone(), Value::String(key.clone()));
+            data.remove(FORMER);
             apply(&mut f, data);
             f.insert(status.clone(), Value::String(ev.active_value.clone()));
             order.push(key.clone());
@@ -1109,6 +1215,10 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<(Replayed, Ve
                 skip!(format!("{at} {op} must not change fields"));
             }
             let f = state.get_mut(&key).unwrap();
+            let told = data.remove(FORMER);
+            for w in names_before(t, split.as_deref(), f, &data, told) {
+                push_new(former.entry(key.clone()).or_default(), w);
+            }
             apply(f, data);
             // an update keeps the state (a dormant node stays dormant)
             let new_status = if ev.end.contains(&op) {
@@ -1126,7 +1236,10 @@ pub fn replay(cfg: &Config, root: &Path, ev: &EventsDef) -> Result<(Replayed, Ve
     let records = order
         .into_iter()
         .map(|k| {
-            let f = state.remove(&k).unwrap();
+            let mut f = state.remove(&k).unwrap();
+            if let Some(old) = former.remove(&k) {
+                f.insert(FORMER.into(), Value::from(old));
+            }
             (k, f)
         })
         .collect();

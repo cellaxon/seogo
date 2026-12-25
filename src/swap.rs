@@ -376,6 +376,8 @@ pub(crate) struct Done {
     pub theirs: Vec<String>,
     /// Out of git, and still in the folder.
     pub left: Vec<String>,
+    /// What became of files that git does not have when a folder got another name.
+    pub follow: Option<String>,
 }
 
 /// Look at the folder once more and then change it. The caller has the writer lock.
@@ -535,7 +537,7 @@ pub(crate) fn finish(root: &Path) -> Result<Done, String> {
         return Err(format!("nothing was written: {why}"));
     }
     let top = top(root)?;
-    let mut done = Done { theirs: Vec::new(), left: j.left.clone() };
+    let mut done = Done { left: j.left.clone(), ..Default::default() };
     // once the branch is there, the files are too, and what they hold is somebody's
     if git(root, &["rev-parse", "HEAD"])? != j.after {
         let dir = txn::local_folder(root, &[STAGED], false)?;

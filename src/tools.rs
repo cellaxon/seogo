@@ -25,6 +25,10 @@ pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_r
         }
     }
     let mut out = json!({"type": n.ty, "id": n.id, "label": n.label, "fields": f});
+    let old = g.former_names(i);
+    if !old.is_empty() && (fields.is_empty() || fields.iter().any(|f| f == "former_names")) {
+        out["former_names"] = json!(old);
+    }
     // a section whose id was repeated in its file: say so where it is read
     if let Some(note) = g.notes.get(&i) {
         out["warning"] = json!(note);
@@ -157,6 +161,7 @@ pub fn get(ws: &Workspace, id: &str, ty: Option<&str>, fields: &[String], docs: 
     let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
     match g.lookup(id, &types) {
         Lookup::Found(i) => {
+            crate::names::note(g.name_note(id, &types, i));
             let docs = if docs.is_empty() && fields.is_empty() { default_docs(&s, &g.nodes[i]) } else { docs.to_vec() };
             let mut v = node_json(g, i, fields, &docs, true);
             presence(ws, &s, i, &mut v);

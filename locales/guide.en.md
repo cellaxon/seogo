@@ -543,7 +543,8 @@ No role here may use `workspace_keeper`. After a yes, write `keeper = "<id>"` un
 
 Always `dry_run=true` first, then a yes, then without it.
 
-- Another name, role or text: `node_update` with `fields` or `docs`. A text is sent whole. {renamed}
+- Another name: `node_rename`. It also changes the folder, the photos, the texts and the memories. Show the words and the numbered places of its answer, ask what is open, and call again until it gives a code; ask once, then the same call with `confirm`.
+- Another role or text: `node_update` with `fields` or `docs`. A text is sent whole. {renamed}
 - Pause: `node_suspend`, and back with `node_resume`. Not every kind can pause.
 - Leave, or close a room: `node_end` with a `reason`. Files and memories stay, and `node_restore` brings it back. When the answer asks for a confirmation, tell the user what it needs; never confirm for them.
 <!-- change.by-hand -->
@@ -571,7 +572,7 @@ Put the time of now into `{field}`, in the form of the other lines: without it t
 <!-- change.files -->
 Another name or role, a pause or leaving: do it as the files that are there show it.
 <!-- change.person -->
-With a new name, also change it in the heading of the card and of the details, and in `aliases` when there are some. A person's memories stay with them.
+A person's memories stay with them.
 <!-- change.room-rights -->
 The right to write and the token go by the name of the room, too: also change it in `[[permissions.rooms]]` of `seogo.toml` and in `rooms` of `.seogo/setup.toml`, and run `seogo setup --apply` again on each PC.
 <!-- change.room -->

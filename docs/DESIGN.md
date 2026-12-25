@@ -758,6 +758,7 @@ or writes the connection's room may not do, are not listed.
 | `memory_search` | `text, id? (owner), include_archived?, limit?, offset?, max_bytes?` | entries that hold every word; when there are none, similar ones with `similar: true` and a `note` | |
 | `node_create` | `type, fields, docs?` | new id, changed files | yes |
 | `node_update` | `id, type?, fields?, docs?, replace?` | changed files, resolved target | yes |
+| `node_rename` | `changes (id, type?, name?, slug?, words?, fields?), choose?, skip?, past?, scope?, old_pcs?, offset?` | what would change and a code, always; then changed files, memories, what is left | yes |
 | `node_end` | `id, type?, reason, purge?` | archived (default) or purged | yes |
 | `node_restore` | `id, type?, fields?` | reopened | yes |
 | `workspace_keeper` | `id` | another keeper (`[persona] keeper`) | yes |

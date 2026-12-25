@@ -403,6 +403,31 @@ write_req! {
 }
 
 write_req! {
+    pub struct NodeRenameReq {
+        /// Who gets another name, all in one call (up to 20; two who swap names must be together).
+        pub changes: Vec<crate::rename::Change>,
+        /// Numbers of the places in `choose` to change too, or "all" or "none".
+        #[serde(default)]
+        pub choose: Option<Value>,
+        /// Files, folders and memory ids that stay as they are.
+        #[serde(default)]
+        pub skip: Vec<String>,
+        /// Records of the past to change as well: paths, or "dated" for all of them.
+        #[serde(default)]
+        pub past: Vec<String>,
+        /// "memory": change only the memories on this PC, by a change of the name that came from another PC.
+        #[serde(default)]
+        pub scope: Option<String>,
+        /// Go on although another PC has a seogo that does not move files outside git.
+        #[serde(default)]
+        pub old_pcs: bool,
+        /// Go on in the long lists of the answer.
+        #[serde(default)]
+        pub offset: Option<usize>,
+    }
+}
+
+write_req! {
     pub struct KeeperReq {
         /// The new keeper: exact id or alias of a person who works now.
         pub id: String,
@@ -706,8 +731,12 @@ write_req! {
 
 // ------------------------------------------------------------------ answers
 
-/// Compact JSON.
-fn ok(v: Value) -> Result<String, String> {
+/// Compact JSON, with what there is to say about names that were asked for.
+fn ok(mut v: Value) -> Result<String, String> {
+    let names = crate::names::noted();
+    if let Some(o) = v.as_object_mut().filter(|_| !names.is_empty()) {
+        o.insert("name_note".into(), json!(names.join("; ")));
+    }
     Ok(serde_json::to_string(&v).unwrap())
 }
 
@@ -1366,13 +1395,15 @@ impl Seogo {
                 // the card comes whole: only behind it the two texts are the same
                 let max = if max == 0 { 0 } else { max.max(c.card) };
                 let (part, next) = text_part(&c.text, r.offset.unwrap_or(0), max);
-                Ok(match next.map(|n| c.steady_offset(n)) {
+                let names: String = crate::names::noted().iter().map(|n| format!("\n<!-- seogo: {} -->\n", n.replace("--", "-"))).collect();
+                let text = match next.map(|n| c.steady_offset(n)) {
                     None => part.to_string(),
                     Some(n) => format!(
                         "{part}\n<!-- seogo: truncated at byte {n} of {}. Call context_bundle again with {same} and offset={n} for the rest, or mode=\"toc\". -->\n",
                         c.steady.len()
                     ),
-                })
+                };
+                Ok(text + &names)
             }
             m => Err(fail(format!("mode must be \"full\", \"toc\" or \"size\", not {m:?}"))),
         }
@@ -1539,12 +1570,51 @@ impl Seogo {
         let c = self.auth("persona", Some(&ty), &r.who(), true).map_err(fail)?;
         let tool = "node_update";
         let o = Self::opts(&c, tool, r.dry_run, &r.confirm, &r.date);
+        let renames = !r.replace && crate::rename::is_name(&self.ws, &ty, r.fields.keys());
         let v = if r.replace {
             write::node_replace(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o)
         } else {
             write::node_update(&self.ws, &r.id, Some(&ty), r.fields, r.docs, &o)
         };
+        let v = v.map(|mut v| {
+            if renames {
+                v["rename_hint"] = json!("only this field changes. node_rename changes the name in the folder, the photos, the texts and the memories too");
+            }
+            v
+        });
         self.wrote(&c, tool, r.diff, v)
+    }
+
+    #[tool(
+        description = "Give people, rooms or other nodes another name everywhere: fields, folder, photos and files named after them, texts, registry and memories; the id stays. Nothing is written before `confirm`. First call: id, name and slug; the answer lists every word that is part of the name and what is still open. Show the user those words and places, then call with all of `words` and, for the numbered places, `choose`. That answer has the code; ask once, then call the same with `confirm`.",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
+    )]
+    fn node_rename(&self, Parameters(r): Parameters<NodeRenameReq>) -> Result<String, String> {
+        let who = r.who();
+        let mut c = None;
+        for x in &r.changes {
+            let ty = self.node_type_of(&x.id, x.ty.as_deref()).map_err(fail)?;
+            c = Some(self.auth("persona", Some(&ty), &who, true).map_err(fail)?);
+        }
+        let c = c.ok_or_else(|| fail("changes needs at least one entry with id and what is to change".into()))?;
+        let tool = crate::rename::TOOL;
+        let o = Self::opts(&c, tool, r.dry_run, &r.confirm, &None);
+        let req = crate::rename::Req {
+            changes: r.changes,
+            choose: r.choose,
+            skip: r.skip,
+            past: r.past,
+            scope: r.scope,
+            old_pcs: r.old_pcs,
+            offset: r.offset.unwrap_or(0),
+        };
+        let may = |g: &str, t: Option<&str>| self.auth(g, t, &who, true).map(|_| ());
+        let mut v = crate::rename::rename(&self.ws, &req, &may, &o).map_err(fail)?;
+        if v["ok"] == true {
+            self.changed(&c, tool, &v["changed"], &v);
+        }
+        crate::rename::shorten(&mut v);
+        ok(dry_view(v, r.diff))
     }
 
     #[tool(
@@ -1996,6 +2066,14 @@ impl Seogo {
             let needs = crate::undo::needs(&self.ws, &s("id").unwrap_or_default())?;
             return needs.into_iter().try_for_each(|(g, t)| self.auth(&g, t.as_deref(), &who, true).map(|_| ()));
         }
+        if tool == crate::rename::TOOL {
+            for x in args.get("changes").and_then(Value::as_array).into_iter().flatten() {
+                // (by its old name it is not found any more)
+                let ty = x["type"].as_str().map(String::from).or_else(|| self.node_type_of(x["id"].as_str()?, None).ok());
+                self.auth("persona", ty.as_deref(), &who, true)?;
+            }
+            return Ok(());
+        }
         self.auth(write_group(tool), s("type").as_deref(), &who, true).map(|_| ())
     }
 
@@ -2073,6 +2151,8 @@ impl Seogo {
             let _ = &tool;
             let who = read_bound.map(|(room, token)| Who { room: Some(room), room_token: Some(token), actor: None });
             READ_WHO.with(|w| *w.borrow_mut() = who);
+            // (of a call before, on this thread)
+            crate::names::noted();
             // a lookup may run again, see below
             let again = (read_only && !on_disk).then(|| (request.clone(), context.clone(), loaded_at(&this.ws)));
             let r = match worker_gate {
@@ -2410,6 +2490,12 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
             }
             Err(e) => eprintln!("seogo: {e}"),
         }
+    }
+    if cfg.write.enabled
+        && !second
+        && let Some(n) = crate::moves::tidy(&ws, std::time::Duration::ZERO)
+    {
+        eprintln!("seogo: {n}");
     }
     let ws = Arc::new(ws);
     let log = crate::calllog::CallLog::open_default().map(Arc::new);

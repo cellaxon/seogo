@@ -273,6 +273,9 @@ fn pull(ws: &Workspace, before: &str, up: &str, report: &mut Value) -> Result<Op
         report["left"] = json!(done.left);
         warn(report, crate::receive::left_note(&done.left));
     }
+    if let Some(f) = done.follow {
+        warn(report, f);
+    }
     if !done.theirs.is_empty() {
         warn(report, crate::receive::theirs_note(&done.theirs));
     }
@@ -423,6 +426,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         ));
     }
     if !dry_run {
+        warnings.extend(crate::moves::tidy(ws, crate::txn::command_wait()));
         warnings.extend(crate::commit::behind(&root, &crate::commit::catch_up(&root)?));
     }
     let (blocks, held) = blocks_to_write(ws)?;

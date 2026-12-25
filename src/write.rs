@@ -49,10 +49,16 @@ pub(crate) fn writable(cfg: &Config) -> Result<(), String> {
 
 /// Protected paths of this workspace: `[write] protected` plus the config file.
 pub fn protected_paths(ws: &Workspace, cfg: &Config) -> Vec<String> {
-    let mut extra = cfg.write.protected.clone();
+    let mut extra = protected_in(cfg);
     if let Ok(r) = ws.config_path.strip_prefix(&ws.root) {
         extra.push(r.to_string_lossy().replace('\\', "/"));
     }
+    extra
+}
+
+/// The same without the config file.
+pub(crate) fn protected_in(cfg: &Config) -> Vec<String> {
+    let mut extra = cfg.write.protected.clone();
     // the exported memory files change only through the memory store
     extra.extend(cfg.memory.as_ref().and_then(|m| m.export_dir()));
     extra
@@ -64,9 +70,26 @@ pub fn protected_paths(ws: &Workspace, cfg: &Config) -> Vec<String> {
 /// `base`, so it needs no lock and changes nothing. Returns the workspace as
 /// it is after the write.
 pub(crate) fn check_plan(ws: &Workspace, base: &std::sync::Arc<Snapshot>, plan: &Plan) -> Result<std::sync::Arc<Snapshot>, String> {
-    let after = ws.with_files(base, plan.files.iter().map(|f| (f.rel.clone(), f.after.clone())).collect())?;
+    let after = ws.with_files(base, laid(ws, plan)?)?;
     no_new_errors(&base.graph.load_errors, &after)?;
     Ok(after)
+}
+
+/// What the files are after a plan: those it writes and those it moves. A folder
+/// that goes is there as one that is no file.
+#[allow(clippy::type_complexity)]
+fn laid(ws: &Workspace, plan: &Plan) -> Result<Vec<(String, Option<Vec<u8>>)>, String> {
+    let mut out: Vec<(String, Option<Vec<u8>>)> = plan.moving.files.iter().map(|m| (m.from.clone(), None)).collect();
+    out.extend(plan.moving.old_dirs.iter().filter(|d| !plan.moving.new_dirs.contains(d)).map(|d| (d.clone(), None)));
+    for m in &plan.moving.files {
+        // a load asks of a photo only whether it is there
+        let text = if crate::files::media(&m.to).is_some() { Some(Vec::new()) } else { Plan::read(&ws.root, &m.from)? };
+        out.push((m.to.clone(), text));
+    }
+    out.extend(plan.files.iter().map(|f| (f.rel.clone(), f.after.clone())));
+    // the last one of a path counts
+    let last: HashMap<String, Option<Vec<u8>>> = out.into_iter().collect();
+    Ok(last.into_iter().collect())
 }
 
 /// Lines that could not be applied before this write (`known`) are not its
@@ -99,7 +122,7 @@ fn prepare(ws: &Workspace, plan: &Plan, audit_log: &str, protected: &[String]) -
     crate::txn::fault::run("planned");
     if let Some(s) = ws.saver() {
         // answered writes of the same files come first: they have to be in them
-        let ahead = || ws.waiting().paths().any(|p| plan.files.iter().any(|f| f.rel == p));
+        let ahead = || ws.waiting().paths().any(|p| plan.files.iter().any(|f| f.rel == p) || plan.paths().any(|f| f == p));
         if ahead() {
             // saving takes the lock
             accept::release();
@@ -185,6 +208,10 @@ pub(crate) fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gat
         }
         return Ok(Go::Answer(preview));
     }
+    if !gated && gate == crate::rename::TOOL && o.confirm != Some(code.as_str()) {
+        preview["confirmation_required"] = json!(format!("show this to the user and, once they have said yes, call again with confirm=\"{code}\""));
+        return Ok(Go::Answer(preview));
+    }
     if gated && o.confirm != Some(code.as_str()) {
         preview["confirmation_required"] = json!(if terminal {
             format!(
@@ -201,6 +228,10 @@ pub(crate) fn confirmed(ws: &Workspace, cfg: &Config, plan: &Plan, o: &Opts, gat
 /// Show a plan that is in the files now in memory, with what other processes
 /// wrote before it.
 fn show(ws: &Workspace, cfg: &Config, plan: Plan, prepared: Prepared) {
+    if !plan.moving.files.is_empty() {
+        // so much of the folder is another one that it is read again
+        return ws.recheck();
+    }
     let mut files = accept::others_found();
     files.retain(|(p, _)| !plan.files.iter().any(|f| f.rel == *p));
     files.extend(plan.files.into_iter().map(|f| (f.rel, f.after)));
@@ -269,7 +300,7 @@ fn accept_plan(
 ) -> Result<Option<Value>, String> {
     use crate::accept_log::FileOp;
     use crate::saver::No;
-    let (Some(later), Some(saver)) = (&plan.later, ws.saver().filter(|s| s.accepting())) else { return Ok(None) };
+    let (Some(later), Some(saver)) = (plan.later.as_ref().filter(|_| !plan.at_once()), ws.saver().filter(|s| s.accepting())) else { return Ok(None) };
     let changed = plan.changed();
     let mut files = Vec::new();
     for f in changed.iter().filter(|f| !plan.derived.contains(&f.rel)) {
@@ -366,15 +397,15 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
 
 fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
     let extra = protected_paths(ws, cfg);
-    for f in plan.changed() {
-        if let Some(p) = txn::protected(&f.rel, &extra) {
-            return Err(format!("{} is inside protected path {p}", f.rel));
+    for f in plan.paths() {
+        if let Some(p) = txn::protected(f, &extra) {
+            return Err(format!("{f} is inside protected path {p}"));
         }
     }
     // the plan must not rest on an old copy of a file it changes
     // (where it is answered first, lines and the index are added to whatever
     // those files say when it is saved: other writes may come in between)
-    let first = plan.later.is_some() && ws.saver().is_some_and(|s| s.accepting());
+    let first = plan.later.is_some() && !plan.at_once() && ws.saver().is_some_and(|s| s.accepting());
     let rests = plan.files.iter().filter(|f| !first || !plan.derived.contains(&f.rel));
     accept::current_as(ws, rests.map(|f| (f.rel.clone(), f.before.clone())).collect())?;
     let code = match confirmed(ws, cfg, &plan, o, gate, &targets, notice.as_deref())? {
@@ -386,7 +417,7 @@ fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets:
     }
     // tests compare the check before the write with the one it replaced
     let old_check = txn::fault::hit("check_after_write");
-    let prepared = if plan.changed().is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };
+    let prepared = if plan.is_empty() || old_check { None } else { Some(prepare(ws, &plan, &cfg.write.audit_log, &extra)?) };
     let undo_note = crate::undo::keep(ws, cfg, &plan, o, gate, &targets, prepared.as_ref().map(|p| &*p.1));
     accept::begin()?;
     if let Some(code) = code {
@@ -447,7 +478,7 @@ fn effective_date(cfg: &Config, ev: &EventsDef, date: Option<&str>) -> Result<St
     Ok(d.to_string())
 }
 
-fn event(plan: &mut Plan, ev: &EventsDef, date: &str, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
+pub(crate) fn event(plan: &mut Plan, ev: &EventsDef, date: &str, op: &str, key: &str, fields: Map<String, Value>) -> Map<String, Value> {
     let mut e = Map::new();
     if let Some(o) = &ev.order {
         e.insert(o.clone(), json!(date));
@@ -954,7 +985,13 @@ pub(crate) fn put_back(ws: &Workspace, plan: &mut Plan, f: &crate::undo::FileRec
 }
 
 /// What undoes a write of nodes or resources, and the gate of that.
-pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, texts: &crate::undo::Texts) -> Result<(Plan, Vec<&'static str>), String> {
+pub(crate) fn undo_plan(
+    ws: &Workspace,
+    s: &Snapshot,
+    r: &crate::undo::Record,
+    texts: &crate::undo::Texts,
+    caller: &Caller,
+) -> Result<(Plan, Vec<&'static str>), String> {
     let cfg = &s.cfg;
     let mut plan = records_plan();
     let any_made = r.makes_node();
@@ -971,6 +1008,9 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
             Some(t) => plan.put(ws, &f.path, Some(t.clone().into_bytes()))?,
             None => put_back(ws, &mut plan, f, texts)?,
         }
+    }
+    if let Some(m) = &r.moving {
+        m.back(ws, s, &mut plan, caller)?;
     }
     let reason = format!("undo of {}", r.id);
     let mut gates = Vec::new();
@@ -1047,6 +1087,9 @@ pub(crate) fn undo_plan(ws: &Workspace, s: &Snapshot, r: &crate::undo::Record, t
                 }
             }
             for (op, mut fields) in ops {
+                if let Some(old) = r.moving.as_ref().map(|m| m.former(&n.ty, &n.id)).filter(|o| !o.is_empty()) {
+                    fields.insert(crate::graph::FORMER.into(), json!(old));
+                }
                 if ev.exclude_fields.iter().any(|f| f == "reason") {
                     fields.insert("reason".into(), json!(reason));
                 }

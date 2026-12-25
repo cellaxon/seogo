@@ -1549,7 +1549,7 @@ fn alike(a: &str, b: &str) -> bool {
 /// The room a chat with this title belongs to, by its name, id or another name of it.
 fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Option<String> {
     let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
-    crate::bundle::resolve_exact(g, title, &types).ok().map(|i| g.nodes[i].id.clone())
+    crate::bundle::resolve_former(g, title, &types).map(|i| g.nodes[i].id.clone())
 }
 
 /// The chat of a room among the open ones.

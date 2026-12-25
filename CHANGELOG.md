@@ -32,6 +32,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **Another name for a person or a room, everywhere at once** (`node_rename`, `seogo rename`): the fields, the folder and the photos in it, the texts, the registry and the memories. It shows
+  every place first and asks about the ones that may mean somebody else. All of it is done or nothing, also when it is ended in the middle, and `workspace_undo` takes it back. Other PCs move the
+  photos that git does not have by themselves. [config.md](docs/config.md#changing-a-name).
+- **People are found by a former name**, with a note who it is now. A message that calls somebody by the old name reaches them.
 - **Several people answer one message.** "Sora, Ben, Seorangi. What do you think?" calls all three; before, the last name was missed. In a new
   folder a question to everyone ("What does everyone think?") brings everyone in the room, and three people in a room of more than five. Rooms you have stay as they are; one line in the
   room's document turns it on. [config.md](docs/config.md#who-speaks).

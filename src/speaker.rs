@@ -7,6 +7,7 @@ use crate::bundle::{self, Request};
 use crate::config::{CaseDef, Config};
 use crate::everyone;
 use crate::graph::{Graph, Node};
+use crate::names::{PARTICLES, TITLES, called_by, given_name, hangul_run, has_final, is_hangul, joins, particle, without_i};
 use crate::util;
 use std::collections::{BTreeSet, HashMap};
 
@@ -149,21 +150,8 @@ struct Known {
     name: Vec<char>,
     /// With the surname, or of two words: hardly an ordinary word.
     full: bool,
-}
-
-fn is_hangul(c: char) -> bool {
-    ('\u{AC00}'..='\u{D7A3}').contains(&c)
-}
-
-/// The syllable ends in a consonant.
-fn has_final(c: char) -> bool {
-    is_hangul(c) && !(c as u32 - 0xAC00).is_multiple_of(28)
-}
-
-/// How a call writes a name that ends in "i" behind a consonant: without it,
-/// so that <name>i becomes <name>-a.
-fn without_i(name: &str) -> Option<&str> {
-    name.strip_suffix('\u{C774}').filter(|n| n.chars().last().is_some_and(has_final))
+    /// Somebody had it before.
+    former: bool,
 }
 
 fn low(c: char) -> char {
@@ -172,29 +160,6 @@ fn low(c: char) -> char {
         (Some(x), None) => x,
         _ => c,
     }
-}
-
-/// The common Korean surnames of one syllable: gim i bak choe jeong gang jo
-/// yun jang im han o seo sin gwon hwang an song ryu yu jeon hong go mun yang
-/// son bae baek heo nam sim no ha gwak seong cha ju u gu min jin na ji eom
-/// chae won cheon bang gong hyeon ham.
-const SURNAMES: &str = "\u{AE40}\u{C774}\u{BC15}\u{CD5C}\u{C815}\u{AC15}\u{C870}\u{C724}\u{C7A5}\u{C784}\u{D55C}\u{C624}\u{C11C}\u{C2E0}\u{AD8C}\u{D669}\u{C548}\u{C1A1}\u{B958}\u{C720}\u{C804}\u{D64D}\u{ACE0}\u{BB38}\u{C591}\u{C190}\u{BC30}\u{BC31}\u{D5C8}\u{B0A8}\u{C2EC}\u{B178}\u{D558}\u{ACFD}\u{C131}\u{CC28}\u{C8FC}\u{C6B0}\u{AD6C}\u{BBFC}\u{C9C4}\u{B098}\u{C9C0}\u{C5C4}\u{CC44}\u{C6D0}\u{CC9C}\u{BC29}\u{ACF5}\u{D604}\u{D568}";
-
-/// Of two syllables: namgung hwangbo jegal seonu dokgo sagong.
-const SURNAMES_2: [&str; 6] = ["\u{B0A8}\u{AD81}", "\u{D669}\u{BCF4}", "\u{C81C}\u{AC08}", "\u{C120}\u{C6B0}", "\u{B3C5}\u{ACE0}", "\u{C0AC}\u{ACF5}"];
-
-/// First words that are not a first name.
-const NOT_FIRST: [&str; 8] = ["the", "a", "an", "mr", "mrs", "ms", "dr", "team"];
-
-/// The given name of a Korean name with its surname.
-fn given_name(name: &str) -> Option<String> {
-    let c: Vec<char> = name.chars().collect();
-    if !c.iter().all(|c| is_hangul(*c)) {
-        return None;
-    }
-    let one = c.len() == 3 && SURNAMES.contains(c[0]);
-    let two = c.len() == 4 && SURNAMES_2.iter().any(|s| name.starts_with(s));
-    (one || two).then(|| c[c.len() - 2..].iter().collect())
 }
 
 /// The names of a node, each with whether it is a full one: its label and
@@ -230,64 +195,16 @@ fn names(cfg: &Config, n: &Node) -> Vec<(String, bool)> {
         let r = util::nfc(r);
         let r = r.trim_matches(|c: char| !c.is_alphanumeric());
         let words: Vec<&str> = r.split_whitespace().collect();
-        let plain = words.iter().all(|w| w.chars().all(|c| c.is_alphabetic() || matches!(c, '-' | '.' | '\'')));
-        let given = given_name(r);
-        push(words.join(" "), whole && (words.len() > 1 || (given.is_some() && label.contains(r))));
-        if let Some(g) = given {
-            push(g, false);
-        }
-        if (2..=3).contains(&words.len()) && plain && !NOT_FIRST.contains(&words[0].to_lowercase().trim_end_matches('.')) {
-            push(words[0].to_string(), false);
+        push(words.join(" "), whole && (words.len() > 1 || (given_name(r).is_some() && label.contains(r))));
+        if let Some(called) = called_by(r) {
+            push(called, false);
         }
     }
     out
 }
 
-/// Particles that may follow a name: eun neun i ga eul reul ui e ege ege-neun
-/// ege-do kke kkeseo hante hante-do wa gwa rang irang do man ro euro rago
-/// irago hago cheoreom boda buteo kkaji.
-const PARTICLES: [&str; 30] = [
-    "\u{C740}",
-    "\u{B294}",
-    "\u{C774}",
-    "\u{AC00}",
-    "\u{C744}",
-    "\u{B97C}",
-    "\u{C758}",
-    "\u{C5D0}",
-    "\u{C5D0}\u{AC8C}",
-    "\u{C5D0}\u{AC8C}\u{B294}",
-    "\u{C5D0}\u{AC8C}\u{B3C4}",
-    "\u{AED8}",
-    "\u{AED8}\u{C11C}",
-    "\u{D55C}\u{D14C}",
-    "\u{D55C}\u{D14C}\u{B3C4}",
-    "\u{C640}",
-    "\u{ACFC}",
-    "\u{B791}",
-    "\u{C774}\u{B791}",
-    "\u{B3C4}",
-    "\u{B9CC}",
-    "\u{B85C}",
-    "\u{C73C}\u{B85C}",
-    "\u{B77C}\u{ACE0}",
-    "\u{C774}\u{B77C}\u{ACE0}",
-    "\u{D558}\u{ACE0}",
-    "\u{CC98}\u{B7FC}",
-    "\u{BCF4}\u{B2E4}",
-    "\u{BD80}\u{D130}",
-    "\u{AE4C}\u{C9C0}",
-];
-
-/// The titles that make a name a person: nim, ssi, ssaem.
-const TITLES: [char; 3] = ['\u{B2D8}', '\u{C528}', '\u{C324}'];
-
 /// Greetings before a name: hi hey hello, and annyeong annyeonghaseyo.
 const GREETINGS: [&str; 5] = ["hi", "hey", "hello", "\u{C548}\u{B155}", "\u{C548}\u{B155}\u{D558}\u{C138}\u{C694}"];
-
-fn particle(s: &str) -> bool {
-    s.is_empty() || PARTICLES.contains(&s)
-}
 
 /// What comes after a name.
 #[derive(Clone, Copy, PartialEq)]
@@ -301,16 +218,6 @@ enum After {
     /// Korean: another word with nim, as in <name> timjang-nim. Only at the
     /// start of a sentence it is sure to belong to the name.
     Job,
-}
-
-/// The Hangul syllables from `at` on.
-fn hangul_run(text: &[char], at: usize) -> String {
-    text[at.min(text.len())..].iter().take_while(|c| is_hangul(**c)).collect()
-}
-
-fn joins(text: &[char], at: usize) -> bool {
-    // `Ada-style`, `ada_bot` and `@ada.example` are other words
-    matches!(text.get(at), Some('-' | '_' | '.')) && text.get(at + 1).is_some_and(|c| c.is_alphanumeric())
 }
 
 /// How the word goes on after a name that ends at `end`, and where the call
@@ -569,13 +476,23 @@ struct Hit {
     comma: bool,
 }
 
+/// The names this one had before, as [`names`] has those of now. One that is the
+/// name of somebody else here now is theirs.
+fn former(g: &Graph, members: &[usize], i: usize) -> Vec<(String, bool, bool)> {
+    let old: Vec<String> = g.former_names(i).iter().map(|w| util::nfc(w).into_owned()).collect();
+    let mine = |w: &&String| w.chars().next().is_some_and(char::is_alphabetic) && !g.is_name_of(w, members);
+    let full = |w: &String| w.contains(' ') || called_by(w).is_some_and(|c| old.contains(&c));
+    old.iter().filter(mine).map(|w| (w.clone(), full(w), true)).collect()
+}
+
 /// The names of these people, by their first character: a message is long, a room
 /// has many names.
 fn known(cfg: &Config, g: &Graph, members: &[usize]) -> HashMap<char, Vec<Known>> {
     let mut known: HashMap<String, Known> = HashMap::new();
     for &i in members {
-        for (name, full) in names(cfg, &g.nodes[i]) {
-            let new = |n: &str| Known { members: vec![], without_i: vec![], name: n.chars().collect(), full: false };
+        let old = former(g, members, i);
+        for (name, full, former) in names(cfg, &g.nodes[i]).into_iter().map(|(n, f)| (n, f, false)).chain(old) {
+            let new = |n: &str| Known { members: vec![], without_i: vec![], name: n.chars().collect(), full: false, former: false };
             if let Some(n) = without_i(&name) {
                 let k = known.entry(n.to_lowercase()).or_insert_with(|| new(n));
                 if !k.without_i.contains(&i) {
@@ -584,13 +501,14 @@ fn known(cfg: &Config, g: &Graph, members: &[usize]) -> HashMap<char, Vec<Known>
             }
             let k = known.entry(name.to_lowercase()).or_insert_with(|| new(&name));
             k.full |= full;
+            k.former |= former;
             if !k.members.contains(&i) {
                 k.members.push(i);
             }
         }
     }
     // what everybody here is called (the team) tells nobody apart
-    let tells = |k: &Known| k.members.len() < SHARED && (members.len() == 1 || k.members.len() < members.len());
+    let tells = |k: &Known| k.members.len() < SHARED && (members.len() == 1 || k.former || k.members.len() < members.len());
     let mut by_first: HashMap<char, Vec<Known>> = HashMap::new();
     for k in known.into_values().filter(tells) {
         by_first.entry(low(k.name[0])).or_default().push(k);

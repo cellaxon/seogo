@@ -234,6 +234,7 @@ pub const GATES: &[&str] = &[
     "node_restore",
     "node_suspend",
     "node_resume",
+    crate::rename::TOOL,
     "resource_register",
     "resource_update",
     "resource_delete",
@@ -263,7 +264,9 @@ pub fn gate_name(name: &str) -> Option<&'static str> {
 
 /// Does this operation need a confirmation token?
 pub fn needs_confirm(cfg: &Config, op: &str) -> bool {
-    cfg.permissions.confirm.iter().any(|c| gate_name(c) == Some(op))
+    let named = |op: &str| cfg.permissions.confirm.iter().any(|c| gate_name(c) == Some(op));
+    // (settings from before there was such a tool name only the change of a node)
+    named(op) || (op == crate::rename::TOOL && named("node_update"))
 }
 
 /// Check `[permissions]`: gates, approval mode, groups and role names.

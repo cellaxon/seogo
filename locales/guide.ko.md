@@ -543,7 +543,8 @@ git에 넣기로 했다. 등록하면 다음 `seogo commit`이 넣는다(답의 
 
 언제나 `dry_run=true`로 먼저 부르고, 좋다고 하면 그것 없이 부른다.
 
-- 이름, 역할, 글 고치기: `node_update`에 `fields`나 `docs`를 넣는다. 글은 통째로 보낸다. {renamed}
+- 이름 바꾸기: `node_rename`. 폴더, 사진, 글, 기억에 있는 이름도 함께 바뀐다. 답에 나온 말과 번호 붙은 곳을 보여 주고 정해지지 않은 것을 묻는다. 코드가 나올 때까지 다시 부르고, 한 번 물은 뒤 `confirm`을 넣어 똑같이 부른다.
+- 역할, 글 고치기: `node_update`에 `fields`나 `docs`를 넣는다. 글은 통째로 보낸다. {renamed}
 - 쉬게 하기: `node_suspend`, 다시 깨우기: `node_resume`. 쉬게 할 수 없는 종류도 있다.
 - 내보내기, 방 닫기: `node_end`에 `reason`을 적는다. 파일과 기억은 남고, `node_restore`로 되돌아온다. 답이 확인을 요구하면 무엇이 필요한지 사용자에게 알린다. 대신 확인하지 않는다.
 <!-- change.by-hand -->
@@ -571,7 +572,7 @@ git에 넣기로 했다. 등록하면 다음 `seogo commit`이 넣는다(답의 
 <!-- change.files -->
 이름이나 역할을 바꾸기, 쉬게 하기, 내보내기는 이미 있는 파일에 적힌 방법대로 한다.
 <!-- change.person -->
-이름을 바꾸면 카드와 자세한 글의 제목, `aliases`에 있는 이름도 함께 고친다. 기억은 그 사람에게 그대로 남는다.
+기억은 그 사람에게 그대로 남는다.
 <!-- change.room-rights -->
 쓰기 권한과 토큰도 방 이름을 따르므로 `seogo.toml`의 `[[permissions.rooms]]`와 `.seogo/setup.toml`의 `rooms`에 있는 이름도 함께 고치고, PC마다 `seogo setup --apply`를 다시 한다.
 <!-- change.room -->

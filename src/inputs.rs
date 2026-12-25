@@ -361,8 +361,8 @@ impl Load {
 }
 
 /// Bring a listing up to date with changed files, by the rules of
-/// [`crate::util::walk_glob`]. Folders stay when their last file goes (a write
-/// never removes one).
+/// [`crate::util::walk_glob`]. Folders stay when their last file goes, unless the
+/// folder is among the changes itself.
 fn overlay(list: &mut Vec<PathBuf>, changes: &Changes, root: &Path, glob: &str, exclude: &[String], dirs: bool) -> Result<(), String> {
     let start = root.join(crate::util::glob_base(glob));
     let near: Vec<(&PathBuf, bool)> = changes.iter().filter(|(p, _)| p.starts_with(&start)).map(|(p, c)| (p, c.is_some())).collect();
@@ -384,7 +384,8 @@ fn overlay(list: &mut Vec<PathBuf>, changes: &Changes, root: &Path, glob: &str, 
             parents[..open].iter().for_each(|d| add(d, list));
         } else if !dirs && there && open == parents.len() {
             add(path, list);
-        } else if !dirs && !there {
+        } else if !there {
+            // (a folder only when it is named itself: [`crate::rename`])
             list.retain(|x| x != path);
         }
     }

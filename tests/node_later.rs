@@ -338,6 +338,11 @@ fn every_write_tool_answers_when_the_documents_say() {
     ask("node_update", json!({"id": "0005", "fields": {"name": "Eve"}}));
     ask("node_suspend", json!({"id": "0005", "reason": "leave"}));
     ask("node_resume", json!({"id": "0005"}));
+    let mut rename = json!({"changes": [{"id": "0005", "name": "Eva", "slug": "eva", "words": {"Eve": "Eva", "eve": "eva"}}]});
+    call(&fx, "workspace_flush", &json!({}), &[]);
+    let shown = call(&fx, "node_rename", &hr(&fx, rename.clone()), &[]).1;
+    rename["confirm"] = json!(shown["confirm"].as_str().unwrap_or_else(|| panic!("{shown:#}")));
+    ask("node_rename", rename);
     ask("node_end", json!({"id": "0005", "reason": "moved on"}));
     ask("node_restore", json!({"id": "0005"}));
     ask("node_end (purge)", json!({"id": "02", "type": "room", "reason": "gone", "purge": true}));
@@ -399,6 +404,7 @@ fn the_write_tools_read_no_file_by_themselves() {
             // the check with the writer lock, for a write made at once; a file to import that no write changes
             ![
                 "let now = Plan::read(&ws.root, &f.rel)?;",
+                "Plan::read(&ws.root, &m.from)?",
                 "std::fs::read(&path).map_err(",
                 "std::fs::symlink_metadata(",
                 "if !meta.is_file()",
