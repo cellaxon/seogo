@@ -91,8 +91,11 @@ impl Kept {
     pub fn take(root: &Path, cfg: &Config, up: &str) -> Result<Option<Kept>, String> {
         let mut p = Places::default();
         p.add(cfg);
-        let theirs = git::file_in(root, up, "seogo.toml")?.and_then(|b| toml::from_str::<Config>(&String::from_utf8(b).ok()?).ok());
-        theirs.iter().for_each(|c| p.add(c));
+        const SETTINGS: &str = "seogo.toml";
+        if git::tree_blobs(root, up, &[SETTINGS])? != git::tree_blobs(root, "HEAD", &[SETTINGS])? {
+            let theirs = git::file_in(root, up, SETTINGS)?.and_then(|b| toml::from_str::<Config>(&String::from_utf8(b).ok()?).ok());
+            theirs.iter().for_each(|c| p.add(c));
+        }
         if p.places.is_empty() {
             return Ok(None);
         }
@@ -173,6 +176,21 @@ impl Kept {
             return Ok(false);
         }
         put(&path, &kept).map(|()| true)
+    }
+
+    /// Take away again what [`Kept::put_back`] put there, before git goes back to a
+    /// commit that has these files: where no rule ignores them it would refuse. The
+    /// copy stays.
+    pub fn take_away(&self) -> Result<(), String> {
+        let refs: Vec<&str> = self.files.iter().map(String::as_str).collect();
+        let tracked = git::index_blobs(&self.root, &refs, &[])?;
+        for rel in self.files.iter().filter(|f| !tracked.contains_key(*f)) {
+            let path = txn::safe_path(&self.root, rel)?;
+            if std::fs::read(&path).is_ok_and(|now| std::fs::read(folder(&self.root).join(FILES).join(rel)).is_ok_and(|kept| kept == now)) {
+                std::fs::remove_file(&path).map_err(|e| format!("{rel}: {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Nothing changes the files any more: put back what is missing now, keep it out of

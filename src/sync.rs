@@ -609,7 +609,8 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if incoming > 0 && !new_errors.is_empty() {
         // the merged result breaks the workspace: go back to where this PC
         // was, so every tool keeps working; the fetched remote branch stays
-        let reset = git(&root, &["reset", "-q", "--keep", &before]);
+        let away = kept.as_ref().map_or(Ok(()), Kept::take_away);
+        let reset = away.and_then(|()| git(&root, &["reset", "-q", "--keep", &before]));
         ws.invalidate();
         if reset.is_ok() {
             put_back(ws, kept, &mut report)?;

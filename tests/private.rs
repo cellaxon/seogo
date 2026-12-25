@@ -717,3 +717,24 @@ fn entries_stay_when_a_sync_is_taken_back() {
         nothing_set_aside(fx.root());
     }
 }
+
+/// The same on the PC that gets the commit: it has made an entry for the owner
+/// meanwhile, and no rule ignores the files.
+#[test]
+fn a_pc_that_gets_the_commit_goes_back_as_it_was() {
+    let (fx, other, ids) = from_before();
+    made_private(&fx);
+    git(fx.root(), &["push", "-q"]);
+    let old = std::fs::read_to_string(other.join(format!("memories/{OWNER}/{}.md", ids[0]))).unwrap();
+    std::fs::write(other.join(format!("memories/{OWNER}/m-new.md")), old.replace(&ids[0], "m-new")).unwrap();
+    git(&other, &["add", "-A"]);
+    git(&other, &["commit", "-q", "-m", "a new entry"]);
+    let before = texts(&other);
+    let ws = seogo::store::Workspace::open(&other, None).unwrap();
+    let v = seogo::sync::sync(&ws, false).unwrap();
+    assert_eq!(v["rolled_back"], true, "{v}");
+    assert_eq!(texts(&other), before);
+    assert_eq!(git(&other, &["status", "--porcelain"]), "");
+    assert!(!other.join(format!("memories/{OWNER}/.gitignore")).exists());
+    nothing_set_aside(&other);
+}
