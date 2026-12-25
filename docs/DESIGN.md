@@ -1,6 +1,6 @@
 # seogo design
 
-Status: describes seogo 0.4.0. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
+Status: describes seogo 0.5.0. Behaviour that later versions may change is marked in [compatibility.md](compatibility.md).
 
 ## 1. Product definition
 
@@ -485,6 +485,10 @@ entries a person staged. Otherwise a new file would show as a staged deletion, a
 then took a file out of git's index again (`git rm --cached`, `git reset HEAD~1 -- <file>`) before the
 next `seogo commit` or `seogo sync`, that looks the same as an index that did not follow, and the file
 is put back in. Nothing is lost or pushed: the commit stays held and names the file.
+
+When another git holds the index, it cannot follow seogo's commit, and the files look changed. They are noted
+in `.seogo/local/index-behind.json` with the entry the index had; the next `seogo sync` lets it follow for these files,
+where that entry is still the same. What is not noted is a person's: a file taken out of the index stays out.
 
 When seogo was stopped around a `git commit`, the next `seogo commit` or `seogo sync` settles its
 note with the writer lock held. If the commit exists (on any branch or in the reflog), it is compared as

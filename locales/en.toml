@@ -123,3 +123,6 @@ noted_since = "noted since {time}; failures before that are not known"
 only_first_named = "one run left out {n} files, and its note names only the first of them"
 calls_since = "the call log goes back {n} days"
 no_calls = "there is no call log of this time"
+
+[update]
+rooms = "The seogo server was restarted with version {version}. Reconnect the `seogo` MCP server (in Claude Code: `/mcp`, then reconnect) or start a new session, then call `workspace_ping`: it says the version. If a write got no answer and its error names a `request_id`, send the same request again with that number. If it has no number, read the target first."

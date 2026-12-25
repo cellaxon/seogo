@@ -463,7 +463,7 @@ fn cli_memory_add_sends_the_room_token() {
     let run = |extra: &[&str], env: Option<&str>| {
         let mut args = vec!["--workspace", fx.root().to_str().unwrap(), "memory", "add", "--owner", "0001", "--text"];
         args.extend_from_slice(extra);
-        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+        let mut cmd = common::seogo();
         cmd.args(&args).env_remove("SEOGO_ROOM_TOKEN").env("SEOGO_STATE_DIR", fx.dir.path().join("state"));
         if let Some(t) = env {
             cmd.env("SEOGO_ROOM_TOKEN", t);

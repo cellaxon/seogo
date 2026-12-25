@@ -1447,10 +1447,7 @@ impl Config {
         match self.schema_version {
             Some(0) => return Err("schema_version must be 1 or more".into()),
             Some(v) if v > SCHEMA_VERSION => {
-                return Err(format!(
-                    "this config has schema_version {v}; this seogo ({}) knows up to {SCHEMA_VERSION}: upgrade seogo",
-                    env!("CARGO_PKG_VERSION")
-                ));
+                return Err(format!("this config has schema_version {v}; this seogo ({}) knows up to {SCHEMA_VERSION}: upgrade seogo", crate::util::version()));
             }
             _ => {}
         }

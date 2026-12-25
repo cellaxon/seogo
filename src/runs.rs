@@ -55,7 +55,7 @@ pub fn noted(root: &Path, cmd: &str, dry_run: bool, push: Option<bool>, work: im
     }
     let id = util::ulid();
     let line = |state: &str| {
-        let mut l = json!({"id": id, "time": util::now_rfc3339(), "cmd": cmd, "state": state, "seogo": env!("CARGO_PKG_VERSION")});
+        let mut l = json!({"id": id, "time": util::now_rfc3339(), "cmd": cmd, "state": state, "seogo": crate::util::version()});
         if let Some(push) = push {
             l["push"] = json!(push);
         }

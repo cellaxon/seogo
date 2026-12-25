@@ -471,6 +471,15 @@ pub fn run_command(cmd: std::process::Command, timeout: std::time::Duration) -> 
     crate::child::run(cmd, timeout, None)
 }
 
+/// The version of this seogo.
+pub fn version() -> &'static str {
+    #[cfg(feature = "fault-injection")]
+    if let Some(v) = crate::txn::fault::program()["version"].as_str() {
+        return v;
+    }
+    env!("CARGO_PKG_VERSION")
+}
+
 /// 16 random hex digits, for temporary names nobody can place in advance.
 pub fn random_hex() -> String {
     let mut b = [0u8; 8];

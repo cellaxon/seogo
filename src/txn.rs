@@ -1087,6 +1087,38 @@ pub mod fault {
     pub(crate) fn by_file() -> bool {
         std::env::var_os("SEOGO_TEST_BY_FILE").is_some()
     }
+    /// What a test wrote behind the end of this program (`tests/update.rs`), so
+    /// that copies of one build stand for several versions: `version`, and how it
+    /// misbehaves. The first call has to come before the file can be replaced.
+    pub fn program() -> &'static serde_json::Value {
+        static TOLD: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+        TOLD.get_or_init(|| {
+            use std::io::{Read as _, Seek as _, SeekFrom};
+            let read = || {
+                let mut f = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+                f.seek(SeekFrom::End(-1024)).ok()?;
+                let mut end = Vec::new();
+                f.read_to_end(&mut end).ok()?;
+                let end = String::from_utf8_lossy(&end).into_owned();
+                serde_json::from_str(end.rsplit_once(PROGRAM)?.1).ok()
+            };
+            read().unwrap_or_default()
+        })
+    }
+    /// Comes before the JSON of [`program`].
+    pub const PROGRAM: &str = "\nSEOGO-TEST:";
+    /// The number in the environment variable `name`, e.g. a shorter wait.
+    pub(crate) fn number(name: &str) -> Option<u64> {
+        std::env::var(name).ok()?.parse().ok()
+    }
+    /// Whether this is asked more often than the number in the variable `name` says.
+    pub(crate) fn after(name: &'static str) -> bool {
+        static ASKED: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+        let Some(n) = number(name) else { return false };
+        let mut v = ASKED.lock().unwrap();
+        v.push(name);
+        v.iter().filter(|a| **a == name).count() as u64 > n
+    }
     pub(crate) fn dies_at(point: &str) -> bool {
         DIES.lock().unwrap().as_deref() == Some(point)
     }
@@ -1129,6 +1161,10 @@ pub mod fault {
 pub(crate) mod fault {
     #[inline(always)]
     pub(crate) fn slow() {}
+    #[inline(always)]
+    pub(crate) fn number(_name: &str) -> Option<u64> {
+        None
+    }
     #[inline(always)]
     pub(crate) fn by_file() -> bool {
         false

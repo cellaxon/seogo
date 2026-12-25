@@ -1,0 +1,79 @@
+//! A process that goes on when the window or the agent that started it ends.
+use std::process::{Child, Command, Stdio};
+
+/// Start `c` apart from this process: without its output, its console and its
+/// session, and (Windows) outside the job of this process if that lets it.
+pub fn spawn(mut c: Command) -> std::io::Result<Child> {
+    c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    os::spawn(c)
+}
+
+/// Whether what this process starts can end with the window: it runs in a job
+/// that does not let it go.
+pub fn bound() -> bool {
+    crate::txn::fault::number("SEOGO_TEST_UPDATE_BOUND").is_some() || os::bound()
+}
+
+/// For [`bound`]: whether this process is in a job.
+pub fn in_job() -> bool {
+    os::in_job()
+}
+
+/// The argument of the seogo that [`bound`] starts to look.
+pub const LOOK: &str = "--in-job";
+
+#[cfg(windows)]
+mod os {
+    use super::*;
+    use std::os::windows::process::CommandExt as _;
+    use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+    use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NO_WINDOW, GetCurrentProcess};
+
+    pub fn spawn(mut c: Command) -> std::io::Result<Child> {
+        crate::child::keep_own_output();
+        // (a console of its own that nobody sees: what it starts opens none)
+        c.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).spawn().or_else(|_| c.creation_flags(CREATE_NO_WINDOW).spawn())
+    }
+
+    pub fn bound() -> bool {
+        let Ok(exe) = std::env::current_exe() else { return true };
+        let mut c = Command::new(exe);
+        c.args(["update", LOOK]);
+        super::spawn(c).and_then(|mut p| p.wait()).map_or(true, |s| !s.success())
+    }
+
+    pub fn in_job() -> bool {
+        let mut yes = 0;
+        // SAFETY: a plain Win32 call with a pseudo handle and a valid pointer
+        unsafe { IsProcessInJob(GetCurrentProcess(), std::ptr::null_mut(), &mut yes) == 0 || yes != 0 }
+    }
+}
+
+#[cfg(unix)]
+mod os {
+    use super::*;
+    use std::os::unix::process::CommandExt as _;
+
+    unsafe extern "C" {
+        fn setsid() -> i32;
+    }
+
+    pub fn spawn(mut c: Command) -> std::io::Result<Child> {
+        // SAFETY: `setsid` may be called between fork and exec
+        unsafe {
+            c.pre_exec(|| {
+                setsid();
+                Ok(())
+            })
+        }
+        .spawn()
+    }
+
+    pub fn bound() -> bool {
+        false
+    }
+
+    pub fn in_job() -> bool {
+        false
+    }
+}

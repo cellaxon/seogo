@@ -59,6 +59,7 @@ pub mod tools;
 mod touched;
 pub mod txn;
 pub mod undo;
+pub mod update;
 pub mod util;
 pub mod waiting;
 pub mod watch;

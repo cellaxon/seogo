@@ -28,13 +28,18 @@ macOS용 파일은 릴리스마다 만들지만 **시험하지 않습니다**. �
 Mac에서 안 되는 것이 있으면 이슈로 알려 주세요.
 
 릴리스 파일에는 GitHub 빌드 증명(attestation)이 붙어 있습니다: `gh attestation verify <file> --repo cellaxon/seogo`.
-설치 스크립트는 바이너리를 `SHA256SUMS`와 대조합니다. 설치 스크립트 자체를 먼저
+설치 스크립트는 바이너리를 `SHA256SUMS`와 대조하고, `gh`가 깔려 있고 로그인되어 있으면 빌드 증명도 확인합니다. 설치 스크립트 자체를 먼저
 확인하려면, 내려받아 검증한 뒤 실행하세요:
 
 ```sh
 curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
 gh attestation verify install.sh --repo cellaxon/seogo && sh install.sh
 ```
+
+**seogo가 있는 PC를 새 버전으로:** `seogo update`. 새 버전을 받아 서버마다 그 폴더를 읽어 보고, 할 일을 보여 준 뒤 묻습니다. 그다음 프로그램을
+바꾸고 서버를 하나씩 다시 켭니다. 켜지지 않는 서버가 있으면 모두 전 버전으로 돌아갑니다. 나중에 되돌리려면 `seogo update --back`이고, 끊긴 일은
+다시 부르면 이어집니다. 0.4.0까지는 이 명령이 없으니 위의 설치 명령을 한 번 더 치세요. 같은 일을 합니다. 끝나면 에이전트 프로그램에서 새 채팅을
+여세요. macOS에서는 프로그램만 바꾸고 서버를 다시 켜는 명령을 알려 줍니다. ([자세히](docs/release-checklist.md#2-replace-the-version-on-a-pc))
 
 **2. 예제 팀으로 써 보기** (지어낸 인물, 룸 두 개, 기억 몇 개)
 
@@ -245,6 +250,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
   memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
   setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]
+  update [--to VERSION | --from DIR | --back] [--plan <code>]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```
 

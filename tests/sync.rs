@@ -2730,6 +2730,41 @@ fn the_value_of_a_pc_may_be_lost() {
     assert_ne!(next(8).0, fourth);
 }
 
+/// Two config folders used in turn (one only in a terminal, say) are two PCs, and not
+/// a new one each time. Each keeps its name.
+#[test]
+fn config_folders_used_in_turn_keep_their_numbers() {
+    let (fx, _b, t) = two_pcs();
+    let (a, c) = (t.path().join("a"), t.path().join("c"));
+    let next = |pc: &Path, n: usize| {
+        remember(&fx.ws, "0001", &format!("Fact {n}."));
+        let r = sync_on(pc, fx.root(), true);
+        assert!(r["ok"] == true && r["push"]["pushed"] == true, "{r}");
+        number(fx.root())
+    };
+    let first = next(&a, 1);
+    let mut note: Value = serde_json::from_str(&fx.read(".seogo/local/pc.json")).unwrap();
+    note["name"] = json!("study");
+    fx.write(".seogo/local/pc.json", &note.to_string());
+    let second = next(&c, 2);
+    assert_ne!(first, second);
+    for n in [3, 5] {
+        assert_eq!((next(&a, n), next(&c, n + 1)), (first.clone(), second.clone()));
+    }
+    assert_eq!(pcs(fx.root()).len(), 2);
+    assert!(fx.read(&format!(".seogo/pcs/{first}.toml")).contains("study"));
+    assert!(!fx.read(&format!(".seogo/pcs/{second}.toml")).contains("study"));
+    // a copy of the folder gets a number of its own, whichever of the two comes first
+    let copy = t.path().join("copy");
+    common::copy_dir(fx.root(), &copy);
+    for pc in [&c, &a] {
+        remember(&Workspace::open(&copy, None).unwrap(), "0001", &format!("Fact in the copy, {}.", pc.display()));
+        let r = sync_on(pc, &copy, true);
+        assert!(r["ok"] == true && ![&first, &second].contains(&&number(&copy)), "{r}");
+    }
+    assert_eq!(pcs(&copy).len(), 4);
+}
+
 /// Two PCs committed their notes under one number (a version before 0.5.0 was
 /// released did that). A person settles that one conflict; after it each has its own.
 #[test]
@@ -2808,4 +2843,20 @@ fn an_index_that_was_locked_does_not_stop_the_next_sync() {
     assert!(r["ok"] == true && r["warnings"] == json!([]), "{r}");
     git(fx.root(), &["push", "-q"]);
     assert_eq!(git(fx.root(), &["status", "--porcelain"]), "");
+    assert!(!fx.root().join(".seogo/local/index-behind.json").exists());
+}
+
+/// A person takes a file of seogo out of git: the next sync leaves that as it is.
+/// The index looks the same as one that could not follow the commit of that file.
+#[test]
+fn what_a_person_took_out_of_the_index_stays_out() {
+    let (fx, _b, _t) = two_pcs();
+    remember(&fx.ws, "0001", "Fact from A.");
+    let r = sync::sync(&fx.ws, false).unwrap();
+    let file = r["pc_commit"]["file"].as_str().unwrap().to_string();
+    git(fx.root(), &["push", "-q"]);
+    git(fx.root(), &["rm", "-q", "--cached", &file]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(git(fx.root(), &["diff", "--cached", "--name-status"]).contains(&format!("D\t{file}")), "{r}");
+    assert!(fx.root().join(&file).exists());
 }

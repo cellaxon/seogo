@@ -1,6 +1,6 @@
 [package]
 name = "seogo"
-version = "0.4.0"
+version = "0.5.0"
 authors = ["CELLAXON Inc. and seogo contributors"]
 edition = "2024"
 # Oldest Rust that builds seogo; CI checks it (see docs/compatibility.md).
@@ -51,6 +51,10 @@ fault-injection = []
 tempfile = "3.27.0"
 # the integration tests build seogo with failure injection
 seogo = { path = ".", features = ["fault-injection"] }
+
+# the tests of `seogo update` hash whole programs
+[profile.dev.package.sha2]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

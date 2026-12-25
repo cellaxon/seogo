@@ -58,7 +58,7 @@ pub fn log(dir: Option<&Path>, root: &Path, i: &Incident, settings: &crate::conf
         "room": room,
         "kind": i.kind,
         "workspace": workspace_key(root),
-        "seogo": env!("CARGO_PKG_VERSION"),
+        "seogo": crate::util::version(),
     });
     if let Some(n) = note {
         entry["note"] = json!(n);

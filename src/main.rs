@@ -12,7 +12,7 @@ mod cli;
 #[derive(Parser)]
 #[command(
     name = "seogo",
-    version,
+    version = util::version(),
     about,
     after_help = "The workspace defaults to $SEOGO_WORKSPACE or the current directory; the config to <workspace>/seogo.toml.\nBackends: markdown:<dir> or sqlite:<file>."
 )]
@@ -336,6 +336,32 @@ enum Cmd {
         #[arg(long, value_parser = clap::value_parser!(u16))]
         port: Option<u16>,
     },
+    /// Put another version of seogo on this PC and restart its servers with it, one at a time. Shows what it does and asks
+    /// first; when a server does not start, everything goes back. Also goes on with an update that was cut off.
+    Update {
+        /// This version, e.g. 0.5.1 (without it: the newest).
+        #[arg(long, value_name = "VERSION", conflicts_with_all = ["from", "back"])]
+        to: Option<String>,
+        /// Files that are here already: a folder with the archive of a release and its SHA256SUMS. Nothing is downloaded.
+        #[arg(long, value_name = "DIR", conflicts_with = "back")]
+        from: Option<PathBuf>,
+        /// The folder of the seogo that is replaced (without it: the one of this program).
+        #[arg(long, value_name = "DIR")]
+        into: Option<PathBuf>,
+        /// Go back to the version before the last update.
+        #[arg(long)]
+        back: bool,
+        /// Carry out exactly the plan that was shown, by its code.
+        #[arg(long, value_name = "CODE", conflicts_with = "yes")]
+        plan: Option<String>,
+        /// Do not ask: for a job that nobody watches.
+        #[arg(long)]
+        yes: bool,
+        #[arg(long, hide = true)]
+        log: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        in_job: bool,
+    },
     /// Print the OS command for autostart at login.
     Service {
         #[arg(value_parser = ["install", "uninstall"])]
@@ -444,7 +470,10 @@ const STACK: usize = 8 << 20;
 fn main() {
     // before any thread: the time to die counts from the start of the program
     #[cfg(feature = "fault-injection")]
-    seogo::txn::fault::die_as_told();
+    {
+        seogo::txn::fault::program();
+        seogo::txn::fault::die_as_told();
+    }
     let work = || match run(Cli::parse()) {
         Ok(c) => c,
         Err(e) => {
@@ -853,6 +882,14 @@ fn run(cli: Cli) -> Result<i32, String> {
             let port = port.map(|p| p.to_string());
             let o = server::InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port };
             init(&ws_arg, dir, &o)
+        }
+        Cmd::Update { in_job: true, .. } => Ok(i32::from(seogo::update::apart::in_job())),
+        Cmd::Update { to, from, into, back, plan, yes, log, .. } => {
+            use std::io::IsTerminal;
+            let person = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let ask = |q: &str| confirm(q, "");
+            let a = seogo::update::Args { plan, to, from, into, back, yes, log };
+            seogo::update::command(&a, person.then_some(&ask as &dyn Fn(&str) -> Result<bool, String>))
         }
         Cmd::Service { action } => {
             server::service(&workspace()?, &action)?;

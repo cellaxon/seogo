@@ -22,6 +22,8 @@ const MAX_NAME: usize = 32;
 /// Largest file and most files that are read.
 const MAX_FILE: u64 = 4096;
 const MAX_PCS: usize = 200;
+/// Most PCs noted in `.seogo/local/pc.json`; the one used longest ago goes first.
+const MAX_NOTED: usize = 32;
 
 /// `.seogo/local/pc.json`: which of the files is this PC's. The number is random
 /// and another one in every workspace: one that said "the same PC" would tie a
@@ -32,7 +34,7 @@ const MAX_PCS: usize = 200;
 /// they differ, the folder came from another PC, or the config folder was lost:
 /// that cannot be told apart, so there is a new number. Then the list has a PC that is gone,
 /// which does no harm; two PCs with one number would stop each other's sync.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Mine {
     id: String,
     /// None: made before there was one; nobody knows on which PC.
@@ -45,6 +47,25 @@ struct Mine {
     /// The person was asked for a name.
     #[serde(default)]
     asked: bool,
+}
+
+/// The whole file: a folder may be used with more than one config folder in turn (a
+/// terminal has `SEOGO_CONFIG_DIR` and a task has not; a disk goes from PC to PC).
+/// Each keeps its number and its name.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Notes {
+    /// The one that was used last.
+    #[serde(flatten)]
+    last: Mine,
+    /// The ones before it, the newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    before: Vec<Mine>,
+}
+
+impl Notes {
+    fn all(self) -> Vec<Mine> {
+        std::iter::once(self.last).chain(self.before).filter(|m| is_id(&m.id)).collect()
+    }
 }
 
 /// A PC as its file has it.
@@ -115,12 +136,16 @@ fn mine_file(root: &Path, create: bool) -> Result<PathBuf, String> {
     txn::local_folder(root, &[], create).map(|d| d.join("pc.json"))
 }
 
-fn load(file: &Path) -> Option<Mine> {
-    serde_json::from_str::<Mine>(&std::fs::read_to_string(file).ok()?).ok().filter(|m| is_id(&m.id))
+fn load(file: &Path) -> Vec<Mine> {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    serde_json::from_str::<Notes>(&text).map(Notes::all).unwrap_or_default()
 }
 
+/// Write `m` down as the one used last, in place of what there was for its PC.
 fn save(file: &Path, m: &Mine) -> Result<(), String> {
-    util::replace_file(file, serde_json::to_string(m).expect("plain JSON").as_bytes())
+    let before = load(file).into_iter().filter(|o| o.pc.is_some() && o.pc != m.pc).take(MAX_NOTED - 1).collect();
+    let notes = Notes { last: m.clone(), before };
+    util::replace_file(file, serde_json::to_string(&notes).expect("plain JSON").as_bytes())
 }
 
 fn pc_file() -> PathBuf {
@@ -155,9 +180,9 @@ fn make_this_pc() -> Result<String, String> {
 
 /// What this PC noted here, when it was this PC.
 fn known(root: &Path) -> Option<Mine> {
-    let m = load(&mine_file(root, false).ok()?)?;
+    let noted = load(&mine_file(root, false).ok()?);
     let pc = this_pc().ok()??;
-    (m.pc == Some(pc)).then_some(m)
+    noted.into_iter().find(|m| m.pc.as_ref() == Some(&pc))
 }
 
 /// The number of this PC in this workspace, made when it has none.
@@ -166,20 +191,19 @@ fn mine(root: &Path) -> Result<Mine, String> {
     let here = root.to_string_lossy().to_string();
     let pc = make_this_pc()?;
     let fresh = || Mine { id: util::random_hex()[..8].to_string(), pc: Some(pc.clone()), path: here.clone(), ..Mine::default() };
-    let m = match load(&file).filter(|m| m.pc.as_ref() == Some(&pc)) {
-        Some(m) if m.path == here => return Ok(m),
+    let noted = load(&file);
+    let last = noted.first().map(|m| m.id.clone());
+    let m = match noted.into_iter().find(|m| m.pc.as_ref() == Some(&pc)) {
+        Some(m) if m.path == here && last.as_ref() == Some(&m.id) => return Ok(m),
+        Some(m) if m.path == here => m,
         None => fresh(),
         Some(m) => {
             let old = txn::local_dir(Path::new(&m.path)).join("pc.json");
             let (id, now) = (m.id.clone(), Mine { path: here.clone(), ..m });
             save(&file, &now)?;
-            match load(&old) {
-                // the other folder still has the number, and does not see the change
-                // made here: this one is a copy
-                Some(o) if o.id == id && o.path != here => fresh(),
-                // it was moved, or one folder has two names
-                _ => now,
-            }
+            // the other folder still has the number, and does not see the change
+            // made here: this one is a copy. Else it was moved, or one folder has two names
+            if load(&old).iter().any(|o| o.id == id && o.path != here) { fresh() } else { now }
         }
     };
     save(&file, &m)?;
@@ -229,7 +253,7 @@ fn ignored(root: &Path) -> bool {
 
 /// The version that writes here: that of the server, when an older one still runs.
 fn version(ws: &Workspace) -> String {
-    let have = env!("CARGO_PKG_VERSION");
+    let have = crate::util::version();
     let server = ws.config().ok().and_then(|cfg| crate::setup::server_version(ws, &cfg)).filter(|v| version_ok(v));
     server.filter(|v| !crate::setup::version_at_least(v, have)).unwrap_or_else(|| have.into())
 }

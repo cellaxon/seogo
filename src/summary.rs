@@ -57,7 +57,7 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     let mut unknown = Unknown::default();
     let time = |t: i64| util::rfc3339(t * 1000);
     let mut out = json!({
-        "schema": 1, "seogo": env!("CARGO_PKG_VERSION"), "workspace": util::display_path(root),
+        "schema": 1, "seogo": crate::util::version(), "workspace": util::display_path(root),
         "from": time(from), "to": time(to), "utc_offset_hours": cfg.settings.utc_offset_hours, "attention": [],
     });
 

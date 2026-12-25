@@ -123,3 +123,6 @@ noted_since = "{time}부터 기록되어 있어, 그 앞의 실패는 알 수 �
 only_first_named = "한 번에 파일 {n}개가 빠졌는데, 기록에는 앞의 몇 개만 있음"
 calls_since = "seogo가 받은 요청의 기록은 {n}일 앞까지만 있음"
 no_calls = "이 기간에 seogo가 받은 요청의 기록이 없음"
+
+[update]
+rooms = "seogo 서버를 버전 {version}으로 다시 켰습니다. `seogo` MCP 서버에 다시 연결하거나(Claude Code에서는 `/mcp`에서 다시 연결) 새 대화를 연 다음 `workspace_ping`을 불러 버전을 확인하세요. 답을 받지 못한 쓰기는 오류에 `request_id`가 있으면 같은 번호로 다시 보내고, 번호가 없으면 먼저 대상을 읽어 보세요."

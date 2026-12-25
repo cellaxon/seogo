@@ -91,7 +91,7 @@ pub fn guide(ws: &Workspace, topic: Option<&str>, asked: Option<&str>) -> Result
         "world" => world(ws, l)?,
         "keeper" => keeper(ws, l)?,
         "photos" => photos(ws, l)?,
-        "care" => say(l, "care", &[("version", env!("CARGO_PKG_VERSION"))]),
+        "care" => say(l, "care", &[("version", crate::util::version())]),
         t => say(l, t, &[]),
     };
     let room = if with_room(&*ws.config()?, topic) { format!("\n\n{}", say(l, "with-room", &[])) } else { String::new() };
