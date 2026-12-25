@@ -53,3 +53,27 @@ fn repeating_a_page_update_changes_nothing() {
     assert!(e.starts_with("conflict:"), "{e}");
     assert!(fx.read(id).contains("Theirs."));
 }
+
+/// The record of a number cannot be cleared after an error: the answer says that the
+/// number is used up.
+#[cfg(debug_assertions)]
+#[test]
+fn a_number_that_stays_used_is_named() {
+    use seogo::requests::{Request, Start, start};
+    let fx = common::fixture();
+    for (n, is_error, text, says) in [
+        (0, true, "it did not work", "it did not work\nnothing was written, but this request_id"),
+        (1, true, r#"{"error": {"code": "x"}}"#, "request_id_note"),
+        (2, false, r#"{"confirmation_required": "y"}"#, "request_id_note"),
+    ] {
+        for fails in [true, false] {
+            let r = Request::new(&format!("request-{n}-{fails}"), "test_write", &Default::default()).unwrap();
+            let Start::Run(ticket) = start(&fx.ws, &r).unwrap() else { panic!("not new") };
+            if fails {
+                seogo::txn::fault::set("request_clear");
+            }
+            let answer = ticket.finish(is_error, text);
+            assert_eq!(answer.contains(says), fails, "{answer}");
+        }
+    }
+}
