@@ -5,7 +5,7 @@
 
 use crate::config::{Config, ResourceKind, ResourcesConfig};
 use crate::git;
-use crate::graph::Node;
+use crate::graph::{self, Graph, Node};
 use crate::places;
 use crate::store::{Snapshot, Workspace};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -48,8 +48,9 @@ pub(crate) struct Found {
     pub told: Vec<String>,
 }
 
-/// `files`: the paths, of kinds that say something of git.
-fn look<'a>(s: &Snapshot, ws: &Workspace, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>, String> {
+/// `files`: the paths, of kinds that say something of git. Without a snapshot the
+/// `rules` are not looked for.
+fn look<'a>(s: Option<&Snapshot>, ws: &Workspace, files: &[(&'a str, &ResourceKind)]) -> Result<Wrong<'a>, String> {
     let root = ws.root.as_path();
     let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
     let mut tracked = HashSet::new();
@@ -99,7 +100,7 @@ fn look<'a>(s: &Snapshot, ws: &Workspace, files: &[(&'a str, &ResourceKind)]) ->
         let kinds = files.iter().map(|(p, k)| (p.to_string(), k.name.clone())).collect();
         (w.waiting, w.open) = crate::setup::have_a_rule(root, kinds, w.open);
     }
-    if !w.open.is_empty() {
+    if let Some(s) = s.filter(|_| !w.open.is_empty()) {
         w.rules = places::of(s, ws, &w.open).rules.iter().map(|p| format!("path = \"{p}\"")).collect();
         if w.rules.is_empty() {
             let kinds: BTreeSet<&str> = files.iter().filter(|(p, _)| w.open.contains(p)).map(|(_, k)| k.name.as_str()).collect();
@@ -190,22 +191,22 @@ pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> Vec<String> {
 }
 
 pub(crate) fn found(s: &Snapshot, ws: &Workspace) -> Found {
-    let files = in_use(s, |_| true);
+    let files = in_use(&s.cfg, &s.graph, |_| true);
     let files: Vec<(&str, &ResourceKind)> = files.iter().map(|(p, k, _)| (p.as_str(), *k)).collect();
     if files.is_empty() {
         return Found::default();
     }
-    match look(s, ws, &files) {
+    match look(Some(s), ws, &files) {
         Ok(w) => Found { waits: w.waits().map(|t| (t, w.waiting.len())), wrong: w.wrong(), told: w.told(&s.cfg) },
         Err(e) => Found { told: vec![format!("could not ask git about the registered files: {e}")], ..Default::default() },
     }
 }
 
 /// The registered files in use whose kind says something of git.
-fn in_use(s: &Snapshot, which: impl Fn(&ResourceKind) -> bool) -> Vec<(String, &ResourceKind, &Node)> {
-    let Some(rc) = &s.cfg.resources else { return Vec::new() };
-    let of = |n: &'_ Node| wanted(rc, &n.get_str("kind")).filter(|k| which(k));
-    let active = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") == "active");
+fn in_use<'a>(cfg: &'a Config, graph: &'a Graph, which: impl Fn(&ResourceKind) -> bool) -> Vec<(String, &'a ResourceKind, &'a Node)> {
+    let Some(rc) = &cfg.resources else { return Vec::new() };
+    let of = |n: &Node| wanted(rc, &n.get_str("kind")).filter(|k| which(k));
+    let active = graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") == "active");
     active.filter_map(|n| Some((n.get_str("path"), of(n)?, n))).filter(|(p, ..)| crate::txn::plain_path(p).is_ok()).collect()
 }
 
@@ -227,16 +228,14 @@ pub(crate) struct Absent {
 /// seogo did not write them, so no audit entry has `seogo commit` take them.
 pub(crate) fn absent(ws: &Workspace, cfg: &Config) -> Result<Vec<Absent>, String> {
     let which = |k: &ResourceKind| k.local_only == Some(false) && k.mode == "link";
-    if !cfg.resources.iter().flat_map(|r| &r.kinds).any(which) {
-        return Ok(Vec::new());
-    }
-    let s = ws.snapshot()?;
-    let all = in_use(&s, which);
+    let Some(rc) = cfg.resources.as_ref().filter(|r| r.kinds.iter().any(which)) else { return Ok(Vec::new()) };
+    let graph = graph::resources(ws, rc)?;
+    let all = in_use(cfg, &graph, which);
     let files: Vec<(&str, &ResourceKind)> = all.iter().map(|(p, k, _)| (p.as_str(), *k)).collect();
     if files.is_empty() {
         return Ok(Vec::new());
     }
-    let w = look(&s, ws, &files)?;
+    let w = look(None, ws, &files)?;
     let mut left: HashMap<&str, bool> = w.absent.into_iter().map(|p| (p, false)).chain(w.taken_out.into_iter().map(|p| (p, true))).collect();
     let one = |(p, k, n): &(String, &ResourceKind, &Node)| {
         // (two lines may name one file)
@@ -271,7 +270,7 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
         return None;
     }
     let s = ws.snapshot().ok()?;
-    let w = git::within(LIMIT, || look(&s, ws, &files)).ok()?;
+    let w = git::within(LIMIT, || look(Some(&s), ws, &files)).ok()?;
     let texts: Vec<String> = w.wrong().into_iter().chain(w.told(&s.cfg)).chain(w.waits()).collect();
     (!texts.is_empty()).then(|| texts.join(". "))
 }
@@ -280,8 +279,7 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
 pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
     let cfg = ws.config()?;
     let Some(rc) = cfg.resources.as_ref().filter(|r| r.kinds.iter().any(|k| k.local_only == Some(true))) else { return Ok(HashSet::new()) };
-    let s = ws.snapshot()?;
-    Ok(s.graph
+    Ok(graph::resources(ws, rc)?
         .of_type(&rc.node_type)
         .filter(|(_, n)| wanted(rc, &n.get_str("kind")).is_some_and(|k| k.local_only == Some(true)))
         .map(|(_, n)| n.get_str("path"))
@@ -292,6 +290,5 @@ pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
 pub(crate) fn secret(ws: &Workspace) -> Result<HashSet<String>, String> {
     let cfg = ws.config()?;
     let Some(rc) = &cfg.resources else { return Ok(HashSet::new()) };
-    let s = ws.snapshot()?;
-    Ok(s.graph.of_type(&rc.node_type).map(|(_, n)| n.get_str("path")).filter(|p| crate::files::private(p)).collect())
+    Ok(graph::resources(ws, rc)?.of_type(&rc.node_type).map(|(_, n)| n.get_str("path")).filter(|p| crate::files::private(p)).collect())
 }

@@ -261,7 +261,10 @@ impl Graph {
             }
         }
         if let Some(r) = &cfg.resources {
-            load_resources(root, r, &mut g)?;
+            let path = root.join(&r.registry);
+            if crate::inputs::is_file(&path) {
+                load_resources(&read_text(&path)?, r, &mut g);
+            }
         }
         if let Some(w) = &cfg.wiki {
             crate::wiki::load_pages(cfg, root, w, &mut g)?;
@@ -317,13 +320,22 @@ pub fn push_node(g: &mut Graph, ty: &str, id: String, fields: Map<String, Value>
     g.nodes.push(Node { ty: ty.to_string(), id, fields, docs, label, sources: 1 });
 }
 
-/// Resource registry: JSONL events register/update/archive/purge.
-fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph) -> Result<(), String> {
-    let path = root.join(&r.registry);
-    if !crate::inputs::is_file(&path) {
-        return Ok(());
+/// The registered files alone, as [`Graph::build`] has them: one file is read and not
+/// the whole folder. Also what is answered and not in that file yet.
+pub(crate) fn resources(ws: &crate::store::Workspace, r: &crate::config::ResourcesConfig) -> Result<Graph, String> {
+    let mut g = Graph::default();
+    let path = ws.root.join(&r.registry);
+    match ws.read_file(&r.registry) {
+        Ok(Some(b)) => load_resources(&crate::inputs::decode(&path, b)?, r, &mut g),
+        Ok(None) => {}
+        // (a link is read, though never written)
+        Err(_) => load_resources(&read_text(&path)?, r, &mut g),
     }
-    let text = read_text(&path)?;
+    Ok(g)
+}
+
+/// Resource registry: JSONL events register/update/archive/purge.
+fn load_resources(text: &str, r: &crate::config::ResourcesConfig, g: &mut Graph) {
     macro_rules! skip {
         ($e:expr) => {{
             g.load_errors.push($e);
@@ -398,7 +410,6 @@ fn load_resources(root: &Path, r: &crate::config::ResourcesConfig, g: &mut Graph
         let desc = f.get("description").map(value_str).unwrap_or_default();
         push_node(g, &r.node_type, id, f, vec![Doc::new("description", String::new(), desc)], label);
     }
-    Ok(())
 }
 
 /// Of a `single` kind each owner has one active file. Two PCs that each chose

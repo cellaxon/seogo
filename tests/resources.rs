@@ -798,6 +798,19 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     let kept = detail("kept out of git").unwrap();
     assert!(kept.contains("Add to .seogo/setup.toml: ") && kept.contains("local_only = false"), "{kept}");
 
+    // only the registry is read for that: a folder that does not load is no matter,
+    // and a registry that cannot be read does not pass for one without files
+    std::fs::write(fx.root().join("people/0001-ada/PROFILE.md"), b"\xff\xfe").unwrap();
+    let other = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    assert!(other.snapshot().is_err());
+    let v = seogo::summary::collect(&other, period).unwrap();
+    let unknown = |v: &Value| v["unknown"].as_array().unwrap().iter().any(|u| u["what"] == "uncommitted");
+    assert!(v["skipped"][0]["now"] == true && !unknown(&v), "{v}");
+    std::fs::write(fx.root().join(REGISTRY), b"\xff\xfe").unwrap();
+    let v = seogo::summary::collect(&other, period).unwrap();
+    assert!(unknown(&v), "{v}");
+    assert!(write::commit(&other, true).is_err());
+
     // the rule is written, but git does not have it: no second one is wanted
     for rule in ["path = \"people/0001-ada/extra/**\"", "kind = \"extra\""] {
         fx.write(".seogo/setup.toml", &format!("[[resources.tracking]]\n{rule}\nstore = \"exclude\"\n"));
