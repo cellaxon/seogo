@@ -620,6 +620,10 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
             }
         }
     }
+    if a.yes {
+        // nobody saw the plan
+        eprintln!("Who built seogo {}: {}", p.to.version, p.origin());
+    }
     p.notes.iter().filter(|n| *n == BOUND).for_each(|n| eprintln!("Note: {n}"));
     eprintln!("If this is cut off, it goes on with: {}", paste(&p.worker.exe(), "update"));
     let log = place.dir.join(format!("log-{}.jsonl", util::random_hex()));
