@@ -486,6 +486,42 @@ fn a_server_that_does_not_start_takes_all_back() {
     pc.all_on(NEW, &["first", "second"]);
 }
 
+/// The program before cannot be put back: the servers are started with the one that
+/// is there, and the next call goes on with going back.
+#[test]
+fn a_program_that_cannot_be_put_back_leaves_no_server_off() {
+    let pc = Pc::new(&["first", "second"]);
+    let mut c = pc.install(&release(json!({"version": NEW, "fails_in": "second", "fails_once": true})), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_PLACES", "1");
+    let (code, v, e) = pc.run(c);
+    assert_eq!((code, &v["went_back"], &v["may_be_off"]), (1, &json!(false), &Value::Null), "{v} {e}");
+    assert!(v["not_right"].to_string().contains("seogo 0.5.0 was kept"), "{v}");
+    // (the quicker folder comes first: `first` may not have had its turn)
+    pc.answers("first");
+    pc.all_on(NEW, &["second"]);
+    let (code, v, e) = pc.update(&["--yes"]);
+    assert_eq!(code, 0, "{v} {e}");
+    pc.all_on(OLD, &["first", "second"]);
+}
+
+/// How far it is cannot be written down: what is said about the program is what is
+/// in the folder, and no server was touched.
+#[test]
+fn it_says_which_program_is_there() {
+    let pc = Pc::new(&["first"]);
+    let before = pc.answers("first");
+    for (places, says, version) in [("9", "seogo 0.4.0 was kept", OLD), ("1", "seogo 0.5.0 is installed, but no server was restarted", NEW)] {
+        let mut c = pc.install(&new(), &["--yes"]);
+        c.env("SEOGO_TEST_UPDATE_RUNS", "1").env("SEOGO_TEST_UPDATE_PLACES", places);
+        let (code, v, e) = pc.run(c);
+        assert!(code == 1 && v["error"].as_str().unwrap().contains(says), "{v} {e}");
+        assert_eq!((pc.version().as_str(), pc.answers("first")), (version, before.clone()));
+    }
+    let (code, v, e) = pc.update(&["--yes"]);
+    assert_eq!(code, 0, "{v} {e}");
+    pc.all_on(NEW, &["first"]);
+}
+
 /// Neither version starts: it says which server is off, and what to do.
 #[test]
 fn when_going_back_fails_it_says_what_is_left() {

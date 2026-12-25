@@ -133,6 +133,22 @@ impl Place {
         self.read("run.json")
     }
 
+    fn write_run(&self, run: &Run) -> Result<(), String> {
+        #[cfg(feature = "fault-injection")]
+        if fault::after("SEOGO_TEST_UPDATE_RUNS") {
+            return Err("run.json: the test lets it be written no more".into());
+        }
+        self.write("run.json", run)
+    }
+
+    /// Write down how far it is. The work is worth more than the note: without
+    /// it, the next call looks at everything again.
+    fn note(&self, run: &Run, log: &mut Log) {
+        if let Err(e) = self.write_run(run) {
+            log.say(format!("  How far this is could not be written down: {e}"));
+        }
+    }
+
     fn lock(&self, wait: Duration) -> Option<txn::Locked> {
         txn::lock_file(&self.dir.join("lock"), wait).ok()
     }
@@ -740,18 +756,17 @@ fn steps(place: &Place, m: &Manager, p: &Plan, told: &Told, log: &mut Log) -> Re
     let mut run = Run { from: p.had.clone(), to: p.to.clone(), servers: p.ran.clone(), placed: p.placed.clone(), gave_up: None, done: false };
     // it goes on with going back
     run.gave_up = place.run().filter(|r| !r.done && r.to.files == run.to.files).and_then(|r| r.gave_up);
-    place.write("run.json", &run)?;
+    place.write_run(&run)?;
     fault::run("update:begun");
     if !p.to.is_in(&place.bin) || run.placed.is_none() {
-        put(place, &mut run, log).map_err(|e| {
+        put(place, &mut run, log).inspect_err(|e| {
             // nothing else was done yet, unless this goes on with an earlier run
-            if p.placed.is_none() {
+            if p.placed.is_none() && run.from.as_ref().is_some_and(|old| old.is_in(&place.bin)) {
                 run.done = true;
                 run.gave_up = Some(e.clone());
                 std::mem::swap(run.from.get_or_insert(p.to.clone()), &mut run.to);
-                let _ = place.write("run.json", &run);
+                place.note(&run, log);
             }
-            format!("the program could not be replaced, and the old one was kept: {e}")
         })?;
     }
     fault::run("update:placed");
@@ -804,18 +819,39 @@ fn steps(place: &Place, m: &Manager, p: &Plan, told: &Told, log: &mut Log) -> Re
     finish(place, m, p, run, good, left, log)
 }
 
-/// Put the program into place and write down when.
+/// Put the program into place and write down when. An error says which program is
+/// there now, as it was seen.
 fn put(place: &Place, run: &mut Run, log: &mut Log) -> Result<(), String> {
     log.say(format!("The program: seogo {}", run.to.version));
-    if let Err(e) = get::place(&run.to, &place.bin) {
-        // one of the two files may be the new one already
-        if let Some(old) = &run.from {
-            get::place(old, &place.bin).map_err(|e2| format!("{e}; and the old one could not be put back: {e2}. It is in {}", util::display_path(&old.dir)))?;
+    let e = match get::place(&run.to, &place.bin) {
+        Ok(()) => {
+            run.placed = Some(util::now_rfc3339());
+            // (on the way back the servers wait for this program)
+            match place.write_run(run) {
+                Err(e) if run.gave_up.is_none() => e,
+                Err(e) => {
+                    log.say(format!("  How far this is could not be written down: {e}"));
+                    return Ok(());
+                }
+                Ok(()) => return Ok(()),
+            }
         }
-        return Err(e);
-    }
-    run.placed = Some(util::now_rfc3339());
-    place.write("run.json", run)
+        Err(e) => e,
+    };
+    run.placed = None;
+    // one of the two files may be the new one already
+    let back = run.from.as_ref().map(|old| get::place(old, &place.bin));
+    Err(match &run.from {
+        Some(old) if old.is_in(&place.bin) => format!("the program could not be replaced, and seogo {} was kept: {e}", old.version),
+        _ if run.to.is_in(&place.bin) => {
+            format!("seogo {} is installed, but no server was restarted with it, because that could not be written down: {e}", run.to.version)
+        }
+        old => {
+            let copies: Vec<String> = old.iter().chain([&run.to]).map(|p| util::display_path(&p.dir)).collect();
+            let back = back.and_then(Result::err).map(|e| format!("; and the old one could not be put back: {e}")).unwrap_or_default();
+            format!("the program in {} is not whole: {e}{back}. Whole ones are in {}", util::display_path(&place.bin), copies.join(" and "))
+        }
+    })
 }
 
 impl Job<'_> {
@@ -943,7 +979,7 @@ fn go_back(place: &Place, m: &Manager, p: &Plan, run: Run, why: &str, told: &Tol
     let old = p.had.as_ref().ok_or("there is no version to go back to")?;
     log.say(format!("Going back to seogo {}", old.version));
     let mut run = Run { from: Some(run.to), to: old.clone(), placed: None, gave_up: Some(why.to_string()), ..run };
-    place.write("run.json", &run)?;
+    place.note(&run, log);
     fault::run("update:gives-up");
     let place_it = put(place, &mut run, log);
     fault::run("update:back-placed");
@@ -957,7 +993,7 @@ fn go_back(place: &Place, m: &Manager, p: &Plan, run: Run, why: &str, told: &Tol
         }
     }
     run.done = off.is_empty();
-    place.write("run.json", &run)?;
+    place.note(&run, log);
     let mut v = json!({"ok": false, "applied": false, "from": old.version, "to": p.to.version, "error": format!("seogo {} was not kept: {why}", p.to.version), "went_back": run.done});
     if !run.done {
         v["not_right"] = json!(off);
@@ -978,7 +1014,7 @@ fn finish(place: &Place, m: &Manager, p: &Plan, mut run: Run, good: Vec<(&Item, 
         servers.push(json!({"name": s.title(), "workspace": s.workspace, "version": h.version(), "clients": clients(&s.root()), "new_problems": new, "look_at_on_commit": hook}));
     }
     run.done = left.is_empty();
-    place.write("run.json", &run)?;
+    place.note(&run, log);
     if run.done {
         get::sweep(&place.bin, &run.from.iter().chain([&run.to]).collect::<Vec<_>>());
     }
