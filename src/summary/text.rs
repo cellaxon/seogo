@@ -50,6 +50,16 @@ pub(crate) fn sentence(asked: Option<&str>, name: &str, values: &[(&str, String)
     Text { sentences: sentences(language(asked)), utc_offset_hours: 0 }.say(name, values)
 }
 
+/// The same, when there is such a sentence. It has no places to fill.
+pub(crate) fn sentence_of(asked: Option<&str>, name: &str) -> Option<String> {
+    sentences(language(asked)).remove(name)
+}
+
+/// A name, a path or an error as code, in one line.
+pub(crate) fn cited(s: &str) -> String {
+    code(s)
+}
+
 /// A name or an error in one line, without what would change the Markdown around it.
 fn plain(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).collect();
@@ -107,6 +117,14 @@ impl Text {
         if more > 0 { self.say("more", &[("list", shown), ("n", more.to_string())]) } else { shown }
     }
 
+    /// A name or an error as code, or that it is left out.
+    fn cite(&self, v: &Value) -> String {
+        match value_str(v) {
+            s if s == crate::private::LEFT_OUT => self.say("private_detail", &[]),
+            s => code(&s),
+        }
+    }
+
     /// Which parts are not known, each once.
     fn not_known(&self, unknown: &[Value]) -> String {
         let mut parts: Vec<String> = Vec::new();
@@ -125,7 +143,7 @@ impl Text {
         if self.sentences.contains_key(&name) {
             self.say(&name, &[("time", self.time(&u["time"])), ("n", number(&u["count"]).to_string())])
         } else {
-            code(&value_str(&u["detail"]))
+            self.cite(&u["detail"])
         }
     }
 
@@ -134,11 +152,11 @@ impl Text {
         let time = || ("time", self.time(&a["time"]));
         match what.as_str() {
             "skipped_suspect" => {
-                let paths = list(&a["paths"]).iter().map(|p| code(&value_str(p))).collect();
+                let paths = list(&a["paths"]).iter().map(|p| self.cite(p)).collect();
                 self.say(&format!("suspect_{}", value_str(&a["suspect"])), &[("paths", self.names(paths))])
             }
             "commit_failed" | "sync_failed" | "commit_unfinished" | "sync_unfinished" | "commit_running" | "sync_running" => {
-                let mut s = self.say(&what, &[time(), ("detail", code(&value_str(&a["detail"])))]);
+                let mut s = self.say(&what, &[time(), ("detail", self.cite(&a["detail"]))]);
                 if number(&a["count"]) > 1 {
                     s += " ";
                     s += &self.say("times", &[("n", number(&a["count"]).to_string()), ("last", self.time(&a["last"]))]);
@@ -152,7 +170,18 @@ impl Text {
                 };
                 s + " " + &since
             }
-            "mirror_failed" => self.say(&what, &[time(), ("detail", code(&value_str(&a["detail"])))]),
+            "check_errors" | "check_warnings" => {
+                let (first, private) = (list(&a["first"]), number(&a["private"]));
+                let mut names = first.iter().map(|p| self.cite(p)).collect::<Vec<_>>().join(", ");
+                let more = number(&a["count"]).saturating_sub(first.len() as u64 + private);
+                if more > 0 {
+                    names = self.say("more", &[("list", names), ("n", more.to_string())]);
+                }
+                let what = if first.is_empty() { format!("{what}_count") } else { what };
+                let s = self.say(&what, &[("n", number(&a["count"]).to_string()), ("list", names)]);
+                if private > 0 { format!("{s} {}", self.n("check_private", private)) } else { s }
+            }
+            "mirror_failed" => self.say(&what, &[time(), ("detail", self.cite(&a["detail"]))]),
             _ => self.say(&what, &[time(), ("n", number(&a["count"]).to_string())]),
         }
     }
@@ -232,11 +261,26 @@ impl Text {
                 w => self.word("why", &w),
             };
             let since = if f["now"] == true { String::new() } else { format!(" ({})", self.say("again", &[])) };
-            out.push(format!("  - {} {}: {why}{since}", self.time(&f["first"]), code(&value_str(&f["path"]))));
+            out.push(format!("  - {} {}: {why}{since}", self.time(&f["first"]), self.cite(&f["path"])));
         }
         if left.len() > MAX_LINES {
             out.push(format!("  - {}", self.n("more_files", (left.len() - MAX_LINES) as u64)));
         }
+    }
+
+    /// Whether the folder was checked; an older report says nothing of it.
+    fn check(&self, v: &Value, out: &mut Vec<String>) {
+        let c = &v["check"];
+        let name = match (c["state"].as_str(), c["why"].as_str()) {
+            (Some("now"), _) => "checked_now",
+            (Some("last"), _) => "checked_last",
+            (Some(_), Some("no_server")) => "not_checked_no_server",
+            (Some(_), Some("refused")) => "not_checked_refused",
+            (Some(_), _) => "not_checked_no_answer",
+            (None, _) => return,
+        };
+        let values = [("errors", number(&c["errors"]).to_string()), ("warnings", number(&c["warnings"]).to_string()), ("time", self.day_time(&c["time"]))];
+        out.push(format!("- {}", self.say(name, &values)));
     }
 
     fn calls(&self, v: &Value, out: &mut Vec<String>) {
@@ -306,9 +350,13 @@ pub fn markdown(v: &Value, language: &str) -> String {
     }
     t.git(v, &mut out);
     t.calls(v, &mut out);
+    t.check(v, &mut out);
     if !unknown.is_empty() {
         out.push(format!("- **{}**", t.say("not_known", &[])));
         out.extend(unknown.iter().map(|u| format!("  - {}: {}", t.word("source", &value_str(&u["what"])), t.why_unknown(u))));
+    }
+    if number(&v["fixable"]) > 0 {
+        out.push(format!("\n{}", t.n("fixable", number(&v["fixable"]))));
     }
     out.join("\n") + "\n"
 }

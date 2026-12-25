@@ -5,9 +5,10 @@ use seogo::perms::Caller;
 use seogo::store::Workspace;
 use std::path::{Path, PathBuf};
 
+/// The workspace first: Windows cannot delete the folder while a database in it is open.
 pub struct Fx {
-    pub dir: tempfile::TempDir,
     pub ws: Workspace,
+    pub dir: tempfile::TempDir,
 }
 
 impl Fx {
@@ -87,7 +88,7 @@ pub fn fixture() -> Fx {
         .replace("@TOKEN@", &s(&secrets.join("token")));
     std::fs::write(root.join("seogo.toml"), cfg).unwrap();
     let ws = Workspace::open(&root, None).unwrap();
-    Fx { dir, ws }
+    Fx { ws, dir }
 }
 
 pub fn hr() -> Caller {

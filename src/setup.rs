@@ -149,6 +149,13 @@ pub struct MirrorPolicy {
     pub enabled: bool,
 }
 
+impl Setup {
+    /// Why this seogo is too old for the workspace, if it is.
+    pub(crate) fn needs_newer(&self) -> Option<String> {
+        self.min_seogo.as_deref().and_then(older_than)
+    }
+}
+
 const HOW_TO_UPGRADE: &str = "upgrade seogo: install the latest release (https://github.com/cellaxon/seogo#quick-start), then restart its servers";
 
 /// Why this seogo is too old for the workspace, from `min_seogo` alone: the
@@ -402,6 +409,13 @@ pub(crate) fn have_a_rule<'a>(root: &Path, kinds: std::collections::HashMap<Stri
     files.into_iter().partition(|f| rules.store_of(f, size(f)).0 == "exclude")
 }
 
+/// Whether seogo's lines in the git files name single files: then every file of the
+/// folder is looked at to make them.
+pub(crate) fn lists_files(setup: &Setup) -> bool {
+    let rules = Rules::new(&setup.resources.tracking, Default::default());
+    (0..rules.rules.len()).any(|i| rules.patterns(i).is_none())
+}
+
 fn registered_kinds(ws: &Workspace) -> std::collections::HashMap<String, String> {
     let mut m = std::collections::HashMap::new();
     if let (Ok(s), Ok(cfg)) = (ws.snapshot(), ws.config())
@@ -553,6 +567,11 @@ fn listed_before(root: &Path) -> std::collections::HashMap<String, Vec<String>> 
         }
     }
     out
+}
+
+/// What the blocks in these files would become, for a plan.
+pub(crate) fn blocks_text(ws: &Workspace, files: &[String]) -> Result<String, String> {
+    Ok(ensure_some(ws, true, Some(files))?.iter().map(|(f, t)| format!("{f}\0{t}\0")).collect())
 }
 
 /// Bring both managed blocks up to date; returns the files that changed (or would).
@@ -1312,7 +1331,8 @@ fn item(name: &str, status: &str, detail: impl Into<String>) -> Value {
 //
 // Commands come from `.seogo/setup.toml` (a committed file: a clone or a
 // pull can change them) or are seogo's own OS commands. `seogo doctor` and
-// the `seogo setup` plan never run any of them. They run only in
+// the `seogo setup` plan run none of them but seogo's own question whether the
+// start at login is there. They run only in
 // `seogo setup --apply`, after the person saw the exact commands in the plan
 // and confirmed. What `--apply` set up is recorded on this PC
 // (`.seogo/local/setup-state.json`, keyed by the commands), so later plans
@@ -1438,8 +1458,9 @@ fn run_step(root: &Path, s: &CmdStep, secrets: &[String]) -> (&'static str, Stri
     }
 }
 
-/// `seogo doctor`: look, never change, never run a command from setup.toml
-/// or the OS scheduler (only read-only git commands for the storage check).
+/// `seogo doctor`: look, never change, never run a command from setup.toml. What
+/// it runs only looks: git for the storage check, and the OS whether the start at
+/// login is there.
 /// Status per item: ok, warn, error, info.
 pub fn doctor(ws: &Workspace) -> Value {
     doctor_as(ws, None)
@@ -1454,11 +1475,11 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     let mut items: Vec<Value> = Vec::new();
     let cfg = match ws.config() {
         Ok(c) => c,
-        Err(e) => return json!({"ok": false, "items": [item("config", "error", e)]}),
+        Err(e) => return finish_doctor(vec![item("config", "error", e)]),
     };
     let setup = match load(&ws.root) {
         Ok(s) => s,
-        Err(e) => return json!({"ok": false, "items": [item("setup", "error", e)]}),
+        Err(e) => return finish_doctor(vec![item("setup", "error", e)]),
     };
     match crate::tools::check(ws) {
         Ok(c) => {
@@ -1480,6 +1501,9 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
             for w in c["large_members"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("member size", "warn", w));
             }
+            for w in c["missing_docs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                items.push(item("missing documents", "warn", w));
+            }
             for w in c["unlisted_rules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("unlisted rules", "warn", w));
             }
@@ -1494,6 +1518,8 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     }
     if let Some(w) = crate::private::no_copy(ws, &cfg) {
         items.push(item("private memory", "warn", w));
+    } else if let Some(w) = crate::private::not_here(ws, &cfg) {
+        items.push(item("private memory", "info", w));
     }
     if let Some(w) = crate::persona::undecided(&cfg) {
         items.push(item("persona", "warn", w));
@@ -1590,17 +1616,30 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     let have_rooms = crate::perms::room_tokens(&cfg).unwrap_or_default();
     for r in &setup.rooms {
         if !cfg.permissions.rooms.iter().any(|g| &g.room == r) {
-            items.push(item(&format!("room {r}"), "error", "not in [[permissions.rooms]]"));
+            items.push(coded(item(&format!("room {r}"), "error", "not in [[permissions.rooms]]"), "room_unknown"));
         } else if have_rooms.values().any(|x| x == r) {
-            items.push(item(&format!("room {r}"), "ok", "token present on this PC"));
+            items.push(coded(item(&format!("room {r}"), "ok", "token present on this PC"), "room_token"));
         } else {
-            items.push(item(&format!("room {r}"), "warn", "no token on this PC; `seogo setup --apply` creates it"));
+            items.push(coded(item(&format!("room {r}"), "warn", "no token on this PC; `seogo setup --apply` creates it"), "room_token"));
         }
     }
     let v = Vars::of(ws, &cfg, &setup);
     if setup.server.autostart && autostart(&v).is_none() {
+        let mut now = Vec::new();
         items.push(match crate::service::registered(&v.task) {
-            Some(f) => item("autostart", "ok", format!("registered: {}", crate::util::display_path(&f))),
+            Some(f) => {
+                unit_action(ws, &v, false, &mut now);
+                let f = crate::util::display_path(&f);
+                if now.first().is_some_and(|a| a["status"] == "would") {
+                    item(
+                        "autostart",
+                        "warn",
+                        format!("{f} is there, but it is not started at login; `seogo doctor --fix` or `seogo setup --apply` turns it on"),
+                    )
+                } else {
+                    item("autostart", "ok", format!("registered: {f}"))
+                }
+            }
             None => item("autostart", "info", "not registered on this PC; `seogo setup` shows what it would do, `seogo setup --apply` does it"),
         });
     }
@@ -1608,20 +1647,37 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     match all_cmd_steps(&setup, &v) {
         Ok(steps) => {
             for s in steps {
-                items.push(match s.recorded(&state) {
+                let i = match s.recorded(&state) {
+                    Some((st, at)) if s.step == "autostart" && matches!(st.as_str(), "ok" | "done") && !is_there(ws, &s) => item(
+                        "autostart",
+                        "warn",
+                        format!("set up on this PC {at}, but the task is not there any more; `seogo doctor --fix` or `seogo setup --apply` makes it again"),
+                    ),
                     Some((st, at)) if st == "ok" || st == "done" => item(&s.step, "ok", format!("set up (recorded on this PC {at}; not re-run)")),
                     Some((st, at)) if st == "skipped" => item(&s.step, "info", format!("skipped on {at}: not installed on this PC")),
                     _ if s.optional => item(&s.step, "info", "not confirmed on this PC; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
                     _ => item(&s.step, "warn", "not confirmed on this PC; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
-                });
+                };
+                items.push(if s.step.starts_with("client ") { coded(i, "client") } else { i });
             }
         }
         Err(e) => items.push(item("commands", "error", e)),
+    }
+    // the rest is said by the item before
+    let at_login = items.iter().any(|i| i["check"] == "autostart" && i["status"] == "ok");
+    if at_login && server_is(ws) == Ok(ServerIs::Off) {
+        let why = port_problem(ws, &cfg).unwrap_or_else(|| "it is registered to start at login; `seogo doctor --fix` starts it now".into());
+        items.push(item("server off", "warn", format!("no server of this folder runs: {why}")));
     }
     if let Some(sc) = &setup.schedule {
         match sc.runner.as_str() {
             "server" => items.push(server_schedule(&cfg, sc)),
             "os" if os_schedule(&v).is_none() => items.push(item("schedule", "info", "use the templates in adapters/os-scheduler for this OS")),
+            "command" => {
+                if let (Some(host), Ok(argv)) = (host, v.fill(&sc.register, false)) {
+                    items.extend(connect::job_of_settings(&argv, host));
+                }
+            }
             _ => {}
         }
     }
@@ -2064,10 +2120,76 @@ pub fn watch_report(v: &Value) -> Value {
     item("watch", if (watching || off) && !behind { "ok" } else { "warn" }, detail)
 }
 
-fn finish_doctor(items: Vec<Value>) -> Value {
+/// The same item with a code of its own, where its name is not the same for every
+/// folder and PC. The code stays what it is: programs and the sentences go by it.
+fn coded(mut item: Value, code: &str) -> Value {
+    item["code"] = json!(code);
+    item
+}
+
+fn finish_doctor(mut items: Vec<Value>) -> Value {
+    for i in items.iter_mut().filter(|i| i["code"].is_null()) {
+        i["code"] = json!(crate::mend::code_of(&crate::util::value_str(&i["check"])));
+    }
     let ok = !items.iter().any(|i| i["status"] == "error");
     let warnings = items.iter().filter(|i| i["status"] == "warn").count();
     json!({"ok": ok, "warnings": warnings, "items": items})
+}
+
+/// Whether what this PC noted as set up is there: somebody may have deleted the
+/// task since. The check of the step only looks. One that cannot be asked says
+/// nothing against the note.
+fn is_there(ws: &Workspace, s: &CmdStep) -> bool {
+    !matches!(run(&ws.root, &s.check, &[]), Ok((code, _)) if code != 0)
+}
+
+/// The steps of `seogo setup` that let the server start at login, and start it
+/// now; with `apply` they are done. None when the folder does not ask for them;
+/// what is there already has the status `ok`.
+pub(crate) fn autostart_steps(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool) -> Result<Vec<Value>, String> {
+    if !setup.server.autostart || setup.server.port.is_some_and(|p| p != cfg.server.port) {
+        return Ok(Vec::new());
+    }
+    let v = Vars::of(ws, cfg, setup);
+    let mut state = load_state(&ws.root);
+    let step = all_cmd_steps(setup, &v)?.into_iter().find(|s| s.step == "autostart");
+    if let Some(why) = port_problem(ws, cfg) {
+        return Ok(vec![json!({"step": "server port", "status": "failed", "detail": why})]);
+    }
+    let mut actions = Vec::new();
+    let start = match step {
+        None => unit_action(ws, &v, apply, &mut actions),
+        Some(s) => {
+            if s.recorded(&state).is_some() && is_there(ws, &s) {
+                actions.push(json!({"step": s.step, "status": "ok", "detail": "registered"}));
+            } else {
+                let (a, done) = cmd_action(ws, cfg, setup, &v, s, apply)?;
+                actions.push(a);
+                if let Some((step, what)) = done {
+                    state.insert(step, what);
+                    save_state(&ws.root, &state)?;
+                }
+            }
+            Some(["schtasks", "/Run", "/TN", &v.task].map(String::from).to_vec())
+        }
+    };
+    if let Some(start) = start.filter(|_| actions.iter().all(|a| a["status"] != "failed")) {
+        server_action(ws, cfg, &start, apply, &mut actions);
+    }
+    Ok(actions)
+}
+
+/// One step that runs commands, not set up yet: shown, or with `apply` run.
+/// Also what to note of it, when it is done.
+fn cmd_action(ws: &Workspace, cfg: &Config, setup: &Setup, v: &Vars, mut s: CmdStep, apply: bool) -> Result<(Value, Option<(String, Value)>), String> {
+    if !apply {
+        return Ok((json!({"step": s.step, "status": "would", "detail": "runs these commands (nothing has run yet)", "commands": s.shown()}), None));
+    }
+    fill_secret(&mut s, setup, v)?;
+    let (status, detail) = run_step(&ws.root, &s, &secrets(cfg));
+    let note =
+        matches!(status, "ok" | "done" | "skipped").then(|| (s.step.clone(), json!({"key": s.key(), "status": status, "at": crate::util::now_rfc3339()})));
+    Ok((json!({"step": s.step, "status": status, "detail": detail, "commands": s.shown()}), note))
 }
 
 /// Whether `seogo setup` has something to do on this PC, from what is quick to
@@ -2229,8 +2351,8 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     // commands: shown in the plan, run only with --apply
     let mut state = load_state(&ws.root);
     let mut state_changed = false;
-    for mut s in all_cmd_steps(setup, &v)?.into_iter().filter(|s| taken.is_none() || s.step != "autostart") {
-        let rec = if recheck { None } else { s.recorded(&state) };
+    for s in all_cmd_steps(setup, &v)?.into_iter().filter(|s| taken.is_none() || s.step != "autostart") {
+        let rec = if recheck { None } else { s.recorded(&state).filter(|_| s.step != "autostart" || is_there(ws, &s)) };
         match rec {
             Some((st, at)) if st == "ok" || st == "done" => {
                 actions.push(
@@ -2242,17 +2364,13 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
                     json!({"step": s.step, "status": "skipped", "detail": format!("not installed when checked {at}; `seogo setup --recheck` checks again")}),
                 );
             }
-            _ if !apply => {
-                actions.push(json!({"step": s.step, "status": "would", "detail": "runs these commands (nothing has run yet)", "commands": s.shown()}));
-            }
             _ => {
-                fill_secret(&mut s, setup, &v)?;
-                let (status, detail) = run_step(&ws.root, &s, &secrets(cfg));
-                if matches!(status, "ok" | "done" | "skipped") {
-                    state.insert(s.step.clone(), json!({"key": s.key(), "status": status, "at": crate::util::now_rfc3339()}));
+                let (a, done) = cmd_action(ws, cfg, setup, &v, s, apply)?;
+                actions.push(a);
+                if let Some((step, what)) = done {
+                    state.insert(step, what);
                     state_changed = true;
                 }
-                actions.push(json!({"step": s.step, "status": status, "detail": detail, "commands": s.shown()}));
             }
         }
     }
@@ -2370,4 +2488,36 @@ fn run_all(root: &Path, cmds: &[Vec<String>], secrets: &[String]) -> Result<Stri
         }
     }
     Ok(String::new())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// What was noted as set up is not believed when Windows has no such task.
+    /// (Only looked at: nothing is registered on this PC.)
+    #[test]
+    fn a_task_that_somebody_deleted_is_offered_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        std::fs::create_dir_all(root.join(".seogo")).unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let token = crate::util::display_path(&dir.path().join("token")).replace('\\', "/");
+        std::fs::write(root.join("seogo.toml"), format!("schema_version = 1\n[server]\nport = {port}\ntoken_file = \"{token}\"\n")).unwrap();
+        std::fs::write(root.join(SETUP_FILE), "schema_version = 1\n[server]\nautostart = true\n").unwrap();
+        let ws = Workspace::open(&root, None).unwrap();
+        let (cfg, setup) = read(&ws).unwrap();
+        let v = Vars::of(&ws, &cfg, &setup);
+        let step = all_cmd_steps(&setup, &v).unwrap().into_iter().find(|s| s.step == "autostart").unwrap();
+        let mut state = load_state(&ws.root);
+        state.insert(step.step.clone(), json!({"key": step.key(), "status": "done", "at": "2026-01-05T00:00:00.000Z"}));
+        save_state(&ws.root, &state).unwrap();
+        let codes = || crate::mend::quick(&ws, &cfg, Some(&setup)).iter().map(|f| crate::util::value_str(&f["code"])).collect::<Vec<_>>();
+        assert!(codes().contains(&"autostart".to_string()), "{:?}", codes());
+        let d = doctor(&ws);
+        let item = d["items"].as_array().unwrap().iter().find(|i| i["code"] == "autostart").unwrap();
+        assert!(item["status"] == "warn" && item["detail"].as_str().unwrap().contains("not there any more"), "{item}");
+        let plan = setup_as(&ws, &cfg, &setup, false, false, None).unwrap();
+        assert!(plan["actions"].as_array().unwrap().iter().any(|a| a["step"] == "autostart" && a["status"] == "would"), "{plan}");
+    }
 }

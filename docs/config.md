@@ -337,7 +337,7 @@ docs and memories.
 | `doc_heading` | string | `"## {doc}"` | Heading template per doc. |
 | `footer` | string | `""` | Text at the end. |
 | `summary` | bool | `false` | Add a member table (label, id, docs, details). |
-| `require_docs` | bool | `false` | Fail if a member doc is missing or blank. |
+| `require_docs` | bool | `false` | Fail if the first of `docs` is missing or blank for a member. Another one that is missing is named in the text and in `seogo check` (up to 0.4.0 it failed too). |
 | `min_members` | integer | `0` | Fail with fewer members. |
 | `count_pattern` | string | none | Text that must appear in the target doc; `{n}` is the member count (e.g. `"Members: {n}"`). |
 | `consistent_with` | array of strings | `[]` | The member set must equal the set reached through these relations; otherwise the bundle fails ("regenerate needed"). |
@@ -385,7 +385,7 @@ when `ids` names them, and the card says that they are only for reading.
   the list still sees it. Markers without a partner change nothing, and `seogo check` names them.
 - **`pick_docs`** come while nobody is named in `ids` or chosen for `for`, a file over 8,000 bytes not even then: the card names it.
   `include=["<file>"]` gets one at any time.
-- **`require_docs`** looks at the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
+- **`require_docs`** looks at the first of the `docs` of everybody while nobody is named (not in pick mode), else at those of the people in `ids`.
 - `[persona] card` replaces the lines of the card, with `{room}`, `{speakers}` and `{next}`. The heading stays, because agents are
   told to look for it, and so do the lines about whom the card is not for and what was left out.
 - `layout = "plain"` gives the text of earlier versions.
@@ -540,7 +540,7 @@ rules_on_demand = [
 - Keep in full what every answer needs and what must not be missed: who speaks, tone, language,
   things never to do. An agent that does not read a rule in time breaks it without noticing.
 - `rules_on_demand` needs `wrap`, like `rules`. A name in both lists is an error.
-- `require_docs` holds for `docs_on_demand` too.
+- `require_docs` looks at `docs_on_demand` too: one that is missing is named, and the room goes on.
 - To make only one section of a member doc on demand, move it into a file of its own and list that
   file in the type's `docs`.
 - An older seogo refuses these settings; see [compatibility.md](compatibility.md#mixed-versions).
@@ -781,7 +781,8 @@ in `seogo.toml`. Where it comes from a file or an event log, seogo writes no mem
 
 git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. So `seogo sync` sets the private
 files aside in `.seogo/local/` before the rebase and puts them back after it. If a sync is ended in the middle, the next sync, write or start of the server does
-that. A plain `git pull` is without this care: it deletes the files, and only git's history has them then.
+that. A plain `git pull` is without this care: it deletes the files, and only git's history has them then. While they
+are set aside, `seogo check` says so, `memory_forget` does not call an entry deleted that is only away, and `seogo export` brings them back first.
 
 ### `[permissions]`
 
@@ -934,6 +935,9 @@ With `local_only = false` the next `seogo commit` takes registered files that gi
 five names. It leaves out a file that is not the one that was registered any more, one that somebody staged, one that is excluded from git, and one that `[commit] paths` does not list. The name of a file with secrets (`.env`, `*.key`, `*token*` and the
 others that `file_read` refuses) keeps any registered file out, also a copied one, until a person adds it with `git add`.
 `--dry-run` tells what would be taken by the size of the files, without reading them.
+
+When a line of the registry is broken, or the registry was there and is gone, `seogo commit` commits nothing and says why: seogo could not tell which
+files are to stay out of git. This holds only in a folder that has a kind with `local_only = true`, and not in one that never had a registry.
 
 To take one out of git again, archive its registration (`resource_delete`) or list it in `.gitignore`. After `git rm --cached` alone it is left out only until
 that is committed; then it is a registered file that git does not have.
@@ -1242,6 +1246,26 @@ ignored yet; `seogo doctor` reports excluded files that are committed.
 | key | type | default | meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. [Private memory](#private-memory) is not copied unless `seogo mirror --private yes` allows it on this PC. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on; `seogo sync` then ends with exit code 1, and `seogo doctor` and `seogo summary` say so. |
+
+### `seogo doctor` in plain words, and what it can fix
+
+`seogo doctor` answers with JSON. `--format text` says the same in sentences, in the language of `--lang` or `SEOGO_LANG`: what can be fixed, what a person should
+look at with the next step, and how much is good. An item has a `code` that stays the same when its text changes.
+
+`seogo doctor --fix` shows what it can do, asks, and does it. It never deletes, never pushes, and runs none of the commands in `setup.toml`. Doing it again changes
+nothing. In this order:
+
+| `code` | what it does |
+|---|---|
+| `uncommitted` | commits what seogo changed, when something of it has waited for a day or longer: the files it shows, and no others. Files that were only registered wait for the next `seogo commit` |
+| `git_files` | brings seogo's lines in `.gitignore` and `.gitattributes` up to date, and commits that |
+| `server_token`, `room_token` | makes a token that is missing on this PC; its value is not shown |
+| `pending_memory` | saves memory entries that wait on this PC |
+| `autostart` | the start of the server at login, as `seogo setup --apply` does; the commands are shown. Also when it was set up once and somebody deleted it |
+| `server_off` | starts the server that is set up to start at login and does not run |
+
+For an agent: without a terminal `--fix` only shows, with a code. After the person agreed, `seogo doctor --fix --plan <code>` does exactly that; when something
+changed since, it does nothing and shows the new list.
 
 ---
 

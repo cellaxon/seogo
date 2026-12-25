@@ -14,10 +14,25 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
 - When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
   says so, and the next one puts it right.
+- `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
+- An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
 - The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
+
+### Changed
+
+- **`seogo commit` stops when the list of registered files is broken or gone** and a kind has `local_only = true`: a photo that is to stay out of git could get in.
+  [config.md](docs/config.md#resources).
+- **A person without a style document no longer stops the room.** With `require_docs = true` only the first of `docs` is needed: without it nobody knows who
+  that is, and the bundle fails as before. Another one that is missing, also one of `docs_on_demand`, is named where that person speaks, and `seogo check`
+  warns. A PC with 0.4.0 or older still refuses such a room.
 
 ### Added
 
+- **`seogo doctor` in plain words, and `seogo doctor --fix`.** `--format text` says in sentences what is wrong, in English or Korean. `--fix` shows what seogo can put
+  right by itself, asks, and does it: commit what has waited for a day, its lines in the git files, missing tokens, waiting memory, the start at login, a server that is off. It deletes nothing and
+  does not push. For agents: `--fix --plan <code>` after a yes. `seogo summary` says what a check finds and how much can be fixed;
+  what is about private memory it only counts.
+  [config.md](docs/config.md#seogo-doctor-in-plain-words-and-what-it-can-fix).
 - **Private memory: what stays on this PC.** The memories of an owner with `memory = "private"` in `seogo.toml` never go into a commit, a commit message, a push, a
   normal export or the committed copy of a database. Two ignore rules keep them out of `git add -A` and of an older seogo too. Lists, searches, bundles, `workspace_undo`
   and `seogo memory review` leave the texts out unless the call names the owner. `memory_forget` with `purge=true` deletes one for good after a confirmation, with

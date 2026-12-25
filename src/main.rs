@@ -279,8 +279,21 @@ enum Cmd {
         #[arg(long, value_name = "NAME")]
         pc_name: Option<String>,
     },
-    /// Check this PC against .seogo/setup.toml and the workspace (never changes anything, never runs setup.toml commands).
-    Doctor,
+    /// Check this PC against .seogo/setup.toml and the workspace (never runs setup.toml commands; without --fix it changes nothing).
+    Doctor {
+        /// `text` says it in plain words: what can be fixed, what a person should look at, and how much is good. Default: json, with --fix text.
+        #[arg(long, value_parser = ["json", "text"])]
+        format: Option<String>,
+        /// Language of the text (default: $SEOGO_LANG, else en).
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(seogo::summary::text::languages()))]
+        lang: Option<String>,
+        /// Show what seogo can fix by itself, ask, and do it. It deletes nothing and does not push.
+        #[arg(long)]
+        fix: bool,
+        /// With --fix: do exactly what was shown with this code, without asking. For agents, after the person agreed.
+        #[arg(long, requires = "fix", value_name = "CODE")]
+        plan: Option<String>,
+    },
     /// Copy excluded files to and from the per-PC mirror folder (never deletes).
     Mirror {
         /// Read every file that both sides have. Without it a file with the same size and time counts as the same.
@@ -855,14 +868,42 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
-        Cmd::Doctor => {
+        Cmd::Doctor { fix: true, plan: code, format, lang } => {
+            use seogo::mend;
+            let ws = workspace()?;
+            let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
+            let show = |v: &serde_json::Value| if format.as_deref() == Some("json") { print(v) } else { print!("{}", mend::fix_text(v, lang.as_deref())) };
+            let code = match code {
+                Some(c) => c,
+                None => {
+                    let plan = mend::plan(&ws)?;
+                    show(&plan);
+                    let person = std::io::IsTerminal::is_terminal(&std::io::stdin());
+                    match plan["plan"].as_str().filter(|_| person) {
+                        Some(c) if confirm("do this?", "")? => c.to_string(),
+                        _ => return Ok(0),
+                    }
+                }
+            };
+            let v = mend::apply(&ws, &code)?;
+            show(&v);
+            Ok(if v["ok"] == true { 0 } else { 1 })
+        }
+        Cmd::Doctor { format, lang, .. } => {
             let v = workspace()
                 .map(|ws| {
                     let run = |argv: &[String], timeout| seogo::connect::run(&ws.root, argv, timeout);
                     seogo::setup::doctor_connected(&ws, &seogo::connect::Host::new(seogo::connect::home(), &run))
                 })
-                .unwrap_or_else(|e| serde_json::json!({"ok": false, "items": [{"check": "workspace", "status": "error", "detail": e}]}));
-            print(&v);
+                .unwrap_or_else(|e| serde_json::json!({"ok": false, "items": [{"check": "workspace", "code": "config", "status": "error", "detail": e}]}));
+            if format.as_deref() == Some("text") {
+                let lang = lang.or_else(|| std::env::var("SEOGO_LANG").ok());
+                // what it cannot find out is in the items
+                let plan = workspace().and_then(|ws| seogo::mend::plan(&ws)).unwrap_or_default();
+                print!("{}", seogo::mend::text(&v, &plan, lang.as_deref()));
+            } else {
+                print(&v);
+            }
             Ok(if v["ok"] == true { 0 } else { 1 })
         }
         Cmd::Mirror { private: Some(p), .. } => {

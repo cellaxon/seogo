@@ -683,6 +683,8 @@ struct SinceCommit {
     /// The entries since then, without writes that were rolled back.
     new: Vec<Value>,
     files: std::collections::BTreeMap<String, Noted>,
+    /// The last write of the list of registered files, of the whole log, left one there.
+    registry: bool,
     notes: Vec<String>,
 }
 
@@ -696,6 +698,11 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
     let text = crate::audit::text(&ws.root.join(&cfg.write.audit_log))?;
     let mut entries: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let first_sha = text.lines().next().map(|l| txn::sha256(l.as_bytes())).unwrap_or_default();
+    let list = cfg.resources.as_ref().map(|r| r.registry.as_str());
+    let back: std::collections::HashSet<&str> = entries.iter().filter(|e| e["rolled_back"] == true).filter_map(|e| e["txn"].as_str()).collect();
+    let stayed = |e: &&Value| e["rolled_back"] != true && !e["txn"].as_str().is_some_and(|t| back.contains(t));
+    let mut written = entries.iter().rev().filter(stayed).flat_map(|e| e["files"].as_array().into_iter().flatten());
+    let registry = list.is_some_and(|l| written.find(|f| f["path"] == l).is_some_and(|f| f["after"].is_string()));
     let mut notes = Vec::new();
     let start = if let Some(id) = state["last_id"].as_str() {
         match entries.iter().position(|e| e["id"].as_str() == Some(id)) {
@@ -770,7 +777,7 @@ fn since_commit(ws: &Workspace, cfg: &Config) -> Result<SinceCommit, String> {
         }
     }
     files.retain(|p, _| !crate::private::has(cfg, p));
-    Ok(SinceCommit { state, first_sha, entries: count, last_id, new, files, notes })
+    Ok(SinceCommit { state, first_sha, entries: count, last_id, new, files, registry, notes })
 }
 
 /// See [`uncommitted`].
@@ -926,14 +933,42 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
 /// git command has a time limit; errors carry git's exit code and
 /// stderr, and the last one is kept for `seogo doctor` ([`last_failure`]).
 pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
+    commit_as(ws, dry_run, None)
+}
+
+/// [`commit`] of exactly what was shown ([`content_of`]); when that is something else by
+/// now, nothing is committed. Files that were only registered are not in it: nobody
+/// saw them here, and the next [`commit`] takes them.
+pub(crate) fn commit_shown(ws: &Workspace, shown: &str) -> Result<Value, String> {
+    commit_as(ws, false, Some(shown))
+}
+
+/// What [`commit_shown`] would take now. Changes nothing and takes no lock.
+pub(crate) fn would_commit(ws: &Workspace, cfg: &Config) -> Result<Value, String> {
+    commit_now(ws, cfg, true, Vec::new())
+}
+
+/// One name for the files of a report of [`would_commit`] and what they hold.
+pub(crate) fn content_of(report: &Value) -> String {
+    value_str(&report["content"])
+}
+
+fn commit_as(ws: &Workspace, dry_run: bool, shown: Option<&str>) -> Result<Value, String> {
     let cfg = ws.config()?;
+    let changed = std::cell::Cell::new(false);
     let run = || -> Result<Value, String> {
         // first everything accepted is saved, then it is exported and committed
         let waiting = if dry_run { Default::default() } else { ws.save_waiting_writes()? };
         // not `txn::write_lock`: the files that are saved are committed also when others wait
         let _lock = crate::writer::hold(&ws.root, txn::command_wait()).map_err(|e| format!("{e}; nothing was written"))?;
+        if let Some(shown) = shown {
+            changed.set(content_of(&would_commit(ws, &cfg)?) != shown);
+            if changed.get() {
+                return Err("something was written since it was shown; nothing was committed".into());
+            }
+        }
         let mut report = commit_now(ws, &cfg, dry_run, waiting.notes)?;
-        if report["ok"] == true {
+        if report["ok"] == true && shown.is_none() {
             commit_registered(ws, &cfg, dry_run, &mut report);
         }
         if let Some(left) = waiting.left {
@@ -945,7 +980,9 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         }
         Ok(report)
     };
-    noted(&ws.root, dry_run, run())
+    let r = run();
+    // that is no commit that failed
+    if changed.get() { r } else { noted(&ws.root, dry_run, r) }
 }
 
 /// Where the last commit that failed is noted, until one works.
@@ -1055,6 +1092,9 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
             return Ok(json!({"ok": false, "dry_run": dry_run, "error": error, "memory_export": {"error": e}}));
         }
     };
+    if in_git && let Some(why) = crate::ingit::unsure(ws, cfg, since.registry)? {
+        return Ok(json!({"ok": false, "dry_run": dry_run, "error": why}));
+    }
     let Chosen { mut include, mut skipped, pending } = choose(ws, cfg, in_git, latest)?;
     let own = include
         .iter()
@@ -1099,6 +1139,8 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
         report["memory_export"] = m;
     }
     if dry_run {
+        let held: Vec<(&String, Option<String>)> = include.iter().map(|(p, d)| (p, d.as_ref().map(|d| txn::sha256(d)))).collect();
+        report["content"] = json!(txn::sha256(json!(held).to_string().as_bytes()));
         return Ok(report);
     }
     // files left out because someone changed them, with when that was first

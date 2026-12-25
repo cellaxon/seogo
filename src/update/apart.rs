@@ -34,16 +34,21 @@ pub fn wait(child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
 /// The argument of the seogo between: the one it starts does the work.
 pub const BETWEEN: &str = "--between";
 
+/// What [`between`] ends with when the work began and its number is not in the log.
+pub const UNSEEN: i32 = 3;
+
 /// Start this program again with the same arguments, write its number into `log`,
 /// and end. What does the work then has no parent any more: `taskkill /T` and others
 /// that end a program with all it started find those by their parent.
 pub fn between(log: &Path) -> Result<i32, String> {
     let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
     c.args(std::env::args_os().skip(1).filter(|a| a != BETWEEN));
-    let child = spawn(c).map_err(|e| e.to_string())?;
     let mut f = std::fs::OpenOptions::new().append(true).open(log).map_err(|e| e.to_string())?;
-    f.write_all(format!("{}\n", json!({"pid": child.id()})).as_bytes()).map_err(|e| e.to_string())?;
-    Ok(0)
+    let child = spawn(c).map_err(|e| e.to_string())?;
+    // (a full disk: the work goes on all the same)
+    let lost = crate::txn::fault::number("SEOGO_TEST_UPDATE_NO_NUMBER").is_some();
+    let noted = !lost && f.write_all(format!("{}\n", json!({"pid": child.id()})).as_bytes()).is_ok();
+    Ok(if noted { 0 } else { UNSEEN })
 }
 
 /// Whether what this process starts can end with the window: it runs in a job

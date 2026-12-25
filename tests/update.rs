@@ -144,8 +144,9 @@ fn port() -> u16 {
 
 /// A PC: an install folder, and workspaces with a server that starts at login.
 struct Pc {
-    dir: tempfile::TempDir,
+    /// (before the folder they are in)
     all: Vec<(common::Fx, PathBuf)>,
+    dir: tempfile::TempDir,
 }
 
 impl Drop for Pc {
@@ -158,7 +159,7 @@ impl Drop for Pc {
 
 impl Pc {
     fn new(names: &[&str]) -> Pc {
-        let mut pc = Pc { dir: tempfile::tempdir().unwrap(), all: Vec::new() };
+        let mut pc = Pc { all: Vec::new(), dir: tempfile::tempdir().unwrap() };
         for d in ["bin", "manager", "state"] {
             std::fs::create_dir(pc.dir.path().join(d)).unwrap();
         }
@@ -866,15 +867,24 @@ fn it_goes_on_when_the_window_is_closed() {
 fn an_update_that_hangs_is_said() {
     let pc = Pc::new(&["first"]);
     let mut c = pc.install(&new(), &["--yes"]);
-    c.env("SEOGO_TEST_UPDATE_HANGS", "1").env("SEOGO_TEST_UPDATE_SILENCE", "3");
+    c.env("SEOGO_TEST_UPDATE_HANGS", "1").env("SEOGO_TEST_UPDATE_SILENCE", "10");
     let (code, v, e) = pc.run(c);
-    let now: Value = serde_json::from_str(&std::fs::read_to_string(pc.dir.path().join("bin/.seogo-update/now.json")).unwrap()).unwrap();
+    // (on a busy PC it may not even have begun)
+    let until = Instant::now() + Duration::from_secs(60);
+    let now = loop {
+        let now = std::fs::read_to_string(pc.dir.path().join("bin/.seogo-update/now.json")).ok();
+        if let Some(now) = now.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            break now;
+        }
+        assert!(Instant::now() < until, "{v} {e}\n{}", pc.written());
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let pid = now["pid"].as_u64().unwrap();
     let said = |e: &str| e.contains(&format!("the update hangs: process {pid} ")) && e.contains(&format!(" {pid}), and go on with: "));
     assert!(code == 1 && said(&e), "{v} {e}");
     // and the next one that looks
     let mut c = pc.install(&new(), &["--yes"]);
-    c.env("SEOGO_TEST_UPDATE_SILENCE", "3");
+    c.env("SEOGO_TEST_UPDATE_SILENCE", "10");
     let (code, v, e) = pc.run(c);
     assert!(code == 1 && e.contains("Another update runs") && said(&e), "{v} {e}");
     kill(u32::try_from(pid).unwrap());
@@ -1005,4 +1015,26 @@ fn a_person_is_asked() {
         assert_eq!(out.contains("For every room that uses it"), code == 0, "{out}");
         pc.all_on(version, &["first"]);
     }
+}
+
+/// The work began, and its number could not be written: nobody says that nothing was
+/// changed, and the work comes to its end.
+#[test]
+fn an_update_that_cannot_be_followed_is_not_said_to_have_failed() {
+    let pc = Pc::new(&["first"]);
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_NO_NUMBER", "1");
+    let (code, v, e) = pc.run(c);
+    assert!(code != 0 && e.contains("has begun and goes on") && !e.contains("nothing was changed"), "{v} {e}");
+    // called again it shows the work that runs, or that there is nothing to do
+    let until = Instant::now() + Duration::from_secs(100);
+    loop {
+        let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+        if code == 0 {
+            break;
+        }
+        assert!(Instant::now() < until, "{v} {e}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    pc.all_on(NEW, &["first"]);
 }

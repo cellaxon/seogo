@@ -13,8 +13,16 @@
     {"code": "mirror_failed", "count": 1, "time": "2026-01-05T14:50:00.000Z", "detail": "1 file(s) were left"},
     {"code": "mirror_differ", "count": 2, "time": "2026-01-05T14:50:00.000Z"},
     {"code": "not_committed", "count": 21, "time": "2026-01-04T03:00:00.000Z"},
-    {"code": "not_pushed", "count": 7}
+    {"code": "not_pushed", "count": 7},
+    {"code": "check_errors", "count": 4, "first": ["wiki/a.md: no title", "wiki/b.md: no title", "wiki/c.md: no title"]},
+    {"code": "check_warnings", "count": 1, "first": ["wiki/d.md is long"]},
+    {"code": "server_token", "count": 1},
+    {"code": "room_token", "count": 2},
+    {"code": "pending_memory", "count": 3},
+    {"code": "autostart", "count": 1}
   ],
+  "check": {"state": "last", "time": "2026-01-04T14:50:00.000Z", "errors": 4, "warnings": 1},
+  "fixable": 5,
   "writes": {
     "total": 47,
     "rooms": [

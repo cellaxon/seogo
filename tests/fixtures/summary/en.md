@@ -2,7 +2,7 @@
 
 Times are UTC+9. Only what was written on this PC is counted.
 
-**To look at: 10**
+**To look at: 16**
 
 There may be more. Not known: memory, failed commits and syncs.
 
@@ -16,6 +16,12 @@ There may be more. Not known: memory, failed commits and syncs.
 - Files that differ here and in the mirror: 2. None is overwritten; `seogo mirror` names them.
 - Files waiting for a commit for more than a day: 21, the oldest since 01-04 12:00.
 - Commits that are only on this PC: 7.
+- The check of the folder found errors: 4. `wiki/a.md: no title`, `wiki/b.md: no title`, `wiki/c.md: no title`, and 1 more.
+- The check of the folder has warnings: 1. `wiki/d.md is long`.
+- This PC has no token for the seogo server.
+- Rooms without a token on this PC: 2.
+- Memory entries that wait on this PC and are not saved: 3.
+- The seogo server does not start by itself on this PC.
 
 **Writes: 47**
 
@@ -38,7 +44,10 @@ There may be more. Not known: memory, failed commits and syncs.
   - 01-05 13:21 `wiki/plan.md`: a reason of a later version (committed since, or not changed any more)
 - Writes that failed: 4 (changed meanwhile 2, wrong argument 1, strange 1)
 - Slow writes: 49 of 67 took 10 seconds or longer, the longest 145 seconds
+- Check of the folder: errors 4, warnings 1. That is from 2026-01-04 23:50; the server did not answer in time now
 - **Not known**
   - memory: `the disk is full`
   - failed commits and syncs: noted since 01-05 10:00; failures before that are not known
   - failed commits and syncs: `commit-failed.json: it is empty`
+
+Can be fixed: 5. Say "fix it" (`seogo doctor --fix`).

@@ -1390,7 +1390,17 @@ fn open_chat(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adap
 /// `seogo doctor` items about the connections of this PC. Runs only the
 /// commands of the adapter that list something.
 pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
-    let item = |name: String, status: &str, detail: String| json!({"check": name, "status": status, "detail": detail});
+    let item = |name: String, status: &str, detail: String| {
+        let of = |end: &str| name.ends_with(&format!(" {end}"));
+        let code = match () {
+            _ if of("tools") => "connection_tools",
+            _ if of("nightly") || of("besides") || name.contains(" nightly of ") => "connection_nightly",
+            _ if name == "connections" => "connections",
+            _ if name.starts_with("connect ") => "no_connection",
+            _ => "connection",
+        };
+        json!({"check": name, "code": code, "status": status, "detail": detail})
+    };
     let rec = match record(&ws.root) {
         Ok(r) => r,
         Err(e) => return vec![item("connections".into(), "error", e)],
@@ -1436,6 +1446,32 @@ pub fn doctor_items(ws: &Workspace, cfg: &Config, host: &Host) -> Vec<Value> {
     items
 }
 
+/// The daily job that `.seogo/setup.toml` makes with a command of a client
+/// (`argv`), when the client has one of that name that does something else:
+/// setup.toml is older than the job, or somebody edited it. Both stay as they are.
+pub(crate) fn job_of_settings(argv: &[String], host: &Host) -> Option<Value> {
+    let program = Path::new(argv.first()?).file_stem()?.to_string_lossy().to_string();
+    let a = adapters().into_iter().find(|a| (program == a.client || program == a.nightly.create[0]) && argv.get(1..3) == a.nightly.create.get(1..3))?;
+    let n = &a.nightly;
+    let given = |what: &str| {
+        let option = &n.create[n.create.iter().position(|x| x == what)? - 1];
+        argv.get(argv.iter().position(|x| x == option)? + 1)
+    };
+    let (name, text) = (given("{name}")?, given("{text}")?);
+    // that the client does not answer is said by the connection
+    let all = list(host, &n.command, &n.at, &[(n.name.as_str(), Need::Name), (n.text.as_str(), Need::Text)], "").ok()?;
+    let j = all.iter().find(|j| j[&n.name] == name.as_str())?;
+    // a path may be written with the other slash
+    let sha = |t: &str| text_sha(&t.replace('\\', "/"));
+    (sha(&util::value_str(&j[&n.text])) != sha(text)).then(|| {
+        let detail = format!(
+            "the job {name:?} of {} does not do what .seogo/setup.toml says: the settings are older, or somebody edited the job. Both were left as they are, and a new PC gets the one of the settings. Put the text that is right into the other one",
+            a.title
+        );
+        json!({"check": "schedule text", "code": "schedule_text", "status": "warn", "detail": detail})
+    })
+}
+
 /// Titles that look like the name of a room but are not, and rooms without a chat.
 fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], items: &mut Vec<Value>) {
     let Ok(s) = ws.snapshot() else { return };
@@ -1454,7 +1490,7 @@ fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], item
         }
     }
     if !wrong.is_empty() {
-        items.push(json!({"check": check, "status": "warn", "detail": format!("{}; give the chat the name of the room", wrong.join("; "))}));
+        items.push(json!({"check": check, "code": "connection_chats", "status": "warn", "detail": format!("{}; give the chat the name of the room", wrong.join("; "))}));
     }
     let without: Vec<String> = rooms.iter().filter(|r| !found.contains(&util::value_str(&r["id"]))).map(|r| util::value_str(&r["label"])).collect();
     let mut say = Vec::new();
@@ -1465,9 +1501,9 @@ fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], item
         say.push(format!("{none} open chat(s) belong to no room and prepare as the room of the main chat"));
     }
     if !say.is_empty() {
-        items.push(json!({"check": check, "status": "info", "detail": say.join("; ")}));
+        items.push(json!({"check": check, "code": "connection_chats", "status": "info", "detail": say.join("; ")}));
     } else if wrong.is_empty() {
-        items.push(json!({"check": check, "status": "ok", "detail": "every room has a chat, and every chat a room"}));
+        items.push(json!({"check": check, "code": "connection_chats", "status": "ok", "detail": "every room has a chat, and every chat a room"}));
     }
 }
 

@@ -999,3 +999,28 @@ fn a_job_is_gone_when_the_list_says_so() {
     let v = fx.setup(Go::Apply, &none).unwrap();
     assert!(v["ok"] == true && fx.client.jobs.borrow().is_empty() && connect::record(&fx.ws.root).unwrap().unwrap().none, "{v}");
 }
+
+/// A daily job that `.seogo/setup.toml` makes and somebody edited is said, and stays.
+#[test]
+fn a_job_of_the_settings_with_another_text_is_said() {
+    let fx = Fx::new(&["Helper"]);
+    let program = &fx.client.name;
+    let register = format!(r#"["{program}", "automations", "create", "--name", "Nightly {{name}}", "--bot", "Helper", "--prompt", "Commit {{workspace}}."]"#);
+    let toml = format!("schema_version = 1\n[schedule]\ncommit_at = \"23:30\"\nrunner = \"command\"\ncheck = [\"never-run\"]\nregister = {register}\n");
+    std::fs::write(fx.ws.root.join(".seogo/setup.toml"), toml).unwrap();
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let said = || {
+        let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), &run));
+        v["items"].as_array().unwrap().iter().find(|i| i["code"] == "schedule_text").cloned()
+    };
+    assert_eq!(said(), None, "no job of that name");
+    let (name, folder) = (fx.ws.root.file_name().unwrap().to_string_lossy().to_string(), fx.ws.root.to_string_lossy().replace('\\', "/"));
+    let folder = folder.trim_start_matches("//?/");
+    let job = |text: String| [String::from("j1"), format!("Nightly {name}"), text, "23:30".into(), "Helper".into()];
+    fx.client.jobs.borrow_mut().push(job(format!("Commit {folder}.\r\n")));
+    assert_eq!(said(), None, "the same text");
+    fx.client.jobs.borrow_mut()[0][2] = "Commit, and tell a joke.".into();
+    let i = said().unwrap();
+    assert!(i["status"] == "warn" && i["detail"].as_str().unwrap().contains(&name), "{i}");
+    assert!(fx.client.ran.borrow().is_empty() && fx.client.jobs.borrow()[0][2].contains("joke"));
+}

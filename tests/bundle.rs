@@ -179,11 +179,11 @@ fn a_doc_on_demand_is_a_line_per_member_and_include_loads_it() {
     assert!(t.contains("## NOTES.md\n\n# Notes") && !t.contains("Read when needed"), "{t}");
     let e = text(&fx, "room", "01", &[], &["OTHER.md"]).unwrap_err();
     assert!(e.contains("MEMORY.md, NOTES.md"), "{e}");
-    // `require_docs` holds for a doc that is only named
+    // `require_docs` looks at a doc that is only named too
     fx.write("people/0001-ada/NOTES.md", "\n");
     let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
-    let e = tools::bundle(&ws, "room", "01", &[], &[]).unwrap_err();
-    assert!(e.contains("NOTES.md missing or empty"), "{e}");
+    let t = tools::bundle(&ws, "room", "01", &[], &[]).unwrap();
+    assert!(t.contains("## Read when needed\n\n- (NOTES.md of this person is missing or empty)"), "{t}");
 }
 
 #[test]

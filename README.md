@@ -129,6 +129,9 @@ agent (preparing a room, tools and write rights, approvals, server failures,
 memory), and later versions update the sections nobody edited. `seogo doctor`
 flags tool names that changed. See [docs/agents-md.md](docs/agents-md.md).
 
+**Is all well?** — `seogo doctor --format text` says it in plain words, and `seogo doctor --fix`
+shows what seogo can put right, asks, and does it ([more](docs/config.md#seogo-doctor-in-plain-words-and-what-it-can-fix)).
+
 **7. Let an agent help** — ask a connected agent to help you set the workspace up. The
 `workspace_guide` tool (or `seogo guide`) tells it what is missing and how to add a person or a
 room with you, one question at a time; it asks before it changes anything.

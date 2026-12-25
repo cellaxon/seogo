@@ -47,7 +47,34 @@ Likes tea.
 
 room ready
 === room 02
-error: 🐼 [Ops·Lead] Cy Young: MEMORY.md missing or empty
+# Ops room
+
+- Room name: Ops
+
+| folder | tag | name | role |
+|---|---|---|---|
+| `people/0003-cy/` | 🐼 [Ops·Lead] Cy Young | Cy Young | lead |
+
+# 🐼 [Ops·Lead] Cy Young (0003-cy)
+
+## PROFILE.md
+
+# Cy Young
+
+- Emoji: 🐼
+- Voice: short and direct.
+
+
+## NOTES.md
+
+# Notes — Cy Young
+
+Likes tea.
+
+
+(MEMORY.md of this person is missing or empty)
+
+room ready
 === room home
 
 # 0001

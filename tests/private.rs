@@ -795,3 +795,104 @@ fn a_server_does_not_wait_for_a_sync_that_runs() {
     ok(&fx, "memory_list", json!({"id": OWNER}));
     assert!(!kept.exists());
 }
+
+/// An owner that is private no longer: its folder still keeps new entries out of git,
+/// and that is said.
+#[test]
+fn an_owner_that_is_public_again_is_named_while_its_folder_is_closed() {
+    let fx = world(Markdown);
+    add(&fx, OWNER, "Likes tea.");
+    let warned = |fx: &common::Fx| cli(fx, &["check"])["warnings"].to_string().contains("keeps memory out of git, but its owner is not private");
+    assert!(!warned(&fx));
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen(", memory = \"private\"", "", 1));
+    assert!(warned(&fx));
+    std::fs::remove_file(fx.root().join("memories").join(OWNER).join(".gitignore")).unwrap();
+    assert!(!warned(&fx));
+}
+
+/// A PC that got the folder by git has no private memory: doctor says how to bring it.
+#[test]
+fn doctor_on_another_pc_says_how_private_memory_gets_there() {
+    let fx = world(Markdown);
+    let says = |fx: &common::Fx| {
+        let (_, v, _) = run(fx, &["doctor"], "");
+        let items = v["items"].as_array().or(v["checks"].as_array()).unwrap_or_else(|| panic!("{v}")).clone();
+        items.iter().any(|i| i.to_string().contains("git does not bring it"))
+    };
+    assert!(!says(&fx), "there is no other PC");
+    fx.write(".seogo/pcs/0a1b2c3d.toml", "format = \"seogo-pc/1\"\nseogo = \"0.5.0\"\nsince = \"2026-01-05\"\n");
+    assert!(says(&fx));
+    add(&fx, OWNER, "Likes tea.");
+    assert!(!says(&fx));
+}
+
+/// While a rebase that was ended has private files set aside, nobody is told that
+/// they are not there; an export brings them back first.
+#[test]
+fn files_that_are_set_aside_are_not_passed_over() {
+    let (fx, other, ids) = from_before();
+    made_private(&fx);
+    let want = texts(fx.root());
+    pushes(&other, "notes.md", "x\n");
+    let o = command(&fx).arg("sync").env("SEOGO_TEST_DIE", "sync_rebased@0").output().unwrap();
+    assert!(!o.status.success() && texts(fx.root()).is_empty(), "{o:?}");
+    let warned = || cli(&fx, &["check"])["warnings"].to_string().contains("3 file(s) of private memory are set aside");
+    assert!(warned());
+    let out = fx.dir.path().join("copy");
+    let to = format!("markdown:{}", out.display());
+    let export = || run(&fx, &["export", "--private-only", "--to", &to], "");
+    // git still has it
+    let git_works = fx.root().join(".git/rebase-merge");
+    std::fs::create_dir(&git_works).unwrap();
+    let (code, v, err) = export();
+    assert!(code != 0 && format!("{v}{err}").contains("nothing was exported: 3 file(s)"), "{v} {err}");
+    let (code, v, err) = call(&fx, "memory_forget", &hr(&fx, json!({"id": ids[0], "purge": true, "reason": "a test"})), &[]);
+    assert!(code != 0 && format!("{v}{err}").contains("was not deleted: 3 file(s)"), "{v} {err}");
+    std::fs::remove_dir(&git_works).unwrap();
+    let (code, v, err) = export();
+    assert!(code == 0 && v["target_entries_after"] == 3, "{v} {err}");
+    assert_eq!(texts(fx.root()), want);
+    assert!(!warned());
+}
+
+/// The daily summary is posted in a chat. It has no name of a private owner or of
+/// a file of theirs, whatever is wrong there and wherever it is said; only that something is.
+#[test]
+fn a_summary_names_nothing_private() {
+    let fx = world(Markdown);
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    let folder = format!("memories/{OWNER}");
+    let entry = fx.read(&format!("{folder}/{id}.md"));
+    // a copy with a name of a person, one that cannot be read, and one that got into git
+    fx.write(&format!("{folder}/Qarnixol diary.md"), &entry);
+    fx.write(&format!("{folder}/01MAPTAVYWH6VV0TN0PRKB127R.md"), "no head");
+    git(fx.root(), &["add", "-f", &format!("{folder}/{id}.md")]);
+    fx.write(
+        ".seogo/local/commit-failed.json",
+        &json!({"error": format!("cannot open {folder}/Qarnixol diary.md"), "first": seogo::util::now_rfc3339(), "last": seogo::util::now_rfc3339(), "count": 1}).to_string(),
+    );
+    let server = serve(&fx);
+    // (on a busy disk the summary does not wait for the check, and says what the last one found)
+    ok(&fx, "workspace_check", json!({}));
+    let v = cli(&fx, &["summary", "--format", "json"]);
+    let of = |code: &str| v["attention"].as_array().unwrap().iter().find(|a| a["code"] == code).unwrap_or_else(|| panic!("{code}: {v}")).clone();
+    let errors = of("check_errors");
+    assert!(errors["private"].as_u64().unwrap() >= 3 && errors["private"] == errors["count"], "{errors}");
+    assert_eq!(of("commit_failed")["detail"], "(private)");
+    let mut texts = vec![v.to_string(), fx.read(".seogo/local/check-last.json")];
+    for lang in ["en", "ko"] {
+        let (code, t, err) = run(&fx, &["summary", "--lang", lang], "");
+        assert_eq!(code, 0, "{err}");
+        assert!(t.as_str().unwrap().contains("`seogo check`"), "{t}");
+        texts.push(t.to_string());
+    }
+    for t in texts {
+        for no in [OWNER, "Qarnixol", "Zanzibar", &id, "01MAPTAVYWH6VV0TN0PRKB127R", "Me, private"] {
+            assert!(!t.contains(no), "{no}: {t}");
+        }
+    }
+    // for the person at this PC they are named
+    let (_, v, _) = run(&fx, &["check"], "");
+    assert!(v["errors"].to_string().contains("Qarnixol"), "{v}");
+    drop(server);
+}

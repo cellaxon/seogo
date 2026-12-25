@@ -240,12 +240,20 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
 
 impl Ticket {
     /// Remember the answer (or, after an error, that nothing was written) and
-    /// return it with the request number added.
+    /// return it with the request number added. When a number cannot be made free
+    /// again, the answer says so: the next request with it would be refused as another.
     pub fn finish(mut self, is_error: bool, text: &str) -> String {
         let mut v = serde_json::from_str::<Value>(text).unwrap_or(Value::Null);
         if is_error {
             if !self.unfinished {
-                let _ = clear(&mut self.file);
+                if let Err(e) = clear(&mut self.file) {
+                    let note = kept(&e);
+                    if !v["error"].is_object() {
+                        return if text.is_empty() { String::new() } else { format!("{text}\n{note}") };
+                    }
+                    v["error"]["request_id_note"] = json!(note);
+                    return v.to_string();
+                }
             } else if v["error"].is_object() {
                 v["error"]["note"] =
                     json!("an earlier try with this request_id stopped before it answered and may have been written; read the target before you try again");
@@ -256,10 +264,14 @@ impl Ticket {
         if v.is_object() {
             v["request_id"] = json!(self.id);
         }
-        let text = if v.is_object() { v.to_string() } else { text.to_string() };
         // still waiting for an approval: nothing was written
-        if v.get("confirmation_required").is_some() {
-            let _ = clear(&mut self.file);
+        let waits = v.get("confirmation_required").is_some();
+        if waits && let Err(e) = clear(&mut self.file) {
+            v["request_id_note"] = json!(kept(&e));
+        }
+        let text = if v.is_object() { v.to_string() } else { text.to_string() };
+        if waits {
+            // free again, or said above
         } else {
             // if this fails the request stays open and the audit log answers for it
             let _ = append(&mut self.file, &json!({"answer": text}));
@@ -291,7 +303,14 @@ fn repeated(answer: &str, note: Option<&str>) -> String {
     Value::Object(o).to_string()
 }
 
+fn kept(e: &std::io::Error) -> String {
+    format!("nothing was written, but this request_id could not be made free again ({e}): use a new one for the next try")
+}
+
 fn clear(f: &mut std::fs::File) -> std::io::Result<()> {
+    if txn::fault::hit("request_clear") {
+        return Err(std::io::Error::other("fault: request_clear"));
+    }
     f.set_len(0)?;
     f.rewind()
 }

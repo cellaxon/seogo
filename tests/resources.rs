@@ -798,6 +798,21 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     let kept = detail("kept out of git").unwrap();
     assert!(kept.contains("Add to .seogo/setup.toml: ") && kept.contains("local_only = false"), "{kept}");
 
+    // only the registry is read for that: a folder that does not load is no matter,
+    // and a registry that cannot be read does not pass for one without files
+    let broken = ["people/0001-ada/PROFILE.md", REGISTRY].map(|f| (f, fx.read(f)));
+    std::fs::write(fx.root().join("people/0001-ada/PROFILE.md"), b"\xff\xfe").unwrap();
+    let other = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    assert!(other.snapshot().is_err());
+    let v = seogo::summary::collect(&other, period).unwrap();
+    let unknown = |v: &Value| v["unknown"].as_array().unwrap().iter().any(|u| u["what"] == "uncommitted");
+    assert!(v["skipped"][0]["now"] == true && !unknown(&v), "{v}");
+    std::fs::write(fx.root().join(REGISTRY), b"\xff\xfe").unwrap();
+    let v = seogo::summary::collect(&other, period).unwrap();
+    assert!(unknown(&v), "{v}");
+    assert!(write::commit(&other, true).is_err());
+    broken.iter().for_each(|(f, text)| fx.write(f, text));
+
     // the rule is written, but git does not have it: no second one is wanted
     for rule in ["path = \"people/0001-ada/extra/**\"", "kind = \"extra\""] {
         fx.write(".seogo/setup.toml", &format!("[[resources.tracking]]\n{rule}\nstore = \"exclude\"\n"));
@@ -955,6 +970,82 @@ fn a_registered_file_that_belongs_in_git_is_committed() {
     assert!(write::commit(&fx.ws, false).unwrap().get("registered").is_none());
     fx.write("seogo.toml", &settings);
     assert_eq!(write::commit(&fx.ws, false).unwrap()["registered"]["files"], 1);
+}
+
+/// `seogo doctor --fix` commits what it showed. Pictures that were only registered
+/// are for the next `seogo commit`: a person who said yes did not see them.
+#[test]
+fn a_fix_commits_only_the_files_it_showed() {
+    let fx = photos_in_git();
+    for n in ["a", "b", "c"] {
+        fx.write(&format!("media/ada/{n}.png"), n);
+        photo(&fx, "0001", &format!("media/ada/{n}.png"), json!({})).unwrap();
+    }
+    let log = ".seogo/local/audit.jsonl";
+    let (today, before) = (seogo::util::now_rfc3339(), seogo::util::rfc3339_days_ago(4));
+    fx.write(log, &fx.read(log).replace(&format!("\"time\":\"{}", &today[..10]), &format!("\"time\":\"{}", &before[..10])));
+    let plan = seogo::mend::plan(&fx.ws).unwrap();
+    let shown = plan["fixes"].as_array().unwrap().iter().find(|f| f["code"] == "uncommitted").unwrap_or_else(|| panic!("{plan}")).clone();
+    let head = git(&fx, &["rev-parse", "HEAD"]).trim().to_string();
+    let v = seogo::mend::apply(&fx.ws, plan["plan"].as_str().unwrap()).unwrap();
+    assert_eq!(v["ok"], true, "{v}");
+    let done = git(&fx, &["log", "--name-only", "--format=", &format!("{head}..HEAD")]);
+    let mut done: Vec<&str> = done.lines().filter(|l| !l.is_empty() && !l.starts_with(".git")).collect();
+    done.sort();
+    assert_eq!((json!(done), &shown["count"]), (shown["names"].clone(), &json!(done.len())), "{plan}");
+    assert_eq!(done, [REGISTRY]);
+    let c = write::commit(&fx.ws, false).unwrap();
+    assert!(c["registered"]["files"] == 3 && in_head(&fx, "media/ada/c.png"), "{c}");
+}
+
+/// With a broken list seogo does not know which files stay out of git: it
+/// commits nothing. A folder that never had a list is not held up.
+#[test]
+fn a_broken_or_lost_list_of_files_stops_the_commit() {
+    let fx = in_git();
+    let commit = |dry: bool| write::commit(&fx.ws, dry).unwrap();
+    fx.write("inbox/x.png", "x");
+    fx.write("people/0002-bo/NOTES.md", "n");
+    // nothing was ever registered here, and there is no list
+    git(&fx, &["rm", "-q", "--ignore-unmatch", REGISTRY]);
+    git(&fx, &["commit", "-q", "--allow-empty", "-m", "no list"]);
+    assert_eq!(commit(false)["ok"], true);
+    extra(&fx, "inbox/x.png");
+    let list = fx.read(REGISTRY);
+    let store = git(&fx, &["status", "--porcelain", "-uall"]).lines().find(|l| l.ends_with("x.png")).unwrap()[3..].to_string();
+    let stops = |what: &str| {
+        for dry in [true, false] {
+            let c = commit(dry);
+            assert!(c["ok"] == false && c["error"].as_str().unwrap().contains(what), "{what}: {c}");
+        }
+        assert!(!in_head(&fx, &store), "{what}");
+    };
+    for (text, what) in [
+        (list[..list.len() - 20].to_string(), "cannot be used"),
+        (format!("<<<<<<< HEAD\n{list}=======\n"), "cannot be used"),
+        (list.replace("\"register\"", "\"update\""), "unknown resource"),
+    ] {
+        fx.write(REGISTRY, &text);
+        stops(what);
+    }
+    // gone, and git never had it: seogo wrote it
+    std::fs::remove_file(fx.root().join(REGISTRY)).unwrap();
+    stops("is gone");
+    // a line that a merge left twice says nothing else
+    fx.write(REGISTRY, &format!("{list}{list}"));
+    assert_eq!(commit(true)["ok"], true);
+    fx.write(REGISTRY, &list);
+    let c = commit(false);
+    assert!(c["ok"] == true && in_head(&fx, REGISTRY) && !in_head(&fx, &store), "{c}");
+    // git has it
+    std::fs::remove_file(fx.root().join(REGISTRY)).unwrap();
+    stops("is gone");
+    assert!(tools::check(&fx.ws).unwrap()["errors"].to_string().contains("was there and is gone"));
+    let plan = seogo::mend::plan(&fx.ws).unwrap();
+    assert!(plan["ok"] == true && !plan.to_string().contains("uncommitted"), "{plan}");
+    // no kind stays out of git: nothing can get in by mistake
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace(", local_only = true", ""));
+    assert_eq!(commit(false)["ok"], true);
 }
 
 /// Somebody takes a picture out of git: it is not put in again while that waits

@@ -256,9 +256,19 @@ fn the_fixture_check_still_passes() {
 #[test]
 fn a_missing_document_is_found_while_nobody_is_named() {
     let fx = fx(|c| c);
+    // one of the others: the room goes on, and says it where that person speaks
     fx.write("people/0002-bora/NOTES.md", "\n");
-    let fx = Fx { ws: Workspace::open(fx.root(), None).unwrap(), ..fx };
-    assert!(text(&fx, "room", &[], &[]).unwrap_err().contains("NOTES.md missing or empty"));
+    let fx = reopen(fx);
+    assert!(text(&fx, "room", &[], &[]).is_ok());
+    let t = text(&fx, "room", &["0002"], &[]).unwrap();
+    assert!(t.contains("(NOTES.md of this person is missing or empty)") && t.contains("Voice: short and direct."), "{t}");
+    let v = tools::check(&fx.ws).unwrap();
+    let said: Vec<&str> = v["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).filter(|w| w.starts_with("NOTES.md is missing")).collect();
+    assert!(v["ok"] == true && said.len() == 1, "{v}");
+    // the first says who that is
+    fx.write("people/0002-bora/PROFILE.md", "\n");
+    let fx = reopen(fx);
+    assert!(text(&fx, "room", &[], &[]).unwrap_err().contains("PROFILE.md missing or empty"));
     assert_eq!(tools::check(&fx.ws).unwrap()["ok"], false);
 }
 
@@ -271,14 +281,14 @@ fn a_document_that_a_call_does_not_need_does_not_stop_it() {
     let _ = std::fs::remove_file(fx.root().join("people/0002-bora/MEMORY.md"));
     let fx = reopen(fx);
     has(text(&fx, "room", &["0001"], &["MEMORY.md"]), "Only Ada has this.");
-    assert!(text(&fx, "room", &["0002"], &["MEMORY.md"]).unwrap_err().contains("MEMORY.md missing or empty"));
+    has(text(&fx, "room", &["0002"], &["MEMORY.md"]), "(MEMORY.md of this person is missing or empty)");
     // without a name it is not included, and the card says so
     has(text(&fx, "room", &[], &["MEMORY.md"]), "Not included, because nobody is named in ids: MEMORY.md.");
-    fx.write("people/0002-bora/NOTES.md", "\n");
+    fx.write("people/0002-bora/PROFILE.md", "\n");
     let fx = reopen(fx);
     has(text(&fx, "room", &["0001"], &[]), "Voice: short and direct.");
     has(text(&fx, "lounge", &[], &[]), "# Room card");
-    assert!(text(&fx, "lounge", &["0002"], &[]).unwrap_err().contains("NOTES.md missing or empty"));
+    assert!(text(&fx, "room", &["0002"], &[]).unwrap_err().contains("PROFILE.md missing or empty"));
 }
 
 #[test]

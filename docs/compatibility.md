@@ -55,6 +55,8 @@ on one clone, or a PC that upgrades before the others.
   refuses to run.
 - **Which PCs are older?** `seogo doctor` lists the `other PCs` with their versions, those that sent something with
   0.5.0 or newer ([config.md](config.md#other-pcs)). The list is not complete: ask about the others.
+- **A person without a document that `require_docs` asks for** stops a room up to 0.4.0. From 0.5.0 on only the first of `docs` does, so the same
+  folder may prepare a room on one PC and refuse it on an older one, and `seogo check` there reports an error.
 - **Per-PC settings and state** (`[idle]` in the local config, the call log,
   `.seogo/local/`) never reach the other PCs.
 
