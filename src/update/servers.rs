@@ -738,7 +738,53 @@ mod test {
     }
 
     pub fn pid(dir: &Path, s: &Server) -> Option<u32> {
-        std::fs::read_to_string(dir.join(format!("{}.pid", s.name))).ok()?.trim().parse().ok()
+        let file = dir.join(format!("{}.pid", s.name));
+        let pid = std::fs::read_to_string(&file).ok()?.trim().parse().ok()?;
+        #[cfg(windows)]
+        if began_after(pid, std::fs::metadata(&file).ok()?.modified().ok()?) {
+            return None;
+        }
+        Some(pid)
+    }
+
+    /// Whether the process with this number is a later one: Windows soon gives the
+    /// number of one that ended to another, here often a server of another test.
+    #[cfg(windows)]
+    fn began_after(pid: u32, noted: std::time::SystemTime) -> bool {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows_sys::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // from 1601 to 1970, in units of 100 ns
+        const EPOCH: u64 = 116_444_736_000_000_000;
+        let none = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+        let (mut began, mut ended, mut kernel, mut user) = (none, none, none, none);
+        // SAFETY: plain Win32 calls that fill these four; the handle is checked and closed
+        let known = unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            !h.is_null() && {
+                let ok = GetProcessTimes(h, &mut began, &mut ended, &mut kernel, &mut user) != 0;
+                CloseHandle(h);
+                ok
+            }
+        };
+        let began = u64::from(began.dwHighDateTime) << 32 | u64::from(began.dwLowDateTime);
+        let noted = noted.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() / 100) as u64);
+        known && began.saturating_sub(EPOCH) > noted + 10_000_000
+    }
+
+    /// The number of a process that ended belongs to another one by now.
+    #[cfg(all(test, windows))]
+    #[test]
+    fn a_number_that_another_process_has_is_not_the_server() {
+        let d = tempfile::tempdir().unwrap();
+        let text = |k: &str| k.to_string();
+        let s =
+            Server { name: text("one"), at: text(""), workspace: text(""), config: None, env: BTreeMap::new(), running: false, disabled: false, others: None };
+        let file = d.path().join("one.pid");
+        std::fs::write(&file, std::process::id().to_string()).unwrap();
+        assert_eq!(pid(d.path(), &s), Some(std::process::id()));
+        let f = std::fs::File::options().write(true).open(&file).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(86_400)).unwrap();
+        assert_eq!(pid(d.path(), &s), None);
     }
 
     pub fn servers(dir: &Path, bin: &Path) -> Vec<Server> {
