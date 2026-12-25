@@ -1250,18 +1250,19 @@ ignored yet; `seogo doctor` reports excluded files that are committed.
 ### `seogo doctor` in plain words, and what it can fix
 
 `seogo doctor` answers with JSON. `--format text` says the same in sentences, in the language of `--lang` or `SEOGO_LANG`: what can be fixed, what a person should
-look at, and how much is good. An item has a `code` that stays the same when its text changes.
+look at with the next step, and how much is good. An item has a `code` that stays the same when its text changes.
 
 `seogo doctor --fix` shows what it can do, asks, and does it. It never deletes, never pushes, and runs none of the commands in `setup.toml`. Doing it again changes
 nothing. In this order:
 
 | `code` | what it does |
 |---|---|
-| `uncommitted` | `seogo commit`, when something seogo changed has waited for a day or longer |
+| `uncommitted` | commits what seogo changed, when something of it has waited for a day or longer: the files it shows, and no others. Files that were only registered wait for the next `seogo commit` |
 | `git_files` | brings seogo's lines in `.gitignore` and `.gitattributes` up to date, and commits that |
 | `server_token`, `room_token` | makes a token that is missing on this PC; its value is not shown |
 | `pending_memory` | saves memory entries that wait on this PC |
-| `autostart` | the start of the server at login, as `seogo setup --apply` does; the commands are shown |
+| `autostart` | the start of the server at login, as `seogo setup --apply` does; the commands are shown. Also when it was set up once and somebody deleted it |
+| `server_off` | starts the server that is set up to start at login and does not run |
 
 For an agent: without a terminal `--fix` only shows, with a code. After the person agreed, `seogo doctor --fix --plan <code>` does exactly that; when something
 changed since, it does nothing and shows the new list.

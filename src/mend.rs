@@ -61,11 +61,27 @@ pub(crate) fn quick(ws: &Workspace, cfg: &Config, setup: Option<&Setup>) -> Vec<
     if let Some(s) = setup {
         // what is in the way, if anything, is said by its own doctor item
         let steps = setup::autostart_steps(ws, cfg, s, false).unwrap_or_default();
-        if steps.iter().any(|a| a["step"] == "autostart" && a["status"] == "would") {
-            out.push(json!({"code": "autostart", "count": 1, "steps": steps}));
+        let would = |step: &str| steps.iter().any(|a| a["step"] == step && a["status"] == "would");
+        // (the first of them starts the server too)
+        if let Some(code) = [("autostart", "autostart"), ("server", "server_off")].iter().find(|(step, _)| would(step)).map(|(_, code)| code) {
+            out.push(json!({"code": code, "count": 1, "steps": steps}));
         }
     }
     out
+}
+
+/// How many of [`fixes`] are not among those of [`quick`], for the summary. `late`:
+/// something waits for a commit since a day. `asked`: the git files that need
+/// seogo's lines, when a server said so already; else they are looked at here,
+/// unless that is to list every file of the folder.
+pub(crate) fn by_git(ws: &Workspace, cfg: &Config, setup: Option<&Setup>, late: bool, asked: Option<&Vec<Value>>) -> usize {
+    let commit = late && commit(ws, cfg).is_ok_and(|c| c.is_some());
+    let files = match (setup, asked) {
+        (None, _) => false,
+        (_, Some(files)) => !files.is_empty(),
+        (Some(s), None) => !setup::lists_files(s) && git_files(ws).is_ok_and(|f| f.is_some()),
+    };
+    usize::from(commit) + usize::from(files)
 }
 
 /// The tokens that this PC should have and does not. Never their values.
@@ -186,7 +202,7 @@ fn carry_out(ws: &Workspace, cfg: &Config, setup: Option<&Setup>, fix: &Value) -
                 None => Ok(()),
             }
         }
-        "autostart" => {
+        "autostart" | "server_off" => {
             let done = setup::autostart_steps(ws, cfg, setup.ok_or("no setup")?, true)?;
             let failed = done.iter().find(|a| a["status"] == "failed");
             failed.map_or(Ok(()), |a| Err(format!("{}: {}", value_str(&a["step"]), value_str(&a["detail"]))))
@@ -243,6 +259,13 @@ pub fn fix_text(v: &Value, lang: Option<&str>) -> String {
     out.join("\n") + "\n"
 }
 
+/// The room, the program or the file a doctor item is about, where several items
+/// have one code and so one sentence.
+fn which(i: &Value) -> Option<&str> {
+    let check = i["check"].as_str().filter(|c| i["code"] != code_of(c).as_str())?;
+    Some(["room ", "client ", "connect "].iter().find_map(|kind| check.strip_prefix(kind)).unwrap_or(check))
+}
+
 /// What doctor found ([`setup::doctor`]) as Markdown, in three parts: what `--fix`
 /// can do (`plan`), what a person looks at, and how much is good.
 pub fn text(doctor: &Value, plan: &Value, lang: Option<&str>) -> String {
@@ -264,13 +287,24 @@ pub fn text(doctor: &Value, plan: &Value, lang: Option<&str>) -> String {
     }
     if !person.is_empty() {
         out.push(format!("**{}**\n", say("person", person.len())));
+        let mut ask = false;
         for i in person {
-            // the detail names the files and the next step; without a sentence it is all there is
+            // the detail names the files; without a sentence it is all there is
             let detail = cited(&value_str(&i["detail"]));
-            out.push(match sentence_of(lang, &format!("check.{}", value_str(&i["code"]))) {
-                Some(s) => format!("- {s}\n  {detail}"),
+            let code = value_str(&i["code"]);
+            let next = sentence_of(lang, &format!("next.{code}"));
+            ask |= next.is_none();
+            out.push(match sentence_of(lang, &format!("check.{code}")) {
+                Some(s) => {
+                    let which = which(i).map(|w| format!(" ({})", cited(w))).unwrap_or_default();
+                    let next = next.map(|n| format!("  {n}\n")).unwrap_or_default();
+                    format!("- {s}{which}\n{next}  {detail}")
+                }
                 None => format!("- {}: {detail}", cited(&value_str(&i["check"]))),
             });
+        }
+        if ask {
+            out.push(format!("\n{}", say("ask_agent", 0)));
         }
         out.push(String::new());
     }
