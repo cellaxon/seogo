@@ -984,7 +984,24 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions)
         println!("  seogo setup --apply");
         return Ok(if r["ok"] == true { 0 } else { 1 });
     }
-    println!("\nDone. {}", seogo::connect::next(&ws));
+    // a PC without a service manager, or `autostart = false`: only the plan said so
+    use seogo::setup::ServerIs;
+    println!(
+        "\n{}",
+        match seogo::setup::server_is(&ws)? {
+            ServerIs::On => format!("Done. {}", seogo::connect::next(&ws)),
+            ServerIs::Reading => {
+                format!(
+                    "The server still reads the folder and does not answer yet: `seogo status` in the folder says when it does. {}",
+                    seogo::connect::next(&ws)
+                )
+            }
+            ServerIs::Off => format!(
+                "One thing is left: the server does not run. In another window run `seogo serve --http` in the folder, and leave it open. {}",
+                seogo::connect::next(&ws)
+            ),
+        }
+    );
     if let Some(c) = go_there {
         println!("The commands of seogo work in the folder: {c}");
     }

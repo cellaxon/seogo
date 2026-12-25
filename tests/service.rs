@@ -288,6 +288,8 @@ fn the_server_of_another_folder_is_not_ones_own() {
         assert!(std::time::Instant::now() < until, "the server of the first folder answers");
         std::thread::sleep(Duration::from_millis(100));
     }
+    use seogo::setup::{ServerIs, server_is};
+    assert_eq!((server_is(&wa).unwrap(), server_is(&wb).unwrap()), (ServerIs::On, ServerIs::Off));
     let e = start(&wb).unwrap_err();
     assert!(e.contains(&port.to_string()) && e.contains(&seogo::util::display_path(a.root())), "{e}");
     let v = seogo::setup::setup(&wb, false).unwrap();

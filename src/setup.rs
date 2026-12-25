@@ -1100,6 +1100,31 @@ fn answers(ws: &Workspace, cfg: &Config) -> Option<String> {
     health(ws, cfg).map(|_| format!("answers on port {}", cfg.server.port))
 }
 
+/// Whether agents can reach the workspace now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ServerIs {
+    On,
+    /// One runs or starts, and does not answer yet.
+    Reading,
+    Off,
+}
+
+pub fn server_is(ws: &Workspace) -> Result<ServerIs, String> {
+    use crate::server::Running;
+    let mut cfg = (*ws.config()?).clone();
+    let runs = crate::server::running(ws);
+    if let Running::Port(p) = runs {
+        cfg.server.port = p;
+    }
+    Ok(if answers(ws, &cfg).is_some() {
+        ServerIs::On
+    } else if !matches!(runs, Running::No) || crate::service::seen(&ws.root).is_some_and(|s| s.reading()) {
+        ServerIs::Reading
+    } else {
+        ServerIs::Off
+    })
+}
+
 /// The version of the server of this workspace that answers.
 pub(crate) fn server_version(ws: &Workspace, cfg: &Config) -> Option<String> {
     health(ws, cfg)?["version"].as_str().map(String::from)

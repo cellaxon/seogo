@@ -813,3 +813,64 @@ fn init_at_a_terminal_asks_before_it_changes_the_pc() {
     assert!(out.contains("Nothing was done on this PC") && out.contains("seogo setup --apply"), "{out}");
     assert!(d.path().join("my-team/seogo.toml").is_file() && !d.path().join("pc/workspaces").exists());
 }
+
+/// "Done." is said only when the server answers. This PC (a container, or a user
+/// without systemd) has nothing that starts it, or the folder does not want that.
+#[cfg(target_os = "linux")]
+#[test]
+fn init_says_when_the_server_does_not_run() {
+    use std::io::Write;
+    let d = tempfile::tempdir().unwrap();
+    let ws = d.path().join("ws");
+    std::fs::create_dir(&ws).unwrap();
+    let port = seogo::service::free_port(41000);
+    init_with_options(&ws, &server::InitOptions { port: Some(port.to_string()), ..starter("en") }, "").unwrap();
+    let set = std::fs::read_to_string(ws.join(".seogo/setup.toml")).unwrap();
+    assert!(set.contains("autostart = true"), "{set}");
+    std::fs::write(ws.join(".seogo/setup.toml"), set.replace("autostart = true", "autostart = false")).unwrap();
+    let init = || {
+        let line = format!("{} init ws", env!("CARGO_BIN_EXE_seogo"));
+        let mut c = command(d.path(), "script");
+        c.args(["-qec", &line, "/dev/null"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+        let mut p = c.spawn().expect("script (util-linux) gives the command a terminal");
+        // n: no agent program, and yes to the plan
+        p.stdin.take().unwrap().write_all("y\n".repeat(10).as_bytes()).unwrap();
+        let o = p.wait_with_output().unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    // the first time it does the plan, the second time nothing is left to do
+    for _ in 0..2 {
+        let (ok, out) = init();
+        assert!(ok && !out.contains("Done.") && out.contains("the server does not run") && out.contains("seogo serve --http"), "{out}");
+    }
+    let mut s = command(d.path(), env!("CARGO_BIN_EXE_seogo"));
+    let mut s = s.args(["--workspace", "ws", "serve", "--http"]).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while seogo(d.path(), "ws", &["status"]).0 != 0 {
+        assert!(std::time::Instant::now() < until && s.try_wait().unwrap().is_none(), "the server answers");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let (ok, out) = init();
+    let _ = s.kill();
+    let _ = s.wait();
+    assert!(ok && out.contains("Done."), "{out}");
+}
+
+/// What `init` looks at in the end: a server that reads is not one that answers.
+#[test]
+fn a_server_that_reads_does_not_answer_yet() {
+    use seogo::setup::{ServerIs, server_is};
+    let fx = common::fixture();
+    assert_eq!(server_is(&fx.ws).unwrap(), ServerIs::Off);
+    let state = common::isolate_state().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let file = |ext: &str| state.join(format!("{}.{ext}", server::instance_key(fx.root())));
+    std::fs::write(file("start.json"), "{\"state\": \"reading\", \"pid\": 1}").unwrap();
+    let held = seogo::txn::lock_file(&file("start.lock"), std::time::Duration::from_secs(5)).unwrap();
+    assert_eq!(server_is(&fx.ws).unwrap(), ServerIs::Reading);
+    drop(held);
+    assert_eq!(server_is(&fx.ws).unwrap(), ServerIs::Off);
+    let _held = seogo::txn::lock_file(&file("lock"), std::time::Duration::from_secs(5)).unwrap();
+    std::fs::write(file("json"), "{\"port\": 1}").unwrap();
+    assert_eq!(server_is(&fx.ws).unwrap(), ServerIs::Reading, "it has the port, and does not answer");
+}
