@@ -795,3 +795,33 @@ fn a_server_does_not_wait_for_a_sync_that_runs() {
     ok(&fx, "memory_list", json!({"id": OWNER}));
     assert!(!kept.exists());
 }
+
+/// An owner that is private no longer: its folder still keeps new entries out of git,
+/// and that is said.
+#[test]
+fn an_owner_that_is_public_again_is_named_while_its_folder_is_closed() {
+    let fx = world(Markdown);
+    add(&fx, OWNER, "Likes tea.");
+    let warned = |fx: &common::Fx| cli(fx, &["check"])["warnings"].to_string().contains("keeps memory out of git, but its owner is not private");
+    assert!(!warned(&fx));
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen(", memory = \"private\"", "", 1));
+    assert!(warned(&fx));
+    std::fs::remove_file(fx.root().join("memories").join(OWNER).join(".gitignore")).unwrap();
+    assert!(!warned(&fx));
+}
+
+/// A PC that got the folder by git has no private memory: doctor says how to bring it.
+#[test]
+fn doctor_on_another_pc_says_how_private_memory_gets_there() {
+    let fx = world(Markdown);
+    let says = |fx: &common::Fx| {
+        let (_, v, _) = run(fx, &["doctor"], "");
+        let items = v["items"].as_array().or(v["checks"].as_array()).unwrap_or_else(|| panic!("{v}")).clone();
+        items.iter().any(|i| i.to_string().contains("git does not bring it"))
+    };
+    assert!(!says(&fx), "there is no other PC");
+    fx.write(".seogo/pcs/0a1b2c3d.toml", "format = \"seogo-pc/1\"\nseogo = \"0.5.0\"\nsince = \"2026-01-05\"\n");
+    assert!(says(&fx));
+    add(&fx, OWNER, "Likes tea.");
+    assert!(!says(&fx));
+}

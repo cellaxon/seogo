@@ -325,7 +325,44 @@ pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> (Vec<String>, Vec<String
         }
         warnings.extend(open_places(&ws.root, cfg));
     }
+    warnings.extend(still_closed(&ws.root, cfg));
     (errors, warnings)
+}
+
+/// A warning for owners that are not private any more, whose folder still has the
+/// rule that keeps it out of git: their entries look as if they had a copy there.
+fn still_closed(root: &Path, cfg: &Config) -> Option<String> {
+    let base = base(cfg)?;
+    let private = owners(cfg);
+    let closed = |d: &Path| std::fs::read_to_string(d.join(".gitignore")).is_ok_and(|t| t.lines().any(|l| l.trim_end() == "*"));
+    let folders = std::fs::read_dir(root.join(&base)).ok()?.flatten().filter(|e| closed(&e.path()));
+    let mut names: Vec<String> = folders.filter_map(|e| e.file_name().into_string().ok()).filter(|n| !n.starts_with('.') && !is_owner(&private, n)).collect();
+    names.sort();
+    let files: Vec<String> = names.iter().map(|n| format!("{base}/{n}/.gitignore")).collect();
+    (!files.is_empty()).then(|| {
+        format!(
+            "{} keeps memory out of git, but its owner is not private (any more), so other PCs and git do not get these entries. To have them in git, delete the file; to keep them here, say memory = \"private\" in the record of the owner",
+            some(&files)
+        )
+    })
+}
+
+/// For doctor: other PCs share this folder, and here is no private memory. git does
+/// not bring it.
+pub(crate) fn not_here(ws: &Workspace, cfg: &Config) -> Option<String> {
+    let private = owners(cfg);
+    let own = crate::pcs::own(&ws.root);
+    if private.is_empty() || !crate::pcs::all(&ws.root).iter().any(|p| Some(&p.id) != own.as_ref()) {
+        return None;
+    }
+    let items = ws.memory().ok()??.backend.all().ok()?;
+    if items.iter().any(|m| is_owner(&private, &m.owner)) {
+        return None;
+    }
+    let store = cfg.memory.as_ref().map(|m| format!("{}:{}", m.backend, m.path))?;
+    Some(format!(
+        "there is none on this PC, and git does not bring it. If another PC has some: run `seogo export --private-only --to markdown:<folder>` there, carry the folder here, and run `seogo migrate --from markdown:<folder> --to {store} --merge`"
+    ))
 }
 
 /// A warning for folders with private memory that no rule excludes.
