@@ -2730,6 +2730,41 @@ fn the_value_of_a_pc_may_be_lost() {
     assert_ne!(next(8).0, fourth);
 }
 
+/// Two config folders used in turn (one only in a terminal, say) are two PCs, and not
+/// a new one each time. Each keeps its name.
+#[test]
+fn config_folders_used_in_turn_keep_their_numbers() {
+    let (fx, _b, t) = two_pcs();
+    let (a, c) = (t.path().join("a"), t.path().join("c"));
+    let next = |pc: &Path, n: usize| {
+        remember(&fx.ws, "0001", &format!("Fact {n}."));
+        let r = sync_on(pc, fx.root(), true);
+        assert!(r["ok"] == true && r["push"]["pushed"] == true, "{r}");
+        number(fx.root())
+    };
+    let first = next(&a, 1);
+    let mut note: Value = serde_json::from_str(&fx.read(".seogo/local/pc.json")).unwrap();
+    note["name"] = json!("study");
+    fx.write(".seogo/local/pc.json", &note.to_string());
+    let second = next(&c, 2);
+    assert_ne!(first, second);
+    for n in [3, 5] {
+        assert_eq!((next(&a, n), next(&c, n + 1)), (first.clone(), second.clone()));
+    }
+    assert_eq!(pcs(fx.root()).len(), 2);
+    assert!(fx.read(&format!(".seogo/pcs/{first}.toml")).contains("study"));
+    assert!(!fx.read(&format!(".seogo/pcs/{second}.toml")).contains("study"));
+    // a copy of the folder gets a number of its own, whichever of the two comes first
+    let copy = t.path().join("copy");
+    common::copy_dir(fx.root(), &copy);
+    for pc in [&c, &a] {
+        remember(&Workspace::open(&copy, None).unwrap(), "0001", &format!("Fact in the copy, {}.", pc.display()));
+        let r = sync_on(pc, &copy, true);
+        assert!(r["ok"] == true && ![&first, &second].contains(&&number(&copy)), "{r}");
+    }
+    assert_eq!(pcs(&copy).len(), 4);
+}
+
 /// Two PCs committed their notes under one number (a version before 0.5.0 was
 /// released did that). A person settles that one conflict; after it each has its own.
 #[test]
