@@ -611,6 +611,11 @@ chooses what such an adapter writes or where: the choice is kept per PC in the c
   two differ, `resource_register` and `seogo check` say so and `seogo commit` leaves the new file out. Nothing
   changes git's index for it. A registered file that belongs in git and that seogo did not write is in no audit entry:
   `seogo commit` finds it by the registry, and takes it only while its hash is the registered one.
+- A photo that is [kept](config.md#keeping-a-photo) is read and converted before the write and without a lock, in a process of its own
+  (the hidden command `convert-picture`) with a time limit, one at a time: a picture made to break a decoder breaks nothing else. JPEG and PNG
+  are decoded in Rust, strictly; libwebp only gets the pixels. The webp is decoded again and compared before it counts. It lies in
+  `.seogo/local/incoming/` until the write renames it into its place, in the same transaction as the line of the registry; what a stopped
+  seogo leaves there goes an hour later.
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 
@@ -764,7 +769,7 @@ or writes the connection's room may not do, are not listed.
 | `workspace_keeper` | `id` | another keeper (`[persona] keeper`) | yes |
 | `node_suspend` | `id, type?, reason?` | dormant | yes |
 | `node_resume` | `id, type?, reason?` | active again | yes |
-| `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), fields?` | metadata; for many files how many, how many are left and what was skipped | yes |
+| `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), checked?, fields?, name?, pictures? (up to 20)` | metadata; for many files how many, how many are left and what was skipped | yes |
 | `resource_update` | `id or ids, text? (description), add?, checked?, expect_sha?, fields?, status? ("active"), replace_with?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
 | `resource_list` | `id? (owner), kind? (or a catalog), where?, text?, describe? (with kind), history?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC, which pictures to look at first | |

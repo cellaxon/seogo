@@ -872,8 +872,8 @@ programs running as the same OS user.
 | `registry` | string | required | Append-only registry (JSONL), workspace-relative. |
 | `kinds` | array of tables | `[]` | Resource kinds (below). |
 | `node_type` | string | `"resource"` | Type name of resource nodes. |
-| `import_roots` | array of strings | `[]` | Folders outside the workspace that `copy` resources may read from (variables expanded). Empty: sources must be inside the workspace. A source must not be a symlink itself and must resolve to a file inside the workspace or one of these folders; relative sources may not pass through any symlink. Files in protected paths (`.git`, `.seogo`, the config file, `[write] protected`) are never copied. |
-| `max_bytes` | integer | `104857600` (100 MiB) | Largest file a `copy` resource may import. |
+| `import_roots` | array of strings | `[]` | Folders outside the workspace that a `source` may lie in, e.g. where a chat program puts pictures (variables expanded). Empty: sources must be inside the workspace. A source must not be a symlink itself and must resolve to a file inside the workspace or one of these folders; relative sources may not pass through any symlink. Files in protected paths (`.git`, `.seogo`, the config file, `[write] protected`) are never copied. |
+| `max_bytes` | integer | `104857600` (100 MiB) | Largest file that is registered or copied. |
 | `catalogs` | array of tables | `[]` | Lists of files that something else keeps, see below. |
 
 `[[resources.catalogs]]`: a JSON file that lists files, e.g. an index of photos a script writes. `resource_list`
@@ -915,7 +915,7 @@ names = { scene = "scenes" }
 |---|---|---|---|
 | `name` | string | required | Kind name. |
 | `mode` | string | `"link"` | `link` (register an existing workspace file) or `copy` (copy into `store`). |
-| `store` | string | none | Destination template for copies, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields). |
+| `store` | string | none | Where new files go, e.g. `"{_path}/files/{file}"` (`{file}` and owner fields): the copies of `copy`, and of `link` the photos that are [kept](#keeping-a-photo). |
 | `owner_types` | array of strings | `[]` | Node types that may own this kind. |
 | `local_only` | bool | none | `true`: these files stay out of git; `false`: they belong in it. When git does something else, the answer of `resource_register` (`git`) and `seogo check` say so, and `seogo commit` leaves out a `true` file that git does not have yet. Of a kind with `false` it also takes the files that are only registered (`mode = "link"`), and nothing that lies next to them; see below. Without it nothing is looked at. It makes no rule: see below. |
 | `single` | bool | `false` | An owner has one of these at a time, e.g. a portrait. A new one archives the one before in the same write; its file stays, and `resource_update` with `status = "active"` brings it back. A copied file gets the beginning of its hash into its name (`face-1f3a9c02.png`), so two PCs that each choose a `face.png` have two files; `store` needs `{file}`. |
@@ -956,6 +956,31 @@ lists, with their owners and those of their values that the kind has in `fields`
 registers up to 500 files in one write and, when a server does it, reads for at most 20 seconds; `left` says how many remain, and the same call again goes
 on with them. Left out, with the reason and their number in `skipped`: files that are registered or were archived, a second
 file with the same content, links, hidden files and protected paths. `dry_run` shows all this first.
+
+<a id="keeping-a-photo"></a>**Keeping a photo.** For a kind with `mode = "link"` and a `store`, `resource_register` also takes a picture that is somewhere else:
+
+```json
+{"id": "0001", "kind": "photo", "source": "inbox/IMG_1.jpg", "text": "Ada at a table by the window", "checked": true, "fields": {"scene": "cafe"}}
+```
+
+One call makes a smaller copy, puts it in its folder as `<date>-<name>-<hash>.webp` (`name`, or that of the original), registers it and writes down what it shows. The original is
+neither moved nor changed. A `store` with a field that the owner does not have is refused: it would be one folder for everybody. Up to 20 pictures go into `pictures`, each with `source` and, if they differ, `id`,
+`fields`, `text`, `checked` and `name`; one that fails does not stop the others. A server begins no new one after 20 seconds; the same call again goes on with those that say `left`.
+
+| the file | what is kept |
+|---|---|
+| JPEG, PNG | A webp (quality 88) of the same size, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, the file as it is. |
+| webp, GIF, HEIC, AVIF, a PNG that moves, a CMYK JPEG | The file as it is, with all that is in it (`metadata: "kept"`). |
+| cut off or damaged, no picture, a side over 16,383 or more than 100 million pixels | Nothing. |
+
+- **Where it was taken.** Unless the kind has `local_only = true`, others may see the file in git. So a file that says where it was taken, or where that cannot be read (HEIC, AVIF), is refused when it
+  cannot be converted. With `local_only = true` it is kept as it is.
+- **Git.** With `local_only = true` nothing is written while git would take the file; the answer has the rule for `.seogo/setup.toml`.
+- **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`). To know it again the registry has
+  the hash of the original (`_from`). A copy that another program made earlier is another file, so its original is not known.
+- A picture from outside the workspace has to lie in one of the `import_roots`.
+
+A script that has to know of new photos is a hook of this PC: [`on_change`](#local-config) gets their number, kind and path under `resources`.
 
 **In git or not.** A few portraits and references are small and belong in git (`local_only = false`). Thousands of photos do not
 (`local_only = true`): git keeps every version for ever, and every clone gets them all. What keeps them out is a rule for their folder in
@@ -1334,7 +1359,7 @@ empty config; an invalid one is a `check` error.
 | key | type | default | meaning |
 |---|---|---|---|
 | `on_commit` | array of strings | `[]` | After a scheduled commit; the result JSON is in `SEOGO_COMMIT_RESULT`. |
-| `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. Also for writes that `seogo call` and `seogo memory add` hand to the server; without a server, or with `--direct`, they run no hooks. |
+| `on_change` | array of strings | `[]` | After every successful write tool; a summary JSON is in `SEOGO_CHANGE`. After `resource_register` it has `resources`: `id`, `kind` and `path` of each new file, but not those of a whole folder. Also for writes that `seogo call` and `seogo memory add` hand to the server; without a server, or with `--direct`, they run no hooks. |
 | `on_conflict` | array of strings | `[]` | When an [answered write](write-guarantees.md#writes-that-are-answered-first) was kept aside because someone else changed the same lines; a summary JSON (`op`, `tool`, `room`, `actor`, `at`, `files`) is in `SEOGO_CONFLICT`. An older seogo refuses a local config that has it. |
 
 `[mirror]`:

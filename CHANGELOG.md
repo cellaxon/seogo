@@ -19,6 +19,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
   says so, and the next one puts it right.
 - `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
+- A big file is read before the write when it is registered by its path, so it no longer fails after five seconds while others write.
 - An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
 - The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
 
@@ -37,6 +38,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   photos that git does not have by themselves. [config.md](docs/config.md#changing-a-name).
 - **Open chats hear of a changed name.** `next` in the answer of `node_rename` is a command that tells the open chats of its rooms to prepare the room again; the yes to the new name counts
   for that too. `seogo summary` names what is left, also on the other PCs. [config.md](docs/config.md#changing-a-name).
+- **"Keep this photo" in one call.** `resource_register` with `source` makes a smaller copy (webp) of a photo, also of one from the chat, gives it a name and a folder, registers it and writes down
+  what it shows. The place where it was taken and the camera are left out, a damaged picture is refused, and the same photo is not kept twice. The original stays where it is. Up to 20 at once
+  (`pictures`). It needs a `store` in the kind. [config.md](docs/config.md#keeping-a-photo).
+- The hook `on_change` gets the number, kind and path of newly registered files.
 - **People are found by a former name**, with a note who it is now. A message that calls somebody by the old name reaches them.
 - **Several people answer one message.** "Sora, Ben, Seorangi. What do you think?" calls all three; before, the last name was missed. In a new
   folder a question to everyone ("What does everyone think?") brings everyone in the room, and three people in a room of more than five. Rooms you have stay as they are; one line in the

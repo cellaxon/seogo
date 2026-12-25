@@ -40,12 +40,16 @@ const NAMED: usize = 5;
 
 /// What `workspace_types` says of a kind with settings an agent has to know.
 pub(crate) fn about(k: &ResourceKind) -> Option<Value> {
-    if !k.single && k.fields.is_empty() && k.owner_fields.is_empty() {
+    let keeps = crate::keep::takes(k);
+    if !k.single && k.fields.is_empty() && k.owner_fields.is_empty() && !keeps {
         return None;
     }
     let mut v = json!({"name": k.name, "mode": k.mode, "single": k.single, "fields": k.fields});
     if let Some(what) = &k.used_for {
         v["use"] = json!(what);
+    }
+    if keeps {
+        v["keeps"] = json!("resource_register with source keeps a smaller copy of a new picture in its place");
     }
     v["where"] = json!(catalog::of_kind(k).open());
     Some(v)
@@ -118,6 +122,12 @@ pub(crate) fn same_content<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &
     same().find(|n| n.get_str("status") == "active").or_else(|| same().next()).filter(|_| kind.single)
 }
 
+/// What the registry notes of a file under `key`, when that is of the file as it is
+/// registered now (`of`): seogo before 0.5.0 changes the file and leaves the note.
+pub(crate) fn of_now<'n>(n: &'n Node, key: &str) -> Option<&'n Map<String, Value>> {
+    n.fields.get(key)?.as_object().filter(|o| o.get("of").is_some_and(|of| util::value_str(of) == n.get_str("sha256")))
+}
+
 /// A file as the registry describes it.
 pub(crate) struct File<'a> {
     pub rel: &'a str,
@@ -131,7 +141,7 @@ pub(crate) fn register_event(
     owner: &Node,
     file: &File,
     description: &str,
-    (fields, checked): (&Map<String, Value>, Option<&Value>),
+    (fields, more): (&Map<String, Value>, &[(&str, &Value)]),
     id: &str,
     (date, recorded): (&str, &str),
 ) -> String {
@@ -139,8 +149,8 @@ pub(crate) fn register_event(
     for (k, v) in fields {
         ev[k] = v.clone();
     }
-    if let Some(c) = checked {
-        ev[pictures::CHECKED] = c.clone();
+    for (k, v) in more {
+        ev[k] = (*v).clone();
     }
     write::event_line(ev.as_object().unwrap())
 }
@@ -502,7 +512,7 @@ pub(crate) fn read(p: &Path, max: u64) -> Result<(String, u64, SystemTime), Stri
     Ok((hash, n, changed))
 }
 
-const CHANGED: &str = "changed while it was read; call again";
+pub(crate) const CHANGED: &str = "changed while it was read; call again";
 
 /// Size and time of a regular file.
 fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
@@ -514,7 +524,7 @@ fn stamp(p: &Path) -> Result<(u64, SystemTime), String> {
 }
 
 /// Why this file may not be registered, or where it is.
-fn allowed(ws: &Workspace, waiting: &crate::waiting::Waiting, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
+pub(crate) fn allowed(ws: &Workspace, waiting: &crate::waiting::Waiting, rel: &str, protected: &[String]) -> Result<PathBuf, Cow<'static, str>> {
     if txn::protected(rel, protected).is_some() {
         return Err("in a protected path".into());
     }
@@ -641,8 +651,9 @@ fn write_many(ws: &Workspace, m: &Many, files: &[Read], left: usize, mut skipped
         let file = File { rel, hash: &r.hash, bytes: r.bytes };
         let about = r.file.about.as_ref();
         let checked = about.and_then(|a| a.checked(&r.hash, r.bytes));
+        let more: Vec<(&str, &Value)> = checked.iter().map(|c| (pictures::CHECKED, c)).collect();
         let description = about.map_or(m.description, |a| &a.description);
-        let line = |id: &str, recorded: &str| register_event(kind, owner, &file, description, (&r.file.fields, checked.as_ref()), id, (&date, recorded));
+        let line = |id: &str, recorded: &str| register_event(kind, owner, &file, description, (&r.file.fields, &more), id, (&date, recorded));
         let id = format!("r-{}", util::ulid());
         lines.push(line(&id, &recorded));
         same.push(line("", ""));

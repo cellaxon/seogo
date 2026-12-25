@@ -405,7 +405,7 @@ fn the_write_tools_read_no_file_by_themselves() {
             ![
                 "let now = Plan::read(&ws.root, &f.rel)?;",
                 "Plan::read(&ws.root, &m.from)?",
-                "std::fs::read(&path).map_err(",
+                "std::fs::read(import_path(ws, rc, src)?).map_err(",
                 "std::fs::symlink_metadata(",
                 "if !meta.is_file()",
                 "|| abs.is_file(),",

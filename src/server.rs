@@ -10,7 +10,7 @@ use crate::memory::ListFilter;
 use crate::perms::{self, Caller};
 use crate::starter::{self, Starter};
 use crate::store::{Workspace, going_on};
-use crate::{catalog, files, pictures, resources, tools, wiki, write};
+use crate::{catalog, files, keep, pictures, resources, tools, wiki, write};
 use rmcp::{
     ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
@@ -494,12 +494,39 @@ write_req! {
         /// Values for the fields of the kind (workspace_types: resource_kinds), e.g. {"scene": "cafe"}.
         #[serde(default)]
         pub fields: Map<String, Value>,
-        /// File to copy (copy kinds): workspace-relative, or absolute inside `[resources] import_roots`.
+        /// A new file to keep a copy of (kinds with mode copy or `keeps`): workspace-relative, or absolute inside `[resources] import_roots`.
         #[serde(default)]
         pub source: Option<String>,
+        /// A short name for the file of a kept picture; else the name of the original.
+        #[serde(default)]
+        pub name: Option<String>,
+        /// What it shows.
         #[serde(default)]
         pub text: String,
+        /// true: you opened the picture and `text` is what it shows.
+        #[serde(default)]
+        pub checked: bool,
+        /// Up to 20 pictures to keep at once, instead of source; id and fields count for those without their own.
+        #[serde(default)]
+        pub pictures: Vec<PictureReq>,
     }
+}
+
+/// One of the pictures to keep.
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PictureReq {
+    pub source: String,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub checked: bool,
+    #[serde(default)]
+    pub fields: Map<String, Value>,
 }
 
 write_req! {
@@ -1119,7 +1146,10 @@ impl Seogo {
         if self.hooks.on_change.is_empty() {
             return;
         }
-        let v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
+        let mut v = json!({"tool": tool, "room": caller.room, "actor": caller.actor, "detail": detail});
+        if tool == "resource_register" {
+            v["resources"] = write::registered(&self.ws, answer);
+        }
         let (root, argv) = (self.ws.root.clone(), self.hooks.on_change.clone());
         let run = move || crate::schedule::spawn_hook(&root, argv, "SEOGO_CHANGE", v.to_string());
         // a hook looks at the files: it has to wait for them
@@ -1669,7 +1699,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Register a file (image, document ...), or a folder of images, as resources of a node (id = owner). To choose or sort pictures of people with the user, call workspace_guide(topic=\"photos\") first. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
+        description = "Register a file (image, document ...), or a folder of images, as resources of a node (id = owner). To keep a photo the user gives you: look at it, then source, text and checked=true in one call; the original stays. To choose or sort pictures of people with the user, call workspace_guide(topic=\"photos\") first. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     fn resource_register(&self, Parameters(r): Parameters<ResourceRegisterReq>) -> Result<String, String> {
@@ -1679,14 +1709,36 @@ impl Seogo {
             let m = resources::Many { owner: r.id.as_deref(), kind: &r.kind, from, description: &r.text, fields: &r.fields };
             resources::register_many(&self.ws, &m, &o, resources::READING)
         };
+        let keeps = || self.ws.config().is_ok_and(|c| c.resources.as_ref().is_some_and(|rc| rc.kinds.iter().any(|k| k.name == r.kind && k.mode == "link")));
+        if r.checked && (r.catalog.is_some() || r.path.as_ref().is_some_and(|p| resources::is_many(&self.ws, p))) {
+            return Err(fail("checked is for one picture at a time".into()));
+        }
         let v = match (&r.catalog, &r.path, &r.source, &r.id) {
+            (None, None, None, id) if !r.pictures.is_empty() => {
+                let all: Vec<Map<String, Value>> =
+                    r.pictures.iter().map(|p| r.fields.iter().chain(&p.fields).map(|(k, v)| (k.clone(), v.clone())).collect()).collect();
+                let one = |(p, fields)| -> Option<keep::Picture> {
+                    let p: &PictureReq = p;
+                    let owner = p.id.as_deref().or(id.as_deref())?;
+                    Some(keep::Picture { owner, source: &p.source, name: p.name.as_deref(), description: &p.text, checked: p.checked, fields })
+                };
+                let pictures: Option<Vec<keep::Picture>> = r.pictures.iter().zip(&all).map(one).collect();
+                pictures
+                    .ok_or("give the owner as `id`, of each picture or of all".to_string())
+                    .and_then(|p| keep::keep(&self.ws, &r.kind, &p, true, &o, resources::READING))
+            }
+            _ if !r.pictures.is_empty() => Err("pictures: give no path, source or catalog with it".into()),
+            (None, None, Some(source), Some(id)) if keeps() => {
+                let p = keep::Picture { owner: id, source, name: r.name.as_deref(), description: &r.text, checked: r.checked, fields: &r.fields };
+                keep::keep(&self.ws, &r.kind, &[p], false, &o, resources::READING)
+            }
             (Some(name), None, None, _) => many(resources::From::Catalog(name)),
             (Some(_), ..) => Err("catalog: give no path and no source with it".into()),
             (None, Some(path), None, _) if resources::is_many(&self.ws, path) => many(resources::From::Files(path)),
             (None, _, _, None) => Err("give the owner as `id`".into()),
             (None, path, source, Some(id)) => {
                 let a = write::RegisterArgs { owner: id, kind: &r.kind, path: path.as_deref(), source: source.as_deref(), description: &r.text };
-                write::resource_register_with(&self.ws, &a, &r.fields, &o)
+                write::resource_register_seen(&self.ws, &a, &r.fields, r.checked, &o)
             }
         };
         self.wrote(&c, "resource_register", r.diff, v)
@@ -2469,6 +2521,7 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
         }
     }
     let http = attempt.is_some();
+    keep::sweep(&ws.root);
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;

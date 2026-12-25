@@ -1,0 +1,779 @@
+//! A smaller copy of a photo: JPEG and PNG become webp, everything else that is a
+//! picture stays as it is. It runs in a process of its own ([`run`] starts it,
+//! [`work`] is it), so a picture made to break a decoder breaks nothing else, and
+//! one that takes too long is ended.
+//!
+//! What comes out is only used when it can be decoded again and shows the same as
+//! the original. A picture that is cut off or damaged is refused, never kept as
+//! half a picture: the decoders are strict, and a JPEG has to have its end.
+//!
+//! The C code of libwebp only gets pixels that were decoded here, and webp files
+//! that it made itself.
+
+use serde::{Deserialize, Serialize};
+use std::io::Cursor;
+use std::path::Path;
+use std::time::Duration;
+
+/// Longest side that webp has.
+const MOST_SIDE: usize = 16_383;
+
+/// Most pixels that are decoded.
+const MOST_PIXELS: usize = 100_000_000;
+
+/// Quality of the webp: hardly to be told from the original, at a fraction of the size.
+const QUALITY: f32 = 88.0;
+
+/// How long one picture may take.
+pub(crate) const LIMIT: Duration = Duration::from_secs(60);
+
+/// The hidden command that does the work.
+pub const COMMAND: &str = "convert-picture";
+
+/// What a file is, by its first bytes and not by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Jpeg,
+    Png,
+    /// A PNG that moves.
+    Apng,
+    Webp,
+    Gif,
+    /// HEIC and AVIF.
+    Heif,
+}
+
+impl Format {
+    fn of(b: &[u8]) -> Option<Format> {
+        if b.starts_with(&[0xFF, 0xD8, 0xFF]) {
+            return Some(Format::Jpeg);
+        }
+        if b.starts_with(PNG) {
+            let moves = png_chunks(b).take_while(|(name, _)| name != b"IDAT").any(|(name, _)| name == b"acTL");
+            return Some(if moves { Format::Apng } else { Format::Png });
+        }
+        if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+            return Some(Format::Webp);
+        }
+        if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
+            return Some(Format::Gif);
+        }
+        let brand = b.get(8..12).filter(|_| b.get(4..8) == Some(b"ftyp"))?;
+        [b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"avif", b"avis"].iter().any(|x| *x == brand).then_some(Format::Heif)
+    }
+
+    fn ext(self, b: &[u8]) -> &'static str {
+        match self {
+            Format::Jpeg => "jpg",
+            Format::Png | Format::Apng => "png",
+            Format::Webp => "webp",
+            Format::Gif => "gif",
+            Format::Heif if b.get(8..11) == Some(b"avi") => "avif",
+            Format::Heif => "heic",
+        }
+    }
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// Name and content of the chunks of a PNG, as far as they are whole.
+fn png_chunks(b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut at = PNG.len();
+    std::iter::from_fn(move || {
+        let len = u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize;
+        let name = b.get(at + 4..at + 8)?;
+        let data = b.get(at + 8..(at + 8).checked_add(len)?)?;
+        at += len + 12;
+        Some((name, data))
+    })
+}
+
+/// The same of a webp.
+fn webp_chunks(b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    let mut at = 12;
+    std::iter::from_fn(move || {
+        let name = b.get(at..at + 4)?;
+        let len = u32::from_le_bytes(b.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        let data = b.get(at + 8..(at + 8).checked_add(len)?)?;
+        at += 8 + len + len % 2;
+        Some((name, data))
+    })
+}
+
+/// Whether a file says where it was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    No,
+    Yes,
+    /// It has parts that are not read here.
+    Unknown,
+}
+
+/// What seogo asks of the EXIF part of a picture.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Exif {
+    /// 1 to 8, as in the standard.
+    turned: Option<u16>,
+    place: bool,
+}
+
+fn exif(b: &[u8]) -> Option<Exif> {
+    let b = b.strip_prefix(b"Exif\0\0").unwrap_or(b);
+    let little = match b.get(..4)? {
+        [b'I', b'I', 42, 0] => true,
+        [b'M', b'M', 0, 42] => false,
+        _ => return None,
+    };
+    let two = |at: usize| b.get(at..at.checked_add(2)?).map(|x| x.try_into().unwrap()).map(if little { u16::from_le_bytes } else { u16::from_be_bytes });
+    let four = |at: usize| b.get(at..at.checked_add(4)?).map(|x| x.try_into().unwrap()).map(if little { u32::from_le_bytes } else { u32::from_be_bytes });
+    let first = four(4)? as usize;
+    let mut out = Exif::default();
+    for n in 0..usize::from(two(first)?) {
+        let at = first + 2 + n * 12;
+        match two(at)? {
+            0x0112 => out.turned = two(at + 8).filter(|t| (1..=8).contains(t)),
+            // the folder of the place
+            0x8825 => out.place = true,
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+fn has(b: &[u8], what: &[u8]) -> bool {
+    b.windows(what.len()).any(|w| w == what)
+}
+
+/// What the parts of a file beside its picture say.
+struct Beside {
+    exif: Exif,
+    place: Place,
+}
+
+fn beside(format: Format, b: &[u8]) -> Beside {
+    // each part that may have it: whether it is EXIF, and its content
+    let mut parts: Vec<(bool, Vec<u8>)> = Vec::new();
+    let mut unknown = false;
+    match format {
+        Format::Jpeg => {
+            for (marker, data) in jpeg_segments(b).0 {
+                match marker {
+                    0xE1 if data.starts_with(b"Exif\0\0") => parts.push((true, data.to_vec())),
+                    0xE1 => parts.push((false, data.to_vec())),
+                    // of Photoshop, which may hold another copy of either
+                    0xED => parts.push((false, data.to_vec())),
+                    _ => {}
+                }
+            }
+        }
+        Format::Png | Format::Apng => {
+            for (name, data) in png_chunks(b) {
+                match name {
+                    b"eXIf" => parts.push((true, data.to_vec())),
+                    // compressed, or EXIF as numbers in a text
+                    b"iTXt" | b"tEXt" | b"zTXt" => {
+                        unknown |= name == b"zTXt" || has(data, b"Raw profile type") || (name == b"iTXt" && compressed(data));
+                        parts.push((false, data.to_vec()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Format::Webp => {
+            for (name, data) in webp_chunks(b) {
+                match name {
+                    b"EXIF" => parts.push((true, data.to_vec())),
+                    b"XMP " => parts.push((false, data.to_vec())),
+                    _ => {}
+                }
+            }
+        }
+        // the text would be in blocks, and is short
+        Format::Gif => parts.push((false, b.to_vec())),
+        Format::Heif => unknown = true,
+    }
+    let mut all = Exif::default();
+    let mut place = false;
+    for (is_exif, data) in &parts {
+        if *is_exif {
+            match exif(data) {
+                Some(e) => {
+                    all.turned = all.turned.or(e.turned);
+                    place |= e.place;
+                }
+                None => unknown = true,
+            }
+        } else {
+            place |= [&b"GPSLatitude"[..], b"GPSLongitude", b"GPSPosition"].iter().any(|w| has(data, w));
+        }
+    }
+    let place = if place {
+        Place::Yes
+    } else if unknown {
+        Place::Unknown
+    } else {
+        Place::No
+    };
+    Beside { exif: all, place }
+}
+
+/// Whether the text of an `iTXt` part is compressed: a flag behind its name.
+fn compressed(data: &[u8]) -> bool {
+    data.iter().position(|b| *b == 0).and_then(|end| data.get(end + 1)) == Some(&1)
+}
+
+/// Marker and content of the parts of a JPEG that have a length, and whether it has
+/// its end. What comes behind the end (cameras put things there) is not looked at.
+fn jpeg_segments(b: &[u8]) -> (Vec<(u8, &[u8])>, bool) {
+    let mut out = Vec::new();
+    let mut at = 2;
+    loop {
+        // the picture itself has FF only with 00 or a restart mark behind it
+        while !matches!((b.get(at), b.get(at + 1)), (Some(0xFF), Some(m)) if !matches!(m, 0 | 0xFF | 0xD0..=0xD7)) {
+            if at >= b.len() {
+                return (out, false);
+            }
+            at += 1;
+        }
+        let marker = b[at + 1];
+        if marker == 0xD9 {
+            return (out, true);
+        }
+        let Some(len) = b.get(at + 2..at + 4).map(|l| usize::from(u16::from_be_bytes([l[0], l[1]]))).filter(|l| *l >= 2) else { return (out, false) };
+        let Some(data) = b.get(at + 4..at + 2 + len) else { return (out, false) };
+        out.push((marker, data));
+        at += 2 + len;
+    }
+}
+
+/// Decoded pixels, 3 or 4 bytes each.
+struct Pixels {
+    data: Vec<u8>,
+    width: usize,
+    height: usize,
+    alpha: bool,
+    /// The colour profile.
+    icc: Option<Vec<u8>>,
+}
+
+impl Pixels {
+    fn step(&self) -> usize {
+        if self.alpha { 4 } else { 3 }
+    }
+
+    /// As EXIF says that it is to be looked at.
+    fn upright(self, turned: Option<u16>) -> Pixels {
+        let Some(turned @ 2..=8) = turned else { return self };
+        let (w, h, step) = (self.width, self.height, self.step());
+        let (width, height) = if turned >= 5 { (h, w) } else { (w, h) };
+        let mut data = Vec::with_capacity(self.data.len());
+        for y in 0..height {
+            for x in 0..width {
+                // where the pixel comes from
+                let (sx, sy) = match turned {
+                    2 => (w - 1 - x, y),
+                    3 => (w - 1 - x, h - 1 - y),
+                    4 => (x, h - 1 - y),
+                    5 => (y, x),
+                    6 => (y, h - 1 - x),
+                    7 => (w - 1 - y, h - 1 - x),
+                    _ => (w - 1 - y, x),
+                };
+                let at = (sy * w + sx) * step;
+                data.extend_from_slice(&self.data[at..at + step]);
+            }
+        }
+        Pixels { data, width, height, ..self }
+    }
+
+    /// The mean colour of the fields of a coarse grid: what is seen of it from far
+    /// away. What is transparent counts as black.
+    fn coarse(&self) -> Vec<f64> {
+        let grid = |side: usize| (side / 8).clamp(1, 16);
+        let (nx, ny) = (grid(self.width), grid(self.height));
+        let mut sum = vec![0.0; nx * ny * 4];
+        let mut count = vec![0.0; nx * ny];
+        for (i, p) in self.data.chunks_exact(self.step()).enumerate() {
+            let (x, y) = (i % self.width, i / self.width);
+            let field = (y * ny / self.height) * nx + x * nx / self.width;
+            let alpha = p.get(3).map_or(255.0, |a| f64::from(*a));
+            for (n, c) in p[..3].iter().enumerate() {
+                sum[field * 4 + n] += f64::from(*c) * alpha / 255.0;
+            }
+            sum[field * 4 + 3] += alpha;
+            count[field] += 1.0;
+        }
+        sum.iter().enumerate().map(|(i, s)| s / count[i / 4]).collect()
+    }
+}
+
+/// How far the mean colour of a field may be off, of 255.
+const OFF: f64 = 24.0;
+
+const BROKEN: &str = "the picture is cut off or damaged, so it is not kept";
+
+fn small_enough(width: usize, height: usize) -> Result<(), String> {
+    if width == 0 || height == 0 {
+        return Err(BROKEN.into());
+    }
+    if width > MOST_SIDE || height > MOST_SIDE || width.saturating_mul(height) > MOST_PIXELS {
+        return Err(format!("the picture is {width}x{height}; seogo keeps up to {MOST_SIDE} on a side and {} million pixels", MOST_PIXELS / 1_000_000));
+    }
+    Ok(())
+}
+
+/// The profile when it is one for these pixels: one of a grey or a CMYK picture is not.
+fn rgb_profile(icc: Option<Vec<u8>>) -> Option<Vec<u8>> {
+    icc.filter(|p| p.get(16..20) == Some(b"RGB ") && p.get(36..40) == Some(b"acsp"))
+}
+
+/// None: the picture is whole, but has colours that are not turned into others here.
+fn jpeg(b: &[u8]) -> Result<Option<Pixels>, String> {
+    use zune_core::{colorspace::ColorSpace, options::DecoderOptions};
+    let broken = |e: &dyn std::fmt::Display| format!("{BROKEN} ({e})");
+    if !jpeg_segments(b).1 {
+        return Err(broken(&"it has no end"));
+    }
+    let options = DecoderOptions::default()
+        .set_strict_mode(true)
+        .set_max_width(usize::from(u16::MAX))
+        .set_max_height(usize::from(u16::MAX))
+        .jpeg_set_out_colorspace(ColorSpace::RGB);
+    let mut d = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(b), options);
+    d.decode_headers().map_err(|e| broken(&e))?;
+    let (width, height) = d.dimensions().ok_or(BROKEN)?;
+    small_enough(width, height)?;
+    let four = matches!(d.input_colorspace(), Some(ColorSpace::CMYK | ColorSpace::YCCK));
+    if four {
+        d.set_options(options.jpeg_set_out_colorspace(ColorSpace::CMYK));
+    }
+    let data = d.decode().map_err(|e| broken(&e))?;
+    if four {
+        return Ok(None);
+    }
+    if data.len() != width * height * 3 {
+        return Err(broken(&"parts are missing"));
+    }
+    Ok(Some(Pixels { data, width, height, alpha: false, icc: rgb_profile(d.icc_profile()) }))
+}
+
+fn png(b: &[u8]) -> Result<Pixels, String> {
+    let broken = |e: png::DecodingError| format!("{BROKEN} ({e})");
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_checksums(false);
+    options.set_skip_ancillary_crc_failures(false);
+    let mut d = png::Decoder::new_with_options(Cursor::new(b), options);
+    d.set_limits(png::Limits { bytes: 1 << 30 });
+    d.set_transformations(png::Transformations::normalize_to_color8());
+    let head = d.read_header_info().map_err(broken)?;
+    let (width, height) = (head.width as usize, head.height as usize);
+    small_enough(width, height)?;
+    let mut r = d.read_info().map_err(broken)?;
+    let mut data = vec![0; r.output_buffer_size().ok_or(BROKEN)?];
+    let frame = r.next_frame(&mut data).map_err(broken)?;
+    data.truncate(frame.buffer_size());
+    r.finish().map_err(broken)?;
+    let icc = r.info().icc_profile.as_ref().map(|p| p.to_vec());
+    use png::ColorType::*;
+    let (data, alpha) = match frame.color_type {
+        Rgb => (data, false),
+        Rgba => (data, true),
+        Grayscale => (data.iter().flat_map(|g| [*g; 3]).collect(), false),
+        GrayscaleAlpha => (data.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(), true),
+        Indexed => return Err(BROKEN.into()),
+    };
+    if data.len() != width * height * if alpha { 4 } else { 3 } {
+        return Err(BROKEN.into());
+    }
+    Ok(Pixels { data, width, height, alpha, icc: rgb_profile(icc) })
+}
+
+/// Memory that libwebp gave.
+struct Given(*mut u8);
+
+impl Drop for Given {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from libwebp and is given back once
+        unsafe { libwebp_sys::WebPFree(self.0.cast()) }
+    }
+}
+
+fn encode(p: &Pixels) -> Result<Vec<u8>, String> {
+    let mut out = std::ptr::null_mut();
+    // (both are at most MOST_SIDE)
+    let (w, h, stride) = (p.width as i32, p.height as i32, (p.width * p.step()) as i32);
+    assert_eq!(p.data.len(), p.width * p.height * p.step());
+    // SAFETY: `data` has `height` rows of `stride` bytes, which is what the call reads
+    let len = unsafe {
+        match p.alpha {
+            true => libwebp_sys::WebPEncodeRGBA(p.data.as_ptr(), w, h, stride, QUALITY, &mut out),
+            false => libwebp_sys::WebPEncodeRGB(p.data.as_ptr(), w, h, stride, QUALITY, &mut out),
+        }
+    };
+    let out = Given(out);
+    if len == 0 || out.0.is_null() {
+        return Err("the picture could not be made into webp".into());
+    }
+    // SAFETY: libwebp wrote `len` bytes there
+    with_profile(unsafe { std::slice::from_raw_parts(out.0, len) }, p)
+}
+
+/// The webp with the colour profile, and nothing else that is not the picture.
+fn with_profile(webp: &[u8], p: &Pixels) -> Result<Vec<u8>, String> {
+    let mut parts: Vec<(&[u8], &[u8])> = webp_chunks(webp).filter(|(name, _)| [&b"VP8 "[..], b"VP8L", b"ALPH"].contains(name)).collect();
+    let mut head = [0u8; 10];
+    let alpha = parts.iter().any(|(name, _)| *name == b"ALPH");
+    head[0] = if p.icc.is_some() { 0x20 } else { 0 } | if alpha { 0x10 } else { 0 };
+    head[4..7].copy_from_slice(&(p.width as u32 - 1).to_le_bytes()[..3]);
+    head[7..10].copy_from_slice(&(p.height as u32 - 1).to_le_bytes()[..3]);
+    if let Some(icc) = &p.icc {
+        parts.insert(0, (b"ICCP", icc));
+    }
+    if parts.len() > 1 {
+        parts.insert(0, (b"VP8X", &head));
+    }
+    let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
+    for (name, data) in parts {
+        out.extend_from_slice(name);
+        out.extend_from_slice(&u32::try_from(data.len()).map_err(|e| e.to_string())?.to_le_bytes());
+        out.extend_from_slice(data);
+        out.resize(out.len() + data.len() % 2, 0);
+    }
+    let len = u32::try_from(out.len() - 8).map_err(|e| e.to_string())?;
+    out[4..8].copy_from_slice(&len.to_le_bytes());
+    Ok(out)
+}
+
+/// Whether a webp that was just made shows what these pixels do.
+fn same(webp: &[u8], p: &Pixels) -> Result<bool, String> {
+    let (mut w, mut h) = (0, 0);
+    // SAFETY: the slice is what the call reads
+    let out = Given(unsafe { libwebp_sys::WebPDecodeRGBA(webp.as_ptr(), webp.len(), &mut w, &mut h) });
+    if out.0.is_null() || (w as usize, h as usize) != (p.width, p.height) {
+        return Ok(false);
+    }
+    // SAFETY: libwebp gives `w * h` pixels of 4 bytes
+    let data = unsafe { std::slice::from_raw_parts(out.0, p.width * p.height * 4) }.to_vec();
+    let back = Pixels { data, width: p.width, height: p.height, alpha: true, icc: None };
+    Ok(back.coarse().iter().zip(p.coarse()).all(|(a, b)| (a - b).abs() <= OFF))
+}
+
+/// What became of a picture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    /// Of the original.
+    pub from: String,
+    /// Of the file to be kept.
+    pub sha256: String,
+    pub bytes: u64,
+    /// The ending that its name gets.
+    pub ext: String,
+    /// It is a webp made from it, else the same file.
+    pub converted: bool,
+    /// The place and the camera are still in it, as far as they were.
+    pub kept_metadata: bool,
+}
+
+/// `open`: the file gets into git, so it may not say where it was taken.
+fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
+    let format = Format::of(b).ok_or("this is no picture (JPEG, PNG, webp, GIF, HEIC or AVIF); only pictures are kept this way")?;
+    let beside = beside(format, b);
+    let pixels = match format {
+        Format::Jpeg => jpeg(b)?,
+        Format::Png => Some(png(b)?),
+        _ => None,
+    };
+    let mut webp = None;
+    if let Some(p) = pixels {
+        let p = p.upright(beside.exif.turned);
+        let made = encode(&p)?;
+        if !same(&made, &p)? {
+            return Err("the smaller copy does not look like the original, so nothing is kept".into());
+        }
+        // a bigger one is only worth it without the place
+        webp = Some(made).filter(|m| m.len() < b.len() || open && beside.place != Place::No);
+    }
+    if webp.is_none() && open && beside.place != Place::No {
+        let what = if beside.place == Place::Yes {
+            "the picture says where it was taken"
+        } else {
+            "the picture may say where it was taken (seogo cannot read that in this format)"
+        };
+        return Err(format!(
+            "{what}, and files of this kind get into git, where others see it. Save it as a JPEG or PNG and give that: its smaller copy has no place in it. Or use a kind with local_only = true"
+        ));
+    }
+    let kept = webp.as_deref().unwrap_or(b);
+    let made = Made {
+        from: crate::txn::sha256(b),
+        sha256: crate::txn::sha256(kept),
+        bytes: kept.len() as u64,
+        ext: if webp.is_some() { "webp" } else { format.ext(b) }.into(),
+        converted: webp.is_some(),
+        kept_metadata: webp.is_none(),
+    };
+    Ok((made, webp))
+}
+
+/// The command: read `source`, write what is to be kept to the new file `out`, and
+/// say what it is as JSON.
+pub fn work(source: &Path, out: &Path, open: bool, most: u64) -> Result<String, String> {
+    if let Some(ms) = crate::txn::fault::number("SEOGO_TEST_CONVERT_MS") {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+    let len = std::fs::metadata(source).map_err(|e| e.to_string())?.len();
+    if len > most {
+        return Err(format!("the file is {len} bytes, over [resources] max_bytes = {most}"));
+    }
+    let b = std::fs::read(source).map_err(|e| e.to_string())?;
+    let (made, webp) = make(&b, open)?;
+    crate::util::write_new_file(out, webp.as_deref().unwrap_or(&b)).map_err(|e| e.to_string())?;
+    serde_json::to_string(&made).map_err(|e| e.to_string())
+}
+
+/// Do that in a process of its own, one at a time: a big picture takes hundreds of
+/// megabytes for a moment.
+pub(crate) fn run(source: &Path, out: &Path, open: bool, most: u64) -> Result<Made, String> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut c = std::process::Command::new(program()?);
+    c.arg(COMMAND).arg(source).arg(out).arg("--most").arg(most.to_string());
+    if open {
+        c.arg("--open");
+    }
+    let limit = crate::txn::fault::number("SEOGO_TEST_CONVERT_LIMIT_MS").map_or(LIMIT, Duration::from_millis);
+    let r = crate::child::run(c, limit, None);
+    let failed = |e: String| {
+        let _ = std::fs::remove_file(out);
+        e
+    };
+    let r = r.map_err(|e| {
+        failed(match e.kind() {
+            std::io::ErrorKind::TimedOut => format!("the picture took longer than {} seconds, so it is not kept", limit.as_secs()),
+            _ => format!("the picture could not be converted: {e}"),
+        })
+    })?;
+    if r.code != Some(0) {
+        let text = String::from_utf8_lossy(&r.stderr);
+        // what it says itself; a program that broke says something else
+        let said = text.lines().find_map(|l| l.strip_prefix("error: ")).filter(|_| r.code == Some(1));
+        return Err(failed(said.map_or_else(|| "the picture broke the program that converts it, so it is not kept".into(), String::from)));
+    }
+    serde_json::from_slice(&r.stdout).map_err(|e| failed(format!("the picture could not be converted: {e}")))
+}
+
+/// For the tests of the library, which are another program than seogo.
+#[cfg(feature = "fault-injection")]
+pub static PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+fn program() -> Result<std::path::PathBuf, String> {
+    #[cfg(feature = "fault-injection")]
+    if let Some(p) = PROGRAM.get() {
+        return Ok(p.clone());
+    }
+    std::env::current_exe().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[path = "../tests/common/drawn.rs"]
+mod drawn;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn webp(b: &[u8]) -> Vec<u8> {
+        let (m, w) = make(b, true).unwrap();
+        let w = w.expect("a webp");
+        assert!(m.converted && !m.kept_metadata && m.ext == "webp" && m.sha256 == crate::txn::sha256(&w) && m.bytes == w.len() as u64, "{m:?}");
+        w
+    }
+
+    fn pixels(webp: &[u8]) -> Pixels {
+        let (mut w, mut h) = (0, 0);
+        let out = Given(unsafe { libwebp_sys::WebPDecodeRGBA(webp.as_ptr(), webp.len(), &mut w, &mut h) });
+        assert!(!out.0.is_null());
+        let data = unsafe { std::slice::from_raw_parts(out.0, (w * h * 4) as usize) }.to_vec();
+        Pixels { data, width: w as usize, height: h as usize, alpha: true, icc: None }
+    }
+
+    fn names(webp: &[u8]) -> Vec<String> {
+        webp_chunks(webp).map(|(n, _)| String::from_utf8_lossy(n).into_owned()).collect()
+    }
+
+    /// Colour of a point, given as parts of the sides.
+    fn at(p: &Pixels, x: f64, y: f64) -> [u8; 3] {
+        let i = ((y * p.height as f64) as usize * p.width + (x * p.width as f64) as usize) * p.step();
+        p.data[i..i + 3].try_into().unwrap()
+    }
+
+    fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 25)
+    }
+
+    #[test]
+    fn a_photo_is_smaller_and_keeps_its_colours_and_nothing_of_the_camera() {
+        for space in [b"RGB ", b"GRAY"] {
+            let icc = drawn::profile(space);
+            let b = drawn::jpeg(160, 120, &[drawn::app1(1, true), drawn::xmp(), drawn::app2(&icc)]);
+            assert_eq!(beside(Format::Jpeg, &b).place, Place::Yes);
+            let w = webp(&b);
+            let has_icc = webp_chunks(&w).find(|(n, _)| *n == b"ICCP").map(|(_, d)| d.to_vec());
+            assert_eq!(has_icc, (space == b"RGB ").then_some(icc));
+            for gone in [&b"EXIF"[..], b"XMP ", b"Exif", b"GPS", b"CAM"] {
+                assert!(!has(&w, gone), "{gone:?}");
+            }
+            assert!(names(&w).iter().all(|n| ["VP8X", "ICCP", "VP8 "].contains(&n.as_str())), "{:?}", names(&w));
+            let p = pixels(&w);
+            assert_eq!((p.width, p.height), (160, 120));
+            for (x, y) in [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)] {
+                let want = drawn::colours(160, 120)[(y * 120.0) as usize * 160 + (x * 160.0) as usize];
+                assert!(near(at(&p, x, y), want), "{:?} {want:?}", at(&p, x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn every_way_to_hold_the_camera() {
+        // where the blue corner (at the top left of what the camera wrote) has to be
+        let corners = [(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8), (0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8)];
+        // and red grows to the right there: which way it grows now
+        let red = [(1, 0), (-1, 0), (-1, 0), (1, 0), (0, 1), (0, 1), (0, -1), (0, -1)];
+        for (n, ((x, y), (dx, dy))) in corners.into_iter().zip(red).enumerate() {
+            let p = pixels(&webp(&drawn::jpeg(160, 80, &[drawn::app1(n as u16 + 1, false)])));
+            assert_eq!((p.width, p.height), if n >= 4 { (80, 160) } else { (160, 80) }, "{}", n + 1);
+            for corner in [(0.2, 0.2), (0.8, 0.2), (0.8, 0.8), (0.2, 0.8)] {
+                assert_eq!(at(&p, corner.0, corner.1)[2] > 150, corner == (x, y), "{} {corner:?}", n + 1);
+            }
+            let (a, b) = (at(&p, 0.5 - 0.4 * f64::from(dx), 0.5 - 0.4 * f64::from(dy))[0], at(&p, 0.5 + 0.4 * f64::from(dx), 0.5 + 0.4 * f64::from(dy))[0]);
+            assert!(i32::from(b) - i32::from(a) > 100, "{} {a} {b}", n + 1);
+        }
+    }
+
+    #[test]
+    fn half_a_picture_is_no_picture() {
+        let whole = drawn::jpeg(320, 240, &[drawn::app1(1, false)]);
+        assert!(make(&whole, true).is_ok());
+        let cut = |b: &[u8], part: usize| b[..b.len() * part / 100].to_vec();
+        let mut bad = vec![cut(&whole, 5), cut(&whole, 50), cut(&whole, 99)];
+        // the end is there, and the middle is not
+        let end = |mut b: Vec<u8>| {
+            b.extend([0xFF, 0xD9]);
+            b
+        };
+        bad.extend([5, 50, 90].map(|p| end(cut(&whole, p))));
+        let mut hole = whole.clone();
+        let len = hole.len();
+        hole.drain(len / 2..len / 2 + 400);
+        bad.push(hole);
+        let mut damaged = whole.clone();
+        damaged[len / 2..len / 2 + 200].fill(0xFF);
+        bad.push(damaged);
+        let png = drawn::png(&drawn::noise(100, 100), 100, 100, false, false, None);
+        bad.extend([cut(&png, 5), cut(&png, 50), png[..png.len() - 4].to_vec()]);
+        let mut flipped = png.clone();
+        flipped[png.len() / 2] ^= 1;
+        bad.push(flipped);
+        for (n, b) in bad.iter().enumerate() {
+            let e = make(b, false).err();
+            assert!(e.as_ref().is_some_and(|e| e.contains("cut off or damaged")), "{n}: {e:?}");
+        }
+        // what phones put behind the end is no damage
+        assert!(make(&[&whole[..], b"MotionPhoto_Data and more"].concat(), true).is_ok());
+    }
+
+    #[test]
+    fn what_is_no_photo_stays_as_it_is_or_is_refused() {
+        let still = drawn::png(&drawn::noise(64, 64), 64, 64, false, false, None);
+        let own = webp(&drawn::jpeg(64, 64, &[]));
+        for (b, ext) in [(drawn::png(&drawn::colours(64, 64), 64, 64, true, false, None), "png"), (own.clone(), "webp"), (drawn::gif(), "gif")] {
+            let (m, w) = make(&b, true).unwrap();
+            assert!(w.is_none() && !m.converted && m.kept_metadata && m.ext == ext && m.sha256 == m.from, "{m:?}");
+        }
+        assert!(webp(&still).len() < still.len());
+        for b in [&b"no picture at all"[..], b"", b"%PDF-1.7", b"RIFF\0\0\0\0WAVE"] {
+            assert!(make(b, false).unwrap_err().contains("no picture"));
+        }
+        // CMYK: whole, but its colours are not for a screen
+        let four = drawn::jpeg_with(&drawn::colours(64, 64), 64, 64, &[], true);
+        let (m, _) = make(&four, false).unwrap();
+        assert!(!m.converted && m.ext == "jpg", "{m:?}");
+        assert!(make(&four[..four.len() / 2], false).is_err());
+    }
+
+    #[test]
+    fn a_copy_that_got_bigger_is_only_used_to_hide_the_place() {
+        // two colours in a pattern: a few bytes as PNG
+        let px: Vec<[u8; 3]> = (0..128 * 128).map(|i| if (i / 128 + i % 128) % 2 == 0 { [0; 3] } else { [255; 3] }).collect();
+        let png = |place| drawn::png(&px, 128, 128, false, place, None);
+        for (place, open, converted) in [(false, false, false), (false, true, false), (true, false, false), (true, true, true)] {
+            let (m, w) = make(&png(place), open).unwrap();
+            assert_eq!((m.converted, m.kept_metadata), (converted, !converted), "{place} {open}");
+            assert!(w.is_none_or(|w| w.len() > png(place).len() && !has(&w, b"EXIF")));
+        }
+    }
+
+    #[test]
+    fn what_says_where_it_was_does_not_get_into_git() {
+        assert!(make(&drawn::heic(), false).is_ok_and(|(m, _)| m.ext == "heic" && m.kept_metadata));
+        assert!(make(&drawn::heic(), true).unwrap_err().contains("may say where"));
+        let own = webp(&drawn::jpeg(64, 64, &[]));
+        let with = |name: &[u8], data: &[u8]| {
+            let mut w = own.clone();
+            w.extend(name);
+            w.extend((data.len() as u32).to_le_bytes());
+            w.extend(data);
+            w
+        };
+        for (b, says) in [
+            (with(b"EXIF", &drawn::exif(1, true)), Some("says where")),
+            (with(b"XMP ", b"<exif:GPSLatitude>"), Some("says where")),
+            (with(b"EXIF", b"something else"), Some("may say where")),
+            (with(b"EXIF", &drawn::exif(1, false)), None),
+        ] {
+            let e = make(&b, true).err();
+            assert_eq!(e.is_some(), says.is_some(), "{e:?}");
+            assert!(says.is_none_or(|s| e.unwrap().contains(s)));
+            assert!(make(&b, false).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_picture_that_is_too_big_is_not_decoded() {
+        // only the head is changed: it would take long to find out later
+        for (w, h) in [(20_000u16, 10u16), (12_000, 12_000)] {
+            let mut b = drawn::jpeg(16, 16, &[]);
+            let at = b.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+            b[at + 5..at + 7].copy_from_slice(&h.to_be_bytes());
+            b[at + 7..at + 9].copy_from_slice(&w.to_be_bytes());
+            assert!(make(&b, false).unwrap_err().contains("million pixels"), "{w}x{h}");
+        }
+        let mut b = drawn::png(&drawn::colours(8, 8), 8, 8, false, false, None);
+        b[16..20].copy_from_slice(&50_000u32.to_be_bytes());
+        assert!(make(&b, false).is_err());
+    }
+
+    #[test]
+    fn small_and_odd_sizes() {
+        for (w, h) in [(1, 1), (2, 3), (17, 5), (5, 401)] {
+            let p = drawn::png(&drawn::colours(w, h), w, h, false, false, None);
+            let (m, _) = make(&p, true).unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
+            assert!(m.bytes > 0);
+        }
+    }
+
+    #[test]
+    fn what_is_transparent_stays_so() {
+        let mut out = Vec::new();
+        let mut e = png::Encoder::new(&mut out, 64, 64);
+        e.set_color(png::ColorType::Rgba);
+        let px: Vec<u8> = drawn::noise(64, 64).iter().enumerate().flat_map(|(i, c)| [c[0], c[1], c[2], if i % 64 < 32 { 0 } else { 255 }]).collect();
+        let mut e = e.write_header().unwrap();
+        e.write_image_data(&px).unwrap();
+        e.finish().unwrap();
+        let w = webp(&out);
+        assert!(names(&w).contains(&"ALPH".to_string()), "{:?}", names(&w));
+        let p = pixels(&w);
+        assert!(p.data[3] == 0 && p.data[63 * 4 + 3] == 255);
+    }
+}

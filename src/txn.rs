@@ -24,6 +24,25 @@ pub struct FileChange {
     pub after: Option<Vec<u8>>,
 }
 
+/// The folder of files that are written before the plan that puts them in their
+/// place ([`Moving`]): seogo's own, on the same drive, and never in git.
+pub(crate) const INCOMING: &str = "incoming";
+
+/// A new name in that folder, workspace-relative.
+pub(crate) fn incoming_name() -> String {
+    format!(".seogo/local/{INCOMING}/{}", util::random_hex())
+}
+
+/// Whether [`incoming_name`] made it. Nobody else may name a file there.
+pub(crate) fn is_incoming(rel: &str) -> bool {
+    let name = rel.strip_prefix(".seogo/local/").and_then(|r| r.strip_prefix(INCOMING)).and_then(|r| r.strip_prefix('/'));
+    name.is_some_and(is_incoming_name)
+}
+
+pub(crate) fn is_incoming_name(name: &str) -> bool {
+    name.len() == 16 && name.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// A file that gets another path and keeps its content.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Move {
@@ -393,6 +412,20 @@ impl Plan {
         self.files.iter().filter(|f| f.before != f.after).map(|f| f.rel.as_str()).chain(moved)
     }
 
+    /// [`Plan::paths`] without where seogo itself wrote a file first: what a plan
+    /// may be refused for.
+    pub(crate) fn named_paths(&self) -> impl Iterator<Item = &str> {
+        let own: std::collections::HashSet<&str> = self.moving.files.iter().map(|m| m.from.as_str()).filter(|f| is_incoming(f)).collect();
+        self.paths().filter(move |p| !own.contains(p))
+    }
+
+    /// Put a file that is written already ([`incoming_name`]) in its place. The place
+    /// is free, or the plan is refused.
+    pub(crate) fn place(&mut self, incoming: &str, to: &str, sha256: &str) {
+        self.moving.hashes.insert(incoming.into(), sha256.into());
+        self.moving.files.push(Move { from: incoming.into(), to: to.into() });
+    }
+
     /// Mark a value that is new on every call (see `volatile`).
     pub fn volatile(&mut self, value: impl Into<String>) {
         let v = value.into();
@@ -421,7 +454,9 @@ impl Plan {
             s.push('\n');
         }
         for m in &self.moving.files {
-            s.push_str(&format!("{}\0{}\0moved\n", m.from, m.to));
+            // one that was written for this plan has another name each time
+            let from = self.moving.hashes.get(&m.from).filter(|_| is_incoming(&m.from)).unwrap_or(&m.from);
+            s.push_str(&format!("{from}\0{}\0moved\n", m.to));
         }
         s.push_str(&self.also);
         // 128 bits of SHA-256: two different plans never share a code
@@ -473,7 +508,7 @@ impl Plan {
             (v["dry_run"], v["confirm"]) = (json!(true), json!(self.confirm_token()));
             return v;
         }
-        let files: Vec<Value> = self
+        let mut files: Vec<Value> = self
             .changed()
             .iter()
             .map(|f| {
@@ -486,6 +521,7 @@ impl Plan {
                 json!({"path": f.rel, "action": action, "bytes": f.after.as_ref().map(|a| a.len()), "added_lines": d.added, "removed_lines": d.removed, "diff": d.text})
             })
             .collect();
+        files.extend(self.moving.files.iter().filter(|m| is_incoming(&m.from)).map(|m| json!({"path": m.to, "action": "create"})));
         json!({"dry_run": true, "files": files, "confirm": self.confirm_token()})
     }
 
@@ -533,7 +569,7 @@ impl Plan {
     ) -> Result<Value, String> {
         let changed = self.changed();
         let moves = &self.moving.files;
-        for f in self.paths() {
+        for f in self.named_paths() {
             if let Some(p) = protected(f, ctx.protected) {
                 return Err(format!("{f} is inside protected path {p}"));
             }
@@ -645,7 +681,9 @@ impl Plan {
         // audit first: if the log cannot be written nothing changes
         let mut files: Vec<Value> = changed.iter().map(|f| audit_file(&f.rel, f.before.as_deref(), f.after.as_deref())).collect();
         for (m, h) in moves.iter().filter_map(|m| Some((m, self.moving.hashes.get(&m.from)?))) {
-            files.push(json!({"path": m.from, "before": h, "after": null}));
+            if !is_incoming(&m.from) {
+                files.push(json!({"path": m.from, "before": h, "after": null}));
+            }
             files.push(json!({"path": m.to, "before": null, "after": h}));
         }
         if let Err(e) = append_audits(ctx.root, ctx.audit_log, &entries(&stamp, &files), lasting) {
@@ -1592,7 +1630,7 @@ fn validate(root: &Path, dir: &Path, j: &Journal, extra: &[String]) -> Result<()
         }
     }
     for path in j.moves.iter().flat_map(|m| [&m.from, &m.to]).chain(&j.old_dirs) {
-        if let Some(p) = protected(path, extra) {
+        if let Some(p) = protected(path, extra).filter(|_| !j.moves.iter().any(|m| m.from == *path && is_incoming(path))) {
             return Err(format!("{path} is inside protected path {p}"));
         }
         safe_path(root, path)?;

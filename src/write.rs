@@ -397,7 +397,7 @@ pub fn finish(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, ta
 
 fn make(ws: &Workspace, cfg: &Config, plan: Plan, o: &Opts, gate: &str, targets: Vec<String>, notice: Option<String>) -> Result<Value, String> {
     let extra = protected_paths(ws, cfg);
-    for f in plan.paths() {
+    for f in plan.named_paths() {
         if let Some(p) = txn::protected(f, &extra) {
             return Err(format!("{f} is inside protected path {p}"));
         }
@@ -1191,10 +1191,15 @@ pub(crate) fn mime(path: &str) -> &'static str {
 /// paths (`.git`, `.seogo`, the config file, `[write] protected`) are never
 /// read. Only regular files up to `max_bytes`.
 pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Vec<u8>, String> {
-    let p = Path::new(src);
     if let Some(data) = waiting_import(ws, rc, src)? {
         return Ok(data);
     }
+    std::fs::read(import_path(ws, rc, src)?).map_err(|e| format!("{src}: {e}"))
+}
+
+/// The file that [`read_import`] reads, once it is clear that it may.
+pub(crate) fn import_path(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<std::path::PathBuf, String> {
+    let p = Path::new(src);
     if std::fs::symlink_metadata(if p.is_absolute() { p.to_path_buf() } else { ws.root.join(src) }).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{src} is a symlink"));
     }
@@ -1210,7 +1215,10 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
             ok |= inside(&rp);
         }
         if !ok {
-            return Err(format!("{src} is outside the workspace and every [resources] import_roots folder"));
+            let folder = canon.parent().map(util::slash_path).unwrap_or_default();
+            return Err(format!(
+                "{src} is outside the workspace and every [resources] import_roots folder. To take files from there, a person adds the folder to seogo.toml: import_roots = [\"{folder}\"]"
+            ));
         }
         canon
     } else {
@@ -1231,7 +1239,7 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
     if meta.len() > rc.max_bytes {
         return Err(format!("{src} is {} bytes, over [resources] max_bytes = {}", meta.len(), rc.max_bytes));
     }
-    std::fs::read(&path).map_err(|e| format!("{src}: {e}"))
+    Ok(path)
 }
 
 /// The text of a source an answered write changes: its file may not say it yet.
@@ -1278,10 +1286,45 @@ pub fn resource_register(ws: &Workspace, a: &RegisterArgs, o: &Opts) -> Result<V
 
 /// [`resource_register`] with values for the `fields` of the kind.
 pub fn resource_register_with(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, o: &Opts) -> Result<Value, String> {
+    resource_register_seen(ws, a, fields, false, o)
+}
+
+/// The same; `checked`: the writer looked at the picture and the description is of
+/// what it shows.
+pub fn resource_register_seen(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, checked: bool, o: &Opts) -> Result<Value, String> {
+    if checked && a.description.trim().is_empty() {
+        return Err(crate::keep::NO_TEXT.into());
+    }
+    if checked && crate::files::media(a.path.or(a.source).unwrap_or_default()) != Some("image") {
+        return Err("this is no picture; checked is for pictures".into());
+    }
+    if let (Some(path), None) = (a.path, a.source) {
+        read_first(ws, path);
+    }
     // without the lock, because git may be busy, and before the write: a request
     // that is repeated gets the same answer
     let git = crate::ingit::asked(ws, a.kind).then(|| place_of(ws, a)).flatten().and_then(|rel| crate::ingit::note(ws, a.kind, &[&rel]));
-    accept::op_on_all(ws, || register(ws, a, fields, git.as_deref(), o))
+    accept::op_on_all(ws, || register(ws, a, (fields, checked), git.as_deref(), o))
+}
+
+/// Read a file before the write, so that no other write waits for it: a big one
+/// takes longer than a write may. The write then only looks whether it is still the
+/// same ([`resources::read_before`]), and says what is wrong with it.
+fn read_first(ws: &Workspace, path: &str) {
+    accept::reading(resources::READING, |_| {
+        let Ok(s) = ws.snapshot() else { return };
+        let Some(rc) = &s.cfg.resources else { return };
+        let rel = resources::settled(ws, path);
+        if let Ok(p) = resources::allowed(ws, &ws.unsaved(), &rel, &protected_paths(ws, &s.cfg))
+            && resources::read_before(&p).is_none()
+        {
+            #[cfg(debug_assertions)]
+            if let Some(ms) = std::env::var("SEOGO_TEST_READ_MS").ok().and_then(|s| s.parse().ok()) {
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+            let _ = resources::read(&p, rc.max_bytes);
+        }
+    });
 }
 
 /// Where the file of a registration will be. None: it will be refused.
@@ -1305,7 +1348,7 @@ fn copied_to(kind: &crate::config::ResourceKind, owner: &Node, source: &str, has
     Ok(util::render_template(tpl, |k| if k == "file" { Some(file.clone()) } else { owner.get(k).map(|v| value_str(&v)) }))
 }
 
-fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: Option<&str>, o: &Opts) -> Result<Value, String> {
+fn register(ws: &Workspace, a: &RegisterArgs, (fields, checked): (&Map<String, Value>, bool), git: Option<&str>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
     writable(cfg)?;
@@ -1332,7 +1375,8 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
                 if !std::fs::symlink_metadata(&p).map(|m| m.is_file()).unwrap_or(false) {
                     return Err(format!("{rel} is not a regular file"));
                 }
-                let (hash, bytes) = txn::sha256_file(&p, rc.max_bytes)?;
+                let read = resources::read_before(&p).filter(|(_, bytes, _)| *bytes <= rc.max_bytes);
+                let (hash, bytes) = read.map_or_else(|| txn::sha256_file(&p, rc.max_bytes), |(hash, bytes, _)| Ok((hash, bytes)))?;
                 (rel.to_string(), hash, bytes)
             }
         }
@@ -1365,7 +1409,9 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
     plan.volatile(id.clone());
     plan.volatile(recorded.clone());
     let file = resources::File { rel: &rel, hash: &hash, bytes };
-    let ev = resources::register_event(kind, owner, &file, a.description, (fields, None), &id, (&date, &recorded));
+    let look = json!({"on": today(cfg), "by": o.caller.actor, "sha256": hash, "bytes": bytes});
+    let seen: Vec<(&str, &Value)> = checked.then_some((pictures::CHECKED, &look)).into_iter().collect();
+    let ev = resources::register_event(kind, owner, &file, a.description, (fields, &seen), &id, (&date, &recorded));
     add_event(ws, &mut plan, &rc.registry, &ev)?;
     for old in &before {
         let ev = json!({"date": date, "recorded": recorded, "op": "archive", "id": old, "reason": format!("{id} was chosen")});
@@ -1383,6 +1429,19 @@ fn register(ws: &Workspace, a: &RegisterArgs, fields: &Map<String, Value>, git: 
         plan.says.insert("git".into(), json!(note));
     }
     finish(ws, cfg, plan, o, "resource_register", vec![id.clone()], None)
+}
+
+/// Number, kind and path of the files that an answer says are registered now, for
+/// the `on_change` hook. Those of a whole folder are not named.
+pub(crate) fn registered(ws: &Workspace, answer: &Value) -> Value {
+    let ids = answer["pictures"].as_array().into_iter().flatten().chain([answer]).filter_map(|v| v["id"].as_str());
+    // (right after files were moved the snapshot is still the one before)
+    let Ok((Ok(s), _)) = ws.refresh() else { return json!([]) };
+    let ty = s.cfg.resources.as_ref().map_or("", |rc| &rc.node_type);
+    ids.filter_map(|id| s.graph.node(ty, id))
+        .map(|i| &s.graph.nodes[i])
+        .map(|n| json!({"id": n.id, "kind": n.get_str("kind"), "path": n.get_str("path")}))
+        .collect()
 }
 
 pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, replace_with: Option<&str>, o: &Opts) -> Result<Value, String> {

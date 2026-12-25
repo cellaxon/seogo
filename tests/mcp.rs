@@ -1137,6 +1137,10 @@ fn a_folder_of_pictures_is_registered_through_mcp() {
     };
     let v = s.call("resource_register", with(json!({"id": "0001", "path": "media", "fields": {"scene": "cafe"}}))).unwrap();
     assert_eq!((&v["registered"], &v["left"]), (&json!(2), &json!(0)), "{v}");
+    // one big file as well
+    fx.write("big/4.png", "4");
+    let v = s.call("resource_register", with(json!({"id": "0001", "path": "big/4.png"}))).unwrap();
+    assert!(v["ok"] == true && v["id"].is_string(), "{v}");
     let v = s.call("resource_list", json!({"kind": "photo", "where": {"scene": "cafe"}, "limit": 1})).unwrap();
     assert_eq!((&v["matches"], &v["count"], &v["next"]["offset"]), (&json!(2), &json!(1), &json!(1)), "{v}");
     // only what is shown is looked at; the numbers go on

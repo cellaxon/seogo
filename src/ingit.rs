@@ -275,6 +275,35 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
     (!texts.is_empty()).then(|| texts.join(". "))
 }
 
+/// Whether git leaves out a new file of a kind with `local_only = true`, asked
+/// before it is written. `pattern`: the places of all such files. A folder that is
+/// in no repository has nothing to leave out.
+pub(crate) fn stays_out(ws: &Workspace, kind: &ResourceKind, file: &str, pattern: &str) -> Result<(), String> {
+    if !ws.root.ancestors().any(|d| d.join(".git").exists()) {
+        return Ok(());
+    }
+    let look = git::within(LIMIT, || look(None, ws, &[(file, kind)]));
+    let w = look.map_err(|e| {
+        format!(
+            "files of the kind {} stay out of git (local_only = true), and git could not be asked whether it leaves this one out ({e}); nothing was kept",
+            kind.name
+        )
+    })?;
+    if !w.waiting.is_empty() {
+        return Err(format!(
+            "files of the kind {} stay out of git (local_only = true). There is a rule for that in .seogo/setup.toml, but it is not in place yet, so `git add` would take the picture; nothing was kept. Run `seogo setup --apply` (`seogo setup` alone shows what it will do), then call again",
+            kind.name
+        ));
+    }
+    if !w.open.is_empty() || !w.tracked.is_empty() {
+        return Err(format!(
+            "files of the kind {} stay out of git (local_only = true), but nothing keeps git from taking {file}; nothing was kept. Add to .seogo/setup.toml: [[resources.tracking]] path = \"{pattern}\", store = \"exclude\"; then `seogo setup --apply`, then call again",
+            kind.name
+        ));
+    }
+    Ok(())
+}
+
 /// The registered files that stay out of git, used or archived.
 pub(crate) fn kept_out(ws: &Workspace) -> Result<HashSet<String>, String> {
     let cfg = ws.config()?;

@@ -440,6 +440,17 @@ enum Cmd {
         #[arg(long, hide = true, requires = "log")]
         between: bool,
     },
+    /// What `resource_register` runs for each picture that it keeps ([`seogo::convert`]).
+    #[command(name = seogo::convert::COMMAND, hide = true)]
+    ConvertPicture {
+        source: PathBuf,
+        out: PathBuf,
+        /// The file gets into git.
+        #[arg(long)]
+        open: bool,
+        #[arg(long)]
+        most: u64,
+    },
     /// Print the OS command for autostart at login.
     Service {
         #[arg(value_parser = ["install", "uninstall"])]
@@ -1163,6 +1174,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             let ask = |q: &str| confirm(q, "");
             let a = seogo::update::Args { plan, to, from, into, back, yes, log };
             seogo::update::command(&a, person.then_some(&ask as &dyn Fn(&str) -> Result<bool, String>))
+        }
+        Cmd::ConvertPicture { source, out, open, most } => {
+            println!("{}", seogo::convert::work(&source, &out, open, most)?);
+            Ok(0)
         }
         Cmd::Service { action } => {
             server::service(&workspace()?, &action)?;
