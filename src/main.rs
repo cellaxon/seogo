@@ -271,6 +271,10 @@ enum Cmd {
         /// Open a chat for this room, with its name as the title, unless there is one.
         #[arg(long, value_name = "ROOM")]
         open_chat: Option<String>,
+        /// How the other PCs of this folder see this one, with the version of its seogo ("" = only a number). It is sent
+        /// with the next `seogo sync`; in a public repository everybody sees it.
+        #[arg(long, value_name = "NAME")]
+        pc_name: Option<String>,
     },
     /// Check this PC against .seogo/setup.toml and the workspace (never changes anything, never runs setup.toml commands).
     Doctor,
@@ -805,10 +809,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
-        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, nightly, nightly_at } => {
+        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, nightly, nightly_at, pc_name } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
-            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, nightly, nightly_at };
+            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, nightly, nightly_at, pc_name };
             if let Some(code) = code {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
                 let host = connect::Host::new(connect::home(), &run);
@@ -863,14 +867,16 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
     use seogo::{connect, setup::Go};
     let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
     let host = connect::Host::new(connect::home(), &run);
-    if apply
-        && !yes
+    let person = apply && !yes && std::io::IsTerminal::is_terminal(&std::io::stdin());
+    if person
         && ask.connect.is_none()
         && ask.nightly.is_none()
-        && std::io::IsTerminal::is_terminal(&std::io::stdin())
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, &mut prompt)?
     {
-        ask = connect::Ask { open_chat: ask.open_chat, ..a };
+        ask = connect::Ask { open_chat: ask.open_chat, pc_name: ask.pc_name, ..a };
+    }
+    if person && ask.pc_name.is_none() && seogo::pcs::to_ask(&ws.root) {
+        ask.pc_name = pc_name(&ws.root)?;
     }
     // the plan runs nothing; the commands it lists run only after confirmation
     let plan = seogo::setup::setup_connected(ws, Go::Plan, recheck, &ask, &host)?;
@@ -889,6 +895,27 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
         Some(code) if go && !yes => seogo::setup::setup_connected(ws, Go::Code(code), recheck, &ask, &host),
         _ if go => seogo::setup::setup_connected(ws, Go::Apply, recheck, &ask, &host),
         _ => Ok(plan),
+    }
+}
+
+/// Ask once how the other PCs are to see this one. None: only by its number.
+fn pc_name(root: &std::path::Path) -> Result<Option<String>, String> {
+    loop {
+        let line = prompt(
+            "A name for this PC, for example study? The other PCs of this folder see it with the version of its seogo, so that you know which one\nto upgrade; in a public repository everybody sees it. (Enter: only a number) ",
+        )?;
+        let name = line.trim();
+        if name.is_empty() {
+            // the end of the input is no answer
+            if !line.is_empty() {
+                seogo::pcs::set_name(root, "")?;
+            }
+            return Ok(None);
+        }
+        match seogo::pcs::check_name(name) {
+            Ok(()) => return Ok(Some(name.to_string())),
+            Err(e) => eprintln!("{e}"),
+        }
     }
 }
 

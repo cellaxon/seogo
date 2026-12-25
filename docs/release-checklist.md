@@ -26,7 +26,7 @@ Run these in a clean checkout of `main`.
   No output means no new key. Every key it prints belongs in
   [compatibility.md](compatibility.md#mixed-versions), "Added after ...", with the file it goes in
   and whether that file is shared. New tool arguments go there too.
-- [ ] **Format versions.** A change of `schema_version`, `seogo-memory/1` or the files under
+- [ ] **Format versions.** A change of `schema_version`, `seogo-memory/1`, `seogo-pc/1` or the files under
   `.seogo/local/` needs a line in compatibility.md that says how an older version reads it, and
   whether going back needs a step. When an older version cannot read what `seogo init` or this
   version writes, raise `OLDEST_SEOGO` in `src/setup.rs` to the first one that can: it is the

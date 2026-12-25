@@ -15,6 +15,8 @@ For whoever helps with it, any person of the workspace. Answer in your own voice
 - Rooms: {rooms}
 - This PC: {pc}
 - Keeper: {keeper}
+<!-- now.pcs -->
+- PCs: {n} are written down here. `seogo doctor` says which seogo each had (`other PCs`)
 <!-- check.ok -->
 no errors
 <!-- check.errors -->
@@ -373,6 +375,7 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 - **Taking something back**: say which change you mean and show it (`git diff` or `git log -p` for the file). After a yes, write the old text or value again with the same tool as before, so that what came later stays.
 - **Is all well?** `workspace_check` looks at the files, `seogo doctor` at this PC.
 - **A new version**: this one is {version}. The releases are at https://github.com/cellaxon/seogo/releases. seogo does not look for one by itself. The user installs it and restarts the server in a terminal of their own.
+- **More than one PC?** An older seogo cannot read a folder with a setting it does not know. Before you add a new one to `seogo.toml`, look at `other PCs` in `seogo doctor`, and ask about PCs that are not in it: not every PC is.
 <!-- photos -->
 ## Pictures of people
 

@@ -33,6 +33,7 @@ pub mod merge;
 pub mod migrate;
 pub mod page;
 pub mod pc;
+pub mod pcs;
 pub mod pending;
 pub mod perms;
 pub mod persona;

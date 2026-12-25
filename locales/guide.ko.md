@@ -15,6 +15,8 @@
 - 방: {rooms}
 - 이 PC: {pc}
 - 서고 관리자: {keeper}
+<!-- now.pcs -->
+- PC: {n}대가 적혀 있다. 각각의 seogo 버전은 `seogo doctor`의 `other PCs`에 나온다
 <!-- check.ok -->
 오류 없음
 <!-- check.errors -->
@@ -373,6 +375,7 @@ git 저장소여야 한다. seogo는 자기가 쓴 파일만 커밋한다.
 - **되돌리기**: 어느 변경인지 말하고 보여 준다(그 파일의 `git diff`나 `git log -p`). 좋다고 하면 처음과 같은 도구로 전의 글이나 값을 다시 적는다. 그래야 그 뒤에 바뀐 것이 남는다.
 - **괜찮은가**: `workspace_check`는 파일을, `seogo doctor`는 이 PC를 살핀다.
 - **새 버전**: 지금은 {version}이다. 릴리스는 https://github.com/cellaxon/seogo/releases 에 있다. seogo가 스스로 새 버전을 찾지는 않는다. 설치와 서버 다시 켜기는 사용자가 자기 터미널에서 한다.
+- **PC가 여럿인가**: 옛 seogo는 모르는 설정이 든 폴더를 읽지 못한다. `seogo.toml`에 새 설정을 넣기 전에 `seogo doctor`의 `other PCs`를 보고, 거기 없는 PC가 있는지도 묻는다. 모든 PC가 나오는 것은 아니다.
 <!-- photos -->
 ## 인물 사진
 

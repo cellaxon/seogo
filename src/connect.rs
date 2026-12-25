@@ -283,6 +283,8 @@ pub struct Ask {
     pub nightly: Option<String>,
     /// "HH:MM"
     pub nightly_at: Option<String>,
+    /// How the other PCs of the workspace see this one ([`crate::pcs`]).
+    pub pc_name: Option<String>,
 }
 
 impl Ask {
@@ -305,6 +307,7 @@ impl Ask {
         add("nightly", &self.nightly);
         add("nightly-at", &self.nightly_at);
         add("open-chat", &self.open_chat);
+        add("pc-name", &self.pc_name);
         if self.own_text {
             out.push_str(" --own-text");
         }

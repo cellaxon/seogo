@@ -27,6 +27,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   - Orca without a bot is no longer passed over: seogo says how to make one and looks again.
   - The proposed port is the next free one when 47821 is used on this PC.
   - The installers: seogo works in the same window at once (Windows), or after one line to paste (macOS, Linux).
+- **Which seogo do the other PCs have?** `seogo sync` writes a small file for this PC, `.seogo/pcs/<number>.toml` (a random number, the version, the day, and
+  a name if you gave one), when the version changed and it sends other commits anyway. `seogo doctor` lists the `other PCs` and warns about one that is
+  older than `min_seogo`. `seogo setup --pc-name` gives the name. To have none of it, let git ignore `.seogo/pcs/`. [config.md](docs/config.md#other-pcs).
 - `seogo setup` looks whether another program has the port before it registers anything, and names the folder when it is another seogo server.
 
 ## 0.4.0 (2026-12-25)

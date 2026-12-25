@@ -611,6 +611,21 @@ fn a_client_without_a_target_says_how_to_make_one() {
     assert!(connect::next(&fx.ws).contains("new chat with Helper"));
 }
 
+/// The name of the PC is a step of the plan like the others.
+#[test]
+fn the_name_of_the_pc_is_part_of_the_plan() {
+    let fx = Fx::new(&[]);
+    let ask = Ask { pc_name: Some("study".into()), ..Ask::default() };
+    let v = fx.setup(Go::Plan, &ask).unwrap();
+    assert!(status(&fx.step(&v, "PC name")) == "would" && v["next"].as_str().unwrap().contains("--pc-name \"study\""), "{v}");
+    assert!(seogo::pcs::name(&fx.ws.root).is_none());
+    fx.setup(Go::Code(v["plan"].as_str().unwrap()), &ask).unwrap();
+    assert_eq!(seogo::pcs::name(&fx.ws.root).as_deref(), Some("study"));
+    assert_eq!(status(&fx.step(&fx.setup(Go::Plan, &ask).unwrap(), "PC name")), "ok");
+    let e = fx.setup(Go::Plan, &Ask { pc_name: Some("a\nb".into()), ..Ask::default() }).unwrap_err();
+    assert!(e.contains("letters"), "{e}");
+}
+
 /// A second room, written by hand.
 fn add_room(fx: &Fx, id: &str, name: &str) {
     let p = fx.ws.root.join("rooms.jsonl");

@@ -1092,6 +1092,14 @@ fn answers(cfg: &Config) -> Option<String> {
     matches!(r, Ok((200, _))).then(|| format!("answers on port {port}"))
 }
 
+/// The version of the server that answers.
+pub(crate) fn server_version(cfg: &Config) -> Option<String> {
+    let (port, token) = (cfg.server.port, crate::client::read_token(&cfg.server.token_file)?);
+    let r = crate::client::get_with_token(port, &token, &format!("/health/{token}"), Duration::from_millis(300), Duration::from_secs(10));
+    let Ok((200, body)) = r else { return None };
+    serde_json::from_str::<Value>(&body).ok()?["version"].as_str().map(String::from)
+}
+
 /// Run `start` and wait until the server of this workspace answers. A program
 /// that already has the port is named instead: the server would end at once.
 pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], patience: crate::service::Patience) -> Result<String, String> {
@@ -1479,6 +1487,9 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
         });
     }
     outage_items(ws, &cfg, &mut items);
+    if let Some((status, detail)) = crate::pcs::doctor_item(&ws.root, setup.as_ref().and_then(|s| s.min_seogo.as_deref())) {
+        items.push(item("other PCs", status, detail));
+    }
     // agent instructions: the [agents] file, else an AGENTS.md that is there
     let (agents_file, managed) = match setup.as_ref().and_then(|s| s.agents.as_ref()) {
         Some(a) => (a.file.clone(), true),
@@ -2144,6 +2155,13 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
             if has { "token present".into() } else { format!("create a room token in {rooms_file} (`seogo token --room` shows it)") },
             &mut || crate::perms::issue_room_token(cfg, r).map(|_| "created (value not shown)".into()),
         );
+    }
+    if let Some(n) = conn.and_then(|c| c.ask.pc_name.as_deref()) {
+        crate::pcs::check_name(n)?;
+        let now = crate::pcs::name(&ws.root).unwrap_or_default();
+        let what = if n.trim().is_empty() { "the other PCs see only a number".into() } else { format!("the other PCs see this one as {:?}", n.trim()) };
+        let detail = format!("{what}, after the next `seogo sync` that sends something. In a public repository everybody sees it");
+        act(&mut actions, apply, "PC name", now != n.trim(), detail, &mut || crate::pcs::set_name(&ws.root, n).map(|()| String::new()));
     }
     let taken = if setup.server.autostart { port_problem(ws, cfg) } else { None };
     // what starts the server now, once it is registered

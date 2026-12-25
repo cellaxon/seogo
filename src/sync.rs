@@ -3,7 +3,7 @@
 //! Steps: update the managed `.gitattributes` block, commit seogo's own
 //! changes (`seogo commit`), fetch and rebase onto the upstream branch (on a
 //! conflict the rebase is aborted and the conflicting files are reported), then
-//! put the wiki log and index right and run `check` on the result. Uncommitted changes of others stay as they are:
+//! put the wiki log and index right, note the seogo of this PC ([`crate::pcs`]) and run `check` on the result. Uncommitted changes of others stay as they are:
 //! they stop the sync only when the remote has new commits, because then a
 //! rebase is needed; otherwise they are named and the commits can be pushed.
 //! Only a commit that passes the check by itself, without such changes around
@@ -552,6 +552,14 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     // (once: reading the folder again takes long on a hard disk)
     ws.invalidate();
     let wiki = wiki_again(ws, &up, (incoming > 0).then_some(before.as_str()), &left, &mut report);
+    // with other commits, never alone. When it cannot be written the sync goes on
+    if wiki.is_ok() && count(&root, &format!("{up}..HEAD"))? > 0 {
+        match crate::pcs::note(ws) {
+            Ok(Some(c)) => report["pc_commit"] = c,
+            Ok(None) => {}
+            Err(e) => warn(&mut report, format!("which seogo this PC has was not written down for the others: {e}")),
+        }
+    }
     // this commit is checked, and only this one may be pushed
     let head = git(&root, &["rev-parse", "HEAD"])?;
     let (check, errs) = check_errors(ws);

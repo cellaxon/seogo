@@ -1114,6 +1114,22 @@ Before it registers anything, setup looks whether another program has the port. 
 not change it by itself. A large folder may need minutes until its server answers; setup then says that it still reads, and `seogo status` says
 when it is done. If it ended, setup and `seogo doctor` say why. `seogo service install` and `uninstall` print the same as commands to run by hand.
 
+<a id="other-pcs"></a>**Other PCs.** `seogo sync` writes `.seogo/pcs/<number>.toml` for the PC it runs on, commits it on its own and sends it along:
+
+```toml
+format = "seogo-pc/1"
+name = "study"          # only when you gave one: seogo setup --pc-name "study"
+seogo = "0.5.0"
+since = "2026-12-28"    # the day it sent something with this version for the first time
+```
+
+- `seogo doctor` lists the others (`other PCs`) and warns about one below `min_seogo`. Look there before you add a setting older versions do not know.
+- The list is not complete: PCs with 0.4.0 or older write no file, nor do those that never send anything with `seogo sync`. While an older
+  server still runs for the folder, its version is written.
+- The number is random and another one in every folder and clone, so nobody can tell that two folders are on one PC. It is kept in
+  `.seogo/local/pc.json`; a folder that is moved keeps it, a copy gets a new one. **In a public repository everybody can read these files.**
+- For a PC that is gone, delete its file and commit that. To have no files at all, let git ignore `.seogo/pcs/`.
+
 `[[clients]]`: seogo knows no client by name; everything is argv lists (see `adapters/`).
 
 | key | type | default | meaning |
