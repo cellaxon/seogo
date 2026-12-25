@@ -50,6 +50,16 @@ pub(crate) fn sentence(asked: Option<&str>, name: &str, values: &[(&str, String)
     Text { sentences: sentences(language(asked)), utc_offset_hours: 0 }.say(name, values)
 }
 
+/// The same, when there is such a sentence. It has no places to fill.
+pub(crate) fn sentence_of(asked: Option<&str>, name: &str) -> Option<String> {
+    sentences(language(asked)).remove(name)
+}
+
+/// A name, a path or an error as code, in one line.
+pub(crate) fn cited(s: &str) -> String {
+    code(s)
+}
+
 /// A name or an error in one line, without what would change the Markdown around it.
 fn plain(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).collect();
@@ -152,6 +162,15 @@ impl Text {
                 };
                 s + " " + &since
             }
+            "check_errors" | "check_warnings" => {
+                let first = list(&a["first"]);
+                let mut names = first.iter().map(|p| code(&value_str(p))).collect::<Vec<_>>().join(", ");
+                let more = number(&a["count"]).saturating_sub(first.len() as u64);
+                if more > 0 {
+                    names = self.say("more", &[("list", names), ("n", more.to_string())]);
+                }
+                self.say(&what, &[("n", number(&a["count"]).to_string()), ("list", names)])
+            }
             "mirror_failed" => self.say(&what, &[time(), ("detail", code(&value_str(&a["detail"])))]),
             _ => self.say(&what, &[time(), ("n", number(&a["count"]).to_string())]),
         }
@@ -239,6 +258,20 @@ impl Text {
         }
     }
 
+    /// Whether the folder was checked; an older report says nothing of it.
+    fn check(&self, v: &Value, out: &mut Vec<String>) {
+        let c = &v["check"];
+        let name = match (c["state"].as_str(), c["why"].as_str()) {
+            (Some("now"), _) => "checked_now",
+            (Some("last"), _) => "checked_last",
+            (Some(_), Some("no_server")) => "not_checked_no_server",
+            (Some(_), _) => "not_checked_no_answer",
+            (None, _) => return,
+        };
+        let values = [("errors", number(&c["errors"]).to_string()), ("warnings", number(&c["warnings"]).to_string()), ("time", self.day_time(&c["time"]))];
+        out.push(format!("- {}", self.say(name, &values)));
+    }
+
     fn calls(&self, v: &Value, out: &mut Vec<String>) {
         match v["calls"]["why"].as_str() {
             Some("off") => out.push(format!("- {}", self.say("calls_off", &[]))),
@@ -306,9 +339,13 @@ pub fn markdown(v: &Value, language: &str) -> String {
     }
     t.git(v, &mut out);
     t.calls(v, &mut out);
+    t.check(v, &mut out);
     if !unknown.is_empty() {
         out.push(format!("- **{}**", t.say("not_known", &[])));
         out.extend(unknown.iter().map(|u| format!("  - {}: {}", t.word("source", &value_str(&u["what"])), t.why_unknown(u))));
+    }
+    if number(&v["fixable"]) > 0 {
+        out.push(format!("\n{}", t.n("fixable", number(&v["fixable"]))));
     }
     out.join("\n") + "\n"
 }

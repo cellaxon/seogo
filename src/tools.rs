@@ -902,6 +902,9 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     if !members.is_empty() {
         out["large_members"] = json!(members);
     }
+    if !no_doc.is_empty() {
+        out["missing_docs"] = json!(no_doc);
+    }
     if let Some(w) = long {
         out["long_instructions"] = json!(w);
     }

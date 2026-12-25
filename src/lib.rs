@@ -30,6 +30,7 @@ pub mod keeper;
 mod kept;
 pub mod local;
 pub mod memory;
+pub mod mend;
 pub mod merge;
 pub mod migrate;
 pub mod page;

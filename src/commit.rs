@@ -926,12 +926,42 @@ fn choose(ws: &Workspace, cfg: &Config, in_git: bool, latest: &std::collections:
 /// git command has a time limit; errors carry git's exit code and
 /// stderr, and the last one is kept for `seogo doctor` ([`last_failure`]).
 pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
+    commit_as(ws, dry_run, None)
+}
+
+/// [`commit`], when it takes exactly what was shown ([`content_of`]); else nothing is committed.
+pub(crate) fn commit_shown(ws: &Workspace, shown: &str) -> Result<Value, String> {
+    commit_as(ws, false, Some(shown))
+}
+
+/// What a commit would take now. Changes nothing and takes no lock.
+pub(crate) fn would_commit(ws: &Workspace, cfg: &Config) -> Result<Value, String> {
+    let mut report = commit_now(ws, cfg, true, Vec::new())?;
+    if report["ok"] == true {
+        commit_registered(ws, cfg, true, &mut report);
+    }
+    Ok(report)
+}
+
+/// One name for the files of a report of [`would_commit`] and what they hold.
+pub(crate) fn content_of(report: &Value) -> String {
+    txn::sha256(json!([report["content"], report["registered"]]).to_string().as_bytes())
+}
+
+fn commit_as(ws: &Workspace, dry_run: bool, shown: Option<&str>) -> Result<Value, String> {
     let cfg = ws.config()?;
+    let changed = std::cell::Cell::new(false);
     let run = || -> Result<Value, String> {
         // first everything accepted is saved, then it is exported and committed
         let waiting = if dry_run { Default::default() } else { ws.save_waiting_writes()? };
         // not `txn::write_lock`: the files that are saved are committed also when others wait
         let _lock = crate::writer::hold(&ws.root, txn::command_wait()).map_err(|e| format!("{e}; nothing was written"))?;
+        if let Some(shown) = shown {
+            changed.set(content_of(&would_commit(ws, &cfg)?) != shown);
+            if changed.get() {
+                return Err("something was written since it was shown; nothing was committed".into());
+            }
+        }
         let mut report = commit_now(ws, &cfg, dry_run, waiting.notes)?;
         if report["ok"] == true {
             commit_registered(ws, &cfg, dry_run, &mut report);
@@ -945,7 +975,9 @@ pub fn commit(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         }
         Ok(report)
     };
-    noted(&ws.root, dry_run, run())
+    let r = run();
+    // that is no commit that failed
+    if changed.get() { r } else { noted(&ws.root, dry_run, r) }
 }
 
 /// Where the last commit that failed is noted, until one works.
@@ -1099,6 +1131,8 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
         report["memory_export"] = m;
     }
     if dry_run {
+        let held: Vec<(&String, Option<String>)> = include.iter().map(|(p, d)| (p, d.as_ref().map(|d| txn::sha256(d)))).collect();
+        report["content"] = json!(txn::sha256(json!(held).to_string().as_bytes()));
         return Ok(report);
     }
     // files left out because someone changed them, with when that was first

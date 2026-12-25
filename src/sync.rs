@@ -371,6 +371,56 @@ fn wiki_again(ws: &Workspace, up: &str, ours: Option<&str>, left: &Left, report:
     done.held.map_or(Ok(()), Err)
 }
 
+/// The files whose block of seogo is not current: those that nobody else is
+/// changing, so that a commit never carries a person's change, and the others.
+pub(crate) fn blocks_to_write(ws: &Workspace) -> Result<(Vec<String>, Vec<String>), String> {
+    let wanted = crate::setup::ensure_blocks(ws, true)?;
+    if wanted.is_empty() || git(&ws.root, &["rev-parse", "--git-dir"]).is_err() {
+        return Ok((wanted, Vec::new()));
+    }
+    let now = dirty(&ws.root)?;
+    Ok(wanted.into_iter().partition(|f| !now.contains(f) && !untracked_with_content(&ws.root, f)))
+}
+
+fn untracked_with_content(root: &std::path::Path, f: &str) -> bool {
+    root.join(f).is_file() && git(root, &["ls-files", "--", f]).unwrap_or_default().is_empty() && std::fs::metadata(root.join(f)).is_ok_and(|m| m.len() > 0)
+}
+
+/// What [`write_blocks`] did.
+#[derive(Default)]
+pub(crate) struct Written {
+    pub files: Vec<String>,
+    /// Somebody changed these meanwhile: they are as they were.
+    pub late: Vec<String>,
+    pub warnings: Vec<String>,
+    /// Why the change is not committed.
+    pub held: Option<String>,
+}
+
+/// Bring the block of seogo in these files up to date, and commit exactly that.
+/// The caller has the write lock, from the update to the commit.
+pub(crate) fn write_blocks(ws: &Workspace, files: &[String]) -> Result<Written, String> {
+    let root = &*ws.root;
+    if git(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+        let files = crate::setup::ensure_blocks_in(ws, files)?.into_iter().map(|(f, _)| f).collect();
+        return Ok(Written { files, ..Default::default() });
+    }
+    if let Some(what) = git_busy(root)? {
+        return Err(format!("a {what} is in progress"));
+    }
+    let now = dirty(root)?;
+    let (late, ok): (Vec<String>, Vec<String>) = files.iter().cloned().partition(|f| now.contains(f) || untracked_with_content(root, f));
+    let written = crate::setup::ensure_blocks_in(ws, &ok)?;
+    let mut out = Written { files: written.iter().map(|(f, _)| f.clone()).collect(), late, ..Default::default() };
+    if !written.is_empty() {
+        let files: Vec<(String, Option<Vec<u8>>)> = written.into_iter().map(|(f, t)| (f, Some(t.into_bytes()))).collect();
+        let done = crate::commit::commit_paths(root, &files, "seogo: update the managed .gitignore/.gitattributes blocks\n")?;
+        out.warnings.extend(crate::commit::behind(root, &done.index_kept));
+        out.held = done.held;
+    }
+    Ok(out)
+}
+
 /// Commit, pull with rebase and check. Never pushes.
 pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     let root = ws.root.clone();
@@ -406,16 +456,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if !dry_run {
         warnings.extend(crate::commit::behind(&root, &crate::commit::catch_up(&root)?));
     }
-    // the managed blocks: only in files without someone's uncommitted edits,
-    // so a sync commit never carries a person's change
-    let before = dirty(&root)?;
-    let wanted = crate::setup::ensure_blocks(ws, true)?;
-    let untracked_with_content = |f: &str| {
-        root.join(f).is_file()
-            && git(&root, &["ls-files", "--", f]).unwrap_or_default().is_empty()
-            && std::fs::metadata(root.join(f)).is_ok_and(|m| m.len() > 0)
-    };
-    let (held, blocks): (Vec<String>, Vec<String>) = wanted.into_iter().partition(|f| before.contains(f) || untracked_with_content(f));
+    let (blocks, held) = blocks_to_write(ws)?;
     for f in &held {
         warnings.push(format!("{f} has uncommitted changes; commit them first, then sync updates its seogo block"));
     }
@@ -445,19 +486,12 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         if let Some(what) = git_busy(&root)? {
             return stop(json!({"dry_run": dry_run, "upstream": up, "in_progress": what, "commit": commit, "warnings": warnings}), busy(what));
         }
-        let now = dirty(&root)?;
-        let (late, ok): (Vec<String>, Vec<String>) = blocks.into_iter().partition(|f| now.contains(f) || untracked_with_content(f));
-        for f in &late {
+        let w = write_blocks(ws, &blocks)?;
+        for f in &w.late {
             warnings.push(format!("{f} changed while syncing; commit it first, then sync updates its seogo block"));
         }
-        let written = crate::setup::ensure_blocks_in(ws, &ok)?;
-        blocks = written.iter().map(|(f, _)| f.clone()).collect();
-        if !written.is_empty() {
-            let files: Vec<(String, Option<Vec<u8>>)> = written.into_iter().map(|(f, t)| (f, Some(t.into_bytes()))).collect();
-            let done = crate::commit::commit_paths(&root, &files, "seogo: update the managed .gitignore/.gitattributes blocks\n")?;
-            warnings.extend(crate::commit::behind(&root, &done.index_kept));
-            refused = done.held;
-        }
+        warnings.extend(w.warnings);
+        (blocks, refused) = (w.files, w.held);
     }
     let attrs = !blocks.is_empty();
     // in a dry run seogo's own files are not committed yet

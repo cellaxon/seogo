@@ -580,7 +580,7 @@ pub fn placeholders(doc: &Doc) -> Vec<String> {
 /// `seogo doctor` items for an agent instructions file. `managed`: the file
 /// is named in `[agents]` (missing sections are then worth a warning).
 pub fn doctor_items(root: &Path, file: &str, managed: bool, tools: &[String]) -> Vec<Value> {
-    let item = |status: &str, detail: String| json!({"check": file, "status": status, "detail": detail});
+    let item = |status: &str, detail: String| json!({"check": file, "code": "agents_file", "status": status, "detail": detail});
     let mut items = Vec::new();
     let text = match std::fs::read(root.join(file)) {
         Ok(b) => String::from_utf8_lossy(&b).to_string(),

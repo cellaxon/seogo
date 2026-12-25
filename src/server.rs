@@ -1212,6 +1212,7 @@ impl Seogo {
     fn workspace_check(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
         self.read(None).map_err(fail)?;
         let mut v = tools::check(&self.ws).map_err(fail)?;
+        crate::summary::note_check(&self.ws.root, &v);
         self.add_prepare(&mut v);
         ok(v)
     }

@@ -149,6 +149,13 @@ pub struct MirrorPolicy {
     pub enabled: bool,
 }
 
+impl Setup {
+    /// Why this seogo is too old for the workspace, if it is.
+    pub(crate) fn needs_newer(&self) -> Option<String> {
+        self.min_seogo.as_deref().and_then(older_than)
+    }
+}
+
 const HOW_TO_UPGRADE: &str = "upgrade seogo: install the latest release (https://github.com/cellaxon/seogo#quick-start), then restart its servers";
 
 /// Why this seogo is too old for the workspace, from `min_seogo` alone: the
@@ -553,6 +560,11 @@ fn listed_before(root: &Path) -> std::collections::HashMap<String, Vec<String>> 
         }
     }
     out
+}
+
+/// What the blocks in these files would become, for a plan.
+pub(crate) fn blocks_text(ws: &Workspace, files: &[String]) -> Result<String, String> {
+    Ok(ensure_some(ws, true, Some(files))?.iter().map(|(f, t)| format!("{f}\0{t}\0")).collect())
 }
 
 /// Bring both managed blocks up to date; returns the files that changed (or would).
@@ -1454,11 +1466,11 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     let mut items: Vec<Value> = Vec::new();
     let cfg = match ws.config() {
         Ok(c) => c,
-        Err(e) => return json!({"ok": false, "items": [item("config", "error", e)]}),
+        Err(e) => return finish_doctor(vec![item("config", "error", e)]),
     };
     let setup = match load(&ws.root) {
         Ok(s) => s,
-        Err(e) => return json!({"ok": false, "items": [item("setup", "error", e)]}),
+        Err(e) => return finish_doctor(vec![item("setup", "error", e)]),
     };
     match crate::tools::check(ws) {
         Ok(c) => {
@@ -1479,6 +1491,9 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
             }
             for w in c["large_members"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("member size", "warn", w));
+            }
+            for w in c["missing_docs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                items.push(item("missing documents", "warn", w));
             }
             for w in c["unlisted_rules"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                 items.push(item("unlisted rules", "warn", w));
@@ -1590,11 +1605,11 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     let have_rooms = crate::perms::room_tokens(&cfg).unwrap_or_default();
     for r in &setup.rooms {
         if !cfg.permissions.rooms.iter().any(|g| &g.room == r) {
-            items.push(item(&format!("room {r}"), "error", "not in [[permissions.rooms]]"));
+            items.push(coded(item(&format!("room {r}"), "error", "not in [[permissions.rooms]]"), "room_unknown"));
         } else if have_rooms.values().any(|x| x == r) {
-            items.push(item(&format!("room {r}"), "ok", "token present on this PC"));
+            items.push(coded(item(&format!("room {r}"), "ok", "token present on this PC"), "room_token"));
         } else {
-            items.push(item(&format!("room {r}"), "warn", "no token on this PC; `seogo setup --apply` creates it"));
+            items.push(coded(item(&format!("room {r}"), "warn", "no token on this PC; `seogo setup --apply` creates it"), "room_token"));
         }
     }
     let v = Vars::of(ws, &cfg, &setup);
@@ -1608,12 +1623,13 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     match all_cmd_steps(&setup, &v) {
         Ok(steps) => {
             for s in steps {
-                items.push(match s.recorded(&state) {
+                let i = match s.recorded(&state) {
                     Some((st, at)) if st == "ok" || st == "done" => item(&s.step, "ok", format!("set up (recorded on this PC {at}; not re-run)")),
                     Some((st, at)) if st == "skipped" => item(&s.step, "info", format!("skipped on {at}: not installed on this PC")),
                     _ if s.optional => item(&s.step, "info", "not confirmed on this PC; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
                     _ => item(&s.step, "warn", "not confirmed on this PC; `seogo setup` shows the commands, `seogo setup --apply` runs them"),
-                });
+                };
+                items.push(if s.step.starts_with("client ") { coded(i, "client") } else { i });
             }
         }
         Err(e) => items.push(item("commands", "error", e)),
@@ -1622,6 +1638,11 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
         match sc.runner.as_str() {
             "server" => items.push(server_schedule(&cfg, sc)),
             "os" if os_schedule(&v).is_none() => items.push(item("schedule", "info", "use the templates in adapters/os-scheduler for this OS")),
+            "command" => {
+                if let (Some(host), Ok(argv)) = (host, v.fill(&sc.register, false)) {
+                    items.extend(connect::job_of_settings(&argv, host));
+                }
+            }
             _ => {}
         }
     }
@@ -2064,10 +2085,66 @@ pub fn watch_report(v: &Value) -> Value {
     item("watch", if (watching || off) && !behind { "ok" } else { "warn" }, detail)
 }
 
-fn finish_doctor(items: Vec<Value>) -> Value {
+/// The same item with a code of its own, where its name is not the same for every
+/// folder and PC. The code stays what it is: programs and the sentences go by it.
+fn coded(mut item: Value, code: &str) -> Value {
+    item["code"] = json!(code);
+    item
+}
+
+fn finish_doctor(mut items: Vec<Value>) -> Value {
+    for i in items.iter_mut().filter(|i| i["code"].is_null()) {
+        i["code"] = json!(crate::mend::code_of(&crate::util::value_str(&i["check"])));
+    }
     let ok = !items.iter().any(|i| i["status"] == "error");
     let warnings = items.iter().filter(|i| i["status"] == "warn").count();
     json!({"ok": ok, "warnings": warnings, "items": items})
+}
+
+/// The steps of `seogo setup` that let the server start at login, and start it
+/// now; with `apply` they are done. Nothing when this PC has them or the folder
+/// does not ask for them.
+pub(crate) fn autostart_steps(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool) -> Result<Vec<Value>, String> {
+    let v = Vars::of(ws, cfg, setup);
+    let mut state = load_state(&ws.root);
+    let step = all_cmd_steps(setup, &v)?.into_iter().find(|s| s.step == "autostart");
+    let there = step.as_ref().map_or_else(|| crate::service::registered(&v.task).is_some(), |s| s.recorded(&state).is_some());
+    if !setup.server.autostart || there || setup.server.port.is_some_and(|p| p != cfg.server.port) {
+        return Ok(Vec::new());
+    }
+    if let Some(why) = port_problem(ws, cfg) {
+        return Ok(vec![json!({"step": "server port", "status": "failed", "detail": why})]);
+    }
+    let mut actions = Vec::new();
+    let start = match step {
+        None => unit_action(ws, &v, apply, &mut actions),
+        Some(s) => {
+            let (a, done) = cmd_action(ws, cfg, setup, &v, s, apply)?;
+            actions.push(a);
+            if let Some((step, what)) = done {
+                state.insert(step, what);
+                save_state(&ws.root, &state)?;
+            }
+            Some(["schtasks", "/Run", "/TN", &v.task].map(String::from).to_vec())
+        }
+    };
+    if let Some(start) = start.filter(|_| actions.iter().all(|a| a["status"] != "failed")) {
+        server_action(ws, cfg, &start, apply, &mut actions);
+    }
+    Ok(actions)
+}
+
+/// One step that runs commands, not set up yet: shown, or with `apply` run.
+/// Also what to note of it, when it is done.
+fn cmd_action(ws: &Workspace, cfg: &Config, setup: &Setup, v: &Vars, mut s: CmdStep, apply: bool) -> Result<(Value, Option<(String, Value)>), String> {
+    if !apply {
+        return Ok((json!({"step": s.step, "status": "would", "detail": "runs these commands (nothing has run yet)", "commands": s.shown()}), None));
+    }
+    fill_secret(&mut s, setup, v)?;
+    let (status, detail) = run_step(&ws.root, &s, &secrets(cfg));
+    let note =
+        matches!(status, "ok" | "done" | "skipped").then(|| (s.step.clone(), json!({"key": s.key(), "status": status, "at": crate::util::now_rfc3339()})));
+    Ok((json!({"step": s.step, "status": status, "detail": detail, "commands": s.shown()}), note))
 }
 
 /// Whether `seogo setup` has something to do on this PC, from what is quick to
@@ -2229,7 +2306,7 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     // commands: shown in the plan, run only with --apply
     let mut state = load_state(&ws.root);
     let mut state_changed = false;
-    for mut s in all_cmd_steps(setup, &v)?.into_iter().filter(|s| taken.is_none() || s.step != "autostart") {
+    for s in all_cmd_steps(setup, &v)?.into_iter().filter(|s| taken.is_none() || s.step != "autostart") {
         let rec = if recheck { None } else { s.recorded(&state) };
         match rec {
             Some((st, at)) if st == "ok" || st == "done" => {
@@ -2242,17 +2319,13 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
                     json!({"step": s.step, "status": "skipped", "detail": format!("not installed when checked {at}; `seogo setup --recheck` checks again")}),
                 );
             }
-            _ if !apply => {
-                actions.push(json!({"step": s.step, "status": "would", "detail": "runs these commands (nothing has run yet)", "commands": s.shown()}));
-            }
             _ => {
-                fill_secret(&mut s, setup, &v)?;
-                let (status, detail) = run_step(&ws.root, &s, &secrets(cfg));
-                if matches!(status, "ok" | "done" | "skipped") {
-                    state.insert(s.step.clone(), json!({"key": s.key(), "status": status, "at": crate::util::now_rfc3339()}));
+                let (a, done) = cmd_action(ws, cfg, setup, &v, s, apply)?;
+                actions.push(a);
+                if let Some((step, what)) = done {
+                    state.insert(step, what);
                     state_changed = true;
                 }
-                actions.push(json!({"step": s.step, "status": status, "detail": detail, "commands": s.shown()}));
             }
         }
     }
