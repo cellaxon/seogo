@@ -490,8 +490,9 @@ fn item(text: &[char], at: usize, by_first: &HashMap<char, Vec<Known>>, absent: 
 /// What stands between two names of a list.
 #[derive(Clone, Copy, PartialEq)]
 enum Between {
-    /// A comma, an `and` or a joining particle.
-    Mark,
+    Comma,
+    /// An `and`, maybe after a comma.
+    And,
     /// Only a blank.
     Blank,
 }
@@ -507,16 +508,17 @@ fn between(text: &[char], end: usize) -> Option<(Between, usize)> {
     let at = skip(end);
     if is_comma(text.get(at)) {
         let at = skip(at + 1);
-        return Some((Between::Mark, and(at).unwrap_or(at)));
+        return Some(and(at).map_or((Between::Comma, at), |at| (Between::And, at)));
     }
     if at == end {
         return None;
     }
-    Some(and(at).map_or((Between::Blank, at), |at| (Between::Mark, at)))
+    Some(and(at).map_or((Between::Blank, at), |at| (Between::And, at)))
 }
 
 /// Sentences that begin with nothing but names, two or more, up to a mark: all of
-/// them are called ("Ada, Bora and Kit. What do you think?"). `spans`: see [`is_list`].
+/// them are called ("Ada, Bora and Kit. What do you think?"). After two with a comma
+/// the last one needs no mark ("Ada, Bora, Kit what do you think?"). `spans`: see [`is_list`].
 fn listed(text: &[char], here: &HashMap<char, Vec<Known>>, others: &HashMap<char, Vec<Known>>, spans: &[(usize, usize)]) -> Vec<Item> {
     let find = |at: usize| item(text, at, here, false).or_else(|| item(text, at, others, true));
     let mut out = Vec::new();
@@ -542,11 +544,14 @@ fn listed(text: &[char], here: &HashMap<char, Vec<Known>>, others: &HashMap<char
             let (a, b) = (&items[n], &items[n + 1]);
             (a.ends == End::Call && b.ends == End::Call) || (marked && a.hangul && b.hangul)
         };
+        // (but "Ada, Bora, Will you look?")
+        let word: String = text[mark.min(text.len())..].iter().take_while(|c| c.is_alphanumeric()).map(|c| low(*c)).collect();
+        let third = items.len() > 2 && gaps.iter().all(|g| *g == Between::Comma) && last.ends == End::Bare && !matches!(word.as_str(), "" | "you" | "i" | "we");
         let good = items.len() > 1
             && !items.iter().all(|i| i.absent)
-            && (marked || last.ends == End::Call)
+            && (marked || last.ends == End::Call || third)
             && !(is_comma(text.get(mark)) && is_list(text, mark + 1, spans))
-            && gaps.iter().enumerate().all(|(n, gap)| *gap == Between::Mark || items[n].ends == End::Join || beside(n));
+            && gaps.iter().enumerate().all(|(n, gap)| *gap != Between::Blank || items[n].ends == End::Join || beside(n));
         if good {
             out.extend(items);
         }
@@ -598,10 +603,26 @@ fn known(cfg: &Config, g: &Graph, members: &[usize]) -> HashMap<char, Vec<Known>
     by_first
 }
 
+/// A message without the lines that quote somebody (`> ...`) and without code: whoever
+/// is spoken to there is not spoken to here.
+pub(crate) fn own_text(message: &str) -> String {
+    let mut fenced = false;
+    let mut out = String::with_capacity(message.len());
+    for line in message.split_inclusive('\n') {
+        let start = line.trim_start();
+        let fence = start.starts_with("```");
+        if fence {
+            fenced = !fenced;
+        }
+        out.push_str(if fence || fenced || start.starts_with('>') { "\n" } else { line });
+    }
+    out
+}
+
 /// Whom among `members` a message calls. Who is spoken to comes before who is
 /// spoken about; of several who are only spoken about none is certain.
 pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Called {
-    let text: Vec<char> = util::nfc(message).chars().take(MAX_TEXT).collect();
+    let text: Vec<char> = own_text(&util::nfc(message)).chars().take(MAX_TEXT).collect();
     let by_first = known(cfg, g, members);
     let mut hits: Vec<Hit> = Vec::new();
     for at in 0..text.len() {

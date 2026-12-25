@@ -268,17 +268,53 @@ receive_stopped = "Show this text to your agent before anything else is done in 
 receive_theirs = "Look at the difference, and commit your own version or take the one of the other PC."
 
 # How a message asks everyone in a room for an opinion (regular expressions; src/everyone.rs).
-# A sentence counts that has `all` (or `others`, or the number of the people) and `opinion` and nothing of `not`.
-# `here` is left out first. `alone`: such a sentence belongs to the one beside it. `no_subject`: words that are no subject.
+# A sentence counts that matches a line of `asks` and none of `not`, when quoted text and `here` are left out.
+# Several lines are one expression with "or" between them. {people} and the like stand for the text of that name, and
+# {who} for `who` with the `people`, the `others` or the number of the people as its {names}.
+# `alone`: when a sentence only calls everyone, the one beside it counts if it has an `opinion`.
+# `no_subject`: words that are no subject. When you add a line, add sentences that must not match to
+# tests/fixtures/speaker/everyone.txt too.
 [everyone]
-here = '(?i)\bin this room\b'
-all = '(?i)\b(everyone|everybody|all of you|each of you|every one of you|you all|y.all)\b'
-others = '(?i)\b(the others|everyone else|everybody else|the rest of you)\b'
-two = '(?i)\b(both|two) of you\b'
-three = '(?i)\bthree of you\b'
-four = '(?i)\bfour of you\b'
-five = '(?i)\bfive of you\b'
-opinion = '(?i)\b(what|how|do|does|did|would|which)\b.*\b(think|feel|say|see|agree|prefer|like)\b|\b(hear|know|wonder|curious|tell me)\b.*\bthinks?\b|\b(opinions?|thoughts?|views?|takes?|feedback|one line|a line|one sentence|a word)\b.*(please|\?|$)|\bweigh in\b|\bhow about\b'
-not = '(?i)\bnot (everyone|everybody|all of you)|\b(everyone|everybody) (on|at|who|from|in)\b|\b(summari[sz]e|collect|delete|remove|record|write down|save)\b'
-alone = '(?i)^(everyone|everybody|all of you)[.,!?]*$'
-no_subject = '^(everyone|everybody|each|both|three|four|five|others?|else|rest|room|what|does|would|which|think|thinks|thoughts?|opinions?|views?|takes?|feel|feels|agree|prefer|like|hear|know|wonder|curious|tell|feedback|line|sentence|word|weigh|about|please|your|want|with|have|there|same|should|could|when|where|some|more|most|very|just|than|then|they|them|that|this|from)$'
+here = '(?i)\b(?:in|of) this room\b'
+who = '\b(?:{names})\b'
+people = 'everyone|everybody|all of you|each of you|every one of you|you all|all you guys|you guys|you folks|y.all'
+others = 'the others|everyone else|everybody else|the rest of you'
+two = '(?:both|two) of you'
+three = 'three of you'
+four = 'four of you'
+five = 'five of you'
+noun = '(?:opinions?|thoughts?|views?|takes?|feedback|ideas|impressions?|advice)'
+opinion = '''
+\b(?:what|how)\s+(?:do|would|did)\s+you\s+(?:all\s+|guys\s+|folks\s+)?(?:think|feel|say|like|prefer|recommend|suggest|see|make)\b
+\b(?:do|would)\s+you\s+(?:all\s+|guys\s+|folks\s+)?(?:agree|like|think|prefer)\b
+\bwhich\b.*\b(?:you|better|best|prefer)\b
+\b(?:any|your)\s+(?:\w+\s+)?{noun}\b
+\bthoughts\b[^.]*\?
+\bhow\s+(?:about|is|does|are)\b
+'''
+asks = '''
+(?i)\b(?:do|does|would|might)\s+(?:the\s+|all\s+)?{who}\s+(?:(?:all|really|honestly|personally|here|both)\s+)*(?:think|feel|say|see|agree|prefer|like|recommend|suggest|choose|pick|vote|mind|be\s+(?:okay|ok|fine|happy|comfortable|up\s+for))\b
+^(?:(?:okay|ok|so|hey|hi|hello|dear|good morning|and|now|right|all|the)[,!]?\s+)*{who}\s*[,!:-]\s*.*(?:{opinion}|\?)
+^(?:(?:hey|hi|hello|dear)\s+all|(?:(?:hey|hi|hello|dear)[,!]?\s+)?(?:guys|folks|team))\s*[,!:-]\s*.*(?:{opinion}|\?)
+(?:{opinion}).*,\s*(?:all\s+)?(?:{who}|(?:guys|folks|all)\b)\s*[?!.]*$
+\b(?:hear|know|wonder\w*|curious|tell me|interested)\b.*\b(?:what|how)\s+{who}\s+(?:\w+\s+)?(?:thinks?|feels?|says?|prefers?)\b
+^(?:(?:okay|ok|so|hey|hi|hello|and|now)[,!]?\s+)*{who}(?:.s|s.)?\s*,?\s+(?:your\s+)?(?:(?:quick|honest|first)\s+)*{noun}\b(?:\s+(?:on|about)\b[^,;]*)?,?(?:\s+please)?\s*[.?!]*$
+(?:^|\b(?:please|like|love|want|need|hear|give me|get|any|some|share)\s+(?:\w+\s+)?(?:\w+\s+)?)(?:{noun}|(?:one|a)\s+(?:line|sentence|word|comment))(?:\s+each)?(?:\s+(?:on|about)\s+[^,;]*)?,?\s+from\s+{who}(?:,?\s+please)?\s*[.?!]*$
+\b(?:want|like|love|need|hear|what are|what is|what.s|share)\s+{who}.?s?\s+(?:\w+\s+)?{noun}\b
+{who}\s*,?\s+(?:please\s+|can\s+|could\s+)*(?:share|give me|send me|tell me)\s+(?:your\s+|a\s+|one\s+)*(?:\w+\s+)?(?:{noun}|line|sentence|word|what you think)\b
+{who}.*\b(?:weigh|chime)\s+in\b
+\bhear\s+from\s+{who}
+^(?:and\s+)?(?:what|how)\s+about\s+{who}\s*[?!.]*$
+^(?:please\s+)?ask\s+{who}\s+(?:what|how)\s+they\s+(?:think|feel)\b
+'''
+not = '''
+\bnot\s+(?:everyone|everybody|all of you)\b
+\b(?:everyone|everybody)\s+(?:on|at|who|from|in|that|outside)\b
+^(?:(?:please|now|then|and|just|can you|could you|would you)\s+)*(?:summari[sz]e|collect|delete|remove|record|write|save|translate|rewrite|fix|change|correct|reply|draft|send|take|update|make|add|put|list|count|compare|merge)\b
+\bhow\s+(?:do|can|could|would|should)\s+(?:i|we)\b
+\bdo\s+you\s+think\s+(?:that\s+)?(?:everyone|everybody)\b
+\bdid\s+(?:everyone|everybody)\b
+\b(?:i|you|we|they|he|she)\s+(?:already\s+)?know\s+(?:what|how)\b
+'''
+alone = '(?i)^(?:(?:hey|hi|hello|good morning)[, ]+)?(?:everyone|everybody|all of you|you all|all|guys|folks)[.,!?\s]*$'
+no_subject = '^(everyone|everybody|each|both|three|four|five|others?|else|rest|room|what|does|would|which|think|thinks|thoughts?|opinions?|views?|takes?|feel|feels|agree|prefer|like|hear|know|wonder|curious|tell|feedback|line|sentence|word|weigh|about|please|your|want|with|have|there|same|should|could|when|where|some|more|most|very|just|than|then|they|them|that|this|from|guys|folks|hello|morning|recommend|suggest)$'

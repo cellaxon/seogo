@@ -411,13 +411,15 @@ Without `ids`, `for` and `pick` there are only basics.
   says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members or all of
   them share is not looked at.
 - **A list of names at the start of a sentence** calls everyone in it: "Sora, Ben, Seorangi. What do you think?", "Hi Sora and Ben,". The sentence
-  has nothing before the mark but names, with commas, `and` or Korean particles and titles between them. "What do Sora and Ben think?" is no such list. When a person of the
+  has nothing before the mark but names, with commas, `and` or Korean particles and titles between them. After two names with a comma the last one needs no mark ("Sora, Ben, Seorangi what do you think?"). "What do Sora and Ben think?" is no such list. When a person of the
   workspace who is not in the room is in the list, the card says so: "Also called, but not in this room: ...".
 - **A question to everyone** ("What does everyone think?") is answered by everyone who works in the room, in a room of more than five by three: up to two whose
   texts mention the subject, each for other words of it, and the rest at random. "What do the others think?" leaves out the people in `have`. This counts only in a room whose
   document (`target_doc`) has the comment `<!-- seogo:everyone -->`; the rooms of a new folder have it at the end of the line "Who answers". `pick_random` and `people = "full"` win over it, and so
-  does `pick` of the caller. When the message calls somebody by name ("Sora, what does everyone think?"), that person answers. A sentence must hold both everyone and an opinion, in English or Korean: "delete all of them" is
-  no such question. In quoted lines (`>`) and code blocks nothing is looked for.
+  does `pick` of the caller. When the message calls somebody by name ("Sora, what does everyone think?"), that person answers. It is known by its words, in English or Korean
+  (`[everyone]` in `locales/*.toml`). "Delete all of them", "translate everyone's comments" and "do you think everyone will like it?" are no such questions: one person answers a task. When
+  seogo misses one, one person answers as before; call the others by name then.
+- **What is quoted is not looked at**: lines that begin with `>` and code blocks, for names and for a question to everyone, and for the latter also what stands in quotation marks.
 - In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
   mention what the message is about.
 - An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
@@ -1460,6 +1462,13 @@ The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of t
 - **It takes nothing from a person.** Nothing is received, and nothing is changed, when there is: a commit of a person that is not pushed (it would get another id; push it, or run `seogo sync`); a
   change of a tracked file that seogo did not write, staged or not; a new file where one of the others would go; a merge or rebase in progress; `commit.gpgsign` with commits that would have to be
   signed again; a conflict; an error that `seogo check` did not find before; a file that a program has open; a server of another version, or an update that runs. The reason is in `seogo doctor` and in the summary until it is gone.
+  `seogo doctor` also warns when no server runs, or when it has not looked for three times as long as it should.
+- **What somebody took out of the remote does not come back.** When commits that this folder has were on the remote and are gone there (`git push --force`, maybe because of a password in one of them),
+  neither `seogo sync` nor `--receive` puts them on top of the new ones, also after a `git fetch`. The message says how to look at them, and the command for either decision.
+- **It needs free space in the state folder of this PC** for a copy of all files that git has, plus 500 MB: the new commit is made and checked there each time, and the copy is deleted. `seogo sync` does the same.
+- **Others can write meanwhile.** Only while the files are put in their places a write waits. That took about 2 seconds with 20 changed files, and 6 seconds with 1,000 (a folder of 3,000 notes, on a PC
+  with an SSD). **A write waits 5 seconds and then answers that nothing was written**, so with several hundred files at once, or on a slow disk, a write in that moment may have to be called again.
+- Symbolic links, submodules, files in `.seogo/local/`, names that differ only in capitals, names that Windows cannot have (on Windows: rename them on the PC that made them), and a folder without all files of the repository (sparse checkout) are left to `git pull --rebase` by hand, with `seogo sync` too.
 - A program that asks for a password or a key is never opened. Set up a credential helper or an SSH key that works without a question.
 
 `seogo summary` says what came. Open the files again in an editor that has them open.
