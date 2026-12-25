@@ -474,7 +474,11 @@ impl Pc {
     fn task(&self, name: &str, more: &str) {
         let file = self.dir.path().join(format!("manager/{name}.toml"));
         let text = std::fs::read_to_string(&file).unwrap();
-        let text = text.lines().filter(|l| !l.starts_with("ends_after_ms") && !l.starts_with("asks_fail")).collect::<Vec<_>>().join("\n");
+        let text = text
+            .lines()
+            .filter(|l| !l.starts_with("ends_after_ms") && !l.starts_with("asks_fail") && !l.starts_with("disabled"))
+            .collect::<Vec<_>>()
+            .join("\n");
         std::fs::write(file, format!("{more}\n{text}\n")).unwrap();
     }
 }
@@ -507,6 +511,33 @@ fn a_server_that_ends_after_the_limit_is_started_again() {
     let (code, v, e) = pc.update(&["--yes"]);
     assert_eq!(code, 0, "{v} {e}");
     pc.all_on(NEW, &["first"]);
+}
+
+/// A task that somebody turned off is not touched, whether its server runs or not,
+/// and the others get the new version.
+#[test]
+fn a_task_that_is_turned_off_stops_nobody() {
+    let pc = Pc::new(&["first", "second"]);
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_DIE", "update:stopped@0");
+    let (code, _, e) = pc.run(c);
+    assert_eq!(code, 1, "{e}");
+    // one of them is off now, and somebody turns it off for good
+    let off = ["first", "second"].into_iter().find(|n| pc.seogo(n, &["status"]).1["pid"].is_null()).unwrap();
+    let other = if off == "first" { "second" } else { "first" };
+    pc.task(off, "disabled = true");
+    let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+    assert_eq!(code, 0, "{v} {e}");
+    pc.all_on(NEW, &[other]);
+    assert!(pc.seogo(off, &["status"]).1["pid"].is_null());
+    let (code, v, _) = pc.run(pc.install(&new(), &[]));
+    assert!(code == 0 && v["notes"].to_string().contains("turned off: it is not started"), "{v}");
+    // one that still runs could not be started again
+    pc.task(other, "disabled = true");
+    let before = pc.answers(other);
+    let (code, v, e) = pc.run(pc.install(&release(json!({"version": "0.5.1"})), &["--yes"]));
+    assert_eq!(code, 0, "{v} {e}");
+    assert_eq!((pc.version().as_str(), pc.answers(other)), ("0.5.1", before));
 }
 
 /// It never ends: that it may be off is said, with the command that starts it.

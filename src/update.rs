@@ -345,12 +345,16 @@ fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) 
     }
     let placed = run.as_ref().filter(|r| r.to.files == to.files).and_then(|r| r.placed.clone());
     let mut ran: Vec<Server> = run.as_ref().map(|r| r.servers.clone()).unwrap_or_default();
-    // (one that was removed meanwhile is not started again)
-    ran.retain(|s| seen.servers.iter().any(|n| key(n) == key(s)));
+    // (one that was removed meanwhile, or that somebody turned off, is not started again)
+    ran.retain(|s| seen.servers.iter().any(|n| key(n) == key(s) && !n.disabled));
+    for s in seen.servers.iter().filter(|s| s.disabled && m.restarts()) {
+        let what = if s.running { "it runs on with the version it has, because it could not be started again" } else { "it is not started" };
+        notes.push(format!("the task of {} is turned off: {what}", s.title()));
+    }
     for s in seen.servers.iter().filter(|s| !s.running && ran.iter().any(|r| key(r) == key(s))) {
         notes.push(format!("the server of {} is off since the update was cut off. This starts it, or: {}", s.title(), m.by_hand(s)));
     }
-    ran.extend(seen.servers.iter().filter(|s| s.running && !ran.iter().any(|r| key(r) == key(s))).cloned().collect::<Vec<_>>());
+    ran.extend(seen.servers.iter().filter(|s| s.running && !s.disabled && !ran.iter().any(|r| key(r) == key(s))).cloned().collect::<Vec<_>>());
     let mut problems = Vec::new();
     let mut items: Vec<Item> = Vec::new();
     for server in seen.servers {
@@ -569,8 +573,12 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         if confirm.is_some() {
             println!("seogo {} is installed, and the servers have it. Nothing to do.", p.to.version);
             others_text(&p.others).iter().for_each(|l| println!("{l}"));
+            p.notes.iter().for_each(|n| println!("  note            {n}"));
         } else {
-            println!("{}", pretty(&json!({"ok": true, "applied": false, "to": p.to.version, "left_alone": p.others, "note": "nothing to do"})));
+            println!(
+                "{}",
+                pretty(&json!({"ok": true, "applied": false, "to": p.to.version, "left_alone": p.others, "notes": p.notes, "note": "nothing to do"}))
+            );
         }
         return Ok(DONE);
     }
