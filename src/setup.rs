@@ -1039,7 +1039,7 @@ fn server_action(ws: &Workspace, cfg: &Config, start: &[String], apply: bool, ac
 /// Why the server cannot start here: another program has its port. Looked at
 /// before anything is registered, or it would fail again at every login.
 fn port_problem(ws: &Workspace, cfg: &Config) -> Option<String> {
-    let ours = !matches!(crate::server::running(ws), crate::server::Running::No) || answers(cfg).is_some();
+    let ours = !matches!(crate::server::running(ws), crate::server::Running::No) || answers(ws, cfg).is_some();
     if ours { None } else { crate::service::port_taken(ws, cfg.server.port) }
 }
 
@@ -1085,32 +1085,37 @@ fn unit_action(ws: &Workspace, v: &Vars, apply: bool, actions: &mut Vec<Value>) 
     (!failed).then_some(r.start)
 }
 
-/// The server of this workspace, when it answers.
-fn answers(cfg: &Config) -> Option<String> {
-    let (port, token) = (cfg.server.port, crate::client::read_token(&cfg.server.token_file)?);
-    let r = crate::client::get_with_token(port, &token, &format!("/health/{token}"), Duration::from_millis(300), Duration::from_secs(10));
-    matches!(r, Ok((200, _))).then(|| format!("answers on port {port}"))
-}
-
-/// The version of the server that answers.
-pub(crate) fn server_version(cfg: &Config) -> Option<String> {
+/// What the server of this workspace says about itself. One of another folder
+/// may answer: the same port, and the same `token_file` in both.
+fn health(ws: &Workspace, cfg: &Config) -> Option<Value> {
     let (port, token) = (cfg.server.port, crate::client::read_token(&cfg.server.token_file)?);
     let r = crate::client::get_with_token(port, &token, &format!("/health/{token}"), Duration::from_millis(300), Duration::from_secs(10));
     let Ok((200, body)) = r else { return None };
-    serde_json::from_str::<Value>(&body).ok()?["version"].as_str().map(String::from)
+    let v: Value = serde_json::from_str(&body).ok()?;
+    v["workspace"].as_str().is_some_and(|w| crate::server::serves(ws, w)).then_some(v)
+}
+
+/// The server of this workspace, when it answers.
+fn answers(ws: &Workspace, cfg: &Config) -> Option<String> {
+    health(ws, cfg).map(|_| format!("answers on port {}", cfg.server.port))
+}
+
+/// The version of the server of this workspace that answers.
+pub(crate) fn server_version(ws: &Workspace, cfg: &Config) -> Option<String> {
+    health(ws, cfg)?["version"].as_str().map(String::from)
 }
 
 /// Run `start` and wait until the server of this workspace answers. A program
 /// that already has the port is named instead: the server would end at once.
 pub fn start_server(ws: &Workspace, cfg: &Config, start: &[String], patience: crate::service::Patience) -> Result<String, String> {
-    if let Some(ok) = answers(cfg) {
+    if let Some(ok) = answers(ws, cfg) {
         return Ok(ok);
     }
     if let Some(why) = crate::service::port_taken(ws, cfg.server.port) {
         return Err(why);
     }
     let mut run = || run_all(&ws.root, &[start.to_vec()], &secrets(cfg)).map(|_| ());
-    crate::service::start(&ws.root, &mut run, &|| answers(cfg), patience)
+    crate::service::start(&ws.root, &mut run, &|| answers(ws, cfg), patience)
 }
 
 fn os_schedule(v: &Vars) -> Option<(Vec<String>, Vec<Vec<String>>)> {

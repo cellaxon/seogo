@@ -261,3 +261,35 @@ fn a_taken_port_is_found_before_anything_is_registered() {
         assert!(why.contains(&port.to_string()) && why.contains("another program") && why.contains("setup.toml"), "{why}");
     }
 }
+
+/// Two folders with one `token_file` and one port: the server of the one that
+/// runs is not taken for that of the other.
+#[test]
+fn the_server_of_another_folder_is_not_ones_own() {
+    let (a, b) = (common::fixture(), common::fixture());
+    let token = a.dir.path().join("token").to_string_lossy().replace('\\', "/");
+    let port = free_port();
+    let one = |fx: &common::Fx| {
+        let cfg = std::fs::read_to_string(fx.root().join("seogo.toml")).unwrap();
+        let own = cfg.lines().find(|l| l.trim_start().starts_with("token_file")).unwrap().to_string();
+        fx.write("seogo.toml", &cfg.replace(&own, &format!("token_file = \"{token}\"")).replace("\nport = 47821\n", &format!("\nport = {port}\n")));
+        fx.write(".seogo/setup.toml", &format!("schema_version = 1\n[server]\nport = {port}\nautostart = true\n"));
+        seogo::store::Workspace::open(fx.root(), None).unwrap()
+    };
+    let (wa, wb) = (one(&a), one(&b));
+    let mut c = Command::new(EXE);
+    c.arg("--workspace").arg(a.root()).args(["serve", "--http"]);
+    c.env("SEOGO_STATE_DIR", common::isolate_state().join("state")).env("SEOGO_CONFIG_DIR", a.dir.path().join("config"));
+    let _s = Server(c.env("SEOGO_LOG_DIR", a.dir.path().join("logs")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let none = || -> Vec<String> { vec!["seogo-test-no-such-program".into()] };
+    let start = |ws: &seogo::store::Workspace| seogo::setup::start_server(ws, &ws.config().unwrap(), &none(), SHORT);
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while start(&wa).is_err() {
+        assert!(std::time::Instant::now() < until, "the server of the first folder answers");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let e = start(&wb).unwrap_err();
+    assert!(e.contains(&port.to_string()) && e.contains(&seogo::util::display_path(a.root())), "{e}");
+    let v = seogo::setup::setup(&wb, false).unwrap();
+    assert!(v["ok"] == false && v["actions"].as_array().unwrap().iter().any(|a| a["step"] == "server port"), "{v}");
+}

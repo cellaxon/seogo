@@ -2619,7 +2619,7 @@ const ANSWER_AT_END: std::time::Duration = std::time::Duration::from_secs(3);
 const CALL_AT_END: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Whether a client's workspace folder is the one this server serves.
-fn serves(ws: &Workspace, folder: &str) -> bool {
+pub(crate) fn serves(ws: &Workspace, folder: &str) -> bool {
     Path::new(folder).canonicalize().is_ok_and(|p| p == ws.root)
 }
 
