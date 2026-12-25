@@ -22,7 +22,8 @@ use crate::{setup, txn, util, writer};
 use get::Program;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use servers::{Health, Manager, Other, Server};
+use servers::{Health, Manager, NotEnded, Other, Server};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,11 @@ fn write_wait() -> Duration {
 /// How long a new server may read its folder before the command stops waiting.
 fn read_wait() -> Duration {
     Duration::from_secs(fault::number("SEOGO_TEST_UPDATE_READ").unwrap_or(1800))
+}
+
+/// How long the last look waits for a server that does not answer.
+fn last_wait() -> Duration {
+    read_wait().min(Duration::from_secs(60))
 }
 
 /// The options of the command.
@@ -321,6 +327,9 @@ fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) 
     let mut ran: Vec<Server> = run.as_ref().map(|r| r.servers.clone()).unwrap_or_default();
     // (one that was removed meanwhile is not started again)
     ran.retain(|s| seen.servers.iter().any(|n| key(n) == key(s)));
+    for s in seen.servers.iter().filter(|s| !s.running && ran.iter().any(|r| key(r) == key(s))) {
+        notes.push(format!("the server of {} is off since the update was cut off. This starts it, or: {}", s.title(), m.by_hand(s)));
+    }
     ran.extend(seen.servers.iter().filter(|s| s.running && !ran.iter().any(|r| key(r) == key(s))).cloned().collect::<Vec<_>>());
     let mut problems = Vec::new();
     let mut items: Vec<Item> = Vec::new();
@@ -595,7 +604,7 @@ fn follow(place: &Place, log: &Path, mut child: Option<(Child, &Program)>, perso
         if ended {
             let how =
                 child.map(|(_, w)| w.exe()).or_else(|| place.run().map(|r| r.to.exe())).map(|e| paste(&e, "update")).unwrap_or_else(|| "seogo update".into());
-            return Err(format!("the update stopped before its end. It goes on with: {how}"));
+            return Err(format!("the update stopped before its end, and a server may be off until it goes on. That is done with: {how}"));
         }
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -638,8 +647,10 @@ fn work(place: &Place, a: &Args, log: &Path) -> Result<i32, String> {
 
 /// Why a server is not on the version it is to have.
 enum Trouble {
-    /// It still runs as it did.
+    /// Nothing was done to it.
     Kept(String),
+    /// It was told to end, and it is not known that it did.
+    Unsure(String),
     /// It was started and does not work.
     Down(String),
     /// It still reads.
@@ -652,9 +663,67 @@ struct Job<'a> {
     had: Option<&'a Program>,
     worker: &'a Program,
     placed: String,
+    told: &'a Told,
 }
 
+/// The servers that were told to end and are not known to have ended, and when.
+type Told = RefCell<BTreeMap<String, String>>;
+
+/// Do it, and whatever way that ends, no server that ran is left off without a
+/// word: one that does not answer is started, and what is said is what was seen.
 fn carry_out(place: &Place, m: &Manager, p: &Plan, log: &mut Log) -> Result<(i32, Value), String> {
+    let told = Told::default();
+    let (code, mut v) = steps(place, m, p, &told, log).unwrap_or_else(|e| (FAILED, json!({"ok": false, "error": e})));
+    // (then every server has answered already)
+    if code == DONE || v["went_back"] == true {
+        return Ok((code, v));
+    }
+    let off: Vec<String> = p.restarts().filter_map(|i| last_look(m, p, &i.server, &told.borrow(), log)).collect();
+    if !off.is_empty() {
+        v["may_be_off"] = json!(off);
+    }
+    Ok((code, v))
+}
+
+/// See that a server answers, and start it when it does not run. Some: it may be
+/// off, why, and the command that starts it.
+fn last_look(m: &Manager, p: &Plan, s: &Server, told: &BTreeMap<String, String>, log: &mut Log) -> Option<String> {
+    // one that may still end is well only when it was started after that
+    let since = told.get(&key(s)).map_or("", String::as_str);
+    let begun = Instant::now();
+    let (mut started, mut why) = (None::<String>, None);
+    let why = loop {
+        let h = s.health(&p.worker.exe());
+        if h.answers() && h.started() >= since {
+            return None;
+        }
+        if let Some(e) = started.as_deref().and_then(|t| h.failure(t)) {
+            break format!("it started and ended: {e}");
+        }
+        if started.is_none() && !h.answers() && !h.reading() && !matches!(m.running(s), Ok(true)) {
+            log.say(format!("{}: does not answer, starting it", s.title()));
+            let now = util::now_rfc3339();
+            match m.start(s) {
+                Ok(()) => started = Some(now),
+                Err(e) => why = Some(e),
+            }
+        }
+        if begun.elapsed() > last_wait() {
+            break match why.filter(|_| started.is_none()) {
+                Some(e) => e,
+                None if h.answers() => "it was told to end and still answers, so it may end later".into(),
+                None if h.reading() => "it still reads the folder and answers when that is done".into(),
+                None => "it does not answer".into(),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let t = format!("the server of {} may be off: {why}. Look with `seogo status`; this starts it: {}", s.title(), m.by_hand(s));
+    log.say(format!("  {t}"));
+    Some(t)
+}
+
+fn steps(place: &Place, m: &Manager, p: &Plan, told: &Told, log: &mut Log) -> Result<(i32, Value), String> {
     let mut run = Run { from: p.had.clone(), to: p.to.clone(), servers: p.ran.clone(), placed: p.placed.clone(), gave_up: None, done: false };
     // it goes on with going back
     run.gave_up = place.run().filter(|r| !r.done && r.to.files == run.to.files).and_then(|r| r.gave_up);
@@ -676,12 +745,17 @@ fn carry_out(place: &Place, m: &Manager, p: &Plan, log: &mut Log) -> Result<(i32
     let mut left: Vec<String> = Vec::new();
     let mut good: Vec<(&Item, Health)> = Vec::new();
     for i in p.restarts() {
-        let job = Job { m, to: &p.to, had: p.had.as_ref(), worker: &p.worker, placed: run.placed.clone().unwrap_or_default() };
+        let job = Job { m, to: &p.to, had: p.had.as_ref(), worker: &p.worker, placed: run.placed.clone().unwrap_or_default(), told };
         let title = i.server.title();
         match job.switch(i, true, log) {
             Ok(h) => good.push((i, h)),
             Err(Trouble::Kept(e)) => {
-                left.push(format!("the server of {title} still runs with the version it had: {e}"));
+                let runs = i.server.health(&p.worker.exe()).answers();
+                left.push(format!("the server of {title} {}: {e}", if runs { "still runs with the version it had" } else { "was left as it is" }));
+                break;
+            }
+            Err(Trouble::Unsure(e)) => {
+                left.push(format!("{title}: {e}"));
                 break;
             }
             Err(Trouble::Slow(e)) => {
@@ -690,14 +764,16 @@ fn carry_out(place: &Place, m: &Manager, p: &Plan, log: &mut Log) -> Result<(i32
             }
             Err(Trouble::Down(e)) => {
                 log.say(format!("  {title}: {e}"));
-                job.stop(&i.server, log).unwrap_or_else(|e| log.say(format!("  {e}")));
+                if let Err(NotEnded::Untouched(e) | NotEnded::Told(e)) = job.stop(&i.server, log) {
+                    log.say(format!("  {e}"));
+                }
                 if run.gave_up.is_some() {
                     left.push(format!("the server of {title} does not start with seogo {} either: {e}", p.to.version));
                     continue;
                 }
                 let old = p.had.as_ref().filter(|p| reads_later_state(p));
                 match old.map(|o| (o, check(&i.server, o))) {
-                    Some((o, Ok(()))) => return go_back(place, m, p, run, o, &format!("{title}: {e}"), log),
+                    Some((_, Ok(()))) => return go_back(place, m, p, run, &format!("{title}: {e}"), told, log),
                     Some((o, Err(why))) => {
                         left.push(format!(
                             "the server of {title} does not start with seogo {} ({e}) and would not with {} either ({why}). Correct the folder",
@@ -747,7 +823,10 @@ impl Job<'_> {
                     log.say(format!("{title}: looking into the folder with seogo {}", self.to.version));
                     check(s, self.to).map_err(Trouble::Kept)?;
                 }
-                self.stop(s, log).map_err(Trouble::Kept)?;
+                self.stop(s, log).map_err(|e| match e {
+                    NotEnded::Untouched(e) => Trouble::Kept(e),
+                    NotEnded::Told(e) => Trouble::Unsure(e),
+                })?;
             }
             fault::run("update:stopped");
             log.say(format!("{title}: starting"));
@@ -762,10 +841,26 @@ impl Job<'_> {
     }
 
     /// End a server while nobody writes: what it answered is saved or in its log.
-    fn stop(&self, s: &Server, log: &mut Log) -> Result<(), String> {
+    fn stop(&self, s: &Server, log: &mut Log) -> Result<(), NotEnded> {
+        let held = match self.quiet(s, log).map_err(NotEnded::Untouched)? {
+            Some(h) => h,
+            None => return Ok(()),
+        };
+        fault::run("update:locked");
+        let now = util::now_rfc3339();
+        let r = self.m.end(s);
+        drop(held);
+        if let Err(NotEnded::Told(_)) = &r {
+            self.told.borrow_mut().insert(key(s), now);
+        }
+        r
+    }
+
+    /// The writer lock of a server that runs, with what it answered saved.
+    fn quiet(&self, s: &Server, log: &mut Log) -> Result<Option<writer::Held>, String> {
         let title = s.title();
         if !self.m.running(s)? {
-            return Ok(());
+            return Ok(None);
         }
         // answers that are not in the files yet (`[accept]`); what comes in after
         // this is in the log, and the next server saves it
@@ -777,11 +872,7 @@ impl Job<'_> {
             }
         }
         log.say(format!("{title}: stopping"));
-        let held = writer::hold(&s.root(), write_wait())?;
-        fault::run("update:locked");
-        let r = self.m.end(s);
-        drop(held);
-        r
+        writer::hold(&s.root(), write_wait()).map(Some)
     }
 
     /// Until the server that was started at `since` or later answers as it should.
@@ -835,7 +926,8 @@ impl Job<'_> {
 
 /// A server does not start with the new version, and the old one can serve its
 /// folder: everything goes back.
-fn go_back(place: &Place, m: &Manager, p: &Plan, run: Run, old: &Program, why: &str, log: &mut Log) -> Result<(i32, Value), String> {
+fn go_back(place: &Place, m: &Manager, p: &Plan, run: Run, why: &str, told: &Told, log: &mut Log) -> Result<(i32, Value), String> {
+    let old = p.had.as_ref().ok_or("there is no version to go back to")?;
     log.say(format!("Going back to seogo {}", old.version));
     let mut run = Run { from: Some(run.to), to: old.clone(), placed: None, gave_up: Some(why.to_string()), ..run };
     place.write("run.json", &run)?;
@@ -844,9 +936,9 @@ fn go_back(place: &Place, m: &Manager, p: &Plan, run: Run, old: &Program, why: &
     fault::run("update:back-placed");
     let mut off: Vec<String> = place_it.err().into_iter().collect();
     if off.is_empty() {
-        let job = Job { m, to: old, had: Some(&p.to), worker: &p.worker, placed: run.placed.clone().unwrap_or_default() };
+        let job = Job { m, to: old, had: Some(&p.to), worker: &p.worker, placed: run.placed.clone().unwrap_or_default(), told };
         for i in p.restarts() {
-            if let Err(Trouble::Kept(e) | Trouble::Down(e) | Trouble::Slow(e)) = job.switch(i, false, log) {
+            if let Err(Trouble::Kept(e) | Trouble::Unsure(e) | Trouble::Down(e) | Trouble::Slow(e)) = job.switch(i, false, log) {
                 off.push(format!("{}: {e}", i.server.title()));
             }
         }
@@ -913,6 +1005,7 @@ fn report_text(v: &Value) -> String {
         line(format!("The servers run with seogo {} as before.", util::value_str(&v["from"])));
     }
     list("not_right").into_iter().for_each(|s| line(format!("  {s}")));
+    list("may_be_off").into_iter().for_each(|s| line(format!("  {s}")));
     list("kept_programs").into_iter().for_each(|s| line(format!("  kept: {s}")));
     for s in v["servers"].as_array().into_iter().flatten() {
         line(format!("  {}: runs with seogo {}", util::value_str(&s["name"]), util::value_str(&s["version"])));

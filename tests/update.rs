@@ -406,6 +406,63 @@ fn a_server_is_not_ended_while_something_writes() {
     pc.all_on(NEW, &["first"]);
 }
 
+impl Pc {
+    /// Say more about a server to the folder that stands for the tasks.
+    fn task(&self, name: &str, more: &str) {
+        let file = self.dir.path().join(format!("manager/{name}.toml"));
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.lines().filter(|l| !l.starts_with("ends_after_ms") && !l.starts_with("asks_fail")).collect::<Vec<_>>().join("\n");
+        std::fs::write(file, format!("{more}\n{text}\n")).unwrap();
+    }
+}
+
+/// A server that was told to end is never left off, and never said to run on: it is
+/// waited for, also when the question whether it runs fails.
+#[test]
+fn a_server_that_ends_late_is_started_again() {
+    let pc = Pc::new(&["first", "second"]);
+    pc.task("first", "ends_after_ms = 3000\nasks_fail = 2");
+    let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+    assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v} {e}");
+    pc.all_on(NEW, &["first", "second"]);
+}
+
+/// It ends after the update has given up on it: the last look starts it.
+#[test]
+fn a_server_that_ends_after_the_limit_is_started_again() {
+    let pc = Pc::new(&["first"]);
+    let before = pc.answers("first");
+    pc.task("first", "ends_after_ms = 5000");
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_END", "1");
+    let (code, v, e) = pc.run(c);
+    let error = v["error"].as_str().unwrap();
+    assert!(code == 1 && error.contains("told to end") && !error.contains("still runs") && v["may_be_off"].is_null(), "{v} {e}");
+    assert!(e.contains("does not answer, starting it"), "{e}");
+    assert!(pc.seogo("first", &["status"]).1["pid"].as_u64().is_some_and(|p| p != before.1), "it answers, and is another process");
+    pc.task("first", "");
+    let (code, v, e) = pc.update(&["--yes"]);
+    assert_eq!(code, 0, "{v} {e}");
+    pc.all_on(NEW, &["first"]);
+}
+
+/// It never ends: that it may be off is said, with the command that starts it.
+#[test]
+fn a_server_that_may_be_off_is_named() {
+    let pc = Pc::new(&["first", "second"]);
+    for n in ["first", "second"] {
+        pc.task(n, "ends_after_ms = 600000");
+    }
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_END", "1").env("SEOGO_TEST_UPDATE_READ", "2");
+    let (code, v, e) = pc.run(c);
+    let off = v["may_be_off"].as_array().unwrap();
+    assert!(code == 1 && v["ok"] == false && off.len() == 1, "{v} {e}");
+    let off = off[0].as_str().unwrap();
+    assert!(off.contains("may be off") && off.contains("restart"), "{off}");
+    assert!(!v["error"].as_str().unwrap().contains("still runs"), "{v}");
+}
+
 /// When one server does not start with the new version, all go back.
 #[test]
 fn a_server_that_does_not_start_takes_all_back() {

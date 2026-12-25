@@ -6,6 +6,7 @@
 //! lock of its workspace, so nothing is in the middle of a write, and what was
 //! answered is in a log on the disk. (Asking it to end is no way for 0.4.0: it
 //! waits for its clients without a limit.)
+use crate::txn::fault;
 use crate::{setup, util};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -173,6 +174,20 @@ fn is_inside(exe: &Path, dir: &Path) -> bool {
     is_seogo(exe) && exe.parent().is_some_and(|d| same(d, dir))
 }
 
+/// Why a server is not known to have ended.
+#[derive(Debug)]
+pub enum NotEnded {
+    /// Nothing told it to end.
+    Untouched(String),
+    /// It was told to end: it may be off, or go off later.
+    Told(String),
+}
+
+/// How long a server that was told to end may take.
+fn end_wait() -> Duration {
+    Duration::from_secs(fault::number("SEOGO_TEST_UPDATE_END").unwrap_or(120))
+}
+
 /// What runs the servers of this PC.
 #[derive(Debug, Clone)]
 pub enum Manager {
@@ -208,7 +223,7 @@ impl Manager {
     pub fn look(&self, bin: &Path) -> Result<Seen, String> {
         let (mut servers, all) = match self {
             Manager::Tasks => tasks(bin)?,
-            Manager::Systemd => (units(bin), processes()?),
+            Manager::Systemd => (units(bin)?, processes()?),
             Manager::Launchd => (agents(bin), processes()?),
             #[cfg(feature = "fault-injection")]
             Manager::Test(d) => (test::servers(d, bin), processes()?),
@@ -242,10 +257,10 @@ impl Manager {
     pub fn running(&self, s: &Server) -> Result<bool, String> {
         match self {
             Manager::Tasks => Ok(powershell(&task(s, "[string][int]$t.State"))?.trim() == "4"),
-            Manager::Systemd => Ok(matches!(show(s, "ActiveState").as_str(), "active" | "activating" | "reloading" | "deactivating")),
+            Manager::Systemd => Ok(matches!(show(s, "ActiveState")?.as_str(), "active" | "activating" | "reloading" | "deactivating")),
             Manager::Launchd => Ok(s.running),
             #[cfg(feature = "fault-injection")]
-            Manager::Test(d) => Ok(test::pid(d, s).is_some_and(alive)),
+            Manager::Test(d) => test::running(d, s),
         }
     }
 
@@ -265,33 +280,39 @@ impl Manager {
 
     /// End it by force and wait until it is gone. The caller has the writer
     /// lock of the workspace.
-    pub fn end(&self, s: &Server) -> Result<(), String> {
+    pub fn end(&self, s: &Server) -> Result<(), NotEnded> {
         let pids: Vec<u32> = match self {
             #[cfg(feature = "fault-injection")]
             Manager::Test(d) => test::pid(d, s).into_iter().collect(),
-            Manager::Systemd => show(s, "MainPID").parse().ok().filter(|p| *p != 0).into_iter().collect(),
-            _ => self.pids(s)?,
+            Manager::Systemd => show(s, "MainPID").map_err(NotEnded::Untouched)?.parse().ok().filter(|p| *p != 0).into_iter().collect(),
+            _ => self.pids(s).map_err(NotEnded::Untouched)?,
         };
-        match self {
+        let told = match self {
             // seogow ends, and the job it holds ends the server
-            Manager::Tasks => powershell(&task(s, "$t.Stop(0)")).map(|_| ())?,
-            Manager::Systemd => {
-                // first the wish that it stays ended, or `Restart=` starts it again
-                systemctl(&["stop", "--no-block", &s.name])?;
+            Manager::Tasks => powershell(&task(s, "$t.Stop(0)")).map(|_| ()),
+            // first the wish that it stays ended, or `Restart=` starts it again
+            Manager::Systemd => systemctl(&["stop", "--no-block", &s.name]).map(|_| {
                 let _ = systemctl(&["kill", "-s", "KILL", &s.name]);
-            }
-            Manager::Launchd => return Err("seogo does not stop servers on macOS".into()),
+            }),
+            Manager::Launchd => return Err(NotEnded::Untouched("seogo does not stop servers on macOS".into())),
             #[cfg(feature = "fault-injection")]
-            Manager::Test(_) => pids.iter().for_each(|p| kill(*p)),
-        }
-        let until = std::time::Instant::now() + Duration::from_secs(30);
+            Manager::Test(d) => {
+                test::end(d, s, &pids);
+                Ok(())
+            }
+        };
+        // from here on an error does not say that the server runs on: the word may
+        // have reached it, and one question that fails says nothing
+        let until = std::time::Instant::now() + if told.is_ok() { end_wait() } else { end_wait().min(Duration::from_secs(20)) };
         loop {
             let left: Vec<u32> = pids.iter().copied().filter(|p| alive(*p)).collect();
-            if left.is_empty() && !self.running(s)? {
+            let runs = if left.is_empty() { self.running(s) } else { Ok(true) };
+            if matches!(runs, Ok(false)) {
                 return Ok(());
             }
             if std::time::Instant::now() >= until {
-                return Err(format!("{} does not end (process {left:?})", s.name));
+                let why = told.err().or(runs.err()).unwrap_or(format!("process {left:?} is still there after {} s", end_wait().as_secs()));
+                return Err(NotEnded::Told(format!("{} was told to end, and it is not known that it did: {why}", s.name)));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -472,14 +493,14 @@ fn systemctl(args: &[&str]) -> Result<String, String> {
     if o.code == Some(0) { Ok(text(&o.stdout)) } else { Err(format!("systemctl --user {}: {}", args.join(" "), text(&o.stderr))) }
 }
 
-fn show(s: &Server, what: &str) -> String {
-    systemctl(&["show", &s.name, &format!("--property={what}"), "--value"]).unwrap_or_default()
+fn show(s: &Server, what: &str) -> Result<String, String> {
+    systemctl(&["show", &s.name, &format!("--property={what}"), "--value"])
 }
 
 /// The units of this user that start a seogo in `bin`. Without a systemd that
 /// answers there are none to restart.
-fn units(bin: &Path) -> Vec<Server> {
-    let Ok(all) = systemctl(&["show-environment"]) else { return Vec::new() };
+fn units(bin: &Path) -> Result<Vec<Server>, String> {
+    let Ok(all) = systemctl(&["show-environment"]) else { return Ok(Vec::new()) };
     let given: BTreeMap<String, String> =
         all.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| FOLDERS.contains(k)).map(|(k, v)| (k.into(), v.into())).collect();
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -496,9 +517,9 @@ fn units(bin: &Path) -> Vec<Server> {
     }
     let mut out: Vec<Server> = found.into_values().collect();
     for s in &mut out {
-        s.running = matches!(show(s, "ActiveState").as_str(), "active" | "activating" | "reloading");
+        s.running = matches!(show(s, "ActiveState")?.as_str(), "active" | "activating" | "reloading");
     }
-    out
+    Ok(out)
 }
 
 /// A unit file as [`crate::service::Unit::systemd`] writes it.
@@ -662,10 +683,35 @@ fn kill(pid: u32) {
 }
 
 /// A folder that stands for the tasks of a PC: `<name>.toml` is a server,
-/// `<name>.pid` the process it has.
+/// `<name>.pid` the process it has. `ends_after_ms`: how long that takes to end.
+/// `asks_fail`: so many questions whether it runs fail after it was told to.
 #[cfg(feature = "fault-injection")]
 mod test {
     use super::*;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    static FAIL: AtomicI64 = AtomicI64::new(0);
+
+    pub fn running(dir: &Path, s: &Server) -> Result<bool, String> {
+        if FAIL.fetch_sub(1, Ordering::SeqCst) > 0 {
+            return Err("the question failed".into());
+        }
+        Ok(pid(dir, s).is_some_and(alive))
+    }
+
+    pub fn end(dir: &Path, s: &Server, pids: &[u32]) {
+        let number = |k: &str| read(dir, &s.name).and_then(|t| t.get(k)?.as_integer()).unwrap_or(0);
+        FAIL.store(number("asks_fail"), Ordering::SeqCst);
+        let (pids, after) = (pids.to_vec(), u64::try_from(number("ends_after_ms")).unwrap_or(0));
+        let kill_all = move || pids.iter().for_each(|p| kill(*p));
+        if after == 0 {
+            return kill_all();
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(after));
+            kill_all();
+        });
+    }
 
     fn read(dir: &Path, name: &str) -> Option<toml::Table> {
         std::fs::read_to_string(dir.join(format!("{name}.toml"))).ok()?.parse().ok()
@@ -693,6 +739,10 @@ mod test {
     }
 
     pub fn start(dir: &Path, s: &Server) -> Result<(), String> {
+        // as a task that runs already
+        if pid(dir, s).is_some_and(alive) {
+            return Ok(());
+        }
         let exe = read(dir, &s.name).and_then(|t| t.get("exe")?.as_str().map(PathBuf::from)).ok_or("no such server")?;
         let mut c = Command::new(exe);
         c.args(["--workspace", &s.workspace, "serve", "--http"]).envs(&s.env);

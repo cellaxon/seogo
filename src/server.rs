@@ -2351,7 +2351,9 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
         let told = crate::txn::fault::program();
         std::thread::sleep(std::time::Duration::from_millis(told["slow_start_ms"].as_u64().unwrap_or(0)));
         let not_here = told["fails_in"].as_str().is_some_and(|f| ws.root.file_name().is_some_and(|n| n == f));
-        if not_here {
+        // `fails_once`: the next start works
+        let before = || std::fs::File::create_new(state_dir().join("failed-once")).is_err();
+        if not_here && !(told["fails_once"] == true && before()) {
             return Err("this version does not start here".into());
         }
     }
