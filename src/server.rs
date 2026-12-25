@@ -2452,8 +2452,15 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
     }
     let (lock_path, info_path) = instance_paths(&ws);
     std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
-    // a command that looks whether a server runs holds the lock for a moment
-    let Ok(lock) = crate::txn::lock_file(&lock_path, std::time::Duration::from_millis(500)) else {
+    // a command that looks whether a server runs holds the lock for a moment, and
+    // one that has ended may still have it on a busy PC
+    let before = std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+    let before = before.and_then(|v| u32::try_from(v["pid"].as_u64()?).ok());
+    let wait = match before {
+        Some(p) if !crate::update::servers::alive(p) => crate::service::LET_GO,
+        _ => std::time::Duration::from_millis(500),
+    };
+    let Ok(lock) = crate::txn::lock_file(&lock_path, wait) else {
         return Err(already_running(&ws.root));
     };
     let token = load_or_create_token(&cfg.server.token_file)?;

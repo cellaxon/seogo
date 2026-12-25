@@ -349,6 +349,33 @@ fn the_server_of_a_folder_on_a_share_is_ones_own() {
     assert_ne!(server_is(&fx.ws).unwrap(), ServerIs::On);
 }
 
+/// The lock of a server that has ended may go a little later: a new one waits for it.
+#[test]
+fn a_server_waits_for_the_lock_of_one_that_has_ended() {
+    let fx = common::fixture();
+    let state = common::isolate_state().join("state");
+    let file = |ext: &str| state.join(format!("{}.{ext}", seogo::server::instance_key(fx.root())));
+    let port = free_port();
+    let (s, r) = start(&fx, port, LONG);
+    assert_eq!(r.unwrap(), "answers");
+    drop(s);
+    for ext in ["start.lock", "lock"] {
+        let held = seogo::txn::lock_file(&file(ext), Duration::from_secs(30)).unwrap();
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(3));
+            drop(held);
+        });
+        let mut s = serve(&fx, port);
+        let until = std::time::Instant::now() + Duration::from_secs(60);
+        while answers(&fx, port).is_none() {
+            assert!(s.0.try_wait().unwrap().is_none(), "{ext}: it ended");
+            assert!(std::time::Instant::now() < until, "{ext}: it does not answer");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        gone.join().unwrap();
+    }
+}
+
 /// A server beside an older one that runs (it says nothing about its start) ends at
 /// once, and `doctor` does not call that a failed start while the first one runs.
 #[test]
