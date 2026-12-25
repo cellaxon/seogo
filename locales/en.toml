@@ -251,3 +251,19 @@ commit_skipped = "Look at the changes in these files, and commit them yourself o
 uncommitted = "Run `seogo commit`."
 commit_failed = "Show this text to your agent. When the cause is gone, run `seogo commit`."
 unpushed = "Run `seogo sync --push`, if these changes may go to the other PCs."
+
+# How a message asks everyone in a room for an opinion (regular expressions; src/everyone.rs).
+# A sentence counts that has `all` (or `others`, or the number of the people) and `opinion` and nothing of `not`.
+# `here` is left out first. `alone`: such a sentence belongs to the one beside it. `no_subject`: words that are no subject.
+[everyone]
+here = '(?i)\bin this room\b'
+all = '(?i)\b(everyone|everybody|all of you|each of you|every one of you|you all|y.all)\b'
+others = '(?i)\b(the others|everyone else|everybody else|the rest of you)\b'
+two = '(?i)\b(both|two) of you\b'
+three = '(?i)\bthree of you\b'
+four = '(?i)\bfour of you\b'
+five = '(?i)\bfive of you\b'
+opinion = '(?i)\b(what|how|do|does|did|would|which)\b.*\b(think|feel|say|see|agree|prefer|like)\b|\b(hear|know|wonder|curious|tell me)\b.*\bthinks?\b|\b(opinions?|thoughts?|views?|takes?|feedback|one line|a line|one sentence|a word)\b.*(please|\?|$)|\bweigh in\b|\bhow about\b'
+not = '(?i)\bnot (everyone|everybody|all of you)|\b(everyone|everybody) (on|at|who|from|in)\b|\b(summari[sz]e|collect|delete|remove|record|write down|save)\b'
+alone = '(?i)^(everyone|everybody|all of you)[.,!?]*$'
+no_subject = '^(everyone|everybody|each|both|three|four|five|others?|else|rest|room|what|does|would|which|think|thinks|thoughts?|opinions?|views?|takes?|feel|feels|agree|prefer|like|hear|know|wonder|curious|tell|feedback|line|sentence|word|weigh|about|please|your|want|with|have|there|same|should|could|when|where|some|more|most|very|just|than|then|they|them|that|this|from)$'

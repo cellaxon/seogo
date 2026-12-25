@@ -2,6 +2,7 @@
 //! conversation that has the room already does not get again.
 mod common;
 use common::Fx;
+use seogo::everyone::{self, Asked};
 use seogo::speaker::{self, Ask, Why};
 use seogo::store::Workspace;
 use seogo::{bundle, setup, tools};
@@ -104,7 +105,7 @@ fn the_message_names_the_speaker_and_the_room_comes_with_their_texts() {
     let c = ask(&fx, &[], &[], Some("Ada and Cy, look at this."), None).unwrap();
     assert_eq!(c.ids.as_deref(), Some(&own(&["0001"])[..]));
     let absent = card(&c.text).lines().find(|l| l.starts_with("- Also called, but not in this room: ")).unwrap_or_else(|| panic!("{}", c.text));
-    assert!(absent.contains("(0003). Say so"), "{absent}");
+    assert!(absent.contains("(0003). Do not answer as them.") && card(&c.text).contains("who was called too and is not in this room: "), "{absent}");
     assert_eq!(ask(&fx, &[], &[], Some("Ada and Dee, look at this."), None).unwrap().ids, Some(vec![]));
     // perhaps
     let c = ask(&fx, &[], &[], Some("I saw Ada there."), None).unwrap();
@@ -313,4 +314,132 @@ fn wrong_settings_are_refused() {
         assert!(e.contains(want), "{line}: {e}");
     }
     let _: Value = tools::check(&fx(LEAD).ws).unwrap();
+}
+
+/// Whether a message asks everyone for an opinion.
+#[test]
+fn a_question_to_everyone_is_known_by_its_words() {
+    let mut wrong = Vec::new();
+    for line in include_str!("fixtures/speaker/everyone.txt").lines().filter(|l| !l.starts_with('#')) {
+        let (want, message) = line.split_once('|').unwrap();
+        let got = match everyone::asks(&message.trim().replace("\\n", "\n"), 3) {
+            Some(Asked::All) => "all",
+            Some(Asked::Others) => "others",
+            None => "",
+        };
+        if got != want.trim() {
+            wrong.push(format!("{line}\n    got: {got}"));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+    // a number counts when it is that of the people
+    assert_eq!((everyone::asks("Both of you, what do you think?", 2), everyone::asks("All three of you, what do you think?", 4)), (Some(Asked::All), None));
+    // quoted text and code are of somebody else
+    for quoted in ["```\nWhat does everyone think?\n```\nTranslate this.", "> What does everyone think?\nAnswer this mail."] {
+        assert_eq!(everyone::asks(quoted, 3), None, "{quoted}");
+    }
+}
+
+/// The room Dev, whose document lets everyone answer.
+fn marked(lines: &str) -> Fx {
+    let fx = fx(lines);
+    let doc = fx.read("rooms/01-dev.md");
+    fx.write("rooms/01-dev.md", &format!("{doc}\n- Who answers: as asked {}\n", everyone::MARK));
+    reopen(fx)
+}
+
+const ALL: Option<&str> = Some("What does everyone think?");
+
+#[test]
+fn a_question_to_everyone_is_answered_by_everyone_where_the_room_allows_it() {
+    let both = Some(own(&["0001", "0002"]));
+    let fx1 = marked("");
+    let c = ask(&fx1, &[], &[], ALL, None).unwrap();
+    assert_eq!((texts(&c.text), &c.ids), ((true, true), &both), "{}", c.text);
+    let k = card(&c.text);
+    assert!(k.contains(", everyone in this room, for the message asks everyone\n- Next: answer as each of the speakers, one after another"), "{k}");
+    assert!(k.contains("also those who have answered before") && !k.contains("seogo says who answers") && !k.contains("to hear more"), "{k}");
+    // who has answered speaks again, and their texts are not sent twice
+    let c = ask(&fx1, &[], &["0001"], ALL, None).unwrap();
+    assert!(c.ids == both && texts(&c.text) == (false, true) && card(&c.text).contains("(0001), "), "{}", c.text);
+    // only spoken about: everyone. Spoken to: that person
+    assert_eq!(ask(&fx1, &[], &[], Some("Ada Lovelace is right. What does everyone think?"), None).unwrap().ids, both);
+    assert_eq!(ask(&fx1, &[], &[], Some("Ada, sum up what everyone thinks. What do you all think?"), None).unwrap().ids, Some(own(&["0001"])));
+    // the others, and when there are none left everyone
+    let others = Some("What do the others think?");
+    let c = ask(&fx1, &[], &["0001"], others, None).unwrap();
+    assert!(c.ids == Some(own(&["0002"])) && card(&c.text).contains("1 of the 2 people in this room, for the message asks the others"), "{}", c.text);
+    assert!(!card(&c.text).contains("to hear more") && !card(&c.text).contains("answered before"), "{}", c.text);
+    let c = ask(&fx1, &[], &["0001", "0002"], others, None).unwrap();
+    assert!(c.ids == both && card(&c.text).contains("everyone in this room, for the message asks the others"), "{}", c.text);
+    // the caller names who speaks, or how many
+    assert_eq!(ask(&fx1, &["0002"], &[], ALL, None).unwrap().ids, None);
+    assert_eq!(ask(&fx1, &[], &[], ALL, Some(1)).unwrap().ids.unwrap().len(), 1);
+    // a rule of the room wins, and without the comment nothing changes
+    for (fx, n) in [(marked("pick_random = 1"), 1), (marked("people = \"full\""), 0), (fx(LEAD), 1)] {
+        let c = ask(&fx, &[], &[], ALL, None).unwrap();
+        assert!(c.ids.as_ref().is_some_and(|i| i.len() == n) && !c.text.contains("asks everyone"), "{}", c.text);
+    }
+}
+
+/// The people of a large room: (id, what they know, working).
+fn large(people: &[(&str, &str, bool)]) -> Fx {
+    let fx = common::fixture();
+    let mut log = String::new();
+    for (id, about, working) in people {
+        log += &format!("{}\n", serde_json::json!({"date": "2026-01-01", "op": "hire", "id": id, "name": format!("Name{id}"), "about": about}));
+        if !working {
+            log += &format!("{}\n", serde_json::json!({"date": "2026-01-02", "op": "pause", "id": id}));
+        }
+    }
+    fx.write("staff.jsonl", &log);
+    fx.write("rooms/01.md", &format!("# Hall\n\n- Who answers: as asked {}\n", everyone::MARK));
+    fx.write("seogo.toml", include_str!("fixtures/speaker/large.toml"));
+    reopen(fx)
+}
+
+#[test]
+fn a_large_room_answers_with_three_people() {
+    let ids = |fx: &Fx, have: &[&str], message: &str| {
+        let c = ask(fx, &[], have, Some(message), None).unwrap();
+        (c.ids.unwrap(), card(&(c.text + "\n# End")).to_string())
+    };
+    let plain: Vec<(&str, &str, bool)> = ["0001", "0002", "0003", "0004", "0005"].iter().map(|i| (*i, "", true)).collect();
+    // five who work are not many, and who rests is not counted
+    let five = large(&[&plain[..], &[("0006", "", false)]].concat());
+    let (all, _) = ids(&five, &[], ALL.unwrap());
+    assert_eq!(all, own(&["0001", "0002", "0003", "0004", "0005"]));
+    let six = large(&[&plain[..], &[("0006", "", false), ("0007", "", true)]].concat());
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..60 {
+        let (some, card) = ids(&six, &[], ALL.unwrap());
+        assert!(some.len() == 3 && !some.contains(&"0006".to_string()), "{some:?}");
+        assert!(card.contains("3 of the 6 people in this room, for the message asks everyone") && card.contains("ask what the others think."), "{card}");
+        assert!(
+            card.contains(
+                "When a later message asks everyone or the others, call context_bundle(name=\"session\", id=\"01.md\", for=\"<that message>\", have=[\"room:"
+            ),
+            "{card}"
+        );
+        seen.extend(some);
+    }
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    // the others: nobody twice, and three of all again when nobody is left
+    for _ in 0..20 {
+        assert_eq!(ids(&six, &["0001", "0002"], "What do the others think?").0.iter().filter(|i| ["0001", "0002"].contains(&i.as_str())).count(), 0);
+        // those who have answered come only when there are too few without them
+        let some = ids(&six, &["0001", "0002", "0003", "0004"], ALL.unwrap()).0;
+        assert!(some.contains(&"0005".into()) && some.contains(&"0007".into()) && some.len() == 3, "{some:?}");
+    }
+    assert_eq!(ids(&six, &["0001", "0002", "0003", "0004", "0005", "0007"], "What do the others think?").0.len(), 3);
+    // two know the same about it, another one something else: not the two alone
+    let know = [("0001", "stamps and paper", true), ("0002", "stamps and paper", true), ("0003", "printing presses", true)];
+    let hall = large(&[&know[..], &["0004", "0005", "0006", "0007"].map(|i| (i, "opinions of everyone", true))].concat());
+    let mut third = std::collections::BTreeSet::new();
+    for _ in 0..60 {
+        let some = ids(&hall, &[], "Stamps on paper or the printing presses? What does everyone think?").0;
+        assert!(some[..2].contains(&"0003".into()) && (some[..2].contains(&"0001".into()) || some[..2].contains(&"0002".into())), "{some:?}");
+        third.insert(some[2].clone());
+    }
+    assert!(third.len() > 2, "{third:?}");
 }

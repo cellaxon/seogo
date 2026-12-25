@@ -28,7 +28,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
-- **Several people answer one message.** "Sora, Ben, Seorangi. What do you think?" calls all three; before, the last name was missed.
+- **Several people answer one message.** "Sora, Ben, Seorangi. What do you think?" calls all three; before, the last name was missed. In a new
+  folder a question to everyone ("What does everyone think?") brings everyone in the room, and three people in a room of more than five. Rooms you have stay as they are; one line in the
+  room's document turns it on. [config.md](docs/config.md#who-speaks).
 - **A new room with its chat after one question, and all chats of a new PC at once.** On a PC with a connected agent program the answer of `node_create` holds
   the command that opens the chat of the new room, with a code for this one chat. `seogo setup --open-chats` opens a chat for every room that has none.
   `seogo setup --open-chat` alone now does only that, not the other steps of the setup. Two commands at once do not open a chat twice.

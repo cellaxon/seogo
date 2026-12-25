@@ -5,6 +5,7 @@
 
 use crate::bundle::{self, Request};
 use crate::config::{CaseDef, Config};
+use crate::everyone;
 use crate::graph::{Graph, Node};
 use crate::util;
 use std::collections::{BTreeSet, HashMap};
@@ -13,7 +14,7 @@ use std::collections::{BTreeSet, HashMap};
 pub const MAX_PICK: usize = 20;
 
 /// Longest stretch of a message that is looked at (characters).
-const MAX_TEXT: usize = 20_000;
+pub(crate) const MAX_TEXT: usize = 20_000;
 
 /// A name that this many members share says nothing about one of them (a team, a title).
 const SHARED: usize = 6;
@@ -25,6 +26,8 @@ const MAX_SUGGESTED: usize = 5;
 #[derive(Debug, Default, PartialEq)]
 pub struct Called {
     pub sure: Vec<usize>,
+    /// They are spoken to, not only spoken about.
+    pub spoken: bool,
     /// The name is there, but it may be an ordinary word, or several have it.
     pub maybe: Vec<usize>,
     /// People of this workspace who are called with them and are no members.
@@ -48,6 +51,11 @@ pub enum Why {
     Random,
     /// The caller named some, the others came at random.
     AskedAndRandom,
+    /// The message asks everyone: everyone in the room, or some of a large one.
+    Everyone,
+    Some,
+    /// The message asks those who have not answered.
+    Others,
     /// The message calls nobody, and these lead the room.
     Leads,
     /// Nobody was chosen.
@@ -70,7 +78,8 @@ pub struct Choice {
 
 /// Choose who speaks in the room of `req`. None: the caller named them, or
 /// asked for nothing. The order: named people (`pick` adds others), people the
-/// message calls, some at random, those who lead the room, nobody.
+/// message calls, everyone when it asks them all, some at random, those who lead
+/// the room, nobody.
 pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Option<Choice>, String> {
     if ask.pick.is_some_and(|n| !(1..=MAX_PICK).contains(&n)) {
         return Err(format!("pick: use 1 to {MAX_PICK}"));
@@ -100,8 +109,18 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
         return Ok(Some(Choice { ids: ids(&list), why: Why::AskedAndRandom, ..Choice::default() }));
     }
     let called = message.map(|t| called(cfg, g, all, t)).unwrap_or_default();
-    if !called.sure.is_empty() {
+    let people: Vec<usize> = all.iter().copied().filter(working).collect();
+    let document = g.nodes[room.target].doc(&case.target_doc).map(|d| d.text());
+    let may = room.card && ask.pick.is_none() && everyone::counts(case, document.as_deref().unwrap_or(""), people.len());
+    let asked = message.filter(|_| may).and_then(|t| Some((t, everyone::asks(t, people.len())?)));
+    // "What Ada says is right. What does everyone think?" asks everyone
+    if !called.sure.is_empty() && (called.spoken || asked.is_none()) {
         return Ok(Some(Choice { ids: ids(&called.sure), why: Why::Called, maybe: called.maybe, absent: called.absent, ..Choice::default() }));
+    }
+    if let Some((text, asked)) = asked {
+        let had = bundle::had(g, room.target, all, req.have)?;
+        let (list, why) = everyone::who(cfg, g, case, &people, &had, text, asked);
+        return Ok(Some(Choice { ids: ids(&list), why, absent: called.absent, ..Choice::default() }));
     }
     if let Some(n) = ask.pick.or(case.pick_random) {
         let list = random(n);
@@ -112,7 +131,7 @@ pub fn choose(cfg: &Config, g: &Graph, req: &Request, ask: &Ask) -> Result<Optio
     }
     // where everybody's texts come anyway there is nobody to choose
     let leads: Vec<usize> = if room.everyone { vec![] } else { crate::persona::leads(cfg, g, case, room.target, all)?.into_iter().filter(working).collect() };
-    let large = !room.everyone && all.iter().filter(|i| working(i)).count() > case.max_basics.unwrap_or(crate::persona::MAX_BASICS);
+    let large = !room.everyone && people.len() > case.max_basics.unwrap_or(crate::persona::MAX_BASICS);
     let mut subject = if large { by_subject(cfg, g, case, all, message.unwrap_or("")) } else { vec![] };
     subject.retain(|i| !leads.contains(i) && !called.maybe.contains(i));
     let why = if leads.is_empty() { Why::Nobody } else { Why::Leads };
@@ -665,7 +684,8 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
     let list = if hits.is_empty() { vec![] } else { listed(&text, &by_first, &known(cfg, g, &outside()), &spans) };
     let in_list = |h: &Hit| list.iter().any(|i| i.start == h.start && i.who.len() == 1);
     let mut sure = alone(&|h| h.spoken || in_list(h) || (chain.contains(&h.start) && !lists.contains(&h.start)));
-    if sure.is_empty() {
+    let spoken = !sure.is_empty();
+    if !spoken {
         sure = alone(&|h| h.person);
         if sure.len() > 1 {
             sure.clear();
@@ -688,7 +708,7 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
         }
     }
     absent.truncate(MAX_SUGGESTED);
-    Called { sure, maybe, absent }
+    Called { sure, spoken, maybe, absent }
 }
 
 // ------------------------------------------------------------------ subject
@@ -696,8 +716,8 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
 /// Most words of a message that are looked up.
 const MAX_WORDS: usize = 40;
 
-/// The members whose texts have the most of the rarer words of a message.
-fn by_subject(cfg: &Config, g: &Graph, case: &CaseDef, members: &[usize], message: &str) -> Vec<usize> {
+/// The words of a message that may be its subject, without Korean particles.
+pub(crate) fn subject_words(message: &str) -> Vec<String> {
     let mut words: Vec<String> = Vec::new();
     for w in util::nfc(message).split(|c: char| !c.is_alphanumeric()) {
         let mut w = w.to_lowercase();
@@ -712,21 +732,42 @@ fn by_subject(cfg: &Config, g: &Graph, case: &CaseDef, members: &[usize], messag
             words.push(w);
         }
     }
+    words
+}
+
+/// The members whose texts have the most of the rarer words of a message.
+fn by_subject(cfg: &Config, g: &Graph, case: &CaseDef, members: &[usize], message: &str) -> Vec<usize> {
     let people: Vec<usize> = members.iter().copied().filter(|i| crate::persona::working(cfg, &g.nodes[*i])).collect();
+    let told = telling(cfg, g, case, &people, subject_words(message));
+    let score = |i: &usize| told.iter().filter(|(_, with)| with.contains(i)).map(|(n, _)| n).sum::<f64>();
+    let mut best: Vec<(usize, f64)> = people.iter().map(|i| (*i, score(i))).filter(|(_, s)| *s > 0.0).collect();
+    best.sort_by(|a, b| b.1.total_cmp(&a.1));
+    best.into_iter().take(MAX_SUGGESTED).map(|(i, _)| i).collect()
+}
+
+/// How much each of these words tells about who has it in their texts, and who that is.
+fn telling(cfg: &Config, g: &Graph, case: &CaseDef, people: &[usize], words: Vec<String>) -> Vec<(f64, Vec<usize>)> {
     let docs: Vec<&String> = case.docs.iter().chain(case.docs_on_demand.iter().map(|d| &d.name)).collect();
     let has = |i: usize, w: &str| {
         let n = &g.nodes[i];
         cfg.persona.basics.iter().any(|f| n.get_str(f).to_lowercase().contains(w)) || docs.iter().filter_map(|d| n.doc(d)).any(|d| d.lower().contains(w))
     };
-    let mut score = vec![0f64; people.len()];
-    for w in &words {
-        let with: Vec<usize> = (0..people.len()).filter(|k| has(people[*k], w)).collect();
-        // what more than half of them have tells nobody apart
-        if with.len() * 2 <= people.len() {
-            with.iter().for_each(|k| score[*k] += (people.len() as f64 / with.len() as f64).ln());
-        }
+    let with = words.iter().map(|w| people.iter().copied().filter(|i| has(*i, w)).collect::<Vec<_>>());
+    // what more than half of them have tells nobody apart
+    with.filter(|p| !p.is_empty() && p.len() * 2 <= people.len()).map(|p| ((people.len() as f64 / p.len() as f64).ln(), p)).collect()
+}
+
+/// Up to `n` of `free` who know the subject, each for other words than the one
+/// before: two who would say the same are not both taken. `people`: everyone in the room.
+pub(crate) fn experts(cfg: &Config, g: &Graph, case: &CaseDef, people: &[usize], free: &[usize], words: Vec<String>, n: usize) -> Vec<usize> {
+    let mut told = telling(cfg, g, case, people, words);
+    let mut out: Vec<usize> = Vec::new();
+    while out.len() < n {
+        let score = |i: &usize| told.iter().filter(|(_, with)| with.contains(i)).map(|(n, _)| n).sum::<f64>();
+        let best = free.iter().filter(|i| !out.contains(i)).map(|i| (*i, score(i))).filter(|(_, s)| *s > 0.0);
+        let Some((i, _)) = best.max_by(|a, b| a.1.total_cmp(&b.1)) else { break };
+        told.retain(|(_, with)| !with.contains(&i));
+        out.push(i);
     }
-    let mut best: Vec<usize> = (0..people.len()).filter(|k| score[*k] > 0.0).collect();
-    best.sort_by(|a, b| score[*b].total_cmp(&score[*a]));
-    best.into_iter().take(MAX_SUGGESTED).map(|k| people[k]).collect()
+    out
 }

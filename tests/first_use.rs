@@ -244,6 +244,15 @@ fn init_puts_in_a_first_person() {
         assert_eq!(made.unwrap()["id"], "0002");
         assert!(root.join("people/0002-sora/NOTES.md").exists() && root.join("rooms/02-design/ROOM.md").exists());
         assert_eq!(room("01").ids.unwrap(), ["0001"], "of two people the one whom the room names first");
+        // both rooms let everyone answer, the one made later too
+        for (id, folder) in [("01", "01-home"), ("02", "02-design")] {
+            let doc = std::fs::read_to_string(root.join(format!("rooms/{folder}/ROOM.md"))).unwrap();
+            assert!(doc.lines().any(|l| l.starts_with("- ") && l.ends_with(seogo::everyone::MARK)), "{id}: {doc}");
+        }
+        let req = seogo::bundle::Request { name: "session", target: "01", ..Default::default() };
+        let all = tools::bundle_chosen(&ws, &req, &seogo::speaker::Ask { message: Some("What does everyone think?"), pick: None }).unwrap();
+        assert_eq!(all.ids.unwrap(), ["0001", "0002"], "{}", all.text);
+        assert!(!std::fs::read_to_string(root.join("seogo.toml")).unwrap().contains("everyone"), "an older seogo reads the folder");
         seogo::write::node_update(&ws, "0002", Some("person"), obj(json!({"rooms": ["02"]})), Map::new(), &o("node_update")).unwrap();
         seogo::write::node_update(&ws, "02", Some("room"), obj(json!({"first": ["0002"]})), Map::new(), &o("node_update")).unwrap();
         // a rule can be changed too: it is a text in a folder of its own

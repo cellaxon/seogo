@@ -15,6 +15,7 @@ pub mod client;
 pub mod commit;
 pub mod config;
 pub mod connect;
+pub mod everyone;
 pub mod files;
 pub mod filter;
 mod git;

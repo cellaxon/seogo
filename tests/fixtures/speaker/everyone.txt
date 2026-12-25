@@ -1,0 +1,54 @@
+# <all, others or nothing> | <message>, in a room of three people
+all | 다들 어떻게 생각해?
+all | 다들 새 가입 화면 어떻게 봐?
+all | 새 가입 화면 어때? 모두 의견 줘.
+all | 모두 의견 주세요
+all | 모두의 의견 듣고 싶어.
+all | 각자 한마디씩.
+all | 각자 한마디씩 해 줘
+all | 새 가입 화면 말인데, 각자 의견 좀
+all | 한 명씩 말해 줘.
+all | 돌아가면서 한마디씩 부탁해
+all | 셋 다 어떻게 생각해?
+all | 여러분, 새 가입 화면 어때요?
+all | 여러분! 새 가입 화면 어때요?
+all | 새 가입 화면 어때? 다들.
+all | 다들 동의해?
+all | 이 화면 다들 어때?
+all | What does everyone think?
+all | What do you all think?
+all | Everybody, your opinion please.
+all | One line from each of you.
+all | All three of you, what do you think?
+all | I want to hear what everyone thinks.
+all | Everyone, thoughts?
+all | Does everyone agree?
+all | How does everybody in this room feel about it?
+others | 다른 사람들은 어떻게 생각해?
+others | 다른 분들 의견도 궁금해요
+others | What do the others think?
+others | What does everyone else think?
+# not a question to everyone
+ | 모두 지워 줘
+ | 모든 파일 이름을 바꿔 줘.
+ | 다들 자고 있어?
+ | 다들 안녕!
+ | everyone on the team uses it
+ | What does everyone at school think of it?
+ | Everyone thinks it is fine.
+ | 각자의 폴더에 넣어 줘.
+ | 각자 폴더를 만들어 줘.
+ | 버튼 둘 다 어때?
+ | 다들 그렇게 생각한대.
+ | 모두의 의견을 정리해 줘.
+ | Summarize everyone's opinions.
+ | 모두 저장해 줘.
+ | 모두 말고 소라 의견만 줘.
+ | Send it to everyone.
+ | Not everyone agrees.
+ | 회의에 모두 왔어.
+ | 새 가입 화면 어때?
+ | What do you think of the new sign-up screen?
+ | 다른 사람들은 자고 있어.
+ | > 다들 어떻게 생각해?\n이 메일에 답장 써 줘.
+ | Both of you, what do you think?

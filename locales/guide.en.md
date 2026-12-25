@@ -273,7 +273,8 @@ Say what fits the user, with one or two examples in your own words. Things to as
 
 - "What did we decide about the logo?": the people here look into their memories first.
 - "Remember that we meet on Tuesdays.": it is written down and is there in the next conversation, in every program.
-- "Sora, what do you think?": who is called answers. Without a name, the one who answers first in the room does.
+- "Sora, what do you think?", "Sora, Ben, what do you think?": everyone who is called answers. Without a name, the one who answers first in the room does.
+- "What does everyone think?": everyone in the room answers; in a large room a few do, and "What do the others think?" brings more. Only in rooms whose document has this rule (topic `members`).
 - "Add somebody who knows about taxes.", "Make a room for the move.", "Put Sora into that room.": topics `person`, `room`, `members`.
 - "Talk to me more politely.": topic `rules`.
 - "What was written today?": `seogo summary`.
@@ -286,7 +287,8 @@ Each room is a chat of its own, with the name of the room as its title.
 2. To move somebody: `node_update` with the person's `id`, `dry_run=true`, `actor` = your name, and `fields` with `{field}`. {how}
 3. Say in one line who goes where. After a yes, make the same call without `dry_run`, then call `workspace_check`.
 4. {first}
-5. A chat that is open already knows the old list until its room is prepared again. Say so.
+5. To let everyone answer a question to everyone: put `<!-- seogo:everyone -->` at the end of the line "Who answers" in the room's document. When the room has a rule of its own, ask the user first.
+6. A chat that is open already knows the old list until its room is prepared again. Say so.
 <!-- members.list -->
 It takes the whole list of room ids and replaces the old one: to add a room, give the old ones too; to move somebody, leave out the old one. The answer says under `lists` what was added and removed.
 <!-- members.one -->

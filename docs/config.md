@@ -397,9 +397,10 @@ prepares the room and brings the texts of the person who answers. The first that
 
 1. `ids`: the people the caller names. `pick=N` adds N members at random.
 2. The people the message calls.
-3. `pick=N`, or `pick_random` of the case: members at random who work now.
-4. The members whom the room itself names (`lead_from`), else those of `lead_where`.
-5. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
+3. Everyone, when the message asks them all and the room allows it (below).
+4. `pick=N`, or `pick_random` of the case: members at random who work now.
+5. The members whom the room itself names (`lead_from`), else those of `lead_where`.
+6. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
 
 Without `ids`, `for` and `pick` there are only basics.
 
@@ -412,6 +413,11 @@ Without `ids`, `for` and `pick` there are only basics.
 - **A list of names at the start of a sentence** calls everyone in it: "Sora, Ben, Seorangi. What do you think?", "Hi Sora and Ben,". The sentence
   has nothing before the mark but names, with commas, `and` or Korean particles and titles between them. "What do Sora and Ben think?" is no such list. When a person of the
   workspace who is not in the room is in the list, the card says so: "Also called, but not in this room: ...".
+- **A question to everyone** ("What does everyone think?") is answered by everyone who works in the room, in a room of more than five by three: up to two whose
+  texts mention the subject, each for other words of it, and the rest at random. "What do the others think?" leaves out the people in `have`. This counts only in a room whose
+  document (`target_doc`) has the comment `<!-- seogo:everyone -->`; the rooms of a new folder have it at the end of the line "Who answers". `pick_random` and `people = "full"` win over it, and so
+  does `pick` of the caller. When the message calls somebody by name ("Sora, what does everyone think?"), that person answers. A sentence must hold both everyone and an opinion, in English or Korean: "delete all of them" is
+  no such question. In quoted lines (`>`) and code blocks nothing is looked for.
 - In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
   mention what the message is about.
 - An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.

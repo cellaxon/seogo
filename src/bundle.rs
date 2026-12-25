@@ -234,6 +234,15 @@ pub fn named(g: &Graph, t: usize, all: &[usize], names: &[String]) -> Result<Vec
     Ok(out)
 }
 
+fn is_room_code(have: &str) -> bool {
+    have == HAVE_ROOM || have.starts_with("room:")
+}
+
+/// The members among what a conversation has already (`have`).
+pub fn had(g: &Graph, t: usize, all: &[usize], have: &[String]) -> Result<Vec<usize>, String> {
+    named(g, t, all, &have.iter().filter(|h| !is_room_code(h)).cloned().collect::<Vec<_>>())
+}
+
 /// Members (graph index) and the bytes of their texts.
 pub type MemberSizes = Vec<(usize, usize)>;
 
@@ -676,9 +685,9 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         let all: Vec<&str> = parts.into_iter().chain(&lists).map(String::as_str).collect();
         format!("{HAVE_ROOM}:{}", &crate::agents::sha(&all.join("\0"))[..8])
     };
-    let (rooms, has): (Vec<&String>, Vec<&String>) = req.have.iter().partition(|h| *h == HAVE_ROOM || h.starts_with("room:"));
+    let rooms: Vec<&String> = req.have.iter().filter(|h| is_room_code(h)).collect();
     let has_room = rooms.iter().any(|h| **h == room);
-    let has = named(g, t, &all, &has.into_iter().cloned().collect::<Vec<_>>())?;
+    let has = had(g, t, &all, req.have)?;
     let chosen: Vec<usize> = if req.people.is_empty() && !everyone {
         if !card {
             let mut head = Rendered::default();
@@ -819,6 +828,8 @@ fn render_case(cfg: &Config, g: &Graph, t: usize, case: &CaseDef, req: &Request,
         room: &room,
         has_room,
         choice: req.choice,
+        everyone: crate::everyone::counts(case, &target_text, here.len()),
+        had: !req.have.is_empty(),
         notes: &notes,
     };
     Ok(CaseText { target: head, rest: body, card: Some(crate::persona::card(cfg, g, req.name, target, &who)), has_room })

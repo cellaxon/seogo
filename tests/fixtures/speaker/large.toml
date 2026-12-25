@@ -1,0 +1,34 @@
+# A large room of made-up people (tests/speaker.rs).
+schema_version = 1
+[settings]
+utc_offset_hours = 0
+
+[[types]]
+name = "person"
+label = "{name}"
+aliases = ["name"]
+[[types.sources]]
+kind = "events"
+path = "staff.jsonl"
+key = "id"
+order = "date"
+create = ["hire"]
+end = ["leave"]
+suspend = ["pause"]
+resume = ["resume"]
+
+[[types]]
+name = "room"
+[[types.sources]]
+kind = "files"
+pattern = "rooms/01.md"
+
+[persona]
+types = ["person"]
+basics = ["about"]
+
+[[bundles]]
+name = "session"
+target = "room"
+[[bundles.cases]]
+members_all = "person"
