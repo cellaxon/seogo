@@ -70,11 +70,38 @@ fn unpacked(release: &Path) -> PathBuf {
     release.join(archive.trim_end_matches(".zip").trim_end_matches(".tar.gz")).join(NAME)
 }
 
+/// End a process, and wait until it has ended: on a busy PC it is there for a moment.
+#[cfg(windows)]
 fn kill(pid: u32) {
-    let mut c = if cfg!(windows) { Command::new("taskkill") } else { Command::new("kill") };
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
+    // SAFETY: plain Win32 calls; the handle is checked and closed
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if !h.is_null() {
+            TerminateProcess(h, 1);
+            let ended = WaitForSingleObject(h, 60_000);
+            CloseHandle(h);
+            assert_eq!(ended, WAIT_OBJECT_0, "{pid} does not end");
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill(pid: u32) {
     let pid = pid.to_string();
-    c.args(if cfg!(windows) { ["/F", "/PID", &pid] } else { ["-9", &pid, &pid] });
-    let _ = c.stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = Command::new("kill").args(["-9", &pid]).stderr(Stdio::null()).status();
+    let until = Instant::now() + Duration::from_secs(60);
+    // (one that nobody has asked for yet has ended too: Z)
+    let there = || {
+        let o = Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        let state = String::from_utf8_lossy(&o.stdout).trim().to_string();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    while there() {
+        assert!(Instant::now() < until, "{pid} does not end");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// End a process with all it started, as a program does whose time is up: by the
