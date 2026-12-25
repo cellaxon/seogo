@@ -33,10 +33,11 @@ enum Mode {
 use Mode::*;
 
 struct Room {
-    fx: common::Fx,
-    ws: Arc<Workspace>,
     saver: Option<Arc<Saver>>,
+    ws: Arc<Workspace>,
     mode: Mode,
+    /// Last: its folder goes when nothing in it is open any more.
+    fx: common::Fx,
 }
 
 /// The fixture, where nothing needs the owner and events have a time and an id

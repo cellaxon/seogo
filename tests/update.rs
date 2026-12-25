@@ -144,8 +144,9 @@ fn port() -> u16 {
 
 /// A PC: an install folder, and workspaces with a server that starts at login.
 struct Pc {
-    dir: tempfile::TempDir,
+    /// (before the folder they are in)
     all: Vec<(common::Fx, PathBuf)>,
+    dir: tempfile::TempDir,
 }
 
 impl Drop for Pc {
@@ -158,7 +159,7 @@ impl Drop for Pc {
 
 impl Pc {
     fn new(names: &[&str]) -> Pc {
-        let mut pc = Pc { dir: tempfile::tempdir().unwrap(), all: Vec::new() };
+        let mut pc = Pc { all: Vec::new(), dir: tempfile::tempdir().unwrap() };
         for d in ["bin", "manager", "state"] {
             std::fs::create_dir(pc.dir.path().join(d)).unwrap();
         }
