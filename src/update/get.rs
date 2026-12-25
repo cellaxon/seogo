@@ -43,6 +43,9 @@ pub struct Program {
     pub files: BTreeMap<String, String>,
     /// The install folder it was kept for.
     pub bin: PathBuf,
+    /// Whether it was checked who built it: "checked: ..." or "not checked: why".
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 impl Program {
@@ -55,6 +58,16 @@ impl Program {
         let mut p: Program = serde_json::from_str(&std::fs::read_to_string(dir.join(CARD)).ok()?).ok()?;
         p.dir = dir.to_path_buf();
         (hashes(dir) == p.files && p.files.contains_key(EXES[0])).then_some(p)
+    }
+
+    /// Write down whether it was checked who built these files. That they were once
+    /// checked stays true.
+    fn with_origin(mut self, said: String) -> Result<Program, String> {
+        if !self.origin.as_ref().is_some_and(|o| o.starts_with("checked")) && self.origin.as_ref() != Some(&said) {
+            self.origin = Some(said);
+            util::replace_file(&self.dir.join(CARD), serde_json::to_string(&self).expect("plain JSON").as_bytes())?;
+        }
+        Ok(self)
     }
 
     /// Whether `bin` has exactly these files. (A version without seogow leaves
@@ -117,7 +130,7 @@ pub fn keep(from: &Path, bin: &Path) -> Result<Program, String> {
         let names = [version.clone(), format!("{version}-{}", &files[EXES[0]][..8])];
         let dir =
             names.iter().map(|n| all.join(n)).find(|d| d.symlink_metadata().is_err()).unwrap_or_else(|| all.join(format!("{version}-{}", util::random_hex())));
-        let p = Program { version, dir, files: files.clone(), bin: bin.to_path_buf() };
+        let p = Program { version, dir, files: files.clone(), bin: bin.to_path_buf(), origin: None };
         util::replace_file(&new.join(CARD), serde_json::to_string(&p).expect("plain JSON").as_bytes())?;
         patiently(|| std::fs::rename(&new, &p.dir)).map_err(|e| fail(&p.dir, e))?;
         Ok(p)
@@ -145,7 +158,9 @@ pub fn sweep(bin: &Path, stay: &[&Program]) {
 }
 
 /// Unpack the archive in `from` after its checksum is compared, and keep it.
-pub fn unpack(from: &Path, bin: &Path) -> Result<Program, String> {
+/// `origin`: what [`fetch`] said; None: an installer says it in `SEOGO_UPDATE_ORIGIN`,
+/// or somebody has put the files there.
+pub fn unpack(from: &Path, bin: &Path, origin: Option<String>) -> Result<Program, String> {
     if let Some(p) = Program::load(from).filter(|p| p.bin == bin) {
         return Ok(p);
     }
@@ -161,7 +176,9 @@ pub fn unpack(from: &Path, bin: &Path) -> Result<Program, String> {
     let mut c = Command::new(system("tar"));
     c.arg("-xf").arg(tmp.0.join(&name)).arg("-C").arg(&out);
     ran(c, "tar")?;
-    keep(&out.join(format!("seogo-{}", target()?)), bin)
+    let origin = origin.or_else(|| std::env::var("SEOGO_UPDATE_ORIGIN").ok().filter(|o| !o.is_empty()));
+    let origin = origin.unwrap_or_else(|| format!("not checked: the files are from {}", util::display_path(from)));
+    keep(&out.join(format!("seogo-{}", target()?)), bin)?.with_origin(origin)
 }
 
 /// Compare the archive in `dir` with `SHA256SUMS` there.
@@ -233,7 +250,7 @@ pub fn newest() -> Result<Option<String>, String> {
 }
 
 /// Get a version (None: the newest) into `to`, compare its checksum and look who
-/// built it. Says how that went.
+/// built it. Says how that went, for [`Program::origin`].
 pub fn fetch(version: Option<&str>, to: &Path) -> Result<String, String> {
     let name = archive()?;
     let base = std::env::var("SEOGO_BASE_URL").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| RELEASES.into());
@@ -243,7 +260,7 @@ pub fn fetch(version: Option<&str>, to: &Path) -> Result<String, String> {
             std::fs::copy(Path::new(&base).join(f), to.join(f)).map_err(|e| format!("{base}/{f}: {e}"))?;
         }
         compare(to, &name)?;
-        return Ok(format!("checksum ok; who built it was not checked (it is from {base})"));
+        return Ok(format!("not checked: it is from {base}"));
     }
     let official = base == RELEASES;
     let dir = version.as_ref().map_or_else(|| format!("{base}/latest/download"), |v| format!("{base}/download/{v}"));
@@ -252,8 +269,8 @@ pub fn fetch(version: Option<&str>, to: &Path) -> Result<String, String> {
     }
     compare(to, &name)?;
     match version {
-        Some(v) if official => origin(Path::new("gh"), &to.join(&name), &v).map(|s| format!("checksum ok; {s}")),
-        _ => Ok(format!("checksum ok; who built it was not checked (it is from {base})")),
+        Some(v) if official => origin(Path::new("gh"), &to.join(&name), &v),
+        _ => Ok(format!("not checked: it is from {base}")),
     }
 }
 
@@ -266,9 +283,9 @@ fn origin(gh: &Path, file: &Path, tag: &str) -> Result<String, String> {
         util::run_command(c, Duration::from_secs(120))
     };
     match gh(&["auth", "status", "--hostname", "github.com"]) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("who built it was not checked (that needs `gh`, the GitHub command line)".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok("not checked: that needs `gh`, the GitHub command line".into()),
         Ok(o) if o.code == Some(0) => {}
-        _ => return Ok("who built it was not checked (`gh` is not logged in)".into()),
+        _ => return Ok("not checked: `gh` is not logged in".into()),
     }
     let repo = RELEASES.trim_start_matches("https://github.com/").trim_end_matches("/releases");
     let (workflow, tag_ref) = (format!("{repo}/.github/workflows/release.yml"), format!("refs/tags/{tag}"));
@@ -278,7 +295,7 @@ fn origin(gh: &Path, file: &Path, tag: &str) -> Result<String, String> {
     // it failed for a good file once, when several ran at the same time
     for _ in 0..2 {
         match gh(&args) {
-            Ok(o) if o.code == Some(0) => return Ok("built by the release workflow of GitHub for this version".into()),
+            Ok(o) if o.code == Some(0) => return Ok("checked: built by the release workflow of GitHub for this version".into()),
             Ok(o) => said = String::from_utf8_lossy(&o.stderr).trim().to_string(),
             Err(e) => said = e.to_string(),
         }
@@ -415,7 +432,7 @@ mod tests {
         };
         let asked = |name: &str| std::fs::read_to_string(d.path().join(format!("{name}.txt"))).unwrap();
         let ask = |gh: &Path| origin(gh, Path::new("a.zip"), "v0.5.0");
-        assert!(ask(&gh("good", 0, 0)).unwrap().starts_with("built by"));
+        assert!(ask(&gh("good", 0, 0)).unwrap().starts_with("checked: built by"));
         let said = asked("good");
         assert!(
             ["attestation verify a.zip", "--repo cellaxon/seogo", "/.github/workflows/release.yml", "--source-ref refs/tags/v0.5.0"]
@@ -442,6 +459,7 @@ mod tests {
             dir: dir.clone(),
             files: BTreeMap::from([(EXES[0].to_string(), sha.to_string())]),
             bin: bin.clone(),
+            origin: None,
         };
         assert!(place(&p("other"), &bin).is_err());
         assert_eq!(std::fs::read_to_string(bin.join(EXES[0])).unwrap(), "old");

@@ -57,13 +57,13 @@ fetch() { # fetch <name> <dest>
 
 # fails when the archive is not what the release workflow built for this version
 origin() {
-  if [ "$base" != "$releases" ] || [ "$version" = latest ]; then echo "who built it was not checked (it is from $base)"; return; fi
-  command -v gh >/dev/null 2>&1 || { echo "who built it was not checked (that needs gh, the GitHub command line)"; return; }
-  gh auth status --hostname github.com >/dev/null 2>&1 || { echo "who built it was not checked (gh is not logged in)"; return; }
+  if [ "$base" != "$releases" ] || [ "$version" = latest ]; then echo "not checked: it is from $base"; return; fi
+  command -v gh >/dev/null 2>&1 || { echo "not checked: that needs gh, the GitHub command line"; return; }
+  gh auth status --hostname github.com >/dev/null 2>&1 || { echo "not checked: gh is not logged in"; return; }
   repo="${releases#https://github.com/}"; repo="${repo%/releases}"
   for _ in 1 2; do
     if said="$(gh attestation verify "$tmp/$asset" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$version" 2>&1)"; then
-      echo "built by the release workflow of GitHub for this version"; return
+      echo "checked: built by the release workflow of GitHub for this version"; return
     fi
   done
   echo "gh attestation verify did not accept the downloaded file, so nothing was installed: $said" >&2
@@ -89,7 +89,9 @@ if [ "$expected" != "$actual" ]; then
   exit 1
 fi
 who="$(origin)"
-echo "seogo: checksum ok; $who"
+echo "seogo: checksum ok; who built it: $who"
+# (the plan of `seogo update` shows it)
+export SEOGO_UPDATE_ORIGIN="$who"
 
 tar xzf "$tmp/$asset" -C "$tmp"
 fresh="$tmp/seogo-$target/seogo"

@@ -204,7 +204,7 @@ fn hand_over(place: &Place, a: &Args) -> Result<i32, String> {
     } else if a.back {
         way_back(run.as_ref())?
     } else if let Some(d) = &a.from {
-        get::unpack(d, &place.bin)?
+        get::unpack(d, &place.bin, None)?
     } else if let Some(r) = run.as_ref().filter(|r| !r.done && a.to.is_none()) {
         eprintln!("An update to seogo {} was cut off; this goes on with it.", r.to.version);
         again(&r.to)?
@@ -221,8 +221,8 @@ fn hand_over(place: &Place, a: &Args) -> Result<i32, String> {
             let tmp = get::Work::new()?;
             eprintln!("Downloading seogo {}", want.as_deref().unwrap_or("(the newest)"));
             let said = get::fetch(want.as_deref(), &tmp.0)?;
-            eprintln!("  {said}");
-            let p = get::unpack(&tmp.0, &place.bin)?;
+            eprintln!("  checksum ok; who built it: {said}");
+            let p = get::unpack(&tmp.0, &place.bin, Some(said))?;
             if let Some(v) = want.as_deref().and_then(|t| t.strip_prefix('v')).filter(|v| *v != p.version) {
                 return Err(format!("this is seogo {} and not {v}, so nothing was installed", p.version));
             }
@@ -438,6 +438,11 @@ impl Plan {
         self.items.iter().filter(|i| i.restart)
     }
 
+    /// Who built the program that comes, as far as it was checked.
+    fn origin(&self) -> &str {
+        self.to.origin.as_deref().unwrap_or("not known: it was on this PC already")
+    }
+
     fn json(&self, place: &Place) -> Value {
         let servers: Vec<Value> = self
             .items
@@ -446,7 +451,7 @@ impl Plan {
             .collect();
         json!({
             "ok": self.problems.is_empty(), "applied": false,
-            "from": self.had.as_ref().map(|p| &p.version), "to": self.to.version, "into": util::display_path(&place.bin),
+            "from": self.had.as_ref().map(|p| &p.version), "to": self.to.version, "into": util::display_path(&place.bin), "origin": self.origin(),
             "servers": servers, "left_alone": self.others, "notes": self.notes, "problems": self.problems,
             "goes_back": self.had.as_ref().is_some_and(reads_later_state),
         })
@@ -460,6 +465,7 @@ impl Plan {
         let mut line = |s: String| t.push_str(&format!("{s}\n"));
         let kept = self.had.as_ref().map(|p| format!(" ({} is kept)", p.version)).unwrap_or_default();
         line(format!("  program         {}{}", util::display_path(&place.bin), if self.to.is_in(&place.bin) { " (is there already)".into() } else { kept }));
+        line(format!("  who built it    {}", self.origin()));
         if m.restarts() && self.restarts().count() > 0 {
             line("  servers to restart, one at a time".into());
             for (n, i) in self.restarts().enumerate() {
@@ -521,7 +527,7 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
     let to = if a.back {
         way_back(run.as_ref())?
     } else if let Some(d) = &a.from {
-        get::unpack(d, &place.bin)?
+        get::unpack(d, &place.bin, None)?
     } else if a.to.is_some() {
         return Err("`--to` is for the installed seogo".into());
     } else {
@@ -659,7 +665,7 @@ fn work(place: &Place, a: &Args, log: &Path) -> Result<i32, String> {
             }
         }
         place.write("now.json", &json!({"pid": std::process::id(), "since": util::now_rfc3339(), "log": log.to_string_lossy()}))?;
-        let to = get::unpack(a.from.as_deref().ok_or("--from is missing")?, &place.bin)?;
+        let to = get::unpack(a.from.as_deref().ok_or("--from is missing")?, &place.bin, None)?;
         let m = Manager::here();
         let shown = place.read::<Shown>("plan.json");
         let p = prepare(place, &m, to, &mut |code| shown.as_ref().filter(|s| s.code == code && util::now_secs() - s.at < FRESH).map(|s| s.checks.clone()))?;

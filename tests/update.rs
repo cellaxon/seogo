@@ -246,6 +246,7 @@ fn a_plan_is_shown_and_then_carried_out() {
     // (other tests and the developer have servers too, of other programs)
     let alone: Vec<_> = v["left_alone"].as_array().unwrap().iter().filter(|o| o["elsewhere"].is_null()).map(|o| o["pid"].as_u64().unwrap()).collect();
     assert_eq!(alone, [by_hand.1], "{v}");
+    assert!(v["origin"].as_str().unwrap().starts_with("not checked: the files are from "), "{v}");
     let plan = v["plan"].as_str().unwrap().to_string();
     assert!(v["next"].as_str().unwrap().contains(&plan), "{v}");
     assert_eq!((pc.version().as_str(), pc.answers("first"), pc.answers("second")), (OLD, before.0.clone(), before.1.clone()));
@@ -273,6 +274,7 @@ fn a_plan_is_shown_and_then_carried_out() {
     // and back, by the program that is installed now
     let (code, v, e) = pc.update(&["--back"]);
     assert_eq!((code, &v["from"], &v["to"]), (3, &json!(NEW), &json!(OLD)), "{v} {e}");
+    assert!(v["origin"].as_str().unwrap().starts_with("not known"), "{v}");
     let (code, v, e) = pc.update(&["--back", "--plan", v["plan"].as_str().unwrap()]);
     assert_eq!(code, 0, "{v} {e}");
     pc.all_on(OLD, &["first", "second"]);
@@ -679,7 +681,15 @@ fn the_installed_seogo_gets_a_version() {
     let (code, v, e) = update(&["--to", "latest"]);
     assert!(code == 1 && e.contains("not a version"), "{v} {e}");
     let (code, v, e) = update(&[]);
-    assert!(code == 3 && v["to"] == later && e.contains("checksum ok"), "{v} {e}");
+    assert!(code == 3 && v["to"] == later && e.contains("checksum ok") && v["origin"].as_str().unwrap().starts_with("not checked: it is from "), "{v} {e}");
+    // an installer says what it has seen, and that stays with the files
+    let checked = "checked: by the installer";
+    for said in [checked, "not checked: later"] {
+        let mut c = pc.install(&from, &[]);
+        c.env("SEOGO_UPDATE_ORIGIN", said);
+        let (code, v, e) = pc.run(c);
+        assert_eq!((code, &v["origin"]), (3, &json!(checked)), "{v} {e}");
+    }
     let (code, v, e) = update(&["--plan", v["plan"].as_str().unwrap()]);
     assert!(code == 0 && !e.contains("Downloading"), "{v} {e}");
     pc.all_on(later, &["first"]);
@@ -731,6 +741,7 @@ fn a_person_is_asked() {
         assert_eq!(o.status.code(), Some(code), "{out}");
         assert!(
             out.contains("seogo 0.4.0 -> 0.5.0")
+                && out.contains("who built it    not checked: the files are from")
                 && out.contains("1. first")
                 && out.contains("by itself when a server does not start")
                 && out.contains("Go on?"),

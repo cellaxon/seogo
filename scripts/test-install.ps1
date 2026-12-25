@@ -55,6 +55,7 @@ $said = "" | & $ps -NoProfile -ExecutionPolicy Bypass -File ./install.ps1 -BaseU
 $code = $LASTEXITCODE
 $ErrorActionPreference = "Stop"
 if ($code -eq 0 -or (Get-Sum) -ne $was) { throw "installed without a yes: $said" }
+if ($said -notmatch '"origin": "not checked: it is from ') { throw "the plan does not say who built it: $said" }
 if ($said -notmatch '"next": ".*After a yes: (.*)"') { throw "no command to go on with: $said" }
 $line = ConvertFrom-Json ('"' + $Matches[1] + '"')
 $ErrorActionPreference = "Continue"

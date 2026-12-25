@@ -40,16 +40,16 @@ try {
     }
     # An error when the archive is not what the release workflow built for this version.
     function Test-Origin([string]$File) {
-        if ($BaseUrl -ne $releases -or $Version -eq "latest") { return "who built it was not checked (it is from $BaseUrl)" }
-        if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { return "who built it was not checked (that needs gh, the GitHub command line)" }
+        if ($BaseUrl -ne $releases -or $Version -eq "latest") { return "not checked: it is from $BaseUrl" }
+        if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { return "not checked: that needs gh, the GitHub command line" }
         # (Windows PowerShell takes every line gh writes to stderr for an error)
         $ErrorActionPreference = "Continue"
         $null = & gh auth status --hostname github.com 2>&1
-        if ($LASTEXITCODE -ne 0) { return "who built it was not checked (gh is not logged in)" }
+        if ($LASTEXITCODE -ne 0) { return "not checked: gh is not logged in" }
         $repo = $releases -replace "^https://github.com/|/releases$"
         foreach ($try in 1, 2) {
             $said = & gh attestation verify $File --repo $repo --signer-workflow "$repo/.github/workflows/release.yml" --source-ref "refs/tags/$Version" 2>&1 | Out-String
-            if ($LASTEXITCODE -eq 0) { return "built by the release workflow of GitHub for this version" }
+            if ($LASTEXITCODE -eq 0) { return "checked: built by the release workflow of GitHub for this version" }
         }
         throw "gh attestation verify did not accept the downloaded file, so nothing was installed: $said"
     }
@@ -70,13 +70,16 @@ try {
     $expected = ($line -split "\s+")[0].ToLowerInvariant()
     $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $tmp $asset)).Hash.ToLowerInvariant()
     if ($expected -ne $actual) { throw "checksum mismatch for ${asset}: expected $expected, got $actual" }
-    Write-Host "seogo: checksum ok; $(Test-Origin (Join-Path $tmp $asset))"
+    $who = Test-Origin (Join-Path $tmp $asset)
+    Write-Host "seogo: checksum ok; who built it: $who"
     Expand-Archive -LiteralPath (Join-Path $tmp $asset) -DestinationPath $tmp -Force
     $fresh = Join-Path $tmp "seogo-$target\seogo.exe"
     $here = (Test-Path -LiteralPath (Join-Path $InstallDir "seogo.exe")) -or (Test-Path -LiteralPath (Join-Path $InstallDir ".seogo-update\run.json"))
     $can = ((& $fresh --version) -match "^seogo (\d+\.\d+\.\d+)") -and ([version]$Matches[1] -ge [version]"0.5.0")
     if ($here -and $can -and -not $ProgramOnly) {
-        & $fresh update --from $tmp --into $InstallDir
+        # (the plan shows it)
+        $env:SEOGO_UPDATE_ORIGIN = $who
+        try { & $fresh update --from $tmp --into $InstallDir } finally { $env:SEOGO_UPDATE_ORIGIN = $null }
         if ($LASTEXITCODE -eq 3) { throw "seogo: nothing was installed yet, see above" }
         if ($LASTEXITCODE -ne 0) { throw "seogo: the update did not succeed, see above" }
     } else {

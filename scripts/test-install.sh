@@ -23,6 +23,7 @@ printf 'x' >> "$dest/seogo"
 was="$(cksum < "$dest/seogo")"
 code=0; said="$(sh install.sh --base "$pkg" --dir "$dest")" || code=$?
 [ "$code" = 3 ] && [ "$(cksum < "$dest/seogo")" = "$was" ] || { echo "installed without a yes ($code): $said"; exit 1; }
+echo "$said" | grep -q '"origin": "not checked: it is from ' || { echo "the plan does not say who built it: $said"; exit 1; }
 line="$(echo "$said" | sed -n 's/^ *"next": ".*After a yes: \(.*\)",*$/\1/p' | sed 's/\\"/"/g')"
 eval "$line"
 [ "$(cksum < "$dest/seogo")" != "$was" ] || { echo "the command of the plan does not install: $line"; exit 1; }
