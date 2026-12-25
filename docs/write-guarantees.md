@@ -64,7 +64,11 @@ command; threads of one process take turns the same way.
   written and which process has the lock (`held by the HTTP server (pid ...)`).
   `seogo sync` takes the lock again after its local commit; its error says
   what was done before. With the lock it first commits what another process
-  wrote in between, so such a write does not stop the rebase.
+  wrote in between, so such a write does not stop it.
+- **A sync that is ended in the middle of changing the folder is gone on with.** `.seogo/local/receive.json` says what is still to do, and
+  whoever takes the lock next does it before anything is written; each file is the old one or the new one, never half of it. When something is in
+  the way (a program has a file open, or somebody checked out another branch meanwhile), the write is refused with the reason. Do not
+  delete that file unless the error says so. [How](DESIGN.md#how-the-folder-gets-to-another-commit).
 - **A process that ends gives the lock up,** also when it is killed: the
   operating system does that. The next process takes over by itself and first
   finishes what an interrupted write left. There is no file to delete.
@@ -79,8 +83,7 @@ command; threads of one process take turns the same way.
   all pages, left out a page another process had just created. Files that
   come from `git pull` or an editor are not in the audit log: their pages are in
   the index from the first page write after they were loaded. `seogo sync` notes the
-  files its rebase touches (`pulled`), so a server that read the workspace in the middle of
-  the rebase looks at them again.
+  files it brings (`pulled`), so a server that read the workspace meanwhile looks at them again.
   A last line of the log that was cut (a full disk, a power failure) spoils only
   itself, and a log that was replaced by another file is read from its start. When
   other processes wrote so much that reading it takes most of the 5 seconds, the
@@ -228,7 +231,7 @@ nothing is `saved` when the file says so already, and `accepted` while the first
   name of the lock; what to do is in `seogo flush`, `/health` and (a lock older than 10 minutes) `seogo doctor`, not in the answer to an agent, also not in that of `workspace_flush`. `seogo flush`, `commit` and `sync` wait about 30 seconds from when they meet the lock for it to go away.
 - **The limit:** while saving is held up, for whatever reason, and more than 5000 writes or 256 MB wait, new ones are refused
   (`storage_full`).
-- **While another process has the writer lock** (`seogo sync`: 30 minutes for a rebase, and up to 30 more to take it back), writes are
+- **While another process has the writer lock** (`seogo sync` while it puts the commits together and checks them), writes are
   answered as usual and saved at most about a minute after it is over. Meanwhile `/health` and `storage_warning` say after a minute that
   saving fails, and who has the lock; after an hour the state is `stuck`. **Do not restart the server then:** a new one cannot take
   over the log until the lock is free (`starting`), and refuses writes until then.

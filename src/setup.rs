@@ -1571,6 +1571,7 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     if let Some((status, detail)) = crate::pcs::doctor_item(&ws.root, setup.as_ref().and_then(|s| s.min_seogo.as_deref())) {
         items.push(item("other PCs", status, detail));
     }
+    items.extend(crate::receive::doctor(&ws.root).into_iter().map(|(name, status, detail)| item(name, status, detail)));
     // agent instructions: the [agents] file, else an AGENTS.md that is there
     let (agents_file, managed) = match setup.as_ref().and_then(|s| s.agents.as_ref()) {
         Some(a) => (a.file.clone(), true),
@@ -2301,6 +2302,9 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     if let Some(c) = conn.filter(|c| c.plan.alone) {
         return Ok(answer(ws, c.plan.actions(ws, cfg, c.host, apply), apply, recheck, conn));
     }
+    if let Some(c) = conn.filter(|c| c.ask.only_receive()) {
+        return Ok(answer(ws, receive_action(ws, c.ask, apply)?.into_iter().collect(), apply, recheck, conn));
+    }
     let v = Vars::of(ws, cfg, setup);
     let mut actions: Vec<Value> = Vec::new();
     // managed blocks
@@ -2352,6 +2356,9 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
         let what = if n.trim().is_empty() { "the other PCs see only a number".into() } else { format!("the other PCs see this one as {:?}", n.trim()) };
         let detail = format!("{what}, after the next `seogo sync` that sends something. In a public repository everybody sees it");
         act(&mut actions, apply, "PC name", now != n.trim(), detail, &mut || crate::pcs::set_name(&ws.root, n).map(|()| String::new()));
+    }
+    if let Some(c) = conn {
+        actions.extend(receive_action(ws, c.ask, apply)?);
     }
     let taken = if setup.server.autostart { port_problem(ws, cfg) } else { None };
     // what starts the server now, once it is registered
@@ -2420,6 +2427,15 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
 }
 
 /// The actions as the answer of `seogo setup`, with the code of the plan.
+/// The step of `--receive`; None: it was not asked for.
+fn receive_action(ws: &Workspace, ask: &connect::Ask, apply: bool) -> Result<Option<Value>, String> {
+    let Some(value) = ask.receive.as_deref() else { return Ok(None) };
+    let (needed, detail) = crate::receive::step(ws, value)?;
+    let mut out = Vec::new();
+    act(&mut out, apply, "receive", needed, detail, &mut || crate::receive::set(&ws.root, value));
+    Ok(out.pop())
+}
+
 fn answer(ws: &Workspace, actions: Vec<Value>, apply: bool, recheck: bool, conn: Option<Connect>) -> Value {
     let failed = actions.iter().any(|a| a["status"] == "failed");
     let code = if apply { None } else { plan_code(&ws.root, actions.iter()) };

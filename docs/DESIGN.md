@@ -435,13 +435,14 @@ upstream:
    `untracked`). If the remote has new commits and tracked files are changed, the sync stops
    here (`ok: false`), because a rebase needs a clean tree; if not, it goes on and the commits
    can be pushed. A file that differs from git only in its line ends (`core.autocrlf=true`) is
-   not changed: there is nothing to commit, and git's index is told so before the rebase;
-4. rebase onto the upstream branch if it has new commits; on a conflict the rebase is aborted,
-   HEAD is left as it was and the conflicting files are listed. git gets 30 minutes for this
-   (5 for other commands): ended in the middle it leaves some files new and some old. Should that
-   happen and seogo cannot take it back (`rebase_aborted: false`), the message says what is how and
-   which steps put it back (when only a reset can do it, the servers of the workspace are stopped
-   first, because they would save answered writes into these files);
+   not changed: there is nothing to commit;
+4. if the upstream branch has new commits, put this PC's commits on top of them **in a copy** in
+   the per-PC state folder (a `git worktree` without a branch and without the hooks of the person),
+   run `check` there, and only then bring the workspace to that commit ([below](#how-the-folder-gets-to-another-commit)).
+   On a conflict the files are listed and nothing was changed. If the result has errors this PC did
+   not have before (an id created on two PCs, the same event twice, broken memory files), nothing
+   was changed either: they are listed under `new_errors`. Fix them on this PC (for an id created on
+   two PCs, give the one made here a new id), commit and sync again;
 5. if there are commits to push, put the wiki log and index right and commit that if one changed
    (`wiki_commit`). A merge by lines can bring back the index line of a page that was moved or
    archived, so the index is made again from the pages git has. In the log it can bring back a line
@@ -453,22 +454,57 @@ upstream:
    when the folder has it otherwise than git does (a filter), or when one of the two PCs does not have
    a file of that name (it was renamed). When git cannot read one of the logs, nothing is pushed.
    Known limits: two equal log lines of two PCs (one person, page and minute) become one. A sync that
-   ended right after the rebase, or that could not read a log, leaves the log as git merged it (the next one makes
+   ended right after step 4, or that could not read a log, leaves the log as git merged it (the next one makes
    the index again, but does not look at the log). A page that is not in git is in the index after a
    wiki write and not after a sync: while there is one, each day with a wiki write can have one commit
    more, for the index;
-6. run `check` on the result (an id created on two PCs, the same event twice, broken memory
-   files and so on are reported here). If the result has errors this PC did not have before
-   the rebase, HEAD goes back to where it was (`git reset --keep`; the fetched remote branch
-   stays), the new errors are listed under `new_errors` and nothing is pushed. Fix them on
-   this PC (for an id created on two PCs, give the one made here a new id), commit and sync
-   again. Errors that were already there before the rebase do not undo it, but nothing is pushed
+6. run `check` on the folder. Errors that were there before do not stop step 4, but nothing is pushed
    while there are errors. As soon as anything uncommitted is in the workspace, new files too,
    the committed files are also checked alone (`commit_check`, in the per-PC state folder and
    without holding up writers), and only that result decides: an unfinished edit does not stop the
    push, and a commit that passes only together with uncommitted changes is not pushed. Limit:
    files git ignores do not count as uncommitted, so a commit that passes only thanks to such a
    file is pushed while nothing else is uncommitted, and stopped as soon as something is.
+
+#### How the folder gets to another commit
+
+git's own `rebase` and `reset` delete a file and write it again. Ended in the middle they leave files
+that are partly new, a lock of the index and, for a moment, no `seogo.toml`. seogo does not run them in
+the workspace. It goes only forward, and whoever comes next finishes:
+
+1. The new contents are written to `.seogo/local/receive/`, as git would check them out here.
+2. With the writer lock it looks once more: HEAD is the commit it began with, no tracked file has a
+   change, no new file goes where another one is, and no program has one of the files open. Otherwise
+   nothing is done.
+3. The journal `.seogo/local/receive.json` says what goes where: the branch, both commits, and for each
+   file its hash before and after. From here on there is no way back, and none is needed.
+4. Each file is renamed into place, the deleted ones last. Then the branch moves (`git update-ref`), git's
+   index follows for these paths, and the journal goes.
+
+Whoever takes the writer lock and finds the journal does the rest first, so nothing is ever written on top
+of a half changed folder. A server does it before it reads the folder, and a command that only reads does it
+when nobody else is writing. What a person did in between is theirs: a file that is neither the old nor the
+new one stays, a remote-tracking branch that was fetched stays. When HEAD is another commit or another branch by then,
+nothing more is touched and nothing is written until a person has settled it; the error, `seogo doctor` and
+`seogo check` say with which commands.
+
+Symbolic links, submodules, a file that becomes a folder, names that differ only in capitals, and
+folders without all files of the repository (sparse checkout) are left to `git pull --rebase` by hand.
+
+**Files that go out of git stay in the folder** when they belong to this PC: a `.gitignore` of the new
+commit leaves them out, they are private memory, or they are registered with `local_only = true`. git itself deletes
+them on every PC that gets the commit. The last text git had stays, unless this PC has a newer one. They are
+named (`left`): git cannot say whether somebody took a file out of git or deleted it.
+
+#### Receiving without a push
+
+`seogo sync --receive` takes the same way, for a job that nobody watches. It fetches only the commit (neither the
+remote-tracking branch nor `FETCH_HEAD` moves before the folder has it), never pushes, and refuses whatever a
+person has to decide. Commits of seogo get a new id when they go on top of others; those of a person never
+do without `seogo sync`. Which are seogo's is noted in `.seogo/local/own-commits.json` when they are made,
+because a person can write the same message. A conflict and new errors are tried again only when one of the two commits or
+the version of seogo is another one. The HTTP server starts it every so many minutes after
+`seogo setup --receive`, when nobody has written or called a tool for two minutes.
 
 `seogo commit` and `seogo sync` do nothing while a person has a merge, rebase, cherry-pick or
 revert in progress (`in_progress`): a commit would end it.

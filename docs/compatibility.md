@@ -134,7 +134,12 @@ answers `invalid_argument` (unknown field).
 ### Going back from 0.5.0 to 0.4.0
 
 `seogo update --back`, or install 0.4.0 and restart the servers. The formats are the same, in the workspace and in `.seogo/local/`, also with `[accept]`. 0.4.0
-does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.json`, `<config dir>/pc-id`, nor in the state folder `*.start.json` and `programs/`; they can stay.
+does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.json`, `index-follows.json`, `own-commits.json` and `receive-state.json` there, `<config dir>/pc-id`, `<config dir>/workspaces/*.receive.toml` (it does not receive), nor in the state folder `*.start.json` and `programs/`; they can stay.
+
+**While `.seogo/local/receive.json` is there**, a `seogo sync` was ended in the middle of changing the folder. 0.4.0 does not know that file: the files that are new already look like changes of a
+person, and its sync stops. Nothing is lost. Run `seogo check` with 0.5.0 first; it finishes that.
+
+0.4.0 deletes a file that others took out of git, as `git pull` does.
 
 **With [private memory](config.md#private-memory)** 0.4.0 reads the folder and does not know that an owner is private. Its commits and pushes still have no private
 file, because the two ignore rules hold for every program (tested with the released 0.4.0, also with SQLite). Leave both rules where they are. What only 0.5.0 does: 0.4.0 names the owner of such

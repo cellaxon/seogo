@@ -800,6 +800,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     }
     errors.sort();
     let mut warnings = g.warnings.clone();
+    warnings.extend(crate::swap::waiting(&ws.root));
     let kept = crate::saver::conflicts(&ws.root);
     if !kept.is_empty() {
         warnings.push(format!(
@@ -966,7 +967,7 @@ fn wrote<'a>(ws: &Workspace, items: impl IntoIterator<Item = &'a MemoryItem>) {
 }
 
 fn memsvc(ws: &Workspace) -> Result<Arc<crate::memory::MemoryService>, String> {
-    crate::kept::recover_now(&ws.root);
+    let _ = crate::swap::go_on(&ws.root, std::time::Duration::ZERO);
     ws.memory()?.ok_or_else(|| "no [memory] store configured".into())
 }
 

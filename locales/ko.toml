@@ -42,6 +42,9 @@ server_token = "이 PC에 seogo 서버의 토큰이 없습니다."
 room_token = "이 PC에 토큰이 없는 방: {n}곳."
 autostart = "이 PC에서는 seogo 서버가 저절로 켜지지 않습니다."
 server_off = "이 PC에서 seogo 서버가 꺼져 있습니다."
+receive_refused = "{time}부터 다른 PC가 올린 것을 받지 못하고 있습니다: {detail}."
+receive_stopped = "폴더가 다른 PC의 새 내용으로 일부만 바뀌었습니다. 이것을 정리할 때까지 아무것도 쓰지 않습니다. 방법은 `seogo doctor`가 알려 줍니다."
+receive_theirs = "새 내용을 받는 사이에 여기서도 바뀐 파일: {n}개. 여기 것을 그대로 두었습니다. 어떤 파일인지는 `seogo doctor`가 알려 줍니다."
 
 writes = "쓰기: {n}건"
 room = "방"
@@ -57,6 +60,10 @@ moved = "옮김: {list}"
 archived = "보관 처리: {list}"
 more = "{list} 외 {n}개"
 more_files = "외 {n}개"
+received = "다른 PC에서 받음: 커밋 {commits}개, 파일 {n}개."
+received_open = "편집기에 열어 둔 파일은 다시 여세요."
+received_left = "git에서는 빠졌지만 이 PC에는 남은 파일: {list}. 지우려던 것이면 여기서도 지우세요."
+received_restart = "서버의 설정이 바뀌었습니다. 서버를 다시 켜야 적용됩니다."
 
 memory = "기억: {owners}명, 추가 {added}건, 고침 {updated}건, 보관 처리 {archived}건"
 memory_apart = "(데이터베이스에 있어 위의 표에는 들어 있지 않습니다)"
@@ -221,6 +228,10 @@ commit_failed = "마지막 커밋이 실패했습니다."
 git_locks = "git의 잠금 파일이 남아 있어 아무도 커밋할 수 없습니다."
 unpushed = "이 PC에만 있는 커밋이 있습니다."
 held_commit = "푸시하면 안 되는 것이 들어 있는 커밋이 있습니다."
+receive = "다른 PC에서 받기의 설정을 읽을 수 없습니다."
+receive_refused = "다른 PC가 올린 것을 받지 못하고 있습니다."
+receive_stopped = "폴더가 다른 PC의 새 내용으로 일부만 바뀌었습니다. 이것을 정리할 때까지 아무것도 쓰지 않습니다."
+receive_theirs = "새 내용을 받는 사이에 여기서도 바뀐 파일이 있습니다."
 
 # What a person does next, by the code of the item. One that has no sentence here is for the agent.
 [next]
@@ -251,6 +262,10 @@ commit_skipped = "그 파일이 어떻게 바뀌었는지 보고, 직접 커밋�
 uncommitted = "`seogo commit`을 실행하세요."
 commit_failed = "이 글을 에이전트에게 보여 주세요. 까닭을 없앤 뒤 `seogo commit`을 실행하세요."
 unpushed = "다른 PC에도 보내도 되는 변경이면 `seogo sync --push`를 실행하세요."
+receive = "`seogo setup --receive 30 --apply`가 설정을 다시 쓰고, `--receive off`는 끕니다."
+receive_refused = "이 글을 에이전트에게 보여 주세요. 무엇이 막고 있는지 적혀 있습니다."
+receive_stopped = "폴더에서 다른 일을 하기 전에 이 글을 에이전트에게 보여 주세요."
+receive_theirs = "차이를 보고, 여기 것을 커밋하거나 다른 PC의 것을 받으세요."
 
 # 방의 모두에게 의견을 묻는 말 (정규식, src/everyone.rs). 뜻은 en.toml에 있다.
 [everyone]

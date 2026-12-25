@@ -64,7 +64,7 @@ second command prints a JSON report and ends with:
 | 0 | Everything that was committed when the check began is on the remote. Files with uncommitted changes that seogo does not commit, new files too, are listed under `dirty` and in `warnings`; they are **not** in the backup |
 | 1, with a report in which `ok` is `false` | Not pushed; `message` says why: the remote has new commits and there are uncommitted changes (`dirty`), a conflict (`conflicts`), a failed check (`check`, `commit_check`, `new_errors`), a merge, cherry-pick or revert in progress (`in_progress`), seogo's own changes could not be committed, a commit a git hook added files to (`held_commits`), or a push that failed (`push.error`) |
 | 1, with a report in which `ok` is `true` | The commits are done and the push too, but the [mirror](../config.md#seogosetuptoml) of the files that are not in git is not complete: `mirror.error` and `warnings` say why. `seogo mirror` runs it again |
-| 1, with only an error on standard error | It did not get that far: no network, no upstream branch, a rebase in progress, a lock held for 30 seconds, a `seogo.toml` that cannot be read |
+| 1, with only an error on standard error | It did not get that far: no network, no upstream branch, a rebase in progress, a lock held for 30 seconds, another sync that does not end, a `seogo.toml` that cannot be read |
 
 `seogo commit` ends with 1 too when a hook added files to its commit, or when it cannot commit. Run the
 second command also then: it does not push such a commit.
@@ -109,12 +109,18 @@ what is not known.
 | `kept_out` | files that are not to go into git (`local_only = true`), but no rule excludes them |
 | `mirror_failed` | the last run of the mirror left files or could not reach its folder, with the error |
 | `mirror_differ` | files that differ here and in the mirror; none is overwritten |
+| `receive_refused` | what other PCs push does not [come into this folder](../config.md#receiving-from-other-pcs), since when and why |
+| `receive_stopped` | the folder is only partly at the newer commit of another PC, and nothing is written until a person has settled it: `seogo doctor` says how |
+| `receive_theirs` | files that somebody changed here while newer ones came; theirs were left |
 | `not_committed` | other files that wait for a commit for more than a day |
 | `not_pushed` | commits that are only on this PC. A job that only commits has this every day: use `seogo sync --push --yes` |
 | `no_upstream` | the repository has a remote, but the branch is not connected to it, so nothing is pushed |
 | `detached` | no branch is checked out, so nothing can be committed or pushed |
 | `check_errors`, `check_warnings` | what the check of the workspace found, with the first of them (`first`) |
 | `server_token`, `room_token`, `pending_memory`, `autostart`, `server_off` | what `seogo doctor --fix` can put right on this PC |
+
+What came from other PCs is in `received` (`null`: nothing): the numbers of `commits` and `files`, the `first` names, files that are out of git and
+still here (`left`), and whether the server has to be started again (`restart`).
 
 Then come the writes of each room, new and changed pages, memory entries, answered writes that are saved soon, commits, what is not committed and not pushed **now**
 (also with `--date`), and writes that failed or took 10 seconds or longer. It also says what a check of the workspace finds now (`check`): the running server

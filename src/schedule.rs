@@ -145,6 +145,7 @@ pub fn start(ws: Arc<Workspace>, hooks: HooksConfig) {
     std::thread::spawn(move || {
         loop {
             let _ = tick_with(&ws, util::now_secs(), &hooks);
+            crate::receive::tick(&ws, util::now_secs());
             std::thread::sleep(std::time::Duration::from_secs(30));
         }
     });

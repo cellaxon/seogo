@@ -12,6 +12,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   after a failure.
 - `install.ps1` leaves entries such as `%USERPROFILE%\bin` in the PATH of the user as they are written.
 - `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
+- **A file that somebody takes out of git is no longer deleted by `seogo sync`**, neither on that PC nor on the others, when a `.gitignore` leaves it out or it is registered with `local_only = true`. The
+  answer names such files (`left`). `git pull` still deletes them.
+- **A `seogo sync` that is ended in the middle leaves no half changed folder.** It puts the commits together and checks them in a copy, then renames the files into place; the next write, sync
+  or start of the server does what is left. There is no moment without a `seogo.toml` any more. With symbolic links, submodules, sparse checkouts and names that differ only in capitals among the new files it says to use `git pull --rebase`.
 - When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
   says so, and the next one puts it right.
 - `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
@@ -72,6 +76,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   - Orca without a bot is no longer passed over: seogo says how to make one and looks again.
   - The proposed port is the next free one when 47821 is used on this PC.
   - The installers: seogo works in the same window at once (Windows), or after one line to paste (macOS, Linux).
+- **What your other PCs push comes by itself.** `seogo setup --receive 30`: every 30 minutes the server of the folder looks at the remote and puts what is new into the
+  folder, also rules and settings, without a question. Off by default, and it never pushes. Commits and changes of a person are not touched: then nothing comes, and `seogo doctor` and the summary say why.
+  `seogo sync --receive` does it once. [config.md](docs/config.md#receiving-from-other-pcs).
 - `.seogo/local/` has a `.gitignore` of its own, so git leaves it out also where the rule of the workspace is missing.
 - **Which seogo do the other PCs have?** `seogo sync` writes a small file for this PC, `.seogo/pcs/<number>.toml` (a random number, the version, the day, and
   a name if you gave one), when the version changed and it sends other commits anyway. `seogo doctor` lists the `other PCs` and warns about one that is

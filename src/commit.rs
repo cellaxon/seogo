@@ -204,6 +204,8 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     index.done(&result);
     let ours = result?;
     crate::runs::made(&ours, files.len(), index_from_head.as_deref());
+    // (without the note it only counts as a person's)
+    let _ = crate::own::note(root, [ours.as_str()]);
     let old_tree = tree_blobs(root, &old_head, &paths)?;
     let new_tree = tree_blobs(root, &ours, &paths)?;
     let index_kept = reset_index_locked(root, &local, &paths, |p, now| {
@@ -276,6 +278,7 @@ fn read_behind(root: &Path) -> Result<Behind, String> {
 /// sync. Only noted files: what a person takes out of the index stays out.
 /// Gives the files that are still behind.
 pub(crate) fn catch_up(root: &Path) -> Result<Vec<String>, String> {
+    follow_now(root)?;
     let noted = read_behind(root)?;
     if noted.is_empty() {
         return Ok(Vec::new());
@@ -298,6 +301,63 @@ pub(crate) fn catch_up(root: &Path) -> Result<Vec<String>, String> {
     };
     note_behind(root, |n| n.retain(|p, _| ours.contains(&p.as_str()) && (kept.contains(p) || !paths.contains(&p.as_str()))))?;
     Ok(kept)
+}
+
+/// Commits the folder was put at while git's index was in use ([`crate::swap`]):
+/// {from, to, paths}, with paths of the repository.
+const FOLLOWS: &str = "index-follows.json";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Follows {
+    from: String,
+    to: String,
+    paths: Vec<String>,
+}
+
+fn read_follows(root: &Path) -> Result<Vec<Follows>, String> {
+    let text = std::fs::read_to_string(txn::local_folder(root, &[], false)?.join(FOLLOWS)).unwrap_or_default();
+    Ok(serde_json::from_str(&text).unwrap_or_default())
+}
+
+/// The index could not go along from one commit to the other: note it for [`follow_now`].
+pub(crate) fn follows_later(root: &Path, from: &str, to: &str, paths: &[String]) -> Result<(), String> {
+    let mut all = read_follows(root)?;
+    match all.last_mut() {
+        Some(f) if f.to == to => {}
+        // it did not follow the one before either
+        Some(f) if f.to == from => {
+            f.to = to.into();
+            f.paths.extend(paths.iter().cloned());
+            f.paths.sort();
+            f.paths.dedup();
+        }
+        _ => all.push(Follows { from: from.into(), to: to.into(), paths: paths.to_vec() }),
+    }
+    write_follows(root, &all)
+}
+
+fn write_follows(root: &Path, all: &[Follows]) -> Result<(), String> {
+    let file = txn::local_folder(root, &[], true)?.join(FOLLOWS);
+    if all.is_empty() {
+        return std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", util::display_path(&file)));
+    }
+    util::replace_file(&file, serde_json::to_string(all).map_err(|e| e.to_string())?.as_bytes())
+}
+
+/// Else a file that came looks like a change of a person that takes it back.
+fn follow_now(root: &Path) -> Result<(), String> {
+    let mut all = read_follows(root)?;
+    if all.is_empty() {
+        return Ok(());
+    }
+    // in their order: an entry is of the first, or of one after it
+    while let Some(f) = all.first() {
+        if !index_follows(root, &f.from, &f.to, &f.paths).unwrap_or(true) {
+            break;
+        }
+        all.remove(0);
+    }
+    write_follows(root, &all)
 }
 
 /// How seogo's index for a commit is made.
@@ -1057,6 +1117,7 @@ fn commit_now(ws: &Workspace, cfg: &Config, dry_run: bool, waiting: Vec<String>)
     // a commit whose seogo was stopped: first, because git's index may still lack it
     if in_git && !dry_run && git_busy(&ws.root)?.is_none() {
         held::settle(&ws.root, None)?;
+        follow_now(&ws.root)?;
     }
     let state_path = commit_state_path(&ws.root);
     let since = since_commit(ws, cfg)?;

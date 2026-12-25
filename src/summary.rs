@@ -137,6 +137,9 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     }
     attention.extend(look_at(&left, &git, now));
     attention.extend(mirror(root));
+    let (received, look) = crate::receive::summary(root, within);
+    out["received"] = received;
+    attention.extend(look);
     let check = check(ws);
     for (code, n, first, hidden) in
         [("check_errors", "errors", "first_errors", "private_errors"), ("check_warnings", "warnings", "first_warnings", "private_warnings")]
@@ -187,7 +190,7 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     out["unknown"] = json!(unknown.0);
     // the summary is posted where others read it: whatever an error names, it is nothing private
     if let Some(names) = crate::private::Names::of(root, &cfg) {
-        ["attention", "skipped", "unknown", "check"].iter().for_each(|k| names.leave_out(&mut out[*k]));
+        ["attention", "skipped", "unknown", "check", "received"].iter().for_each(|k| names.leave_out(&mut out[*k]));
     }
     Ok(out)
 }
@@ -231,7 +234,7 @@ fn at(e: &Value) -> Option<i64> {
 
 /// An entry that seogo made about its own work, not a write of a room.
 fn own(e: &Value) -> bool {
-    !e["pulled"].is_null() || matches!(e["tool"].as_str(), None | Some("scheduled_commit" | "sync"))
+    !e["pulled"].is_null() || matches!(e["tool"].as_str(), None | Some("scheduled_commit" | "sync" | "receive"))
 }
 
 /// Who wrote how much, and which pages and memory entries.

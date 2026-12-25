@@ -156,7 +156,7 @@ impl Wrong<'_> {
         let mut out = Vec::new();
         if !self.tracked.is_empty() {
             out.push(format!(
-                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this PC (other PCs lose theirs with the next pull); older commits still have it. That is for a person to decide",
+                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this PC (other PCs keep theirs when they get it with `seogo sync`; `git pull` deletes them there); older commits still have it. That is for a person to decide",
                 self.tracked.len(),
                 some(&self.tracked)
             ));

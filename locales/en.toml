@@ -42,6 +42,9 @@ server_token = "This PC has no token for the seogo server."
 room_token = "Rooms without a token on this PC: {n}."
 autostart = "The seogo server does not start by itself on this PC."
 server_off = "The seogo server does not run on this PC."
+receive_refused = "What other PCs push has not come into this folder since {time}: {detail}."
+receive_stopped = "The folder is only partly at the newer state of another PC, and nothing is written until that is settled. `seogo doctor` says how."
+receive_theirs = "Files that somebody changed here while newer ones came: {n}. They were left as they are; `seogo doctor` names them."
 
 writes = "Writes: {n}"
 room = "Room"
@@ -57,6 +60,10 @@ moved = "Moved: {list}"
 archived = "Archived: {list}"
 more = "{list}, and {n} more"
 more_files = "and {n} more"
+received = "Came from other PCs: {commits} commits, {n} files."
+received_open = "Open these files again in an editor that has them open."
+received_left = "Out of git now, but still on this PC: {list}. If they were meant to be deleted, delete them here too."
+received_restart = "The settings of the server changed. They count after it is started again."
 
 memory = "Memory: owners {owners}, entries added {added}, changed {updated}, archived {archived}"
 memory_apart = "(kept in a database, so not in the table above)"
@@ -221,6 +228,10 @@ commit_failed = "The last commit failed."
 git_locks = "A lock of git was left behind, so nobody can commit."
 unpushed = "Commits are only on this PC."
 held_commit = "A commit holds something that is not to be pushed."
+receive = "The setting for receiving from other PCs cannot be read."
+receive_refused = "What other PCs push does not come into this folder."
+receive_stopped = "The folder is only partly at the newer state of another PC, and nothing is written until that is settled."
+receive_theirs = "Somebody changed files here while newer ones came."
 
 # What a person does next, by the code of the item. One that has no sentence here is for the agent.
 [next]
@@ -251,6 +262,10 @@ commit_skipped = "Look at the changes in these files, and commit them yourself o
 uncommitted = "Run `seogo commit`."
 commit_failed = "Show this text to your agent. When the cause is gone, run `seogo commit`."
 unpushed = "Run `seogo sync --push`, if these changes may go to the other PCs."
+receive = "`seogo setup --receive 30 --apply` writes it anew, `--receive off` turns it off."
+receive_refused = "Show this text to your agent. It says what is in the way."
+receive_stopped = "Show this text to your agent before anything else is done in the folder."
+receive_theirs = "Look at the difference, and commit your own version or take the one of the other PC."
 
 # How a message asks everyone in a room for an opinion (regular expressions; src/everyone.rs).
 # A sentence counts that has `all` (or `others`, or the number of the people) and `opinion` and nothing of `not`.

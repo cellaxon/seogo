@@ -13,8 +13,7 @@ use std::time::{Duration, Instant};
 /// are refused meanwhile, so it is not longer.
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The same for the commands that change the files of the workspace: ended in the
-/// middle they leave some files new and some old, which is worse than any wait.
+/// The same for the commands that write a whole folder of files ([`crate::copy`]).
 const FILES_TIMEOUT: Duration = Duration::from_secs(1800);
 
 thread_local! {
@@ -36,17 +35,21 @@ fn timeout(args: &[&str]) -> Duration {
 }
 
 fn longest(args: &[&str]) -> Duration {
+    // the command comes after the settings
+    let mut args = args;
+    while let ["-c", _, rest @ ..] = args {
+        args = rest;
+    }
     // tests of a debug build may give one command less: "<command> <seconds>"
     #[cfg(debug_assertions)]
-    if let Some((command, secs)) = std::env::var("SEOGO_TEST_GIT_SECS").ok().as_deref().and_then(|s| s.split_once(' '))
-        && args.first() == Some(&command)
+    if let Some((command, secs)) = std::env::var("SEOGO_TEST_GIT_SECS").ok().as_deref().and_then(|s| s.rsplit_once(' '))
+        && args.starts_with(&command.split(' ').collect::<Vec<_>>())
         && let Ok(secs) = secs.parse()
     {
         return Duration::from_secs(secs);
     }
     match args {
-        ["rebase", ..] => FILES_TIMEOUT,
-        ["reset", rest @ ..] if rest.contains(&"--keep") => FILES_TIMEOUT,
+        ["rebase" | "worktree" | "checkout", ..] => FILES_TIMEOUT,
         _ => GIT_TIMEOUT,
     }
 }
@@ -181,7 +184,7 @@ pub(crate) fn changed_and_same(root: &Path) -> Result<(Vec<String>, Vec<String>)
 }
 
 /// Tell git's index that these files ([`changed_and_same`]) are as it has them.
-/// No content is staged; a rebase would stop at them.
+/// No content is staged.
 pub(crate) fn note_same(root: &Path, same: &[String]) -> Result<(), String> {
     if same.is_empty() {
         return Ok(());

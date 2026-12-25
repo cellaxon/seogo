@@ -238,6 +238,7 @@ It needs a git repository. seogo commits only the files it wrote itself.
 3. Tokens do not travel. Each PC makes its own. Never copy them and never put them into the repository.
 4. Which agent is connected is chosen again on each PC.
 5. `seogo sync` on each PC commits what is there and merges the changes of the other. The first time, say so and ask.
+6. So that what the other PCs push comes by itself: `seogo setup --receive 30` shows what it means. It brings rules and settings of the others without a question, and it does not push. After a yes run the command that `next` names.
 <!-- about -->
 ## What this is
 

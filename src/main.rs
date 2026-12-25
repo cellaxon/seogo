@@ -210,6 +210,10 @@ enum Cmd {
         /// Push only what `push_plan` in the answer of `seogo sync` showed, by its code.
         #[arg(long, requires = "push", conflicts_with_all = ["yes", "dry_run"], value_name = "CODE")]
         plan: Option<String>,
+        /// Only fetch, and only what needs no decision of a person: nothing is pushed. This is what a server does by
+        /// itself after `seogo setup --receive 30`.
+        #[arg(long, conflicts_with_all = ["push", "dry_run"])]
+        receive: bool,
     },
     /// What was written, by room, and whether it is committed and pushed: for a
     /// person to read. The last 24 hours, one day or some days. Only reads.
@@ -281,6 +285,10 @@ enum Cmd {
         /// with the next `seogo sync`; in a public repository everybody sees it.
         #[arg(long, value_name = "NAME")]
         pc_name: Option<String>,
+        /// Every so many minutes (5 to 1440) the server of this folder puts what other PCs pushed into it, without
+        /// asking. `off`: it does not.
+        #[arg(long, value_name = "MINUTES|off")]
+        receive: Option<String>,
     },
     /// Check this PC against .seogo/setup.toml and the workspace (never runs setup.toml commands; without --fix it changes nothing).
     Doctor {
@@ -569,7 +577,13 @@ fn run(cli: Cli) -> Result<i32, String> {
     let ws_arg = cli.workspace.clone();
     let cfg_arg = cli.config.clone();
     let open = |root: Option<PathBuf>| Workspace::open(&root_of(&root), cfg_arg.as_deref());
-    let workspace = || open(ws_arg.clone());
+    let workspace = || {
+        // a folder that is half at another commit is put right before it is read
+        if let Some(why) = seogo::swap::go_on(&root_of(&ws_arg), std::time::Duration::ZERO) {
+            eprintln!("seogo: {why}");
+        }
+        open(ws_arg.clone())
+    };
     if !matches!(cli.command, None | Some(Cmd::Serve { .. })) {
         seogo::writer::set_role("a seogo command");
     }
@@ -814,7 +828,12 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&r);
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
-        Cmd::Sync { dry_run, push, yes, plan } => {
+        Cmd::Sync { receive: true, .. } => {
+            let r = seogo::receive::receive(&workspace()?)?;
+            print(&r);
+            Ok(if r["ok"] == true { 0 } else { 1 })
+        }
+        Cmd::Sync { dry_run, push, yes, plan, .. } => {
             let r = runs::noted(&root_of(&ws_arg), "sync", dry_run, Some(push), || {
                 let ws = workspace()?;
                 let mut r = seogo::sync::sync(&ws, dry_run)?;
@@ -858,10 +877,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
-        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, open_chats, nightly, nightly_at, pc_name } => {
+        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, open_chats, nightly, nightly_at, pc_name, receive } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
-            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, open_chats, nightly, nightly_at, pc_name };
+            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, open_chats, nightly, nightly_at, pc_name, receive };
             if let Some(code) = code {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
                 let host = connect::Host::new(connect::home(), &run);
@@ -977,11 +996,12 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
     if person
         && ask.connect.is_none()
         && ask.nightly.is_none()
+        && !ask.only_receive()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, &mut prompt)?
     {
-        ask = connect::Ask { open_chat: ask.open_chat, open_chats: ask.open_chats, pc_name: ask.pc_name, ..a };
+        ask = connect::Ask { open_chat: ask.open_chat, open_chats: ask.open_chats, pc_name: ask.pc_name, receive: ask.receive, ..a };
     }
-    if person && ask.pc_name.is_none() && !ask.only_chats() && seogo::pcs::to_ask(&ws.root) {
+    if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_receive() && seogo::pcs::to_ask(&ws.root) {
         ask.pc_name = pc_name(&ws.root)?;
     }
     // the plan runs nothing; the commands it lists run only after confirmation

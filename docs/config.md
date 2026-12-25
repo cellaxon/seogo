@@ -788,10 +788,8 @@ in `seogo.toml`. Where it comes from a file or an event log, seogo writes no mem
    of another PC fails, or its new entries of that owner go into git.
 3. Get the commit on the other PCs with `seogo sync`. The files stay there too, with the last text that was in git.
 
-git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. So `seogo sync` sets the private
-files aside in `.seogo/local/` before the rebase and puts them back after it. If a sync is ended in the middle, the next sync, write or start of the server does
-that. A plain `git pull` is without this care: it deletes the files, and only git's history has them then. While they
-are set aside, `seogo check` says so, `memory_forget` does not call an entry deleted that is only away, and `seogo export` brings them back first.
+git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. `seogo sync` leaves the private
+files where they are ([the same for other files that go out of git](#receiving-from-other-pcs)). A plain `git pull` is without this care: it deletes the files, and only git's history has them then.
 
 ### `[permissions]`
 
@@ -1445,6 +1443,30 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 
 With one connection the other options work without `--connect`.
+
+### Receiving from other PCs
+
+| command | meaning |
+|---|---|
+| `seogo setup --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other PCs pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup`; alone it does only this. |
+| `seogo setup --receive off` | It does not (the default). |
+| `seogo sync --receive` | Once, now, by the same rules. |
+
+The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of the config folder, so a `git pull` cannot turn it on.
+
+- **It asks nothing.** Rules, rooms and settings that other PCs push come in too. What is in `[server]` counts after the server is started again; the answer and the summary say so.
+- **It does not push.** What is written on this PC gets to the others with `seogo sync --push`, by hand or by a [daily job](clients/scheduling.md).
+- **It needs a running HTTP server**, and waits while somebody writes or calls tools (two minutes of quiet; after a day it does it anyway).
+- **It takes nothing from a person.** Nothing is received, and nothing is changed, when there is: a commit of a person that is not pushed (it would get another id; push it, or run `seogo sync`); a
+  change of a tracked file that seogo did not write, staged or not; a new file where one of the others would go; a merge or rebase in progress; `commit.gpgsign` with commits that would have to be
+  signed again; a conflict; an error that `seogo check` did not find before; a file that a program has open; a server of another version, or an update that runs. The reason is in `seogo doctor` and in the summary until it is gone.
+- A program that asks for a password or a key is never opened. Set up a credential helper or an SSH key that works without a question.
+
+`seogo summary` says what came. Open the files again in an editor that has them open.
+
+**A file that others took out of git stays here**, with `seogo sync` too, when it belongs to this PC: a `.gitignore` leaves it out, it is private memory, or it is registered with
+`local_only = true`. The answer names it under `left`. git does not say whether somebody meant to delete it everywhere: then delete it here as well. A file that was simply deleted is deleted here.
+`git pull` deletes both.
 
 One seogo at a time opens chats of a folder; another one says so and opens nothing. A chat that was opened less than two minutes ago is not opened again, also when the client does
 not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. The chats can be opened all the same.

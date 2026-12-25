@@ -416,7 +416,6 @@ pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> (Vec<String>, Vec<String
         warnings.extend(open_places(&ws.root, cfg));
     }
     warnings.extend(still_closed(&ws.root, cfg));
-    warnings.extend(crate::kept::waiting(&ws.root));
     (errors, warnings)
 }
 
@@ -538,7 +537,7 @@ const NOT_REACHED: &str = "seogo does not delete what is not its own: the chat i
 /// and every copy seogo made. Without the right code it only says what would go.
 pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&str>, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     let cfg = ws.config()?;
-    crate::kept::recover_now(&ws.root);
+    let waits = crate::swap::go_on(&ws.root, std::time::Duration::ZERO);
     let svc = ws.memory()?.ok_or("no [memory] store configured")?;
     if svc.read_only {
         return Err("memory store is read-only (set memory.read_only = false to allow writes)".into());
@@ -553,7 +552,7 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
     let Some(first) = items.first() else {
         if dry_run || !gone(&locks).contains(id) {
             // "not found" would be read as "deleted"
-            return Err(match crate::kept::waiting(&ws.root) {
+            return Err(match waits {
                 Some(w) => format!("memory {id} is not in the folder now, and was not deleted: {w}. Then call again"),
                 None => format!("memory {id} not found"),
             });
@@ -627,7 +626,6 @@ fn clean(ws: &Workspace, cfg: &Config, svc: &MemoryService, owners: &[String], i
     let mut notes = Vec::new();
     let mut left = crate::undo::forget(root, ids);
     left.extend(crate::requests::forget(root, ids));
-    left.extend(crate::kept::forget(root, ids));
     // an entry that waits to be added would come back under another id
     let waits = |p: &PathBuf| -> bool {
         let v: Value = std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();

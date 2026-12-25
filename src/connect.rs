@@ -287,6 +287,8 @@ pub struct Ask {
     pub nightly_at: Option<String>,
     /// How the other PCs of the workspace see this one ([`crate::pcs`]).
     pub pc_name: Option<String>,
+    /// Minutes, or `off` ([`crate::receive`]).
+    pub receive: Option<String>,
 }
 
 impl Ask {
@@ -302,7 +304,12 @@ impl Ask {
 
     /// Nothing but chats was asked for.
     pub fn only_chats(&self) -> bool {
-        (self.open_chat.is_some() || self.open_chats) && !self.changes() && self.pc_name.is_none()
+        (self.open_chat.is_some() || self.open_chats) && !self.changes() && self.pc_name.is_none() && self.receive.is_none()
+    }
+
+    /// Nothing but `--receive` was asked for.
+    pub fn only_receive(&self) -> bool {
+        self.receive.is_some() && self.connect.is_none() && self.pc_name.is_none() && !self.more()
     }
 
     /// The options again, for the command that carries the plan out.
@@ -320,6 +327,7 @@ impl Ask {
         add("nightly-at", &self.nightly_at);
         add("open-chat", &self.open_chat);
         add("pc-name", &self.pc_name);
+        add("receive", &self.receive);
         if self.open_chats {
             out.push_str(" --open-chats");
         }

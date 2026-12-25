@@ -86,8 +86,8 @@ fn audit(root: &Path, bad: &mut Vec<String>) -> Vec<Value> {
         match serde_json::from_str::<Value>(l) {
             // everything of this transaction so far; its number is used again never
             Ok(v) if v["rolled_back"] == true => out.retain(|e| e["txn"] != v["txn"]),
-            // (what a sync brought and put right is no write)
-            Ok(v) if v["tool"].is_string() && v["tool"] != "sync" => out.push(v),
+            // (what a sync or a receive brought and put right is no write)
+            Ok(v) if v["tool"].is_string() && v["tool"] != "sync" && v["tool"] != "receive" => out.push(v),
             Ok(_) => {}
             // cut by a kill while it was written: then the write was not made
             Err(_) if l.starts_with('{') && !l.ends_with('}') => {}

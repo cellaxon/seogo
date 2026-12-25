@@ -766,7 +766,7 @@ fn open_elsewhere(path: &Path, e: &std::io::Error) -> bool {
 }
 
 /// Do `f`, again and again until `until` while another program has `path` open.
-fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+pub(crate) fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut longest = 2;
     let mut once_more = true;
     loop {
@@ -838,19 +838,19 @@ fn content_now(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 /// A file as it is now, and on Windows held open.
-struct Now {
+pub(crate) struct Now {
     /// None: there is no such file.
-    data: Option<Vec<u8>>,
+    pub data: Option<Vec<u8>>,
     /// While this is open, other programs can read the file, but not write into
     /// it, nor replace it (except with a rename of the newer, POSIX kind).
-    held: Option<std::fs::File>,
+    pub held: Option<std::fs::File>,
 }
 
 /// Read a file to compare and then replace it, on Windows holding it from before
 /// the comparison on ([`Now::held`]). A program that has it open for writing
 /// makes this busy (like a file that is [`held`]) until `until`; after that the
 /// file is only read.
-fn hold(path: &Path, until: std::time::Instant) -> std::io::Result<Now> {
+pub(crate) fn hold(path: &Path, until: std::time::Instant) -> std::io::Result<Now> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt as _;
@@ -871,7 +871,7 @@ fn hold(path: &Path, until: std::time::Instant) -> std::io::Result<Now> {
 
 /// Rename `from` over `path` (None: remove `path`), which is what it was when it
 /// was compared; `held` is let go only after that.
-fn swap(from: Option<&Path>, path: &Path, held: Option<std::fs::File>) -> std::io::Result<()> {
+pub(crate) fn swap(from: Option<&Path>, path: &Path, held: Option<std::fs::File>) -> std::io::Result<()> {
     fault::run("txn_swap");
     let go = || match from {
         Some(t) => std::fs::rename(t, path),
@@ -1140,7 +1140,13 @@ pub mod fault {
         v.iter().filter(|a| **a == name).count() as u64 > n
     }
     pub(crate) fn dies_at(point: &str) -> bool {
-        DIES.lock().unwrap().as_deref() == Some(point)
+        static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let told = DIES.lock().unwrap().clone();
+        // `<step>#<n>`: only the n-th time it comes there
+        match told.as_deref().map(|t| t.split_once('#').unwrap_or((t, "1"))) {
+            Some((p, n)) if p == point => SEEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 >= n.parse().unwrap_or(1),
+            _ => false,
+        }
     }
     /// Run `f` once when the named step is reached on this thread.
     pub fn on(point: &'static str, f: impl FnOnce() + 'static) {
@@ -1537,15 +1543,11 @@ pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec
     check_local_chain(root)?;
     let nothing = || !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e)));
     if nothing() {
-        if !crate::kept::waits(root) {
-            return Ok(Vec::new());
+        // files that were just being replaced, by a seogo that is at it or was ended
+        if let Some(why) = crate::swap::go_on(root, std::time::Duration::from_secs(10)) {
+            eprintln!("seogo: {why}");
         }
-        // a sync that still runs puts its files back itself, and after one that was
-        // ended every read of private entries tries again: a server does not wait
-        return match writer::hold(root, std::time::Duration::ZERO) {
-            Ok(_lock) => recover_locked(root, audit_log, protected),
-            Err(_) => Ok(Vec::new()),
-        };
+        return Ok(Vec::new());
     }
     // also while answered writes wait: they start from what was there before
     let _lock = writer::hold(root, command_wait())?;
@@ -1560,12 +1562,6 @@ fn is_mark(e: &std::fs::DirEntry) -> bool {
 pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     check_local_chain(root)?;
-    match crate::kept::recover(root) {
-        Ok(0) => {}
-        Ok(n) => out.push(format!("a sync that was ended: {n} file(s) that are not in git are back in the folder")),
-        // no reason to stop a write: they are safe where they are
-        Err(e) => out.push(format!("a sync that was ended: files that are not in git could not be put back yet ({e})")),
-    }
     let txns = txn_root(root);
     let rd = match std::fs::read_dir(&txns) {
         Ok(rd) => rd,

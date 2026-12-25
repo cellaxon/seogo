@@ -862,10 +862,11 @@ fn a_log_that_grew_by_very_much_is_read_in_steps() {
     finish_reload(&w);
 }
 
-/// A server read the workspace while a rebase of `seogo sync` had some files
-/// away. Its next page write looks at them again.
+/// A server read the workspace before `seogo sync` brought a page, and did not see
+/// it come. Its next page write looks again. (No page is ever away for a moment:
+/// each file is replaced at once.)
 #[test]
-fn pages_a_rebase_took_away_for_a_moment_stay_in_the_index() {
+fn pages_a_sync_brought_are_in_the_index_of_the_next_write() {
     let fx = common::fixture();
     let dir = fx.dir.path().to_path_buf();
     let git = |at: &std::path::Path, args: &[&str]| {
@@ -885,28 +886,24 @@ fn pages_a_rebase_took_away_for_a_moment_stay_in_the_index() {
     git(&a, &["push", "-q", "-u", "origin", "main"]);
     // the other PC pushes, this one has a page that is not pushed yet
     git(&dir, &["clone", "-q", "-c", "core.autocrlf=false", "remote.git", "b"]);
-    std::fs::write(dir.join("b/from-b.md"), "from B\n").unwrap();
-    git(&dir.join("b"), &["add", "from-b.md"]);
+    let page = std::fs::read_to_string(a.join("wiki/pages/alpha.md")).unwrap();
+    std::fs::write(dir.join("b/wiki/pages/from-b.md"), page.replace("Alpha", "from-b")).unwrap();
+    git(&dir.join("b"), &["add", "-A"]);
     git(&dir.join("b"), &["commit", "-q", "-m", "B"]);
     git(&dir.join("b"), &["push", "-q"]);
     let cli = Workspace::open(&a, None).unwrap();
     new_page(&cli, "first").unwrap();
     seogo::write::commit(&cli, false).unwrap();
-    // what the server sees in the middle of the rebase
-    let page = a.join("wiki/pages/first.md");
-    let text = std::fs::read(&page).unwrap();
-    std::fs::remove_file(&page).unwrap();
     let (ws, w) = served(&fx);
     ws.snapshot().unwrap();
     w.set_test_delay(PAUSED);
-    std::fs::write(&page, text).unwrap();
     let r = seogo::sync::sync(&cli, false).unwrap();
     assert_eq!((&r["ok"], &r["incoming"]), (&json!(true), &json!(1)), "{r}");
     new_page(&ws, "mine").unwrap();
     let index = fx.read("wiki/index.md");
-    assert!(index.contains("[first]") && index.contains("[mine]"), "{index}");
-    // the note about it is no write of seogo
+    assert!(["first", "from-b", "mine"].iter().all(|t| index.contains(&format!("[{t}]"))), "{index}");
+    // what came is no write of seogo
     let c = seogo::write::commit(&cli, false).unwrap();
-    assert!(!c["message"].as_str().unwrap().contains(" sync ") && !c["files"].to_string().contains("from-b"), "{c}");
+    assert!(!c.to_string().contains("from-b"), "{c}");
     finish_reload(&w);
 }
