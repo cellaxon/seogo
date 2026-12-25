@@ -88,6 +88,23 @@ how to set the copy apart (no git remote, its own port, token files and `SEOGO_*
 
 ## 2. Replace the version on a PC
 
+From 0.4.0 or 0.3.x to 0.5.0 or newer, `seogo update` does this section, and so does the installer when it finds a seogo:
+
+- [ ] `seogo update` (`--to v<new>` for a fixed version; `--from <folder>` with the archive and its `SHA256SUMS` for a PC without
+  internet). Look at the plan, then say yes. An agent shows the plan and runs the command under `next` after the yes of the person.
+- [ ] It says at the end which agent programs need a new chat, which servers it left alone, and what to tell the rooms.
+
+| It says | What to do |
+|---|---|
+| a server started by hand, or a stdio server, is `left alone` | restart it yourself; it still has the old version |
+| `PROBLEM`, `problems` | nothing was changed. Correct what it names and call it again |
+| `was not kept` | a server did not start with the new version, and everything runs with the old one again |
+| it was cut off, or the window was closed | call it again. When `seogo` itself is not there, use the full path that it showed at its start, or the installer |
+
+What it keeps: the version before, in `<state folder>/programs/`, for `seogo update --back`. It never removes a setting, and it goes back only to 0.4.0 or
+newer once a server has started. What it does by itself is described below, for the cases where you do it by hand: a version before 0.3.0, macOS, another
+service manager.
+
 ### Why everything changes together
 
 The command line and stdio servers hand their writes to the HTTP server, and they do that only
@@ -219,6 +236,9 @@ opens a new one by itself; others fail until they reconnect
 New tools and arguments are seen only after reconnecting.
 
 ## 3. Go back
+
+After `seogo update`, to 0.4.0 or newer: `seogo update --back`. It asks the version before whether it can read every folder first,
+and names the setting that it does not know (step 1 below). Writes that were answered are saved by the way. The rest of this section is for going back by hand.
 
 Going back is the same replacement with the old version, with one difference: **settings go back
 first.** An older version refuses unknown keys, so with a new key left in place its server does

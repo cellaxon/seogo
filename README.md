@@ -28,13 +28,19 @@ The macOS files are built for every release but **not tested**: the tests run on
 Linux only. If something fails on a Mac, please open an issue.
 
 Release files carry GitHub build attestations: `gh attestation verify <file> --repo cellaxon/seogo`.
-The installers check the binary against `SHA256SUMS`; to check the installer
-itself first, download it and verify it before running it:
+The installers check the binary against `SHA256SUMS`, and against its attestation when `gh` is
+installed and logged in; to check the installer itself first, download it and verify it before running it:
 
 ```sh
 curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
 gh attestation verify install.sh --repo cellaxon/seogo && sh install.sh
 ```
+
+**A newer version, on a PC that has seogo:** `seogo update`. It gets the version, reads the folder of every server with it, shows
+what it will do and asks. Then it replaces the program and restarts the servers one at a time; when one does not start, all go back
+to the version before. `seogo update --back` goes back later, and a run that was cut off goes on when you call it again. 0.4.0 and older do not have the command: run
+the installer above once more, it does the same. Then open a new chat in your agent program. On macOS it replaces the program and says
+how to restart the servers. ([details](docs/release-checklist.md#2-replace-the-version-on-a-pc))
 
 **2. Try the example team** (made-up people, two rooms, a few memories)
 
@@ -243,6 +249,7 @@ seogo [--workspace DIR] [--config FILE] <command>
   import [--dry-run]   export --to <b:path>   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
   memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
   setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run]
+  update [--to VERSION | --from DIR | --back] [--plan <code>]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```
 
