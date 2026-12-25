@@ -591,6 +591,14 @@ pub(crate) fn keep_memory(ws: &Workspace, tool: &str, caller: Option<&Caller>, o
     end(ws, r, &Texts::new())
 }
 
+/// What a list of the records says of one: of a private entry only that there is one.
+pub(crate) fn said(r: &Record, private: &[String]) -> String {
+    match r.memory.first() {
+        Some(m) if crate::private::is_owner(private, &m.after.owner) => format!("{}: {} {}", m.after.owner, r.memory.len(), crate::private::LABEL),
+        _ => r.what.clone(),
+    }
+}
+
 /// What a write did, in one line and without the texts.
 fn what(r: &Record) -> String {
     let mut out = Vec::new();
@@ -770,8 +778,9 @@ pub fn recent(ws: &Workspace, room: &str, may: impl Fn(&str, Option<&str>) -> bo
     found.truncate(SHOWN);
     accept::op_on_all(ws, || {
         let (mut writes, mut again) = (Vec::new(), false);
+        let private = crate::private::owners(&*ws.config()?);
         for r in &found {
-            let mut v = json!({"id": r.id, "at": r.at, "actor": r.actor, "tool": r.tool, "what": r.what});
+            let mut v = json!({"id": r.id, "at": r.at, "actor": r.actor, "tool": r.tool, "what": said(r, &private)});
             let why = blocked(ws, r)?;
             v["can_undo"] = json!(why.is_none());
             if let Some(why) = why {

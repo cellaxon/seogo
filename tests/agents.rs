@@ -219,7 +219,7 @@ fn an_edited_section_with_a_fitting_sha_is_still_an_edit() {
 #[test]
 fn a_section_of_a_newer_seogo_is_left_alone() {
     let fresh = agents::render_template();
-    let text = fresh.replace("begin id=memory v=1 ", "begin id=memory v=99 ");
+    let text = fresh.replace("begin id=memory v=2 ", "begin id=memory v=99 ");
     assert_ne!(text, fresh);
     for text in [text.clone(), text.replace("Write facts, not guesses.", "Write facts.")] {
         let p = agents::plan_text(Some(&text)).unwrap();

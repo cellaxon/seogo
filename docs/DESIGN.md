@@ -214,6 +214,7 @@ source, reason, expires?`. Owners are graph nodes (any configured owner type).
   for every entry. `--dry-run` reports per-owner counts and unparsed lines.
 - `seogo export`: writes the configured store as Markdown to a folder of your choice. Nobody has to
   run it for git: a sqlite store is exported by `seogo commit` and `seogo sync` (next section).
+  Entries of private owners are left out and counted (`left_out`); `--private-only` takes only them.
 
 #### sqlite and git: the export folder
 
@@ -716,7 +717,7 @@ or writes the connection's room may not do, are not listed.
 | `file_read` | `paths, lines? or section? or toc?, offset?, max_bytes?` | texts of files in the open folders (2.13); what is no text by its absolute path | |
 | `memory_add` | `id (owner), text, tags?, date?, expires?` | entry and resolved owner | yes |
 | `memory_update` | `id, text` | new entry + archived old (append mode) | yes |
-| `memory_forget` | `id, reason` | archived entry | yes |
+| `memory_forget` | `id, reason, purge?` | archived entry; with `purge` an entry of a [private owner](config.md#private-memory) is deleted for good, after a confirmation | yes |
 | `memory_list` | `id? (owner), status?, tag?, since?, limit?, offset?, max_bytes?` | entries | |
 | `memory_search` | `text, id? (owner), include_archived?, limit?, offset?, max_bytes?` | entries that hold every word; when there are none, similar ones with `similar: true` and a `note` | |
 | `node_create` | `type, fields, docs?` | new id, changed files | yes |

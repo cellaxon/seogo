@@ -545,13 +545,29 @@ impl MemoryService {
         Ok((item, change))
     }
 
+    /// Whether a list or a search for this owner, or for all, may return it: a
+    /// private entry only for its owner.
+    fn shows(&self, m: &MemoryItem, owner: Option<&str>) -> bool {
+        owner.map_or_else(|| !crate::private::is_owner(&self.private, &m.owner), |o| m.owner == o)
+    }
+
+    /// Whether there are private entries in use.
+    pub fn has_private(&self) -> Result<bool, String> {
+        for o in &self.private {
+            if self.backend.candidates(&[], Some(o))?.iter().any(|m| m.owner == *o && m.status == ACTIVE) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn list(&self, owner: Option<&str>, f: &ListFilter) -> Result<Vec<MemoryItem>, String> {
         let status = f.status.clone().unwrap_or_else(|| ACTIVE.into());
         let mut items: Vec<MemoryItem> = self
             .backend
             .all()?
             .into_iter()
-            .filter(|m| owner.is_none_or(|o| m.owner == o))
+            .filter(|m| self.shows(m, owner))
             .filter(|m| status == "all" || m.status == status)
             .filter(|m| f.tag.as_ref().is_none_or(|t| m.tags.contains(t)))
             .filter(|m| f.since.as_ref().is_none_or(|s| m.date.as_str() >= s.as_str()))
@@ -591,7 +607,7 @@ impl MemoryService {
     /// The entries a search may return.
     fn searchable(&self, terms: &[String], owner: Option<&str>, include_archived: bool) -> Result<Vec<MemoryItem>, String> {
         let mut items = self.backend.candidates(terms, owner)?;
-        items.retain(|m| owner.is_none_or(|o| m.owner == o) && (include_archived || m.status == ACTIVE));
+        items.retain(|m| self.shows(m, owner) && (include_archived || m.status == ACTIVE));
         Ok(items)
     }
 }

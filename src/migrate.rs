@@ -426,6 +426,7 @@ pub fn review(ws: &Workspace, since: Option<&str>, days: i64) -> Result<Value, S
     };
     let today = util::today(cfg.settings.utc_offset_hours);
     let all = svc.backend.all()?;
+    let mut private: BTreeMap<String, usize> = BTreeMap::new();
     let mut owners: BTreeMap<String, Value> = BTreeMap::new();
     let mut seen: HashMap<(String, String), String> = HashMap::new();
     let mut duplicates = Vec::new();
@@ -433,6 +434,13 @@ pub fn review(ws: &Workspace, since: Option<&str>, days: i64) -> Result<Value, S
     for m in &all {
         let created_day = m.created.get(..10).unwrap_or("");
         let updated_day = m.updated.get(..10).unwrap_or("");
+        if crate::private::is_owner(&svc.private, &m.owner) {
+            // only that something happened
+            if created_day >= since.as_str() || updated_day >= since.as_str() {
+                *private.entry(m.owner.clone()).or_default() += 1;
+            }
+            continue;
+        }
         let e = owners.entry(m.owner.clone()).or_insert_with(|| json!({"added": [], "archived": []}));
         if m.status == ACTIVE && created_day >= since.as_str() && !m.source.contains(".md:") {
             e["added"].as_array_mut().unwrap().push(json!({"id": m.id, "date": m.date, "tags": m.tags, "text": m.text}));
@@ -453,7 +461,10 @@ pub fn review(ws: &Workspace, since: Option<&str>, days: i64) -> Result<Value, S
         }
     }
     owners.retain(|_, v| !v["added"].as_array().unwrap().is_empty() || !v["archived"].as_array().unwrap().is_empty());
-    Ok(
-        json!({"since": since, "owners": owners, "expired": expired, "duplicates": duplicates, "total_active": all.iter().filter(|m| m.status == ACTIVE).count()}),
-    )
+    let active = all.iter().filter(|m| m.status == ACTIVE).count();
+    let mut v = json!({"since": since, "owners": owners, "expired": expired, "duplicates": duplicates, "total_active": active});
+    if !private.is_empty() {
+        v["private"] = json!(private);
+    }
+    Ok(v)
 }

@@ -207,6 +207,7 @@ pub fn get_many(
     let s = snap(ws)?;
     let g = &s.graph;
     let mut out = Vec::new();
+    let (private, mut left_out) = (crate::private::owners(&s.cfg), false);
     if !ids.is_empty() {
         let types: Vec<String> = ty.map(|t| vec![t.to_string()]).unwrap_or_default();
         for id in ids {
@@ -220,6 +221,10 @@ pub fn get_many(
         let f = Filter::parse(filter)?;
         for (i, n) in g.of_type(ty) {
             if n.matches(&f) {
+                if crate::private::hidden(&s.cfg, &private, &f, n) {
+                    left_out = true;
+                    continue;
+                }
                 let mut v = node_json(g, i, fields, docs, false);
                 presence(ws, &s, i, &mut v);
                 out.push(v);
@@ -229,7 +234,11 @@ pub fn get_many(
             }
         }
     }
-    Ok(json!({"count": out.len(), "nodes": out}))
+    let mut v = json!({"count": out.len(), "nodes": out});
+    if left_out {
+        v["private_note"] = json!(crate::private::left_out_note(&private));
+    }
+    Ok(v)
 }
 
 pub fn query(ws: &Workspace, ty: &str, filter: Option<&Value>, fields: &[String], limit: usize) -> Result<Value, String> {
@@ -239,11 +248,21 @@ pub fn query(ws: &Workspace, ty: &str, filter: Option<&Value>, fields: &[String]
 pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Value>, limit: usize) -> Result<Value, String> {
     let s = snap(ws)?;
     let f = Filter::parse(filter)?;
-    let find = |types: &[String], limit| search::search(&s.graph, text, types, &f, limit, s.cfg.settings.snippet_chars);
+    let private = crate::private::owners(&s.cfg);
+    let wanted = |n: &Node| n.matches(&f) && !crate::private::hidden(&s.cfg, &private, &f, n);
+    let find = |types: &[String], limit| search::search(&s.graph, text, types, wanted, limit, s.cfg.settings.snippet_chars);
+    // (whether one of them holds the words is not said)
+    let left_out = s.graph.nodes.iter().any(|n| ty.is_none_or(|t| t == n.ty) && crate::private::hidden(&s.cfg, &private, &f, n));
+    let noted = |mut v: Value| {
+        if left_out {
+            v["private_note"] = json!(crate::private::left_out_note(&private));
+        }
+        v
+    };
     let files = s.cfg.resources.as_ref().map(|r| &r.node_type).filter(|t| ty.is_none() && s.graph.of_type(t).next().is_some());
     let Some(files) = files else {
         let hits = find(&ty.map(|t| vec![t.to_string()]).unwrap_or_default(), limit);
-        return Ok(json!({"count": hits.len(), "hits": hits}));
+        return Ok(noted(json!({"count": hits.len(), "hits": hits})));
     };
     // thousands of photos would hide the people and the wiki: they are only counted
     let others: std::collections::BTreeSet<String> = s.graph.nodes.iter().map(|n| &n.ty).filter(|t| *t != files).cloned().collect();
@@ -254,7 +273,7 @@ pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Valu
     if n > 0 {
         v["note"] = json!(format!("{n} registered file(s), e.g. photos, match too and are not in hits: resource_list with kind and text finds them"));
     }
-    Ok(v)
+    Ok(noted(v))
 }
 
 pub fn related(ws: &Workspace, id: &str, ty: Option<&str>, relation: Option<&str>, depth: usize) -> Result<Value, LookupError> {
@@ -1305,7 +1324,7 @@ pub(crate) fn memory_undo(
 ) -> Result<Value, String> {
     let svc = memsvc(ws)?;
     let owner = r.targets.first().cloned().unwrap_or_default();
-    let undone = json!({"id": r.id, "tool": r.tool, "what": r.what});
+    let undone = json!({"id": r.id, "tool": r.tool, "what": crate::undo::said(r, &svc.private)});
     let plan = || -> Result<Vec<Change>, String> {
         check()?;
         let mut out = Vec::new();
@@ -1373,7 +1392,17 @@ pub(crate) fn memory_undo(
 pub fn memory_list(ws: &Workspace, owner: Option<&str>, f: &ListFilter) -> Result<Value, String> {
     let svc = memsvc(ws)?;
     let owner = owner.map(|o| memory_owner(ws, o)).transpose()?;
-    Ok(items_json(&svc.list(owner.as_deref(), f)?))
+    let mut v = items_json(&svc.list(owner.as_deref(), f)?);
+    say_left_out(&svc, owner.as_deref(), &mut v)?;
+    Ok(v)
+}
+
+/// Without an owner private entries are left out, and the answer says so when there are any.
+fn say_left_out(svc: &crate::memory::MemoryService, owner: Option<&str>, v: &mut Value) -> Result<(), String> {
+    if owner.is_none() && svc.has_private()? {
+        v["private_note"] = json!(crate::private::left_out_note(&svc.private));
+    }
+    Ok(())
 }
 
 pub fn memory_search(ws: &Workspace, text: &str, owner: Option<&str>, include_archived: bool) -> Result<Value, String> {
@@ -1385,6 +1414,7 @@ pub fn memory_search(ws: &Workspace, text: &str, owner: Option<&str>, include_ar
         v["similar"] = json!(true);
         v["note"] = json!("No entry holds every word of the search as written. These are similar ones: check that they answer the question.");
     }
+    say_left_out(&svc, owner.as_deref(), &mut v)?;
     Ok(v)
 }
 

@@ -329,6 +329,9 @@ enum Cmd {
         /// What people call you.
         #[arg(long)]
         call: Option<String>,
+        /// What you say about health, money and family: written down on this PC only, outside git.
+        #[arg(long, value_parser = ["yes", "no"])]
+        private: Option<String>,
         /// Rooms that may write, comma-separated ("" = none); each needs its token.
         #[arg(long)]
         rooms: Option<String>,
@@ -879,9 +882,25 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&seogo::incident::log(seogo::calllog::default_dir().as_deref(), &root, &i, &settings)?);
             Ok(0)
         }
-        Cmd::Init { dir, preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port } => {
+        Cmd::Init { dir, preset, starter, lang, access, personal, world, world_name, world_facts, user, call, private, rooms, confirm, memory, port } => {
             let port = port.map(|p| p.to_string());
-            let o = server::InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port };
+            let o = server::InitOptions {
+                preset,
+                starter,
+                lang,
+                access,
+                personal,
+                world,
+                world_name,
+                world_facts,
+                user,
+                call,
+                private,
+                rooms,
+                confirm,
+                memory,
+                port,
+            };
             init(&ws_arg, dir, &o)
         }
         Cmd::Update { in_job: true, .. } => Ok(i32::from(seogo::update::apart::in_job())),

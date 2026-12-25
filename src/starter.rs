@@ -26,6 +26,8 @@ struct Texts {
     closed: [(&'static str, &'static str); 3],
     /// The rule about the world, with `@NAME@` for what it is.
     world: &'static str,
+    /// What people do with what stays on this PC, with `@ID@` for its owner: an end of that rule.
+    private: &'static str,
     /// The worlds to choose from.
     worlds: &'static str,
 }
@@ -59,6 +61,7 @@ macro_rules! texts {
             ],
             closed: [("records", text!($code, "closed/records.md")), ("ask", text!($code, "closed/ask.md")), ("unknown", text!($code, "closed/unknown.md"))],
             world: text!($code, "world.md"),
+            private: text!($code, "private.md"),
             worlds: text!($code, "worlds.toml"),
         }
     };
@@ -76,6 +79,9 @@ pub const FACTS: &str = " / ";
 /// The id of the first person and of the first room, and the folder of each.
 const PERSON: (&str, &str) = ("0001", "0001-guide");
 const ROOM: (&str, &str) = ("01", "01-home");
+
+/// The owner whose memories stay on this PC ([`crate::private`]).
+pub const PRIVATE: &str = "user-private";
 
 /// Files and folders of the workspace that `init` writes to. When one of them
 /// is there, the folder has people of its own and gets nobody.
@@ -104,6 +110,8 @@ struct Names {
     world_unknown: String,
     world_default: String,
     user_default: String,
+    private_default: String,
+    private: String,
     world_memory: String,
     user_memory: String,
     call_memory: String,
@@ -210,8 +218,10 @@ pub struct Starter {
     pub writes: bool,
     /// Each write needs the token of a room.
     pub tokens: bool,
-    /// What `init` settled: the world, who the user is, the personal details.
-    pub settled: [bool; 3],
+    /// Whether people keep what is private on this PC ([`PRIVATE`]).
+    pub private: bool,
+    /// What `init` settled: the world, who the user is, the personal details, what stays on this PC.
+    pub settled: [bool; 4],
 }
 
 pub fn languages() -> impl Iterator<Item = &'static str> {
@@ -224,6 +234,18 @@ pub fn personal_rules(language: &str, remembers: bool) -> Vec<(&'static str, &'s
     let t = LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]);
     let all: &[(&str, &str)] = if remembers { &t.personal } else { &t.closed };
     all.iter().copied().filter(|(answer, _)| PERSONAL.contains(answer)).collect()
+}
+
+/// The end of the rule `world` about what stays on this PC, for this owner.
+pub fn private_rule(language: &str, owner: &str) -> String {
+    let t = LANGUAGES.iter().find(|t| t.code == language).unwrap_or(&LANGUAGES[0]);
+    t.private.replace("@ID@", owner)
+}
+
+/// The line of `seogo.toml` that makes [`PRIVATE`].
+pub fn private_record(language: &str) -> Result<String, String> {
+    let name = toml::Value::from(Starter::new(language)?.names.private_default);
+    Ok(format!("{{ id = \"{PRIVATE}\", name = {name}, memory = \"private\" }}"))
 }
 
 /// What is in the way of a first person in this folder.
@@ -251,7 +273,17 @@ impl Starter {
             .find(|t| t.code == language)
             .ok_or_else(|| format!("unknown language {language} (known: {})", languages().collect::<Vec<_>>().join(", ")))?;
         let names = toml::from_str(texts.names).map_err(|e| format!("locales/init/{language}/names.toml: {e}"))?;
-        Ok(Starter { texts, names, personal: "unknown", remembers: true, writes: true, tokens: false, settled: [false; 3], world: World::default() })
+        Ok(Starter {
+            texts,
+            names,
+            personal: "unknown",
+            remembers: true,
+            writes: true,
+            tokens: false,
+            private: false,
+            settled: [false; 4],
+            world: World::default(),
+        })
     }
 
     pub fn name(&self) -> &str {
@@ -266,6 +298,11 @@ impl Starter {
     /// The question that [`PERSONAL`] answers.
     pub fn question(&self) -> &str {
         self.names.personal.trim()
+    }
+
+    /// The question whether what is private stays on this PC.
+    pub fn private_question(&self) -> &str {
+        self.names.private.trim()
     }
 
     /// The questions about the world.
@@ -325,7 +362,8 @@ impl Starter {
         }
         // there from the start, answered or not: no tool can add it later
         let quoted = |t: &str| toml::Value::from(t).to_string();
-        let world = WORLD.replace("@USER@", &quoted(&n.user_default)).replace("@NAME@", &quoted(&n.world_default));
+        let world =
+            WORLD.replace("@USER@", &quoted(&n.user_default)).replace("@NAME@", &quoted(&n.world_default)).replace("@PRIVATE@", &quoted(&n.private_default));
         text.replace("rules = [\"common\", \"personal\"]", "rules = [\"common\", \"personal\", \"world\"]").replace("@WORLD@", &world)
     }
 
@@ -371,7 +409,11 @@ impl Starter {
         out.extend(t.rules.iter().map(|r| (format!("rules/{}/RULE.md", r.0), fits(r))));
         let personal = t.personal.iter().find(|r| r.0 == self.personal).map(fits).unwrap_or_default();
         if self.remembers {
-            out.push(("rules/world/RULE.md".into(), t.world.replace("@NAME@", &self.world_name()).into()));
+            let mut rule = t.world.replace("@NAME@", &self.world_name());
+            if self.private {
+                rule = format!("{}\n\n{}", rule.trim_end(), private_rule(t.code, PRIVATE));
+            }
+            out.push(("rules/world/RULE.md".into(), rule.into()));
         }
         out.push(("rules/personal/RULE.md".into(), personal));
         out.push((

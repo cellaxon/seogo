@@ -138,7 +138,7 @@ pub struct Empty {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GuideReq {
-    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, personal, photos (pictures of people), keeper, care, nightly or other-pc; none: what is there and what to do next.
+    /// about, daily, where, check, interview, world, connect, person, room, members, rules, memory, private, personal, photos (pictures of people), keeper, care, nightly or other-pc; none: what is there and what to do next.
     pub topic: Option<String>,
     /// Language the user speaks (en, ko).
     pub lang: Option<String>,
@@ -2835,6 +2835,7 @@ pub struct InitOptions {
     pub world_facts: Option<String>,
     pub user: Option<String>,
     pub call: Option<String>,
+    pub private: Option<String>,
     pub rooms: Option<String>,
     pub confirm: Option<String>,
     pub memory: Option<String>,
@@ -2952,8 +2953,8 @@ struct Questions<'a> {
 impl InitOptions {
     /// Whether something was said about a new workspace.
     pub fn given(&self) -> bool {
-        let InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port } = self;
-        [preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port].iter().any(|o| o.is_some())
+        let InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, private, rooms, confirm, memory, port } = self;
+        [preset, starter, lang, access, personal, world, world_name, world_facts, user, call, private, rooms, confirm, memory, port].iter().any(|o| o.is_some())
     }
 }
 
@@ -3042,6 +3043,14 @@ pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output
         }
     };
     said.iter().for_each(|l| q.say(l));
+    // the rules for the database and for private memory have to be there before
+    // somebody adds the whole folder to git
+    let rules = || crate::setup::ensure_blocks_in(&Workspace::open(dir, None)?, &[".gitignore".into()]);
+    if cfg.memory.is_some()
+        && let Err(e) = rules()
+    {
+        q.say(&format!(".gitignore has no rules for the memory store yet: {e}"));
+    }
     if let Some(s) = &answers.starter {
         remember_world(dir, s).iter().for_each(|l| q.say(l));
     }
@@ -3078,6 +3087,12 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
         }
         None if world_options(o) => {
             return Err("--world, --world-name, --world-facts, --user and --call go with a first person, and here nobody is put in".into());
+        }
+        None if o.private.is_some() => {
+            return Err(
+                "--private writes a rule for the first person and all who come after, and here nobody is put in; `seogo guide private` says how to set it up"
+                    .into(),
+            );
         }
         None => {}
     }
@@ -3144,7 +3159,7 @@ fn init_starter(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<Option
 /// wants that. With an option for any of it nothing is asked: what the options
 /// do not say stays open.
 fn init_rest(s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), String> {
-    let given = o.personal.is_some() || world_options(o);
+    let given = o.personal.is_some() || o.private.is_some() || world_options(o);
     let ask = !given
         && (!s.writes || {
             q.say(&s.later());
@@ -3153,12 +3168,21 @@ fn init_rest(s: &mut Starter, o: &InitOptions, q: &mut Questions) -> Result<(), 
     s.world = init_world(s, o, q, ask)?;
     let personal = if ask { None } else { o.personal.clone().or_else(|| Some("unknown".into())) };
     s.personal = init_personal(s, &personal, q)?;
+    let personal = o.personal.is_some() || (ask && !q.ended);
+    if !s.remembers && o.private.as_deref().is_some_and(|v| v.trim().to_lowercase().starts_with('y')) {
+        return Err("--private yes needs access memory or full: nothing can be written down here".into());
+    }
+    if s.remembers && (ask || o.private.is_some()) {
+        // never when nobody answered
+        s.private = q.yes(&o.private, s.private_question(), "yes")? && !(q.ended && o.private.is_none());
+    }
     // only what there is an answer to: what was skipped may be asked again
     let some = |texts: [&String; 2]| texts.iter().any(|t| !t.trim().is_empty());
     s.settled = [
         o.world.is_some() || some([&s.world.kind, &s.world.name]),
         o.user.is_some() || o.call.is_some() || some([&s.world.user, &s.world.call]),
-        o.personal.is_some() || (ask && !q.ended),
+        personal,
+        o.private.is_some() || (ask && !q.ended),
     ];
     Ok(())
 }

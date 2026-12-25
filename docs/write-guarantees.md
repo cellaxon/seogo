@@ -107,6 +107,9 @@ processes never wait for each other:
 The instance lock (state folder) is not part of this order: a server takes it once, at its
 start. It allows one HTTP server per workspace and says nothing about who writes.
 
+A write to [private memory](config.md#private-memory) is never answered with `accepted`: it is in its place before the answer, so the accept log
+never has its text. With `[accept]` the answered writes that came before it for this owner are saved first.
+
 `seogo migrate` and `seogo export` hold the writer lock while the store they
 write to is inside a workspace, so an entry added meanwhile waits and is not
 lost. The store they only read from is not locked: an entry added to it after it
@@ -338,7 +341,7 @@ same owner, date and text.
 `workspace_undo` with `id` (the `request_id` in the answer of a write) undoes that write with a new one. The new write goes
 the same way as any other: dry run, approval, checks, audit log, and the answer before or after saving. It has a number of its own, so it can be undone too.
 Without `id` the tool changes nothing and lists the last 20 writes of the room: what each changed, in one line, and whether it can be undone.
-The line has no texts, except the first 50 characters of a memory entry.
+The line has no texts, except the first 50 characters of a memory entry (none of a [private](config.md#private-memory) one).
 
 | the write | undoing it |
 |---|---|
@@ -367,7 +370,7 @@ The line has no texts, except the first 50 characters of a memory entry.
   user on Linux and macOS, never in the workspace, in git or in a mirror. The oldest are removed when all of them take more
   than 64 MiB. After 7 days an undo is refused, and the record is removed within a day while a server runs or writes are made on this PC, also when the
   workspace itself is gone. seogo removes only files with the names it gives, and only there. That touches neither the accept log nor the request numbers. A purge removes the kept texts of
-  its files; a purge by 0.3.1 or on another PC does not, so the text can stay in a record for up to 7 days. When a text cannot be kept (a full disk), the write counts all the same and `undo_note` says it.
+  its files; a purge by 0.3.1 or on another PC does not, so the text can stay in a record for up to 7 days. `memory_forget` with `purge=true` removes the records that have the entry. When a text cannot be kept (a full disk), the write counts all the same and `undo_note` says it.
 - A power failure right after the answer can lose or damage the record, not the write. Then the undo says so and changes nothing. A kill
   loses no record of an answered write. A memory write that was killed before its answer may be made and have no record.
 

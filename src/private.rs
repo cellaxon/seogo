@@ -29,6 +29,9 @@ use std::path::{Path, PathBuf};
 /// The field of a record that says it.
 pub(crate) const FIELD: &str = "memory";
 
+/// What a private entry is called where its text is not shown.
+pub(crate) const LABEL: &str = "private memory";
+
 /// How many files a text names.
 const NAMED: usize = 3;
 
@@ -56,6 +59,18 @@ pub(crate) fn owners(cfg: &Config) -> Vec<String> {
 
 pub(crate) fn is_owner(owners: &[String], id: &str) -> bool {
     owners.iter().any(|o| fold(o) == fold(id))
+}
+
+/// Whether a search or a list over nodes leaves this one out: a private entry whose
+/// owner the filter does not name.
+pub(crate) fn hidden(cfg: &Config, owners: &[String], f: &crate::filter::Filter, n: &crate::graph::Node) -> bool {
+    let owner = || n.get_str("owner");
+    cfg.memory.as_ref().is_some_and(|m| m.node_type == n.ty) && is_owner(owners, &owner()) && !f.names("owner", &owner())
+}
+
+/// What an answer says when it left private entries out.
+pub(crate) fn left_out_note(owners: &[String]) -> String {
+    format!("private memory is left out here: memory_search or memory_list with id = {} reads it", owners.join(" or "))
 }
 
 /// The folder with a folder of entry files for each owner: the store itself, or

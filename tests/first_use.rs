@@ -406,6 +406,66 @@ fn init_asks_about_the_world() {
     assert!(!out.contains("later | now") && kept(&clean(d.path()), "world").len() == 4, "{out}");
 }
 
+/// The place for what stays on this PC is there from the start, the rule for the
+/// people after a yes: from `init`, or from the first conversation by the topic.
+#[test]
+fn init_asks_what_stays_on_this_pc() {
+    let some = |s: &str| Some(s.to_string());
+    for lang in seogo::starter::languages() {
+        let open = server::InitOptions { personal: None, ..starter(lang) };
+        let option = |v: &str| server::InitOptions { private: some(v), ..starter(lang) };
+        let made = |o: &server::InitOptions, typed: &str| {
+            let d = tempfile::tempdir().unwrap();
+            let out = init_with_options(d.path(), o, typed).unwrap();
+            let ws = clean(d.path());
+            let told = home(&ws).contains("memory_add(id=\"user-private\"");
+            (d, ws, told, out)
+        };
+        for (o, typed, yes) in [
+            (&open, "now\n\n\n\ninvent\nyes\n", true),
+            (&open, "now\n\n\n\ninvent\n\n", true),
+            (&open, "now\n\n\n\ninvent\nno\n", false),
+            // nobody said yes
+            (&open, "now\n\n\n\ninvent\n", false),
+            (&open, "later\n", false),
+            (&option("yes"), "", true),
+            (&option("no"), "", false),
+        ] {
+            let (_d, ws, told, out) = made(o, typed);
+            assert_eq!(told, yes, "{lang} {typed:?}: {out}");
+            let text = |topic: &str| seogo::guide::guide(&ws, Some(topic), Some(lang)).unwrap();
+            let asked = text("interview").lines().any(|l| l.starts_with("7. ") && l.contains("git"));
+            assert_eq!(asked, !yes, "{lang} {typed:?}: {}", text("interview"));
+            assert!(text("private").contains("`user-private`") && !text("private").contains("@ID@"), "{}", text("private"));
+        }
+        // said in the first conversation: the section goes to the end of the rule
+        let (d, ws, _, _) = made(&option("no"), "");
+        let text = seogo::guide::guide(&ws, Some("private"), Some(lang)).unwrap();
+        let section = text.split_once("```markdown\n").unwrap().1.split_once("\n```").unwrap().0;
+        let rule = std::fs::read_to_string(d.path().join("rules/world/RULE.md")).unwrap();
+        let mut args = serde_json::json!({"type": "rule", "id": "world", "actor": "t", "docs": {"RULE.md": format!("{}\n\n{section}\n", rule.trim_end())}});
+        let mut send = || {
+            let v = seogo::server::call_tool(Workspace::open(d.path(), None).unwrap(), "node_update", args.clone()).unwrap();
+            let v: serde_json::Value = serde_json::from_str(&v.1).unwrap();
+            args["confirm"] = v["confirm"].clone();
+            v
+        };
+        let v = send();
+        let v = if v["confirm"].is_string() { send() } else { v };
+        assert!(v["confirm"].is_null() && v["error"].is_null(), "{v}");
+        let (by_option, _, _, _) = made(&option("yes"), "");
+        let of = |d: &Path| std::fs::read_to_string(d.join("rules/world/RULE.md")).unwrap();
+        assert_eq!(of(d.path()).trim_end(), of(by_option.path()).trim_end());
+        // it works at once
+        let v = tools::memory_add(&ws, tools::NewMemory { owner: "user-private", text: "x", source: "t", ..Default::default() }).unwrap();
+        assert_eq!(v["private"], true, "{v}");
+    }
+    let closed = server::InitOptions { access: some("read-only"), private: some("yes"), personal: None, ..starter("en") };
+    let d = tempfile::tempdir().unwrap();
+    let e = init_with_options(d.path(), &closed, "").unwrap_err();
+    assert!(e.contains("--private") && files(d.path()).is_empty(), "{e}");
+}
+
 /// A world of the list by its number or its id: Enter takes what the list has,
 /// and each answer can be another one. A number that is not there is asked again.
 #[test]
@@ -547,7 +607,7 @@ fn the_interview_can_be_written_down() {
 #[test]
 fn init_asks_again() {
     let d = tempfile::tempdir().unwrap();
-    let answers = "people\npersonas\nkorean\nen\nmaybe\nyes\neverything\nfull\nsoon\nnow\n\n\n\nperhaps\nask\nabc\n47999\n";
+    let answers = "people\npersonas\nkorean\nen\nmaybe\nyes\neverything\nfull\nsoon\nnow\n\n\n\nperhaps\nask\nno\nabc\n47999\n";
     let out = init_with_options(d.path(), &server::InitOptions::default(), answers).unwrap();
     for wrong in [
         "unknown preset people",

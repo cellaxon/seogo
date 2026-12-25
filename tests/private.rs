@@ -415,3 +415,126 @@ fn a_server_that_still_has_a_purged_entry_drops_it() {
     assert!(MemSqliteStore::open(&db).unwrap().all().unwrap().is_empty());
     assert_eq!(files_with(d.path(), MARK), Vec::<String>::new());
 }
+
+/// Every answer that nobody asked this owner's memory for: at most it says that there is some.
+#[test]
+fn no_list_and_no_search_shows_a_private_text() {
+    std::thread::scope(|s| {
+        for store in [Markdown, Early, Sqlite] {
+            s.spawn(move || shows_nothing(store));
+        }
+    });
+}
+
+fn shows_nothing(store: Store) {
+    let fx = world(store);
+    let bundle = "\n[[bundles]]\nname = \"mine\"\ntarget = \"room\"\n[[bundles.cases]]\nmembers_all = \"me\"\nmemories = true\nitem_heading = \"## {name}\"\n";
+    fx.write("seogo.toml", &(fx.read("seogo.toml") + bundle));
+    let _server = (store != Markdown).then(|| serve(&fx));
+    let public = add(&fx, "me", "Likes green tea.");
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    // the same twice, and one that is over
+    add(&fx, OWNER, "Zanzibar tickets.");
+    let other = add(&fx, OWNER, "Zanzibar tea.");
+    ok(&fx, "memory_forget", hr(&fx, json!({"id": other, "reason": "Zanzibar is over"})));
+    ok(&fx, "memory_update", hr(&fx, json!({"id": id, "text": "The Zanzibar matter is settled."})));
+
+    // (a read must see the writes that were answered early)
+    let ask = |tool: &str, args: Value| {
+        let (_, v, err) = call(&fx, tool, &args, &[]);
+        let all = format!("{v}{err}");
+        assert!(!all.contains("invalid param") && !all.contains("unknown tool"), "{tool} {args}: {all}");
+        // what was asked for comes back in some answers, in the words of the question
+        assert!(!all.contains("Zanzibar matter") && !all.contains("Zanzibar t") && !all.contains("Zanzibar is"), "{store:?} {tool} {args}: {all}");
+        v
+    };
+    let undo = ask("workspace_undo", hr(&fx, json!({})));
+    assert!(undo.to_string().contains(&format!("{OWNER}: 1 private memory")) && undo.to_string().contains("green tea"), "{undo}");
+    for tool in ["node_search", "memory_search"] {
+        let v = ask(tool, json!({"text": "Zanzibar"}));
+        assert!(v["count"] == 0 && v["private_note"].as_str().is_some_and(|n| n.contains(OWNER)), "{store:?} {tool}: {v}");
+        let v = ask(tool, json!({"text": "green"}));
+        assert_eq!(v["count"], 1, "{store:?} {tool}: {v}");
+    }
+    let v = ask("memory_list", json!({"status": "all"}));
+    assert_eq!((&v["count"], &v["items"][0]["id"]), (&json!(1), &json!(public)), "{store:?} {v}");
+    let v = ask("node_get", json!({"type": "memory", "docs": ["text"]}));
+    assert_eq!(v["count"], 1, "{store:?} {v}");
+    ask("node_get", json!({"type": "memory", "filter": {"not": {"owner": "me"}}, "docs": ["text"]}));
+    ask("node_get", json!({"id": "Zanzibar"}));
+    ask("node_get", json!({"id": OWNER}));
+    ask("node_related", json!({"id": OWNER, "depth": 3}));
+    ask("context_bundle", json!({"name": "mine", "target": "home"}));
+    ask("memory_add", hr(&fx, json!({"id": "nobody-zz", "text": "x"})));
+    ask("workspace_guide", json!({"topic": "interview"}));
+    ask("workspace_guide", json!({}));
+    ask("workspace_check", json!({}));
+    ask("workspace_types", json!({}));
+    ask("node_query", json!({"type": "memory", "fields": ["text"]}));
+    for args in [
+        &["memory", "review"][..],
+        &["summary"],
+        &["summary", "--json"],
+        &["doctor"],
+        &["check"],
+        &["commit", "--dry-run"],
+        &["memory", "list"],
+        &["search", "Zanzibar"],
+    ] {
+        let (_, v, err) = run(&fx, args, "");
+        assert!(!format!("{v}{err}").contains(MARK), "{store:?} {args:?}: {v} {err}");
+    }
+    assert_eq!(cli(&fx, &["memory", "review"])["private"][OWNER], 3);
+    let text = seogo::tools::bundle(&fx.ws, "mine", "home", &["me".into(), OWNER.into()], &[]).unwrap();
+    assert!(text.contains("green tea") && !text.contains(MARK) && text.contains("private, not shown here"), "{text}");
+
+    // who names the owner gets them
+    assert_eq!(ok(&fx, "memory_search", json!({"text": "Zanzibar", "id": OWNER}))["count"], 2, "{store:?}");
+    let filter = json!({"owner": [OWNER, "me"]});
+    assert_eq!(ok(&fx, "node_search", json!({"text": "Zanzibar", "type": "memory", "filter": filter}))["count"], 3, "{store:?}");
+    assert_eq!(ok(&fx, "node_get", json!({"type": "memory", "id": id, "docs": ["text"]}))["id"], json!(id));
+
+    // on this PC it is in the store, and until it is deleted for good in what undoes and repeats a write
+    let place = |p: &String| {
+        let state = p.contains("/undo/") || p.contains("/requests/");
+        state || p.contains(&format!("memories/{OWNER}/")) || p.contains("/mem.db")
+    };
+    let elsewhere: Vec<String> = anywhere(&fx).into_iter().filter(|p| !place(p)).collect();
+    assert_eq!(elsewhere, Vec::<String>::new(), "{store:?}");
+    cli(&fx, &["sync"]);
+    assert!(!in_git(&fx, MARK));
+}
+
+/// Somebody adds a new folder to git at once, before the first memory: the
+/// database and the private folder are left out from the start.
+#[test]
+fn a_new_folder_has_the_rules_before_the_first_entry() {
+    common::isolate_state();
+    for (backend, folder) in [("markdown", "memories"), ("sqlite", "memory-export")] {
+        let d = tempfile::tempdir().unwrap();
+        let some = |s: &str| Some(s.to_string());
+        let o = seogo::server::InitOptions {
+            preset: some("personas"),
+            starter: some("yes"),
+            lang: some("en"),
+            access: some("full"),
+            private: some("yes"),
+            memory: some(backend),
+            port: some("47999"),
+            ..Default::default()
+        };
+        seogo::server::init_options(d.path(), &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+        git(d.path(), &["init", "-q"]);
+        let staged = || {
+            git(d.path(), &["add", "-A"]);
+            git(d.path(), &["ls-files"])
+        };
+        let before = staged();
+        assert!(before.contains("seogo.toml") && !before.contains("memory.db"), "{before}");
+        let ws = seogo::store::Workspace::open(d.path(), None).unwrap();
+        let add = |owner, text| seogo::tools::memory_add(&ws, seogo::tools::NewMemory { owner, text, source: "t", ..Default::default() }).unwrap();
+        assert_eq!(add("user-private", "The Zanzibar matter.")["private"], true);
+        assert!(std::fs::read_to_string(d.path().join(".gitignore")).unwrap().contains(&format!("/{folder}/user-private/")));
+        assert_eq!(staged(), before);
+    }
+}

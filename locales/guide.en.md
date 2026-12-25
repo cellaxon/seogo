@@ -68,6 +68,7 @@ Nothing is missing. Ask what the user wants to do.
 - `members`: who is in which room
 - `rules`: rules, and how people talk
 - `memory`: what is remembered
+- `private`: what stays on this PC and out of git
 - `personal`: when a person is asked something about themselves that is not written down
 - `photos`: portraits, references and other pictures of people
 - `keeper`: who keeps the workspace, and handing that over
@@ -86,7 +87,7 @@ Nothing is missing. Ask what the user wants to do.
 Set this folder up together with the user, in a conversation. Ask in your own voice: the text below is what to ask, not what to say.
 
 {limit}- Here already: {here}. {facts} Look at the rule `personal`, too. An interview may have stopped halfway, or `seogo init` asked some of it: do not ask what is settled already, go on with the next question. People other than you who are here already are the answer to question 4, and rooms besides the first one to question 5: name them and never suggest them again. Where a memory says what the world is, it is settled; suggest no other one. The ids of these memories, when one has to change: `{look}`.
-- One question at a time, always with one suggestion, and say that it may be skipped. Six questions at most.
+- One question at a time, always with one suggestion, and say that it may be skipped. Seven questions at most.
 - Write nothing before the yes to the summary, not even with `dry_run`; "write it down at once" of the rule about the world waits for it here. What is written later is only what the user said or chose.
 - "You decide": ask no more and fill what is left with your suggestions. This answer has only the summary and the question whether it is right. Leaving it to you is not yet a yes to writing: write in the next answer, after the user saw the summary and agreed.
 - When the user asks for something else in between, do that first, then ask whether to go on with the question where you stopped.
@@ -123,10 +124,14 @@ Nothing is written down about the world or the user yet.
 3. Who the user is there and what to call them: suggest the part and the form of address of that sample.
 4. Company: suggest two or three people of the sample, each with name, role and voice in one line. Take them, change them, or later? For a world of the user's own make up people who fit. Never suggest the name of a real person.
 5. Rooms: say that the one that is there is enough to begin with. If the user wants one more, suggest the room of the sample and who is in it.
-6. What a person does when asked something that nobody wrote down, like where they live: decide and remember it (`invent`; suggest this for made-up people), ask the user (`ask`), or say that they do not know (`unknown`). With real people it has to be `unknown`.
+6. What a person does when asked something that nobody wrote down, like where they live: decide and remember it (`invent`; suggest this for made-up people), ask the user (`ask`), or say that they do not know (`unknown`). With real people it has to be `unknown`.{private}
 <!-- interview.questions-memory -->
 1. {world}
 2. Who the user is there and what to call them: suggest the part and the form of address of that sample.
+<!-- interview.private -->
+7. What stays on this PC: may what the user says about health, money and family be written down on this PC only, outside git? Suggest yes. Say in one line that it is not a secret store: every program on this PC can read it, and so can every room.
+<!-- interview.private-settled -->
+7. What stays on this PC: not a question any more, a rule says it.
 <!-- interview.world -->
 What world the people live in: show the samples below with number, kind, name and line, and suggest the one that fits the first answer. The user can also tell their own, or change one.
 <!-- interview.world-memory -->
@@ -140,7 +145,8 @@ The world: not a question any more, it is written down above. Show no samples of
 2. The answer to question 1: `memory_add(id="user", text="What this place is for: <answer>")`. Leave it out in a folder without a world.
 3. The rule for personal details: put the text of the choice from `workspace_guide(topic="personal", lang="en")` into the rule `personal`. When the rule has lines of the user, they stay. It holds for everybody, so it does not go into the cards.
 4. The room, then the people: topics `room` and `person` say how. Give each person the ids of their rooms in `rooms` from the start. A card has only what was in the summary.
-5. When the document of a room (`ROOM.md`) has the line that offers the first interview, write the document without that line. Then call `workspace_check`.
+5. What stays on this PC, after a yes to question 7: do as `workspace_guide(topic="private", lang="en")` says, without asking again.
+6. When the document of a room (`ROOM.md`) has the line that offers the first interview, write the document without that line. Then call `workspace_check`.
 <!-- interview.steps-memory -->
 1. {world}
 2. Call `workspace_check`.
@@ -335,11 +341,36 @@ Change the text in its file ({where}).
 - To write: first look whether it is there already. Then `memory_add` with the person's `id`, one fact in one line, with the real date. Say in one line what you wrote.
 - When something is wrong or out of date: `memory_update` with the memory's `id`. When it should not count any more: `memory_forget` with a reason. The old text stays in the files, so tell the user when it was a secret: it then has to be removed from the files and from git by hand.
 - A memory belongs to a person. The others can find it, too.
+- What should not go into git (health, money, family matters) has a place of its own: topic `private`.
 - What everybody has to know about the place these people live in (a company, a school, a village you made up) and about the user belongs to the **world**, the background everybody shares. When the folder has one, a rule says how to read and write it. When it has none and the user wants one, ask what the world is, what it is called, what everybody must know, and who the user is in it; then follow https://github.com/cellaxon/seogo/blob/main/docs/config.md#a-world. Write only what the user said, and never make up the world.
 <!-- memory.none -->
 ## What is remembered
 
 Memories are off in this folder: `seogo.toml` has no `[memory]` that can be written. Ask whether the user wants them and show the change first: https://github.com/cellaxon/seogo/blob/main/docs/config.md
+<!-- private -->
+## What stays on this PC
+
+What the user says about health, money or family can be written down on this PC only. {now}
+
+1. Ask whether the user wants that, unless they said so already. Say what it is and what it is not:
+   - It never goes into a commit, a commit message, a push or a normal export, and searches leave it out.
+   - It is not a secret store. It is not encrypted, and every program on this PC can read the files. Every room can, too: a room says its own name, so hiding it from some rooms would not keep anything safe.
+   - There is one copy. `git clean -fdx` deletes it, and so does losing this PC. With a mirror folder on this PC, `seogo mirror --private yes` copies it there as well (not when memory is in a database); ask first, because that folder may be in a cloud. `seogo export --private-only --to markdown:<folder>` makes a copy to carry to another PC.
+   - Texts of the conversation itself are kept by the agent program, not by seogo.
+2. {how}
+3. To delete something for good: `memory_forget` with `purge=true`. Until then the text before a change stays in the undo records of this PC for up to 7 days.
+
+{text}
+<!-- private.there -->
+The place for it is there: the memories of `{owner}`.
+<!-- private.missing -->
+This folder has no place for it yet, and no tool makes one. When the user wants it, add `{record}` in `seogo.toml` to the records that have `user`, as https://github.com/cellaxon/seogo/blob/main/docs/config.md#private-memory says. Show the change first, save it after a yes and call `workspace_check`.
+<!-- private.told -->
+The rule for the people is there already; this is the text it comes from.
+<!-- private.rule -->
+After a yes put the section below at the end of the text of the rule `{name}`. Read the rule right before and keep everything else in it. {how} The text is sent whole.
+<!-- private.no-rule -->
+After a yes put the section below into the text that every room gets, or that agents always read (e.g. `AGENTS.md`). Show it first.
 <!-- personal -->
 ## When a person is asked something about themselves that is not written down
 

@@ -241,6 +241,7 @@ impl Graph {
             Ok(())
         })?;
         if let Some(m) = &cfg.memory {
+            let private = crate::private::owners(cfg);
             for item in memories {
                 let mut fields = Map::new();
                 for (k, v) in item.to_fields() {
@@ -252,7 +253,8 @@ impl Graph {
                     id: item.id.clone(),
                     fields,
                     docs: vec![Doc::new("text", String::new(), item.text.clone())],
-                    label: item.text.chars().take(60).collect(),
+                    // a label is shown where nobody asked for the text
+                    label: if crate::private::is_owner(&private, &item.owner) { crate::private::LABEL.into() } else { item.text.chars().take(60).collect() },
                     sources: 1,
                 });
                 g.index.insert((m.node_type.clone(), item.id.clone()), idx);

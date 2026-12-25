@@ -66,6 +66,7 @@ pub const SHIPPED: &[(&str, u32, &str)] = &[
     ("tools", 5, "a6b9db603366"),
     ("outage", 1, "48f6bf278522"),
     ("outage", 2, "efb090d14556"),
+    ("memory", 1, "fe5552ac2886"),
 ];
 
 /// Prefixes of tool names: an unknown name with one of them is reported.

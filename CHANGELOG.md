@@ -18,6 +18,12 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **Private memory: what stays on this PC.** The memories of an owner with `memory = "private"` in `seogo.toml` never go into a commit, a commit message, a push, a
+  normal export or the committed copy of a database. Two ignore rules keep them out of `git add -A` and of an older seogo too. Lists, searches, bundles, `workspace_undo`
+  and `seogo memory review` leave the texts out unless the call names the owner. `memory_forget` with `purge=true` deletes one for good after a confirmation, with
+  its older texts. `seogo mirror --private yes` allows a copy in the mirror, `seogo export --private-only` makes one by hand. A new folder has the place
+  for it (`user-private`), and `seogo init` and the first interview ask whether to use it (topic `private` of `workspace_guide`). The files are not
+  encrypted, and every room can read them. [config.md](docs/config.md#private-memory).
 - **`seogo update`: a newer version with one command.** It gets the release, compares its checksum and (with `gh`) who built it before it runs it, reads the
   folder of every server on this PC with it, shows the plan and asks. Then it replaces the program and restarts the servers one at a time: answered writes are
   saved, no write is cut off, and a server counts as started when it answers with the new version. When one does not start, all go back. The work goes on when the

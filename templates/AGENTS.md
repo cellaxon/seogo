@@ -158,7 +158,7 @@ are missing:
    this PC; leave fixing the server to a person.
 <!-- seogo:agents end id=outage -->
 
-<!-- seogo:agents begin id=memory v=1 -->
+<!-- seogo:agents begin id=memory v=2 -->
 ## Recording memory {#seogo-memory}
 
 Memory lives in seogo's memory store, one owner per entry. Older memory
@@ -176,7 +176,9 @@ How:
   Record it as the memory of the person the decision or opinion belongs to.
 - Never delete. A wrong entry is corrected with `memory_update` (the old
   entry is archived); an entry that no longer holds is archived with
-  `memory_forget` and a reason.
+  `memory_forget` and a reason. Only memory of an owner that is private
+  (`memory = "private"`) is deleted for good, with `purge=true`, when the
+  user asks for that.
 - Write facts, not guesses. Never write passwords, keys, codes, card or
   account numbers; the store refuses them.
 - Do not commit. seogo's scheduled `seogo commit` commits what seogo wrote,
