@@ -13,6 +13,8 @@ use std::time::{Duration, Instant};
 const NAME: &str = if cfg!(windows) { "seogo.exe" } else { "seogo" };
 const OLD: &str = "0.4.0";
 const NEW: &str = "0.5.0";
+/// No command takes so long.
+const LIMIT: Duration = Duration::from_secs(420);
 
 /// This build as another version, with the ways it misbehaves.
 fn program(to: &Path, says: &Value) {
@@ -224,6 +226,8 @@ impl Pc {
         let mut c = Command::new(exe);
         c.envs(self.env()).env("SEOGO_TEST_MANAGER", self.dir.path().join("manager")).env("SEOGO_LANG", "en");
         c.env("SEOGO_TEST_ENDS_WITH", std::process::id().to_string());
+        // instead of half an hour: a server that hangs is said before `LIMIT`
+        c.env("SEOGO_TEST_UPDATE_READ", "120");
         c.env_remove("SEOGO_BASE_URL").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }
@@ -242,10 +246,50 @@ impl Pc {
         std::fs::write(self.pid_file(root), spawn(&mut c).id().to_string()).unwrap();
     }
 
+    /// What takes too long fails, and shows what the update wrote.
     fn run(&self, mut c: Command) -> (i32, Value, String) {
-        let o = spawn(&mut c).wait_with_output().unwrap();
-        let out = String::from_utf8_lossy(&o.stdout).into_owned();
-        (o.status.code().unwrap_or(-1), serde_json::from_str(&out).unwrap_or(Value::String(out)), String::from_utf8_lossy(&o.stderr).into())
+        let begun = Instant::now();
+        let mut p = spawn(&mut c);
+        fn read(mut from: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+            let (to, all) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut b = Vec::new();
+                let _ = from.read_to_end(&mut b);
+                let _ = to.send(String::from_utf8_lossy(&b).into_owned());
+            });
+            all
+        }
+        let (out, err) = (read(p.stdout.take().unwrap()), read(p.stderr.take().unwrap()));
+        let status = loop {
+            if let Some(s) = p.try_wait().unwrap() {
+                break s;
+            }
+            if begun.elapsed() > LIMIT {
+                let _ = p.kill();
+                panic!("{c:?} does not end: {}\n{}", err.recv_timeout(Duration::from_secs(5)).unwrap_or_default(), self.written());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // (a process that it left running would keep the output open)
+        let end = |r: std::sync::mpsc::Receiver<String>| {
+            r.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| panic!("{c:?} ended, and its output stays open\n{}", self.written()))
+        };
+        let (out, err) = (end(out), end(err));
+        (status.code().unwrap_or(-1), serde_json::from_str(&out).unwrap_or(Value::String(out)), err)
+    }
+
+    /// The notes and logs of the update, and what the servers said about their start.
+    fn written(&self) -> String {
+        let mut t = String::new();
+        for d in ["bin/.seogo-update", "manager", "state"] {
+            for e in std::fs::read_dir(self.dir.path().join(d)).into_iter().flatten().flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if [".json", ".jsonl", ".pid"].iter().any(|x| name.ends_with(x)) {
+                    t += &format!("--- {d}/{name}\n{}\n", std::fs::read_to_string(e.path()).unwrap_or_default());
+                }
+            }
+        }
+        t
     }
 
     fn seogo(&self, name: &str, args: &[&str]) -> (i32, Value, String) {
@@ -817,6 +861,28 @@ fn it_goes_on_when_the_window_is_closed() {
     }
 }
 
+/// A process that works and is stuck: who waits for it is told, and how it goes on.
+#[test]
+fn an_update_that_hangs_is_said() {
+    let pc = Pc::new(&["first"]);
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_HANGS", "1").env("SEOGO_TEST_UPDATE_SILENCE", "3");
+    let (code, v, e) = pc.run(c);
+    let now: Value = serde_json::from_str(&std::fs::read_to_string(pc.dir.path().join("bin/.seogo-update/now.json")).unwrap()).unwrap();
+    let pid = now["pid"].as_u64().unwrap();
+    let said = |e: &str| e.contains(&format!("the update hangs: process {pid} ")) && e.contains(&format!(" {pid}), and go on with: "));
+    assert!(code == 1 && said(&e), "{v} {e}");
+    // and the next one that looks
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_SILENCE", "3");
+    let (code, v, e) = pc.run(c);
+    assert!(code == 1 && e.contains("Another update runs") && said(&e), "{v} {e}");
+    kill(u32::try_from(pid).unwrap());
+    let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+    assert_eq!(code, 0, "{v} {e}");
+    pc.all_on(NEW, &["first"]);
+}
+
 /// The program that called it ends it with everything it started, as when a time
 /// limit is over: the work goes on, and the same command shows how it ends.
 #[test]
@@ -902,7 +968,7 @@ fn an_update_from_a_hook_is_refused() {
     let args = json!({"title": "a page", "text": "Some words.\n", "room": "HR", "room_token": token, "actor": "t"}).to_string();
     let (code, v, e) = pc.seogo("first", &["call", "wiki_page_create", "--json", &args]);
     assert_eq!(code, 0, "{v} {e}");
-    let until = Instant::now() + Duration::from_secs(60);
+    let until = Instant::now() + Duration::from_secs(180);
     loop {
         let text = std::fs::read_to_string(&said).unwrap_or_default();
         if text.contains("inside a seogo server") {

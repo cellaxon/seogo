@@ -103,6 +103,7 @@ From 0.4.0 or 0.3.x to 0.5.0 or newer, `seogo update` does this section, and so 
 | `PROBLEM`, `problems` | nothing was changed. Correct what it names and call it again |
 | `was not kept` | a server did not start with the new version, and everything runs with the old one again |
 | `told to end`, `may be off` | a server did not end in time, or does not answer. Look with `seogo status`, and run the command that it names |
+| it says that the update hangs | the process that works has written nothing for two minutes: end it as the message says, and call it again |
 | it was cut off, or the window was closed | call it again. When `seogo` itself is not there, use the full path that it showed at its start, or the installer |
 
 The plan also says whether it was checked who built the program (`origin`; `not checked` without `gh`, and for `--from`), and when it would end with the

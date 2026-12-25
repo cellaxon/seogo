@@ -2,13 +2,33 @@
 use serde_json::json;
 use std::io::Write as _;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant};
 
 /// Start `c` apart from this process: without its output, its console and its
 /// session, and (Windows) outside the job of this process if that lets it.
 pub fn spawn(mut c: Command) -> std::io::Result<Child> {
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     os::spawn(c)
+}
+
+/// How long a seogo that only starts another one, or looks, may take.
+const SHORT: Duration = Duration::from_secs(120);
+
+/// Wait for a [`spawn`]ed process that has little to do. None: it did not end in
+/// time, and was ended.
+pub fn wait(child: &mut Child) -> std::io::Result<Option<ExitStatus>> {
+    let until = Instant::now() + SHORT;
+    loop {
+        if let Some(s) = child.try_wait()? {
+            return Ok(Some(s));
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The argument of the seogo between: the one it starts does the work.
@@ -57,7 +77,7 @@ mod os {
         let Ok(exe) = std::env::current_exe() else { return true };
         let mut c = Command::new(exe);
         c.args(["update", LOOK]);
-        super::spawn(c).and_then(|mut p| p.wait()).map_or(true, |s| !s.success())
+        super::spawn(c).and_then(|mut p| wait(&mut p)).map_or(true, |s| s.is_none_or(|s| !s.success()))
     }
 
     pub fn in_job() -> bool {

@@ -59,6 +59,11 @@ fn read_wait() -> Duration {
     Duration::from_secs(fault::number("SEOGO_TEST_UPDATE_READ").unwrap_or(1800))
 }
 
+/// The same for one that does not say that it reads (0.4.0 never says it).
+fn word_wait() -> Duration {
+    read_wait().min(Duration::from_secs(600))
+}
+
 /// How long the last look waits for a server that does not answer.
 fn last_wait() -> Duration {
     read_wait().min(Duration::from_secs(60))
@@ -162,12 +167,24 @@ impl Place {
 }
 
 /// The lines a process that works writes: `{"say": text}`, and at last
-/// `{"end": exit code, "report": ...}`.
+/// `{"end": exit code, "report": ...}`. `{"there": true}` only says that it runs.
 struct Log(std::fs::File);
 
 impl Log {
     fn line(&mut self, v: &Value) {
         let _ = self.0.write_all(format!("{v}\n").as_bytes());
+    }
+    /// Write from now on that this process is there, also in a step that takes long.
+    /// (Each step has a limit of its own.)
+    fn beat(&self) {
+        let Ok(f) = self.0.try_clone() else { return };
+        std::thread::spawn(move || {
+            let mut l = Log(f);
+            loop {
+                std::thread::sleep(BEAT);
+                l.line(&json!({"there": true}));
+            }
+        });
     }
     fn say(&mut self, text: impl AsRef<str>) {
         self.line(&json!({"say": text.as_ref()}));
@@ -642,7 +659,13 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
     std::fs::write(&log, "").map_err(|e| format!("{}: {e}", util::display_path(&log)))?;
     let mut c = Command::new(p.worker.exe());
     c.arg("update").arg("--into").arg(&place.bin).arg("--from").arg(&p.to.dir).args(["--plan", &p.code]).arg("--log").arg(&log).arg(apart::BETWEEN);
-    let s = apart::spawn(c).and_then(|mut b| b.wait()).map_err(|e| format!("{}: {e}", util::display_path(&p.worker.exe())))?;
+    let s = apart::spawn(c).and_then(|mut b| apart::wait(&mut b)).map_err(|e| format!("{}: {e}", util::display_path(&p.worker.exe())))?;
+    let Some(s) = s else {
+        return Err(format!(
+            "{} did not start the work in time, and it is not known whether it began. This shows it, or goes on with it: {again}",
+            util::display_path(&p.worker.exe())
+        ));
+    };
     if !s.success() {
         return Err(format!("{} could not be started for the work, so nothing was changed", util::display_path(&p.worker.exe())));
     }
@@ -653,18 +676,34 @@ fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
 
-/// Show what the process that works writes, until it ends. `begins`: it was just
-/// started and may not have the lock yet; its number is in the log.
+/// How often the process that works writes that it is there ([`Log::beat`]).
+const BEAT: Duration = Duration::from_secs(5);
+
+/// So long it may write nothing: then it hangs, or something holds it.
+fn silence() -> Duration {
+    Duration::from_secs(fault::number("SEOGO_TEST_UPDATE_SILENCE").unwrap_or(120))
+}
+
+/// Between two looks at what it wrote.
+const LOOK: Duration = Duration::from_millis(150);
+
+/// Show what the process that works writes, until it ends or writes nothing for
+/// [`silence`]. `begins`: it was just started and may not have the lock yet; its
+/// number is in the log.
 fn follow(place: &Place, log: &Path, begins: Option<&Program>, person: bool) -> Result<i32, String> {
     let mut shown = 0;
+    // looks without a new line, not the time: a PC that slept did not wait
+    let mut without = 0;
     let (mut pid, mut has_lock) = (None, begins.is_none());
     loop {
         // first whether it ended, then what it wrote: nothing is missed
         let ended = if has_lock { place.lock(Duration::ZERO).is_some() } else { pid.is_some_and(|p| !servers::alive(p)) };
         let text = std::fs::read(log).unwrap_or_default();
+        without += 1;
         while let Some(n) = text[shown..].iter().position(|b| *b == b'\n') {
             let v: Value = serde_json::from_slice(&text[shown..shown + n]).unwrap_or_default();
             shown += n + 1;
+            without = 0;
             pid = pid.or(v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()));
             has_lock |= v["begun"] == true;
             if let Some(s) = v["say"].as_str() {
@@ -679,12 +718,25 @@ fn follow(place: &Place, log: &Path, begins: Option<&Program>, person: bool) -> 
                 return Ok(i32::try_from(code).unwrap_or(FAILED));
             }
         }
-        if ended {
+        let silent = LOOK * without >= silence();
+        if ended || silent {
             let how =
                 begins.map(Program::exe).or_else(|| place.run().map(|r| r.to.exe())).map(|e| paste(&e, "update")).unwrap_or_else(|| "seogo update".into());
+            if !ended {
+                let pid = pid.map(u64::from).or_else(|| place.read::<Value>("now.json")?["pid"].as_u64());
+                let (who, end) = match pid {
+                    Some(p) if cfg!(windows) => (format!("process {p}"), format!("End it (taskkill /F /PID {p}), and")),
+                    Some(p) => (format!("process {p}"), format!("End it (kill -9 {p}), and")),
+                    None => ("its process".into(), "End it, and".into()),
+                };
+                return Err(format!(
+                    "the update hangs: {who} has written nothing for {} s and has not ended, and a server may be off until it goes on. {end} go on with: {how}",
+                    silence().as_secs()
+                ));
+            }
             return Err(format!("the update stopped before its end, and a server may be off until it goes on. That is done with: {how}"));
         }
-        std::thread::sleep(Duration::from_millis(150));
+        std::thread::sleep(LOOK);
     }
 }
 
@@ -706,6 +758,11 @@ fn work(place: &Place, a: &Args, log: &Path) -> Result<i32, String> {
         }
         place.write("now.json", &json!({"pid": std::process::id(), "since": util::now_rfc3339(), "log": log.to_string_lossy()}))?;
         log_.line(&json!({"begun": true}));
+        #[cfg(feature = "fault-injection")]
+        while fault::number("SEOGO_TEST_UPDATE_HANGS").is_some() {
+            std::thread::sleep(BEAT);
+        }
+        log_.beat();
         let to = get::unpack(a.from.as_deref().ok_or("--from is missing")?, &place.bin, None)?;
         let m = Manager::here();
         let shown = place.read::<Shown>("plan.json");
@@ -1007,6 +1064,12 @@ impl Job<'_> {
                 if gone >= 2 {
                     return Err(Trouble::Down("it ended and did not say why".into()));
                 }
+            }
+            if !h.reading() && begun.elapsed() > word_wait() {
+                return Err(Trouble::Slow(format!(
+                    "it runs, but says nothing and does not answer after {} s; `seogo update` looks again",
+                    word_wait().as_secs()
+                )));
             }
             if begun.elapsed() > read_wait() {
                 return Err(Trouble::Slow(format!(
