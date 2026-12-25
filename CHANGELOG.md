@@ -39,6 +39,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **`seogo setup --apply` starts the server on Linux and macOS too, now and at every login** (when `autostart` is on): a systemd unit or a launch agent of
   your user. The plan shows the file and the commands first, and a file that is there is kept. The macOS part is **not tested**.
   [config.md](docs/config.md#the-server-at-login).
+- **The section that `seogo setup --connect` writes for a bot says three more things.** What the owner decides or asks to remember goes into the folder and not into
+  the memory files of the bot; a chat that has gone on without a person is put right with the next answer; and a long text is read to its end. A section
+  that nobody edited gets the new text with the next `seogo setup --apply`.
 - **`seogo init my-team` does the whole beginning.** It makes the folder, asks its questions, checks the folder, and in a terminal goes on with this PC as
   `seogo setup --apply` does: it asks for the bot, shows the plan, and carries it out after a yes. In a folder that is a workspace already (a clone) it asks
   only about this PC, and offers the usual `.seogo/setup.toml` when there is none. Without a terminal it does nothing on the PC and prints the next command.
