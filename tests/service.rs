@@ -166,7 +166,7 @@ fn a_server_ends_while_a_client_listens() {
 fn unit() -> service::Unit {
     service::Unit {
         name: "seogo-team-abc123".into(),
-        exe: "/opt/my tools/seogo".into(),
+        exe: "/opt/my $tools 5%/seogo".into(),
         workspace: "/srv/teams/50% $HOME \"team\" <a&b>".into(),
         env: vec![("SEOGO_STATE_DIR".into(), "/var/$x 100%".into())],
     }
@@ -184,7 +184,7 @@ Description=seogo MCP server (/srv/teams/50%% $HOME "team" <a&b>)
 
 [Service]
 Environment="SEOGO_STATE_DIR=/var/$x 100%%"
-ExecStart="/opt/my tools/seogo" --workspace "/srv/teams/50%% $$HOME \"team\" <a&b>" serve --http
+ExecStart="/opt/my $tools 5%%/seogo" --workspace "/srv/teams/50%% $$HOME \"team\" <a&b>" serve --http
 Restart=on-failure
 
 [Install]
@@ -197,7 +197,7 @@ WantedBy=default.target
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>dev.seogo.seogo-team-abc123</string>
-  <key>ProgramArguments</key><array><string>/opt/my tools/seogo</string><string>--workspace</string><string>/srv/teams/50% $HOME "team" &lt;a&amp;b&gt;</string><string>serve</string><string>--http</string></array>
+  <key>ProgramArguments</key><array><string>/opt/my $tools 5%/seogo</string><string>--workspace</string><string>/srv/teams/50% $HOME "team" &lt;a&amp;b&gt;</string><string>serve</string><string>--http</string></array>
   <key>EnvironmentVariables</key><dict><key>SEOGO_STATE_DIR</key><string>/var/$x 100%</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
@@ -210,6 +210,11 @@ WantedBy=default.target
         service::Unit { env: vec![("XDG_CONFIG_HOME".into(), "/a\nb".into())], ..unit() },
     ] {
         assert!(bad.systemd().is_err() && bad.launchd().is_err());
+    }
+    for exe in ["/opt/a\"b/seogo", "/opt/a'b/seogo", "/opt/a\\b/seogo"] {
+        let u = service::Unit { exe: exe.into(), ..unit() };
+        let e = service::Registration::systemd(&u, std::path::Path::new("/units")).unwrap_err();
+        assert!(e.contains(exe) && e.contains("another folder") && u.launchd().is_ok(), "{e}");
     }
 }
 

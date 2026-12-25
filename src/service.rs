@@ -263,14 +263,19 @@ impl Unit {
     /// A user unit of systemd.
     pub fn systemd(&self) -> Result<String, String> {
         self.check()?;
+        // whatever is written before them
+        if self.exe.contains(['"', '\'', '\\']) {
+            return Err(format!("systemd starts no program whose path has a quote or a backslash: {}. Install seogo in another folder", self.exe));
+        }
         let quoted = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
-        // only in a command line `$` begins a variable
+        // only in the arguments of a command `$` begins a variable: the program
+        // is taken as it is written
         let arg = |s: &str| quoted(s).replace('$', "$$");
         let env: String = self.env.iter().map(|(k, v)| format!("Environment={}\n", quoted(&format!("{k}={v}")))).collect();
         Ok(format!(
             "[Unit]\nDescription=seogo MCP server ({})\n\n[Service]\n{env}ExecStart={} --workspace {} serve --http\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
             self.workspace.replace('\\', "/").replace('%', "%%"),
-            arg(&self.exe),
+            quoted(&self.exe),
             arg(&self.workspace),
         ))
     }
