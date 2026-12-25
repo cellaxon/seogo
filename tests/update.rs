@@ -268,6 +268,13 @@ fn a_plan_is_shown_and_then_carried_out() {
     assert!(pc.seogo("off", &["status"]).1["pid"].is_null(), "it did not run before");
     assert!(v["for_the_rooms"].as_str().unwrap().contains(NEW), "{v}");
 
+    // the command that goes on with it has nothing to do
+    let (code, v, e) = pc.run({
+        let mut c = pc.command(&unpacked(&new()));
+        c.arg("update").arg("--into").arg(pc.dir.path().join("bin"));
+        c
+    });
+    assert!(code == 0 && v["ok"] == true && v["note"].as_str().unwrap().contains("ended already"), "{v} {e}");
     // a second time there is nothing to do
     let (code, v, _) = pc.run(pc.install(&new(), &[]));
     assert!(code == 0 && v["applied"] == false, "{v}");
@@ -499,6 +506,12 @@ fn a_server_that_does_not_start_takes_all_back() {
             c
         });
         assert!(code == 1 && e.contains("has gone back"), "{e}");
+        let (code, v, e) = pc.run({
+            let mut c = pc.command(&unpacked(&new()));
+            c.arg("update").arg("--into").arg(pc.dir.path().join("bin"));
+            c
+        });
+        assert!(code == 0 && v["note"].as_str().unwrap().contains("it went back to seogo 0.4.0"), "{v} {e}");
     }
     // the next version is not held up by it
     let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));

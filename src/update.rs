@@ -531,7 +531,17 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
     } else if a.to.is_some() {
         return Err("`--to` is for the installed seogo".into());
     } else {
-        let r = run.as_ref().filter(|r| !r.done).ok_or("no update was cut off here. `seogo update` looks for a new version")?;
+        let r = run.as_ref().ok_or("no update was cut off here. `seogo update` looks for a new version")?;
+        if r.done {
+            let back = r.gave_up.as_ref().map(|why| format!(": it went back to seogo {}, because {why}", r.to.version)).unwrap_or_default();
+            let note = format!("the last update has ended already{back}. Nothing to do");
+            if confirm.is_some() {
+                println!("{note}.");
+            } else {
+                println!("{}", pretty(&json!({"ok": true, "applied": false, "to": r.to.version, "note": note})));
+            }
+            return Ok(DONE);
+        }
         again(&r.to)?
     };
     // the newer version knows what both need
