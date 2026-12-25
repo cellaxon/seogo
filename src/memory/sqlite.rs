@@ -158,6 +158,27 @@ pub(super) fn replace_all_on(c: &mut Connection, items: &[MemoryItem]) -> Result
     tx.commit().map_err(e)
 }
 
+/// Delete rows so that no page of the file has their text: not in the table, the
+/// search index, the free pages or the log. What stays for now is told.
+pub(super) fn purge_on(c: &mut Connection, ids: &[String]) -> Result<Vec<String>, String> {
+    c.pragma_update(None, "secure_delete", true).map_err(e)?;
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(e)?;
+    for id in ids {
+        tx.execute("DELETE FROM memories WHERE id=?1", [id]).map_err(e)?;
+    }
+    tx.execute("INSERT INTO memories_fts(memories_fts) VALUES('rebuild')", []).map_err(e)?;
+    tx.commit().map_err(e)?;
+    let clean = || -> Result<bool, String> {
+        c.execute_batch("VACUUM").map_err(e)?;
+        c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)).map(|busy| busy == 0).map_err(e)
+    };
+    Ok(match clean() {
+        Ok(true) => Vec::new(),
+        Ok(false) => vec!["another program reads the database, so its log (-wal) may have the old text until that ends".into()],
+        Err(x) => vec![format!("the entry is deleted, but the free space of the database was not cleaned: {x}")],
+    })
+}
+
 /// Search candidates: FTS5 trigram match when every term has 3 or more
 /// characters, else every row of the owner.
 pub(super) fn candidates_on(c: &Connection, terms: &[String], owner: Option<&str>) -> Result<Vec<MemoryItem>, String> {
@@ -210,6 +231,9 @@ impl Backend for SqliteStore {
     }
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
         apply_on(&mut self.conn(), owner, changes).map(|_| ())
+    }
+    fn purge(&self, _owner: &str, ids: &[String]) -> Result<Vec<String>, String> {
+        purge_on(&mut self.conn(), ids)
     }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
         replace_all_on(&mut self.conn(), items)

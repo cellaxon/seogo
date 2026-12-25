@@ -317,6 +317,10 @@ write_req! {
         /// Memory id.
         pub id: String,
         pub reason: String,
+        /// Delete it for good, with its older texts and the copies seogo made.
+        /// Only for the memory of a private owner; the reason is not kept.
+        #[serde(default)]
+        pub purge: bool,
     }
 }
 
@@ -1465,11 +1469,18 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Archive (never delete) a memory entry with a reason.",
-        annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
+        description = "Archive a memory entry with a reason. purge=true deletes one of a private owner for good (asks first).",
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     fn memory_forget(&self, Parameters(r): Parameters<MemoryForgetReq>) -> Result<String, String> {
         let c = self.auth("memory", None, &r.who(), !r.dry_run).map_err(fail)?;
+        if r.purge {
+            let v = tools::memory_purge(&self.ws, &r.id, r.dry_run, r.confirm.as_deref(), Some(&c)).map_err(fail)?;
+            if v["owner"].is_string() {
+                self.changed(&c, "memory_forget", &json!([v["owner"]]), &v);
+            }
+            return ok(v);
+        }
         let v = tools::memory_forget(&self.ws, &r.id, &r.reason, r.dry_run, Some(&c)).map_err(fail)?;
         if !r.dry_run {
             self.changed(&c, "memory_forget", &json!([v["archived"]["owner"]]), &v);

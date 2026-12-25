@@ -227,3 +227,191 @@ fn an_owner_that_only_looks_private_gets_nothing() {
     let (_, check, _) = run(&fx, &["check"], "");
     assert!(check["errors"].to_string().contains("has no effect there"), "{check}");
 }
+
+/// The text everywhere but in git: workspace, state, log and settings folders.
+fn anywhere(fx: &common::Fx) -> Vec<String> {
+    let mut v = files_with(fx.dir.path(), MARK);
+    v.retain(|p| !p.starts_with("copy/") && !p.starts_with("nas/"));
+    v
+}
+
+fn forget(fx: &common::Fx, id: &str) -> Value {
+    let ask = ok(fx, "memory_forget", hr(fx, json!({"id": id, "reason": "asked to", "purge": true})));
+    assert!(ask["confirmation_required"].is_string() && !ask.to_string().contains(MARK), "{ask}");
+    assert!(!anywhere(fx).is_empty());
+    ok(fx, "memory_forget", hr(fx, json!({"id": id, "reason": "asked to", "purge": true, "confirm": ask["confirm"]})))
+}
+
+#[test]
+fn a_purged_entry_is_nowhere_and_stays_away() {
+    std::thread::scope(|s| {
+        for store in [Markdown, Early, Sqlite] {
+            s.spawn(move || goes_for_good(store));
+        }
+    });
+}
+
+fn goes_for_good(store: Store) {
+    let fx = world(store);
+    let private = fx.read("seogo.toml");
+    // written while the owner was not private yet: with older texts as entries of
+    // their own, and with an accept log in the log and in a file of its own
+    fx.write("seogo.toml", &private.replacen(", memory = \"private\"", "", 1));
+    let mut server = (store != Markdown).then(|| serve(&fx));
+    let first = hr(&fx, json!({"id": OWNER, "text": "The Zanzibar matter.", "request_id": "first-zz-1"}));
+    let v = ok(&fx, "memory_add", first.clone());
+    if store == Early {
+        assert_eq!(v["status"], "accepted", "{v}");
+    }
+    let v = ok(&fx, "memory_update", hr(&fx, json!({"id": v["item"]["id"], "text": "The Zanzibar matter, again."})));
+    assert!(v["archived"].is_object(), "{v}");
+    let id = v["item"]["id"].as_str().unwrap().to_string();
+    fx.write("seogo.toml", &private);
+    ok(&fx, "memory_update", hr(&fx, json!({"id": id, "text": "The Zanzibar matter \"settled\"\nin two lines."})));
+    let keep = add(&fx, OWNER, "Something else.");
+    // one that waits to be added
+    let e = seogo::pending::MemoryEntry {
+        owner: OWNER.into(),
+        text: "The Zanzibar matter.".into(),
+        date: "2026-01-05".into(),
+        source: "t".into(),
+        room: "HR".into(),
+        actor: "t".into(),
+        ..Default::default()
+    };
+    seogo::pending::enqueue(fx.root(), &e, "busy").unwrap();
+
+    // a public one is in git: that cannot be taken back
+    let public = add(&fx, "me", "Likes green tea.");
+    let (code, v, _) = call(&fx, "memory_forget", &hr(&fx, json!({"id": public, "reason": "x", "purge": true})), &[]);
+    assert!(code != 0 && v.to_string().contains("only entries of a private owner"), "{v}");
+    let (_, v, _) = call(&fx, "memory_forget", &hr(&fx, json!({"id": id, "reason": "x", "purge": true, "confirm": "000000000000"})), &[]);
+    assert!(v["confirmation_required"].is_string() && v["purged"].is_null(), "{v}");
+
+    let v = forget(&fx, &id);
+    assert_eq!(v["purged"].as_array().map(Vec::len), Some(2), "{store:?} {v}");
+    assert!(v["left"].is_null() && v["notes"].is_null(), "{store:?} {v}");
+    assert_eq!(anywhere(&fx), Vec::<String>::new(), "{store:?}");
+    // the client did not see its answer and asks again
+    let v = ok(&fx, "memory_add", first);
+    assert_eq!((&v["purged"], &v["repeated"]), (&json!(true), &json!(true)), "{store:?} {v}");
+    cli(&fx, &["sync"]);
+    if server.take().is_some() {
+        server = Some(serve(&fx));
+    }
+    cli(&fx, &["memory", "pending", "--apply"]);
+    let v = ok(&fx, "memory_list", json!({"id": OWNER, "status": "all"}));
+    assert_eq!((&v["count"], &v["items"][0]["id"]), (&json!(1), &json!(keep)), "{store:?} {v}");
+    assert_eq!(anywhere(&fx), Vec::<String>::new(), "{store:?}");
+    assert!(!in_git(&fx, MARK));
+    // a second time cleans again and says that there was nothing
+    let v = ok(&fx, "memory_forget", hr(&fx, json!({"id": id, "reason": "x", "purge": true})));
+    assert_eq!(v["already"], json!(id), "{v}");
+    drop(server);
+}
+
+/// A copy in the mirror needs a word of its own, follows a change, and goes with the entry.
+#[test]
+fn the_mirror_has_a_private_entry_only_when_allowed() {
+    let fx = world(Markdown);
+    let nas = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&nas).unwrap();
+    fx.write(".seogo/setup.toml", "[resources.mirror]\nenabled = true\n[[resources.tracking]]\npath = \"memories/me-private/**\"\nstore = \"exclude\"\n");
+    let local = seogo::local::path(fx.root()).file_name().unwrap().to_owned();
+    let local = fx.dir.path().join("config/workspaces").join(local);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", nas.to_string_lossy().replace('\\', "/"))).unwrap();
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    let old = fx.read(&format!("memories/{OWNER}/{id}.md"));
+    // doctor says once that there is no copy
+    let doctor = |fx: &common::Fx| run(fx, &["doctor"], "").1.to_string();
+    assert!(doctor(&fx).contains("private memory is on this PC only") && !doctor(&fx).contains("private memory is on this PC only"));
+    let m = cli(&fx, &["mirror"]);
+    assert_eq!((&m["private"]["allowed"], files_with(&nas, MARK).len()), (&json!(false), 0), "{m}");
+    cli(&fx, &["mirror", "--private", "yes"]);
+    assert_eq!(cli(&fx, &["mirror"])["private"]["to_mirror"], 1);
+    ok(&fx, "memory_update", hr(&fx, json!({"id": id, "text": "The Zanzibar matter is settled."})));
+    let m = cli(&fx, &["mirror"]);
+    assert_eq!((&m["private"]["to_mirror"], &m["differ"]), (&json!(1), &json!([])), "{m}");
+    let copy = nas.join("memories").join(OWNER).join(format!("{id}.md"));
+    assert!(std::fs::read_to_string(&copy).unwrap().contains("is settled"));
+    // a lost entry comes back from there
+    std::fs::remove_file(fx.root().join("memories").join(OWNER).join(format!("{id}.md"))).unwrap();
+    assert_eq!(cli(&fx, &["mirror"])["private"]["from_mirror"], 1);
+    // one that was deleted for good does not, also when another PC puts it there again
+    let v = forget(&fx, &id);
+    assert!(v["left"].is_null() && files_with(&nas, MARK).is_empty(), "{v}");
+    std::fs::write(&copy, old).unwrap();
+    cli(&fx, &["sync"]);
+    assert_eq!((files_with(&nas, MARK), anywhere(&fx)), (Vec::new(), Vec::new()));
+    assert_eq!(ok(&fx, "memory_list", json!({"id": OWNER, "status": "all"}))["count"], 0);
+}
+
+#[test]
+fn an_export_has_private_entries_only_when_asked_for_them() {
+    for store in [Markdown, Sqlite] {
+        let fx = world(store);
+        let id = add(&fx, OWNER, "The Zanzibar matter.");
+        add(&fx, "me", "Likes green tea.");
+        let to = |n: &str| format!("markdown:{}", fx.dir.path().join("copy").join(n).to_string_lossy());
+        let v = cli(&fx, &["export", "--to", &to("all")]);
+        assert_eq!((&v["left_out"], files_with(&fx.dir.path().join("copy"), MARK).len()), (&json!(1), 0), "{v}");
+        let v = cli(&fx, &["export", "--private-only", "--to", &to("mine")]);
+        assert_eq!(v["target_entries_after"], 1, "{v}");
+        assert_eq!(files_with(&fx.dir.path().join("copy"), MARK), [format!("mine/{OWNER}/{id}.md")]);
+        // on this PC it was deleted since: the copy does not bring it back
+        forget(&fx, &id);
+        let store = if store == Sqlite {
+            format!("sqlite:{}", fx.root().join("mem.db").display())
+        } else {
+            format!("markdown:{}", fx.root().join("memories").display())
+        };
+        let v = cli(&fx, &["migrate", "--from", &to("mine"), "--to", &store, "--merge"]);
+        assert_eq!(v["purged_before"], 1, "{v}");
+        assert_eq!(anywhere(&fx), Vec::<String>::new());
+    }
+}
+
+/// A server that has the entry in memory, with a change that is not in the file yet,
+/// does not write it back after another process deleted it for good.
+#[test]
+fn a_server_that_still_has_a_purged_entry_drops_it() {
+    use seogo::memory::sqlite::SqliteStore;
+    use seogo::memory::sqlite_mem::MemSqliteStore;
+    use seogo::memory::{Backend as _, Change, MemoryItem};
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("mem.db");
+    let item = |text: &str, n: u32| MemoryItem {
+        id: "x-1".into(),
+        owner: OWNER.into(),
+        text: text.into(),
+        tags: vec![],
+        date: "2026-01-05".into(),
+        created: "t1".into(),
+        updated: format!("t{n}"),
+        status: "active".into(),
+        source: String::new(),
+        reason: String::new(),
+        expires: String::new(),
+    };
+    let server = MemSqliteStore::open(&db).unwrap();
+    server.apply(OWNER, &[Change::Insert(item("The Zanzibar matter.", 1))]).unwrap();
+    server.sync_now().unwrap();
+    let change = Change::Replace { item: item("The Zanzibar matter, again.", 2), old: Box::new(item("The Zanzibar matter.", 1)) };
+    server.apply(OWNER, &[change]).unwrap();
+    std::fs::write(d.path().join(".locks/purged"), "x-1\n").unwrap();
+    let file = SqliteStore::open(&db).unwrap();
+    file.purge(OWNER, &["x-1".into()]).unwrap();
+    // what waits is no entry for others either
+    assert!(file.accepted().unwrap().0.is_empty());
+    server.sync_now().unwrap();
+    assert!(server.all().unwrap().is_empty() && file.all().unwrap().is_empty());
+    file.purge(OWNER, &["x-1".into()]).unwrap();
+    assert_eq!(files_with(d.path(), MARK), Vec::<String>::new());
+    // nor does the next server take it from the file of one that was killed
+    server.apply(OWNER, &[Change::Insert(item("The Zanzibar matter.", 3))]).unwrap();
+    server.abandon();
+    assert!(!files_with(d.path(), MARK).is_empty());
+    assert!(MemSqliteStore::open(&db).unwrap().all().unwrap().is_empty());
+    assert_eq!(files_with(d.path(), MARK), Vec::<String>::new());
+}

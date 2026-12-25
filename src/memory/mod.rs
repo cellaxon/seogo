@@ -105,6 +105,11 @@ pub trait Backend: Send + Sync {
     fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String>;
     /// Replace the whole store content (used by migrate --force/--merge).
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String>;
+    /// Delete these entries of one owner for good, with everything the store kept of
+    /// them. The answer names what could not be cleaned.
+    fn purge(&self, _owner: &str, _ids: &[String]) -> Result<Vec<String>, String> {
+        Err(format!("the {} backend deletes nothing", self.kind()))
+    }
     /// Cheap change detector for cache invalidation.
     fn signature(&self) -> String;
     /// Stored entries that could not be read (reported, never fatal).
@@ -418,13 +423,18 @@ impl MemoryService {
         Ok(item)
     }
 
+    /// The lock folder of the store.
+    pub(crate) fn locks(&self) -> PathBuf {
+        let at = self.backend.location();
+        if self.backend.kind() == "markdown" { at.join(".locks") } else { sqlite_mem::state_dir(at) }
+    }
+
     /// Held while an add looks for a duplicate and writes, so two adds of
     /// one owner (a call that timed out at the client but still runs, and
     /// its retry in another process) cannot both miss each other.
     pub fn add_lock(&self, owner: &str) -> Result<Locked, String> {
         safe_owner(owner)?;
-        let at = self.backend.location();
-        let dir = if self.backend.kind() == "markdown" { at.join(".locks") } else { sqlite_mem::state_dir(at) };
+        let dir = self.locks();
         lock_dir(&dir)?;
         crate::accept::lock_file(&dir.join(format!("{owner}.add.lock")))
     }

@@ -946,6 +946,40 @@ impl Backend for MarkdownStore {
         crate::accept::begin()?;
         self.write_all(&ops)
     }
+    fn purge(&self, owner: &str, ids: &[String]) -> Result<Vec<String>, String> {
+        safe_owner(owner)?;
+        let _lock = crate::accept::lock_file(&self.lock_path(owner)?)?;
+        let mut ops = Vec::new();
+        for id in ids {
+            let path = self.item_file(owner, id)?;
+            if let Ok(b) = std::fs::read(&path) {
+                ops.push(Op { path, before: Some(b), after: None });
+            }
+        }
+        let legacy = self.legacy_file(owner)?;
+        if let Ok(b) = std::fs::read(&legacy) {
+            let mut items = self.parse(owner, &crate::inputs::decode(&legacy, b.clone())?)?;
+            let all = items.len();
+            items.retain(|m| !ids.contains(&m.id));
+            if items.len() < all {
+                let after = (!items.is_empty()).then(|| self.render(owner, &items));
+                ops.push(Op { path: legacy, before: Some(b), after });
+            }
+        }
+        self.write_all(&ops)?;
+        // what a process that was killed while it wrote one of them left
+        let half = |n: &str| ids.iter().any(|i| n.starts_with(&format!(".{i}.md."))) || n.starts_with(&format!(".{owner}.md."));
+        let mut left = Vec::new();
+        for d in [self.dir.join(owner), self.dir.clone()] {
+            for f in std::fs::read_dir(d).into_iter().flatten().flatten().filter(|f| half(&f.file_name().to_string_lossy())) {
+                if let Err(e) = std::fs::remove_file(f.path()) {
+                    left.push(format!("{}: {e}", util::display_path(&f.path())));
+                }
+            }
+        }
+        self.kept().remove(owner);
+        Ok(left)
+    }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
         // the whole store as one change: staged first, switched together
         let keep: std::collections::HashSet<(String, String)> = items.iter().map(|m| (m.owner.clone(), m.id.clone())).collect();

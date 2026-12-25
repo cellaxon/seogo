@@ -493,6 +493,19 @@ impl Backend for Exported {
         }
         self.inner.apply(owner, changes)
     }
+    fn purge(&self, owner: &str, ids: &[String]) -> Result<Vec<String>, String> {
+        let _lock = self.lock(crate::txn::LOCK_TIMEOUT)?;
+        // files from before the owner was private
+        let mut left = if self.dir.join(owner).is_dir() { self.files.purge(owner, ids)? } else { Vec::new() };
+        let mut state = self.load_state();
+        state.base.retain(|id, _| !ids.contains(id));
+        state.conflicts.retain(|c| !ids.contains(&c.id));
+        if self.state_path.exists() {
+            self.save_state(&state)?;
+        }
+        left.extend(self.inner.purge(owner, ids)?);
+        Ok(left)
+    }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
         self.inner.replace_all(items)
     }

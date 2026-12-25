@@ -354,6 +354,20 @@ pub(crate) fn purged(root: &Path, paths: &[String]) {
     }
 }
 
+/// These memory entries were deleted for good: so are the records that have them.
+/// Gives the files that could not be removed.
+pub(crate) fn forget(root: &Path, ids: &[String]) -> Vec<String> {
+    let dir = folder(root);
+    let mut left = Vec::new();
+    for (p, _) in files(&dir, Kind::Record).chain(files(&dir, Kind::Rest)) {
+        let has = std::fs::read(&p).is_ok_and(|b| crate::private::has_one(&b, ids));
+        if has && std::fs::remove_file(&p).is_err() {
+            left.push(util::display_path(&p));
+        }
+    }
+    left
+}
+
 // ------------------------------------------------------------------ recording
 
 /// Hash of a text, whatever its line ends are: git may change them.

@@ -227,6 +227,43 @@ pub fn migrate(from: &str, to: &str, merge: bool, force: bool, dry_run: bool, pr
 /// `<owner_type>:<id>`, as the workspace writes them when its memory has one
 /// owner type, so a round trip gives the same files byte for byte.
 pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bool, protected: &[String], owner_type: Option<&str>) -> Result<Value, String> {
+    copy(from, to, How { merge, force, dry_run }, protected, owner_type, &|_| true)
+}
+
+struct How {
+    merge: bool,
+    force: bool,
+    dry_run: bool,
+}
+
+/// `seogo export`: the store of the workspace into another one. Private entries are
+/// left out and counted; with `private_only` they are all there is.
+pub fn export(ws: &Workspace, to: &str, merge: bool, force: bool, dry_run: bool, private_only: bool) -> Result<Value, String> {
+    let cfg = ws.config()?;
+    let m = cfg.memory.as_ref().ok_or("no [memory] configured")?;
+    let private = crate::private::owners(&cfg);
+    if private_only && private.is_empty() {
+        return Err("no owner has memory = \"private\" in seogo.toml".into());
+    }
+    // after a clone or pull the entries may be in the exported files only
+    if m.export_dir().is_some_and(|d| ws.root.join(d).is_dir()) {
+        ws.memory()?;
+    }
+    let from = format!("{}:{}", m.backend, ws.root.join(&m.path).display());
+    let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].as_str());
+    let take = |i: &MemoryItem| crate::private::is_owner(&private, &i.owner) == private_only;
+    let mut r = copy(&from, to, How { merge, force, dry_run }, &cfg.settings.protected_paths, owner_type, &take)?;
+    if private_only && r["ok"] == true {
+        r["note"] = json!("this copy is not encrypted; who can read it can read the entries");
+    } else if let Some(n) = r["left_out"].as_u64() {
+        r["note"] = json!(format!("{n} private entr(ies) are not in it; --private-only copies those alone"));
+    }
+    Ok(r)
+}
+
+/// `take`: the entries of the source to copy.
+fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option<&str>, take: &dyn Fn(&MemoryItem) -> bool) -> Result<Value, String> {
+    let How { merge, force, dry_run } = how;
     if merge && force {
         return Err("--merge and --force are exclusive".into());
     }
@@ -277,7 +314,7 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     let read = |b: &dyn memory::Backend| if dry_run && b.kind() == "sqlite" { b.accepted() } else { b.all_checked() };
     // every entry of both stores must read: a file that does not parse would
     // otherwise be left out and, on the target, deleted
-    let (items, bad) = read(&*src)?;
+    let (mut items, bad) = read(&*src)?;
     if !bad.is_empty() {
         return Err(format!("source {from} has entries that could not be read ({}); nothing changed", bad.join("; ")));
     }
@@ -285,12 +322,15 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     if let Some(m) = items.iter().find(|m| !ids.insert(m.id.as_str())) {
         return Err(format!("source {from} has the id {} more than once; nothing changed", m.id));
     }
+    let all = items.len();
+    items.retain(|m| take(m));
+    let left_out = all - items.len();
     let (current, bad) = read(&*dst)?;
     if !bad.is_empty() {
         return Err(format!("target {to} has entries that could not be read ({}); nothing changed", bad.join("; ")));
     }
     let mut conflicts = Vec::new();
-    let result: Vec<MemoryItem> = if current.is_empty() || force {
+    let mut result: Vec<MemoryItem> = if current.is_empty() || force {
         items.clone()
     } else if merge {
         let mut map: BTreeMap<String, MemoryItem> = current.iter().map(|m| (m.id.clone(), m.clone())).collect();
@@ -315,21 +355,32 @@ pub fn migrate_typed(from: &str, to: &str, merge: bool, force: bool, dry_run: bo
     } else {
         return Ok(json!({"ok": false, "error": format!("target {to} is not empty ({} entries); use --merge or --force", current.len())}));
     };
-    let report = json!({
+    // an entry that was deleted for good on this PC does not come back with a copy
+    let fence = match workspace_of(&tp).or_else(|| workspace_of(&sp)).filter(|r| r.join("seogo.toml").is_file()) {
+        Some(root) => crate::private::Fence::at(&root, &crate::config::Config::load_for(&root, &root.join("seogo.toml"))?, &tk, &tp),
+        None => None,
+    };
+    let (gone, before) = (fence.as_ref().map(|f| f.gone()).unwrap_or_default(), result.len());
+    result.retain(|m| !gone.contains(&m.id));
+    let purged = before - result.len();
+    let mut report = json!({
         "ok": true, "dry_run": dry_run, "from": from, "to": to,
         "source_entries": items.len(), "target_entries_before": current.len(), "target_entries_after": result.len(),
         "conflicts": conflicts,
     });
+    if left_out > 0 {
+        report["left_out"] = json!(left_out);
+    }
+    if purged > 0 {
+        report["purged_before"] = json!(purged);
+    }
     if dry_run {
         return Ok(report);
     }
     // a new folder of private entries must not be open to git
-    if let Some(root) = workspace_of(&tp).or_else(|| workspace_of(&sp)).filter(|r| r.join("seogo.toml").is_file()) {
-        let cfg = crate::config::Config::load_for(&root, &root.join("seogo.toml"))?;
-        if let Some(fence) = crate::private::Fence::at(&root, &cfg, &tk, &tp) {
-            for owner in result.iter().map(|m| m.owner.as_str()).collect::<std::collections::BTreeSet<_>>() {
-                fence.before_write(owner, result.iter().filter(|m| m.owner == owner).map(|m| m.id.as_str()))?;
-            }
+    for owner in result.iter().map(|m| m.owner.as_str()).collect::<std::collections::BTreeSet<_>>() {
+        if let Some(fence) = &fence {
+            fence.before_write(owner, result.iter().filter(|m| m.owner == owner).map(|m| m.id.as_str()))?;
         }
     }
     crate::txn::fault::run("migrate_read");

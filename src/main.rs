@@ -140,10 +140,13 @@ enum Cmd {
         #[arg(long, requires = "owner")]
         file: Option<String>,
     },
-    /// Configured store -> another store.
+    /// Configured store -> another store. Private memory is left out.
     Export {
         #[arg(long)]
         to: String,
+        /// Only the private memory, to take it to another PC or keep a copy.
+        #[arg(long)]
+        private_only: bool,
         #[arg(long)]
         merge: bool,
         #[arg(long)]
@@ -285,6 +288,9 @@ enum Cmd {
         compare: bool,
         #[arg(long)]
         dry_run: bool,
+        /// Whether this PC may copy private memory to its mirror folder. Copies nothing by itself.
+        #[arg(long, value_parser = ["yes", "no"], conflicts_with_all = ["compare", "dry_run"])]
+        private: Option<String>,
     },
     /// Begin: make a folder for a team, or join one that is there (a clone), and set this PC up for it. Asks what the options
     /// do not answer, and shows what it does on this PC before it does it.
@@ -711,17 +717,8 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&report);
             Ok(if report["failed_lines"].as_array().is_some_and(|f| !f.is_empty()) { 2 } else { 0 })
         }
-        Cmd::Export { to, merge, force, dry_run } => {
-            let ws = workspace()?;
-            let cfg = ws.config()?;
-            let m = cfg.memory.as_ref().ok_or("no [memory] configured")?;
-            // after a clone or pull the entries may be in the exported files only
-            if m.export_dir().is_some_and(|d| ws.root.join(d).is_dir()) {
-                ws.memory()?;
-            }
-            let from = format!("{}:{}", m.backend, ws.root.join(&m.path).display());
-            let owner_type = (m.owner_types.len() == 1).then(|| m.owner_types[0].as_str());
-            let r = migrate::migrate_typed(&from, &to, merge, force, dry_run, &cfg.settings.protected_paths, owner_type)?;
+        Cmd::Export { to, private_only, merge, force, dry_run } => {
+            let r = migrate::export(&workspace()?, &to, merge, force, dry_run, private_only)?;
             print(&r);
             Ok(if r["ok"].as_bool() == Some(false) { 1 } else { 0 })
         }
@@ -863,7 +860,11 @@ fn run(cli: Cli) -> Result<i32, String> {
             print(&v);
             Ok(if v["ok"] == true { 0 } else { 1 })
         }
-        Cmd::Mirror { compare, dry_run } => {
+        Cmd::Mirror { private: Some(p), .. } => {
+            print(&seogo::setup::allow_private_mirror(&workspace()?, p == "yes")?);
+            Ok(0)
+        }
+        Cmd::Mirror { compare, dry_run, .. } => {
             let ws = workspace()?;
             let _lock = (!dry_run).then(|| ws.write_lock()).transpose()?;
             let v = seogo::setup::mirror(&ws, dry_run, compare)?;

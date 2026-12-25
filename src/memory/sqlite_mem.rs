@@ -225,7 +225,8 @@ fn hold_alive(f: &File) -> std::io::Result<()> {
 /// The rows in the pending files of every server of this database, running
 /// or ended, and a note for each file that could not be read.
 fn unwritten(path: &Path) -> (Vec<MemoryItem>, Vec<String>) {
-    let (mut items, mut notes) = (Vec::new(), Vec::new());
+    let (mut items, mut notes): (Vec<MemoryItem>, Vec<String>) = (Vec::new(), Vec::new());
+    let gone = crate::private::gone(&state_dir(path));
     for (p, tag) in pending_files(path) {
         let mut tries = 0;
         let text = loop {
@@ -260,6 +261,7 @@ fn unwritten(path: &Path) -> (Vec<MemoryItem>, Vec<String>) {
             }
         }
     }
+    items.retain(|m| !gone.contains(&m.id));
     (items, notes)
 }
 
@@ -325,7 +327,9 @@ fn recover_pending(path: &Path, file: &mut Connection) -> Result<u64, String> {
             continue;
         }
         let f = Locked::of(f);
-        let (items, bad) = read_pending(&f);
+        let (mut items, bad) = read_pending(&f);
+        let gone = crate::private::gone(&state_dir(path));
+        items.retain(|m| !gone.contains(&m.id));
         let w = upsert_newer(file, &items)?;
         if w > 0 || bad > 0 {
             eprintln!(
@@ -536,7 +540,13 @@ impl Inner {
         }
         let mut conflicts = 0u64;
         let mut written: Vec<MemoryItem> = Vec::new();
+        // changed here, and deleted for good by another process
+        let gone = if rows.is_empty() { HashSet::new() } else { crate::private::gone(&state_dir(&self.path)) };
         for r in rows {
+            if gone.contains(&r.id) {
+                external.insert(r.id.clone(), None);
+                continue;
+            }
             match external.get(&r.id) {
                 // both changed the row: the later `updated` wins (the file on a tie)
                 Some(Some(f)) => {
@@ -728,6 +738,24 @@ impl Backend for MemSqliteStore {
             }
         }
         Ok(())
+    }
+    fn purge(&self, _owner: &str, ids: &[String]) -> Result<Vec<String>, String> {
+        let i = &self.inner;
+        // what waits is written first: then the pending file is empty
+        i.sync(true)?;
+        let mut file = lock(&i.file);
+        let left = sq::purge_on(&mut file, ids)?;
+        let version = data_version(&file)?;
+        let mem = lock(&i.mem);
+        let mut st = lock(&i.st);
+        for id in ids {
+            mem.execute("DELETE FROM memories WHERE id=?1", [id]).map_err(e)?;
+            st.base.remove(id);
+            st.dirty.remove(id);
+        }
+        st.file_version = version;
+        st.generation += 1;
+        Ok(left)
     }
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String> {
         let i = &self.inner;

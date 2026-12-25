@@ -1064,6 +1064,9 @@ fn add_memory(ws: &Workspace, m: &NewMemory) -> Result<Value, String> {
     let (owner, target) = memory_owner_exact(ws, owner)?;
     let alone = crate::accept::alone(ws);
     let later = if dry_run { None } else { later(ws, &svc, &owner) };
+    if !dry_run {
+        crate::private::settle(ws, &svc, &owner)?;
+    }
     let _writer = if dry_run || later.is_some() { None } else { Some(crate::accept::writer(ws, alone)?) };
     // idempotent: same owner, date and normalised text; nothing can be added
     // between the look and the write
@@ -1230,6 +1233,9 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
             }
         }
     }
+    if !dry_run {
+        crate::private::settle(ws, &svc, &owner_of(&svc, id)?)?;
+    }
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
     let (new, old, changes) = svc.plan_update(id, text)?;
@@ -1242,6 +1248,11 @@ pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller
     wrote(ws, [Some(&new), old.as_ref()].into_iter().flatten());
     let v = undoable(ws, said_saved(ws, with_sync(&svc, v)), "memory_update", caller, &new.owner, &changes);
     Ok(audited(ws, v, caller, "memory_update", &new.owner, &[&new.id, id], &before))
+}
+
+/// `memory_forget` with `purge = true` ([`crate::private::purge`]).
+pub fn memory_purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&str>, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
+    crate::private::purge(ws, id, dry_run, confirm, caller)
 }
 
 pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
@@ -1258,6 +1269,9 @@ pub fn memory_forget(ws: &Workspace, id: &str, reason: &str, dry_run: bool, call
                 None => break,
             }
         }
+    }
+    if !dry_run {
+        crate::private::settle(ws, &svc, &owner_of(&svc, id)?)?;
     }
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let before = if dry_run { Default::default() } else { memory_files_before(ws, &[id]) };
@@ -1343,6 +1357,7 @@ pub(crate) fn memory_undo(
             }
         }
     }
+    crate::private::settle(ws, &svc, &owner)?;
     let _writer = crate::accept::writer(ws, alone)?;
     let changes = plan()?;
     let items = items(&changes);
