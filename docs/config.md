@@ -1447,7 +1447,7 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 With one connection the other options work without `--connect`.
 
 One seogo at a time opens chats of a folder; another one says so and opens nothing. A chat that was opened less than two minutes ago is not opened again, also when the client does
-not list it yet. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first. The chats can be opened all the same.
+not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. The chats can be opened all the same.
 
 `--open-chat` and `--open-chats` alone do nothing but open chats: the other steps of `seogo setup` are not in that plan. seogo
 never closes a chat, and opens none by itself: `seogo doctor` only says which rooms have none, as somebody may have closed one on purpose.

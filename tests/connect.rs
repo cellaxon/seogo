@@ -826,15 +826,54 @@ fn a_chat_is_not_opened_twice_by_two_commands() {
     let go = |go: Go| setup_connected(&fx.ws, go, false, &Ask { open_chat: Some("--nightly".into()), ..Ask::default() }, &host).unwrap();
     let plan = go(Go::Plan);
     assert!(plan["next"].as_str().unwrap().contains("--open-chat \"02\" --plan"), "{plan}");
-    // a server that is off is said first
-    assert!(plan["actions"][0]["detail"].as_str().unwrap().contains("does not run"), "{plan}");
+    // a server that is off is said first, with what starts it: here the setup does not
+    let first = plan["actions"][0]["detail"].as_str().unwrap();
+    assert!(first.contains("`seogo serve --http`") && !first.contains("setup --apply"), "{plan}");
+    let setup = fx.ws.root.join(".seogo/setup.toml");
+    let before = std::fs::read_to_string(&setup).unwrap();
+    std::fs::write(&setup, "[server]\nautostart = true\n").unwrap();
+    let on = go(Go::Plan);
+    assert!(on["actions"][0]["detail"].as_str().unwrap().starts_with("first run `seogo setup --apply`: the server"), "{on}");
+    std::fs::write(&setup, before).unwrap();
     let v = go(Go::Code(plan["plan"].as_str().unwrap()));
     assert_eq!(status(&fx.step(&v, "chat --nightly")), "done", "{v}");
     let said = fx.step(&second.borrow(), "chat --nightly");
     assert!(status(&said) == "failed" && said["detail"].as_str().unwrap().contains("another seogo is opening chats"), "{said}");
     let v = go(Go::Apply);
-    assert!(v["ok"] == true && fx.step(&v, "chat --nightly")["detail"].as_str().unwrap().contains("does not show it yet"), "{v}");
+    let said = fx.step(&v, "chat --nightly");
+    assert!(v["ok"] == true && status(&said) == "skipped" && said["detail"].as_str().unwrap().starts_with("not opened"), "{v}");
+    assert!((100..=120).contains(&said["again_in_seconds"].as_i64().unwrap()), "{v}");
     assert!(sent.get() == 1 && titles(&fx).is_empty());
+}
+
+/// The client was stopped after the time a try counts, and opens the chat only then.
+#[test]
+fn a_chat_is_not_tried_again_right_after_a_client_that_did_not_answer() {
+    let fx = Fx::new(&["Helper"]);
+    add_room(&fx, "02", "Design");
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    let noted = fx.ws.root.join(".seogo/local/chats-opened.json");
+    let sent = std::cell::Cell::new(0);
+    let slow = |argv: &[String], _| {
+        if !argv.iter().any(|a| a == "send") {
+            return fx.client.answer(argv);
+        }
+        sent.set(sent.get() + 1);
+        // so long did it take
+        let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&noted).unwrap()).unwrap();
+        for v in all.as_object_mut().unwrap().values_mut() {
+            v["at"] = json!(seogo::util::rfc3339_of(std::time::SystemTime::now() - std::time::Duration::from_secs(30)));
+        }
+        std::fs::write(&noted, all.to_string()).unwrap();
+        Err("stopped after 30s".to_string())
+    };
+    // each time another command
+    let ask = Ask { open_chat: Some("Design".into()), ..Ask::default() };
+    let go = || setup_connected(&fx.ws, Go::Apply, false, &ask, &Host::new(fx.client.home.clone(), &slow)).unwrap();
+    assert!(fx.step(&go(), "chat Design")["detail"].as_str().unwrap().contains("stopped after"));
+    let v = go();
+    assert!(v["ok"] == false && fx.step(&v, "chat Design")["detail"].as_str().unwrap().contains("may have opened a chat"), "{v}");
+    assert_eq!(sent.get(), 1);
 }
 
 /// A person opens the chat while the others before it are opened.
