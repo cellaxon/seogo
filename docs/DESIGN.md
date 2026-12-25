@@ -475,20 +475,23 @@ the workspace. It goes only forward, and whoever comes next finishes:
 1. The new contents are written to `.seogo/local/receive/`, as git would check them out here.
 2. With the writer lock it looks once more: HEAD is the commit it began with, no tracked file has a
    change, no new file goes where another one is, and no program has one of the files open. Otherwise
-   nothing is done.
+   nothing is done. The files are read before git is asked, so a save at any moment is seen: by git, or in step 4.
 3. The journal `.seogo/local/receive.json` says what goes where: the branch, both commits, and for each
    file its hash before and after. From here on there is no way back, and none is needed.
-4. Each file is renamed into place, the deleted ones last. Then the branch moves (`git update-ref`), git's
+4. Each file is renamed into place, the deleted ones last. One that is not what was read in step 2 is a person's and stays. On Windows
+   the file is held from the comparison to the rename; on Linux and macOS the two files take each other's place in one step, and
+   what comes out is compared; a new file never replaces one. What is left: a file that is deleted, a file system that cannot do this (there a moment remains between the
+   comparison and the rename), and a program that still writes into the file it opened before. Then the branch moves (`git update-ref`), git's
    index follows for these paths, and the journal goes.
 
 Whoever takes the writer lock and finds the journal does the rest first, so nothing is ever written on top
 of a half changed folder. A server does it before it reads the folder, and a command that only reads does it
 when nobody else is writing. What a person did in between is theirs: a file that is neither the old nor the
-new one stays, a remote-tracking branch that was fetched stays. When HEAD is another commit or another branch by then,
-nothing more is touched and nothing is written until a person has settled it; the error, `seogo doctor` and
+new one stays, a remote-tracking branch that was fetched stays. When HEAD has the new commit already, with others on top, the rest is done.
+When HEAD is another commit or another branch by then, nothing more is touched and nothing is written until a person has settled it; the error, `seogo doctor` and
 `seogo check` say with which commands.
 
-Symbolic links, submodules, a file that becomes a folder, names that differ only in capitals, and
+Symbolic links, submodules, files in `.seogo/local/` (seogo believes what is there), a file that becomes a folder, names that differ only in capitals, and
 folders without all files of the repository (sparse checkout) are left to `git pull --rebase` by hand.
 
 **Files that go out of git stay in the folder** when they belong to this PC: a `.gitignore` of the new
@@ -503,7 +506,8 @@ remote-tracking branch nor `FETCH_HEAD` moves before the folder has it), never p
 person has to decide. Commits of seogo get a new id when they go on top of others; those of a person never
 do without `seogo sync`. Which are seogo's is noted in `.seogo/local/own-commits.json` when they are made,
 because a person can write the same message. A conflict and new errors are tried again only when one of the two commits or
-the version of seogo is another one. The HTTP server starts it every so many minutes after
+the version of seogo is another one. **Commits that were taken out of the remote stay out.** The last commit of each upstream that was in the folder is kept in `receive-state.json`; with the reflog of the remote-tracking
+branch it tells which commits of HEAD had been pushed. When the remote does not have one of them any more, neither `seogo sync` nor `--receive` goes on until a person has decided. The HTTP server starts it every so many minutes after
 `seogo setup --receive`, when nobody has written or called a tool for two minutes.
 
 `seogo commit` and `seogo sync` do nothing while a person has a merge, rebase, cherry-pick or

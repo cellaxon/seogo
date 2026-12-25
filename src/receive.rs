@@ -36,6 +36,8 @@ const STATE: &str = "receive-state.json";
 
 // ------------------------------------------------------------ one at a time
 
+const OTHER: &str = "another sync of this folder runs now";
+
 /// One sync or receive of a folder at a time.
 pub(crate) fn turn(root: &Path, wait: bool) -> Result<txn::Locked, String> {
     let file = txn::local_folder(root, &[], true)?.join("receive.lock");
@@ -44,7 +46,7 @@ pub(crate) fn turn(root: &Path, wait: bool) -> Result<txn::Locked, String> {
         r => return r,
     }
     if !wait {
-        return Err("another sync of this folder runs now".into());
+        return Err(OTHER.into());
     }
     eprintln!("seogo: another sync of this folder runs now; waiting for it");
     // (tests of a debug build may set less)
@@ -87,7 +89,7 @@ pub(crate) fn prepare(ws: &Workspace, before: &str, up: &str) -> Result<Got, Str
     let base = git::merge_base(root, before, up)?;
     if let Some(base) = &base {
         let theirs = swap::changes(&top, base, up)?;
-        if let Some(why) = swap::unfit(&top, &theirs, up)? {
+        if let Some(why) = swap::unfit(root, &top, &theirs, up)? {
             return Ok(Got::Unfit(why));
         }
     }
@@ -103,7 +105,7 @@ pub(crate) fn prepare(ws: &Workspace, before: &str, up: &str) -> Result<Got, Str
         up.to_string()
     };
     let changes = swap::changes(&top, before, &commit)?;
-    if let Some(why) = swap::unfit(&top, &changes, &commit)? {
+    if let Some(why) = swap::unfit(root, &top, &changes, &commit)? {
         return Ok(Got::Unfit(why));
     }
     let way = swap::in_the_way(&top, &changes)?;
@@ -189,6 +191,11 @@ pub(crate) fn in_workspace(root: &Path, paths: &[String]) -> Result<Vec<String>,
     Ok(paths.iter().filter_map(|p| p.strip_prefix(&prefix)).map(String::from).collect())
 }
 
+/// What a person can do about [`Got::Unfit`]. (What cannot be on Windows says it itself.)
+pub(crate) fn by_hand(why: &str) -> &'static str {
+    if why.contains("cannot be on Windows") { "" } else { "; `git pull --rebase` by hand does it" }
+}
+
 /// Said of files that stay although git has them no more.
 pub(crate) fn left_note(left: &[String]) -> String {
     format!("{} file(s) are out of git now and stay in this folder: {}. When they were meant to be deleted, delete them here too", left.len(), some(left))
@@ -245,6 +252,50 @@ fn note_received(root: &Path, what: Value) {
     });
 }
 
+// ------------------------------------------------------------ taken out on the remote
+
+/// `there` of `up` was in this folder, or was pushed from it: kept, so that commits
+/// which are taken out on the remote later are still known as pushed.
+pub(crate) fn has_been(root: &Path, up: &str, there: &str) {
+    change_state(root, |s| {
+        if !s["pushed"].is_object() {
+            s["pushed"] = json!({});
+        }
+        s["pushed"][up] = json!(there);
+    });
+}
+
+/// Commits of this branch that were on `up` once and are not in `there`, what it has
+/// now; the newest first. Somebody took them out there (a push with force), maybe
+/// because of a password in one of them. The remote-tracking branch alone does not
+/// tell that: `git fetch` moves it.
+pub(crate) fn taken_out(root: &Path, up: &str, there: &str) -> Result<Vec<String>, String> {
+    let ahead = git(root, &["rev-list", "--topo-order", &format!("{there}..HEAD")])?;
+    if ahead.is_empty() {
+        return Ok(Vec::new());
+    }
+    // what was known of it here: noted by seogo, and by git (none without a reflog)
+    let mut once: std::collections::BTreeSet<String> = state(root)["pushed"][up].as_str().map(String::from).into_iter().collect();
+    let tracking = format!("refs/remotes/{up}");
+    once.extend(git(root, &["rev-parse", "--verify", "-q", &tracking]).ok());
+    once.extend(git(root, &["log", "-g", "--format=%H", &tracking, "--"]).unwrap_or_default().lines().map(String::from));
+    let input = format!("{}\n^{there}\n", once.into_iter().collect::<Vec<_>>().join("\n"));
+    let gone = git_input(root, &["rev-list", "--ignore-missing", "--stdin"], &[], Some(input.as_bytes()))?;
+    let gone = String::from_utf8_lossy(&gone).into_owned();
+    let gone: std::collections::HashSet<&str> = gone.lines().collect();
+    Ok(ahead.lines().filter(|c| gone.contains(c)).map(String::from).collect())
+}
+
+/// What a person can do about [`taken_out`].
+pub(crate) fn taken_out_note(gone: &[String], up: &str, there: &str) -> String {
+    let id = |c: &str| c[..c.len().min(12)].to_string();
+    let (newest, there) = (id(&gone[0]), id(there));
+    format!(
+        "{up} was written anew on the remote: {} commit(s) that this folder has were there and are gone, the newest is {newest}. seogo does not put them back, as somebody may have taken them out on purpose. Look at them: `git log {there}..{newest}`. To take them out here too, and keep what was committed here after them: `git rebase --onto {there} {newest}`. To put them on the remote again: `git rebase --no-fork-point {there}`, then push",
+        gone.len()
+    )
+}
+
 // ------------------------------------------------------------ receiving
 
 /// Why nothing was received.
@@ -264,20 +315,38 @@ fn refuse<T>(why: impl Into<String>) -> Result<T, Refused> {
     Err(Refused::from(why.into()))
 }
 
+/// Remember why nothing came, until something does.
+fn note_refused(root: &Path, begun: &str, why: &str, lasts: Option<(String, String)>) {
+    change_state(root, |s| {
+        // since when it is the same reason
+        let since = if s["refused"]["why"] == why { s["refused"]["since"].clone() } else { json!(begun) };
+        s["refused"] = json!({"why": why, "since": since});
+        if let Some((there, here)) = lasts {
+            s["failed"] = json!({"there": there, "here": here, "seogo": util::version(), "why": why});
+        }
+    });
+}
+
 /// `seogo sync --receive`.
 pub fn receive(ws: &Workspace) -> Result<Value, String> {
     let root = &*ws.root;
-    git(root, &["rev-parse", "--git-dir"]).map_err(|_| "the workspace is not in a git repository".to_string())?;
-    let _turn = turn(root, false)?;
     let begun = util::now_rfc3339();
+    let _turn = git(root, &["rev-parse", "--git-dir"])
+        .map_err(|_| "the workspace is not in a git repository".to_string())
+        .and_then(|_| turn(root, false))
+        .inspect_err(|e| {
+            // (the other one says itself how it went)
+            if e != OTHER {
+                note_refused(root, &begun, e, None);
+            }
+        })?;
     let r = match swap::go_on(root, txn::command_wait()) {
         Some(why) => refuse(why),
-        None => {
-            // what one left that was stopped before it changed the folder
-            swap::clear(root)?;
+        // what one left that was stopped before it changed the folder
+        None => swap::clear(root).map_err(Refused::from).and_then(|()| {
             crate::copy::clear_old(root);
             all(ws)
-        }
+        }),
     };
     match r {
         Ok(v) => {
@@ -287,14 +356,7 @@ pub fn receive(ws: &Workspace) -> Result<Value, String> {
         Err(Refused { why, lasts }) => {
             let _ = swap::clear(root);
             let why = crate::runs::plain_addresses(&why);
-            change_state(root, |s| {
-                // since when it is the same reason
-                let since = if s["refused"]["why"] == why.as_str() { s["refused"]["since"].clone() } else { json!(begun) };
-                s["refused"] = json!({"why": why, "since": since});
-                if let Some((there, here)) = lasts {
-                    s["failed"] = json!({"there": there, "here": here, "seogo": util::version(), "why": why});
-                }
-            });
+            note_refused(root, &begun, &why, lasts);
             Ok(json!({"ok": false, "received": 0, "message": why}))
         }
     }
@@ -323,6 +385,13 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
     }
     if git(root, &["cat-file", "-e", &format!("{there}^{{commit}}")]).is_ok() {
         if has(&there) {
+            // else what came last still looks like a change of a person that takes it back
+            commit::catch_up(root)?;
+            let gone = taken_out(root, &up, &there)?;
+            if !gone.is_empty() {
+                return refuse(taken_out_note(&gone, &up, &there));
+            }
+            has_been(root, &up, &there);
             return Ok(nothing);
         }
     } else {
@@ -338,10 +407,9 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
     if failed["there"] == there.as_str() && failed["here"] == head.as_str() && failed["seogo"] == util::version() {
         return refuse(util::value_str(&failed["why"]));
     }
-    if git(root, &["merge-base", "--is-ancestor", &known, &there]).is_err() {
-        return refuse(format!(
-            "{up} was written anew on the remote (commits that were there are gone); a person has to look at it (`git fetch`, then `git log HEAD...@{{u}}`)"
-        ));
+    let gone = taken_out(root, &up, &there)?;
+    if !gone.is_empty() {
+        return refuse(taken_out_note(&gone, &up, &there));
     }
     if let Some(other) = other_version(ws) {
         return refuse(format!("the server of this folder is seogo {other} and this one is {}; restart the server first", util::version()));
@@ -372,7 +440,7 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
                 let why = format!("with what is on {up} the folder does not pass `seogo check`: {}", some(&errors));
                 return if private { refuse(why) } else { Err(lasts(why)) };
             }
-            Got::Unfit(why) => return refuse(format!("{why}, which seogo does not receive by itself; `git pull --rebase` by hand does it")),
+            Got::Unfit(why) => return refuse(format!("{why}. seogo does not receive that by itself{}", by_hand(&why))),
             Got::InTheWay(files) => {
                 return refuse(format!(
                     "new files of {up} would go where files are that git does not have here: {}; move them away or add them to git",
@@ -395,12 +463,14 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
                 again = true;
                 continue;
             }
-            Err(No::Moved | No::Changed(_)) => return refuse("something was written again and again meanwhile"),
+            Err(No::Moved) => return refuse("something was committed again and again meanwhile"),
+            Err(No::Changed(files)) => return refuse(format!("files changed again and again meanwhile: {}", some(&files))),
             Err(No::InTheWay(files)) => return refuse(format!("new files of {up} would go where files are that git does not have here: {}", some(&files))),
             Err(No::Open(files)) => return refuse(format!("another program has files open that change: {}", some(&files))),
             Err(No::Failed(e)) => return refuse(e),
         };
         drop(held);
+        has_been(root, &up, &there);
         let names: Vec<&String> = files.iter().take(NAMED).collect();
         let mut note = json!({"time": util::now_rfc3339(), "commits": commits, "files": files.len(), "first": names});
         let mut v = json!({"ok": true, "received": commits, "from": up, "head": now, "files": files, "notes": [
@@ -609,7 +679,9 @@ pub(crate) fn tick(ws: &Arc<Workspace>, now: i64) {
     let ws = ws.clone();
     std::thread::spawn(move || {
         if let Err(e) = apart(&ws) {
-            eprintln!("seogo: receiving did not begin: {e}");
+            let why = format!("receiving did not begin: {e}");
+            eprintln!("seogo: {why}");
+            note_refused(&ws.root, &util::now_rfc3339(), &why, None);
         }
         RUNS.store(false, Ordering::SeqCst);
     });
@@ -633,13 +705,22 @@ fn apart(ws: &Workspace) -> Result<(), String> {
     }
     c.args(["sync", "--receive"]);
     // it has limits of its own, and none while the folder changes
-    crate::child::run(c, Duration::MAX, None).map(|_| ()).map_err(|e| e.to_string())
+    let begun = util::now_rfc3339();
+    let out = crate::child::run(c, Duration::MAX, None).map_err(|e| e.to_string())?;
+    if out.code != Some(0) && state(&ws.root)["refused"].is_null() {
+        // it did not get as far as saying why
+        let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let how = out.code.map_or("was ended".into(), |c| format!("ended with code {c}"));
+        note_refused(&ws.root, &begun, &crate::runs::plain_addresses(&format!("`seogo sync --receive` {how}: {said}")), None);
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------ what is said
 
 /// For `seogo doctor`: (name, status, text).
-pub(crate) fn doctor(root: &Path) -> Vec<(&'static str, &'static str, String)> {
+pub(crate) fn doctor(ws: &Workspace) -> Vec<(&'static str, &'static str, String)> {
+    let root = &*ws.root;
     let mut out = Vec::new();
     let on = match every(root) {
         Ok(on) => on,
@@ -662,7 +743,22 @@ pub(crate) fn doctor(root: &Path) -> Vec<(&'static str, &'static str, String)> {
     } else {
         let last =
             s["received"].as_array().and_then(|r| r.last()).map(|r| format!("; the last {} commit(s) came at {}", r["commits"], util::value_str(&r["time"])));
-        out.push(("receive", "ok", format!("what other PCs push comes by itself, every {n} minutes{}", last.unwrap_or_default())));
+        let last = last.unwrap_or_default();
+        // it looks every half minute, whether it then receives or waits for a quiet time
+        let late = |t: &i64| util::now_secs() - t > 3 * i64::from(n) * 60;
+        out.push(match s["asked"].as_i64() {
+            _ if matches!(crate::server::running(ws), crate::server::Running::No) => (
+                "receive",
+                "warn",
+                format!("nothing is received: it is on (every {n} minutes), but the HTTP server of this folder does it, and none runs{last}"),
+            ),
+            Some(t) if late(&t) => (
+                "receive",
+                "warn",
+                format!("the server of this folder has not looked for new commits since {}, and should every {n} minutes{last}", util::rfc3339(t * 1000)),
+            ),
+            _ => ("receive", "ok", format!("what other PCs push comes by itself, every {n} minutes{last}")),
+        });
     }
     out
 }

@@ -42,6 +42,10 @@ yaml-rust2 = "0.13.2"
 # file readable (memory::sqlite_mem) and the time zone and language of the PC (src/pc.rs); std has no API for them
 windows-sys = { version = "0.61", features = ["Wdk_System_Threading", "Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Time"] }
 
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+# two files take each other's place in one step (txn::swap); std cannot
+rustix = { version = "1", features = ["fs"] }
+
 [features]
 # Failure injection for seogo's own tests (`txn::fault`). Not part of the
 # public API; off in every build except the test suite.

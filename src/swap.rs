@@ -30,6 +30,8 @@ const JOURNAL: &str = "receive.json";
 const STAGED: &str = "receive";
 /// Keeps the commit from being cleaned up until the branch has it.
 const REF: &str = "refs/seogo/receive";
+/// So many files are read some at a time.
+const MANY: usize = 32;
 /// How long one file that another program has open is waited for.
 const OPEN: Duration = Duration::from_secs(2);
 
@@ -107,7 +109,12 @@ pub(crate) fn changes(top: &Path, from: &str, to: &str) -> Result<Vec<Change>, S
 }
 
 /// Why this cannot be done file by file, if so. Asked before anything is changed.
-pub(crate) fn unfit(top: &Path, changes: &[Change], to: &str) -> Result<Option<String>, String> {
+pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Result<Option<String>, String> {
+    // what seogo keeps for itself on each PC, and believes
+    let own = format!("{}.seogo/local", git(root, &["rev-parse", "--show-prefix"])?);
+    if let Some(c) = changes.iter().find(|c| c.new.is_some() && private::below(&own, &c.path)) {
+        return Ok(Some(format!("{} is in the folder that seogo keeps for this PC alone", c.path)));
+    }
     for c in changes {
         for (mode, _) in c.old.iter().chain(&c.new) {
             match mode.as_str() {
@@ -119,6 +126,12 @@ pub(crate) fn unfit(top: &Path, changes: &[Change], to: &str) -> Result<Option<S
         if let Err(e) = txn::safe_path(top, &c.path) {
             return Ok(Some(e));
         }
+    }
+    // git refuses most of them too, but only when it has begun
+    if cfg!(windows)
+        && let Some((c, why)) = changes.iter().filter(|c| c.new.is_some()).find_map(|c| Some((c, c.path.split('/').find_map(txn::not_on_windows)?)))
+    {
+        return Ok(Some(format!("{:?} cannot be on Windows ({why}); give it another name on the PC that made it", c.path)));
     }
     let names = |which: fn(&Change) -> bool| changes.iter().filter(|c| which(c)).map(|c| c.path.as_str()).collect::<HashSet<&str>>();
     let (added, deleted) = (names(|c| c.old.is_none()), names(|c| c.new.is_none()));
@@ -389,40 +402,51 @@ pub(crate) fn begin(root: &Path, mut ready: Ready, tracking: Option<Tracking>, m
     if git(root, &["rev-parse", "HEAD"])? != ready.before {
         return Err(No::Moved);
     }
-    let changed = git::changed_and_same(&top)?.0;
-    if !changed.is_empty() {
-        return Err(No::Changed(changed));
-    }
     let names: HashSet<&str> = ready.files.iter().map(|f| f.path.as_str()).collect();
     let mut now = changes(&top, &ready.before, &ready.after)?;
     now.retain(|c| names.contains(c.path.as_str()));
-    let way = in_the_way(&top, &now)?;
-    if !way.is_empty() {
-        return Err(No::InTheWay(way));
-    }
+    // What is there is read first, and only then git is asked whether it is what git has:
+    // a save before the reading is found by git, and one after it by [`put`].
     let new: HashSet<&str> = now.iter().filter(|c| c.old.is_none()).map(|c| c.path.as_str()).collect();
-    let mut open = Vec::new();
-    for f in &mut ready.files {
+    let (mut open, mut deleted) = (Vec::new(), Vec::new());
+    let there = txn::at_once(&ready.files, MANY, |f| {
         let path = txn::safe_path(&top, &f.path)?;
-        f.before = match std::fs::read(&path) {
-            Ok(d) => Some(txn::sha256(&d)),
+        let data = std::fs::read(&path);
+        let held = !matches!(&data, Err(e) if e.kind() == std::io::ErrorKind::NotFound) && txn::held(&path);
+        Ok::<_, String>((data.map(|d| txn::sha256(&d)), held))
+    });
+    for (f, there) in ready.files.iter_mut().zip(there) {
+        let (hash, held) = there?;
+        f.before = match hash {
+            Ok(h) => Some(h),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) if txn::held(&path) => {
+            Err(e) if held => {
                 open.push(format!("{} ({e})", f.path));
                 continue;
             }
             Err(e) => return Err(No::Failed(format!("{}: {e}", f.path))),
         };
         if f.before.is_none() && !new.contains(f.path.as_str()) {
-            return Err(No::Changed(vec![f.path.clone()]));
+            deleted.push(f.path.clone());
         }
         if f.text.is_none() && f.exec.is_some() {
             // only whether it can be run changes: without this it would be a deleted one
             f.after = f.before.clone();
         }
-        if f.before.is_some() && txn::held(&path) {
+        if held {
             open.push(f.path.clone());
         }
+    }
+    txn::fault::run("receive_read");
+    let mut changed = git::changed_and_same(&top)?.0;
+    deleted.retain(|d| !changed.contains(d));
+    changed.append(&mut deleted);
+    if !changed.is_empty() {
+        return Err(No::Changed(changed));
+    }
+    let way = in_the_way(&top, &now)?;
+    if !way.is_empty() {
+        return Err(No::InTheWay(way));
     }
     if !open.is_empty() {
         return Err(No::Open(open));
@@ -482,18 +506,23 @@ fn read(root: &Path) -> Result<Journal, String> {
     let name = util::display_path(&file);
     let data = std::fs::read(&file).map_err(|e| format!("{name}: {e}"))?;
     serde_json::from_slice(&data)
-        .map_err(|e| format!("{name}: {e}. seogo notes there what it still has to do in this folder, and writes nothing before that is done"))
+        .map_err(|e| format!("{name}: {e}. seogo notes there what it still has to do in this folder, writes nothing before that is done, and cannot read it. Look at `git status` and `git diff`: files that others changed may be new already, and look like changes made here. Then delete {name}; `git checkout -- <file>` puts such a file back to what HEAD has (it drops changes made here too), and `seogo sync` brings the newer ones again"))
 }
 
 fn short(commit: &str) -> &str {
     &commit[..commit.len().min(12)]
 }
 
+/// Whether the branch is there already, maybe with newer commits on top.
+fn has(root: &Path, j: &Journal, head: &str) -> bool {
+    head == j.after || git(root, &["merge-base", "--is-ancestor", &j.after, head]).is_ok()
+}
+
 /// HEAD is neither where this began nor where it ends: what a person can do.
 fn elsewhere(root: &Path, j: &Journal) -> Option<String> {
     let head = git(root, &["rev-parse", "HEAD"]).unwrap_or_default();
     let branch = git(root, &["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
-    if branch == j.branch && (head == j.before || head == j.after) {
+    if branch == j.branch && (head == j.before || has(root, j, &head)) {
         return None;
     }
     let name = |b: &str| b.strip_prefix("refs/heads/").unwrap_or(b).to_string();
@@ -537,8 +566,9 @@ pub(crate) fn finish(root: &Path) -> Result<Done, String> {
     let top = top(root)?;
     let mut done = Done { theirs: Vec::new(), left: j.left.clone() };
     // once the branch is there, the files are too, and what they hold is somebody's
-    if git(root, &["rev-parse", "HEAD"])? != j.after {
+    if !has(root, &j, &git(root, &["rev-parse", "HEAD"])?) {
         let dir = txn::local_folder(root, &[STAGED], false)?;
+        // (one by one: several at once take four times as long on Windows)
         for f in &j.files {
             txn::fault::run("receive_file");
             if !put(&top, &dir, f)? {
@@ -547,12 +577,8 @@ pub(crate) fn finish(root: &Path) -> Result<Done, String> {
         }
         txn::fault::run("receive_files");
         remove_empty_folders(&top, &j.files);
-        for f in j.files.iter().filter(|f| f.after.is_some()) {
-            let path = top.join(&f.path);
-            if path.is_file() {
-                txn::sync_name(&path)?;
-            }
-        }
+        let there: Vec<PathBuf> = j.files.iter().filter(|f| f.after.is_some()).map(|f| top.join(&f.path)).filter(|p| p.is_file()).collect();
+        txn::sync_names(&there)?;
         let gone: BTreeSet<&Path> = j.files.iter().filter(|f| f.after.is_none()).filter_map(|f| Path::new(&f.path).parent()).collect();
         for d in gone.into_iter().map(|d| top.join(d)).filter(|d| d.is_dir()) {
             txn::sync_folder(&d).map_err(|e| format!("{}: {e}", util::display_path(&d)))?;
@@ -617,6 +643,13 @@ fn put(top: &Path, dir: &Path, f: &File) -> Result<bool, String> {
         };
         let hash = now.data.as_ref().map(|d| txn::sha256(d));
         if hash == f.after {
+            // it ended while the two took each other's place, and what came out is a person's
+            if let Some((file, _)) = &staged
+                && let Ok(d) = std::fs::read(file)
+                && ![&f.before, &f.after].contains(&&Some(txn::sha256(&d)))
+            {
+                return std::fs::rename(file, &path).map(|()| false);
+            }
             // (else it came into place with its right)
             if f.before == f.after {
                 run_right(&path, f.exec)?;
@@ -626,7 +659,7 @@ fn put(top: &Path, dir: &Path, f: &File) -> Result<bool, String> {
         if hash != f.before {
             return Ok(false);
         }
-        if let (Some(d), Some(_)) = (path.parent(), &staged) {
+        if let (None, Some(d), Some(_)) = (&hash, path.parent(), &staged) {
             std::fs::create_dir_all(d)?;
         }
         if let Some((file, _)) = &staged {
@@ -635,7 +668,7 @@ fn put(top: &Path, dir: &Path, f: &File) -> Result<bool, String> {
                 return Ok(true);
             }
         }
-        txn::swap(staged.as_ref().map(|(p, _)| p.as_path()), &path, now.held).map(|()| true)
+        txn::swap(staged.as_ref().map(|(p, _)| p.as_path()), &path, now)
     });
     if no_text && let Some((file, blob)) = staged {
         // somebody deleted it; git has it
