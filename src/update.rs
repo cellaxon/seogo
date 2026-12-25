@@ -747,6 +747,9 @@ fn carry_out(place: &Place, m: &Manager, p: &Plan, log: &mut Log) -> Result<(i32
     Ok((code, v))
 }
 
+/// Between two starts of the last look.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+
 /// See that a server answers, and start it when it does not run. Some: it may be
 /// off, why, and the command that starts it.
 fn last_look(m: &Manager, p: &Plan, s: &Server, told: &BTreeMap<String, String>, log: &mut Log) -> Option<String> {
@@ -754,21 +757,25 @@ fn last_look(m: &Manager, p: &Plan, s: &Server, told: &BTreeMap<String, String>,
     let since = told.get(&key(s)).map_or("", String::as_str);
     let begun = Instant::now();
     let (mut started, mut why) = (None::<String>, None);
+    let mut next = begun;
     let why = loop {
         let h = s.health(&p.worker.exe());
         if h.answers() && h.started() >= since {
             return None;
         }
+        // what is in the way may go away, e.g. the port of the one before
         if let Some(e) = started.as_deref().and_then(|t| h.failure(t)) {
-            break format!("it started and ended: {e}");
+            why = Some(format!("it started and ended: {e}"));
+            started = None;
         }
-        if started.is_none() && !h.answers() && !h.reading() && !matches!(m.running(s), Ok(true)) {
+        if started.is_none() && Instant::now() >= next && !h.answers() && !h.reading() && !matches!(m.running(s), Ok(true)) {
             log.say(format!("{}: does not answer, starting it", s.title()));
             let now = util::now_rfc3339();
             match m.start(s) {
                 Ok(()) => started = Some(now),
                 Err(e) => why = Some(e),
             }
+            next = Instant::now() + LOOK_AGAIN;
         }
         if begun.elapsed() > last_wait() {
             break match why.filter(|_| started.is_none()) {

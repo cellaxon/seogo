@@ -513,6 +513,34 @@ fn a_server_that_ends_after_the_limit_is_started_again() {
     pc.all_on(NEW, &["first"]);
 }
 
+/// The port of the one before is still taken when the last look starts it: it tries
+/// again as long as it has time.
+#[test]
+fn the_last_look_tries_more_than_once() {
+    let pc = Pc::new(&["first"]);
+    pc.task("first", "ends_after_ms = 4000");
+    let port = pc.port(&pc.root("first"));
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    std::thread::sleep(Duration::from_secs(15));
+                    return drop(l);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let mut c = pc.install(&new(), &["--yes"]);
+        c.env("SEOGO_TEST_UPDATE_END", "1");
+        let (code, v, e) = pc.run(c);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(code == 1 && v["may_be_off"].is_null(), "{v} {e}");
+        assert!(e.matches("does not answer, starting it").count() > 1, "{e}");
+    });
+    pc.answers("first");
+}
+
 /// A task that somebody turned off is not touched, whether its server runs or not,
 /// and the others get the new version.
 #[test]
