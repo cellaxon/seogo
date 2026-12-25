@@ -1005,7 +1005,8 @@ pub fn check_local_chain(root: &Path) -> Result<(), String> {
 /// `local` and each of `sub`) must be a real folder, not a link or a
 /// junction, so per-PC state (journals, locks, approvals, setup and
 /// schedule state) is never read from or written to a place outside the
-/// workspace. With `create`, missing folders are made (and checked again);
+/// workspace. `local` has a `.gitignore` of its own: some of what is there is
+/// private, and the one of the workspace may be without the rule. With `create`, missing folders are made (and checked again);
 /// without it a missing folder ends the check and its path is returned.
 pub fn local_folder(root: &Path, sub: &[&str], create: bool) -> Result<PathBuf, String> {
     let mut cur = root.to_path_buf();
@@ -1032,6 +1033,13 @@ pub fn local_folder(root: &Path, sub: &[&str], create: bool) -> Result<PathBuf, 
                     break;
                 }
                 Err(e) => return Err(format!("{}: {e}", util::display_path(&cur))),
+            }
+        }
+        if create && *seg == "local" {
+            let file = cur.join(".gitignore");
+            if std::fs::symlink_metadata(&file).is_err() {
+                // (without it the rule of the workspace is still there)
+                let _ = std::fs::write(&file, "*\n");
             }
         }
     }
