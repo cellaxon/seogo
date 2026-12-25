@@ -854,3 +854,45 @@ fn files_that_are_set_aside_are_not_passed_over() {
     assert_eq!(texts(fx.root()), want);
     assert!(!warned());
 }
+
+/// The daily summary is posted in a chat. It has no name of a private owner or of
+/// a file of theirs, whatever is wrong there and wherever it is said; only that something is.
+#[test]
+fn a_summary_names_nothing_private() {
+    let fx = world(Markdown);
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    let folder = format!("memories/{OWNER}");
+    let entry = fx.read(&format!("{folder}/{id}.md"));
+    // a copy with a name of a person, one that cannot be read, and one that got into git
+    fx.write(&format!("{folder}/Qarnixol diary.md"), &entry);
+    fx.write(&format!("{folder}/01MAPTAVYWH6VV0TN0PRKB127R.md"), "no head");
+    git(fx.root(), &["add", "-f", &format!("{folder}/{id}.md")]);
+    fx.write(
+        ".seogo/local/commit-failed.json",
+        &json!({"error": format!("cannot open {folder}/Qarnixol diary.md"), "first": seogo::util::now_rfc3339(), "last": seogo::util::now_rfc3339(), "count": 1}).to_string(),
+    );
+    let server = serve(&fx);
+    // (on a busy disk the summary does not wait for the check, and says what the last one found)
+    ok(&fx, "workspace_check", json!({}));
+    let v = cli(&fx, &["summary", "--format", "json"]);
+    let of = |code: &str| v["attention"].as_array().unwrap().iter().find(|a| a["code"] == code).unwrap_or_else(|| panic!("{code}: {v}")).clone();
+    let errors = of("check_errors");
+    assert!(errors["private"].as_u64().unwrap() >= 3 && errors["private"] == errors["count"], "{errors}");
+    assert_eq!(of("commit_failed")["detail"], "(private)");
+    let mut texts = vec![v.to_string(), fx.read(".seogo/local/check-last.json")];
+    for lang in ["en", "ko"] {
+        let (code, t, err) = run(&fx, &["summary", "--lang", lang], "");
+        assert_eq!(code, 0, "{err}");
+        assert!(t.as_str().unwrap().contains("`seogo check`"), "{t}");
+        texts.push(t.to_string());
+    }
+    for t in texts {
+        for no in [OWNER, "Qarnixol", "Zanzibar", &id, "01MAPTAVYWH6VV0TN0PRKB127R", "Me, private"] {
+            assert!(!t.contains(no), "{no}: {t}");
+        }
+    }
+    // for the person at this PC they are named
+    let (_, v, _) = run(&fx, &["check"], "");
+    assert!(v["errors"].to_string().contains("Qarnixol"), "{v}");
+    drop(server);
+}

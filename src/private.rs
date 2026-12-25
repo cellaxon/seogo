@@ -102,6 +102,95 @@ pub(crate) fn below(place: &str, rel: &str) -> bool {
     fold(rel).strip_prefix(&fold(place)).is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest == ".md")
 }
 
+/// What tells that a text is about something private: the names of the private
+/// owners and of their files. For a report that is posted where others read it.
+pub(crate) struct Names {
+    /// Of letters and digits alone.
+    words: HashSet<String>,
+    others: Vec<String>,
+}
+
+/// Stands in a report for a text that is left out of it.
+pub(crate) const LEFT_OUT: &str = "(private)";
+
+impl Names {
+    /// None: this folder has no private owner.
+    pub(crate) fn of(root: &Path, cfg: &Config) -> Option<Names> {
+        let owners = owners(cfg);
+        if owners.is_empty() {
+            return None;
+        }
+        let mut names = Names { words: HashSet::new(), others: Vec::new() };
+        for t in &cfg.types {
+            for s in &t.sources {
+                let SourceDef::Inline { key, records } = s else { continue };
+                for r in records.iter().filter_map(Value::as_object).filter(|r| says_so(r.get(FIELD))) {
+                    names.add(&crate::graph::record_key(r, key).unwrap_or_default());
+                    names.add(r.get("name").and_then(Value::as_str).unwrap_or_default());
+                }
+            }
+        }
+        // (a person may have named a file there)
+        for place in places(cfg) {
+            for e in std::fs::read_dir(root.join(place)).into_iter().flatten().flatten() {
+                let file = e.file_name().to_string_lossy().to_string();
+                let stem = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s);
+                names.add(if stem.chars().count() < 3 { &file } else { stem });
+            }
+        }
+        Some(names)
+    }
+
+    pub(crate) fn add(&mut self, name: &str) {
+        let name = Self::plain(name);
+        if name.is_empty() {
+            return;
+        }
+        // git writes such a name with the numbers of its bytes
+        if !name.is_ascii() {
+            self.others.push(name.bytes().map(|b| if b.is_ascii() { (b as char).to_string() } else { format!("\\{b:03o}") }).collect());
+        }
+        if name.chars().all(char::is_alphanumeric) {
+            self.words.insert(name);
+        } else {
+            self.others.push(name);
+        }
+    }
+
+    fn plain(s: &str) -> String {
+        util::nfc(s.trim()).to_lowercase()
+    }
+
+    /// Whether one of them is in the text as a word of its own.
+    pub(crate) fn in_text(&self, text: &str) -> bool {
+        let text = Self::plain(text);
+        let end = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+        text.split(|c: char| !c.is_alphanumeric()).any(|w| self.words.contains(w))
+            || self
+                .others
+                .iter()
+                .any(|n| text.match_indices(n.as_str()).any(|(i, _)| end(text[..i].chars().next_back()) && end(text[i + n.len()..].chars().next())))
+    }
+
+    /// Whether a long error was cut in the middle of one ([`crate::runs`] keeps the beginning).
+    fn cut(&self, text: &str) -> bool {
+        let Some(text) = text.strip_suffix("...").filter(|t| t.len() > 500) else { return false };
+        let text = Self::plain(text);
+        let last = text.rsplit(['/', '\\', ' ', '`', '"', '\'']).next().unwrap_or_default();
+        !last.is_empty() && self.words.iter().chain(&self.others).any(|n| n.starts_with(last))
+    }
+
+    /// Leave out every text of `v` that names one.
+    pub(crate) fn leave_out(&self, v: &mut Value) {
+        match v {
+            Value::String(s) if self.in_text(s) || self.cut(s) => *s = LEFT_OUT.into(),
+            Value::Array(a) => a.iter_mut().for_each(|v| self.leave_out(v)),
+            Value::Object(o) => o.values_mut().for_each(|v| self.leave_out(v)),
+            _ => {}
+        }
+    }
+}
+
 /// The lines for `.gitignore`.
 pub(crate) fn ignore_lines(cfg: &Config) -> Vec<String> {
     let plain = |p: &str| p.chars().flat_map(|c| matches!(c, '*' | '?' | '[' | '\\').then_some('\\').into_iter().chain([c])).collect::<String>();
@@ -770,4 +859,26 @@ pub(crate) fn no_copy(ws: &Workspace, cfg: &Config) -> Option<String> {
     }
     let _ = std::fs::write(&told, b"");
     Some("private memory is on this PC only: git does not have it, and `git clean -fdx` or a broken disk takes it away. A copy: `seogo mirror --private yes` (needs a mirror folder), or `seogo export --private-only --to markdown:<folder>`. This is said once".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_found_as_a_word_of_its_own() {
+        let mut n = Names { words: HashSet::new(), others: Vec::new() };
+        ["ann", "user-private", "\u{d55c}", ""].iter().for_each(|x| n.add(x));
+        for t in ["memories/ann/x.md", "Ann: no id", "ANN", "a\\user-private\\b.md", "User-Private", "\u{d55c}/1.md", "\"m/\\355\\225\\234/1.md\""] {
+            assert!(n.in_text(t), "{t}");
+        }
+        for t in ["annual", "banner", "user-privately", "the user", "\u{d55c}\u{ae00}", ""] {
+            assert!(!n.in_text(t), "{t}");
+        }
+        let long = |end: &str| format!("{}memories/{end}", "x ".repeat(300));
+        assert!(n.cut(&long("user-pri...")) && !n.cut(&long("bob...")) && !n.cut(&long("user-pri")));
+        let mut v = json!({"a": ["ann", "bob"], "n": 1});
+        n.leave_out(&mut v);
+        assert_eq!(v, json!({"a": [LEFT_OUT, "bob"], "n": 1}));
+    }
 }

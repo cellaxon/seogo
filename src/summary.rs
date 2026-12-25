@@ -123,17 +123,22 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     attention.extend(look_at(&left, &git, now));
     attention.extend(mirror(root));
     let check = check(ws);
-    for (code, n, first) in [("check_errors", "errors", "first_errors"), ("check_warnings", "warnings", "first_warnings")] {
+    for (code, n, first, hidden) in
+        [("check_errors", "errors", "first_errors", "private_errors"), ("check_warnings", "warnings", "first_warnings", "private_warnings")]
+    {
         if check[n].as_u64().is_some_and(|n| n > 0) {
-            attention.push(json!({"code": code, "count": check[n], "first": check[first]}));
+            attention.push(json!({"code": code, "count": check[n], "first": check[first], "private": check[hidden]}));
         }
     }
-    out["check"] = check;
     let setup = crate::setup::load(root).ok().flatten();
     let can_fix = crate::mend::quick(ws, &cfg, setup.as_ref());
     attention.extend(can_fix.iter().map(|f| json!({"code": f["code"], "count": f["count"]})));
-    // (a commit that is a day late is one of them too)
-    out["fixable"] = json!(can_fix.len() + usize::from(attention.iter().any(|a| a["code"] == "not_committed")));
+    // the two that git is asked for; as many as `seogo doctor --fix` shows
+    let late = attention.iter().any(|a| a["code"] == "not_committed");
+    let by_git = || crate::mend::by_git(ws, &cfg, setup.as_ref(), late, check["git_files"].as_array());
+    let too_old = setup.as_ref().is_some_and(|s| s.needs_newer().is_some());
+    out["fixable"] = json!(if too_old { 0 } else { can_fix.len() + git::within(GIT_LIMIT / 4, by_git) });
+    out["check"] = check;
     out["attention"] = json!(attention);
     out["repository"] = json!(repository);
     out["commits"] = json!(git.commits.take());
@@ -165,6 +170,10 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
         },
     }
     out["unknown"] = json!(unknown.0);
+    // the summary is posted where others read it: whatever an error names, it is nothing private
+    if let Some(names) = crate::private::Names::of(root, &cfg) {
+        ["attention", "skipped", "unknown", "check"].iter().for_each(|k| names.leave_out(&mut out[*k]));
+    }
     Ok(out)
 }
 
@@ -624,7 +633,8 @@ const CHECK_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the check of the folder says, asked of the server that runs for it: it
 /// has read the folder already. `state`: `now`; `last` (what it found before,
-/// at `time`), when it does not answer in time; `none`, with `why`.
+/// at `time`), when it does not answer in time; `none`, with `why` (`refused`: it has
+/// another version or token than this command).
 fn check(ws: &Workspace) -> Value {
     checked(crate::client::call(ws, "workspace_check", &serde_json::Map::new(), crate::client::Caller::Command, CHECK_LIMIT), last_check(&ws.root))
 }
@@ -637,6 +647,7 @@ fn checked(answer: Result<crate::client::Reach, String>, last: Option<Value>) ->
             _ => "no_answer",
         },
         Ok(Reach::NoServer) => "no_server",
+        Ok(Reach::Refused { .. }) => "refused",
         _ => "no_answer",
     };
     // without a server nobody has looked since
@@ -651,13 +662,24 @@ fn with(mut v: Value, state: &str) -> Value {
     v
 }
 
-/// How many errors and warnings a check found, and the first of them.
+/// How many errors and warnings a check found, and the first of them. Of those about
+/// private memory (`private` of the check) only the number: this is posted, and kept.
 fn found(v: &Value) -> Value {
     const FIRST: usize = 3;
     let of = |k: &str| v[k].as_array().map(Vec::as_slice).unwrap_or_default();
-    let first = |k: &str| of(k).iter().take(FIRST).cloned().collect::<Vec<_>>();
-    let (errors, warnings) = (of("errors"), of("warnings"));
-    json!({"time": util::now_rfc3339(), "errors": errors.len(), "warnings": warnings.len(), "first_errors": first("errors"), "first_warnings": first("warnings")})
+    // (a check that does not tell them apart shows none)
+    let shown = |k: &str| -> Vec<&Value> {
+        let Some(private) = v["private"][k].as_array() else { return Vec::new() };
+        of(k).iter().enumerate().filter(|(i, _)| !private.iter().any(|p| p.as_u64() == Some(*i as u64))).map(|(_, t)| t).collect()
+    };
+    let mut out = json!({"time": util::now_rfc3339(), "git_files": v["git_files"]});
+    for k in ["errors", "warnings"] {
+        let shown = shown(k);
+        out[k] = json!(of(k).len());
+        out[format!("private_{k}")] = json!(of(k).len() - shown.len());
+        out[format!("first_{k}")] = json!(shown.into_iter().take(FIRST).collect::<Vec<_>>());
+    }
+    out
 }
 
 const LAST_CHECK: &str = "check-last.json";
@@ -668,7 +690,7 @@ pub(crate) fn note_check(root: &Path, v: &Value) {
 }
 
 fn last_check(root: &Path) -> Option<Value> {
-    local_json(root, LAST_CHECK).ok().filter(|v| v["errors"].is_u64() && v["warnings"].is_u64())
+    local_json(root, LAST_CHECK).ok().filter(|v| v["private_errors"].is_u64() && v["private_warnings"].is_u64())
 }
 
 /// What the last run of the mirror left undone.
@@ -783,13 +805,24 @@ mod tests {
         let last = || Some(json!({"time": "2026-01-05T00:00:00.000Z", "errors": 1, "warnings": 0, "first_errors": ["x"], "first_warnings": []}));
         let answer = |text: &str| Ok(Reach::Answer { version: String::new(), is_error: false, text: text.into() });
         let silent = || Ok(Reach::Silent { sent: true, why: String::new() });
-        let v = checked(answer(r#"{"ok": false, "errors": ["a", "b", "c", "d"], "warnings": ["w"]}"#), last());
+        let v = checked(answer(r#"{"errors": ["a", "b", "c", "d"], "warnings": ["w"], "private": {"errors": [], "warnings": []}}"#), last());
         assert_eq!((&v["state"], &v["errors"], v["first_errors"].as_array().unwrap().len(), &v["warnings"]), (&json!("now"), &json!(4), 3, &json!(1)), "{v}");
         let v = checked(silent(), last());
         assert_eq!((&v["state"], &v["time"], &v["errors"]), (&json!("last"), &json!("2026-01-05T00:00:00.000Z"), &json!(1)), "{v}");
         assert_eq!(checked(silent(), None), json!({"state": "none", "why": "no_answer"}));
         assert_eq!(checked(Ok(Reach::NoServer), last()), json!({"state": "none", "why": "no_server"}));
         assert_eq!(checked(answer("{}"), None)["why"], "no_answer");
+        let refused = Reach::Refused { why: "another version".into(), hint: "", queue: true };
+        assert_eq!(checked(Ok(refused), last()), json!({"state": "none", "why": "refused"}));
+    }
+
+    /// What is about private memory is a number. A check that does not say which that is shows no text.
+    #[test]
+    fn what_is_private_is_only_counted() {
+        let v = found(&json!({"errors": ["p", "a", "p2"], "warnings": ["w"], "private": {"errors": [0, 2], "warnings": []}}));
+        assert_eq!((&v["errors"], &v["private_errors"], &v["first_errors"], &v["first_warnings"]), (&json!(3), &json!(2), &json!(["a"]), &json!(["w"])), "{v}");
+        let v = found(&json!({"errors": ["p"], "warnings": []}));
+        assert_eq!((&v["errors"], &v["private_errors"], &v["first_errors"]), (&json!(1), &json!(1), &json!([])), "{v}");
     }
 
     #[test]

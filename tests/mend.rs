@@ -146,6 +146,18 @@ fn the_text_has_three_parts_in_each_language() {
         assert_eq!(t.lines().filter(|l| l.starts_with("- ")).count(), plan["fixes"].as_array().unwrap().len() + 1, "{lang}: {t}");
         assert!(mend::fix_text(&plan, Some(lang)).contains(plan["plan"].as_str().unwrap()));
     }
+    // several items with one sentence say which one each is about, and what to do
+    let room = |r: &str| json!({"check": format!("room {r}"), "code": "room_unknown", "status": "error", "detail": "not in [[permissions.rooms]]"});
+    let v = json!({"items": [room("HR"), room("Design")]});
+    for (lang, next, ask) in
+        [("en", "Ask your agent to give this room", "show this text to your agent"), ("ko", "`seogo.toml`", "\u{c5d0}\u{c774}\u{c804}\u{d2b8}")]
+    {
+        let t = mend::text(&v, &json!({}), Some(lang));
+        assert!(t.contains("(`HR`)\n  ") && t.contains("(`Design`)\n  ") && t.matches(next).count() == 2, "{t}");
+        // one that has no next step is for the agent
+        let one = json!({"items": [{"check": "persona", "code": "persona", "status": "warn", "detail": "x"}]});
+        assert!(!t.contains("Where no next step") && mend::text(&one, &json!({}), Some(lang)).contains(ask), "{lang}");
+    }
     // a code that has no sentence yet: the English text of the item
     let v = json!({"items": [{"check": "a new one", "code": "a_new_one", "status": "warn", "detail": "Look at it."}]});
     assert!(mend::text(&v, &json!({}), Some("ko")).contains("- `a new one`: `Look at it.`"));
@@ -197,9 +209,18 @@ fn the_summary_asks_the_server_for_the_check() {
     let v = summary();
     assert_eq!(v["check"], json!({"state": "none", "why": "no_server"}), "{v}");
     let has = |v: &Value, code: &str| v["attention"].as_array().unwrap().iter().any(|a| a["code"] == code);
-    assert!(has(&v, "pending_memory") && has(&v, "server_token") && v["fixable"] == 3, "{v}");
+    // as many as `seogo doctor --fix` shows
+    let same = |v: &Value| assert_eq!(v["fixable"], codes(&mend::plan(&fx.ws).unwrap()).len(), "{v}");
+    assert!(has(&v, "pending_memory") && has(&v, "server_token") && v["fixable"] == 4, "{v}");
+    same(&v);
+    remember(&fx, "Likes tea.");
+    long_ago(&fx);
+    let v = summary();
+    assert!(has(&v, "not_committed") && v["fixable"] == 5, "{v}");
+    same(&v);
     let (server, _) = running::serve(&fx);
     let v = summary();
+    same(&v);
     assert!(v["check"]["state"] == "now" && v["check"]["errors"] == 0 && fx.root().join(".seogo/local/check-last.json").is_file(), "{v}");
     fx.write("people.jsonl", &(fx.read("people.jsonl") + "{\"half\": \n"));
     let v = summary();
@@ -207,4 +228,8 @@ fn the_summary_asks_the_server_for_the_check() {
     let (_, text, _) = running::run(&fx, &["summary", "--lang", "en"], "");
     assert!(text.as_str().unwrap().contains("The check of the folder found errors: 1."), "{text}");
     drop(server);
+    // this seogo is too old for the folder: --fix does nothing, and nothing is promised
+    fx.write(".seogo/setup.toml", "schema_version = 1\nmin_seogo = \"99.0.0\"\nrooms = [\"HR\"]\n[server]\nautostart = true\n");
+    assert_eq!(summary()["fixable"], 0);
+    assert!(codes(&mend::plan(&fx.ws).unwrap()).is_empty());
 }

@@ -113,12 +113,17 @@ what is not known.
 | `not_pushed` | commits that are only on this PC. A job that only commits has this every day: use `seogo sync --push --yes` |
 | `no_upstream` | the repository has a remote, but the branch is not connected to it, so nothing is pushed |
 | `detached` | no branch is checked out, so nothing can be committed or pushed |
+| `check_errors`, `check_warnings` | what the check of the workspace found, with the first of them (`first`) |
+| `server_token`, `room_token`, `pending_memory`, `autostart`, `server_off` | what `seogo doctor --fix` can put right on this PC |
 
 Then come the writes of each room, new and changed pages, memory entries, answered writes that are saved soon, commits, what is not committed and not pushed **now**
 (also with `--date`), and writes that failed or took 10 seconds or longer. It also says what a check of the workspace finds now (`check`): the running server
-is asked for it. Without a server the last result it kept is shown, with its time. `fixable` counts what
+is asked for it. When it does not answer within a few seconds, the last result it kept is shown, with its time. Without a server there is no check (`why`: `no_server`),
+nor with one of another version or token (`refused`). `fixable` counts what
 [`seogo doctor --fix`](../config.md#seogo-doctor-in-plain-words-and-what-it-can-fix) can put right.
 
+- **It names nothing private.** What the check says about [private memory](../config.md#private-memory) is only counted (`private` beside `first`); `seogo check` on that PC shows
+  it. Any other text that names a private owner or a file of theirs, such as the error of a sync, is `(private)`. The same holds for `.seogo/local/check-last.json`.
 - `--format json` gives the same as codes and numbers. Each entry of `attention` has a `code` and a `count`. Later versions may add codes and
   fields: pass over those you do not know. The exit code is 0 whenever there is a summary; look at `attention` and `unknown` for problems.
 - What cannot be read is under "Not known" (`unknown`, see the table below). A value named there is `null`, or has only a part of what there is.

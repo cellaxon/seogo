@@ -837,6 +837,8 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     // per-PC state must never be committed
     let git = |args: &[&str]| crate::git::git_output(&ws.root, args, &[], None, CHECK_GIT_TIMEOUT);
     let in_git = crate::calllog::phase("check.git_rev_parse", || git(&["rev-parse", "--git-dir"])).is_ok_and(|o| o.code == Some(0));
+    // those that seogo may write: nobody else is changing them
+    let mut git_files = Vec::new();
     if in_git {
         match crate::calllog::phase("check.git_check_ignore", || git(&["check-ignore", "-q", "--no-index", ".seogo/local/probe"])) {
             Ok(o) if o.code == Some(0) => {}
@@ -846,18 +848,27 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             Ok(o) => warnings.push(format!("could not ask git whether .seogo/local/ is ignored: {}", String::from_utf8_lossy(&o.stderr).trim())),
             Err(e) => warnings.push(format!("could not ask git whether .seogo/local/ is ignored: {e}")),
         }
-        match crate::calllog::phase("check.git_blocks", || crate::setup::ensure_blocks(ws, true)) {
-            Ok(ch) if !ch.is_empty() => warnings.push(format!(
-                "the seogo block in {} is missing or out of date (append-only logs need merge=union to sync without conflicts); `seogo sync` or `seogo setup --apply` updates it",
-                ch.join(", ")
-            )),
-            Ok(_) => {}
+        match crate::calllog::phase("check.git_blocks", || crate::sync::blocks_to_write(ws)) {
+            Ok((ours, theirs)) => {
+                let all: Vec<&str> = [".gitignore", ".gitattributes"].into_iter().filter(|f| ours.iter().chain(&theirs).any(|x| x == f)).collect();
+                if !all.is_empty() {
+                    warnings.push(format!(
+                        "the seogo block in {} is missing or out of date (append-only logs need merge=union to sync without conflicts); `seogo sync` or `seogo setup --apply` updates it",
+                        all.join(", ")
+                    ));
+                }
+                git_files = ours;
+            }
             Err(e) => errors.push(e),
         }
         errors.extend(crate::ingit::gone(ws, &s.cfg, false));
         warnings.extend(crate::calllog::phase("check.git_resources", || crate::ingit::problems(&s, ws)));
     }
+    // what is said about private memory; a report that others read has only their number
+    let mut private: std::collections::HashSet<String> = Default::default();
+    let mut names = crate::private::Names::of(&ws.root, &s.cfg);
     let (wrong, open) = crate::calllog::phase("check.private", || crate::private::problems(&s, ws));
+    private.extend(wrong.iter().chain(&open).cloned());
     errors.extend(wrong);
     warnings.extend(open);
     if !s.cfg.hooks.on_change.is_empty() || !s.cfg.hooks.on_commit.is_empty() || !s.cfg.hooks.on_conflict.is_empty() {
@@ -872,10 +883,15 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
     let mut conflicts = Vec::new();
     if let Ok(Some(svc)) = ws.memory() {
         for p in crate::calllog::phase("check.memory", || svc.backend.problems()) {
-            errors.push(format!("memory: {p}"));
+            let e = format!("memory: {p}");
+            // (whose entry it is may not be readable)
+            private.extend(names.is_some().then(|| e.clone()));
+            errors.push(e);
         }
         conflicts = svc.backend.export_status().map(|s| s.conflicts).unwrap_or_default();
-        warnings.extend(conflicts.iter().map(crate::memory::export::Conflict::describe));
+        let told: Vec<String> = conflicts.iter().map(crate::memory::export::Conflict::describe).collect();
+        private.extend(names.iter().flat_map(|_| told.iter().cloned()));
+        warnings.extend(told);
     }
     for (d, status) in crate::calllog::phase("check.journals", || crate::txn::leftover_status(&ws.root, &crate::write::protected_paths(ws, &s.cfg))) {
         use crate::txn::Leftover;
@@ -890,7 +906,19 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
             ),
         });
     }
+    if let (Some(names), Some(m)) = (&mut names, &s.cfg.memory) {
+        let owners = crate::private::owners(&s.cfg);
+        g.of_type(&m.node_type).filter(|(_, n)| crate::private::is_owner(&owners, &n.get_str("owner"))).for_each(|(_, n)| names.add(&n.id));
+    }
+    // a check that is new and forgets to say so is found by the names
+    let about = |all: &[String]| -> Vec<usize> {
+        let is = |t: &String| private.contains(t) || names.as_ref().is_some_and(|n| n.in_text(t));
+        all.iter().enumerate().filter(|(_, t)| is(t)).map(|(i, _)| i).collect()
+    };
+    let about = json!({"errors": about(&errors), "warnings": about(&warnings)});
     let mut out = json!({"ok": errors.is_empty(), "errors": errors, "warnings": warnings, "duplicate_ids": g.duplicates, "wiki_lint_findings": wiki_total, "nodes": g.nodes.len(), "edges": g.edges.len(), "load_ms": s.load_ms as u64, "local_config": crate::util::display_path(&local)});
+    out["private"] = about;
+    out["git_files"] = json!(git_files);
     if let Some(sync) = ws.memory_sync_status() {
         out["memory_sync"] = sync;
     }
