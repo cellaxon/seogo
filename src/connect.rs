@@ -397,9 +397,24 @@ pub struct Plan {
     steps: Vec<Step>,
     /// These steps are all that `seogo setup` does this time: whoever agreed to a chat agreed to nothing else.
     pub alone: bool,
+    /// The number of the room that was asked for, by whatever name.
+    room: Option<String>,
+}
+
+/// How a command names a room: by its number. A name may begin with `-` or hold what
+/// a shell reads as something else.
+fn for_command(id: &str, name: &str) -> String {
+    let plain = !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if plain { id } else { name }.to_string()
 }
 
 impl Plan {
+    /// The options of the command that carries this out.
+    pub fn options(&self, ask: &Ask) -> String {
+        let named = ask.open_chat.as_ref().map(|name| self.room.as_ref().map_or_else(|| name.clone(), |id| for_command(id, name)));
+        Ask { open_chat: named, ..ask.clone() }.options()
+    }
+
     fn say(&mut self, step: impl Into<String>, status: &str, detail: impl Into<String>) {
         self.steps.push(Step { shown: json!({"step": step.into(), "status": status, "detail": detail.into()}), act: None, edited: false, of: None });
     }
@@ -432,6 +447,8 @@ impl Plan {
         let mut failed = BTreeSet::new();
         let mut kept = true;
         let mut opens = true;
+        // held until the last of them is open
+        let mut chatting = None;
         for s in &self.steps {
             let mut v = s.shown.clone();
             if let Some(act) = s.act.as_ref().filter(|_| apply) {
@@ -441,7 +458,7 @@ impl Plan {
                     Act::Open(_) if !opens => {
                         ("skipped", "not tried, as the one before was not opened. The same command again goes on, and leaves out what is open".into())
                     }
-                    _ => match carry_out(ws, cfg, host, act, &failed) {
+                    _ => match carry_out(ws, cfg, host, act, &failed, &mut chatting) {
                         Ok(d) => ("done", d),
                         Err(e) => {
                             kept &= !matches!(act, Act::Record(_));
@@ -470,7 +487,7 @@ fn of(c: &Connection) -> Of {
 }
 
 /// `failed`: the connections of which a step was not done.
-fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTreeSet<Of>) -> Result<String, String> {
+fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTreeSet<Of>, chatting: &mut Option<Chatting>) -> Result<String, String> {
     match act {
         Act::Record(r) => write_record(&ws.root, r),
         Act::Forget(done) => {
@@ -489,6 +506,10 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             Ok("done (address not shown)".into())
         }
         Act::Open(o) => {
+            if chatting.is_none() {
+                *chatting = Some(Chatting::begin(&ws.root)?);
+            }
+            let chatting = chatting.as_ref().ok_or("no lock")?;
             // others may have been opened before this one, and that takes time
             let a = adapters().into_iter().find(|a| a.client == o.c.client).ok_or("no adapter")?;
             match look(cfg, &ws.snapshot()?.graph, &chats(host, &a, &o.c)?, &o.room, &o.title) {
@@ -496,7 +517,22 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
                 Found::Near(t) => return Err(format!("a chat {t:?} is open by now; if it is meant for this room, give it the title {:?}", o.title)),
                 Found::None => {}
             }
+            let key = format!("{} {} {}", o.c.client, o.c.target, o.room);
+            match chatting.lately(&key) {
+                Some((ago, true)) => return Ok(format!("opened {ago} s ago; the list of {} does not show it yet, so it is not opened again", a.title)),
+                Some((ago, false)) => {
+                    return Err(format!(
+                        "this was tried {ago} s ago and may have opened a chat that the list of {} does not show yet; run the same command again in {} s",
+                        a.title,
+                        TRIED - ago
+                    ));
+                }
+                None => {}
+            }
+            // noted before: whoever is stopped here may have opened it
+            chatting.note(&key, false)?;
             host.run(&o.cmd, TIMEOUT)?;
+            chatting.note(&key, true)?;
             Ok("opened".into())
         }
         Act::Job(s) => carry_out_job(ws, host, s),
@@ -545,6 +581,12 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
     {
         out.alone = true;
         open_asked(&mut out, ws, cfg, host, a, c, ask)?;
+        if out.steps.iter().any(|s| matches!(s.act, Some(Act::Open(_))))
+            && let Some(why) = not_ready(ws, cfg, host, a, c)
+        {
+            out.say("before the chats", "manual", why);
+            out.steps.rotate_right(1);
+        }
         return Ok(out);
     }
     let Some(wish) = wish else {
@@ -1357,6 +1399,73 @@ fn tools(cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Result<Regis
 
 // ------------------------------------------------------------------ chats
 
+/// Chats of this folder are opened (or changed) by one seogo at a time: held from
+/// the look at what is open to the last one. It also knows what was opened a moment
+/// ago, because the list of the client may show a new chat late.
+pub(crate) struct Chatting {
+    _lock: crate::txn::Locked,
+    noted: PathBuf,
+}
+
+/// How long a chat that was opened, and one that may have been, is not opened again (seconds).
+const OPENED: i64 = 120;
+const TRIED: i64 = 30;
+
+impl Chatting {
+    pub(crate) fn begin(root: &Path) -> Result<Chatting, String> {
+        let dir = crate::txn::local_folder(root, &[], true)?;
+        let lock = crate::txn::lock_file(&dir.join("chats.lock"), Duration::ZERO).map_err(|e| {
+            if e.contains("timed out") {
+                "another seogo is opening chats of this folder now; when it is done, run the same command again: it leaves out what is open".into()
+            } else {
+                e
+            }
+        })?;
+        Ok(Chatting { _lock: lock, noted: dir.join("chats-opened.json") })
+    }
+
+    /// {chat: {at, ok}}. Without the file, or with a broken one, the list of the client is all there is.
+    fn all(&self) -> serde_json::Map<String, Value> {
+        let mut all: serde_json::Map<String, Value> = std::fs::read(&self.noted).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        all.retain(|_, v| ago(v).is_some_and(|s| s < if v["ok"] == true { OPENED } else { TRIED }));
+        all
+    }
+
+    /// How many seconds ago it was opened, and whether that is known to have worked.
+    fn lately(&self, chat: &str) -> Option<(i64, bool)> {
+        let all = self.all();
+        let v = all.get(chat)?;
+        Some((ago(v)?, v["ok"] == true))
+    }
+
+    fn note(&self, chat: &str, ok: bool) -> Result<(), String> {
+        let mut all = self.all();
+        all.insert(chat.into(), json!({"at": util::now_rfc3339(), "ok": ok}));
+        util::replace_file(&self.noted, Value::Object(all).to_string().as_bytes())
+    }
+}
+
+fn ago(v: &Value) -> Option<i64> {
+    let s = util::now_secs() - v["at"].as_str().and_then(util::rfc3339_secs)?;
+    // (a clock that was set back says nothing)
+    (s >= 0).then_some(s)
+}
+
+/// Why the agent of a new chat could not prepare its room now. Nothing when that cannot be told.
+fn not_ready(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Option<String> {
+    use crate::setup::ServerIs;
+    let why = match tools(cfg, host, a, c).ok()? {
+        Registered::No => format!("{} {} does not have the tools of this folder", a.title, c.target),
+        Registered::Other => format!("the tools of {} {} have another address than this server", a.title, c.target),
+        Registered::Yes => match crate::setup::server_is(ws).ok()? {
+            ServerIs::On => return None,
+            ServerIs::Reading => return Some("the server of this folder is starting and does not answer yet; wait until `seogo status` says that it does, or the agent of a new chat cannot prepare its room".into()),
+            ServerIs::Off => "the server of this folder does not run".to_string(),
+        },
+    };
+    Some(format!("first run `seogo setup --apply`: {why}, so the agent of a new chat could not prepare its room"))
+}
+
 struct Chat {
     title: String,
     main: bool,
@@ -1449,6 +1558,7 @@ fn open_asked(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
 /// Open a chat for a room, unless there is one. The title comes from the room.
 fn open_chat(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, room: &str) -> Result<(), String> {
     let Home::Room(id) = home_room(ws, cfg, Some(room))? else { return Err(format!("no open room {room:?}")) };
+    out.room = Some(id.clone());
     let s = ws.snapshot()?;
     let rooms = persona::rooms(cfg, &s.graph);
     let title = rooms.iter().find(|r| r["id"] == id.as_str()).map(|r| util::value_str(&r["label"])).unwrap_or_default();
@@ -1556,9 +1666,9 @@ pub fn chat_for(ws: &Workspace, id: &str) -> Option<String> {
     opening(&mut plan, &a, c, id, &title);
     let code = crate::setup::plan_code(&ws.root, plan.steps.iter().map(|s| &s.shown))?;
     let connect = (connections.len() > 1).then(|| format!("{}={}", c.client, c.target));
-    let options = Ask { connect, open_chat: Some(title), ..Ask::default() }.options();
+    let options = Ask { connect, open_chat: Some(for_command(id, &title)), ..Ask::default() }.options();
     Some(format!(
-        "`seogo setup --apply{options} --plan {code}` opens the chat of this room in {}, where its agent answers once. Run it when the people of the room are in it and the user has agreed to the chat too, else ask first; where you cannot run commands, show it to the user",
+        "`seogo setup --apply{options} --plan {code}` opens the chat of this room ({title}) in {}, where its agent answers once. Run it when the people of the room are in it and the user has agreed to the chat too, else ask first; where you cannot run commands, show it to the user",
         a.title
     ))
 }

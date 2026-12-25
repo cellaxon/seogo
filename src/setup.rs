@@ -2415,7 +2415,7 @@ fn answer(ws: &Workspace, actions: Vec<Value>, apply: bool, recheck: bool, conn:
     let code = if apply { None } else { plan_code(&ws.root, actions.iter()) };
     let mut out = json!({"ok": !failed, "applied": apply, "actions": actions});
     if let Some(code) = code {
-        let again = format!("{}{}", if recheck { " --recheck" } else { "" }, conn.map(|c| c.ask.options()).unwrap_or_default());
+        let again = format!("{}{}", if recheck { " --recheck" } else { "" }, conn.map(|c| c.plan.options(c.ask)).unwrap_or_default());
         out["plan"] = json!(code);
         out["next"] = json!(format!(
             "nothing has run yet; show the actions marked \"would\" to the person who owns this PC, and only after they agreed run `seogo setup --apply{again} --plan {code}`"
