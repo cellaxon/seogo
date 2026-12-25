@@ -1111,6 +1111,14 @@ pub mod fault {
     pub(crate) fn number(name: &str) -> Option<u64> {
         std::env::var(name).ok()?.parse().ok()
     }
+    /// Whether this is asked more often than the number in the variable `name` says.
+    pub(crate) fn after(name: &'static str) -> bool {
+        static ASKED: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+        let Some(n) = number(name) else { return false };
+        let mut v = ASKED.lock().unwrap();
+        v.push(name);
+        v.iter().filter(|a| **a == name).count() as u64 > n
+    }
     pub(crate) fn dies_at(point: &str) -> bool {
         DIES.lock().unwrap().as_deref() == Some(point)
     }

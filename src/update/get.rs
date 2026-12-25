@@ -302,6 +302,10 @@ fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T>
 /// Put the files of `p` into the install folder. The old ones go aside: one that
 /// runs cannot be overwritten on Windows. On an error the folder has what it had.
 pub fn place(p: &Program, bin: &Path) -> Result<(), String> {
+    #[cfg(feature = "fault-injection")]
+    if txn::fault::after("SEOGO_TEST_UPDATE_PLACES") {
+        return Err("the test lets no more programs be placed".into());
+    }
     // the program last: with it the version of the folder changes
     for name in EXES.iter().rev().filter(|n| p.files.contains_key(**n)) {
         let target = bin.join(name);
@@ -317,10 +321,14 @@ pub fn place(p: &Program, bin: &Path) -> Result<(), String> {
         }
         let new = bin.join(format!("{name}.new"));
         let fail = |e: std::io::Error| format!("{}: {e}", util::display_path(&target));
-        std::fs::copy(p.dir.join(name), &new).map_err(fail)?;
-        txn::sync_file(&new)?;
-        if hash(&new).as_ref() != Some(&p.files[*name]) {
-            return Err(format!("{} is not what was copied", util::display_path(&new)));
+        let copied = std::fs::copy(p.dir.join(name), &new).map_err(fail).and_then(|_| txn::sync_file(&new)).and_then(|()| {
+            let same = hash(&new).as_ref() == Some(&p.files[*name]);
+            same.then_some(()).ok_or_else(|| format!("{} is not what was copied", util::display_path(&new)))
+        });
+        if let Err(e) = copied {
+            // on a full disk half a program would take the room that is left
+            let _ = std::fs::remove_file(&new);
+            return Err(e);
         }
         let aside = bin.join(format!("{name}.old-{}", &util::random_hex()[..8]));
         txn::fault::run("update:before-replace");
@@ -437,6 +445,7 @@ mod tests {
         };
         assert!(place(&p("other"), &bin).is_err());
         assert_eq!(std::fs::read_to_string(bin.join(EXES[0])).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 1, "nothing of the copy is left");
         let good = p(&txn::sha256(b"new"));
         place(&good, &bin).unwrap();
         assert!(good.is_in(&bin));
