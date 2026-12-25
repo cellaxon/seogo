@@ -857,7 +857,7 @@ fn killed_child() {
     s.accept(1, write("2", vec![put("a.md", Some("two\n"), "three\n"), line("2")])).unwrap();
     println!("answered 2");
     if point == "answered" {
-        std::process::abort();
+        seogo::txn::fault::end_now();
     }
     if point == "txn_restore" {
         // the commit is not on disk, so the files are put back; the kill is in between

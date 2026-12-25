@@ -1073,6 +1073,18 @@ pub mod fault {
     pub fn die_at(point: &str) {
         *DIES.lock().unwrap() = Some(point.into());
     }
+    /// End this process as a kill does. On Windows `abort` is no such end: the
+    /// error reporting of the system may hold the process, with its locks, for as
+    /// long as it looks at it.
+    pub fn end_now() -> ! {
+        #[cfg(windows)]
+        // SAFETY: plain Win32 calls with a pseudo handle
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            TerminateProcess(GetCurrentProcess(), 3);
+        }
+        std::process::abort()
+    }
     /// [`die_at`] for a seogo program: `SEOGO_TEST_DIE` is `<step>@<milliseconds>`;
     /// it dies at the first such step after that time.
     pub fn die_as_told() {
@@ -1136,7 +1148,7 @@ pub mod fault {
     }
     pub(crate) fn run(point: &str) {
         if dies_at(point) {
-            std::process::abort();
+            end_now();
         }
         let hook = HOOKS.with(|h| {
             let mut v = h.borrow_mut();
