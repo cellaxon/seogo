@@ -115,7 +115,9 @@ what is not known.
 | `detached` | no branch is checked out, so nothing can be committed or pushed |
 
 Then come the writes of each room, new and changed pages, memory entries, answered writes that are saved soon, commits, what is not committed and not pushed **now**
-(also with `--date`), and writes that failed or took 10 seconds or longer.
+(also with `--date`), and writes that failed or took 10 seconds or longer. It also says what a check of the workspace finds now (`check`): the running server
+is asked for it. Without a server the last result it kept is shown, with its time. `fixable` counts what
+[`seogo doctor --fix`](../config.md#seogo-doctor-in-plain-words-and-what-it-can-fix) can put right.
 
 - `--format json` gives the same as codes and numbers. Each entry of `attention` has a `code` and a `count`. Later versions may add codes and
   fields: pass over those you do not know. The exit code is 0 whenever there is a summary; look at `attention` and `unknown` for problems.

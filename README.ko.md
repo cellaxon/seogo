@@ -128,6 +128,9 @@ seogo 규칙(룸 준비, 도구와 쓰기 권한, 승인, 서버 장애, 기억)
 아무도 고치지 않은 절만 갱신합니다. `seogo doctor`는 바뀐 도구 이름을 알려 줍니다.
 [docs/agents-md.md](docs/agents-md.md)를 보세요.
 
+**다 괜찮은지 보기** — `seogo doctor --format text`가 쉬운 말로 알려 줍니다. `seogo doctor --fix`는
+seogo가 고칠 수 있는 것을 보여 주고, 물어본 뒤 고칩니다([자세히](docs/config.md#seogo-doctor-in-plain-words-and-what-it-can-fix)).
+
 **7. 에이전트의 도움 받기** — 연결한 에이전트에게 워크스페이스 세팅을 도와 달라고
 하세요. `workspace_guide` 도구(또는 `seogo guide`)가 무엇이 빠졌는지, 인물과 방을 함께
 어떻게 추가하는지 알려 줍니다. 한 번에 하나씩 묻고, 바꾸기 전에 먼저 확인받습니다.

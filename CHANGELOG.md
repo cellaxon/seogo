@@ -14,6 +14,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
 - When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
   says so, and the next one puts it right.
+- `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
+- An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
 - The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
 
 ### Changed
@@ -24,6 +26,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **`seogo doctor` in plain words, and `seogo doctor --fix`.** `--format text` says in sentences what is wrong, in English or Korean. `--fix` shows what seogo can put
+  right by itself, asks, and does it: commit what has waited for a day, its lines in the git files, missing tokens, waiting memory, the start at login. It deletes nothing and
+  does not push. For agents: `--fix --plan <code>` after a yes. `seogo summary` says what a check finds and how much can be fixed.
+  [config.md](docs/config.md#seogo-doctor-in-plain-words-and-what-it-can-fix).
 - **Private memory: what stays on this PC.** The memories of an owner with `memory = "private"` in `seogo.toml` never go into a commit, a commit message, a push, a
   normal export or the committed copy of a database. Two ignore rules keep them out of `git add -A` and of an older seogo too. Lists, searches, bundles, `workspace_undo`
   and `seogo memory review` leave the texts out unless the call names the owner. `memory_forget` with `purge=true` deletes one for good after a confirmation, with

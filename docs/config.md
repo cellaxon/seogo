@@ -1243,6 +1243,25 @@ ignored yet; `seogo doctor` reports excluded files that are committed.
 |---|---|---|---|
 | `enabled` | bool | `false` | `seogo mirror` and `seogo sync` copy excluded files to and from the per-PC mirror folder (local config `[mirror] path`). Never deletes or overwrites. [Private memory](#private-memory) is not copied unless `seogo mirror --private yes` allows it on this PC. Files with the same size and time (up to 2 seconds apart), and those that were the same when they were last compared, are not read again; `seogo mirror --compare` reads all of them. Two that differ are named (`differ`) in every run until one of them changes. A file that is open elsewhere or changes while it is copied is left for the next run (`left`, `left_count`, `error`), and the others go on; `seogo sync` then ends with exit code 1, and `seogo doctor` and `seogo summary` say so. |
 
+### `seogo doctor` in plain words, and what it can fix
+
+`seogo doctor` answers with JSON. `--format text` says the same in sentences, in the language of `--lang` or `SEOGO_LANG`: what can be fixed, what a person should
+look at, and how much is good. An item has a `code` that stays the same when its text changes.
+
+`seogo doctor --fix` shows what it can do, asks, and does it. It never deletes, never pushes, and runs none of the commands in `setup.toml`. Doing it again changes
+nothing. In this order:
+
+| `code` | what it does |
+|---|---|
+| `uncommitted` | `seogo commit`, when something seogo changed has waited for a day or longer |
+| `git_files` | brings seogo's lines in `.gitignore` and `.gitattributes` up to date, and commits that |
+| `server_token`, `room_token` | makes a token that is missing on this PC; its value is not shown |
+| `pending_memory` | saves memory entries that wait on this PC |
+| `autostart` | the start of the server at login, as `seogo setup --apply` does; the commands are shown |
+
+For an agent: without a terminal `--fix` only shows, with a code. After the person agreed, `seogo doctor --fix --plan <code>` does exactly that; when something
+changed since, it does nothing and shows the new list.
+
 ---
 
 ## Local config
