@@ -1015,3 +1015,25 @@ fn a_person_is_asked() {
         pc.all_on(version, &["first"]);
     }
 }
+
+/// The work began, and its number could not be written: nobody says that nothing was
+/// changed, and the work comes to its end.
+#[test]
+fn an_update_that_cannot_be_followed_is_not_said_to_have_failed() {
+    let pc = Pc::new(&["first"]);
+    let mut c = pc.install(&new(), &["--yes"]);
+    c.env("SEOGO_TEST_UPDATE_NO_NUMBER", "1");
+    let (code, v, e) = pc.run(c);
+    assert!(code != 0 && e.contains("has begun and goes on") && !e.contains("nothing was changed"), "{v} {e}");
+    // called again it shows the work that runs, or that there is nothing to do
+    let until = Instant::now() + Duration::from_secs(100);
+    loop {
+        let (code, v, e) = pc.run(pc.install(&new(), &["--yes"]));
+        if code == 0 {
+            break;
+        }
+        assert!(Instant::now() < until, "{v} {e}");
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    pc.all_on(NEW, &["first"]);
+}

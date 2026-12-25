@@ -666,6 +666,12 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
             util::display_path(&p.worker.exe())
         ));
     };
+    if s.code() == Some(apart::UNSEEN) {
+        return Err(format!(
+            "the update has begun and goes on, but how far it is cannot be shown: {} could not be written (is the disk full?). This shows it, or goes on with it: {again}",
+            util::display_path(&log)
+        ));
+    }
     if !s.success() {
         return Err(format!("{} could not be started for the work, so nothing was changed", util::display_path(&p.worker.exe())));
     }
