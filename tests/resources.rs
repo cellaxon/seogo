@@ -800,6 +800,7 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
 
     // only the registry is read for that: a folder that does not load is no matter,
     // and a registry that cannot be read does not pass for one without files
+    let broken = ["people/0001-ada/PROFILE.md", REGISTRY].map(|f| (f, fx.read(f)));
     std::fs::write(fx.root().join("people/0001-ada/PROFILE.md"), b"\xff\xfe").unwrap();
     let other = seogo::store::Workspace::open(fx.root(), None).unwrap();
     assert!(other.snapshot().is_err());
@@ -810,6 +811,7 @@ fn a_commit_leaves_out_what_stays_out_of_git() {
     let v = seogo::summary::collect(&other, period).unwrap();
     assert!(unknown(&v), "{v}");
     assert!(write::commit(&other, true).is_err());
+    broken.iter().for_each(|(f, text)| fx.write(f, text));
 
     // the rule is written, but git does not have it: no second one is wanted
     for rule in ["path = \"people/0001-ada/extra/**\"", "kind = \"extra\""] {
