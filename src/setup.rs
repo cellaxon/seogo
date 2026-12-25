@@ -1491,7 +1491,10 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     }
     items.push(call_log_item(crate::calllog::default_dir().as_deref()));
     items.extend(server_items(&cfg));
-    if let Some((status, detail)) = crate::service::doctor_item(&ws.root) {
+    // (beside a server that runs, a second one that ended is no news)
+    if matches!(crate::server::running(ws), crate::server::Running::No)
+        && let Some((status, detail)) = crate::service::doctor_item(&ws.root)
+    {
         items.push(item("server start", status, detail));
     }
     // a journal left by an interrupted write or a failed rollback: only one

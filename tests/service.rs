@@ -300,3 +300,20 @@ fn the_server_of_another_folder_is_not_ones_own() {
     let v = seogo::setup::setup(&wb, false).unwrap();
     assert!(v["ok"] == false && v["actions"].as_array().unwrap().iter().any(|a| a["step"] == "server port"), "{v}");
 }
+
+/// A server beside an older one that runs (it says nothing about its start) ends at
+/// once, and `doctor` does not call that a failed start while the first one runs.
+#[test]
+fn a_second_server_beside_an_old_one_is_no_failed_start() {
+    let fx = common::fixture();
+    let state = common::isolate_state().join("state");
+    let file = |ext: &str| state.join(format!("{}.{ext}", seogo::server::instance_key(fx.root())));
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(file("json"), "{\"port\": 1}").unwrap();
+    let old = seogo::txn::lock_file(&file("lock"), Duration::from_secs(5)).unwrap();
+    assert!(!serve(&fx, free_port()).0.wait().unwrap().success());
+    assert_eq!(doctor(&fx), None);
+    drop(old);
+    let (status, why) = doctor(&fx).unwrap();
+    assert!(status == "warn" && why.contains("already running"), "{why}");
+}
