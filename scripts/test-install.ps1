@@ -65,6 +65,17 @@ if ((Get-Sum) -ne $good) { throw "the command of the plan does not install: $lin
 Add-Content -Path $exe -Value "x"
 & ./install.ps1 -BaseUrl $pkg -InstallDir $dest -NoPath -ProgramOnly
 if ((Get-Sum) -ne $good) { throw "-ProgramOnly does not install" }
+# an older one than the installed: refused, unless that is asked for
+Remove-Item -LiteralPath $exe
+Set-Content -Path (Join-Path $pkg "newer.rs") -Value 'fn main() { println!("seogo 99.0.0") }'
+& rustc (Join-Path $pkg "newer.rs") -o $exe
+if ($LASTEXITCODE -ne 0) { throw "no program that stands for a newer seogo" }
+$why = ""
+try { & ./install.ps1 -BaseUrl $pkg -InstallDir $dest -NoPath -ProgramOnly } catch { $why = "$_" }
+if ($why -notmatch "99.0.0 is installed.*-Older") { throw "an older version was not refused: $why" }
+if ((& $exe --version) -ne "seogo 99.0.0") { throw "the newer one is gone" }
+& ./install.ps1 -BaseUrl $pkg -InstallDir $dest -NoPath -ProgramOnly -Older
+if ((Get-Sum) -ne $good) { throw "-Older does not install" }
 Add-Content -Path (Join-Path $pkg "seogo-$t.zip") -Value "x"
 $failed = $false
 try { & ./install.ps1 -BaseUrl $pkg -InstallDir (Join-Path $dest "bad") -NoPath } catch { $failed = $true }

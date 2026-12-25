@@ -30,6 +30,17 @@ eval "$line"
 printf 'x' >> "$dest/seogo"
 sh install.sh --base "$pkg" --dir "$dest" --program-only
 [ "$(cksum < "$dest/seogo")" != "$was" ] || { echo "--program-only does not install"; exit 1; }
+# an older one than the installed: refused, unless that is asked for
+cat > "$dest/seogo" <<'END'
+#!/bin/sh
+echo "seogo 99.0.0"
+END
+chmod +x "$dest/seogo"
+if said="$(sh install.sh --base "$pkg" --dir "$dest" --program-only 2>&1)"; then echo "an older version was installed: $said"; exit 1; fi
+case "$said" in *"99.0.0 is installed"*--older*) ;; *) echo "it does not say why: $said"; exit 1 ;; esac
+[ "$("$dest/seogo" --version)" = "seogo 99.0.0" ] || { echo "the newer one is gone"; exit 1; }
+sh install.sh --base "$pkg" --dir "$dest" --program-only --older
+[ "$("$dest/seogo" --version)" != "seogo 99.0.0" ] || { echo "--older does not install"; exit 1; }
 # tamper: the installer must refuse
 printf 'x' >> "$pkg/seogo-$t.tar.gz"
 if sh install.sh --base "$pkg" --dir "$dest/bad" 2>/dev/null; then echo "bad checksum accepted"; exit 1; fi

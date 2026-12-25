@@ -1,7 +1,7 @@
 # seogo installer for Windows. No administrator rights needed.
 #
 #   irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
-#   .\install.ps1 [-Version v0.1.0] [-InstallDir DIR] [-BaseUrl URL_OR_DIR] [-NoPath] [-ProgramOnly]
+#   .\install.ps1 [-Version v0.1.0] [-InstallDir DIR] [-BaseUrl URL_OR_DIR] [-NoPath] [-ProgramOnly] [-Older]
 #
 # Downloads seogo-x86_64-pc-windows-msvc.zip and SHA256SUMS from GitHub Releases
 # (or from -BaseUrl, which may be a local folder), verifies the checksum and, when
@@ -14,12 +14,15 @@
 # it shows what it does, asks, and restarts the servers of this PC. Without a
 # terminal it installs nothing, prints the plan and the command that carries it out,
 # and this script ends with an error. -ProgramOnly replaces the files and nothing else.
+# An older version than the installed one is refused where the servers would not be
+# asked (-ProgramOnly, and versions before 0.5.0), unless -Older is given.
 param(
     [string]$Version = $(if ($env:SEOGO_VERSION) { $env:SEOGO_VERSION } else { "latest" }),
     [string]$InstallDir = $(if ($env:SEOGO_INSTALL_DIR) { $env:SEOGO_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Programs\seogo\bin" }),
     [string]$BaseUrl = $(if ($env:SEOGO_BASE_URL) { $env:SEOGO_BASE_URL } else { "https://github.com/cellaxon/seogo/releases" }),
     [switch]$NoPath,
-    [switch]$ProgramOnly
+    [switch]$ProgramOnly,
+    [switch]$Older
 )
 $ErrorActionPreference = "Stop"
 $arch = $env:PROCESSOR_ARCHITECTURE
@@ -83,6 +86,19 @@ try {
         if ($LASTEXITCODE -eq 3) { throw "seogo: nothing was installed yet, see above" }
         if ($LASTEXITCODE -ne 0) { throw "seogo: the update did not succeed, see above" }
     } else {
+        # The version as text that sorts: a pre-release comes before its release.
+        function Get-Rank([string]$Exe) {
+            try { $said = [string](& $Exe --version) } catch { return $null }
+            if ($said -notmatch "^seogo (\d+)\.(\d+)\.(\d+)(-)?") { return $null }
+            "{0:D6}.{1:D6}.{2:D6}.{3}" -f [int]$Matches[1], [int]$Matches[2], [int]$Matches[3], $(if ($Matches[4]) { 0 } else { 1 })
+        }
+        $there = Join-Path $InstallDir "seogo.exe"
+        $has = if (Test-Path -LiteralPath $there) { Get-Rank $there }
+        if ($has -and -not $Older -and [string]::CompareOrdinal((Get-Rank $fresh), $has) -lt 0) {
+            throw ("$(& $there --version) is installed, and this is the older $(& $fresh --version): nothing was installed. The servers of this PC would get it " +
+                "at their next start, whether or not it can read their folders. To go back: & `"$there`" update --back, or see " +
+                "https://github.com/cellaxon/seogo/blob/main/docs/release-checklist.md#3-go-back. To install it all the same: -Older")
+        }
         New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
         # A running program cannot be overwritten, but it can be renamed: move it
         # aside first; old copies are removed on a later install. An old copy that
