@@ -409,6 +409,9 @@ Without `ids`, `for` and `pick` there are only basics.
   ordinary word ("Will you check this?"), also a piece of a label (`alias_split`: a team, a role) and a nickname; the card then
   says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members or all of
   them share is not looked at.
+- **A list of names at the start of a sentence** calls everyone in it: "Sora, Ben, Seorangi. What do you think?", "Hi Sora and Ben,". The sentence
+  has nothing before the mark but names, with commas, `and` or Korean particles and titles between them. "What do Sora and Ben think?" is no such list. When a person of the
+  workspace who is not in the room is in the list, the card says so: "Also called, but not in this room: ...".
 - In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
   mention what the message is about.
 - An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.

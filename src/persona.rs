@@ -499,6 +499,9 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         notes.push_str("\n- This room is closed. Tell the user.");
     }
     if let Some(c) = s.choice {
+        if !c.absent.is_empty() {
+            notes.push_str(&format!("\n- Also called, but not in this room: {}. Say so, and do not answer as them.", names(&c.absent)));
+        }
         if !c.maybe.is_empty() {
             notes.push_str(&format!("\n- Perhaps the message means: {}. If so, load their texts with ids.", names(&c.maybe)));
         }

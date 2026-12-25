@@ -1,0 +1,4 @@
+# <called> | <called, but not in the room> | <message>
+0025 0026 | 0090 | 소라, 미나, 벤. 새 가입 화면 어때?
+0025 | 0090 | 소라, 미나, 새 가입 화면 어때?
+0025 | 0090 | Sora, Mina, what do you think?

@@ -15,7 +15,7 @@ fn a_name_is_a_call_only_when_that_is_certain() {
     let ws = Workspace::open(dir.path(), None).unwrap();
     let s = ws.snapshot().unwrap();
     let all: Vec<usize> = s.graph.of_type("person").chain(s.graph.of_type("mate")).map(|(i, _)| i).collect();
-    assert_eq!(all.len(), 18);
+    assert_eq!(all.len(), 20);
     let ids = |list: &[usize]| {
         let mut v: Vec<&str> = list.iter().map(|i| s.graph.nodes[*i].id.as_str()).collect();
         v.sort();
@@ -27,6 +27,13 @@ fn a_name_is_a_call_only_when_that_is_certain() {
         let c = speaker::called(&s.cfg, &s.graph, &all, &f[2].replace("\\n", "\n"));
         if (ids(&c.sure).as_str(), ids(&c.maybe).as_str()) != (f[0], f[1]) {
             wrong.push(format!("{line}\n    got: {} | {}", ids(&c.sure), ids(&c.maybe)));
+        }
+    }
+    for line in include_str!("fixtures/speaker/absent.txt").lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = line.splitn(3, '|').map(str::trim).collect();
+        let c = speaker::called(&s.cfg, &s.graph, &all, f[2]);
+        if (ids(&c.sure).as_str(), ids(&c.absent).as_str()) != (f[0], f[1]) {
+            wrong.push(format!("{line}\n    got: {} | {}", ids(&c.sure), ids(&c.absent)));
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
@@ -93,6 +100,12 @@ fn the_message_names_the_speaker_and_the_room_comes_with_their_texts() {
     // named people win over the message
     let c = ask(&fx, &["0002"], &[], Some("Ada Lovelace, how are you?"), None).unwrap();
     assert_eq!((texts(&c.text), c.ids), ((false, true), None));
+    // a list with somebody of another room. One who has left is no name here
+    let c = ask(&fx, &[], &[], Some("Ada and Cy, look at this."), None).unwrap();
+    assert_eq!(c.ids.as_deref(), Some(&own(&["0001"])[..]));
+    let absent = card(&c.text).lines().find(|l| l.starts_with("- Also called, but not in this room: ")).unwrap_or_else(|| panic!("{}", c.text));
+    assert!(absent.contains("(0003). Say so"), "{absent}");
+    assert_eq!(ask(&fx, &[], &[], Some("Ada and Dee, look at this."), None).unwrap().ids, Some(vec![]));
     // perhaps
     let c = ask(&fx, &[], &[], Some("I saw Ada there."), None).unwrap();
     assert!(card(&c.text).contains("Perhaps the message means: ") && card(&c.text).contains("(0001)"), "{}", c.text);
