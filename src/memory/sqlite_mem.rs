@@ -463,6 +463,11 @@ impl MemSqliteStore {
         let _ = std::fs::remove_file(&self.inner.status_path);
         // the idle job sees the store gone; nothing is synced
         lock(&self.inner.st).dirty.clear();
+        // the file is let go, as the system does it for a process that ended:
+        // on Windows nobody could delete its folder otherwise
+        if let Ok(nothing) = Connection::open_in_memory() {
+            *lock(&self.inner.file) = nothing;
+        }
         std::mem::forget(self);
     }
 }
