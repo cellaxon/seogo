@@ -26,9 +26,18 @@ const MAX_PCS: usize = 200;
 /// `.seogo/local/pc.json`: which of the files is this PC's. The number is random
 /// and another one in every workspace: one that said "the same PC" would tie a
 /// public repository to a private one.
+///
+/// The number is only for the PC it was made on: the config folder has a random value
+/// (`pc-id`), and `pc` is the same. It never gets into a file that is committed. When
+/// they differ, the folder came from another PC, or the config folder was lost:
+/// that cannot be told apart, so there is a new number. Then the list has a PC that is gone,
+/// which does no harm; two PCs with one number would stop each other's sync.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Mine {
     id: String,
+    /// None: made before there was one; nobody knows on which PC.
+    #[serde(default)]
+    pc: Option<String>,
     /// The folder it was made for: a copy of the folder is another workspace.
     path: String,
     #[serde(default)]
@@ -114,12 +123,50 @@ fn save(file: &Path, m: &Mine) -> Result<(), String> {
     util::replace_file(file, serde_json::to_string(m).expect("plain JSON").as_bytes())
 }
 
+fn pc_file() -> PathBuf {
+    crate::local::config_dir().join("pc-id")
+}
+
+/// The value of this PC. None: it has none, or what is there is not one. An error:
+/// there may be one, and it cannot be read now.
+fn this_pc() -> Result<Option<String>, String> {
+    let file = pc_file();
+    match std::fs::read(&file) {
+        Ok(b) => Ok(String::from_utf8(b).ok().map(|t| t.trim().to_string()).filter(|t| t.len() == 16 && t.bytes().all(|b| b.is_ascii_hexdigit()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", util::display_path(&file))),
+    }
+}
+
+/// [`this_pc`], made when it has none.
+fn make_this_pc() -> Result<String, String> {
+    if let Some(v) = this_pc()? {
+        return Ok(v);
+    }
+    // two folders may sync for the first time at once
+    let _lock = txn::lock_file(&pc_file().with_extension("lock"), std::time::Duration::from_secs(10))?;
+    if let Some(v) = this_pc()? {
+        return Ok(v);
+    }
+    let v = util::random_hex();
+    util::replace_file(&pc_file(), v.as_bytes())?;
+    Ok(v)
+}
+
+/// What this PC noted here, when it was this PC.
+fn known(root: &Path) -> Option<Mine> {
+    let m = load(&mine_file(root, false).ok()?)?;
+    let pc = this_pc().ok()??;
+    (m.pc == Some(pc)).then_some(m)
+}
+
 /// The number of this PC in this workspace, made when it has none.
 fn mine(root: &Path) -> Result<Mine, String> {
     let file = mine_file(root, true)?;
     let here = root.to_string_lossy().to_string();
-    let fresh = || Mine { id: util::random_hex()[..8].to_string(), path: here.clone(), ..Mine::default() };
-    let m = match load(&file) {
+    let pc = make_this_pc()?;
+    let fresh = || Mine { id: util::random_hex()[..8].to_string(), pc: Some(pc.clone()), path: here.clone(), ..Mine::default() };
+    let m = match load(&file).filter(|m| m.pc.as_ref() == Some(&pc)) {
         Some(m) if m.path == here => return Ok(m),
         None => fresh(),
         Some(m) => {
@@ -141,7 +188,7 @@ fn mine(root: &Path) -> Result<Mine, String> {
 
 /// The number of this PC here, when it has one.
 pub fn own(root: &Path) -> Option<String> {
-    load(&mine_file(root, false).ok()?).map(|m| m.id)
+    known(root).map(|m| m.id)
 }
 
 /// The name this PC goes by; "" takes it away. It is sent with the next sync.
@@ -161,12 +208,12 @@ pub fn check_name(name: &str) -> Result<(), String> {
 
 /// The name this PC goes by here.
 pub fn name(root: &Path) -> Option<String> {
-    load(&mine_file(root, false).ok()?)?.name
+    known(root)?.name
 }
 
 /// Whether to ask the person for a name: once, and only where others can see it.
 pub fn to_ask(root: &Path) -> bool {
-    let asked = mine_file(root, false).ok().and_then(|f| load(&f)).is_some_and(|m| m.asked);
+    let asked = known(root).is_some_and(|m| m.asked);
     !asked && shared(root) && !ignored(root)
 }
 

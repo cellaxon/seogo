@@ -7,7 +7,7 @@ mod common;
 
 use seogo::store::Workspace;
 use seogo::{sync, tools, write};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -231,7 +231,7 @@ fn cli_push_needs_confirmation() {
     let run = |extra: &[&str]| {
         let mut args = vec!["--workspace", fx.root().to_str().unwrap(), "sync", "--push"];
         args.extend_from_slice(extra);
-        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&args).stdin(std::process::Stdio::null()).output().unwrap();
+        let o = common::seogo().args(&args).stdin(std::process::Stdio::null()).output().unwrap();
         serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))
     };
     let r = run(&[]);
@@ -246,7 +246,7 @@ fn cli_push_needs_confirmation() {
 fn run_sync(root: &Path, extra: &[&str]) -> serde_json::Value {
     let mut args = vec!["--workspace", root.to_str().unwrap(), "sync"];
     args.extend_from_slice(extra);
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(&args).stdin(std::process::Stdio::null()).output().unwrap();
+    let o = common::seogo().args(&args).stdin(std::process::Stdio::null()).output().unwrap();
     serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)))
 }
 
@@ -379,7 +379,7 @@ fn the_summary_says_why_a_push_failed() {
     let r = run_sync(fx.root(), &["--push", "--yes"]);
     assert!(r["ok"] == false && r["push"]["error"].as_str().unwrap().contains("gone.git"), "{r}");
     let args = ["--workspace", fx.root().to_str().unwrap(), "summary", "--days", "1", "--format", "json"];
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(args).output().unwrap();
+    let o = common::seogo().args(args).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     let failed = v["attention"].as_array().unwrap().iter().find(|a| a["code"] == "sync_failed").unwrap_or_else(|| panic!("{v}"));
     assert!(failed["push"] == true && failed["detail"].as_str().unwrap().contains("gone.git"), "{failed}");
@@ -394,7 +394,7 @@ fn a_mirror_that_is_not_complete_is_seen_everywhere() {
     let root = fx.root();
     let cfg = fx.dir.path().join("cfg");
     let seogo = |args: &[&str]| {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+        let mut c = common::seogo();
         let o = c.env("SEOGO_CONFIG_DIR", &cfg).args(["--workspace", root.to_str().unwrap()]).args(args).stdin(std::process::Stdio::null()).output().unwrap();
         let v = serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
         (o.status.code().unwrap(), v)
@@ -1073,7 +1073,7 @@ fn a_log_that_git_cannot_read_is_not_put_right() {
         let log = text_at(ws, WIKI_LOG);
         log.matches("create [").count() == 6 && log.contains("[from-a]") && log.contains("[from-b]")
     };
-    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    let mut c = common::seogo();
     c.args(["--workspace", b.to_str().unwrap(), "sync", "--push", "--yes"]).env("SEOGO_TEST_GIT_SECS", "cat-file 0").stdin(std::process::Stdio::null());
     let o = c.output().unwrap();
     let r: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
@@ -1225,14 +1225,7 @@ fn the_wiki_block_of_gitattributes() {
 
 /// What the nightly job runs: (exit code, answer).
 fn nightly(root: &Path) -> (i32, serde_json::Value) {
-    let run = |args: &[&str]| {
-        std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
-            .args(["--workspace", root.to_str().unwrap()])
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .unwrap()
-    };
+    let run = |args: &[&str]| common::seogo().args(["--workspace", root.to_str().unwrap()]).args(args).stdin(std::process::Stdio::null()).output().unwrap();
     let o = run(&["commit"]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let o = run(&["sync", "--push", "--yes"]);
@@ -1431,7 +1424,7 @@ fn doctor_shows_what_is_not_committed_and_not_pushed() {
 
 /// One seogo command: (exit code, answer).
 fn seogo_cmd(root: &Path, args: &[&str]) -> (i32, serde_json::Value) {
-    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    let mut c = common::seogo();
     let o = c.args(["--workspace", root.to_str().unwrap()]).args(args).stdin(std::process::Stdio::null()).output().unwrap();
     let v = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| json!(String::from_utf8_lossy(&o.stderr)));
     (o.status.code().unwrap(), v)
@@ -1846,7 +1839,7 @@ fn a_broken_note_says_what_to_look_at_before_it_is_deleted() {
     remember(&fx.ws, "0001", "Seogo's own.");
     fx.write(".seogo/local/held-commits.json", "{\"commits\": [");
     for args in [&["commit"][..], &["sync", "--push", "--yes"]] {
-        let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo")).args(["--workspace", a.to_str().unwrap()]).args(args).output().unwrap();
+        let o = common::seogo().args(["--workspace", a.to_str().unwrap()]).args(args).output().unwrap();
         let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         assert_eq!(o.status.code(), Some(1), "{said}");
         assert!(said.contains("held-commits.json") && said.contains("Before you delete") && said.contains("git show"), "{said}");
@@ -2005,7 +1998,7 @@ fn a_commit_that_outlives_its_seogo_is_not_forgotten() {
     );
     remember(&fx.ws, "0001", "The first.");
     fx.write("private.md", "mine\n");
-    let mut first = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+    let mut first = common::seogo()
         .args(["--workspace", a.to_str().unwrap(), "commit"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -2077,7 +2070,7 @@ fn a_git_commit_that_is_stopped_ends_with_all_it_started() {
     let head = git(a, &["rev-parse", "HEAD"]);
     let h = hook(a, "i=0; while [ $i -lt 600 ]; do echo . >> .git/alive; sleep 0.1; i=$((i+1)); done");
     remember(&fx.ws, "0001", "Seogo's own.");
-    let o = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+    let o = common::seogo()
         .args(["--workspace", a.to_str().unwrap(), "commit"])
         .env("SEOGO_TEST_GIT_SECS", "commit 10")
         .stdin(std::process::Stdio::null())
@@ -2104,7 +2097,7 @@ fn a_git_commit_that_is_stopped_ends_with_all_it_started() {
 /// seogo with its output on a pipe, and what tells when that was read to its end.
 #[cfg(windows)]
 fn seogo_read(a: &Path, env: &[(&str, &Path)]) -> (std::process::Child, std::sync::mpsc::Receiver<()>) {
-    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    let mut c = common::seogo();
     c.args(["--workspace", a.to_str().unwrap(), "commit"]).envs(env.iter().copied());
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
     let mut child = c.spawn().unwrap();
@@ -2281,7 +2274,7 @@ fn a_late_commit_that_deletes_every_file_is_never_pushed() {
         let book = a.join(".seogo/local/held-commits.json");
         let h = hook(a, "touch .git/started; i=0; while [ ! -f .git/go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done");
         let head = git(a, &["rev-parse", "HEAD"]);
-        let mut seogo = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+        let mut seogo = common::seogo()
             .args(["--workspace", a.to_str().unwrap(), "commit"])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -2360,7 +2353,7 @@ fn a_rebase_goes_on_when_seogo_is_ended() {
     std::fs::write(a.join(".git/info/attributes"), "*.slow filter=slow\n").unwrap();
     git(a, &["config", "filter.slow.smudge", "touch .git/writing; i=0; while [ ! -f .git/go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; cat"]);
     remember(&fx.ws, "0001", "Seogo's own.");
-    let mut seogo = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"))
+    let mut seogo = common::seogo()
         .args(["--workspace", a.to_str().unwrap()])
         .args(PUSH)
         .stdin(std::process::Stdio::null())
@@ -2405,7 +2398,7 @@ fn a_rebase_that_is_stopped_is_taken_back_or_explained() {
     let ops = fx.read("rooms/02-ops.md");
     remember(&fx.ws, "0001", "Seogo's own.");
     let run = || {
-        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+        let mut c = common::seogo();
         c.args(["--workspace", a.to_str().unwrap()]).args(PUSH).env("SEOGO_TEST_GIT_SECS", "rebase 10").stdin(std::process::Stdio::null());
         serde_json::from_slice::<serde_json::Value>(&c.output().unwrap().stdout).unwrap()
     };
@@ -2653,4 +2646,120 @@ fn a_copy_of_the_folder_gets_its_own_number() {
     assert_ne!(seogo::pcs::own(&copy).unwrap(), id);
     seogo::pcs::set_name(&moved, "study").unwrap();
     assert_eq!(seogo::pcs::own(&moved).unwrap(), id);
+}
+
+/// `seogo sync` on a PC of its own: the folder `pc` has its settings.
+fn sync_on(pc: &Path, root: &Path, push: bool) -> Value {
+    let mut c = common::seogo();
+    c.arg("--workspace").arg(root).arg("sync").args(if push { &["--push", "--yes"][..] } else { &[] });
+    for v in ["SEOGO_CONFIG_DIR", "SEOGO_STATE_DIR", "SEOGO_LOG_DIR"] {
+        c.env(v, pc);
+    }
+    let o = c.output().unwrap();
+    serde_json::from_slice(&o.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&o.stderr)))
+}
+
+fn number(root: &Path) -> String {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(root.join(".seogo/local/pc.json")).unwrap()).unwrap();
+    v["id"].as_str().unwrap().to_string()
+}
+
+/// A folder that was copied to another PC with everything in it, also to the same
+/// path: two numbers, so that the files of the PCs never conflict.
+#[test]
+fn a_folder_from_another_pc_gets_its_own_number() {
+    // how the note of the other PC looks here: its path is the same, or not there
+    for same_path in [true, false] {
+        let (fx, b, t) = two_pcs();
+        let (pc_a, pc_b) = (t.path().join("pc-a"), t.path().join("pc-b"));
+        remember(&fx.ws, "0001", "Fact from A.");
+        assert_eq!(sync_on(&pc_a, fx.root(), true)["push"]["pushed"], true);
+        let id = number(fx.root());
+        let mut note: Value = serde_json::from_str(&fx.read(".seogo/local/pc.json")).unwrap();
+        let canonical = b.canonicalize().unwrap();
+        note["path"] = json!(if same_path { canonical.to_string_lossy().to_string() } else { "/nowhere/team".into() });
+        note["name"] = json!("study");
+        std::fs::create_dir_all(b.join(".seogo/local")).unwrap();
+        std::fs::write(b.join(".seogo/local/pc.json"), note.to_string()).unwrap();
+        remember(&Workspace::open(&b, None).unwrap(), "0001", "Fact from B.");
+        let r = sync_on(&pc_b, &b, true);
+        assert!(r["ok"] == true && r["push"]["pushed"] == true, "{r}");
+        assert_ne!(number(&b), id, "same path: {same_path}");
+        let other = std::fs::read_to_string(b.join(format!(".seogo/pcs/{}.toml", number(&b)))).unwrap();
+        assert!(!other.contains("study"), "the name was that of the other PC");
+        // the value of the PC is in nothing that is committed
+        let secret = std::fs::read_to_string(pc_b.join("pc-id")).unwrap();
+        assert!(secret.len() == 16 && !git(&b, &["log", "-p", "--all"]).contains(&secret));
+        // both go on
+        remember(&fx.ws, "0001", "Another fact from A.");
+        assert_eq!(sync_on(&pc_a, fx.root(), true)["push"]["pushed"], true);
+        assert_eq!((number(fx.root()), pcs(fx.root()).len()), (id, 2));
+    }
+}
+
+/// Without its value a PC is a new one: that never conflicts. One that cannot be
+/// read stops nothing, and nothing is written.
+#[test]
+fn the_value_of_a_pc_may_be_lost() {
+    let (fx, _b, t) = two_pcs();
+    let pc = t.path().join("pc");
+    let next = |n: usize| {
+        remember(&fx.ws, "0001", &format!("Fact {n}."));
+        let r = sync_on(&pc, fx.root(), true);
+        assert!(r["ok"] == true && r["push"]["pushed"] == true, "{r}");
+        (number(fx.root()), r)
+    };
+    let (first, _) = next(1);
+    assert_eq!(next(2).0, first);
+    std::fs::remove_file(pc.join("pc-id")).unwrap();
+    let (second, _) = next(3);
+    assert_ne!(second, first);
+    std::fs::write(pc.join("pc-id"), "not a value").unwrap();
+    let (third, _) = next(4);
+    assert!(third != second && next(5).0 == third);
+    std::fs::remove_file(pc.join("pc-id")).unwrap();
+    std::fs::create_dir(pc.join("pc-id")).unwrap();
+    let (still, r) = next(6);
+    assert!(still == third && r["pc_commit"].is_null() && r["warnings"].to_string().contains("pc-id"), "{r}");
+    // a note from before there was such a value: on two PCs it could be the same one
+    std::fs::remove_dir(pc.join("pc-id")).unwrap();
+    let (fourth, _) = next(7);
+    let mut note: Value = serde_json::from_str(&fx.read(".seogo/local/pc.json")).unwrap();
+    note.as_object_mut().unwrap().remove("pc");
+    fx.write(".seogo/local/pc.json", &note.to_string());
+    assert_ne!(next(8).0, fourth);
+}
+
+/// Two PCs committed their notes under one number (a version before 0.5.0 was
+/// released did that). A person settles that one conflict; after it each has its own.
+#[test]
+fn two_pcs_with_one_number_come_apart() {
+    let (fx, b, t) = two_pcs();
+    let (pc_a, pc_b) = (t.path().join("pc-a"), t.path().join("pc-b"));
+    let file = ".seogo/pcs/0123abcd.toml";
+    for (root, name) in [(fx.root(), "study"), (b.as_path(), "kitchen")] {
+        std::fs::create_dir_all(root.join(".seogo/pcs")).unwrap();
+        std::fs::create_dir_all(root.join(".seogo/local")).unwrap();
+        std::fs::write(root.join(file), format!("format = \"seogo-pc/1\"\nname = \"{name}\"\nseogo = \"{HAVE}\"\nsince = \"2026-01-02\"\n")).unwrap();
+        std::fs::write(root.join(".seogo/local/pc.json"), json!({"id": "0123abcd", "path": "/nowhere", "name": name}).to_string()).unwrap();
+        git(root, &["add", file]);
+        git(root, &["commit", "-q", "-m", "seogo: this PC"]);
+    }
+    assert_eq!(sync_on(&pc_a, fx.root(), true)["push"]["pushed"], true);
+    let r = sync_on(&pc_b, &b, true);
+    assert_eq!((&r["ok"], &r["conflicts"]), (&json!(false), &json!([file])), "{r}");
+    // as the message says; it does not matter which one stays
+    let o = std::process::Command::new("git").args(["pull", "-q", "--rebase"]).current_dir(&b).output().unwrap();
+    assert!(!o.status.success());
+    git(&b, &["checkout", "--ours", "--", file]);
+    git(&b, &["add", file]);
+    git(&b, &["-c", "core.editor=true", "rebase", "--skip"]);
+    remember(&Workspace::open(&b, None).unwrap(), "0001", "Fact from B.");
+    let r = sync_on(&pc_b, &b, true);
+    assert!(r["ok"] == true && r["push"]["pushed"] == true, "{r}");
+    remember(&fx.ws, "0001", "Fact from A.");
+    let r = sync_on(&pc_a, fx.root(), true);
+    assert!(r["ok"] == true && r["push"]["pushed"] == true, "{r}");
+    assert_ne!(number(fx.root()), number(&b));
+    assert!([number(fx.root()), number(&b)].iter().all(|n| n != "0123abcd"));
 }

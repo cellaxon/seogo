@@ -1127,7 +1127,7 @@ since = "2026-12-28"    # the day it sent something with this version for the fi
 - The list is not complete: PCs with 0.4.0 or older write no file, nor do those that never send anything with `seogo sync`. While an older
   server still runs for the folder, its version is written.
 - The number is random and another one in every folder and clone, so nobody can tell that two folders are on one PC. It is kept in
-  `.seogo/local/pc.json`; a folder that is moved keeps it, a copy gets a new one. **In a public repository everybody can read these files.**
+  `.seogo/local/pc.json`; a folder that is moved on this PC keeps it, and a copy, here or on another PC, gets a new one (it compares a random value in the config folder, `pc-id`, that is never committed; without it this PC counts as a new one). **In a public repository everybody can read these files.**
 - For a PC that is gone, delete its file and commit that. To have no files at all, let git ignore `.seogo/pcs/`.
 
 `[[clients]]`: seogo knows no client by name; everything is argv lists (see `adapters/`).
