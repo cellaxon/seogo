@@ -2843,4 +2843,20 @@ fn an_index_that_was_locked_does_not_stop_the_next_sync() {
     assert!(r["ok"] == true && r["warnings"] == json!([]), "{r}");
     git(fx.root(), &["push", "-q"]);
     assert_eq!(git(fx.root(), &["status", "--porcelain"]), "");
+    assert!(!fx.root().join(".seogo/local/index-behind.json").exists());
+}
+
+/// A person takes a file of seogo out of git: the next sync leaves that as it is.
+/// The index looks the same as one that could not follow the commit of that file.
+#[test]
+fn what_a_person_took_out_of_the_index_stays_out() {
+    let (fx, _b, _t) = two_pcs();
+    remember(&fx.ws, "0001", "Fact from A.");
+    let r = sync::sync(&fx.ws, false).unwrap();
+    let file = r["pc_commit"]["file"].as_str().unwrap().to_string();
+    git(fx.root(), &["push", "-q"]);
+    git(fx.root(), &["rm", "-q", "--cached", &file]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(git(fx.root(), &["diff", "--cached", "--name-status"]).contains(&format!("D\t{file}")), "{r}");
+    assert!(fx.root().join(&file).exists());
 }

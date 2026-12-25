@@ -130,7 +130,7 @@ answers `invalid_argument` (unknown field).
 ### Going back from 0.5.0 to 0.4.0
 
 `seogo update --back`, or install 0.4.0 and restart the servers. The formats are the same, in the workspace and in `.seogo/local/`, also with `[accept]`. 0.4.0
-does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `<config dir>/pc-id`, nor in the state folder `*.start.json` and `programs/`; they can stay.
+does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.json`, `<config dir>/pc-id`, nor in the state folder `*.start.json` and `programs/`; they can stay.
 
 These parts of `seogo update` stay as they are, because an installer and other versions rely on them: `--from <folder>` with an archive and its
 `SHA256SUMS`, `--into <install folder>`, and the exit codes 0 (done), 1 (failed) and 3 (only shown). Its texts and its JSON may change.

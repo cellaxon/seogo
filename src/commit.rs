@@ -4,7 +4,7 @@
 
 use crate::config::Config;
 use crate::git::{
-    Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_names, git_run, index_blobs, matches_head, not_busy,
+    Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_run, index_blobs, matches_head, not_busy,
     starts_with_head, tree_blobs,
 };
 use crate::store::Workspace;
@@ -210,6 +210,19 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
         // mode and blob: an index entry whose mode alone changed is kept
         now == before_index.get(p) && (now == old_tree.get(p) || now == new_tree.get(p))
     })?;
+    // before the note of the commit goes: a seogo that is stopped until then left the
+    // index to [`held::settle`]. (Not written: the file looks like a person's change)
+    let _ = note_behind(root, |notes| {
+        for p in &paths {
+            let had = before_index.get(*p);
+            // it was behind already, or had what HEAD had: nobody staged anything
+            let ours = notes.get(*p).map_or(had == old_tree.get(*p), |n| n.as_ref() == had);
+            match ours && had != new_tree.get(*p) && index_kept.iter().any(|k| k == p) {
+                true => drop(notes.insert(p.to_string(), had.cloned())),
+                false => drop(notes.remove(*p)),
+            }
+        }
+    });
     // last: until then the note tells the next seogo that this one was stopped.
     // While it is not known what the commit holds, it stays and is looked at before a push
     let what = held::finish(root, &ours).map_err(|e| format!("commit {ours} was made, but not checked: {e}"))?;
@@ -230,37 +243,61 @@ pub(crate) fn behind(root: &Path, files: &[String]) -> Option<String> {
     Some(format!("committed, but `git status` still shows as changed: {}. {why}", files.join(", ")))
 }
 
+/// The files whose entry in git's index did not follow a commit of seogo, with that
+/// entry (None: there was none): `.seogo/local/index-behind.json`. Without the note
+/// they look the same as what a person did (`git rm --cached` of a new file).
+type Behind = std::collections::BTreeMap<String, Option<Entry>>;
+
+/// Read the note, change it, and write it when it is another one then.
+fn note_behind(root: &Path, change: impl FnOnce(&mut Behind)) -> Result<(), String> {
+    let old = read_behind(root)?;
+    let mut new = old.clone();
+    change(&mut new);
+    if new == old {
+        return Ok(());
+    }
+    let file = txn::local_folder(root, &[], true)?.join(BEHIND);
+    if new.is_empty() {
+        return std::fs::remove_file(&file).map_err(|e| format!("{}: {e}", util::display_path(&file)));
+    }
+    util::replace_file(&file, serde_json::to_string(&new).map_err(|e| e.to_string())?.as_bytes())
+}
+
+const BEHIND: &str = "index-behind.json";
+
+fn read_behind(root: &Path) -> Result<Behind, String> {
+    let text = std::fs::read_to_string(txn::local_folder(root, &[], false)?.join(BEHIND)).unwrap_or_default();
+    Ok(serde_json::from_str(&text).unwrap_or_default())
+}
+
 /// Let the index follow the commits of seogo it could not follow at the time
-/// ([`Committed::index_kept`]): it has what was there before the commit, and
-/// HEAD has the file as it is. Such a file would look like a change of a person
-/// and stop a sync. Gives the files that still do.
+/// ([`Committed::index_kept`]), where it still has what was there then and HEAD has
+/// the file as it is. Such a file would look like a change of a person and stop a
+/// sync. Only noted files: what a person takes out of the index stays out.
+/// Gives the files that are still behind.
 pub(crate) fn catch_up(root: &Path) -> Result<Vec<String>, String> {
-    const MOST: usize = 100;
-    let staged = git_names(root, &["diff", "--cached", "--relative", "--no-renames", "--name-only", "-z"])?;
-    if staged.is_empty() || staged.len() > MOST {
+    let noted = read_behind(root)?;
+    if noted.is_empty() {
         return Ok(Vec::new());
     }
-    let mut paths: Vec<&str> = Vec::new();
-    let mut before = std::collections::HashMap::new();
-    let all: Vec<&str> = staged.iter().map(String::as_str).collect();
-    let (now, head) = (index_blobs(root, &all, &[])?, tree_blobs(root, "HEAD", &all).unwrap_or_default());
+    let all: Vec<&str> = noted.keys().map(String::as_str).collect();
+    let (now, head) = (index_blobs(root, &all, &[])?, tree_blobs(root, "HEAD", &all)?);
     let prefix = git(root, &["rev-parse", "--show-prefix"])?;
-    for p in all {
-        let last = git(root, &["--literal-pathspecs", "log", "-1", "--format=%H %s", "--", p])?;
-        let Some((commit, _)) = last.split_once(' ').filter(|(_, s)| s.starts_with("seogo: ")) else { continue };
-        // (the first commit of all has none before it)
-        let old = tree_blobs(root, &format!("{commit}^"), &[p]).unwrap_or_default().remove(p);
+    // the others were put right, or staged, by a person
+    let ours: Vec<&str> = all.into_iter().filter(|p| now.get(*p) == noted[*p].as_ref() && now.get(*p) != head.get(*p)).collect();
+    let mut paths: Vec<&str> = Vec::new();
+    for p in &ours {
         let disk = expected_blobs(root, &prefix, &[(p.to_string(), std::fs::read(root.join(p)).ok())])?;
-        if now.get(p) == old.as_ref() && head.get(p).map(|(_, b)| b) == disk[p].as_ref() {
+        if head.get(*p).map(|(_, b)| b) == disk[*p].as_ref() {
             paths.push(p);
-            before.insert(p, old);
         }
     }
-    if paths.is_empty() {
-        return Ok(Vec::new());
-    }
-    let local = txn::local_folder(root, &[], true)?;
-    reset_index_locked(root, &local, &paths, |p, now| now == before[p].as_ref())
+    let kept = match paths.is_empty() {
+        true => Vec::new(),
+        false => reset_index_locked(root, &txn::local_folder(root, &[], true)?, &paths, |p, now| now == noted[p].as_ref())?,
+    };
+    note_behind(root, |n| n.retain(|p, _| ours.contains(&p.as_str()) && (kept.contains(p) || !paths.contains(&p.as_str()))))?;
+    Ok(kept)
 }
 
 /// How seogo's index for a commit is made.
