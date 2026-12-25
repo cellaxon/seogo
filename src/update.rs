@@ -368,8 +368,16 @@ fn prepare(place: &Place, m: &Manager, to: Program, known: &mut dyn FnMut(&str) 
     Ok(Plan { code, had, to, worker, placed, items, others: seen.others, ran, problems, notes })
 }
 
-/// `seogo check` of one version for a workspace. An error says what is wrong.
+/// `seogo check` of one version for a workspace. An error says what is wrong, and
+/// was there twice: a server that writes just now has its journal open for a moment.
 fn check(s: &Server, p: &Program) -> Result<(), String> {
+    check_once(s, p).or_else(|_| {
+        std::thread::sleep(Duration::from_secs(1));
+        check_once(s, p)
+    })
+}
+
+fn check_once(s: &Server, p: &Program) -> Result<(), String> {
     let (code, out, err) = s.seogo(&p.exe(), &["check"], CHECK)?;
     if code == 0 {
         return Ok(());
@@ -390,10 +398,15 @@ fn look_into(s: &Server, to: &Program, worker: &Program) -> Check {
     let begun = Instant::now();
     let mut error = check(s, to).err();
     let millis = u64::try_from(begun.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let before = doctor(s, worker);
+    let unfinished = |d: &BTreeMap<String, (String, String)>| d.get("writes").is_some_and(|(status, _)| status == "error");
+    let mut before = doctor(s, worker);
+    if unfinished(&before) {
+        std::thread::sleep(Duration::from_secs(1));
+        before = doctor(s, worker);
+    }
     // a write that a person has to finish: no version may begin over it
-    if let Some((status, why)) = before.get("writes")
-        && status == "error"
+    if unfinished(&before)
+        && let Some((_, why)) = before.get("writes")
     {
         error.get_or_insert_with(|| why.clone());
     }
