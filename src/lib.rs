@@ -1,5 +1,5 @@
-//! seogo, a shared library for a team of AI agents: plain files that give every
-//! session its context and keep what it learns, served over MCP.
+//! seogo, a place to hear from several AI personas: plain files that give each a
+//! role, a voice and a memory, served over MCP.
 
 pub mod accept;
 pub mod accept_log;

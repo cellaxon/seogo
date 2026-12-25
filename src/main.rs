@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 mod cli;
 
-/// A shared library for a team of AI agents: plain files that give every
-/// session its context and keep what it learns, served over MCP.
+/// A place to hear from several AI personas: plain files that give each a role,
+/// a voice and a memory, served over MCP.
 #[derive(Parser)]
 #[command(
     name = "seogo",

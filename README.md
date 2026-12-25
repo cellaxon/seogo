@@ -2,7 +2,9 @@
 
 **English** | [한국어](README.ko.md)
 
-**seogo is a shared library for a team of AI agents: it keeps rules, personas, memory and research as plain files and serves them, so every session starts from the same context and leaves behind what it learned.**
+**Ask one question. Hear several points of view.**
+
+seogo is a place to hear from several AI personas (MCP server). Each has a role, a voice and a memory of its own. Call several by name, or ask everyone: "Sora, Ben, Seorangi, what do you think of the new sign-up screen?" Rules, memories and research are kept as plain files, so what was decided still holds in a new conversation.
 
 > Status: pre-release (0.x). Interfaces may still change.
 

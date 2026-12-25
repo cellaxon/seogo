@@ -4,7 +4,7 @@ Status: describes seogo 0.5.0. Behaviour that later versions may change is marke
 
 ## 1. Product definition
 
-**seogo is a shared library for a team of AI agents: it keeps rules, personas, memory and research as
+**seogo is a place to hear from several AI personas. It keeps rules, personas, memory and research as
 plain files and serves them, so every session starts from the same context and leaves behind what it
 learned.**
 
