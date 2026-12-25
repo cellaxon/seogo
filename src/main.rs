@@ -274,6 +274,9 @@ enum Cmd {
         /// Open a chat for this room, with its name as the title, unless there is one.
         #[arg(long, value_name = "ROOM")]
         open_chat: Option<String>,
+        /// Open a chat for every room that has none, one after another. In each the agent answers once.
+        #[arg(long, conflicts_with = "open_chat")]
+        open_chats: bool,
         /// How the other PCs of this folder see this one, with the version of its seogo ("" = only a number). It is sent
         /// with the next `seogo sync`; in a public repository everybody sees it.
         #[arg(long, value_name = "NAME")]
@@ -853,10 +856,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             print!("{}", seogo::guide::guide(&workspace()?, topic.as_deref(), lang.as_deref())?);
             Ok(0)
         }
-        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, nightly, nightly_at, pc_name } => {
+        Cmd::Setup { apply, yes, plan: code, recheck, connect, home_room, lang, own_text, open_chat, open_chats, nightly, nightly_at, pc_name } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
-            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, nightly, nightly_at, pc_name };
+            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, open_chats, nightly, nightly_at, pc_name };
             if let Some(code) = code {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
                 let host = connect::Host::new(connect::home(), &run);
@@ -974,9 +977,9 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
         && ask.nightly.is_none()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, &mut prompt)?
     {
-        ask = connect::Ask { open_chat: ask.open_chat, pc_name: ask.pc_name, ..a };
+        ask = connect::Ask { open_chat: ask.open_chat, open_chats: ask.open_chats, pc_name: ask.pc_name, ..a };
     }
-    if person && ask.pc_name.is_none() && seogo::pcs::to_ask(&ws.root) {
+    if person && ask.pc_name.is_none() && !ask.only_chats() && seogo::pcs::to_ask(&ws.root) {
         ask.pc_name = pc_name(&ws.root)?;
     }
     // the plan runs nothing; the commands it lists run only after confirmation
@@ -1103,6 +1106,10 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions)
             ),
         }
     );
+    let chats = r["actions"].as_array().and_then(|a| a.iter().find(|x| x["rooms_without_chat"].is_u64()));
+    if let Some(d) = chats.and_then(|x| x["detail"].as_str()) {
+        println!("{d}");
+    }
     if let Some(c) = go_there {
         println!("The commands of seogo work in the folder: {c}");
     }

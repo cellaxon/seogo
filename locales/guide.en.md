@@ -200,8 +200,9 @@ This folder has no place for a world yet, and no tool makes one. When the user w
 3. Call `node_create` with `dry_run=true`: `type="{type}"`, `actor` = your name, and
    - `fields`: {fields}
    - `docs`: a text for each of {docs}
-4. Show the name, the people and the document, and ask. After a yes, make the same call without `dry_run`. Then call `workspace_check`.
-5. A chat belongs to the room when its title is exactly the name of the room. Offer to open one: run `seogo setup --open-chat "<name of the room>"`, say what it would do, and after a yes run the command that `next` names. When no agent program is connected with seogo, the user opens the chat.
+4. Show the name, the people and the document, and ask once for both: "Shall I make the room and open its chat?" Say that an agent answers once in the new chat. After a yes, make the same call without `dry_run`. Then call `workspace_check`.
+5. First put the people into the room, when that is noted with each person (part of the same yes). When the answer has `next` and the user wanted the chat, run then the command it names: it opens this one chat and nothing else, so do not ask again. When it says that the plan is another one now, show the new one and ask. Without `next`, `seogo setup --open-chat "<name of the room>"` shows whether seogo can open one here. When no agent program is connected, the user opens a chat whose title is exactly the name of the room.
+6. For rooms that were there before there is `seogo setup --open-chats`. It opens a chat for every room without one, and in each an agent answers once. Do not run it by yourself, only when the user asks for it.
 <!-- with-room -->
 Writes here belong to a room: also give `room`, the name of the room you are in, and its `room_token` when the preparation of the room holds one. When a token is missing, say so and stop; do not ask for it.
 <!-- by-hand -->

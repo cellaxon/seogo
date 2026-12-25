@@ -28,6 +28,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **A new room with its chat after one question, and all chats of a new PC at once.** On a PC with a connected agent program the answer of `node_create` holds
+  the command that opens the chat of the new room, with a code for this one chat. `seogo setup --open-chats` opens a chat for every room that has none.
+  `seogo setup --open-chat` alone now does only that, not the other steps of the setup. Two commands at once do not open a chat twice.
 - **`seogo doctor` in plain words, and `seogo doctor --fix`.** `--format text` says in sentences what is wrong, in English or Korean. `--fix` shows what seogo can put
   right by itself, asks, and does it: commit what has waited for a day, its lines in the git files, missing tokens, waiting memory, the start at login, a server that is off. It deletes nothing and
   does not push. For agents: `--fix --plan <code>` after a yes. `seogo summary` says what a check finds and how much can be fixed;

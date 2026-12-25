@@ -1517,7 +1517,16 @@ impl Seogo {
     fn node_create(&self, Parameters(r): Parameters<NodeCreateReq>) -> Result<String, String> {
         let c = self.auth("persona", Some(&r.ty), &r.who(), true).map_err(fail)?;
         let o = Self::opts(&c, "node_create", r.dry_run, &r.confirm, &r.date);
-        self.wrote(&c, "node_create", r.diff, write::node_create(&self.ws, &r.ty, r.fields, r.docs, &o))
+        let made = write::node_create(&self.ws, &r.ty, r.fields, r.docs, &o).map(|mut v| {
+            if v["ok"] == true
+                && !r.dry_run
+                && let Some(next) = v["id"].as_str().and_then(|id| crate::connect::chat_for(&self.ws, id))
+            {
+                v["next"] = json!(next);
+            }
+            v
+        });
+        self.wrote(&c, "node_create", r.diff, made)
     }
 
     #[tool(

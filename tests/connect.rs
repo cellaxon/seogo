@@ -720,6 +720,213 @@ fn a_chat_is_opened_for_a_room_once() {
     }
 }
 
+fn all_chats() -> Ask {
+    Ask { open_chats: true, ..Ask::default() }
+}
+
+fn titles(fx: &Fx) -> Vec<String> {
+    fx.client.chats.borrow().iter().map(|c| c.0.clone()).collect()
+}
+
+/// `--open-chats`: only what is missing, one after another, and nothing else of `seogo setup`.
+#[test]
+fn every_room_without_a_chat_gets_one() {
+    let fx = Fx::new(&["Helper"]);
+    for (id, name) in [("02", "Design"), ("03", "Garden"), ("04", "Kitchen"), ("05", "Library")] {
+        add_room(&fx, id, name);
+    }
+    let log = std::fs::read_to_string(fx.ws.root.join("rooms.jsonl")).unwrap();
+    let first: Value = serde_json::from_str(log.lines().next().unwrap()).unwrap();
+    let end = json!({"date": first["date"], "op": "close", "id": "05", "reason": "done", "recorded": "2099-01-01T00:00:00.000Z", "event": seogo::util::ulid()});
+    std::fs::write(fx.ws.root.join("rooms.jsonl"), format!("{log}{end}\n")).unwrap();
+    assert!(fx.setup(Go::Plan, &all_chats()).unwrap_err().contains("nothing is connected"));
+    // a new connection says how many there are, and opens none
+    let v = fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    let s = fx.step(&v, " chats");
+    assert!(s["rooms_without_chat"] == 3 && s["detail"].as_str().unwrap().contains("--open-chats"), "{v}");
+    assert!(titles(&fx).is_empty());
+    let both = Ask { open_chat: Some("Design".into()), ..all_chats() };
+    assert!(fx.setup(Go::Plan, &both).unwrap_err().contains("leave out"));
+
+    fx.client.ran.borrow_mut().clear();
+    fx.client.chats.borrow_mut().extend([("Hi".into(), true, false), ("Garden".into(), false, false)]);
+    // something else to do on this PC is no part of it
+    std::fs::remove_file(fx.dir.path().join("secret/token")).unwrap();
+    fx.write("Helper", SOUL);
+    let plan = fx.setup(Go::Plan, &all_chats()).unwrap();
+    let steps: Vec<(&str, &str)> = plan["actions"].as_array().unwrap().iter().map(|a| (a["step"].as_str().unwrap(), status(a))).collect();
+    let chat = |t: &str| format!("{} Helper chat {t}", fx.client.name);
+    // (the token is gone, and with it the tools: that comes first, and holds up nothing)
+    assert!(plan["actions"][0]["detail"].as_str().unwrap().starts_with("first run `seogo setup --apply`"), "{plan}");
+    assert_eq!(steps[0], ("before the chats", "manual"));
+    assert_eq!(steps[1..], [(chat("").replace("chat ", "chats").as_str(), "info"), (&chat("Design"), "would"), (&chat("Kitchen"), "would")]);
+    assert!(
+        plan["actions"][1]["detail"].as_str().unwrap().contains("2 answer(s)") && plan["next"].as_str().unwrap().contains(" --open-chats --plan "),
+        "{plan}"
+    );
+    assert!(fx.client.ran.borrow().is_empty());
+
+    // it breaks at the first: the others are not tried, and the same command goes on
+    *fx.client.broken.borrow_mut() = Some(("send", "no answer"));
+    let code = plan["plan"].as_str().unwrap();
+    let v = fx.setup(Go::Code(code), &all_chats()).unwrap();
+    assert_eq!((&v["ok"], status(&fx.step(&v, "Design")), status(&fx.step(&v, "Kitchen"))), (&json!(false), "failed", "skipped"), "{v}");
+    *fx.client.broken.borrow_mut() = None;
+    // it may have opened the chat although it said no: a moment later the list shows it
+    let design = Ask { open_chat: Some("Design".into()), ..Ask::default() };
+    let v = fx.setup(Go::Apply, &design).unwrap();
+    assert!(v["ok"] == false && fx.step(&v, "Design")["detail"].as_str().unwrap().contains("may have opened a chat") && titles(&fx).len() == 2, "{v}");
+    let noted = fx.ws.root.join(".seogo/local/chats-opened.json");
+    let old = |secs: u64| {
+        let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&noted).unwrap()).unwrap();
+        all.as_object_mut()
+            .unwrap()
+            .values_mut()
+            .for_each(|v| v["at"] = json!(seogo::util::rfc3339_of(std::time::SystemTime::now() - std::time::Duration::from_secs(secs))));
+        std::fs::write(&noted, all.to_string()).unwrap();
+    };
+    old(31);
+    fx.setup(Go::Apply, &design).unwrap();
+    let v = fx.setup(Go::Code(code), &all_chats()).unwrap();
+    assert!(v["ok"] == false && v["error"].is_string() && titles(&fx).len() == 3, "another plan by now: {v}");
+    let v = fx.setup(Go::Code(v["plan"].as_str().unwrap()), &all_chats()).unwrap();
+    assert_eq!((status(&fx.step(&v, "Kitchen")), titles(&fx)), ("done", ["Hi", "Garden", "Design", "Kitchen"].map(String::from).to_vec()), "{v}");
+    let v = fx.setup(Go::Plan, &all_chats()).unwrap();
+    assert!(v["plan"].is_null() && v["actions"].as_array().unwrap().len() == 1 && status(&v["actions"][0]) == "ok", "{v}");
+    assert_eq!(fx.read("Helper"), SOUL);
+
+    // nearly the name: said, not opened; without an answer nothing is known
+    fx.client.chats.borrow_mut().last_mut().unwrap().0 = "Kitchn".into();
+    let v = fx.setup(Go::Apply, &all_chats()).unwrap();
+    assert!(status(&fx.step(&v, "Kitchen")) == "manual" && titles(&fx).len() == 4, "{v}");
+    *fx.client.broken.borrow_mut() = Some(("chats", "no answer"));
+    let v = fx.setup(Go::Apply, &all_chats()).unwrap();
+    assert!(v["ok"] == false && status(&v["actions"][0]) == "failed" && titles(&fx).len() == 4, "{v}");
+}
+
+/// Two commands at once, and a client whose list shows a new chat late.
+#[test]
+fn a_chat_is_not_opened_twice_by_two_commands() {
+    let fx = Fx::new(&["Helper"]);
+    add_room(&fx, "02", "--nightly");
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    let sent = std::cell::Cell::new(0);
+    let second = RefCell::new(Value::Null);
+    let late = |argv: &[String], _| {
+        if argv.iter().any(|a| a == "send") {
+            sent.set(sent.get() + 1);
+            if sent.get() == 1 {
+                *second.borrow_mut() = fx.setup(Go::Apply, &all_chats()).unwrap();
+            }
+            return Ok(String::new());
+        }
+        fx.client.answer(argv)
+    };
+    let host = Host::new(fx.client.home.clone(), &late);
+    let go = |go: Go| setup_connected(&fx.ws, go, false, &Ask { open_chat: Some("--nightly".into()), ..Ask::default() }, &host).unwrap();
+    let plan = go(Go::Plan);
+    assert!(plan["next"].as_str().unwrap().contains("--open-chat \"02\" --plan"), "{plan}");
+    // a server that is off is said first
+    assert!(plan["actions"][0]["detail"].as_str().unwrap().contains("does not run"), "{plan}");
+    let v = go(Go::Code(plan["plan"].as_str().unwrap()));
+    assert_eq!(status(&fx.step(&v, "chat --nightly")), "done", "{v}");
+    let said = fx.step(&second.borrow(), "chat --nightly");
+    assert!(status(&said) == "failed" && said["detail"].as_str().unwrap().contains("another seogo is opening chats"), "{said}");
+    let v = go(Go::Apply);
+    assert!(v["ok"] == true && fx.step(&v, "chat --nightly")["detail"].as_str().unwrap().contains("does not show it yet"), "{v}");
+    assert!(sent.get() == 1 && titles(&fx).is_empty());
+}
+
+/// A person opens the chat while the others before it are opened.
+#[test]
+fn a_chat_that_is_there_by_then_is_not_opened_twice() {
+    let fx = Fx::new(&["Helper"]);
+    add_room(&fx, "02", "Design");
+    add_room(&fx, "03", "Garden");
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    let run = |argv: &[String], _| {
+        let r = fx.client.answer(argv);
+        if argv.iter().any(|a| a == "send") {
+            fx.client.chats.borrow_mut().push(("Garden".into(), false, false));
+        }
+        r
+    };
+    let v = setup_connected(&fx.ws, Go::Apply, false, &all_chats(), &Host::new(fx.client.home.clone(), &run)).unwrap();
+    assert!(v["ok"] == true && fx.step(&v, "Garden")["detail"].as_str().unwrap().contains("open by now"), "{v}");
+    assert_eq!(titles(&fx), ["Design", "Garden"]);
+}
+
+/// A server of the workspace; `later`: it answers before the files are written.
+fn serve(fx: &Fx, later: bool) -> std::process::Child {
+    use std::process::Stdio;
+    let file = fx.ws.config().unwrap().server.token_file.clone();
+    for _ in 0..5 {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut c = common::seogo();
+        c.arg("--workspace").arg(&fx.ws.root).args(["serve", "--http", "--port", &port.to_string()]);
+        c.env("SEOGO_TEST_ENDS_WITH", std::process::id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if later {
+            c.env("SEOGO_ACCEPT_MODE", "async").env("SEOGO_ACCEPT_QUIET_MS", "3600000").env("SEOGO_ACCEPT_MAX_DELAY_MS", "3600000");
+        }
+        let mut s = c.spawn().unwrap();
+        while s.try_wait().unwrap().is_none() {
+            let long = std::time::Duration::from_secs(5);
+            if let Some(t) = seogo::client::read_token(&file)
+                && let Ok((200, h)) = seogo::client::get(port, &format!("/health/{t}"), long, long)
+                && serde_json::from_str::<Value>(&h).unwrap()["starting"] != true
+            {
+                return s;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
+    panic!("the server did not start");
+}
+
+/// The answer to a new room holds the command for its chat. Its code fits that chat only.
+#[test]
+fn a_new_room_names_the_command_for_its_chat() {
+    for later in [false, true] {
+        let fx = Fx::new(&["Helper"]);
+        let mut server = serve(&fx, later);
+        let make = |ty: &str, fields: Value, dry: bool| -> Value {
+            let args = json!({"type": ty, "fields": fields, "actor": "Seorangi", "dry_run": dry}).to_string();
+            let o = common::seogo().arg("--workspace").arg(&fx.ws.root).args(["call", "node_create", "--json", &args]).output().unwrap();
+            let said = String::from_utf8_lossy(&o.stdout).to_string();
+            let v: Value = serde_json::from_str(&said).unwrap_or_else(|e| panic!("{e}: {said}{}", String::from_utf8_lossy(&o.stderr)));
+            assert!(dry || v["ok"] == true, "{v}");
+            v
+        };
+        let room = |name: &str, dry: bool| make("room", json!({"name": name, "purpose": "a test", "slug": name.to_lowercase()}), dry);
+        assert!(room("Attic", false)["next"].is_null(), "nothing is connected");
+        fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+        fx.client.ran.borrow_mut().clear();
+        assert!(room("Design", true)["next"].is_null(), "a dry run");
+        assert!(make("person", json!({"name": "Sora", "slug": "sora", "role": "Designer", "emoji": "\u{1f98a}", "rooms": ["01"]}), false)["next"].is_null());
+
+        let made = room("Design", false);
+        assert_eq!(made["saved"] == false, later, "{made}");
+        assert_eq!(std::fs::read_to_string(fx.ws.root.join("rooms.jsonl")).unwrap().contains("Design"), !later);
+        let next = made["next"].as_str().unwrap_or_else(|| panic!("{made}"));
+        // by its number: a name may hold what a shell reads as something else
+        let command = format!("`seogo setup --apply --open-chat \"{}\" --plan ", made["id"].as_str().unwrap());
+        assert!(next.contains("(Design)"), "{next}");
+        let code = next.split_once(&command).unwrap_or_else(|| panic!("{next}")).1.split_once('`').unwrap().0;
+        let open = |room: &str| fx.setup(Go::Code(code), &Ask { open_chat: Some(room.into()), ..Ask::default() }).unwrap();
+        // for no other room
+        let v = open("Attic");
+        assert!(v["ok"] == false && v["error"].is_string() && fx.client.ran.borrow().is_empty(), "{v}");
+        let v = open("Design");
+        assert_eq!((status(&fx.step(&v, "chat Design")), titles(&fx)), ("done", vec!["Design".to_string()]), "{v}");
+        assert_eq!(v["actions"].as_array().unwrap().len(), 1, "{v}");
+        // twice opens nothing
+        let v = open("Design");
+        assert!(status(&fx.step(&v, "chat Design")) == "ok" && titles(&fx).len() == 1, "{v}");
+        server.kill().unwrap();
+        server.wait().unwrap();
+    }
+}
+
 /// The chat of another room is no misspelled one, however near its name is.
 #[test]
 fn rooms_with_nearly_the_same_name_each_get_a_chat() {

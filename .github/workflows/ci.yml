@@ -43,11 +43,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is off for now; to turn it back on, add macos-latest here
-        os: [ubuntu-latest, windows-latest]
+        # On Windows all tests take 40 minutes, so its parts run next to each other
+        # (scripts/test-part.sh: every test is in one of them).
+        # macOS is off for now; to turn it back on, add { os: macos-latest, part: all }
+        include:
+          - { os: ubuntu-latest, part: all }
+          - { os: windows-latest, part: sync }
+          - { os: windows-latest, part: accept }
+          - { os: windows-latest, part: rest }
+    name: test (${{ matrix.os }}, ${{ matrix.part }})
     runs-on: ${{ matrix.os }}
-    # it takes up to 40 minutes: one that hangs is not waited for
-    timeout-minutes: 60
+    # each takes up to 20 minutes: one that hangs is not waited for
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: dtolnay/rust-toolchain@stable
@@ -60,7 +67,8 @@ jobs:
             if command -v "$c" >/dev/null 2>&1; then echo "$c is on PATH; tests must run without clients"; exit 1; fi
           done
       - run: cargo build --locked --all-targets
-      - run: cargo test --locked
+      - run: sh scripts/test-part.sh ${{ matrix.part }}
+        shell: bash
   installers:
     strategy:
       fail-fast: false
@@ -81,3 +89,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/test-install.ps1
+  # One result for all of the above. `needs` waits for every part of a matrix,
+  # and a job that was skipped or cancelled is no success.
+  success:
+    name: ci success
+    if: always()
+    needs: [lint, msrv, deny, test, installers]
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "$RESULTS" = "success success success success success"
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}

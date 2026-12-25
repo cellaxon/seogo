@@ -161,6 +161,10 @@ fn the_text_has_three_parts_in_each_language() {
     // a code that has no sentence yet: the English text of the item
     let v = json!({"items": [{"check": "a new one", "code": "a_new_one", "status": "warn", "detail": "Look at it."}]});
     assert!(mend::text(&v, &json!({}), Some("ko")).contains("- `a new one`: `Look at it.`"));
+    // rooms without a chat are for information, and never one of the fixes
+    let v = json!({"items": [{"check": "x", "code": "rooms_without_chat", "status": "info", "count": 3, "detail": "d"}]});
+    let t = mend::text(&v, &json!({}), None);
+    assert!(t.contains("Nothing to fix") && t.contains("Rooms without a chat: 3. `seogo setup --open-chats`"), "{t}");
 }
 
 /// The start at login is shown with what runs. (Never carried out here: it would be registered on this PC.)

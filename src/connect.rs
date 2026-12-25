@@ -279,6 +279,8 @@ pub struct Ask {
     pub own_text: bool,
     /// A room to open a chat for.
     pub open_chat: Option<String>,
+    /// Open a chat for every room that has none.
+    pub open_chats: bool,
     /// `commit`, `push` or `off`.
     pub nightly: Option<String>,
     /// "HH:MM"
@@ -290,7 +292,17 @@ pub struct Ask {
 impl Ask {
     /// Whether something but `--connect` was asked for.
     fn more(&self) -> bool {
-        self.home_room.is_some() || self.lang.is_some() || self.own_text || self.open_chat.is_some() || self.nightly.is_some() || self.nightly_at.is_some()
+        self.changes() || self.open_chat.is_some() || self.open_chats
+    }
+
+    /// Whether a connection is to be another one than it was.
+    fn changes(&self) -> bool {
+        self.home_room.is_some() || self.lang.is_some() || self.own_text || self.nightly.is_some() || self.nightly_at.is_some()
+    }
+
+    /// Nothing but chats was asked for.
+    pub fn only_chats(&self) -> bool {
+        (self.open_chat.is_some() || self.open_chats) && !self.changes() && self.pc_name.is_none()
     }
 
     /// The options again, for the command that carries the plan out.
@@ -308,6 +320,9 @@ impl Ask {
         add("nightly-at", &self.nightly_at);
         add("open-chat", &self.open_chat);
         add("pc-name", &self.pc_name);
+        if self.open_chats {
+            out.push_str(" --open-chats");
+        }
         if self.own_text {
             out.push_str(" --own-text");
         }
@@ -325,6 +340,7 @@ enum Act {
     Forget(Vec<Of>),
     /// Commands with `{url}` still in them.
     Run(Vec<Vec<String>>),
+    Open(Opening),
     /// The command that takes the tools of a connection away.
     RemoveTools(Connection, Vec<String>),
     Job(JobStep),
@@ -352,6 +368,15 @@ struct JobStep {
     note: bool,
 }
 
+/// A chat for a room that has none.
+#[derive(Debug, Clone)]
+struct Opening {
+    c: Connection,
+    room: String,
+    title: String,
+    cmd: Vec<String>,
+}
+
 /// A client and a target.
 type Of = (String, String);
 
@@ -370,9 +395,26 @@ struct Step {
 #[derive(Debug, Clone, Default)]
 pub struct Plan {
     steps: Vec<Step>,
+    /// These steps are all that `seogo setup` does this time: whoever agreed to a chat agreed to nothing else.
+    pub alone: bool,
+    /// The number of the room that was asked for, by whatever name.
+    room: Option<String>,
+}
+
+/// How a command names a room: by its number. A name may begin with `-` or hold what
+/// a shell reads as something else.
+fn for_command(id: &str, name: &str) -> String {
+    let plain = !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if plain { id } else { name }.to_string()
 }
 
 impl Plan {
+    /// The options of the command that carries this out.
+    pub fn options(&self, ask: &Ask) -> String {
+        let named = ask.open_chat.as_ref().map(|name| self.room.as_ref().map_or_else(|| name.clone(), |id| for_command(id, name)));
+        Ask { open_chat: named, ..ask.clone() }.options()
+    }
+
     fn say(&mut self, step: impl Into<String>, status: &str, detail: impl Into<String>) {
         self.steps.push(Step { shown: json!({"step": step.into(), "status": status, "detail": detail.into()}), act: None, edited: false, of: None });
     }
@@ -404,16 +446,23 @@ impl Plan {
         let mut out = Vec::new();
         let mut failed = BTreeSet::new();
         let mut kept = true;
+        let mut opens = true;
+        // held until the last of them is open
+        let mut chatting = None;
         for s in &self.steps {
             let mut v = s.shown.clone();
             if let Some(act) = s.act.as_ref().filter(|_| apply) {
                 let (status, detail) = match act {
                     // what is not noted could not be found again
                     _ if !kept => ("skipped", "the choice could not be kept on this PC".into()),
-                    _ => match carry_out(ws, cfg, host, act, &failed) {
+                    Act::Open(_) if !opens => {
+                        ("skipped", "not tried, as the one before was not opened. The same command again goes on, and leaves out what is open".into())
+                    }
+                    _ => match carry_out(ws, cfg, host, act, &failed, &mut chatting) {
                         Ok(d) => ("done", d),
                         Err(e) => {
                             kept &= !matches!(act, Act::Record(_));
+                            opens &= !matches!(act, Act::Open(_));
                             failed.extend(s.of.clone());
                             ("failed", crate::calllog::scrub(&e, &crate::setup::secrets(cfg)))
                         }
@@ -438,7 +487,7 @@ fn of(c: &Connection) -> Of {
 }
 
 /// `failed`: the connections of which a step was not done.
-fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTreeSet<Of>) -> Result<String, String> {
+fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTreeSet<Of>, chatting: &mut Option<Chatting>) -> Result<String, String> {
     match act {
         Act::Record(r) => write_record(&ws.root, r),
         Act::Forget(done) => {
@@ -455,6 +504,36 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
                 host.run(&c, TIMEOUT)?;
             }
             Ok("done (address not shown)".into())
+        }
+        Act::Open(o) => {
+            if chatting.is_none() {
+                *chatting = Some(Chatting::begin(&ws.root)?);
+            }
+            let chatting = chatting.as_ref().ok_or("no lock")?;
+            // others may have been opened before this one, and that takes time
+            let a = adapters().into_iter().find(|a| a.client == o.c.client).ok_or("no adapter")?;
+            match look(cfg, &ws.snapshot()?.graph, &chats(host, &a, &o.c)?, &o.room, &o.title) {
+                Found::Open(t) => return Ok(format!("the chat {t:?} is open by now")),
+                Found::Near(t) => return Err(format!("a chat {t:?} is open by now; if it is meant for this room, give it the title {:?}", o.title)),
+                Found::None => {}
+            }
+            let key = format!("{} {} {}", o.c.client, o.c.target, o.room);
+            match chatting.lately(&key) {
+                Some((ago, true)) => return Ok(format!("opened {ago} s ago; the list of {} does not show it yet, so it is not opened again", a.title)),
+                Some((ago, false)) => {
+                    return Err(format!(
+                        "this was tried {ago} s ago and may have opened a chat that the list of {} does not show yet; run the same command again in {} s",
+                        a.title,
+                        TRIED - ago
+                    ));
+                }
+                None => {}
+            }
+            // noted before: whoever is stopped here may have opened it
+            chatting.note(&key, false)?;
+            host.run(&o.cmd, TIMEOUT)?;
+            chatting.note(&key, true)?;
+            Ok("opened".into())
         }
         Act::Job(s) => carry_out_job(ws, host, s),
         Act::RemoveTools(c, cmd) => {
@@ -495,7 +574,22 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
         _ if ask.more() && ask.connect.is_none() => return Err("several are connected; say which one with --connect <client>=<name>".into()),
         _ => None,
     };
-    let Some(wish) = ask.connect.as_deref().or(only.as_deref()) else {
+    let wish = ask.connect.as_deref().or(only.as_deref());
+    if ask.only_chats()
+        && let Some(c) = rec.connections.iter().find(|c| wish == Some(&format!("{}={}", c.client, c.target)))
+        && let Some(a) = all.iter().find(|a| a.client == c.client)
+    {
+        out.alone = true;
+        open_asked(&mut out, ws, cfg, host, a, c, ask)?;
+        if out.steps.iter().any(|s| matches!(s.act, Some(Act::Open(_))))
+            && let Some(why) = not_ready(ws, cfg, host, a, c)
+        {
+            out.say("before the chats", "manual", why);
+            out.steps.rotate_right(1);
+        }
+        return Ok(out);
+    }
+    let Some(wish) = wish else {
         if old.is_none() {
             for a in all.iter().filter(|a| is_here(host, a)) {
                 offer(&mut out, a, host);
@@ -601,8 +695,9 @@ pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan
         out.hold(first, "not connected: the instructions cannot get their section yet");
         return Ok(out);
     }
-    if let Some(room) = &ask.open_chat {
-        open_chat(&mut out, ws, cfg, host, a, &c, room)?;
+    open_asked(&mut out, ws, cfg, host, a, &c, ask)?;
+    if before.is_none() && ask.open_chat.is_none() && !ask.open_chats {
+        rooms_wait(&mut out, ws, cfg, host, a, &c)?;
     }
     Ok(out)
 }
@@ -1304,6 +1399,73 @@ fn tools(cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Result<Regis
 
 // ------------------------------------------------------------------ chats
 
+/// Chats of this folder are opened (or changed) by one seogo at a time: held from
+/// the look at what is open to the last one. It also knows what was opened a moment
+/// ago, because the list of the client may show a new chat late.
+pub(crate) struct Chatting {
+    _lock: crate::txn::Locked,
+    noted: PathBuf,
+}
+
+/// How long a chat that was opened, and one that may have been, is not opened again (seconds).
+const OPENED: i64 = 120;
+const TRIED: i64 = 30;
+
+impl Chatting {
+    pub(crate) fn begin(root: &Path) -> Result<Chatting, String> {
+        let dir = crate::txn::local_folder(root, &[], true)?;
+        let lock = crate::txn::lock_file(&dir.join("chats.lock"), Duration::ZERO).map_err(|e| {
+            if e.contains("timed out") {
+                "another seogo is opening chats of this folder now; when it is done, run the same command again: it leaves out what is open".into()
+            } else {
+                e
+            }
+        })?;
+        Ok(Chatting { _lock: lock, noted: dir.join("chats-opened.json") })
+    }
+
+    /// {chat: {at, ok}}. Without the file, or with a broken one, the list of the client is all there is.
+    fn all(&self) -> serde_json::Map<String, Value> {
+        let mut all: serde_json::Map<String, Value> = std::fs::read(&self.noted).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        all.retain(|_, v| ago(v).is_some_and(|s| s < if v["ok"] == true { OPENED } else { TRIED }));
+        all
+    }
+
+    /// How many seconds ago it was opened, and whether that is known to have worked.
+    fn lately(&self, chat: &str) -> Option<(i64, bool)> {
+        let all = self.all();
+        let v = all.get(chat)?;
+        Some((ago(v)?, v["ok"] == true))
+    }
+
+    fn note(&self, chat: &str, ok: bool) -> Result<(), String> {
+        let mut all = self.all();
+        all.insert(chat.into(), json!({"at": util::now_rfc3339(), "ok": ok}));
+        util::replace_file(&self.noted, Value::Object(all).to_string().as_bytes())
+    }
+}
+
+fn ago(v: &Value) -> Option<i64> {
+    let s = util::now_secs() - v["at"].as_str().and_then(util::rfc3339_secs)?;
+    // (a clock that was set back says nothing)
+    (s >= 0).then_some(s)
+}
+
+/// Why the agent of a new chat could not prepare its room now. Nothing when that cannot be told.
+fn not_ready(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Option<String> {
+    use crate::setup::ServerIs;
+    let why = match tools(cfg, host, a, c).ok()? {
+        Registered::No => format!("{} {} does not have the tools of this folder", a.title, c.target),
+        Registered::Other => format!("the tools of {} {} have another address than this server", a.title, c.target),
+        Registered::Yes => match crate::setup::server_is(ws).ok()? {
+            ServerIs::On => return None,
+            ServerIs::Reading => return Some("the server of this folder is starting and does not answer yet; wait until `seogo status` says that it does, or the agent of a new chat cannot prepare its room".into()),
+            ServerIs::Off => "the server of this folder does not run".to_string(),
+        },
+    };
+    Some(format!("first run `seogo setup --apply`: {why}, so the agent of a new chat could not prepare its room"))
+}
+
 struct Chat {
     title: String,
     main: bool,
@@ -1351,38 +1513,164 @@ fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Option<String>
     crate::bundle::resolve_exact(g, title, &types).ok().map(|i| g.nodes[i].id.clone())
 }
 
+/// The chat of a room among the open ones.
+enum Found {
+    Open(String),
+    /// It belongs to no room, and its title is nearly the name of this one.
+    Near(String),
+    None,
+}
+
+fn look(cfg: &Config, g: &crate::graph::Graph, open: &[Chat], id: &str, title: &str) -> Found {
+    let others: Vec<(&Chat, Option<String>)> = open.iter().filter(|x| !x.main).map(|x| (x, room_of(cfg, g, &x.title))).collect();
+    if let Some((x, _)) = others.iter().find(|(x, r)| x.title == title || r.as_deref() == Some(id)) {
+        return Found::Open(x.title.clone());
+    }
+    match others.iter().find(|(x, r)| r.is_none() && alike(&x.title, title)) {
+        Some((x, _)) => Found::Near(x.title.clone()),
+        None => Found::None,
+    }
+}
+
+fn chat_step(c: &Connection, title: &str) -> String {
+    format!("{} {} chat {title}", c.client, c.target)
+}
+
+/// The rooms that can have a chat of their own, as (id, title): not the one of the main chat.
+fn rooms_with_chats(cfg: &Config, g: &crate::graph::Graph, c: &Connection) -> Vec<(String, String)> {
+    let all = persona::rooms(cfg, g).into_iter().map(|r| (util::value_str(&r["id"]), util::value_str(&r["label"])));
+    let mut out: Vec<(String, String)> = all.filter(|(id, _)| c.home_room.as_ref() != Some(id)).collect();
+    // by number, whatever the order of the log is
+    out.sort();
+    out
+}
+
+/// The chats that `ask` wants, after a look at those that are open.
+fn open_asked(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, ask: &Ask) -> Result<(), String> {
+    match &ask.open_chat {
+        Some(_) if ask.open_chats => Err("--open-chats opens a chat for every room without one; leave out --open-chat".into()),
+        Some(room) => open_chat(out, ws, cfg, host, a, c, room),
+        None if ask.open_chats => open_chats(out, ws, cfg, host, a, c),
+        None => Ok(()),
+    }
+}
+
 /// Open a chat for a room, unless there is one. The title comes from the room.
 fn open_chat(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection, room: &str) -> Result<(), String> {
     let Home::Room(id) = home_room(ws, cfg, Some(room))? else { return Err(format!("no open room {room:?}")) };
+    out.room = Some(id.clone());
     let s = ws.snapshot()?;
     let rooms = persona::rooms(cfg, &s.graph);
     let title = rooms.iter().find(|r| r["id"] == id.as_str()).map(|r| util::value_str(&r["label"])).unwrap_or_default();
     plain_value("room", &title, MAX_NAME)?;
-    let step = format!("{} {} chat {title}", c.client, c.target);
+    let step = chat_step(c, &title);
     if c.home_room.as_ref() == Some(&id) {
         out.say(step, "ok", "this is the room of the main chat");
         return Ok(());
     }
-    let there = match chats(host, a, c) {
-        Ok(t) => t,
+    match chats(host, a, c).map(|open| look(cfg, &s.graph, &open, &id, &title)) {
+        Err(e) => out.say(step, "failed", shown_text(cfg, &e)),
+        Ok(Found::Open(t)) => out.say(step, "ok", format!("the chat {t:?} of this room is open")),
+        Ok(Found::Near(t)) => say_near(out, step, &t, &title),
+        Ok(Found::None) => opening(out, a, c, &id, &title),
+    }
+    Ok(())
+}
+
+fn say_near(out: &mut Plan, step: String, chat: &str, title: &str) {
+    out.say(step, "manual", format!("a chat {chat:?} is open; if it is meant for this room, give it the title {title:?}. Nothing was opened"));
+}
+
+/// The step that opens a chat. A server makes the same one without asking the
+/// client ([`chat_for`]), so nothing in it may depend on what the client says.
+fn opening(out: &mut Plan, a: &Adapter, c: &Connection, id: &str, title: &str) {
+    let hello = fill(texts(a, c).hello, &[("room", title)]);
+    let put = |x: &String| x.replace("{target}", &c.target).replace("{title}", title).replace("{hello}", hello.trim());
+    let cmd: Vec<String> = a.chats.open.iter().map(put).collect();
+    let detail = format!("open a chat with this title; its agent answers once. Closing it is done in {}", a.title);
+    let shown = json!({"room": id, "commands": [cmd.join(" ")]});
+    out.would(chat_step(c, title), detail, shown, Act::Open(Opening { c: c.clone(), room: id.into(), title: title.into(), cmd }));
+}
+
+/// A chat for every room without one, one after another.
+fn open_chats(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Result<(), String> {
+    let step = format!("{} {} chats", c.client, c.target);
+    let open = match chats(host, a, c) {
+        Ok(o) => o,
         Err(e) => {
             out.say(step, "failed", shown_text(cfg, &e));
             return Ok(());
         }
     };
-    let others: Vec<(&Chat, Option<String>)> = there.iter().filter(|x| !x.main).map(|x| (x, room_of(cfg, &s.graph, &x.title))).collect();
-    if let Some((x, _)) = others.iter().find(|(x, r)| x.title == title || r.as_ref() == Some(&id)) {
-        out.say(step, "ok", format!("the chat {:?} of this room is open", x.title));
-    } else if let Some((x, _)) = others.iter().find(|(x, r)| r.is_none() && alike(&x.title, &title)) {
-        out.say(step, "manual", format!("a chat {:?} is open; if it is meant for this room, give it the title {title:?}. Nothing was opened", x.title));
-    } else {
-        let hello = fill(texts(a, c).hello, &[("room", &title)]);
-        let put = |x: &String| x.replace("{target}", &c.target).replace("{title}", &title).replace("{hello}", hello.trim());
-        let cmd: Vec<String> = a.chats.open.iter().map(put).collect();
-        let shown = json!({"commands": [cmd.join(" ")]});
-        out.would(step, "open a chat with this title; its agent answers once", shown, Act::Run(vec![cmd]));
+    let s = ws.snapshot()?;
+    let mut each = Plan::default();
+    let mut n = 0;
+    for (id, title) in rooms_with_chats(cfg, &s.graph, c) {
+        match look(cfg, &s.graph, &open, &id, &title) {
+            Found::Open(_) => {}
+            Found::Near(t) => say_near(&mut each, chat_step(c, &title), &t, &title),
+            Found::None => match plain_value("room", &title, MAX_NAME) {
+                Err(e) => each.say(chat_step(c, &id), "manual", format!("{e}. Nothing was opened")),
+                Ok(()) => {
+                    n += 1;
+                    opening(&mut each, a, c, &id, &title);
+                }
+            },
+        }
+    }
+    match (n, each.steps.is_empty()) {
+        (0, true) => out.say(step, "ok", "every room has a chat"),
+        (0, false) => out.say(step, "info", "no chat to open"),
+        _ => out.say(
+            step,
+            "info",
+            format!(
+                "{n} room(s) without a chat. They are opened one after another, and in each the agent answers once: that is the usage of {n} answer(s). seogo does not close chats; that is done in {}",
+                a.title
+            ),
+        ),
+    }
+    out.steps.extend(each.steps);
+    Ok(())
+}
+
+/// After a new connection: how many rooms have no chat yet. Nothing is opened.
+fn rooms_wait(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connection) -> Result<(), String> {
+    let s = ws.snapshot()?;
+    let rooms = rooms_with_chats(cfg, &s.graph, c);
+    // (that the client does not answer is said by the tools)
+    let Some(open) = (!rooms.is_empty()).then(|| chats(host, a, c).ok()).flatten() else { return Ok(()) };
+    let n = rooms.iter().filter(|(id, title)| matches!(look(cfg, &s.graph, &open, id, title), Found::None)).count();
+    if n > 0 {
+        out.say(format!("{} {} chats", c.client, c.target), "info", waiting(n));
+        out.steps.last_mut().expect("just added").shown["rooms_without_chat"] = json!(n);
     }
     Ok(())
+}
+
+fn waiting(n: usize) -> String {
+    format!("{n} room(s) without a chat; `seogo setup --open-chats` shows them, and `--apply` with it opens them after a yes")
+}
+
+/// For the answer to a new room: the command that opens its chat, with the code
+/// of a plan that holds this chat and nothing else. Asks no program. None when
+/// no agent program is connected on this PC, or `id` is no room.
+pub fn chat_for(ws: &Workspace, id: &str) -> Option<String> {
+    let connections = record(&ws.root).ok()??.connections;
+    let c = connections.first()?;
+    let a = adapters().into_iter().find(|a| a.client == c.client)?;
+    let s = ws.snapshot().ok()?;
+    let (_, title) = rooms_with_chats(&s.cfg, &s.graph, c).into_iter().find(|(r, _)| r == id)?;
+    plain_value("room", &title, MAX_NAME).ok()?;
+    let mut plan = Plan::default();
+    opening(&mut plan, &a, c, id, &title);
+    let code = crate::setup::plan_code(&ws.root, plan.steps.iter().map(|s| &s.shown))?;
+    let connect = (connections.len() > 1).then(|| format!("{}={}", c.client, c.target));
+    let options = Ask { connect, open_chat: Some(for_command(id, &title)), ..Ask::default() }.options();
+    Some(format!(
+        "`seogo setup --apply{options} --plan {code}` opens the chat of this room ({title}) in {}, where its agent answers once. Run it when the people of the room are in it and the user has agreed to the chat too, else ask first; where you cannot run commands, show it to the user",
+        a.title
+    ))
 }
 
 // ------------------------------------------------------------------ doctor
@@ -1495,14 +1783,16 @@ fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], item
     let without: Vec<String> = rooms.iter().filter(|r| !found.contains(&util::value_str(&r["id"]))).map(|r| util::value_str(&r["label"])).collect();
     let mut say = Vec::new();
     if !without.is_empty() {
-        say.push(format!("rooms without a chat (`seogo setup --open-chat \"<room>\"` opens one): {}", without.join(", ")));
+        let detail =
+            format!("rooms without a chat (`seogo setup --open-chat \"<room>\"` opens one, `seogo setup --open-chats` all of them): {}", without.join(", "));
+        items.push(json!({"check": check, "code": "rooms_without_chat", "status": "info", "count": without.len(), "detail": detail}));
     }
     if none > 0 {
         say.push(format!("{none} open chat(s) belong to no room and prepare as the room of the main chat"));
     }
     if !say.is_empty() {
         items.push(json!({"check": check, "code": "connection_chats", "status": "info", "detail": say.join("; ")}));
-    } else if wrong.is_empty() {
+    } else if wrong.is_empty() && without.is_empty() {
         items.push(json!({"check": check, "code": "connection_chats", "status": "ok", "detail": "every room has a chat, and every chat a room"}));
     }
 }
