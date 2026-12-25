@@ -13,6 +13,7 @@
 //! Tags are never pushed.
 
 use crate::git::{changed_and_same, file_in, git, git_busy, git_env, git_names, merge_base, note_same, rebasing};
+use crate::kept::Kept;
 use crate::store::Workspace;
 use crate::util::nfc;
 use serde_json::{Value, json};
@@ -107,6 +108,22 @@ fn commit_rest(ws: &Workspace, report: &mut Value) -> Result<Left, String> {
         report["committed_again"] = json!(again);
     }
     refused.map_or(Ok(left), Err)
+}
+
+/// The end of what a rebase began for files that git does not have any more.
+fn put_back(ws: &Workspace, kept: Option<Kept>, report: &mut Value) -> Result<(), String> {
+    let Some(kept) = kept else { return Ok(()) };
+    ws.invalidate();
+    let done = kept.done(&*ws.config()?);
+    ws.invalidate();
+    if let Err(e) = done {
+        warn(report, not_back(&e));
+    }
+    Ok(())
+}
+
+fn not_back(e: &str) -> String {
+    format!("some private memory could not be put back after the merge; it is safe in .seogo/local/, and the next sync or write tries again ({e})")
 }
 
 /// End the sync here: nothing is pushed.
@@ -519,6 +536,15 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         note_same(&root, &changed_and_same(&root)?.1)?;
         note_pull(ws, &up)?;
     }
+    let kept = match if incoming > 0 { Kept::take(&root, &*ws.config()?, &up) } else { Ok(None) } {
+        Ok(k) => k,
+        Err(e) => {
+            return stop(
+                report,
+                format!("nothing was pulled or pushed: git would write over private memory or delete it here, and a copy could not be set aside ({e})"),
+            );
+        }
+    };
     crate::txn::fault::run("sync_rebase");
     if incoming > 0
         // (-q: should seogo be ended meanwhile, git ends too when it says something
@@ -539,6 +565,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             let state = half_done(&root, &mut report, &before);
             return stop(report, format!("the rebase onto {up} did not end, and it could not be taken back ({e}). {state}"));
         }
+        put_back(ws, kept, &mut report)?;
         let head = &before[..before.len().min(12)];
         // no conflict: git did not start. Say why, not that something conflicts
         let late = if conflicts.is_empty() { dirty(&root)? } else { Vec::new() };
@@ -557,6 +584,10 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         return Ok(report);
     }
     crate::txn::fault::run("sync_rebased");
+    // before the check: it reads them
+    if let Some(Err(e)) = kept.as_ref().map(Kept::put_back) {
+        warn(&mut report, not_back(&e));
+    }
     // (once: reading the folder again takes long on a hard disk)
     ws.invalidate();
     let wiki = wiki_again(ws, &up, (incoming > 0).then_some(before.as_str()), &left, &mut report);
@@ -580,6 +611,9 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         // was, so every tool keeps working; the fetched remote branch stays
         let reset = git(&root, &["reset", "-q", "--keep", &before]);
         ws.invalidate();
+        if reset.is_ok() {
+            put_back(ws, kept, &mut report)?;
+        }
         report["ok"] = json!(false);
         report["rolled_back"] = json!(reset.is_ok());
         report["new_errors"] = json!(new_errors);
@@ -599,6 +633,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         });
         return Ok(report);
     }
+    put_back(ws, kept, &mut report)?;
     report["outgoing"] = json!(count(&root, &format!("{up}..{head}"))?);
     report["head"] = json!(head);
     if let Err(why) = wiki {

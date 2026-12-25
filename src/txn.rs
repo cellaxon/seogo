@@ -1515,7 +1515,8 @@ pub(crate) fn not_undone(root: &Path) -> Vec<String> {
 pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     // a server starts also while another process stays the writer
     check_local_chain(root)?;
-    if !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e))) {
+    let nothing = || !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e)));
+    if !crate::kept::waits(root) && nothing() {
         return Ok(Vec::new());
     }
     // also while answered writes wait: they start from what was there before
@@ -1531,6 +1532,12 @@ fn is_mark(e: &std::fs::DirEntry) -> bool {
 pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     check_local_chain(root)?;
+    match crate::kept::recover(root) {
+        Ok(0) => {}
+        Ok(n) => out.push(format!("a sync that was ended: {n} file(s) that are not in git are back in the folder")),
+        // no reason to stop a write: they are safe where they are
+        Err(e) => out.push(format!("a sync that was ended: files that are not in git could not be put back yet ({e})")),
+    }
     let txns = txn_root(root);
     let rd = match std::fs::read_dir(&txns) {
         Ok(rd) => rd,

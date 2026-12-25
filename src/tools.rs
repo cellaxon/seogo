@@ -919,6 +919,7 @@ fn wrote<'a>(ws: &Workspace, items: impl IntoIterator<Item = &'a MemoryItem>) {
 }
 
 fn memsvc(ws: &Workspace) -> Result<Arc<crate::memory::MemoryService>, String> {
+    crate::kept::recover_now(&ws.root);
     ws.memory()?.ok_or_else(|| "no [memory] store configured".into())
 }
 

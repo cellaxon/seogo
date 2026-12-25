@@ -772,6 +772,17 @@ in `seogo.toml`. Where it comes from a file or an event log, seogo writes no mem
 - **It does not work backwards.** Marking an owner that has memories in git takes them out of the next commits, not out of the history:
   `seogo check` names the files that git still has.
 
+**To take an owner's memories out of git**
+
+1. Let every PC run `seogo sync`.
+2. Add `memory = "private"` to the record and run `git rm -r --cached memories/<owner>`. **Commit both together, in one commit.** With only one of the two, the sync
+   of another PC fails, or its new entries of that owner go into git.
+3. Get the commit on the other PCs with `seogo sync`. The files stay there too, with the last text that was in git.
+
+git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. So `seogo sync` sets the private
+files aside in `.seogo/local/` before the rebase and puts them back after it. If a sync is ended in the middle, the next sync, write or start of the server does
+that. A plain `git pull` is without this care: it deletes the files, and only git's history has them then.
+
 ### `[permissions]`
 
 | key | type | default | meaning |

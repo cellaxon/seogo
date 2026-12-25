@@ -35,6 +35,10 @@ pub(crate) const LABEL: &str = "private memory";
 /// How many files a text names.
 const NAMED: usize = 3;
 
+/// How private memory gets out of git. In two commits, another PC would get the one
+/// without the other: its sync goes back, and it commits new entries of that owner.
+const TAKE_OUT: &str = "`git rm --cached <file>` takes a file out of git and keeps it on this PC. Commit that together with the change of seogo.toml that says `memory = \"private\"`, in one commit: with only one of the two, the sync of another PC fails or its new entries go into git. Let the other PCs sync before, and get the commit with `seogo sync` there: a plain `git pull` deletes the files";
+
 const GIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// (also in capitals: what is meant to be private must not be public by a slip)
@@ -75,7 +79,7 @@ pub(crate) fn left_out_note(owners: &[String]) -> String {
 
 /// The folder with a folder of entry files for each owner: the store itself, or
 /// the committed copy of a database.
-fn base(cfg: &Config) -> Option<String> {
+pub(crate) fn base(cfg: &Config) -> Option<String> {
     let m = cfg.memory.as_ref()?;
     let dir = m.export_dir().unwrap_or_else(|| m.path.replace('\\', "/"));
     Some(dir.trim_start_matches("./").trim_end_matches('/').to_string())
@@ -199,7 +203,7 @@ impl Fence {
             return Ok(());
         }
         Err(format!(
-            "nothing was written: this is private memory, and git would take {} in (it has it already, or a rule in .gitignore lets it in; `git check-ignore -v <file>` and `git ls-files` show which). `git rm --cached <file>` takes a file out of git and keeps it here",
+            "nothing was written: this is private memory, and git would take {} in (it has it already, or a rule in .gitignore lets it in; `git check-ignore -v <file>` and `git ls-files` show which). {TAKE_OUT}",
             some(&open)
         ))
     }
@@ -278,10 +282,7 @@ pub(crate) fn holds_push(root: &Path, cfg: &Config, up: &str, commit: &str) -> R
     let mine = |v: Vec<String>| -> Vec<String> { v.into_iter().filter(|p| has(cfg, p) || database.as_ref().is_some_and(|d| fold(d) == fold(p))).collect() };
     let now = mine(git::git_names(root, &[&["--literal-pathspecs", "ls-tree", "-r", "-z", "--name-only", commit, "--"], &look[..]].concat())?);
     if !now.is_empty() {
-        return Ok(Some(format!(
-            "private memory is in git: {}. `git rm --cached <file>` takes it out and keeps it on this PC; commit that. Commits that were pushed before still have it",
-            some(&now)
-        )));
+        return Ok(Some(format!("private memory is in git: {}. {TAKE_OUT}. Commits that were pushed before still have it", some(&now))));
     }
     let range = format!("{up}..{commit}");
     let args = ["--literal-pathspecs", "log", "--format=", "--name-only", "-z", "-m", "--no-renames", "--diff-filter=d", "--relative", &range, "--"];
@@ -316,7 +317,7 @@ pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> (Vec<String>, Vec<String
         match in_index(&ws.root, cfg) {
             Ok(v) if v.is_empty() => {}
             Ok(v) => errors.push(format!(
-                "{} file(s) with private memory are in git: {}. `git rm --cached <file>` takes one out and keeps it on this PC; commit that. Commits that were pushed before still have it",
+                "{} file(s) with private memory are in git: {}. {TAKE_OUT}. Commits that were pushed before still have it",
                 v.len(),
                 some(&v)
             )),
@@ -409,6 +410,7 @@ const NOT_REACHED: &str = "seogo does not delete what is not its own: the chat i
 /// and every copy seogo made. Without the right code it only says what would go.
 pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&str>, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     let cfg = ws.config()?;
+    crate::kept::recover_now(&ws.root);
     let svc = ws.memory()?.ok_or("no [memory] store configured")?;
     if svc.read_only {
         return Err("memory store is read-only (set memory.read_only = false to allow writes)".into());
@@ -490,6 +492,7 @@ fn clean(ws: &Workspace, cfg: &Config, svc: &MemoryService, owners: &[String], i
     let mut notes = Vec::new();
     let mut left = crate::undo::forget(root, ids);
     left.extend(crate::requests::forget(root, ids));
+    left.extend(crate::kept::forget(root, ids));
     // an entry that waits to be added would come back under another id
     let waits = |p: &PathBuf| -> bool {
         let v: Value = std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
