@@ -545,12 +545,22 @@ fn the_last_look_tries_more_than_once() {
     pc.task("first", "ends_after_ms = 4000");
     let port = pc.port(&pc.root("first"));
     let done = std::sync::atomic::AtomicBool::new(false);
+    let ended = || done.load(std::sync::atomic::Ordering::SeqCst);
+    let process = || std::fs::read_to_string(pc.dir.path().join("manager/first.pid")).unwrap_or_default();
     std::thread::scope(|s| {
         s.spawn(|| {
-            while !done.load(std::sync::atomic::Ordering::SeqCst) {
-                if let Ok(l) = std::net::TcpListener::bind(("127.0.0.1", port)) {
-                    std::thread::sleep(Duration::from_secs(15));
-                    return drop(l);
+            while !ended() {
+                if let Ok(_held) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+                    // until it was started twice in vain, however long that takes here
+                    let mut seen = vec![process()];
+                    while !ended() && seen.len() < 3 {
+                        std::thread::sleep(Duration::from_millis(20));
+                        let now = process();
+                        if !now.is_empty() && !seen.contains(&now) {
+                            seen.push(now);
+                        }
+                    }
+                    return;
                 }
                 std::thread::sleep(Duration::from_millis(1));
             }
