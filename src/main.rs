@@ -841,8 +841,10 @@ fn run(cli: Cli) -> Result<i32, String> {
             Ok(if r["ok"] == true && r["mirror"]["error"].is_null() { 0 } else { 1 })
         }
         Cmd::Summary { date, days, lang, format } => {
-            let ws = workspace()?;
-            let offset = ws.config()?.settings.utc_offset_hours;
+            let root = root_of(&ws_arg);
+            let file = cfg_arg.clone().unwrap_or_else(|| root.join("seogo.toml"));
+            let ws = workspace().map_err(|e| summary::no_settings(&root, &file, e))?;
+            let offset = ws.config().map_err(|e| summary::no_settings(&root, &file, e))?.settings.utc_offset_hours;
             let v = summary::collect(&ws, summary::period(date.as_deref(), days, offset, util::now_secs())?)?;
             if format == "json" {
                 print(&v);

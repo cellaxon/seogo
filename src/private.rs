@@ -180,12 +180,13 @@ impl Names {
         !last.is_empty() && self.words.iter().chain(&self.others).any(|n| n.starts_with(last))
     }
 
-    /// Leave out every text of `v` that names one.
+    /// Leave out every text of `v` that names one. What a program reads (a code, a
+    /// time) is none: a file may be called `check.md` or `2026.md`.
     pub(crate) fn leave_out(&self, v: &mut Value) {
         match v {
-            Value::String(s) if self.in_text(s) || self.cut(s) => *s = LEFT_OUT.into(),
+            Value::String(s) if util::rfc3339_secs(s).is_none() && (self.in_text(s) || self.cut(s)) => *s = LEFT_OUT.into(),
             Value::Array(a) => a.iter_mut().for_each(|v| self.leave_out(v)),
-            Value::Object(o) => o.values_mut().for_each(|v| self.leave_out(v)),
+            Value::Object(o) => o.iter_mut().filter(|(k, _)| !["code", "what", "why", "state"].contains(&k.as_str())).for_each(|(_, v)| self.leave_out(v)),
             _ => {}
         }
     }
@@ -880,5 +881,10 @@ mod tests {
         let mut v = json!({"a": ["ann", "bob"], "n": 1});
         n.leave_out(&mut v);
         assert_eq!(v, json!({"a": [LEFT_OUT, "bob"], "n": 1}));
+        // a file with the name of a code or a year
+        ["check", "2026"].iter().for_each(|x| n.add(x));
+        let mut v = json!([{"code": "check", "time": "2026-01-05T00:00:00.000Z", "detail": "memories/2026.md: no id", "first": ["check.md"]}]);
+        n.leave_out(&mut v);
+        assert_eq!(v, json!([{"code": "check", "time": "2026-01-05T00:00:00.000Z", "detail": LEFT_OUT, "first": [LEFT_OUT]}]));
     }
 }

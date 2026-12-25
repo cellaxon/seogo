@@ -160,7 +160,7 @@ const HOW_TO_UPGRADE: &str = "upgrade seogo: install the latest release (https:/
 
 /// Why this seogo is too old for the workspace, from `min_seogo` alone: the
 /// rest of setup.toml may hold settings only a newer version knows.
-fn too_old(root: &Path) -> Option<String> {
+pub(crate) fn too_old(root: &Path) -> Option<String> {
     let t: toml::Table = std::fs::read_to_string(root.join(SETUP_FILE)).ok()?.parse().ok()?;
     older_than(t.get("min_seogo")?.as_str()?)
 }
@@ -2137,11 +2137,21 @@ fn finish_doctor(mut items: Vec<Value>) -> Value {
 }
 
 /// Whether what this PC noted as set up is there: somebody may have deleted the
-/// task since. The check of the step only looks. One that cannot be asked says
-/// nothing against the note.
+/// task since. The check of the step only looks. One that cannot be asked, or
+/// not soon, says nothing against the note.
 fn is_there(ws: &Workspace, s: &CmdStep) -> bool {
-    !matches!(run(&ws.root, &s.check, &[]), Ok((code, _)) if code != 0)
+    let Some((prog, args)) = s.check.split_first() else { return true };
+    let mut cmd = std::process::Command::new(prog);
+    // with it a task that is not there has another code than a refusal
+    cmd.args(args).arg("/HRESULT").current_dir(&ws.root);
+    !crate::util::run_command(cmd, LOOK_TIMEOUT).is_ok_and(|out| out.code == Some(NO_SUCH_TASK))
 }
+
+/// Longest a look at the tasks of Windows may take: the daily summary waits for it.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 0x80070002, the file was not found.
+const NO_SUCH_TASK: i32 = -2_147_024_894;
 
 /// The steps of `seogo setup` that let the server start at login, and start it
 /// now; with `apply` they are done. None when the folder does not ask for them;

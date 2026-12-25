@@ -895,4 +895,14 @@ fn a_summary_names_nothing_private() {
     let (_, v, _) = run(&fx, &["check"], "");
     assert!(v["errors"].to_string().contains("Qarnixol"), "{v}");
     drop(server);
+    // the error about broken settings shows a line of them
+    let cfg = fx.read("seogo.toml");
+    let line = cfg.lines().position(|l| l.contains(OWNER)).unwrap();
+    let broken: Vec<String> = cfg.lines().enumerate().map(|(n, l)| if n == line { format!("{l} , \"") } else { l.to_string() }).collect();
+    fx.write("seogo.toml", &broken.join("\n"));
+    let (code, v, err) = run(&fx, &["summary"], "");
+    assert!(code != 0 && err.contains(&format!("(line {})", line + 1)) && err.contains("`seogo check`"), "{err}");
+    assert!(!err.contains(OWNER) && !v.to_string().contains(OWNER), "{err}");
+    let (_, v, err) = run(&fx, &["check"], "");
+    assert!(format!("{v}{err}").contains(OWNER), "{err}");
 }
