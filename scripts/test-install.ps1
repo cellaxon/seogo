@@ -22,7 +22,8 @@ $user = [Environment]::GetEnvironmentVariable("Path", "User")
 try {
     $env:SEOGO_BASE_URL = $pkg; $env:SEOGO_INSTALL_DIR = $dest
     if ($env:CI) {
-        Get-Content -Raw ./install.ps1 | Invoke-Expression
+        # in a scope of its own: the script uses names this test uses too ($dest)
+        & { Get-Content -Raw ./install.ps1 | Invoke-Expression }
         if ((Get-Command seogo).Source -ne (Join-Path $dest "seogo.exe")) { throw "this window does not find seogo" }
     } else { Write-Host "skipped (only with CI=1): the PATH of this window; it changes the PATH of the user for a moment" }
 }
