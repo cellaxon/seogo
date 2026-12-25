@@ -4,7 +4,7 @@
 
 use crate::config::Config;
 use crate::git::{
-    Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_run, index_blobs, matches_head, not_busy,
+    Entry, batches, expected_blob, expected_blobs, git, git_busy, git_changed, git_env, git_input, git_names, git_run, index_blobs, matches_head, not_busy,
     starts_with_head, tree_blobs,
 };
 use crate::store::Workspace;
@@ -215,6 +215,52 @@ pub(crate) fn commit_paths(root: &Path, files: &[(String, Option<Vec<u8>>)], msg
     let what = held::finish(root, &ours).map_err(|e| format!("commit {ours} was made, but not checked: {e}"))?;
     let held = (!what.is_empty()).then(|| held::advice(&ours, &what));
     Ok(Committed { head: git(root, &["rev-parse", "--short", &ours])?, index_kept, index_from_head, held })
+}
+
+/// Said when the index did not follow a commit of seogo.
+pub(crate) fn behind(root: &Path, files: &[String]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let lock = git(root, &["rev-parse", "--git-path", "index.lock"]).unwrap_or_else(|_| ".git/index.lock".into());
+    let why = match root.join(&lock).exists() {
+        true => format!("Another git holds the index. The next `seogo sync` puts that right; if no git runs any more, delete {lock} first"),
+        false => "Another git held the index, or someone staged it. The next `seogo sync` puts the first right".into(),
+    };
+    Some(format!("committed, but `git status` still shows as changed: {}. {why}", files.join(", ")))
+}
+
+/// Let the index follow the commits of seogo it could not follow at the time
+/// ([`Committed::index_kept`]): it has what was there before the commit, and
+/// HEAD has the file as it is. Such a file would look like a change of a person
+/// and stop a sync. Gives the files that still do.
+pub(crate) fn catch_up(root: &Path) -> Result<Vec<String>, String> {
+    const MOST: usize = 100;
+    let staged = git_names(root, &["diff", "--cached", "--relative", "--no-renames", "--name-only", "-z"])?;
+    if staged.is_empty() || staged.len() > MOST {
+        return Ok(Vec::new());
+    }
+    let mut paths: Vec<&str> = Vec::new();
+    let mut before = std::collections::HashMap::new();
+    let all: Vec<&str> = staged.iter().map(String::as_str).collect();
+    let (now, head) = (index_blobs(root, &all, &[])?, tree_blobs(root, "HEAD", &all).unwrap_or_default());
+    let prefix = git(root, &["rev-parse", "--show-prefix"])?;
+    for p in all {
+        let last = git(root, &["--literal-pathspecs", "log", "-1", "--format=%H %s", "--", p])?;
+        let Some((commit, _)) = last.split_once(' ').filter(|(_, s)| s.starts_with("seogo: ")) else { continue };
+        // (the first commit of all has none before it)
+        let old = tree_blobs(root, &format!("{commit}^"), &[p]).unwrap_or_default().remove(p);
+        let disk = expected_blobs(root, &prefix, &[(p.to_string(), std::fs::read(root.join(p)).ok())])?;
+        if now.get(p) == old.as_ref() && head.get(p).map(|(_, b)| b) == disk[p].as_ref() {
+            paths.push(p);
+            before.insert(p, old);
+        }
+    }
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let local = txn::local_folder(root, &[], true)?;
+    reset_index_locked(root, &local, &paths, |p, now| now == before[p].as_ref())
 }
 
 /// How seogo's index for a commit is made.

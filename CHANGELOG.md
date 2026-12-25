@@ -11,6 +11,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - The unit that `seogo service install` prints keeps a `$` in a path, and has the folder settings of the terminal. The launch agent is started again only
   after a failure.
 - `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
+- When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
+  says so, and the next one puts it right.
 - The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
 
 ### Added

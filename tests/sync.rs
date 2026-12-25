@@ -2763,3 +2763,49 @@ fn two_pcs_with_one_number_come_apart() {
     assert_ne!(number(fx.root()), number(&b));
     assert!([number(fx.root()), number(&b)].iter().all(|n| n != "0123abcd"));
 }
+
+/// Another git holds the index for longer than seogo waits, just when it makes a
+/// commit of its own. It says so, and the next sync is not stopped by it.
+#[test]
+fn an_index_that_was_locked_does_not_stop_the_next_sync() {
+    let (fx, b, _t) = two_pcs();
+    let wb = Workspace::open(&b, None).unwrap();
+    // a first sync commits the block of .gitattributes, and the file of the PC
+    let lock = fx.root().join(".git/index.lock");
+    // all but the first of its three commits
+    remember(&fx.ws, "0001", "Fact from A.");
+    let l = lock.clone();
+    seogo::txn::fault::on("commit_after_commit", move || {
+        seogo::txn::fault::on("commit_after_commit", move || std::fs::write(l, "").unwrap());
+    });
+    let l = lock.clone();
+    seogo::txn::fault::on("sync_committed", move || std::fs::remove_file(l).unwrap());
+    let l = lock.clone();
+    seogo::txn::fault::on("sync_rebased", move || {
+        seogo::txn::fault::on("commit_after_commit", move || std::fs::write(l, "").unwrap());
+    });
+    let r = sync::sync(&fx.ws, false).unwrap();
+    let said = r["warnings"].to_string();
+    assert!(r["pc_commit"]["commit"].is_string() && r["gitattributes_updated"] == true, "{r}");
+    assert!(said.contains("still shows as changed: .gitattributes") && said.contains(".seogo/pcs/") && said.contains("index.lock"), "{r}");
+    let status = git(fx.root(), &["status", "--porcelain"]);
+    assert!(status.contains(" .gitattributes") && status.contains(".seogo/pcs/"), "{status}");
+
+    // the other PC pushes, and the lock is still there: it is said
+    remember(&wb, "0001", "Fact from B.");
+    assert_eq!(sync::sync(&wb, false).unwrap()["ok"], true);
+    git(&b, &["push", "-q"]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == false && r["warnings"].to_string().contains("index.lock"), "{r}");
+    std::fs::remove_file(&lock).unwrap();
+    // what a person staged stays theirs
+    fx.write("people/0001-ada/NOTES.md", "a person\n");
+    git(fx.root(), &["add", "people/0001-ada/NOTES.md"]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == false && r["dirty"] == json!(["people/0001-ada/NOTES.md"]), "{r}");
+    git(fx.root(), &["commit", "-qm", "a person"]);
+    let r = sync::sync(&fx.ws, false).unwrap();
+    assert!(r["ok"] == true && r["warnings"] == json!([]), "{r}");
+    git(fx.root(), &["push", "-q"]);
+    assert_eq!(git(fx.root(), &["status", "--porcelain"]), "");
+}

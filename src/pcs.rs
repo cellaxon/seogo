@@ -236,7 +236,8 @@ fn version(ws: &Workspace) -> String {
 
 /// Write down this PC and commit that, when something changed. For a sync that
 /// sends other commits, with the writer lock held. None: nothing to write.
-pub(crate) fn note(ws: &Workspace) -> Result<Option<Value>, String> {
+/// The second is a warning ([`crate::commit::behind`]).
+pub(crate) fn note(ws: &Workspace) -> Result<Option<(Value, Option<String>)>, String> {
     let root = &ws.root;
     let Some(dir) = folder(root) else { return Err(".seogo/pcs is a link or not a folder; this PC is not written down there".into()) };
     if ignored(root) {
@@ -261,7 +262,7 @@ pub(crate) fn note(ws: &Workspace) -> Result<Option<Value>, String> {
     match done {
         Ok(c) => match c.held {
             Some(why) => Err(why),
-            None => Ok(Some(json!({"commit": c.head, "file": rel}))),
+            None => Ok(Some((json!({"commit": c.head, "file": rel}), crate::commit::behind(root, &c.index_kept)))),
         },
         Err(e) => {
             // as it was: a file in no commit would be in the way of the next steps
