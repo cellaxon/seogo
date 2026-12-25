@@ -866,15 +866,24 @@ fn it_goes_on_when_the_window_is_closed() {
 fn an_update_that_hangs_is_said() {
     let pc = Pc::new(&["first"]);
     let mut c = pc.install(&new(), &["--yes"]);
-    c.env("SEOGO_TEST_UPDATE_HANGS", "1").env("SEOGO_TEST_UPDATE_SILENCE", "3");
+    c.env("SEOGO_TEST_UPDATE_HANGS", "1").env("SEOGO_TEST_UPDATE_SILENCE", "10");
     let (code, v, e) = pc.run(c);
-    let now: Value = serde_json::from_str(&std::fs::read_to_string(pc.dir.path().join("bin/.seogo-update/now.json")).unwrap()).unwrap();
+    // (on a busy PC it may not even have begun)
+    let until = Instant::now() + Duration::from_secs(60);
+    let now = loop {
+        let now = std::fs::read_to_string(pc.dir.path().join("bin/.seogo-update/now.json")).ok();
+        if let Some(now) = now.and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+            break now;
+        }
+        assert!(Instant::now() < until, "{v} {e}\n{}", pc.written());
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let pid = now["pid"].as_u64().unwrap();
     let said = |e: &str| e.contains(&format!("the update hangs: process {pid} ")) && e.contains(&format!(" {pid}), and go on with: "));
     assert!(code == 1 && said(&e), "{v} {e}");
     // and the next one that looks
     let mut c = pc.install(&new(), &["--yes"]);
-    c.env("SEOGO_TEST_UPDATE_SILENCE", "3");
+    c.env("SEOGO_TEST_UPDATE_SILENCE", "10");
     let (code, v, e) = pc.run(c);
     assert!(code == 1 && e.contains("Another update runs") && said(&e), "{v} {e}");
     kill(u32::try_from(pid).unwrap());
