@@ -205,7 +205,8 @@ systemd가 답하지 않는다고 나오면 `my-team`에서 터미널을 하나 
 
 **다른 방의 채팅.** 홈 채팅은 첫 방의 채팅입니다. `디자인` 방의 채팅은 **새 채팅**을 열고 탭의 이름을 방 이름과 똑같이
 `디자인`으로 바꾸면 됩니다. 그래도 첫 방의 인물로 답하면 seogo가 채팅을 열게 합니다:
-`seogo setup --apply --open-chat "디자인"`.
+`seogo setup --apply --open-chat "디자인"`. 봇에게 새 방을 만들어 달라고 하면 채팅까지 열어 줄 수 있습니다. 새 PC에서는
+`seogo setup --apply --open-chats`가 물어본 뒤에 채팅 없는 방마다 하나씩 엽니다. 그때마다 봇이 한 번 답합니다.
 
 더 자세한 것은 [Orca에서 seogo 쓰기](docs/clients/orca.md)(매일 커밋, 연결 끊기, 손으로 하는 법)와
 [모든 설정](docs/config.md)에 있습니다. 문서는 영어입니다.

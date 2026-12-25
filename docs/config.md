@@ -1431,10 +1431,17 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--lang en\|ko` | The language of the section. Default: `SEOGO_LANG`, else `en`. |
 | `--own-text` | Its instructions say it in your own words. seogo registers the tools and writes no section. |
 | `--open-chat <room>` | Open a chat with the name of this room as its title. Nothing is opened when the room is the one of the main chat, when a chat with the title is open, or when one has nearly the same title (then the plan names it). Its agent greets the user once. |
+| `--open-chats` | The same for every room that has no chat, one after another. The plan starts with their number: **in each chat the agent answers once**, and that is usage. It stops at the first that fails; the same command again goes on and leaves out what is open. Rooms that ended are left out. |
 | `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 
 With one connection the other options work without `--connect`.
+
+`--open-chat` and `--open-chats` alone do nothing but open chats: the other steps of `seogo setup` are not in that plan. seogo
+never closes a chat, and opens none by itself: `seogo doctor` only says which rooms have none, as somebody may have closed one on purpose.
+When `node_create` makes a room on a PC with a connection, `next` in its answer is the command that opens the chat of this room,
+with the code of its plan. One yes to "make the room and open its chat" is enough then: the code fits this one chat, and when the
+plan is another one by then, nothing is opened.
 
 They are part of the plan like every other step: without `--apply` nothing changes, and the plan shows the difference in the
 file and the commands (the address with the token as `<token>`). `seogo setup --apply` on a terminal asks which one to connect

@@ -2288,6 +2288,9 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     {
         return Err(format!("{SETUP_FILE} port {p} differs from [server] port {}", cfg.server.port));
     }
+    if let Some(c) = conn.filter(|c| c.plan.alone) {
+        return Ok(answer(ws, c.plan.actions(ws, cfg, c.host, apply), apply, recheck, conn));
+    }
     let v = Vars::of(ws, cfg, setup);
     let mut actions: Vec<Value> = Vec::new();
     // managed blocks
@@ -2403,16 +2406,22 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
             crate::git::git(&ws.root, &["lfs", "install", "--local"]).map(|_| String::new()).map_err(|e| format!("{e} (is git-lfs installed?)"))
         });
     }
+    Ok(answer(ws, actions, apply, recheck, conn))
+}
+
+/// The actions as the answer of `seogo setup`, with the code of the plan.
+fn answer(ws: &Workspace, actions: Vec<Value>, apply: bool, recheck: bool, conn: Option<Connect>) -> Value {
     let failed = actions.iter().any(|a| a["status"] == "failed");
+    let code = if apply { None } else { plan_code(&ws.root, actions.iter()) };
     let mut out = json!({"ok": !failed, "applied": apply, "actions": actions});
-    if !apply && let Some(code) = plan_code(&ws.root, &out) {
+    if let Some(code) = code {
         let again = format!("{}{}", if recheck { " --recheck" } else { "" }, conn.map(|c| c.ask.options()).unwrap_or_default());
         out["plan"] = json!(code);
         out["next"] = json!(format!(
             "nothing has run yet; show the actions marked \"would\" to the person who owns this PC, and only after they agreed run `seogo setup --apply{again} --plan {code}`"
         ));
     }
-    Ok(out)
+    out
 }
 
 /// What a file will hold, for [`plan_code`].
@@ -2422,8 +2431,8 @@ pub(crate) fn result_of(text: &str) -> String {
 
 /// The code of a plan: everything `--apply` would do in this folder, with the
 /// commands and the new contents of the files. None when there is nothing to do.
-fn plan_code(root: &Path, plan: &Value) -> Option<String> {
-    let would: Vec<&Value> = plan["actions"].as_array()?.iter().filter(|a| a["status"] == "would").collect();
+pub(crate) fn plan_code<'a>(root: &Path, actions: impl Iterator<Item = &'a Value>) -> Option<String> {
+    let would: Vec<&Value> = actions.filter(|a| a["status"] == "would").collect();
     (!would.is_empty()).then(|| result_of(&json!([crate::util::display_path(root), would]).to_string()))
 }
 

@@ -204,7 +204,8 @@ are, who else is there, what should stay on this PC. You can skip any of them, o
 
 **A chat for another room.** The Home Chat belongs to the first room. For the `Design` room, open a **New Chat** and rename its tab
 to exactly the name of the room, `Design`. If the bot still answers as in the first room, let seogo open the chat instead:
-`seogo setup --apply --open-chat "Design"`.
+`seogo setup --apply --open-chat "Design"`. When you ask the bot for a new room, it can open the chat, too. On a new PC
+`seogo setup --apply --open-chats` opens one for every room that has none, after a question; in each the bot answers once.
 
 More: [seogo with Orca](docs/clients/orca.md) (daily commit, disconnecting, by hand), [all settings](docs/config.md).
 

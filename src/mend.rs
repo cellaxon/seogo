@@ -308,6 +308,10 @@ pub fn text(doctor: &Value, plan: &Value, lang: Option<&str>) -> String {
         }
         out.push(String::new());
     }
+    // not one of the fixes: each chat costs an answer, and somebody may have closed it on purpose
+    if let Some(i) = items.iter().find(|i| i["code"] == "rooms_without_chat") {
+        out.push(format!("{}\n", sentence(lang, "check.rooms_without_chat", &[("n", value_str(&i["count"]))])));
+    }
     let count = |status: &str| items.iter().filter(|i| i["status"] == status).count();
     out.push(sentence(lang, "doctor.good", &[("n", count("ok").to_string()), ("info", count("info").to_string())]));
     out.join("\n") + "\n"
