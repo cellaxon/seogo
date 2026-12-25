@@ -134,6 +134,8 @@ does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.
 
 These parts of `seogo update` stay as they are, because an installer and other versions rely on them: `--from <folder>` with an archive and its
 `SHA256SUMS`, `--into <install folder>`, and the exit codes 0 (done), 1 (failed) and 3 (only shown). Its texts and its JSON may change.
+Of its own files, a later version may add fields to `<install folder>/.seogo-update/run.json` and `<state folder>/programs/*/program.json`: 0.5.0 passes over those
+it does not know. A version that changes the fields that are there has to raise the version that it goes back to (`OLDEST_SEOGO`).
 
 ### Going back from 0.4.0 to 0.3.1
 

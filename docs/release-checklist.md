@@ -99,7 +99,11 @@ From 0.4.0 or 0.3.x to 0.5.0 or newer, `seogo update` does this section, and so 
 | a server started by hand, or a stdio server, is `left alone` | restart it yourself; it still has the old version |
 | `PROBLEM`, `problems` | nothing was changed. Correct what it names and call it again |
 | `was not kept` | a server did not start with the new version, and everything runs with the old one again |
+| `told to end`, `may be off` | a server did not end in time, or does not answer. Look with `seogo status`, and run the command that it names |
 | it was cut off, or the window was closed | call it again. When `seogo` itself is not there, use the full path that it showed at its start, or the installer |
+
+The plan also says whether it was checked who built the program (`origin`; `not checked` without `gh`, and for `--from`), and when it would end with the
+window that runs it (`notes`).
 
 What it keeps: the version before, in `<state folder>/programs/`, for `seogo update --back`. It never removes a setting, and it goes back only to 0.4.0 or
 newer once a server has started. What it does by itself is described below, for the cases where you do it by hand: a version before 0.3.0, macOS, another
