@@ -45,6 +45,11 @@ fn sentences(language: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// One sentence of the files, for another part of seogo.
+pub(crate) fn sentence(asked: Option<&str>, name: &str, values: &[(&str, String)]) -> String {
+    Text { sentences: sentences(language(asked)), utc_offset_hours: 0 }.say(name, values)
+}
+
 /// A name or an error in one line, without what would change the Markdown around it.
 fn plain(s: &str) -> String {
     let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).collect();

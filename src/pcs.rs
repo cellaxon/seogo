@@ -229,7 +229,7 @@ fn ignored(root: &Path) -> bool {
 
 /// The version that writes here: that of the server, when an older one still runs.
 fn version(ws: &Workspace) -> String {
-    let have = env!("CARGO_PKG_VERSION");
+    let have = crate::util::version();
     let server = ws.config().ok().and_then(|cfg| crate::setup::server_version(ws, &cfg)).filter(|v| version_ok(v));
     server.filter(|v| !crate::setup::version_at_least(v, have)).unwrap_or_else(|| have.into())
 }

@@ -31,7 +31,7 @@ impl Fx {
 /// the mode of the source, and in a folder of Windows that a container mounts
 /// every file shows as 0777. git would record 100755 while seogo writes 0644
 /// files, and `git update-index --chmod=+x` would change nothing.
-fn copy_dir(from: &Path, to: &Path) {
+pub fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap() {
         let e = e.unwrap();

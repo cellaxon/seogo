@@ -1196,7 +1196,7 @@ impl Seogo {
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn workspace_ping(&self, Parameters(_r): Parameters<Empty>) -> Result<String, String> {
-        let mut v = json!({"ok": true, "seogo": env!("CARGO_PKG_VERSION"), "time": crate::util::now_rfc3339()});
+        let mut v = json!({"ok": true, "seogo": crate::util::version(), "time": crate::util::now_rfc3339()});
         self.add_prepare(&mut v);
         ok(v)
     }
@@ -2160,7 +2160,7 @@ impl ServerHandler for Seogo {
         let r = tokio::select! {
             r = &mut run => r,
             _ = tokio::time::sleep(std::time::Duration::from_millis(crate::calllog::SLOW_MS)) => {
-                let running = json!({"ts": ts, "event": "running", "call": call, "tool": tool, "after_ms": crate::calllog::SLOW_MS, "transport": transport, "client": self.client, "seogo": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "room": room, "args": args});
+                let running = json!({"ts": ts, "event": "running", "call": call, "tool": tool, "after_ms": crate::calllog::SLOW_MS, "transport": transport, "client": self.client, "seogo": crate::util::version(), "pid": std::process::id(), "room": room, "args": args});
                 log.write_later(running);
                 run.await
             }
@@ -2181,7 +2181,7 @@ impl ServerHandler for Seogo {
             Ok(_) => (true, 0, None),
             Err(e) => (false, 0, Some((e.data.as_ref().and_then(|d| d["error"]["code"].as_str()).unwrap_or("protocol").to_string(), e.message.to_string()))),
         };
-        let mut entry = json!({"ts": ts, "call": call, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "transport": transport, "seogo": env!("CARGO_PKG_VERSION"), "pid": std::process::id(), "workspace": crate::util::display_path(&self.ws.root)});
+        let mut entry = json!({"ts": ts, "call": call, "tool": tool, "ms": ms, "ok": ok, "bytes": bytes, "transport": transport, "seogo": crate::util::version(), "pid": std::process::id(), "workspace": crate::util::display_path(&self.ws.root)});
         if let Some(c) = self.client {
             entry["client"] = json!(c);
         }
@@ -2225,7 +2225,7 @@ impl ServerHandler for Seogo {
             (Err(_), _) => format!("{INSTRUCTIONS}\n"),
         };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("seogo", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("seogo", crate::util::version()))
             .with_instructions(text)
     }
 }
@@ -2346,6 +2346,15 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
 
 /// `attempt`: serve over HTTP, and say there when the port is open.
 fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut crate::service::Attempt>) -> Result<(), String> {
+    #[cfg(feature = "fault-injection")]
+    if attempt.is_some() {
+        let told = crate::txn::fault::program();
+        std::thread::sleep(std::time::Duration::from_millis(told["slow_start_ms"].as_u64().unwrap_or(0)));
+        let not_here = told["fails_in"].as_str().is_some_and(|f| ws.root.file_name().is_some_and(|n| n == f));
+        if not_here {
+            return Err("this version does not start here".into());
+        }
+    }
     let http = attempt.is_some();
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
@@ -2470,7 +2479,7 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
                     Err(e) => (false, json!({"error": e}), None),
                 };
                 let watch = ws_watch.as_ref().map(|w| w.status());
-                let mut v = json!({"ok": ok, "name": "seogo", "version": env!("CARGO_PKG_VERSION"), "workspace": root, "pid": std::process::id(), "started": started, "graph": detail, "watch": watch});
+                let mut v = json!({"ok": ok, "name": "seogo", "version": crate::util::version(), "workspace": root, "pid": std::process::id(), "started": started, "graph": detail, "watch": watch});
                 if let Some(p) = crate::priority::status() {
                     v["priority"] = p;
                 }
@@ -2658,7 +2667,7 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
         // a part of it: the command says how far it is, and asks for the next
         let part = (c.args.get("part") == Some(&json!(true))).then(|| crate::saver::Further::of(&c.args));
         return match tokio::task::spawn_blocking(move || crate::saver::flush_here(&seogo.ws, stop, part)).await {
-            Ok(v) => axum::Json(json!({"seogo": env!("CARGO_PKG_VERSION"), "is_error": false, "text": v.to_string()})).into_response(),
+            Ok(v) => axum::Json(json!({"seogo": crate::util::version(), "is_error": false, "text": v.to_string()})).into_response(),
             Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
         };
     }
@@ -2668,7 +2677,7 @@ async fn call_endpoint(mut seogo: Seogo, c: CliCall) -> axum::response::Response
     }
     // a task of its own: it goes on, and is logged, when the client is gone
     match tokio::spawn(async move { call_in_process(seogo, &c.tool, Value::Object(c.args)).await }).await {
-        Ok(Ok((is_error, text))) => axum::Json(json!({"seogo": env!("CARGO_PKG_VERSION"), "is_error": is_error, "text": text})).into_response(),
+        Ok(Ok((is_error, text))) => axum::Json(json!({"seogo": crate::util::version(), "is_error": is_error, "text": text})).into_response(),
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -3311,7 +3320,7 @@ async fn call_in_process(seogo: Seogo, name: &str, args: Value) -> Result<(bool,
     let mut lines = tokio::io::BufReader::new(cr).lines();
     let send = |v: Value| format!("{v}\n");
     cw.write_all(
-            send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "seogo-call", "version": env!("CARGO_PKG_VERSION")}}}))
+            send(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "seogo-call", "version": crate::util::version()}}}))
                 .as_bytes(),
         )
         .await

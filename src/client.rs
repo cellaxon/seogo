@@ -312,7 +312,7 @@ pub fn call(ws: &Workspace, tool: &str, args: &Map<String, Value>, from: Caller,
 /// A sentence for an answer that shows that the server is another build than
 /// this command: it does not know the tool or an argument.
 pub fn other_build(version: &str, tool: &str, args: &Map<String, Value>, text: &str) -> Option<String> {
-    let mine = env!("CARGO_PKG_VERSION");
+    let mine = crate::util::version();
     let argument = text.contains("unknown field");
     if !(argument || text.contains("is not available here")) || !(version != mine || (argument && crate::server::Seogo::knows(tool, args))) {
         return None;

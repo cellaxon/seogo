@@ -90,7 +90,7 @@ impl Attempt {
                 None
             }
         };
-        let says = json!({"pid": std::process::id(), "version": env!("CARGO_PKG_VERSION"), "started": util::now_rfc3339(), "state": "reading"});
+        let says = json!({"pid": std::process::id(), "version": crate::util::version(), "started": util::now_rfc3339(), "state": "reading"});
         let a = Attempt { file, says, _lock: lock };
         a.write();
         Ok(a)
@@ -231,7 +231,7 @@ pub(crate) fn doctor_item(root: &Path) -> Option<(&'static str, String)> {
 /// Settings of seogo's folders. A server that starts at login has none of the
 /// variables of a terminal, and would look for its tokens somewhere else. Only
 /// these are written down: others may hold secrets (`SEOGO_ROOM_TOKEN`).
-const FOLDERS: [&str; 5] = ["SEOGO_CONFIG_DIR", "SEOGO_STATE_DIR", "SEOGO_LOG_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"];
+pub(crate) const FOLDERS: [&str; 5] = ["SEOGO_CONFIG_DIR", "SEOGO_STATE_DIR", "SEOGO_LOG_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"];
 
 /// The folder settings this process has, with full paths.
 pub fn folders() -> Vec<(String, String)> {

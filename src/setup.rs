@@ -159,7 +159,7 @@ fn too_old(root: &Path) -> Option<String> {
 }
 
 fn older_than(min: &str) -> Option<String> {
-    let have = env!("CARGO_PKG_VERSION");
+    let have = crate::util::version();
     (!version_at_least(have, min)).then(|| format!("this workspace needs seogo {min} or newer (this is {have}); {HOW_TO_UPGRADE}"))
 }
 
@@ -184,7 +184,7 @@ pub(crate) fn unreadable(root: &Path, file: &str, e: &toml::de::Error) -> String
 pub(crate) fn explain_unknown(e: &toml::de::Error) -> String {
     let text = e.to_string();
     if e.message().starts_with("unknown field") || e.message().starts_with("unknown variant") {
-        return format!("{}\nThis is a typo or a setting of a newer seogo (this is {}).", text.trim_end(), env!("CARGO_PKG_VERSION"));
+        return format!("{}\nThis is a typo or a setting of a newer seogo (this is {}).", text.trim_end(), crate::util::version());
     }
     text
 }
@@ -1546,7 +1546,7 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));
         return finish_doctor(items);
     };
-    let have = env!("CARGO_PKG_VERSION");
+    let have = crate::util::version();
     if let Some(min) = &setup.min_seogo {
         items.push(match older_than(min) {
             Some(why) => item("version", "error", why),
