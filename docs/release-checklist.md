@@ -92,6 +92,8 @@ From 0.4.0 or 0.3.x to 0.5.0 or newer, `seogo update` does this section, and so 
 
 - [ ] `seogo update` (`--to v<new>` for a fixed version; `--from <folder>` with the archive and its `SHA256SUMS` for a PC without
   internet). Look at the plan, then say yes. An agent shows the plan and runs the command under `next` after the yes of the person.
+  It can take some minutes. When the command is ended before that (a time limit, a closed window), the work goes on, and `seogo update` shows it;
+  the plan says when that is not so. A service manager that ends all it started (a cgroup of systemd) ends the work too: call it again.
 - [ ] A task of Windows that is turned off is not started and stays as it is; the plan names it.
 - [ ] It says at the end which agent programs need a new chat, which servers it left alone, and what to tell the rooms.
 

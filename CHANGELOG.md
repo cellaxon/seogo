@@ -27,7 +27,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **`seogo update`: a newer version with one command.** It gets the release, compares its checksum and (with `gh`) who built it before it runs it, reads the
   folder of every server on this PC with it, shows the plan and asks. Then it replaces the program and restarts the servers one at a time: answered writes are
   saved, no write is cut off, and a server counts as started when it answers with the new version. When one does not start, all go back. The work goes on when the
-  window is closed, and a run that was cut off goes on when it is called again. `--back`, `--to`, `--from`, and `--plan <code>` for agents.
+  window is closed or the command is ended with all it started, and a run that was cut off goes on when it is called again. `--back`, `--to`, `--from`, and `--plan <code>` for agents.
   Servers started by hand and stdio servers are named and left alone. A server that was told to end is never left off without a word: it is waited for and
   started again, and one that does not answer at the end is named with the command that starts it. The plan says whether it was checked who built the program. On macOS it replaces the program and says how to restart. [README](README.md#quick-start).
 - **The installers take over from an installed seogo** with `seogo update`, so also 0.4.0 and 0.3.x are upgraded by the usual line. Without a terminal they install

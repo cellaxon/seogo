@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Exit codes: done or nothing to do, failed, and only shown.
@@ -38,6 +38,9 @@ pub const SHOWN: i32 = 3;
 /// What the person has to know where [`apart::bound`] says so.
 const BOUND: &str = "this ends when the window or the program that runs it ends, and a server may then stay off: keep that open until it is done. \
     If it is cut off, call it again";
+
+/// What the person has to know when servers are restarted.
+const LONG: &str = "this can take some minutes: give it that long where a program runs it with a time limit";
 
 /// How long a check of the plan counts.
 const FRESH: i64 = 300;
@@ -582,8 +585,12 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         }
         return Ok(DONE);
     }
-    if apart::bound() {
+    let bound = apart::bound();
+    if bound {
         p.notes.push(BOUND.into());
+    }
+    if p.restarts().count() > 0 {
+        p.notes.push(LONG.into());
     }
     let checks = p.items.iter().filter_map(|i| Some((key(&i.server), i.check.clone()?))).collect();
     place.write("plan.json", &Shown { code: p.code.clone(), at: util::now_secs(), to: p.to.dir.clone(), checks })?;
@@ -624,33 +631,42 @@ fn plan(place: &Place, a: &Args, confirm: Confirm) -> Result<i32, String> {
         // nobody saw the plan
         eprintln!("Who built seogo {}: {}", p.to.version, p.origin());
     }
-    p.notes.iter().filter(|n| *n == BOUND).for_each(|n| eprintln!("Note: {n}"));
-    eprintln!("If this is cut off, it goes on with: {}", paste(&p.worker.exe(), "update"));
+    p.notes.iter().filter(|n| *n == BOUND || *n == LONG).for_each(|n| eprintln!("Note: {n}"));
+    let again = paste(&p.worker.exe(), "update");
+    if bound {
+        eprintln!("If this is cut off, it goes on with: {again}");
+    } else {
+        eprintln!("If this is cut off, the work goes on without it. This shows it, or goes on with it: {again}");
+    }
     let log = place.dir.join(format!("log-{}.jsonl", util::random_hex()));
     std::fs::write(&log, "").map_err(|e| format!("{}: {e}", util::display_path(&log)))?;
     let mut c = Command::new(p.worker.exe());
-    c.arg("update").arg("--into").arg(&place.bin).arg("--from").arg(&p.to.dir).args(["--plan", &p.code]).arg("--log").arg(&log);
-    let child = apart::spawn(c).map_err(|e| format!("{}: {e}", util::display_path(&p.worker.exe())))?;
-    follow(place, &log, Some((child, &p.worker)), confirm.is_some())
+    c.arg("update").arg("--into").arg(&place.bin).arg("--from").arg(&p.to.dir).args(["--plan", &p.code]).arg("--log").arg(&log).arg(apart::BETWEEN);
+    let s = apart::spawn(c).and_then(|mut b| b.wait()).map_err(|e| format!("{}: {e}", util::display_path(&p.worker.exe())))?;
+    if !s.success() {
+        return Err(format!("{} could not be started for the work, so nothing was changed", util::display_path(&p.worker.exe())));
+    }
+    follow(place, &log, Some(&p.worker), confirm.is_some())
 }
 
 fn pretty(v: &Value) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
 }
 
-/// Show what the process that works writes, until it ends.
-fn follow(place: &Place, log: &Path, mut child: Option<(Child, &Program)>, person: bool) -> Result<i32, String> {
+/// Show what the process that works writes, until it ends. `begins`: it was just
+/// started and may not have the lock yet; its number is in the log.
+fn follow(place: &Place, log: &Path, begins: Option<&Program>, person: bool) -> Result<i32, String> {
     let mut shown = 0;
+    let (mut pid, mut has_lock) = (None, begins.is_none());
     loop {
         // first whether it ended, then what it wrote: nothing is missed
-        let ended = match &mut child {
-            Some((c, _)) => c.try_wait().map_err(|e| e.to_string())?.is_some(),
-            None => place.lock(Duration::ZERO).is_some(),
-        };
+        let ended = if has_lock { place.lock(Duration::ZERO).is_some() } else { pid.is_some_and(|p| !servers::alive(p)) };
         let text = std::fs::read(log).unwrap_or_default();
         while let Some(n) = text[shown..].iter().position(|b| *b == b'\n') {
             let v: Value = serde_json::from_slice(&text[shown..shown + n]).unwrap_or_default();
             shown += n + 1;
+            pid = pid.or(v["pid"].as_u64().and_then(|p| u32::try_from(p).ok()));
+            has_lock |= v["begun"] == true;
             if let Some(s) = v["say"].as_str() {
                 eprintln!("{s}");
             }
@@ -665,7 +681,7 @@ fn follow(place: &Place, log: &Path, mut child: Option<(Child, &Program)>, perso
         }
         if ended {
             let how =
-                child.map(|(_, w)| w.exe()).or_else(|| place.run().map(|r| r.to.exe())).map(|e| paste(&e, "update")).unwrap_or_else(|| "seogo update".into());
+                begins.map(Program::exe).or_else(|| place.run().map(|r| r.to.exe())).map(|e| paste(&e, "update")).unwrap_or_else(|| "seogo update".into());
             return Err(format!("the update stopped before its end, and a server may be off until it goes on. That is done with: {how}"));
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -679,14 +695,17 @@ fn work(place: &Place, a: &Args, log: &Path) -> Result<i32, String> {
     let file = std::fs::OpenOptions::new().append(true).open(log).map_err(|e| format!("{}: {e}", util::display_path(log)))?;
     let mut log_ = Log(file);
     writer::set_role("seogo update");
+    // until the last line is written: who follows takes a free lock for the end
+    let lock = place.lock(Duration::from_secs(5));
     let r = (|| {
-        let _lock = place.lock(Duration::from_secs(5)).ok_or("another update has just begun; run `seogo update` to see what it does")?;
+        lock.as_ref().ok_or("another update has just begun; run `seogo update` to see what it does")?;
         for e in std::fs::read_dir(&place.dir).into_iter().flatten().flatten() {
             if e.file_name().to_string_lossy().starts_with("log-") && e.file_name() != log.file_name().unwrap_or_default() {
                 let _ = std::fs::remove_file(e.path());
             }
         }
         place.write("now.json", &json!({"pid": std::process::id(), "since": util::now_rfc3339(), "log": log.to_string_lossy()}))?;
+        log_.line(&json!({"begun": true}));
         let to = get::unpack(a.from.as_deref().ok_or("--from is missing")?, &place.bin, None)?;
         let m = Manager::here();
         let shown = place.read::<Shown>("plan.json");

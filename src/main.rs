@@ -370,6 +370,8 @@ enum Cmd {
         log: Option<PathBuf>,
         #[arg(long, hide = true)]
         in_job: bool,
+        #[arg(long, hide = true, requires = "log")]
+        between: bool,
     },
     /// Print the OS command for autostart at login.
     Service {
@@ -904,6 +906,7 @@ fn run(cli: Cli) -> Result<i32, String> {
             init(&ws_arg, dir, &o)
         }
         Cmd::Update { in_job: true, .. } => Ok(i32::from(seogo::update::apart::in_job())),
+        Cmd::Update { between: true, log: Some(log), .. } => seogo::update::apart::between(&log),
         Cmd::Update { to, from, into, back, plan, yes, log, .. } => {
             use std::io::IsTerminal;
             let person = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();

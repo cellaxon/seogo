@@ -77,6 +77,30 @@ fn kill(pid: u32) {
     let _ = c.stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+/// End a process with all it started, as a program does whose time is up: by the
+/// parents, and on Linux by the group (`p` has one of its own) too.
+fn kill_all(p: &std::process::Child) {
+    let pid = p.id().to_string();
+    if cfg!(windows) {
+        let o = Command::new("taskkill").args(["/F", "/T", "/PID", &pid]).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        return;
+    }
+    let ps = Command::new("ps").args(["-eo", "pid=,ppid="]).output().unwrap();
+    let all = String::from_utf8_lossy(&ps.stdout).into_owned();
+    let all: Vec<(&str, &str)> = all.lines().filter_map(|l| l.trim().split_once(' ')).map(|(a, b)| (a, b.trim())).collect();
+    let mut tree = vec![pid.as_str()];
+    let mut at = 0;
+    while at < tree.len() {
+        let up = tree[at];
+        tree.extend(all.iter().filter(|(_, parent)| *parent == up).map(|(p, _)| *p));
+        at += 1;
+    }
+    let group = format!("-{pid}");
+    let s = Command::new("kill").args(["-9", "--"]).args(&tree).arg(&group).stderr(Stdio::null()).status().unwrap();
+    assert!(s.success());
+}
+
 /// A port no other test gets: those the system gives away are above these.
 fn port() -> u16 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -754,6 +778,26 @@ fn it_goes_on_when_the_window_is_closed() {
         pc.quiet();
         pc.all_on(end, &["first", "second"]);
     }
+}
+
+/// The program that called it ends it with everything it started, as when a time
+/// limit is over: the work goes on, and the same command shows how it ends.
+#[test]
+fn it_goes_on_when_all_the_caller_started_is_ended() {
+    let pc = Pc::new(&["first", "second"]);
+    let slow = release(json!({"version": NEW, "slow_start_ms": 6000}));
+    let mut c = pc.install(&slow, &["--yes"]);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
+    let mut p = spawn(c.stdout(Stdio::null()));
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(p.stderr.take().unwrap()));
+    let said: Vec<String> = lines.by_ref().map(Result::unwrap).take_while(|l| !l.contains(": starting")).collect();
+    assert!(said.iter().any(|l| l.contains("can take some minutes")) && said.iter().any(|l| l.starts_with("Who built seogo 0.5.0: not checked")), "{said:?}");
+    kill_all(&p);
+    p.wait().unwrap();
+    let (code, v, e) = pc.update(&[]);
+    assert!(code == 0 && e.contains("Another update runs") && v["to"] == NEW, "{v} {e}");
+    pc.all_on(NEW, &["first", "second"]);
 }
 
 /// Two at a time: one works, the other shows it, whatever state folder it has.

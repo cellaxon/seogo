@@ -1,4 +1,7 @@
 //! A process that goes on when the window or the agent that started it ends.
+use serde_json::json;
+use std::io::Write as _;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 /// Start `c` apart from this process: without its output, its console and its
@@ -6,6 +9,21 @@ use std::process::{Child, Command, Stdio};
 pub fn spawn(mut c: Command) -> std::io::Result<Child> {
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     os::spawn(c)
+}
+
+/// The argument of the seogo between: the one it starts does the work.
+pub const BETWEEN: &str = "--between";
+
+/// Start this program again with the same arguments, write its number into `log`,
+/// and end. What does the work then has no parent any more: `taskkill /T` and others
+/// that end a program with all it started find those by their parent.
+pub fn between(log: &Path) -> Result<i32, String> {
+    let mut c = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    c.args(std::env::args_os().skip(1).filter(|a| a != BETWEEN));
+    let child = spawn(c).map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new().append(true).open(log).map_err(|e| e.to_string())?;
+    f.write_all(format!("{}\n", json!({"pid": child.id()})).as_bytes()).map_err(|e| e.to_string())?;
+    Ok(0)
 }
 
 /// Whether what this process starts can end with the window: it runs in a job
