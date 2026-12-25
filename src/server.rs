@@ -2627,9 +2627,14 @@ const ANSWER_AT_END: std::time::Duration = std::time::Duration::from_secs(3);
 /// How long a call that is in the middle of its work may then go on.
 const CALL_AT_END: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Whether a client's workspace folder is the one this server serves.
+/// Whether a workspace folder, as a client or a server wrote it, is this one.
 pub(crate) fn serves(ws: &Workspace, folder: &str) -> bool {
-    Path::new(folder).canonicalize().is_ok_and(|p| p == ws.root)
+    match Path::new(folder).canonicalize() {
+        Ok(p) => p == ws.root,
+        // what `/health` says of a folder on a network share (`UNC\server\share`) is no path
+        // that opens. (It stays as it is: names of tasks are made of it, and logs have it)
+        Err(_) => folder == crate::util::display_path(&ws.root),
+    }
 }
 
 /// The body of `POST /call`: one tool call of the command line or a stdio server.

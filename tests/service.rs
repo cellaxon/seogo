@@ -301,6 +301,33 @@ fn the_server_of_another_folder_is_not_ones_own() {
     assert!(v["ok"] == false && v["actions"].as_array().unwrap().iter().any(|a| a["step"] == "server port"), "{v}");
 }
 
+/// The server of a folder on a network share is known as its own.
+#[cfg(windows)]
+#[test]
+fn the_server_of_a_folder_on_a_share_is_ones_own() {
+    use seogo::setup::{ServerIs, server_is};
+    let fx = common::fixture();
+    let port = free_port();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replace("\nport = 47821\n", &format!("\nport = {port}\n")));
+    // the share every Windows PC has for its administrators
+    let local = seogo::util::display_path(&fx.root().canonicalize().unwrap());
+    let share = std::path::PathBuf::from(format!(r"\\localhost\{}", local.replacen(':', "$", 1)));
+    let ws = seogo::store::Workspace::open(&share, None).unwrap();
+    assert!(seogo::util::display_path(&ws.root).starts_with("UNC"), "{}", ws.root.display());
+    let mut c = Command::new(EXE);
+    c.arg("--workspace").arg(&share).args(["serve", "--http"]);
+    c.env("SEOGO_STATE_DIR", common::isolate_state().join("state")).env("SEOGO_CONFIG_DIR", fx.dir.path().join("config"));
+    let _s = Server(c.env("SEOGO_LOG_DIR", fx.dir.path().join("logs")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while answers(&fx, port).is_none() {
+        assert!(std::time::Instant::now() < until, "the server answers");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(server_is(&ws).unwrap(), ServerIs::On);
+    // a command of the same folder by its other name is not one of this server's
+    assert_ne!(server_is(&fx.ws).unwrap(), ServerIs::On);
+}
+
 /// A server beside an older one that runs (it says nothing about its start) ends at
 /// once, and `doctor` does not call that a failed start while the first one runs.
 #[test]
