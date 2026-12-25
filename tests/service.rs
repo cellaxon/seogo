@@ -47,6 +47,27 @@ fn doctor(fx: &common::Fx) -> Option<(String, String)> {
     Some((i["status"].as_str().unwrap().into(), i["detail"].as_str().unwrap().into()))
 }
 
+/// `seogo status` may ask just before the port opens and look at the notes just
+/// after: that server answers, and is not taken for one that is off.
+#[test]
+fn a_server_that_has_just_opened_its_port_answers() {
+    let fx = common::fixture();
+    let port = free_port();
+    let (s, r) = start(&fx, port, LONG);
+    assert_eq!(r.unwrap(), "answers");
+    let status = || {
+        let mut c = Command::new(EXE);
+        c.arg("--workspace").arg(fx.root()).arg("status").env("SEOGO_TEST_STATUS_EARLY", "1");
+        c.env("SEOGO_STATE_DIR", common::isolate_state().join("state")).env("SEOGO_CONFIG_DIR", fx.dir.path().join("config"));
+        String::from_utf8(c.output().unwrap().stdout).unwrap()
+    };
+    let out = status();
+    assert!(out.contains("\"pid\"") && !out.contains("last_start"), "{out}");
+    drop(s);
+    let out = status();
+    assert!(out.contains("\"running\":false") && out.contains("last_start"), "{out}");
+}
+
 /// Why a server did not start is known to the command that started it and to
 /// `doctor`, and is forgotten when one starts.
 #[test]

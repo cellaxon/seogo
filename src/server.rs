@@ -2723,8 +2723,8 @@ fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>
 pub fn status(ws: &Workspace) -> Result<i32, String> {
     let cfg = ws.config()?;
     let (_, info_path) = instance_paths(ws);
-    let info: Value = std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let port = info["port"].as_u64().map(|p| p as u16).unwrap_or(cfg.server.port);
+    let read_info = || -> Value { std::fs::read_to_string(&info_path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null) };
+    let mut port = read_info()["port"].as_u64().map(|p| p as u16).unwrap_or(cfg.server.port);
     let token = match std::fs::read_to_string(perms::expand(&cfg.server.token_file)) {
         Ok(t) => t.trim().to_string(),
         Err(_) => {
@@ -2732,7 +2732,19 @@ pub fn status(ws: &Workspace) -> Result<i32, String> {
             return Ok(1);
         }
     };
-    match crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_secs(2), std::time::Duration::from_secs(10)) {
+    let ask =
+        |port| crate::client::get_with_token(port, &token, &format!("/health/{token}"), std::time::Duration::from_secs(2), std::time::Duration::from_secs(10));
+    let mut answer = ask(port);
+    #[cfg(feature = "fault-injection")]
+    if crate::txn::fault::number("SEOGO_TEST_STATUS_EARLY").is_some() {
+        answer = Err("the test asked before the port was open".into());
+    }
+    // a server that has just begun to serve opened its port after the question
+    if answer.is_err() && crate::service::seen(&ws.root).is_some_and(|s| s.alive && s.says["state"] == "serving") {
+        port = read_info()["port"].as_u64().map_or(port, |p| p as u16);
+        answer = ask(port);
+    }
+    match answer {
         Ok((200, body)) => {
             println!("{}", body.trim());
             Ok(0)
