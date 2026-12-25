@@ -63,6 +63,15 @@ pub fn isolate_state() -> PathBuf {
     seogo::local::isolate_state(d.clone())
 }
 
+/// The program, with the per-PC state of this test process and not that of the
+/// developer: a folder that both use is on one PC.
+pub fn seogo() -> std::process::Command {
+    let d = isolate_state();
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    c.env("SEOGO_CONFIG_DIR", &d).env("SEOGO_STATE_DIR", d.join("state")).env("SEOGO_LOG_DIR", d.join("logs"));
+    c
+}
+
 /// A fresh copy of tests/fixtures/team with token files inside the temp dir.
 pub fn fixture() -> Fx {
     isolate_state();

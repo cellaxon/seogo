@@ -164,6 +164,8 @@ fn overview(ws: &Workspace, l: &str) -> Result<String, String> {
         &[],
     );
     let now = say(l, "now", &[("check", &checked), ("people", &number(people)), ("rooms", &number(rooms)), ("pc", &pc), ("keeper", &kept)]);
+    let pcs = crate::pcs::all(&ws.root).len();
+    let now = if pcs > 1 { format!("{now}\n{}", say(l, "now.pcs", &[("n", &pcs.to_string())])) } else { now };
     let nightly = cfg.commit.schedule.as_ref().is_some_and(|c| c.enabled)
         || set.as_ref().is_some_and(|s| s.schedule.is_some())
         || crate::connect::record(&ws.root).is_ok_and(|r| r.is_some_and(|r| r.connections.iter().any(|c| c.nightly.is_some())))

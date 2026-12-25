@@ -15,6 +15,8 @@ For whoever helps with it, any person of the workspace. Answer in your own voice
 - Rooms: {rooms}
 - This PC: {pc}
 - Keeper: {keeper}
+<!-- now.pcs -->
+- PCs: {n} are written down here. `seogo doctor` says which seogo each had (`other PCs`)
 <!-- check.ok -->
 no errors
 <!-- check.errors -->
@@ -225,7 +227,7 @@ It needs a git repository. seogo commits only the files it wrote itself.
 ## Use the workspace on another PC
 
 1. The folder travels with git. Look whether it has a remote and whether everything is committed and pushed (`seogo summary` says so). How to push: topic `care`.
-2. On the other PC the user installs seogo, clones the repository and runs `seogo check`, then `seogo setup --apply` in a terminal.
+2. On the other PC the user installs seogo, clones the repository and runs `seogo init <folder>` in a terminal: it checks the folder and sets up that PC.
 3. Tokens do not travel. Each PC makes its own. Never copy them and never put them into the repository.
 4. Which agent is connected is chosen again on each PC.
 5. `seogo sync` on each PC commits what is there and merges the changes of the other. The first time, say so and ask.
@@ -373,6 +375,7 @@ The rooms of this folder have no rules attached. Put it into the text that agent
 - **Taking something back**: say which change you mean and show it (`git diff` or `git log -p` for the file). After a yes, write the old text or value again with the same tool as before, so that what came later stays.
 - **Is all well?** `workspace_check` looks at the files, `seogo doctor` at this PC.
 - **A new version**: this one is {version}. The releases are at https://github.com/cellaxon/seogo/releases. seogo does not look for one by itself. The user installs it and restarts the server in a terminal of their own.
+- **More than one PC?** An older seogo cannot read a folder with a setting it does not know. Before you add a new one to `seogo.toml`, look at `other PCs` in `seogo doctor`, and ask about PCs that are not in it: not every PC is.
 <!-- photos -->
 ## Pictures of people
 

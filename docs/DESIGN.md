@@ -391,7 +391,7 @@ database file while the server runs.
   [config.md](config.md#call-log-per-pc).
 - Child processes (git in `workspace_check`, hooks) never inherit the server's stdin or
   stdout: in a stdio server those are the MCP channel.
-- Autostart helpers print the OS command (Task Scheduler, launchd, systemd user unit); seogo
+- Autostart helpers print the OS command (Task Scheduler, launchd, systemd user unit), and `seogo setup --apply` runs it after a yes; seogo
   does not change system settings itself. On Windows the task is registered for the current
   user only (PowerShell `Register-ScheduledTask`, a logon trigger for that user, `Limited`
   run level), so no administrator rights are needed; a task that already has the name is kept.
@@ -772,7 +772,7 @@ identity (room/session), scheduling.
 | Memory | memory tools, two backends | `seogo import/export/migrate`, `memory review` | weekly review in an automation | OS scheduler or by hand | yes |
 | Daily commit | `seogo commit` | `[commit.schedule]`, OS scheduler | Orca automation (schedule off) | Task Scheduler, cron, launchd | yes |
 | Notifications | — | local config `[hooks] on_commit`, `on_change` (argv) | automation posts the result to a chat | any command (notify-send, mail script) | yes |
-| Autostart | — | `seogo service install` prints the OS command | same | same | yes |
+| Autostart | — | `seogo setup --apply` registers it; `seogo service install` prints it | same (systemd user unit) | same (not tested) | yes |
 | Protected folders | `settings.protected_paths` | config | lists the client's own state folders | same | yes |
 
 The CI job runs with no agent client on `PATH` and fails if one is found.

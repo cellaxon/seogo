@@ -27,13 +27,13 @@ irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
 macOS용 파일은 릴리스마다 만들지만 **시험하지 않습니다**. 시험은 Windows와 Linux에서만 돌립니다.
 Mac에서 안 되는 것이 있으면 이슈로 알려 주세요.
 
-릴리스 파일에는 GitHub 빌드 증명(attestation)이 붙어 있습니다: `gh attestation verify <file> --repo github.com/cellaxon/seogo`.
+릴리스 파일에는 GitHub 빌드 증명(attestation)이 붙어 있습니다: `gh attestation verify <file> --repo cellaxon/seogo`.
 설치 스크립트는 바이너리를 `SHA256SUMS`와 대조합니다. 설치 스크립트 자체를 먼저
 확인하려면, 내려받아 검증한 뒤 실행하세요:
 
 ```sh
 curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
-gh attestation verify install.sh --repo github.com/cellaxon/seogo && sh install.sh
+gh attestation verify install.sh --repo cellaxon/seogo && sh install.sh
 ```
 
 **2. 예제 팀으로 써 보기** (지어낸 인물, 룸 두 개, 기억 몇 개)
@@ -60,8 +60,8 @@ seogo보다 새것입니다. `--branch v<설치한 버전>`을 붙여 clone하�
   ```
 
   다른 터미널에서 `seogo token`을 실행하면 주소 `http://127.0.0.1:47891/mcp/<token>`이
-  나옵니다(47891은 예제의 포트이고, `seogo init`은 47821을 권합니다). `seogo service install`은
-  로그인할 때 서버를 켜는 명령을 출력합니다.
+  나옵니다(47891은 예제의 포트이고, `seogo init`은 47821이나 그다음 빈 포트를 권합니다).
+  `seogo init`이 만든 폴더에서는 `seogo setup --apply`가 서버를 지금 켜고, 로그인할 때마다 켜지게 합니다.
 
 * stdio (클라이언트가 seogo를 직접 실행): `seogo --workspace <folder> serve`
 
@@ -93,14 +93,18 @@ claude mcp add --scope project --transport http seogo 'http://127.0.0.1:47891/mc
 프로젝트의 룸과 워크스페이스는
 [`.seogo/client.toml`](docs/clients/client-toml.md)에 적습니다.
 
-**5. 내 폴더에 쓰기** (`seogo init`이 몇 가지를 묻고 `seogo.toml`을 씁니다. 누가 쓸 수 있는지도
-묻습니다. 첫 인물을 넣으면 모두 쓰는 것을, 넣지 않으면 읽기 전용을 권합니다)
+**5. 내 폴더에 쓰기.** `seogo init`이 몇 가지를 묻고 `seogo.toml`을 씁니다. 누가 쓸 수 있는지도
+묻습니다. 첫 인물을 넣으면 모두 쓰는 것을, 넣지 않으면 읽기 전용을 권합니다.
 
 ```sh
+seogo init my-notes               # a new folder, or one that is there: also a clone from a colleague
 cd my-notes
-seogo init
-seogo check                       # loads everything and runs the checks
 ```
+
+터미널에서는 이어서 이 PC의 준비를 합니다. 할 일을 먼저 보여 주고 묻습니다. 좋다고 하면 토큰을 만들고,
+에이전트가 따를 규칙을 `AGENTS.md`에 쓰고, 서버를 지금 켜고 로그인할 때마다 켜지게 합니다(Windows와 Linux.
+macOS도 하지만 시험하지 않았습니다). `seogo setup`은 나중에도 같은 것을 보여 주고, `--apply`가 그대로 합니다.
+`seogo check`는 전부 읽어 보고 검사합니다.
 
 어떤 파일을 읽을지는 설정이 정합니다. `init`은 세 가지 틀 가운데 하나를 씁니다. `notes`는
 `notes/**/*.md`를, `wiki`는 `wiki/**/*.md`를 읽습니다. `personas`는 `init`이 첫 인물을 넣으면 목록 `people.jsonl`과 `rooms.jsonl`,
@@ -128,7 +132,7 @@ seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의
 
 ## Orca에서 시작하기
 
-아무것도 없는 상태에서 첫 대화까지입니다. 위에서 아래로 따라 하면 됩니다. seogo 0.4.0 이상이 필요합니다.
+아무것도 없는 상태에서 첫 대화까지 네 단계입니다. seogo 0.5.0 이상이 필요합니다.
 [Orca](https://github.com/stablyai/orca)는 봇을 돌리고, seogo는 봇에게 인물과 방, 그리고 그들이 아는 것을 줍니다.
 다른 클라이언트는 [빠른 시작](#빠른-시작)을 보세요.
 
@@ -138,7 +142,7 @@ seogo는 Markdown, JSONL, TOML, YAML 파일이 담긴 폴더를 메모리 안의
 ([Orca의 안내](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx), 영어).
 아직 말을 걸지 않아도 됩니다.
 
-**2. seogo를 설치합니다.** Windows(PowerShell):
+**2. seogo를 설치합니다.** Orca 안에서 터미널을 열고, 끝까지 그 터미널을 씁니다. Windows(PowerShell):
 
 ```powershell
 irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
@@ -150,49 +154,25 @@ macOS / Linux:
 curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
 ```
 
-macOS와 Linux에서는 설치 프로그램이 `PATH`에 넣으라는 줄을 출력할 수 있습니다. 그 줄을 셸 설정 파일에
-넣습니다(macOS의 기본 셸인 zsh는 `~/.zshrc`, bash는 `~/.profile`이나 `~/.bashrc`). macOS용 파일은 시험하지 않았습니다.
+macOS와 Linux에서는 `PATH`에 넣을 두 줄을 출력할 수 있습니다. 둘 다 붙여 넣으세요. macOS용 파일은 시험하지 않았습니다.
 
-이제 **Orca 안에서** 새 터미널을 열고, 다음 단계도 거기서 합니다. 0.4.0 이상이 나와야 합니다.
-
-```sh
-seogo --version
-```
-
-터미널이 `seogo`를 찾지 못하면 Orca를 껐다가 다시 켜고 새 터미널을 엽니다. 이미 켜져 있던 프로그램은 바뀐 `PATH`를
-모를 수 있습니다.
-
-**3. 팀의 폴더를 만듭니다.**
+**3. 팀의 폴더를 만들고 봇을 연결합니다.** 같은 터미널에서 실행합니다.
 
 ```sh
-mkdir my-team
-cd my-team
-seogo init
+seogo init my-team
 ```
 
-`init`이 몇 가지를 묻습니다. 그때마다 Enter를 누르면 권하는 답으로 정해집니다. 그러면 첫 인물 서랑이가 들어옵니다.
+처음 몇 가지 질문에는 Enter를 누르면 권하는 답으로 정해집니다. 그러면 첫 인물 서랑이가 들어옵니다.
 폴더를 돌보고 인물과 방을 함께 만들어 주는 사서 고양이입니다. 연결한 에이전트가 이 폴더에 쓸 수도 있게 됩니다.
 
-**4. 봇을 연결합니다.** 같은 폴더에서 실행합니다.
+이어서 이 폴더의 인물로 답할 봇(`helper`의 번호를 적습니다), 봇에게 줄 안내의 언어(`ko`의 번호), 매일 할 일(Enter: 없음)을
+차례로 묻습니다. 그다음 이 PC에서 할 일을 모두 보여 줍니다. `y`를 적으면 그대로 합니다. 봇은 seogo 도구를 받고, 봇의
+지침에는 표시가 붙은 구역 하나가 들어갑니다. seogo 서버도 지금 켜지고, 로그인할 때마다 켜집니다.
+systemd가 답하지 않는다고 나오면 `my-team`에서 터미널을 하나 더 열어 `seogo serve --http`를 실행하고 그대로 둡니다.
 
-```sh
-seogo setup --apply
-```
+이 폴더를 clone한 동료도 같은 명령을 씁니다: `seogo init <폴더>`. 그때는 그 PC에 대한 것만 묻습니다.
 
-이 폴더의 인물로 답할 봇(`helper`의 번호를 적습니다), 봇에게 줄 안내의 언어(`ko`의 번호), 매일 할 일(Enter: 없음)을
-차례로 묻습니다. 그다음 할 일을 모두 보여 줍니다. `y`를 적으면 그대로 합니다. 봇은 seogo 도구를 받고, 봇의 지침에는
-표시가 붙은 구역 하나가 들어갑니다.
-
-Windows에서는 seogo 서버도 지금 켜지고, 로그인할 때마다 켜집니다. macOS와 Linux에서는 터미널을 하나 더 열어
-`my-team`에서 직접 켜고 그대로 둡니다(`seogo service install`은 로그인할 때마다 켜는 명령을 출력합니다).
-
-```sh
-seogo serve --http
-```
-
-이제 `my-team`에서 `seogo status`를 실행하면 `"ok":true`가 나와야 합니다.
-
-**5. 인사합니다.** 사이드바에서 봇을 고르고 **새 채팅**을 열어 "안녕?"이라고 적습니다. (4번보다 먼저 열려 있던 채팅에는
+**4. 인사합니다.** 사이드바에서 봇을 고르고 **새 채팅**을 열어 "안녕?"이라고 적습니다. (3번보다 먼저 열려 있던 채팅에는
 도구가 없을 수 있습니다.) 답이 이름표로 시작하면 잘 된 것입니다.
 
 > **🐱 [사서] 서랑이**: 안녕. 여기 아직 텅 비었는데, 몇 가지만 물어봐도 될까?
@@ -203,12 +183,14 @@ seogo serve --http
 
 | 안 되면 | 볼 것 |
 |---|---|
-| `seogo setup`이 봇을 묻지 않음 | 같은 터미널에서 `orca bot list`에 `helper`가 나와야 합니다(Linux에서 Orca 밖의 터미널이면 명령이 `orca-ide`입니다). 그다음 `seogo setup --apply --connect "orca=helper"`를 실행합니다. |
+| 터미널이 `seogo`를 찾지 못함 | Orca를 껐다가 다시 켜고 새 터미널을 엽니다. 이미 켜져 있던 프로그램은 바뀐 `PATH`를 모를 수 있습니다. |
+| `init`이 중간에 끝남 | `seogo init my-team`을 다시 실행하면 하던 데서 이어집니다. |
+| 봇을 묻지 않음 | 같은 터미널에서 `orca bot list`에 `helper`가 나와야 합니다(Linux에서 Orca 밖의 터미널이면 명령이 `orca-ide`입니다). 그다음 `my-team`에서 `seogo setup --apply --connect "orca=helper"`를 실행합니다. |
 | 봇에게 seogo 도구가 보이지 않음 | 새 채팅을 엽니다. 그래도 없으면 `orca bot tools --bot helper`에 `seogo`가 있는지 봅니다(비밀 토큰이 나올 수 있으니 출력을 남에게 보이지 마세요). |
-| seogo가 실패한다고 답함 | `my-team`에서 `seogo status`를 봅니다. `"running":false`이면 `seogo serve --http`를 실행합니다. |
+| seogo가 실패한다고 답함 | `my-team`에서 `seogo status`를 봅니다. `"starting":true`이면 기다립니다. 아니면 `seogo doctor`가 켜지지 않은 까닭을 말합니다. |
 | 이름표 없이 답함 | `my-team`에서 `seogo doctor`를 실행하면 봇의 지침에 구역이 있는지 알려 줍니다. 그다음 새 채팅을 엽니다. |
 
-**6. 이제 말로 부탁합니다.** 봇이 바꿀 내용을 보여 주고 좋다는 답을 기다립니다.
+**이제 말로 부탁합니다.** 봇이 바꿀 내용을 보여 주고 좋다는 답을 기다립니다.
 
 - "디자이너 소라를 추가해 줘. 다정하게 말하고, 한 번에 하나씩 묻는 사람이야."
 - "디자인 방을 새로 만들고 소라가 이끌게 해 줘."

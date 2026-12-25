@@ -2326,9 +2326,27 @@ pub fn bearer_ok(headers: &axum::http::HeaderMap, token: &str) -> bool {
         .is_some_and(|(_, t)| perms::same_secret(t.trim(), token))
 }
 
+pub(crate) fn already_running(root: &Path) -> String {
+    format!("a seogo server is already running for {} (see `seogo status`)", crate::util::display_path(root))
+}
+
 /// `direct`: a stdio server that never hands calls to the HTTP server.
 pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> Result<(), String> {
     crate::writer::set_role(if http { "the HTTP server" } else { "a stdio server" });
+    if !http {
+        return serve(ws, port, direct, None);
+    }
+    let root = ws.root.clone();
+    let mut attempt = crate::service::Attempt::begin(&root)?;
+    let secrets = ws.config().map(|c| crate::setup::secrets(&c)).unwrap_or_default();
+    let r = serve(ws, port, direct, Some(&mut attempt));
+    attempt.end(&r, &secrets);
+    r
+}
+
+/// `attempt`: serve over HTTP, and say there when the port is open.
+fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut crate::service::Attempt>) -> Result<(), String> {
+    let http = attempt.is_some();
     let cfg = ws.config()?;
     // commands come only from this PC's local config, never from the repository
     let hooks = crate::local::load(&ws.root)?.hooks;
@@ -2405,7 +2423,7 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
     std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
     // a command that looks whether a server runs holds the lock for a moment
     let Ok(lock) = crate::txn::lock_file(&lock_path, std::time::Duration::from_millis(500)) else {
-        return Err(format!("a seogo server is already running for {} (see `seogo status`)", crate::util::display_path(&ws.root)));
+        return Err(already_running(&ws.root));
     };
     let token = load_or_create_token(&cfg.server.token_file)?;
     let started = crate::util::now_rfc3339();
@@ -2542,13 +2560,17 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
             eprintln!("seogo: daily commit scheduled at {}", s.at);
         }
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
+        if let Some(a) = attempt {
+            a.serving(port);
+        }
         eprintln!("seogo serving {} on http://127.0.0.1:{port}/mcp/<token> (token in {})", crate::util::display_path(&ws.root), perms::expand(&cfg.server.token_file));
         let ws_end = ws.clone();
-        axum::serve(listener, app)
+        let (saved, all_saved) = tokio::sync::oneshot::channel::<()>();
+        let served = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 shutdown_signal().await;
-                // write memory changes at once: open connections may keep
-                // the graceful shutdown waiting
+                // write memory changes at once: what is open may still be
+                // cut off when it takes too long
                 let _ = tokio::task::spawn_blocking(move || {
                     if let Some(s) = ws_end.saver() {
                         s.stop(&ws_end, SAVE_AT_END);
@@ -2556,10 +2578,25 @@ pub fn run_with(ws: Workspace, http: bool, port: Option<u16>, direct: bool) -> R
                     ws_end.close_memory()
                 })
                 .await;
+                let _ = saved.send(());
             })
-            .await
-            .map_err(|e| e.to_string())
+            .into_future();
+        // an MCP client keeps a stream open for as long as it runs, so the
+        // server cannot wait for its clients to go
+        let cut = async {
+            match all_saved.await {
+                Ok(()) => tokio::time::sleep(ANSWER_AT_END).await,
+                Err(_) => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            r = served => r.map_err(|e| e.to_string()),
+            () = cut => Ok(()),
+        }
     });
+    // ends the connections that are left, and waits for a call that still writes.
+    // One that takes longer is undone or finished by the next start, as after a kill
+    rt.shutdown_timeout(CALL_AT_END);
     ws_flush.close_memory();
     settle(&last_lines);
     let _ = std::fs::remove_file(&info_path);
@@ -2575,8 +2612,14 @@ fn csv(s: Option<&String>) -> Vec<String> {
 /// next one saves what is left.
 const SAVE_AT_END: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// After that, how long calls that run may still answer, and connections stay open.
+const ANSWER_AT_END: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How long a call that is in the middle of its work may then go on.
+const CALL_AT_END: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Whether a client's workspace folder is the one this server serves.
-fn serves(ws: &Workspace, folder: &str) -> bool {
+pub(crate) fn serves(ws: &Workspace, folder: &str) -> bool {
     Path::new(folder).canonicalize().is_ok_and(|p| p == ws.root)
 }
 
@@ -2683,7 +2726,12 @@ pub fn status(ws: &Workspace) -> Result<i32, String> {
             Ok(1)
         }
         Err(e) => {
-            println!("{}", json!({"running": false, "port": port, "error": e}));
+            let mut v = json!({"running": false, "port": port, "error": e});
+            if let Some(s) = crate::service::seen(&ws.root) {
+                v["starting"] = json!(s.reading());
+                v["last_start"] = s.says;
+            }
+            println!("{v}");
             Ok(1)
         }
     }
@@ -2695,9 +2743,6 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
     let exe = exe.to_string_lossy();
     let root = ws.root.to_string_lossy().trim_start_matches(r"\\?\").to_string();
     let name = crate::util::task_name(&ws.root);
-    // plist values are XML text; systemd needs quoted arguments and `%%` for `%`
-    let xml = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let unit_arg = |s: &str| format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%"));
     let install = sub == "install";
     if !install && sub != "uninstall" {
         return Err("service install|uninstall".into());
@@ -2716,29 +2761,9 @@ pub fn service(ws: &Workspace, sub: &str) -> Result<(), String> {
         } else {
             println!("Stop-ScheduledTask -TaskName '{name}' -ErrorAction SilentlyContinue\nUnregister-ScheduledTask -TaskName '{name}' -Confirm:$false");
         }
-    } else if cfg!(target_os = "macos") {
-        let plist = format!("~/Library/LaunchAgents/dev.seogo.{name}.plist");
-        if install {
-            println!(
-                "cat > {plist} <<'EOF'\n<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n  <key>Label</key><string>dev.seogo.{name}</string>\n  <key>ProgramArguments</key><array><string>{}</string><string>--workspace</string><string>{}</string><string>serve</string><string>--http</string></array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n</dict></plist>\nEOF\nlaunchctl load {plist}",
-                xml(&exe),
-                xml(&root)
-            );
-        } else {
-            println!("launchctl unload {plist} && rm {plist}");
-        }
     } else {
-        let unit = format!("~/.config/systemd/user/{name}.service");
-        if install {
-            println!(
-                "mkdir -p ~/.config/systemd/user && cat > {unit} <<'EOF'\n[Unit]\nDescription=seogo MCP server ({})\n\n[Service]\nExecStart={} --workspace {} serve --http\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\nEOF\nsystemctl --user daemon-reload && systemctl --user enable --now {name}",
-                root.replace('%', "%%"),
-                unit_arg(&exe),
-                unit_arg(&root)
-            );
-        } else {
-            println!("systemctl --user disable --now {name} && rm {unit}");
-        }
+        let unit = crate::service::Unit { name, exe: exe.to_string(), workspace: root, env: crate::service::folders() };
+        println!("{}", crate::service::by_hand(&unit, install)?);
     }
     Ok(())
 }
@@ -2849,16 +2874,32 @@ pub fn render_init(a: &InitAnswers) -> String {
     s
 }
 
-/// The `.seogo/setup.toml` of a new workspace: `seogo setup` starts the server,
-/// creates the tokens of the rooms that write, and keeps AGENTS.md current.
-fn render_setup(a: &InitAnswers) -> String {
-    let rooms: Vec<toml::Value> = a.rooms.iter().map(|(r, _)| toml::Value::from(r.replace('"', ""))).collect();
+/// The `.seogo/setup.toml` of a workspace that has none: `seogo setup` starts the
+/// server, creates the tokens of the rooms that write, and keeps AGENTS.md current.
+fn render_setup(rooms: &[String], port: u16) -> String {
+    let rooms: Vec<toml::Value> = rooms.iter().map(|r| toml::Value::from(r.replace('"', ""))).collect();
     format!(
-        "# How a PC is set up for this folder: `seogo setup` shows the plan, `seogo setup --apply` carries it out.\n# No secrets and no paths of one PC here. See docs/config.md.\nschema_version = 1\nmin_seogo = \"{}\"\n# rooms that need a token on every PC\nrooms = {}\n\n[server]\nport = {}\n# start the HTTP server at login\nautostart = true\n\n# keep seogo's sections of the agent instructions current\n[agents]\nfile = \"AGENTS.md\"\n",
-        env!("CARGO_PKG_VERSION"),
+        "# How a PC is set up for this folder: `seogo setup` shows the plan, `seogo setup --apply` carries it out.\n# No secrets and no paths of one PC here. See docs/config.md.\nschema_version = 1\n# older versions cannot read this folder\nmin_seogo = \"{}\"\n# rooms that need a token on every PC\nrooms = {}\n\n[server]\nport = {port}\n# start the HTTP server at login\nautostart = true\n\n# keep seogo's sections of the agent instructions current\n[agents]\nfile = \"AGENTS.md\"\n",
+        crate::setup::OLDEST_SEOGO,
         toml::Value::from(rooms),
-        a.port
     )
+}
+
+/// `seogo init` in a folder that is a workspace already (a clone): the
+/// `.seogo/setup.toml` it needs and does not have.
+pub fn missing_setup(ws: &Workspace) -> Result<Option<String>, String> {
+    if ws.root.join(crate::setup::SETUP_FILE).exists() {
+        return Ok(None);
+    }
+    let cfg = ws.config()?;
+    let rooms: Vec<String> = cfg.permissions.rooms.iter().map(|r| r.room.clone()).collect();
+    Ok(Some(render_setup(&rooms, cfg.server.port)))
+}
+
+/// Write what [`missing_setup`] showed.
+pub fn write_setup(ws: &Workspace, text: &str) -> Result<(), String> {
+    let mut new = starter::New::default();
+    new.file(&ws.root, crate::setup::SETUP_FILE, text.as_bytes())
 }
 
 /// The questions of `seogo init`.
@@ -2867,6 +2908,14 @@ struct Questions<'a> {
     output: &'a mut dyn std::io::Write,
     /// The input is over: nobody answers any more.
     ended: bool,
+}
+
+impl InitOptions {
+    /// Whether something was said about a new workspace.
+    pub fn given(&self) -> bool {
+        let InitOptions { preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port } = self;
+        [preset, starter, lang, access, personal, world, world_name, world_facts, user, call, rooms, confirm, memory, port].iter().any(|o| o.is_some())
+    }
 }
 
 impl Questions<'_> {
@@ -2957,8 +3006,6 @@ pub fn init_options(dir: &Path, o: &InitOptions, input: &mut dyn BufRead, output
     if let Some(s) = &answers.starter {
         remember_world(dir, s).iter().for_each(|l| q.say(l));
     }
-    q.say("Next: seogo check   then   seogo setup --apply   (shows what it does on this PC and asks first)");
-    q.say("Then connect an agent: seogo token prints the MCP URL (with --room <name>: the token of a room that may write)");
     Ok(path)
 }
 
@@ -3025,7 +3072,12 @@ fn init_answers(dir: &Path, o: &InitOptions, q: &mut Questions) -> Result<InitAn
     } else {
         q.choose(&usual(&o.memory, "markdown"), "memory backend", "Memory backend: markdown | sqlite", "markdown", &["markdown", "sqlite"])?
     };
-    let port = q.until(&o.port, "HTTP port", "47821", |a| a.parse::<u16>().map_err(|_| format!("port must be a number up to 65535, not {a:?}")))?;
+    let usual_port = crate::config::ServerConfig::default().port;
+    let free = crate::service::free_port(usual_port);
+    if free != usual_port && o.port.is_none() {
+        q.say(&format!("The usual port {usual_port} is used on this PC."));
+    }
+    let port = q.until(&o.port, "HTTP port", &free.to_string(), |a| a.parse::<u16>().map_err(|_| format!("port must be a number up to 65535, not {a:?}")))?;
     let utc_offset_hours = crate::pc::utc_offset_hours().unwrap_or(0);
     Ok(InitAnswers { preset, access, rooms, confirm, memory_backend, port, utc_offset_hours, starter })
 }
@@ -3174,7 +3226,8 @@ fn init_write(dir: &Path, a: &InitAnswers, config: &str, utc_offset_hours: i32, 
     if setup.exists() {
         said.push(format!("kept {}", setup.display()));
     } else {
-        new.file(dir, crate::setup::SETUP_FILE, render_setup(a).as_bytes())?;
+        let rooms: Vec<String> = a.rooms.iter().map(|(r, _)| r.clone()).collect();
+        new.file(dir, crate::setup::SETUP_FILE, render_setup(&rooms, a.port).as_bytes())?;
         said.push(format!("wrote {}", setup.display()));
     }
     if ensure_gitignore(dir)? {

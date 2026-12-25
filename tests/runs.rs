@@ -17,7 +17,7 @@ fn remember(fx: &common::Fx, text: &str) {
 
 /// Run seogo: whether it ended with exit code 0.
 fn seogo(root: &Path, args: &[&str]) -> bool {
-    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_seogo"));
+    let mut c = common::seogo();
     c.args(["--workspace", root.to_str().unwrap()]).args(args).stdin(std::process::Stdio::null()).output().unwrap().status.success()
 }
 

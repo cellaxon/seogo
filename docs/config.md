@@ -1099,7 +1099,36 @@ recorded steps again.
 | key | type | default | meaning |
 |---|---|---|---|
 | `port` | integer | none | Must equal `[server] port` of `seogo.toml` when set. |
-| `autostart` | bool | `false` | Start the HTTP server at login, and with `seogo setup --apply` at once when none runs (Windows Task Scheduler, a task for the current user that needs no administrator rights and opens no console window; an existing task with the name is kept, so a task registered by 0.1.0 has to be removed and registered again to drop its console window; elsewhere `seogo service install` prints the command). |
+| `autostart` | bool | `false` | Start the HTTP server at login, and with `seogo setup --apply` at once when none runs. Always for the current user, without administrator rights, and what is there with the name is kept ([how](#the-server-at-login)). |
+
+<a id="the-server-at-login"></a>With `autostart`, `seogo setup --apply` registers one entry for this folder (`seogo-<folder>-<hash>`), after the plan showed it:
+
+- **Windows**: a task of the Task Scheduler, without a console window. (A task registered by 0.1.0 opens one; remove it and run setup again.)
+- **Linux**: a systemd unit of this user in `~/.config/systemd/user/`, with the folder settings the terminal has (`SEOGO_CONFIG_DIR`,
+  `SEOGO_STATE_DIR`, `SEOGO_LOG_DIR`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME`). It runs while you are logged in; `loginctl enable-linger` keeps it
+  running without a login, and is for you to decide. Where systemd does not answer for the user (a container, some WSL), setup says so: run
+  `seogo serve --http` in a window of its own.
+- **macOS**: a launch agent in `~/Library/LaunchAgents/`. **Not tested.**
+
+Before it registers anything, setup looks whether another program has the port. The port is the same on every PC of the folder, so seogo does
+not change it by itself. A large folder may need minutes until its server answers; setup then says that it still reads, and `seogo status` says
+when it is done. If it ended, setup and `seogo doctor` say why. `seogo service install` and `uninstall` print the same as commands to run by hand.
+
+<a id="other-pcs"></a>**Other PCs.** `seogo sync` writes `.seogo/pcs/<number>.toml` for the PC it runs on, commits it on its own and sends it along:
+
+```toml
+format = "seogo-pc/1"
+name = "study"          # only when you gave one: seogo setup --pc-name "study"
+seogo = "0.5.0"
+since = "2026-12-28"    # the day it sent something with this version for the first time
+```
+
+- `seogo doctor` lists the others (`other PCs`) and warns about one below `min_seogo`. Look there before you add a setting older versions do not know.
+- The list is not complete: PCs with 0.4.0 or older write no file, nor do those that never send anything with `seogo sync`. While an older
+  server still runs for the folder, its version is written.
+- The number is random and another one in every folder and clone, so nobody can tell that two folders are on one PC. It is kept in
+  `.seogo/local/pc.json`; a folder that is moved on this PC keeps it, and a copy, here or on another PC, gets a new one (it compares a random value in the config folder, `pc-id`, that is never committed; without it this PC counts as a new one). **In a public repository everybody can read these files.**
+- For a PC that is gone, delete its file and commit that. To have no files at all, let git ignore `.seogo/pcs/`.
 
 `[[clients]]`: seogo knows no client by name; everything is argv lists (see `adapters/`).
 

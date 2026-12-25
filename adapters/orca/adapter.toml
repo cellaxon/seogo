@@ -6,6 +6,8 @@ client = "orca"
 title = "Orca"
 # what a target of this program is called
 target = "bot"
+# how a person makes the first one
+make = "in Orca's sidebar, under Bots, select +, then New bot and Start from scratch. Name it, for example helper, write one sentence about it and select Create"
 # the name of its command on Linux, where `orca` can be the screen reader; `orca` when this one is missing
 linux = "orca-ide"
 # without this folder the program is not here, whatever else is called `orca`

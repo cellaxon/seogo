@@ -584,6 +584,48 @@ fn the_questions_on_a_terminal() {
     assert!(with(&["1"]).1.is_empty(), "not asked again");
 }
 
+/// A client without a target says how to make one, and looks again until the
+/// person has one or puts it off. Nothing of that is remembered.
+#[test]
+fn a_client_without_a_target_says_how_to_make_one() {
+    let fx = Fx::new(&[]);
+    std::fs::create_dir_all(fx.client.home.join(format!(".{}/bots", fx.client.name))).unwrap();
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let host = Host::new(fx.client.home.clone(), &run);
+    let cfg = fx.ws.config().unwrap();
+    // "" is the end of the input: nobody is there to make one
+    for (answers, times) in [(&["\n", "\n", "n\n"][..], 3), (&["\n"], 2), (&[], 1)] {
+        let mut left = answers.iter();
+        let mut asked = Vec::new();
+        let got = connect::questions(&fx.ws, &cfg, &host, &mut |q: &str| {
+            asked.push(q.to_string());
+            Ok(left.next().map(|a| a.to_string()).unwrap_or_default())
+        });
+        assert!(got.unwrap().is_none() && asked.len() == times, "{asked:?}");
+        assert!(asked[0].contains("has no bot yet") && asked[0].contains("New bot"), "{asked:?}");
+    }
+    assert!(connect::record(&fx.ws.root).unwrap().is_none());
+    assert!(connect::next(&fx.ws).contains("seogo token"));
+    let fx = Fx::new(&["Helper"]);
+    fx.setup(Go::Apply, &fx.ask("Helper")).unwrap();
+    assert!(connect::next(&fx.ws).contains("new chat with Helper"));
+}
+
+/// The name of the PC is a step of the plan like the others.
+#[test]
+fn the_name_of_the_pc_is_part_of_the_plan() {
+    let fx = Fx::new(&[]);
+    let ask = Ask { pc_name: Some("study".into()), ..Ask::default() };
+    let v = fx.setup(Go::Plan, &ask).unwrap();
+    assert!(status(&fx.step(&v, "PC name")) == "would" && v["next"].as_str().unwrap().contains("--pc-name \"study\""), "{v}");
+    assert!(seogo::pcs::name(&fx.ws.root).is_none());
+    fx.setup(Go::Code(v["plan"].as_str().unwrap()), &ask).unwrap();
+    assert_eq!(seogo::pcs::name(&fx.ws.root).as_deref(), Some("study"));
+    assert_eq!(status(&fx.step(&fx.setup(Go::Plan, &ask).unwrap(), "PC name")), "ok");
+    let e = fx.setup(Go::Plan, &Ask { pc_name: Some("a\nb".into()), ..Ask::default() }).unwrap_err();
+    assert!(e.contains("letters"), "{e}");
+}
+
 /// A second room, written by hand.
 fn add_room(fx: &Fx, id: &str, name: &str) {
     let p = fx.ws.root.join("rooms.jsonl");

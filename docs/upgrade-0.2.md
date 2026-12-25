@@ -85,7 +85,7 @@ seogo --version                                    # seogo 0.2.1
 
 The installer checks the zip against `SHA256SUMS` from the same release. To
 check the installer itself first, download it and run
-`gh attestation verify install.ps1 --repo github.com/cellaxon/seogo`.
+`gh attestation verify install.ps1 --repo cellaxon/seogo`.
 
 ## 3. Restart the servers, one at a time
 

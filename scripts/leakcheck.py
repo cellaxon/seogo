@@ -86,7 +86,8 @@ HANGUL_OK_FILES = (
 # README.md may hold Hangul on this exact line only: "**English** | [Korean](README.ko.md)"
 HANGUL_OK_LINE = ("README.md", "**English** | [\ud55c\uad6d\uc5b4](README.ko.md)")
 ORG_RE = re.compile(ORG, re.I)
-ORG_OK = re.compile(r"github\.com/" + ORG + r"/seogo|" + ORG.upper() + r" Inc\.")
+# (`gh` takes the repository only without its host)
+ORG_OK = re.compile(r"(?:github\.com/|--repo )" + ORG + r"/seogo\b|" + ORG.upper() + r" Inc\.")
 CLIENT_NAMES = re.compile(r"\b(?:orca|claude|codex|gemini|antigravity)\b", re.I)
 
 

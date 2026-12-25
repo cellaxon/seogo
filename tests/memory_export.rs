@@ -870,7 +870,8 @@ fn a_commit_that_replaces_one_never_made_is_not_held() {
         let r = sync::sync(ws, false).unwrap();
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(push(ws).unwrap()["pushed"], true);
-        let files = git(root, &["show", "--name-only", "--format=", "HEAD"]);
+        // (the last commit is that of `seogo::pcs`)
+        let files = git(root, &["show", "--name-only", "--format=", "HEAD~1"]);
         assert!(files.contains(".gitignore") && files.contains(".gitattributes"), "{files}");
         assert_eq!(git(root, &["status", "--porcelain"]), "");
         assert!(!pc.fx.read(".seogo/local/held-commits.json").contains("from"));

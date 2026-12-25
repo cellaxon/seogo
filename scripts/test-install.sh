@@ -10,8 +10,13 @@ esac
 pkg="$(mktemp -d)"; dest="$(mktemp -d)"
 scripts/package.sh "$t" tar.gz "$pkg" >/dev/null
 ( cd "$pkg" && if command -v sha256sum >/dev/null; then sha256sum seogo-* > SHA256SUMS; else shasum -a 256 seogo-* > SHA256SUMS; fi )
-sh install.sh --base "$pkg" --dir "$dest"
+said="$(sh install.sh --base "$pkg" --dir "$dest")"
+echo "$said"
 "$dest/seogo" --version
+# the line for this window works as it is printed
+line="$(echo "$said" | sed -n 's/^  \(export PATH=.*\)$/\1/p')"
+[ "$(eval "$line"; command -v seogo)" = "$dest/seogo" ] || { echo "the PATH line does not work: $line"; exit 1; }
+if PATH="$dest:$PATH" sh install.sh --base "$pkg" --dir "$dest" | grep 'export PATH'; then echo "PATH told although it is there"; exit 1; fi
 # tamper: the installer must refuse
 printf 'x' >> "$pkg/seogo-$t.tar.gz"
 if sh install.sh --base "$pkg" --dir "$dest/bad" 2>/dev/null; then echo "bad checksum accepted"; exit 1; fi

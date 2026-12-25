@@ -26,9 +26,11 @@ Run these in a clean checkout of `main`.
   No output means no new key. Every key it prints belongs in
   [compatibility.md](compatibility.md#mixed-versions), "Added after ...", with the file it goes in
   and whether that file is shared. New tool arguments go there too.
-- [ ] **Format versions.** A change of `schema_version`, `seogo-memory/1` or the files under
+- [ ] **Format versions.** A change of `schema_version`, `seogo-memory/1`, `seogo-pc/1` or the files under
   `.seogo/local/` needs a line in compatibility.md that says how an older version reads it, and
-  whether going back needs a step.
+  whether going back needs a step. When an older version cannot read what `seogo init` or this
+  version writes, raise `OLDEST_SEOGO` in `src/setup.rs` to the first one that can: it is the
+  `min_seogo` of new folders. Do not raise it otherwise.
 - [ ] **`min_seogo`.** Versions up to 0.2.1 name only the unknown key; later ones also name the version
   the workspace needs ([details](compatibility.md#mixed-versions)). The release notes must say
   which settings to add only after every PC has the new version, with `min_seogo` raised in the
@@ -51,6 +53,7 @@ Run these in a clean checkout of `main`.
 | `gh pr checks <number>` for the last pull request | every check `pass` |
 | `cargo fmt --all --check` | no output |
 | `cargo clippy --locked --all-targets -- -D warnings` | ends without a warning |
+| `sh scripts/test-systemd.sh <seogo for Linux>` on a Linux with systemd for the user (WSL has it) | `all ok`; only what it made is removed |
 | `cargo test --locked` on Windows | every `test result: ok`, 0 failed |
 | `./scripts/test-linux.ps1` (or `cargo test --locked` on Linux) | the same, then `linux container tests ok` |
 | `python scripts/leakcheck.py` and `python scripts/leakcheck.py --history` | `0 finding(s)` |
@@ -166,7 +169,7 @@ Do not count on the `*.old` files the Windows installer leaves: the next install
 - [ ] **Stop the old HTTP server and start the new one.**
   - Windows with the logon task: the commands are in
     [restart the servers](upgrade-0.2.md#3-restart-the-servers-one-at-a-time).
-  - Linux with the systemd unit of `seogo service install`:
+  - Linux with the systemd unit of `seogo setup` or `seogo service install`:
     `systemctl --user restart <unit>`.
   - By hand: Ctrl+C (or `kill -TERM <pid>`) in place of the old one, then
     `seogo --workspace <workspace> serve --http`.

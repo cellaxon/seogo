@@ -70,7 +70,16 @@ mv -f "$dir/seogo.new" "$dir/seogo"
 echo "seogo: installed $("$dir/seogo" --version) to $dir/seogo"
 case ":$PATH:" in
   *":$dir:"*) ;;
-  *) echo "seogo: add $dir to your PATH, e.g. echo 'export PATH=\"$dir:\$PATH\"' >> ~/.profile" ;;
+  *)
+    # the settings of the shell are the user's: seogo only says what to add
+    case "${SHELL:-}" in
+      */zsh) rc="$HOME/.zshrc" ;;
+      */bash) rc="$HOME/.bashrc"; [ "$os" != Darwin ] || rc="$HOME/.bash_profile" ;;
+      *) rc="$HOME/.profile" ;;
+    esac
+    echo "seogo: this shell does not find seogo yet. Paste the first line for this window, and the second for those you open later:"
+    echo "  export PATH=\"$dir:\$PATH\""
+    echo "  echo 'export PATH=\"$dir:\$PATH\"' >> \"$rc\"" ;;
 esac
 [ "$os" != Darwin ] || echo "seogo: note: the macOS build is not tested; please report what fails"
-echo "next: seogo init, then seogo serve --http (see README)"
+echo "next: seogo init my-team      makes a folder for your team and sets this PC up for it"

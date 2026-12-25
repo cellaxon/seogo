@@ -1,0 +1,69 @@
+#!/bin/sh
+# Try `seogo setup` with the real systemd of this user: a made-up folder, its own
+# tokens and state, and a unit named after the folder. Only what it made is removed.
+#   sh scripts/test-systemd.sh <path of a seogo for Linux>
+# Needs systemd for the user, curl and git.
+set -eu
+exe=$(realpath "$1")
+systemctl --user show --property=Version >/dev/null || { echo "systemd does not answer for this user: not run"; exit 2; }
+dir=$(mktemp -d /tmp/seogo-systemd-test-XXXXXX)
+ws="$dir/seogo-systemd-test \$HOME 5%"
+unit=""
+end() {
+    if [ -n "$unit" ]; then
+        systemctl --user disable --now "$unit" 2>/dev/null || true
+        rm -f "$HOME/.config/systemd/user/$unit"
+        systemctl --user daemon-reload
+        systemctl --user reset-failed "$unit" 2>/dev/null || true
+    fi
+    rm -rf "$dir"
+}
+trap end EXIT
+fail() { echo "FAILED: $*"; [ -z "$unit" ] || journalctl --user -u "$unit" -n 20 --no-pager || true; exit 1; }
+ok() { echo "ok: $*"; }
+
+export SEOGO_CONFIG_DIR="$dir/config" SEOGO_STATE_DIR="$dir/state" SEOGO_LOG_DIR="$dir/logs"
+mkdir -p "$ws"
+port=$(( 20000 + $$ % 20000 ))
+"$exe" --workspace "$ws" init --preset notes --access memory --memory markdown --port $port </dev/null >/dev/null
+seogo() { "$exe" --workspace "$ws" "$@"; }
+
+seogo setup > "$dir/plan.json"
+grep -q '"text"' "$dir/plan.json" || fail "the plan shows the unit"
+[ -z "$(ls "$HOME/.config/systemd/user/" 2>/dev/null | grep 'seogo-seogo-systemd-test' || true)" ] || fail "the plan wrote a unit"
+ok "the plan shows the unit and writes nothing"
+
+seogo setup --apply --yes > "$dir/apply.json" || { cat "$dir/apply.json"; fail "setup --apply"; }
+unit=$(ls "$HOME/.config/systemd/user/" | grep '^seogo-seogo-systemd-test.*\.service$')
+[ "$(systemctl --user is-active "$unit")" = active ] && [ "$(systemctl --user is-enabled "$unit")" = enabled ] || fail "active and enabled"
+seogo status | grep -q '"ok":true' || fail "status"
+ls "$dir"/state/*.start.json >/dev/null || fail "the server uses the state folder of the terminal"
+ok "the server runs, is enabled and has the folders of the terminal ($unit)"
+
+seogo setup | grep -q '"would"' && fail "nothing is left to do"
+ok "a second setup has nothing to do"
+
+# an MCP client that listens
+url="http://127.0.0.1:$port/mcp/$(seogo token | grep -o '/mcp/[^" ]*' | head -1 | cut -c6-)"
+session=$(curl -s -D - -o /dev/null -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "$url" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}' \
+    | tr -d '\r' | sed -n 's/^[Mm]cp-[Ss]ession-[Ii]d: //p')
+[ -n "$session" ] || fail "an MCP session"
+curl -sN -H 'Accept: text/event-stream' -H "Mcp-Session-Id: $session" "$url" >/dev/null 2>&1 &
+sleep 1
+begun=$(date +%s)
+systemctl --user stop "$unit"
+took=$(( $(date +%s) - begun ))
+[ $took -le 12 ] || fail "the server took $took s to end"
+[ "$(systemctl --user is-active "$unit")" = inactive ] || fail "ended without an error: $(systemctl --user is-active "$unit")"
+ok "the server ends in $took s while a client listens"
+
+seogo setup --apply --yes >/dev/null || fail "setup starts it again"
+[ "$(systemctl --user is-active "$unit")" = active ] || fail "active again"
+ok "setup starts a server that was stopped"
+
+echo '# mine' >> "$HOME/.config/systemd/user/$unit"
+seogo setup | grep -q 'kept as it is' || fail "a changed unit is told"
+grep -q '# mine' "$HOME/.config/systemd/user/$unit" || fail "a changed unit is kept"
+ok "a changed unit is kept"
+echo "all ok"

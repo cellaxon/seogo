@@ -2,6 +2,38 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased
+
+### Fixed
+
+- **The HTTP server ends within seconds after it has saved.** An MCP client keeps a stream open for as long as it runs, and a server that was asked to end
+  (`systemctl --user stop`, Ctrl+C) waited for it without a limit. Now it saves what it answered, gives calls that run 3 seconds, and ends.
+- The unit that `seogo service install` prints keeps a `$` in a path, and has the folder settings of the terminal. The launch agent is started again only
+  after a failure.
+- `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
+- When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
+  says so, and the next one puts it right.
+- The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
+
+### Added
+
+- **A server that does not start says why.** `seogo serve --http` keeps `<key>.start.json` next to its lock in the state folder: whether it still reads the
+  folder, serves, or why it ended. `seogo setup --apply`, `seogo status` (`starting`, `last_start`) and `seogo doctor` (`server start`) read it, so a slow start
+  is no longer taken for a failed one. A second server of a folder ends at once, also while the first one still reads.
+- **`seogo setup --apply` starts the server on Linux and macOS too, now and at every login** (when `autostart` is on): a systemd unit or a launch agent of
+  your user. The plan shows the file and the commands first, and a file that is there is kept. The macOS part is **not tested**.
+  [config.md](docs/config.md#the-server-at-login).
+- **`seogo init my-team` does the whole beginning.** It makes the folder, asks its questions, checks the folder, and in a terminal goes on with this PC as
+  `seogo setup --apply` does: it asks for the bot, shows the plan, and carries it out after a yes. In a folder that is a workspace already (a clone) it asks
+  only about this PC, and offers the usual `.seogo/setup.toml` when there is none. Without a terminal it does nothing on the PC and prints the next command.
+  - Orca without a bot is no longer passed over: seogo says how to make one and looks again.
+  - The proposed port is the next free one when 47821 is used on this PC.
+  - The installers: seogo works in the same window at once (Windows), or after one line to paste (macOS, Linux).
+- **Which seogo do the other PCs have?** `seogo sync` writes a small file for this PC, `.seogo/pcs/<number>.toml` (a random number, the version, the day, and
+  a name if you gave one), when the version changed and it sends other commits anyway. `seogo doctor` lists the `other PCs` and warns about one that is
+  older than `min_seogo`. `seogo setup --pc-name` gives the name. To have none of it, let git ignore `.seogo/pcs/`. [config.md](docs/config.md#other-pcs).
+- `seogo setup` looks whether another program has the port before it registers anything, and names the folder when it is another seogo server.
+
 ## 0.4.0 (2026-12-25)
 
 An agent answers as the people of your workspace, and seogo keeps their pictures. A write can be undone, files can be read by path, and

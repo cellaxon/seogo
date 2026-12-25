@@ -27,13 +27,13 @@ Or build from source: `cargo install --locked --path .`
 The macOS files are built for every release but **not tested**: the tests run on Windows and
 Linux only. If something fails on a Mac, please open an issue.
 
-Release files carry GitHub build attestations: `gh attestation verify <file> --repo github.com/cellaxon/seogo`.
+Release files carry GitHub build attestations: `gh attestation verify <file> --repo cellaxon/seogo`.
 The installers check the binary against `SHA256SUMS`; to check the installer
 itself first, download it and verify it before running it:
 
 ```sh
 curl -fsSLO https://github.com/cellaxon/seogo/releases/latest/download/install.sh
-gh attestation verify install.sh --repo github.com/cellaxon/seogo && sh install.sh
+gh attestation verify install.sh --repo cellaxon/seogo && sh install.sh
 ```
 
 **2. Try the example team** (made-up people, two rooms, a few memories)
@@ -60,8 +60,8 @@ example is newer than your seogo: clone with `--branch v<your version>`.
   ```
 
   `seogo token` in another terminal prints its URL, `http://127.0.0.1:47891/mcp/<token>`
-  (47891 is the port of the example; `seogo init` proposes 47821). `seogo service install`
-  prints the command that starts the server at login.
+  (47891 is the port of the example; `seogo init` proposes 47821, or the next free one).
+  In a folder made by `seogo init`, `seogo setup --apply` starts the server, now and at every login.
 
 * stdio (the client starts seogo itself): `seogo --workspace <folder> serve`
 
@@ -93,18 +93,18 @@ it (from the running server, or straight from the files) — ideal for a
 session-start hook. A project's room and workspace go in
 [`.seogo/client.toml`](docs/clients/client-toml.md).
 
-**5. Use your own folder** (`seogo init` asks a few questions and writes `seogo.toml`. One of them is
-who may write: with a first person it proposes that every room may, without one that nobody may)
+**5. Use your own folder.** `seogo init` asks a few questions and writes `seogo.toml`. One of them is
+who may write: with a first person it proposes that every room may, without one that nobody may.
 
 ```sh
+seogo init my-notes               # a new folder, or one that is there: also a clone from a colleague
 cd my-notes
-seogo init
-seogo check                       # loads everything and runs the checks
 ```
 
-`init` also writes `.seogo/setup.toml`, and `seogo setup --apply` then creates the tokens,
-writes seogo's rules for agents into `AGENTS.md` and, on Windows, starts the server now and at every
-login (elsewhere `seogo service install` prints the commands).
+In a terminal it goes on with this PC: it shows what it is going to do and asks. After a yes it creates the
+tokens, writes seogo's rules for agents into `AGENTS.md` and starts the server, now and at every login (Windows and
+Linux; macOS too, but that is not tested). `seogo setup` shows the same again later, and `--apply` does it.
+`seogo check` loads everything and runs the checks.
 
 The config says which files are read. `init` writes one of three layouts: `notes` reads
 `notes/**/*.md`, `wiki` reads `wiki/**/*.md`, and `personas` with the first person of `init` reads the
@@ -132,7 +132,7 @@ agents fetch exactly the context they need in one call. The files stay the sourc
 
 ## Start in Orca
 
-From nothing to a first conversation: follow the steps from top to bottom. They need seogo 0.4.0 or newer.
+From nothing to a first conversation, in four steps. They need seogo 0.5.0 or newer.
 [Orca](https://github.com/stablyai/orca) runs the bots; seogo gives a bot its people, their rooms and what they know.
 For other clients, see [Quick start](#quick-start).
 
@@ -141,7 +141,7 @@ In the box *Who it is and what it does*, write one sentence, like "Helps me with
 computer, and select **Create** ([Orca's guide](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/bots/index.mdx)).
 You need not talk to it yet.
 
-**2. Install seogo.** Windows (PowerShell):
+**2. Install seogo.** Open a terminal inside Orca and stay in it. Windows (PowerShell):
 
 ```powershell
 irm https://github.com/cellaxon/seogo/releases/latest/download/install.ps1 | iex
@@ -153,49 +153,25 @@ macOS / Linux:
 curl -fsSL https://github.com/cellaxon/seogo/releases/latest/download/install.sh | sh
 ```
 
-On macOS and Linux the installer may print a line that puts seogo on your `PATH`. Add that line to the settings file
-of your shell (`~/.zshrc` for zsh, the default on macOS; `~/.profile` or `~/.bashrc` for bash). The macOS build is not tested.
+On macOS and Linux it may print two lines for your `PATH`: paste both. The macOS build is not tested.
 
-Now open a new terminal **inside Orca** and use it for the next steps. This must say 0.4.0 or newer:
-
-```sh
-seogo --version
-```
-
-If the terminal does not find `seogo`, close Orca, start it again and open a new terminal: a program that was running
-may not know the new `PATH`.
-
-**3. Make a folder for your team.**
+**3. Make a folder for your team and connect the bot.** In the same terminal:
 
 ```sh
-mkdir my-team
-cd my-team
-seogo init
+seogo init my-team
 ```
 
-`init` asks a few questions. Press Enter at each one to take the proposed answer. That puts in a first person, Seorangi, a
+Press Enter at each of the first questions to take the proposed answer. That puts in a first person, Seorangi, a
 librarian cat who looks after the folder and helps you add people and rooms, and lets connected agents write to it.
 
-**4. Connect the bot.** In the same folder:
+Then it asks which bot should answer from this folder (type the number of `helper`), in which language its instructions should
+be, and whether it should do something every day (Enter: nothing). It shows everything it is going to do on this PC; type `y` to go on.
+The bot gets the seogo tools and a marked section in its instructions, and the seogo server starts, now and at every login.
+When it says that systemd does not answer, open a second terminal in `my-team`, run `seogo serve --http` and leave it open.
 
-```sh
-seogo setup --apply
-```
+A colleague who clones the folder runs the same command on it, `seogo init <folder>`. It then asks only about their PC.
 
-It asks which bot should answer from this folder (type the number of `helper`), in which language its instructions should
-be, and whether it should do something every day (Enter: nothing). Then it shows everything it is going to do; type `y` to go on. The bot
-gets the seogo tools and a marked section in its instructions.
-
-On Windows this also starts the seogo server, now and at every login. On macOS and Linux start it yourself in a second
-terminal, in `my-team`, and leave that open (`seogo service install` prints the commands that start it at every login):
-
-```sh
-seogo serve --http
-```
-
-`seogo status` in `my-team` must now say `"ok":true`.
-
-**5. Say hello.** Select the bot in the sidebar, open a **New Chat** and write "Hi!". (The chat that was open before step 4
+**4. Say hello.** Select the bot in the sidebar, open a **New Chat** and write "Hi!". (The chat that was open before step 3
 may not have the tools.) It worked when the answer begins with a name label:
 
 > **🐱 [Librarian] Seorangi**: Hi. I'm Seorangi, the librarian cat of this room. It's pretty empty in here. Mind if I ask a few things?
@@ -205,12 +181,14 @@ are, who else is there. You can skip any of them, or say "you decide". You see a
 
 | If something is wrong | Look at |
 |---|---|
-| `seogo setup` did not ask for a bot | `orca bot list` in the same terminal must show `helper` (on Linux outside of Orca the command is `orca-ide`). Then run `seogo setup --apply --connect "orca=helper"`. |
+| The terminal does not find `seogo` | Close Orca, start it again and open a new terminal: a program that was running may not know the new `PATH`. |
+| `init` stopped half way | Run `seogo init my-team` again: it goes on where it was. |
+| It did not ask for a bot | `orca bot list` in the same terminal must show `helper` (on Linux outside of Orca the command is `orca-ide`). Then run `seogo setup --apply --connect "orca=helper"` in `my-team`. |
 | The bot does not see the seogo tools | Open a new chat. If that does not help, `orca bot tools --bot helper` must list `seogo` (it can print a secret token, so do not share its output). |
-| The bot says that seogo fails | `seogo status` in `my-team`. With `"running":false`, run `seogo serve --http`. |
+| The bot says that seogo fails | `seogo status` in `my-team`. With `"starting":true`, wait; else `seogo doctor` says why it did not start. |
 | An answer has no name label | `seogo doctor` in `my-team` says whether the section is in the bot's instructions. Then open a new chat. |
 
-**6. Go on by asking.** The bot shows what it will change and waits for your yes:
+**Go on by asking.** The bot shows what it will change and waits for your yes:
 
 - "Add Sora, a designer. She is warm and asks one thing at a time."
 - "Make a Design room and let Sora lead it."

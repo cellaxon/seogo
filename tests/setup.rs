@@ -935,7 +935,7 @@ fn a_server_that_does_not_start_is_told() {
     let mut cfg = (*fx.ws.config().unwrap()).clone();
     cfg.server.port = listener.local_addr().unwrap().port();
     let start: Vec<String> = ["git", "init", "-q", "started"].iter().map(|a| a.to_string()).collect();
-    let wait = std::time::Duration::from_secs(1);
+    let wait = seogo::service::Patience { first: std::time::Duration::from_secs(1), ..Default::default() };
     let e = setup::start_server(&fx.ws, &cfg, &start, wait).unwrap_err();
     assert!(e.contains("used by another program") && !fx.root().join("started").exists(), "{e}");
     let addr = listener.local_addr().unwrap();

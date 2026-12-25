@@ -3,7 +3,7 @@
 //! Steps: update the managed `.gitattributes` block, commit seogo's own
 //! changes (`seogo commit`), fetch and rebase onto the upstream branch (on a
 //! conflict the rebase is aborted and the conflicting files are reported), then
-//! put the wiki log and index right and run `check` on the result. Uncommitted changes of others stay as they are:
+//! put the wiki log and index right, note the seogo of this PC ([`crate::pcs`]) and run `check` on the result. Uncommitted changes of others stay as they are:
 //! they stop the sync only when the remote has new commits, because then a
 //! rebase is needed; otherwise they are named and the commits can be pushed.
 //! Only a commit that passes the check by itself, without such changes around
@@ -348,6 +348,9 @@ fn wiki_again(ws: &Workspace, up: &str, ours: Option<&str>, left: &Left, report:
     let files: Vec<(String, Option<Vec<u8>>)> = plan.files.into_iter().map(|f| (f.rel, f.after)).collect();
     let done = crate::commit::commit_paths(root, &files, "seogo: put the wiki log and index right after a merge\n")?;
     report["wiki_commit"] = json!({"commit": done.head, "files": targets});
+    if let Some(w) = crate::commit::behind(root, &done.index_kept) {
+        warn(report, w);
+    }
     done.held.map_or(Ok(()), Err)
 }
 
@@ -382,6 +385,9 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             "the memory database {} is tracked by git, which cannot merge it; after this commit run `git rm --cached {}` and commit that",
             m.path, m.path
         ));
+    }
+    if !dry_run {
+        warnings.extend(crate::commit::behind(&root, &crate::commit::catch_up(&root)?));
     }
     // the managed blocks: only in files without someone's uncommitted edits,
     // so a sync commit never carries a person's change
@@ -431,7 +437,9 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         blocks = written.iter().map(|(f, _)| f.clone()).collect();
         if !written.is_empty() {
             let files: Vec<(String, Option<Vec<u8>>)> = written.into_iter().map(|(f, t)| (f, Some(t.into_bytes()))).collect();
-            refused = crate::commit::commit_paths(&root, &files, "seogo: update the managed .gitignore/.gitattributes blocks\n")?.held;
+            let done = crate::commit::commit_paths(&root, &files, "seogo: update the managed .gitignore/.gitattributes blocks\n")?;
+            warnings.extend(crate::commit::behind(&root, &done.index_kept));
+            refused = done.held;
         }
     }
     let attrs = !blocks.is_empty();
@@ -552,6 +560,17 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     // (once: reading the folder again takes long on a hard disk)
     ws.invalidate();
     let wiki = wiki_again(ws, &up, (incoming > 0).then_some(before.as_str()), &left, &mut report);
+    // with other commits, never alone. When it cannot be written the sync goes on
+    if wiki.is_ok() && count(&root, &format!("{up}..HEAD"))? > 0 {
+        match crate::pcs::note(ws) {
+            Ok(Some((c, behind))) => {
+                report["pc_commit"] = c;
+                behind.into_iter().for_each(|w| warn(&mut report, w));
+            }
+            Ok(None) => {}
+            Err(e) => warn(&mut report, format!("which seogo this PC has was not written down for the others: {e}")),
+        }
+    }
     // this commit is checked, and only this one may be pushed
     let head = git(&root, &["rev-parse", "HEAD"])?;
     let (check, errs) = check_errors(ws);

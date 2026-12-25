@@ -17,6 +17,8 @@ seogo is pre-1.0. Until 1.0:
     `seogo memory upgrade` converts it.
   - event logs and the resource registry are append-only JSON lines; new
     fields are added, existing ones keep their meaning. Ids are never reused.
+  - the files of the PCs, `.seogo/pcs/<number>.toml`: `format = "seogo-pc/1"`. Unknown keys
+    are ignored there, and versions before 0.5.0 do not read or write these files.
   - per-PC state under `.seogo/local/` (audit log, commit position, runs, journals,
     approvals) may change between versions; seogo migrates or rebuilds it.
 - **Unknown keys are errors** in every configuration file and every tool
@@ -51,6 +53,8 @@ on one clone, or a PC that upgrades before the others.
 - `min_seogo` alone does not stop an older seogo that can read every setting:
   servers keep working, `seogo doctor` reports an error and `seogo setup`
   refuses to run.
+- **Which PCs are older?** `seogo doctor` lists the `other PCs` with their versions, those that sent something with
+  0.5.0 or newer ([config.md](config.md#other-pcs)). The list is not complete: ask about the others.
 - **Per-PC settings and state** (`[idle]` in the local config, the call log,
   `.seogo/local/`) never reach the other PCs.
 

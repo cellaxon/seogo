@@ -46,6 +46,8 @@ pub struct Adapter {
     pub title: String,
     /// What a target is called ("bot").
     pub target: String,
+    /// How a person makes the first one.
+    make: String,
     /// The name of its command on Linux, when that is there.
     linux: Option<String>,
     /// A folder that is there only when the client is used on this PC.
@@ -281,6 +283,8 @@ pub struct Ask {
     pub nightly: Option<String>,
     /// "HH:MM"
     pub nightly_at: Option<String>,
+    /// How the other PCs of the workspace see this one ([`crate::pcs`]).
+    pub pc_name: Option<String>,
 }
 
 impl Ask {
@@ -303,6 +307,7 @@ impl Ask {
         add("nightly", &self.nightly);
         add("nightly-at", &self.nightly_at);
         add("open-chat", &self.open_chat);
+        add("pc-name", &self.pc_name);
         if self.own_text {
             out.push_str(" --own-text");
         }
@@ -1566,10 +1571,21 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
         return Ok(None);
     }
     for a in adapters().iter().filter(|a| is_here(host, a)) {
-        let names = match targets(a, host) {
-            Ok(n) if !n.is_empty() => n,
-            _ => continue,
+        let names = loop {
+            match targets(a, host) {
+                Ok(n) if n.is_empty() => {
+                    let how = format!("{} is here, but it has no {} yet that could answer from this folder.\nTo make one: {}.", a.title, a.target, a.make);
+                    let answer = ask(&format!("{how}\nEnter: it is there now, look again. n: later: "))?;
+                    // without a line the input is over, and nobody makes one
+                    if answer.is_empty() || matches!(answer.trim(), "n" | "N" | "no" | "later") {
+                        break None;
+                    }
+                }
+                Ok(n) => break Some(n),
+                Err(_) => break None,
+            }
         };
+        let Some(names) = names else { continue };
         let title = format!("Which {} {} should answer from this folder? Connect only a folder you trust. (Enter: not now)", a.title, a.target);
         let none = "none, and do not ask again".to_string();
         let Some(i) = choose(&title, names.iter().cloned().chain([none]), ask)? else { continue };
@@ -1603,6 +1619,16 @@ pub fn questions(ws: &Workspace, cfg: &Config, host: &Host, ask: &mut dyn FnMut(
         return Ok(Some(Ask { connect: Some(format!("{}={target}", a.client)), home_room, lang: Some(langs[i].into()), nightly, ..Ask::default() }));
     }
     Ok(None)
+}
+
+/// What a person does next, after `seogo setup`.
+pub fn next(ws: &Workspace) -> String {
+    let made = record(&ws.root).ok().flatten().and_then(|r| r.connections.into_iter().next());
+    let known = made.and_then(|c| adapters().iter().find(|a| a.client == c.client).map(|a| (a.title.clone(), c.target)));
+    match known {
+        Some((title, target)) => format!("Now open a new chat with {target} in {title} and say hello."),
+        None => "Now connect an agent: `seogo token` prints the address of its tools (a secret). Where each client wants it: https://github.com/cellaxon/seogo/blob/main/docs/clients/README.md".into(),
+    }
 }
 
 /// The number of the chosen line; None for an empty answer.
