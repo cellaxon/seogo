@@ -416,6 +416,10 @@ pub(crate) fn begin(root: &Path, mut ready: Ready, tracking: Option<Tracking>, m
         if f.before.is_none() && !new.contains(f.path.as_str()) {
             return Err(No::Changed(vec![f.path.clone()]));
         }
+        if f.text.is_none() && f.exec.is_some() {
+            // only whether it can be run changes: without this it would be a deleted one
+            f.after = f.before.clone();
+        }
         if f.before.is_some() && txn::held(&path) {
             open.push(f.path.clone());
         }
