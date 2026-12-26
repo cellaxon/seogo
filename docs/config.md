@@ -992,7 +992,7 @@ neither moved nor changed. A `store` with a field that the owner does not have i
   is not written: the answer is an error that says the file is not here and the original must not be deleted. So it is when another file lies at its place, because somebody changed it or it is damaged: seogo compares the hash. To know a photo again the registry has
   the hash of the original (`_from`). A copy that another program made earlier is another file, so its original is not known.
 - **Another file in the place of a photo or a video**: `resource_update` with its `id` and `replace_with`. The new one is kept like every other, with an id of its own, and has the description and fields of the one before
-  unless you give others; that one is archived. The file of the one before stays as it is, also when it is damaged. When the very same file is only missing, it goes back to its place.
+  unless you give others; that one is archived. Only one in use can be replaced: of an archived one the answer names the one that has its place. The file of the one before stays as it is, also when it is damaged. When the very same file is only missing, it goes back to its place.
 - A picture from outside the workspace has to lie in one of the `import_roots`.
 
 <a id="videos"></a>**Videos.** A registered video has `media` in the answers: `seconds`, `width` and `height`, as the head of the file says (mp4, m4v, mov, webm). What it does not say is left out. seogo

@@ -262,8 +262,49 @@ fn another_file_takes_the_place_of_a_photo() {
     let third = replace(&second["id"], "inbox/b.jpg", Some("Ada at the window"), false).unwrap();
     assert!(third["archived"] == json!([second["id"]]) && third["next"].is_null(), "{third}");
     assert_eq!(state(&third["id"]).2, "Ada at the window");
+    // one that is archived has no place any more, and the answer names the one that has it
+    let log = lines(&fx).len();
+    for id in [&first["id"], &second["id"]] {
+        let e = replace(id, "inbox/a.jpg", None, false).unwrap_err();
+        assert!(e.contains("is archived") && e.contains(third["id"].as_str().unwrap()), "{e}");
+    }
+    // a file that is registered with another id already: the one that was meant stays in use
+    put(&fx, "inbox/c.jpg", &jpeg(2));
+    let other = keep(&fx, "0001", "inbox/c.jpg").unwrap();
+    let v = replace(&third["id"], "inbox/c.jpg", None, false).unwrap();
+    assert!(v["already"]["id"] == other["id"] && v["still_used"] == third["id"] && v["note"].as_str().unwrap().starts_with("nothing was replaced"), "{v}");
+    assert_eq!((state(&third["id"]).0, lines(&fx).len()), ("active".into(), log + 1));
+    // taken out for another reason
+    write::resource_delete(&fx.ws, other["id"].as_str().unwrap(), "blurred", false, &Opts { tool: "resource_delete", ..o(&c) }).unwrap();
+    let e = replace(&other["id"], "inbox/b.jpg", None, false).unwrap_err();
+    assert!(e.contains("nothing to replace"), "{e}");
     assert_eq!(seogo::tools::check(&fx.ws).unwrap()["ok"], true);
     assert!(incoming(&fx).is_empty());
+}
+
+/// Several at once for one photo: one of them has its place, the others are told.
+#[test]
+fn one_place_is_taken_once() {
+    let fx = photos();
+    for n in 0..5 {
+        put(&fx, &format!("inbox/{n}.jpg"), &jpeg(n));
+    }
+    let first = keep(&fx, "0001", "inbox/0.jpg").unwrap();
+    let ids = [first["id"].as_str().unwrap().to_string()];
+    let done: Vec<bool> = std::thread::scope(|s| {
+        let one = |n: usize| {
+            let (fx, ids) = (&fx, &ids);
+            s.spawn(move || {
+                let (c, with) = (hr(), format!("inbox/{n}.jpg"));
+                let change = seogo::resources::Change { ids, replace_with: Some(&with), ..Default::default() };
+                write::resource_change(&fx.ws, &change, &Opts { tool: "resource_update", ..o(&c) }).is_ok()
+            })
+        };
+        let all: Vec<_> = (1..5).map(one).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(done.iter().filter(|d| **d).count(), 1);
+    assert_eq!(lines(&fx).len(), 3);
 }
 
 /// Two people in one picture, where the place says nothing of the owner, in one call.

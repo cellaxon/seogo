@@ -580,7 +580,8 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
             let n = s.graph.node(&rc.node_type, id).map(|i| &s.graph.nodes[i]);
             let same = |n: &&Node| n.get_str("owner") == owner.id && n.get_str("owner_type") == owner.ty && n.get_str("kind") == kind.name;
             let n = n.filter(same).ok_or("what is registered was changed meanwhile; call again")?;
-            if n.get_str("status") == "active" && !old.contains(&n.id) {
+            still_used(&s, rc, n)?;
+            if !old.contains(&n.id) {
                 old.push(n.id.clone());
             }
         }
@@ -595,10 +596,10 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
         lines.push(line(&new, &recorded));
         same.push(line("", ""));
         for id in &old {
-            let why = if p.instead == Some(id.as_str()) { "took its place" } else { "was chosen" };
+            let why = if p.instead == Some(id.as_str()) { TOOK } else { CHOSEN };
             let ev = |recorded: &str, new: &str| {
                 write::event_line(
-                    json!({"date": date, "recorded": recorded, "op": "archive", "id": id, "reason": format!("{new} {why}")}).as_object().expect("an object"),
+                    json!({"date": date, "recorded": recorded, "op": "archive", "id": id, "reason": format!("{new}{why}")}).as_object().expect("an object"),
                 )
             };
             lines.push(ev(&recorded, &new));
@@ -671,6 +672,44 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
     write::finish(ws, cfg, plan, o, tool, ids, None)
 }
 
+/// Only one that is in use has a place to take. The answer names the one that has it now.
+fn still_used(s: &Snapshot, rc: &ResourcesConfig, n: &Node) -> Result<(), String> {
+    if n.get_str("status") == "active" {
+        return Ok(());
+    }
+    // the reason of an archived one begins with the id of the one that came after it
+    let mut seen = vec![n.id.as_str()];
+    let mut at = n;
+    let now = loop {
+        let reason = at.get_str("reason");
+        let next = [TOOK, CHOSEN].iter().find_map(|end| reason.strip_suffix(end)).and_then(|id| s.graph.node(&rc.node_type, id));
+        match next.map(|i| &s.graph.nodes[i]).filter(|n| !seen.contains(&n.id.as_str())) {
+            Some(n) if n.get_str("status") == "active" => break Some(n),
+            Some(n) => {
+                seen.push(&n.id);
+                at = n;
+            }
+            None => break None,
+        }
+    };
+    Err(match now {
+        Some(now) => format!(
+            "{} is archived, and {} ({}) has its place now; nothing was written. To replace that one, call again with its id",
+            n.id,
+            now.id,
+            now.get_str("path")
+        ),
+        None => format!(
+            "{} is archived, so there is nothing to replace; nothing was written. Register the new file (resource_register with source), or bring this one back first (status = \"active\")",
+            n.id
+        ),
+    })
+}
+
+/// How the reason of an archived file goes on behind the id of the one that came after it.
+const TOOK: &str = " took its place";
+const CHOSEN: &str = " was chosen";
+
 /// [`crate::write::resource_change`] with `replace_with`, of a file that is kept in this way:
 /// the new one is kept as every other, with a number of its own, and the old one is archived.
 /// Its file stays. `None`: it is another kind of file.
@@ -685,6 +724,7 @@ pub(crate) fn replace(ws: &Workspace, c: &resources::Change, source: &str, o: &O
     if n.get_str("status") == "purged" {
         return Err(format!("{}: its file was deleted; register the file again", n.id));
     }
+    still_used(&s, rc, n)?;
     if c.add.is_some() || c.status.is_some() || c.expect_sha.is_some() {
         return Err("with replace_with give text, checked, fields or preview; the rest in a call of its own, with the id that this one gets".into());
     }
@@ -706,6 +746,15 @@ pub(crate) fn replace(ws: &Workspace, c: &resources::Change, source: &str, o: &O
         instead: Some(&n.id),
     };
     let mut v = keep(ws, &kind.name, &[p], false, o, resources::READING)?;
+    let there = [&v["already"], &v["removed_before"]].into_iter().find_map(|o| o["id"].as_str()).map(String::from);
+    if let Some(there) = there.filter(|id| *id != n.id) {
+        let before = v["note"].as_str().unwrap_or_default();
+        v["note"] = json!(format!(
+            "nothing was replaced: {} is in use as before. The file to put in its place is registered already as {there}. When {} is to go, resource_delete archives it. Of {there}: {before}",
+            n.id, n.id
+        ));
+        v["still_used"] = json!(n.id);
+    }
     if v["id"].is_string() && v["restored"].is_null() {
         v["note"] = json!(format!("this one is registered now, with an id of its own; {} is archived, and what lies at its place was not touched", n.id));
         if c.description.is_none() && !before.trim().is_empty() {
