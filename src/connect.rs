@@ -14,6 +14,7 @@
 
 use crate::agents::{self, Doc, Section};
 use crate::config::Config;
+use crate::fail::{Fail, Kind};
 use crate::store::Workspace;
 use crate::{persona, util};
 use serde::{Deserialize, Serialize};
@@ -25,9 +26,10 @@ use std::time::Duration;
 
 #[path = "../adapters/embedded.rs"]
 mod embedded;
+pub mod picture;
 
 /// The version of the section; raise it when its text changes.
-const SECTION_VERSION: u32 = 2;
+const SECTION_VERSION: u32 = 3;
 /// For a command that changes something, and for one that only lists.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -59,6 +61,9 @@ pub struct Adapter {
     chats: Chats,
     nightly: Jobs,
     pub(crate) panel: Panel,
+    picture: Picture,
+    /// What opens a link.
+    pub(crate) link: Openers,
     #[serde(skip)]
     texts: &'static [embedded::Texts],
     #[serde(skip)]
@@ -95,6 +100,48 @@ pub(crate) struct Panel {
     /// Send a message to an open chat, as if a person wrote it, and bring a chat to the front.
     pub send: Vec<String>,
     pub open: Vec<String>,
+    /// Show the panel itself, once it is turned on.
+    pub show: Vec<String>,
+    /// The link to the place where a person turns it on.
+    pub settings: String,
+}
+
+/// The picture of a target ([`picture`]).
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Picture {
+    /// The file that says which picture it has; only read.
+    file: String,
+    /// Its fields with the id of the target and with the picture.
+    id: String,
+    now: String,
+    /// How the picture begins while it is a drawing of the client.
+    drawing: String,
+    /// The link to the chat of the target.
+    page: String,
+}
+
+/// The command that opens a link, on each system.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Openers {
+    windows: Vec<String>,
+    macos: Vec<String>,
+    linux: Vec<String>,
+}
+
+impl Openers {
+    /// The command for this link here. The link is part of a command line of the shell on Windows,
+    /// so it may only have what is no sign there.
+    pub fn command(&self, link: &str) -> Option<Vec<String>> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-' | '_');
+        let words = match () {
+            _ if cfg!(windows) => &self.windows,
+            _ if cfg!(target_os = "macos") => &self.macos,
+            _ => &self.linux,
+        };
+        link.chars().all(plain).then(|| words.iter().map(|w| w.replace("{link}", link)).collect())
+    }
 }
 
 /// A command that prints JSON, where its list is and which field has the name.
@@ -180,6 +227,7 @@ pub fn adapters() -> Vec<Adapter> {
                 &mut a.panel.unload,
                 &mut a.panel.send,
                 &mut a.panel.open,
+                &mut a.panel.show,
             ] {
                 c[0] = name.clone();
             }
@@ -195,7 +243,7 @@ pub fn languages() -> impl Iterator<Item = &'static str> {
 }
 
 /// How a command of a client is run: its words, and how long it may take.
-pub type Run<'a> = &'a dyn Fn(&[String], Duration) -> Result<String, String>;
+pub type Run<'a> = &'a dyn Fn(&[String], Duration) -> Result<String, Fail>;
 
 /// Where the clients of this PC are: the user's folder, and how to run one of
 /// their commands (for tests, which never touch the real ones).
@@ -204,20 +252,31 @@ pub struct Host<'a> {
     run: Run<'a>,
     /// The programs that did not answer in time: they are not asked again.
     silent: RefCell<BTreeSet<String>>,
+    /// Whether the server of the workspace answers, where that is known without asking it.
+    server: Option<crate::setup::ServerIs>,
 }
 
 impl<'a> Host<'a> {
     pub fn new(home: PathBuf, run: Run<'a>) -> Host<'a> {
-        Host { home, run, silent: RefCell::default() }
+        Host { home, run, silent: RefCell::default(), server: None }
     }
 
-    pub(crate) fn run(&self, argv: &[String], timeout: Duration) -> Result<String, String> {
+    /// The same host with a server that is like this. (For tests: no server runs there.)
+    pub fn with_server(self, is: crate::setup::ServerIs) -> Host<'a> {
+        Host { server: Some(is), ..self }
+    }
+
+    fn server_is(&self, ws: &Workspace) -> Result<crate::setup::ServerIs, String> {
+        self.server.map_or_else(|| crate::setup::server_is(ws), Ok)
+    }
+
+    pub(crate) fn run(&self, argv: &[String], timeout: Duration) -> Result<String, Fail> {
         let prog = argv.first().cloned().unwrap_or_default();
         if self.silent.borrow().contains(&prog) {
-            return Err(format!("{prog} did not answer in time before; it was not asked again"));
+            return Err(format!("{prog} did not answer in time before; it was not asked again").into());
         }
         let r = (self.run)(argv, timeout);
-        if r.as_ref().is_err_and(|e| e.contains(crate::child::STOPPED)) {
+        if r.as_ref().is_err_and(Fail::stopped) {
             self.silent.borrow_mut().insert(prog);
         }
         r
@@ -231,23 +290,20 @@ pub fn home() -> PathBuf {
     profile.map_or_else(|| PathBuf::from(crate::perms::expand("~/")), PathBuf::from)
 }
 
-/// What [`run`] says of a program that is not there.
-pub(crate) const NOT_INSTALLED: &str = "not installed on this PC";
-
 /// Run a command of an adapter outside the workspace, so nothing in there is
 /// taken for the client. The answer is its standard output.
-pub fn run(workspace: &Path, argv: &[String], timeout: Duration) -> Result<String, String> {
+pub fn run(workspace: &Path, argv: &[String], timeout: Duration) -> Result<String, Fail> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    let exe = find_program(Some(workspace), prog).ok_or_else(|| format!("{prog}: {NOT_INSTALLED}"))?;
+    let exe = find_program(Some(workspace), prog).ok_or_else(|| Kind::NotInstalled.with(format!("{prog}: not installed on this PC")))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).current_dir(home());
-    let out = util::run_command(cmd, timeout).map_err(|e| format!("{prog}: {e}"))?;
+    let out = util::run_command(cmd, timeout).map_err(|e| Fail::of_program(prog, &e))?;
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     if out.code == Some(0) {
         return Ok(text);
     }
     let all = format!("{} {}", text.trim(), String::from_utf8_lossy(&out.stderr).trim());
-    Err(format!("{prog} exited {}: {}", out.code.unwrap_or(-1), all.trim()))
+    Err(format!("{prog} exited {}: {}", out.code.unwrap_or(-1), all.trim()).into())
 }
 
 /// The program in the `PATH`, without its relative folders and those inside the workspace.
@@ -352,6 +408,8 @@ pub struct Ask {
     pub panel: Option<String>,
     pub panel_group: Option<String>,
     pub panel_picture: Option<String>,
+    /// A person is asked about the picture of the bot after all of it, so the plan leaves it out.
+    pub picture_later: bool,
 }
 
 impl Ask {
@@ -641,6 +699,16 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             if r.none { Ok(said) } else { Err(still_connected(&r.connections)) }
         }
         Act::Run(cmds) => {
+            // looked at before the first command, which may take the old tools away
+            match host.server_is(ws)? {
+                crate::setup::ServerIs::On => {}
+                crate::setup::ServerIs::Reading => {
+                    return Err("the server is starting and does not answer yet; when `seogo status` says that it does, run the same command again".into());
+                }
+                crate::setup::ServerIs::Off => {
+                    return Err("the server of this folder does not run, so the tools were not registered: start it with `seogo serve --http`, then run the same command again".into());
+                }
+            }
             let token = crate::server::load_or_create_token(&cfg.server.token_file)?;
             for c in cmds {
                 let c: Vec<String> = c.iter().map(|a| a.replace("{url}", &url(cfg, &token))).collect();
@@ -661,6 +729,13 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             let chatting = chatting.as_ref().ok_or("no lock")?;
             // others may have been opened before this one, and that takes time
             let a = adapters().into_iter().find(|a| a.client == o.c.client).ok_or("no adapter")?;
+            // a chat has the tools that are there when it begins
+            if !matches!(tools(cfg, host, &a, &o.c)?, Registered::Yes) {
+                return Err(format!(
+                    "not opened: {} {} does not have the tools of this folder, and a chat that is opened now would never have them. First `seogo setup --apply`, then the same command again",
+                    a.title, o.c.target
+                ));
+            }
             match look(cfg, &ws.snapshot()?.graph, &chats(host, &a, &o.c)?, &o.room, &o.title) {
                 Found::Open(t) => return Ok(Did::Done(format!("the chat {t:?} is open by now"))),
                 Found::Near(t) => return Err(format!("a chat {t:?} is open by now; if it is meant for this room, give it the title {:?}", o.title)),
@@ -690,7 +765,7 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             if let Err(e) = host.run(&o.cmd, TIMEOUT) {
                 // it may have waited as long as the note counts, and open the chat only now
                 chatting.note(&key, false)?;
-                return Err(e);
+                return Err(e.text);
             }
             chatting.note(&key, true)?;
             Ok("opened".into())
@@ -885,9 +960,19 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
         out.hold(first, "not connected: the instructions cannot get their section yet");
         return Ok(out);
     }
+    let chats = out.steps.len();
     open_asked(&mut out, ws, cfg, host, a, &c, ask)?;
+    if out.steps[first..chats]
+        .iter()
+        .any(|s| s.shown["step"].as_str().is_some_and(|n| n.ends_with(" tools")) && matches!(s.shown["status"].as_str(), Some("manual" | "failed")))
+    {
+        out.hold(chats, "not opened before the tools are registered: a chat has those that are there when it begins");
+    }
     if before.is_none() && ask.open_chat.is_none() && !ask.open_chats {
         rooms_wait(&mut out, ws, cfg, host, a, &c)?;
+    }
+    if !ask.picture_later {
+        picture::step(&mut out, ws, host, a, &c);
     }
     Ok(out)
 }
@@ -1100,6 +1185,8 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
     match tools(cfg, host, a, c) {
         Err(e) => out.say(step("tools"), "failed", crate::calllog::scrub(&e, &crate::setup::secrets(cfg))),
         Ok(Registered::Yes) => out.say(step("tools"), "ok", "registered with the address of this workspace"),
+        // the client asks the server for its tools, so without one it would refuse them
+        Ok(_) if server_waits(ws, host) => out.say(step("tools"), "manual", format!("{START_FIRST} and this folder does not start it at login (`autostart` in .seogo/setup.toml), so {} could not take the tools. Then run the same command again", a.title)),
         Ok(other) => {
             let mut cmds = vec![command(&a.tools.add)];
             let detail = if matches!(other, Registered::Other) {
@@ -1153,6 +1240,14 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
         }
     }
     Ok(())
+}
+
+const START_FIRST: &str = "first start the server with `seogo serve --http`: it does not run,";
+
+/// Whether the server is off and no step of `seogo setup` starts it.
+fn server_waits(ws: &Workspace, host: &Host) -> bool {
+    let off = host.server_is(ws).is_ok_and(|s| s == crate::setup::ServerIs::Off);
+    off && !crate::setup::load(&ws.root).ok().flatten().is_some_and(|s| s.server.autostart)
 }
 
 /// A part of the instructions to show: whole, but without a token somebody wrote there.
@@ -1612,10 +1707,10 @@ impl Chatting {
     pub(crate) fn begin(root: &Path) -> Result<Chatting, String> {
         let dir = crate::txn::local_folder(root, &[], true)?;
         let lock = crate::txn::lock_file(&dir.join("chats.lock"), Duration::ZERO).map_err(|e| {
-            if e.contains("timed out") {
+            if e.is(Kind::Locked) {
                 "another seogo is opening chats of this folder now; when it is done, run the same command again: it leaves out what is open".into()
             } else {
-                e
+                e.text
             }
         })?;
         Ok(Chatting { _lock: lock, noted: dir.join("chats-opened.json") })
@@ -1654,12 +1749,12 @@ fn not_ready(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connect
     let why = match tools(cfg, host, a, c).ok()? {
         Registered::No => format!("{} {} does not have the tools of this folder", a.title, c.target),
         Registered::Other => format!("the tools of {} {} have another address than this server", a.title, c.target),
-        Registered::Yes => match crate::setup::server_is(ws).ok()? {
+        Registered::Yes => match host.server_is(ws).ok()? {
             ServerIs::On => return None,
             ServerIs::Reading => return Some("the server of this folder is starting and does not answer yet; wait until `seogo status` says that it does, or the agent of a new chat cannot prepare its room".into()),
             // `seogo setup --apply` would not start it
             ServerIs::Off if !crate::setup::load(&ws.root).ok()?.is_some_and(|s| s.server.autostart) => {
-                return Some("first start the server with `seogo serve --http`: it does not run, and this folder does not start it at login (`autostart` in .seogo/setup.toml), so the agent of a new chat could not prepare its room".into());
+                return Some(format!("{START_FIRST} and this folder does not start it at login (`autostart` in .seogo/setup.toml), so the agent of a new chat could not prepare its room"));
             }
             ServerIs::Off => "the server of this folder does not run".to_string(),
         },
@@ -1674,6 +1769,28 @@ pub(crate) struct Chat {
     pub id: String,
     /// The one this command runs in.
     this: bool,
+    /// The title without the name of the target that opened it: a client may write
+    /// "<name>: <title>" when one target opens a chat of another.
+    short: Option<String>,
+}
+
+impl Chat {
+    /// The title to look for a room with. One that names a room as it is counts as it is: a room
+    /// may have a colon in its name. So does one that names several, which leaves it open.
+    pub(crate) fn called(&self, cfg: &Config, g: &crate::graph::Graph) -> &str {
+        self.short.as_deref().filter(|_| !names_a_room(cfg, g, &self.title)).unwrap_or(&self.title)
+    }
+
+    /// The room it belongs to by its title.
+    pub(crate) fn room(&self, cfg: &Config, g: &crate::graph::Graph) -> Option<String> {
+        room_of(cfg, g, self.called(cfg, g))
+    }
+}
+
+/// `title` after "<name>: ", when one of `names` stands there.
+fn after_a_name(title: &str, names: &[String]) -> Option<String> {
+    let rest = |n: &String| title.strip_prefix(n.as_str())?.strip_prefix(": ").map(str::trim).filter(|r| !r.is_empty());
+    names.iter().filter_map(rest).min_by_key(|r| r.len()).map(str::to_string)
 }
 
 /// The open chats of a target, without those no person opened.
@@ -1681,14 +1798,19 @@ pub(crate) fn chats(host: &Host, a: &Adapter, c: &Connection) -> Result<Vec<Chat
     let skip = util::regex(&a.chats.skip).map_err(|e| e.to_string())?;
     let needs = [(a.chats.name.as_str(), Need::Text), (a.chats.main.as_str(), Need::Flag), (a.chats.closed.as_str(), Need::Flag)];
     let all = list(host, &a.chats.command, &a.chats.at, &needs, &c.target)?;
-    let open = all.iter().filter(|x| x[&a.chats.closed] != true);
+    let open: Vec<&Value> = all.iter().filter(|x| x[&a.chats.closed] != true).collect();
+    // (without an answer no title is taken apart)
+    let colon = open.iter().any(|x| x[&a.chats.main] != true && util::value_str(&x[&a.chats.name]).contains(": "));
+    let targets = if colon { all_targets(a, host).unwrap_or_default() } else { Vec::new() };
+    let names: Vec<String> = targets.iter().map(|t| util::value_str(&t[&a.targets.name])).collect();
     let of = |x: &Value| Chat {
         title: util::value_str(&x[&a.chats.name]),
+        short: after_a_name(&util::value_str(&x[&a.chats.name]), &names),
         main: x[&a.chats.main] == true,
         id: util::value_str(&x[&a.chats.id]),
         this: x[&a.chats.this] == true,
     };
-    Ok(open.map(of).filter(|x| x.main || !skip.is_match(&x.title)).collect())
+    Ok(open.into_iter().map(of).filter(|x| x.main || !skip.is_match(&x.title)).collect())
 }
 
 /// What a title and a name have in common when somebody meant the same:
@@ -1723,6 +1845,12 @@ pub(crate) fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Opt
     crate::bundle::resolve_former(g, title, &types).map(|i| g.nodes[i].id.clone())
 }
 
+/// Whether this is a name of a room, or of several.
+fn names_a_room(cfg: &Config, g: &crate::graph::Graph, title: &str) -> bool {
+    let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
+    !matches!(g.lookup_exact(title, &types), crate::graph::Lookup::Missing) || !g.formerly(title, &types).is_empty()
+}
+
 /// Other rooms that had this title as their name before: the chat may still be theirs.
 pub(crate) fn rooms_before(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Vec<String> {
     let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
@@ -1739,11 +1867,11 @@ enum Found {
 }
 
 fn look(cfg: &Config, g: &crate::graph::Graph, open: &[Chat], id: &str, title: &str) -> Found {
-    let others: Vec<(&Chat, Option<String>)> = open.iter().filter(|x| !x.main).map(|x| (x, room_of(cfg, g, &x.title))).collect();
+    let others: Vec<(&Chat, Option<String>)> = open.iter().filter(|x| !x.main).map(|x| (x, x.room(cfg, g))).collect();
     if let Some((x, _)) = others.iter().find(|(x, r)| x.title == title || r.as_deref() == Some(id)) {
         return Found::Open(x.title.clone());
     }
-    match others.iter().find(|(x, r)| r.is_none() && alike(&x.title, title)) {
+    match others.iter().find(|(x, r)| r.is_none() && alike(x.called(cfg, g), title)) {
         Some((x, _)) => Found::Near(x.title.clone()),
         None => Found::None,
     }
@@ -1929,11 +2057,11 @@ fn is_late(m: &crate::moves::Record) -> bool {
 
 /// The change with this number and the others about the same ones that nobody was told of: a chat
 /// hears once of all of them. The last is the one that counts.
-fn together<'m>(root: &Path, all: &'m [crate::moves::Record], c: &Connection, id: &str) -> Vec<&'m crate::moves::Record> {
+fn together<'m>(root: &Path, all: &'m [std::sync::Arc<crate::moves::Record>], c: &Connection, id: &str) -> Vec<&'m crate::moves::Record> {
     let of = |m: &crate::moves::Record, n: &crate::moves::Record| m.nodes.iter().any(|x| n.nodes.contains(x));
     let Some(last) = all.iter().find(|m| m.id == id).and_then(|one| all.iter().rfind(|m| of(m, one))) else { return Vec::new() };
     let open = |m: &crate::moves::Record| (m.id == id || !is_late(m)) && told(root, c, &m.id).is_none_or(|l| !l.is_empty());
-    all.iter().filter(|m| m.id == last.id || of(m, last) && open(m)).collect()
+    all.iter().map(|m| &**m).filter(|m| m.id == last.id || of(m, last) && open(m)).collect()
 }
 
 /// What the open chats are told about changes of a name ([`together`]). It says nothing about the
@@ -1981,7 +2109,7 @@ fn tell_step(a: &Adapter, c: &Connection) -> String {
 
 /// The chats that have to hear of it: those left the last time, or else all of these rooms.
 fn to_be_told<'a>(cfg: &Config, g: &crate::graph::Graph, open: &'a [Chat], t: &Telling, left: Option<&Vec<String>>) -> Vec<&'a Chat> {
-    let room = |x: &Chat| if x.main { t.c.home_room.clone() } else { room_of(cfg, g, &x.title) };
+    let room = |x: &Chat| if x.main { t.c.home_room.clone() } else { x.room(cfg, g) };
     let wants = |x: &&Chat| left.map_or_else(|| room(x).is_some_and(|r| t.rooms.contains(&r)), |l| l.contains(&x.id));
     open.iter().filter(wants).collect()
 }
@@ -2034,8 +2162,14 @@ fn tell(ws: &Workspace, cfg: &Config, host: &Host, t: &Telling) -> Result<String
     for x in &others {
         // (a title may be the old name of one room and the new one of another: then both
         // numbers, and the chat knows which one it is)
-        let mut of: Vec<String> = if x.main { t.c.home_room.iter().cloned().collect() } else { room_of(cfg, graph, &x.title).into_iter().collect() };
-        of.extend(t.old_titles.iter().filter(|(title, id)| !x.main && *title == x.title && !of.contains(id)).map(|(_, id)| id.clone()).collect::<Vec<_>>());
+        let mut of: Vec<String> = if x.main { t.c.home_room.iter().cloned().collect() } else { x.room(cfg, graph).into_iter().collect() };
+        of.extend(
+            t.old_titles
+                .iter()
+                .filter(|(title, id)| !x.main && title == x.called(cfg, graph) && !of.contains(id))
+                .map(|(_, id)| id.clone())
+                .collect::<Vec<_>>(),
+        );
         of.sort();
         let room = if of.is_empty() { t.rooms.join(" / ") } else { of.join(" / ") };
         let cmd: Vec<String> = t.cmd.iter().map(|w| w.replace("{chat}", &x.id).replace("{room}", &room)).collect();
@@ -2201,9 +2335,9 @@ fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], item
     let mut found: std::collections::BTreeSet<String> = c.home_room.iter().cloned().collect();
     let (mut wrong, mut none) = (Vec::new(), 0);
     for x in chats.iter().filter(|x| !x.main) {
-        if let Some(id) = room_of(cfg, &s.graph, &x.title) {
+        if let Some(id) = x.room(cfg, &s.graph) {
             found.insert(id);
-        } else if let Some(r) = rooms.iter().find(|r| alike(&x.title, &util::value_str(&r["label"]))) {
+        } else if let Some(r) = rooms.iter().find(|r| alike(x.called(cfg, &s.graph), &util::value_str(&r["label"]))) {
             wrong.push(format!("{:?} is not the name of the room {:?}", x.title, util::value_str(&r["label"])));
             found.insert(util::value_str(&r["id"]));
         } else {
@@ -2388,6 +2522,18 @@ pub fn next(ws: &Workspace) -> String {
         Some((title, target)) => format!("Now open a new chat with {target} in {title} and say hello."),
         None => "Now connect an agent: `seogo token` prints the address of its tools (a secret). Where each client wants it: https://github.com/cellaxon/seogo/blob/main/docs/clients/README.md".into(),
     }
+}
+
+/// Instead of [`next`] when the tools of a target wait for the server (`done`: the answer of
+/// `seogo setup --apply`): a chat now would have none.
+pub fn server_first(ws: &Workspace, done: &Value) -> Option<String> {
+    let waits = |x: &Value| x["status"] == "manual" && x["step"].as_str().is_some_and(|s| s.ends_with(" tools"));
+    done["actions"].as_array()?.iter().any(waits).then(|| {
+        format!(
+            "Not done yet: the server does not run, and without it the agent gets no tools. In another window run `seogo serve --http` in the folder, and leave it open. Then run `seogo setup --apply` in the folder once more. {}",
+            next(ws).replacen("Now open", "After that open", 1)
+        )
+    })
 }
 
 /// The number of the chosen line; None for an empty answer.

@@ -248,7 +248,7 @@ fn pull(ws: &Workspace, before: &str, up: &str, lock: &mut Option<crate::writer:
                 "the changes from {up} together with this PC's commits do not pass check (see new_errors). This PC is still at {head} and nothing was pushed. For an id created on two PCs, give the one made here a new id, commit and sync again; errors that come from {up} alone are fixed on the PC that made them"
             )));
         }
-        Ok(Got::Unfit(why)) => return not(format!("{why}. seogo does not do that{}. Then sync again", crate::receive::by_hand(&why))),
+        Ok(Got::Unfit(u)) => return not(format!("{}. seogo does not do that{}. Then sync again", u.why, crate::receive::by_hand(&u))),
         Ok(Got::InTheWay(files)) => {
             return not(format!(
                 "new files of {up} would go where files are that git does not have here: {}. Move them away or add them to git, then sync again",

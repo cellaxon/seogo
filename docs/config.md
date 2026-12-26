@@ -633,7 +633,7 @@ the open chats of the rooms the person is in, and of all rooms when a text that 
 cannot be told and is named instead. The server sends nothing by itself: for 30 days `seogo summary` says how many rooms are left and with which command, on every PC for its own chats.
 
 **Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, which has the old and the new path of each registered file (when git has the registry; else of none), right after it receives, and later when something turns up
-in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Only folders of the one with the new name are moved, by what the ledger and the changes this PC made or followed say they are and were called, and nothing goes
+in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. A registry that git does not have gets the new paths too, for each line whose file is the one in the new place (by its hash, when the line has one); `seogo sync` names the others. Only folders of the one with the new name are moved, by what the ledger and the changes this PC made or followed say they are and were called, and nothing goes
 out of or into the memories or a `protected` path; what a list names beyond that stays, and `seogo sync` says so as long as it is there. The names of photos that you chose where seogo asked are written there too: `names_in_git` in the preview. Let every PC sync before you change a name, and upgrade all of them first. Memories that
 only one PC has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
 
@@ -981,11 +981,11 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 |---|---|
 | JPEG, PNG | A webp of the same size that looks the same, or for a PNG one without any loss when that is smaller, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, a JPEG stays the same picture without this metadata, and a PNG stays as it is unless it has a place in it. |
 | webp, GIF, HEIC, AVIF, a PNG that moves, a CMYK JPEG | The file as it is, with all that is in it (`metadata: "kept"`). |
-| cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory) | Nothing. |
+| cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory, two minutes when the PC is busy; a picture gets a minute, a big one up to four and a half) | Nothing. |
 
 - **Where it was taken.** Unless the kind has `local_only = true`, others may see the file in git. So a file that says where it was taken, or where that cannot be read (HEIC, AVIF, a file whose parts do not go on to its end), is refused when it
   cannot be converted. With `local_only = true` it is kept as it is.
-  seogo looks for coordinates. The name of a place that somebody wrote into a webp or a GIF as text (a city, a caption) is not looked at.
+  seogo looks for coordinates and for the fields that name a city, a state or a place (XMP, and IPTC in a JPEG). A place in a caption or a title is not looked at.
 - **Git.** With `local_only = true` nothing is written while git would take the file; the answer has the rule for `.seogo/setup.toml`.
 - **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`).
   When it is registered but its file is not on this PC (a photo that git does not have, kept on another PC, or deleted by mistake), the same copy goes back to its place (`restored`). A copy that turns out different, as another version of seogo makes it,
@@ -1530,14 +1530,15 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 
-With one connection the other options work without `--connect`.
+With one connection the other options work without `--connect`. The client asks the server for its tools: where the folder does not start the server at login
+(`autostart = false`), start it with `seogo serve --http` before `--connect`. Without it nothing is registered and no chat is opened, and the plan says so.
 
 ### Receiving from other PCs
 
 | command | meaning |
 |---|---|
-| `seogo setup --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other PCs pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup`; alone it does only this. |
-| `seogo setup --receive off` | It does not (the default). |
+| `seogo setup --apply --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other PCs pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup --apply`; without `--apply` it only shows it. Alone it does only this. |
+| `seogo setup --apply --receive off` | It does not (the default). |
 | `seogo sync --receive` | Once, now, by the same rules. |
 
 The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of the config folder, so a `git pull` cannot turn it on.
@@ -1564,7 +1565,7 @@ The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of t
 `git pull` deletes both.
 
 One seogo at a time opens chats of a folder; another one says so and opens nothing. A chat that was opened less than two minutes ago is not opened again, also when the client does
-not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. The chats can be opened all the same.
+not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. Without a server the chats can be opened all the same; without the tools none is opened, as a chat keeps those it began with.
 
 `--open-chat`, `--open-chats` and `--tell-chats` alone do nothing but that: the other steps of `seogo setup` are not in that plan. seogo
 never closes a chat, and opens none by itself: `seogo doctor` only says which rooms have none, as somebody may have closed one on purpose.
@@ -1600,7 +1601,7 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
 - **`seogo doctor`** looks at the connections with the commands that list something: are the tools there with the address of this
-  workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title), which
+  workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title; the name of a bot of this PC and `: ` before it, which Orca adds when one bot opens a chat of another, do not count), which
   rooms have no chat. When the client does not answer, it says that it cannot tell.
 - **Connect only a folder you trust.** The connected agent reads the rooms and people of the folder and acts on them with its own rights, also
   on texts that come with a later `git pull`.

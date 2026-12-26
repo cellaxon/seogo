@@ -500,7 +500,7 @@ fn no_push(why: &str) -> Value {
 /// Where the commits go; the error says that it is not known.
 fn push(root: &Path) -> Result<Value, String> {
     let ask = |args: &[&str]| match git::git(root, args) {
-        Err(e) if e.contains(crate::child::STOPPED) => Err(e),
+        Err(e) if e.stopped() => Err(e),
         r => Ok(r.ok()),
     };
     if ask(&["symbolic-ref", "-q", "HEAD"])?.is_none() {
@@ -520,7 +520,7 @@ fn in_git(ws: &Workspace, entries: &[Value], from: i64, within: impl Fn(i64) -> 
     let root = &ws.root;
     if let Err(e) = git::git(root, &["rev-parse", "--git-dir"]) {
         for what in ["commits", "push", "uncommitted"] {
-            unknown.add(what, "error", e.clone());
+            unknown.add(what, "error", e.text.clone());
         }
         return out;
     }

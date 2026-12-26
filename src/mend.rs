@@ -272,7 +272,7 @@ pub fn text(doctor: &Value, plan: &Value, lang: Option<&str>) -> String {
     let say = |name: &str, n: usize| sentence(lang, &format!("doctor.{name}"), &[("n", n.to_string())]);
     let fixes = plan["fixes"].as_array().map(Vec::as_slice).unwrap_or_default();
     let items = doctor["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let bad = |i: &&Value| matches!(i["status"].as_str(), Some("warn" | "error"));
+    let bad = |i: &&Value| !matches!(i["status"].as_str(), Some("ok" | "info"));
     let person: Vec<&Value> = items.iter().filter(bad).filter(|i| !fixes.iter().any(|f| f["code"] == i["code"])).collect();
     let mut out = Vec::new();
     if fixes.is_empty() && person.is_empty() {
@@ -321,13 +321,21 @@ pub fn text(doctor: &Value, plan: &Value, lang: Option<&str>) -> String {
 mod tests {
     use super::*;
 
+    /// A word for the status that nobody knows is shown, not left out.
+    #[test]
+    fn an_item_with_another_status_is_shown() {
+        let doctor =
+            json!({"items": [{"check": "one", "code": "one", "status": "odd", "detail": "look here"}, {"check": "two", "code": "two", "status": "ok"}]});
+        assert!(text(&doctor, &json!({}), None).contains("look here"));
+    }
+
     /// An item without a sentence shows its English detail, which is no error, but nobody should forget one.
     #[test]
     fn every_item_of_doctor_has_a_sentence() {
         let names = util::regex(r#"(?s)\b(?:item|waits)\(\s*"([^"]+)",\s*"?(\w+)"#).unwrap();
         let own = util::regex(r#"(?:coded\(.*"|"code": ")(\w+)"[),]"#).unwrap();
         let arm = util::regex(r#"=> "(\w+)","#).unwrap();
-        let (setup, connect, agents) = (include_str!("setup.rs"), include_str!("connect.rs"), include_str!("agents.rs"));
+        let (setup, connect, agents) = (include_str!("setup/doctor.rs"), include_str!("connect.rs"), include_str!("agents.rs"));
         let mut codes: Vec<String> = names.captures_iter(setup).filter(|c| !matches!(&c[2], "ok" | "info")).map(|c| code_of(&c[1])).collect();
         for t in [setup, connect, agents] {
             codes.extend(own.captures_iter(t).map(|c| c[1].to_string()));

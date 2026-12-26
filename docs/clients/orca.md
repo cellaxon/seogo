@@ -25,6 +25,10 @@ On a new PC `seogo setup --open-chats` does this for every room without a chat; 
 After a [changed name](../config.md#changing-a-name) `seogo setup --tell-chats <number>` tells the open chats of its rooms; in each the bot prepares the room again and answers once.
 `seogo doctor` names chats whose title is nearly the name of a room.
 
+A new bot has one of Orca's drawings. While it has, `seogo setup --apply` asks once whether it should have the picture of the first person of its home room.
+Orca has no command for that, so seogo opens the bot's chat, says what to select and shows the path of the picture to paste; it reads `bot.json` and changes nothing
+there. `seogo panel bot-picture` does the same later. Without a terminal, so also when an agent runs it, it opens nothing and only says how. (Tried on Windows only.)
+
 By hand:
 
 ```sh
@@ -47,7 +51,8 @@ seogo setup --panel "Members" --apply    # asks, then does it. "none" takes it a
 ```
 
 `seogo setup --apply` asks for a name by itself the first time. Then **you** turn the panel on: in Orca, open **Settings** → **Plugins**, select it, read what it asks for and
-enable it. Orca says there that it runs code of its own with your user account. This one runs only the `seogo` it was made with, uses no network and asks for no other
+enable it. `seogo setup --apply` offers to open that page, and `seogo panel settings` does it at any time (once the panel is on, it shows the panel instead). It opens the page also when an agent runs it: an agent asks you first, and only the page of the settings opens; nothing is turned on. It uses the link `orca://plugins/...`,
+which was tried on Windows only; on macOS and Linux go there by hand when nothing opens. Orca says there that it runs code of its own with your user account. This one runs only the `seogo` it was made with, uses no network and asks for no other
 right; seogo never turns it on for you.
 
 - **Rooms.** Choosing a room opens its chat in Orca, and **Open** beside the list does it again. Orca does not tell a panel which chat is in front, so the panel does not follow when you
@@ -59,13 +64,13 @@ right; seogo never turns it on for you.
   shown from a small copy in `.seogo/local/faces`, a WebP that large only up to 700 KB.
 - **Groups** in the list of everybody are the first room of each person, or a field: `--panel-group team`. Names for its values come from `[maps.team]`.
 - **Several bots** in one folder: the panel looks at the chats of the first one that was connected, and a room whose chat is with another bot counts as one without a chat.
-- **Without the server** the panel shows what is in the files and says that the server is off.
+- **Without the server** the panel shows what is in the files and says that the server is off and how to start it, also after a click on a face.
 
 The choice and the files are only on this PC, in the [config folder](../config.md): `workspaces/<folder>-<hash>.panel.toml` and `panels/<folder>-<hash>/`. An update of seogo brings
 the new files when the server starts. One that you edited stays as it is; `seogo doctor` names it, and deleting it before `seogo setup --apply` brings the one of seogo back.
 On another PC the question comes again.
 
-`seogo panel show`, `faces`, `call --room <number> --id <number>` and `open --room <number>` are what the panel runs. They print JSON.
+`seogo panel show`, `faces`, `call --room <number> --id <number>` and `open --room <number>` are what the panel runs. They print JSON, and so does `settings`.
 
 ## Session start
 

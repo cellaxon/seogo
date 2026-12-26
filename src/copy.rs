@@ -67,7 +67,7 @@ impl Copy {
 
     fn git_at(&self, dir: &Path, args: &[&str]) -> Result<String, String> {
         let set: Vec<&str> = self.settings.iter().map(String::as_str).collect();
-        git::git(dir, &[&set[..], args].concat())
+        Ok(git::git(dir, &[&set[..], args].concat())?)
     }
 
     /// The workspace in it.

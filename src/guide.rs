@@ -9,6 +9,8 @@ use crate::graph::Graph;
 use crate::places::{self, Place};
 use crate::store::Workspace;
 use crate::{persona, resources, setup, tools, util};
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// (language, text): parts between `<!-- name -->` lines.
 const TEXTS: &[(&str, &str)] = &[("en", include_str!("../locales/guide.en.md")), ("ko", include_str!("../locales/guide.ko.md"))];
@@ -355,9 +357,9 @@ fn private_owner(cfg: &Config, g: &Graph) -> Option<(String, bool)> {
 
 /// What stays on this PC: where it is written, and the rule for it.
 fn private(ws: &Workspace, l: &str) -> Result<String, String> {
-    const RULE: &str = "world";
     let s = ws.snapshot()?;
     let (cfg, g) = (&s.cfg, &s.graph);
+    let rule = World::of(cfg, g).rule;
     if !remembers(cfg) {
         return Ok(say(l, "memory.none", &[]));
     }
@@ -367,7 +369,7 @@ fn private(ws: &Workspace, l: &str) -> Result<String, String> {
     let (ty, how) = rule_type(cfg, &room_cases(cfg), l);
     let how = match ty {
         _ if there.as_ref().is_some_and(|(_, told)| *told) => say(l, "private.told", &[]),
-        Some(t) if g.node(&t.name, RULE).is_some() => say(l, "private.rule", &[("name", RULE), ("how", &how)]),
+        Some(t) if g.node(&t.name, &rule).is_some() => say(l, "private.rule", &[("name", &rule), ("how", &how)]),
         _ => say(l, "private.no-rule", &[]),
     };
     let text = format!("```markdown\n{}\n```", crate::starter::private_rule(l, owner).trim_end());
@@ -386,31 +388,69 @@ fn samples(l: &str) -> Result<String, String> {
     Ok(crate::starter::worlds(l)?.into_iter().enumerate().map(line).collect::<Vec<_>>().join("\n"))
 }
 
+/// Who has the memories about the world and the user in this folder. `seogo init` calls them
+/// `world` and `user`, and a person who sets it up may give other names.
+struct World {
+    /// Whether the world can have memories here.
+    there: bool,
+    owner: String,
+    user: String,
+    /// The rule about it, and the word in its text that the name of the world follows.
+    rule: String,
+    mark: String,
+}
+
+impl World {
+    /// With other names than the usual ones it is told by the rule: that is the one that has
+    /// agents read the memories of the world and the user.
+    fn of(cfg: &Config, g: &Graph) -> World {
+        const NAME: &str = "world";
+        static OWNERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""owner":\s*\[([^\]]*)\]"#).unwrap());
+        let types = || cfg.memory.iter().filter(|m| !m.read_only).flat_map(|m| &m.owner_types);
+        let has = |id: &str| types().any(|t| g.node(t, id).is_some());
+        let usual = |there: bool| World { there, owner: NAME.into(), user: "user".into(), rule: NAME.into(), mark: NAME.into() };
+        if types().any(|t| t == NAME) && g.node(NAME, NAME).is_some() {
+            return usual(true);
+        }
+        let hidden = crate::private::owners(cfg);
+        let told = |n: &crate::graph::Node| {
+            let text: String = n.docs.iter().map(|d| d.text().to_string() + "\n").collect();
+            let ids: Vec<String> = OWNERS.captures(&text)?[1].split(',').map(|x| x.trim().trim_matches('"').to_string()).collect();
+            let [owner, user] = <[String; 2]>::try_from(ids).ok().filter(|ids| ids.iter().all(|id| has(id) && !hidden.contains(id)))?;
+            let mark = if text.contains(&format!("{owner}: ")) { owner.clone() } else { NAME.into() };
+            Some(World { there: true, owner, user, rule: n.id.clone(), mark })
+        };
+        let rules = rule_type(cfg, &room_cases(cfg), "").0;
+        rules.and_then(|t| g.of_type(&t.name).find_map(|(_, n)| told(n))).unwrap_or_else(|| usual(false))
+    }
+
+    /// Reads all that is known about the world and the user. (A value, because
+    /// braces in a text of the guide are places to fill in.)
+    fn look(&self) -> String {
+        format!(r#"node_get(type="memory", filter={{"owner": ["{}", "{}"], "status": "active"}}, docs=["text"])"#, self.owner, self.user)
+    }
+}
+
 /// How the world is written down here: the rule with its name and the memories.
 fn world_steps(ws: &Workspace, l: &str) -> Result<String, String> {
-    const NAME: &str = "world";
     let s = ws.snapshot()?;
-    let (cfg, g) = (&s.cfg, &s.graph);
-    let owned = remembers(cfg) && cfg.memory.as_ref().is_some_and(|m| m.owner_types.iter().any(|t| t == NAME));
-    if !owned || g.node(NAME, NAME).is_none() {
+    let (cfg, w) = (&s.cfg, World::of(&s.cfg, &s.graph));
+    if !w.there {
         return Ok(say(l, "world.missing", &[]));
     }
     let (ty, how) = rule_type(cfg, &room_cases(cfg), l);
-    let rule = match ty.filter(|t| g.node(&t.name, NAME).is_some()) {
-        Some(_) if cfg.write.enabled => format!("{} ", say(l, "world.rule", &[("how", &how)])),
-        Some(t) => format!("{} ", say(l, "world.rule-file", &[("where", &files_of(t))])),
+    let named = [("name", w.rule.as_str()), ("mark", &w.mark)];
+    let rule = match ty.filter(|t| s.graph.node(&t.name, &w.rule).is_some()) {
+        Some(_) if cfg.write.enabled => format!("{} ", say(l, "world.rule", &[&named[..], &[("how", &how)]].concat())),
+        Some(t) => format!("{} ", say(l, "world.rule-file", &[&named[..], &[("where", &files_of(t))]].concat())),
         None => String::new(),
     };
-    Ok(say(l, "world.write", &[("rule", &rule)]).trim_end().to_string())
+    Ok(say(l, "world.write", &[("rule", &rule), ("owner", &w.owner), ("user", &w.user)]).trim_end().to_string())
 }
 
 fn world(ws: &Workspace, l: &str) -> Result<String, String> {
     Ok(say(l, "world", &[("how", &world_steps(ws, l)?), ("samples", &samples(l)?)]))
 }
-
-/// Reads all that is known about the world and the user. (A value, because
-/// braces in a text of the guide are places to fill in.)
-const LOOK: &str = r#"node_get(type="memory", filter={"owner": ["world", "user"], "status": "active"}, docs=["text"])"#;
 
 /// The names of the people or rooms that are there, the first ones when there are many.
 fn here(cfg: &Config, g: &Graph, kind: &str) -> String {
@@ -421,7 +461,7 @@ fn here(cfg: &Config, g: &Graph, kind: &str) -> String {
     if first.is_empty() { String::new() } else { format!("{kind} {}{more}", first.join(", ")) }
 }
 
-/// What the memories of these owners say. About the world and the user: the same ones as [`LOOK`].
+/// What the memories of these owners say. About the world and the user: the same ones as [`World::look`].
 fn facts(cfg: &Config, g: &Graph, owners: &[&str]) -> String {
     const MOST: usize = 30;
     let Some(kind) = cfg.memory.as_ref().map(|m| m.node_type.as_str()) else { return String::new() };
@@ -449,10 +489,11 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     } else {
         (format!("{}\n\n", say(l, "interview.memory", &[])), String::new(), "-memory")
     };
-    let steps = say(l, &format!("interview.steps{kind}"), &[("world", &world)]);
     let s = ws.snapshot()?;
+    let w = World::of(&s.cfg, &s.graph);
+    let steps = say(l, &format!("interview.steps{kind}"), &[("world", &world), ("user", &w.user)]);
     // a list with the question in it gets it asked, whatever stands above the list
-    let settled = !facts(&cfg, &s.graph, &["world"]).is_empty();
+    let settled = !facts(&cfg, &s.graph, &[&w.owner]).is_empty();
     let question = say(l, &if settled { "interview.world-settled".to_string() } else { format!("interview.world{kind}") }, &[]);
     let private = match private_owner(&cfg, &s.graph) {
         Some((_, false)) => format!("\n{}", say(l, "interview.private", &[])),
@@ -470,7 +511,7 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
     let types = persona::people_types(&cfg).into_iter().chain(room_type(&cfg).map(|t| t.name.clone()));
     let here = types.map(|t| here(&cfg, &s.graph, &t)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join("; ");
     let here = if here.is_empty() { "-".to_string() } else { here };
-    let facts = match facts(&cfg, &s.graph, &["world", "user"]) {
+    let facts = match facts(&cfg, &s.graph, &[&w.owner, &w.user]) {
         f if f.is_empty() => say(l, "interview.no-facts", &[]),
         f => say(l, "interview.facts", &[("facts", &f)]),
     };
@@ -481,7 +522,8 @@ fn interview(ws: &Workspace, l: &str) -> Result<String, String> {
         ("here", &here),
         ("facts", &facts),
         ("stamp", &stamp),
-        ("look", LOOK),
+        ("look", &w.look()),
+        ("rule", &w.rule),
         ("questions", &questions),
         ("replace", &replace),
         ("steps", &steps),

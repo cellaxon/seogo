@@ -52,6 +52,25 @@ pub(crate) fn previews(n: &Node) -> impl Iterator<Item = String> + '_ {
     parts(n).map(|(_, _, path)| path.to_string())
 }
 
+/// Its preview: path and hash.
+pub(crate) fn preview_of(n: &Node) -> Option<(&str, String)> {
+    parts(n).find(|(k, ..)| *k == PREVIEW).map(|(_, p, path)| (path, p.get("sha256").map(value_str).unwrap_or_default()))
+}
+
+/// What a call that keeps a file says of its preview when the file is registered already.
+/// `given`: the call has one, which was not used.
+pub(crate) fn of_known(ws: &Workspace, n: &Node, given: bool) -> Option<String> {
+    let there = preview_of(n).map(|(path, _)| ws.is_file(path));
+    let said = match (given, there) {
+        (true, Some(true)) => "it has its preview already, so the one of this call was not used",
+        (true, Some(false)) => "the preview of this call was not used, and the registered one is not on this PC",
+        (true, None) => "the preview of this call was not used, and it has none",
+        (false, Some(false)) => "its preview is not on this PC",
+        (false, _) => return None,
+    };
+    Some(format!("{said}. To give it one, call resource_update with id = \"{}\" and preview = <the path of a picture in the workspace>", n.id))
+}
+
 /// `_parts` with other paths, where `to` has one. None: nothing changes.
 pub(crate) fn moved(n: &Node, to: impl Fn(&str) -> Option<String>) -> Option<Value> {
     let mut all = n.fields.get(PARTS)?.clone();

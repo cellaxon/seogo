@@ -83,6 +83,12 @@ const LABELS: [&str; 18] = [
     "nobody-here",
 ];
 
+/// What a person typed after a question that takes Enter for a yes. None: no line at all, the input is over.
+pub(crate) fn is_yes(line: &str) -> Option<bool> {
+    let said = line.trim().to_lowercase();
+    (!line.is_empty()).then(|| ["", "y", "yes", "\u{C608}", "\u{B124}", "\u{3147}"].contains(&said.as_str()))
+}
+
 fn labels(lang: &str) -> Value {
     LABELS.iter().map(|l| (l.to_string(), Value::String(say(lang, l, &[])))).collect::<Map<_, _>>().into()
 }
@@ -145,6 +151,19 @@ fn filled(template: &str, n: &Node) -> Option<String> {
     Some(out + rest)
 }
 
+/// Whether the label says this beside the name already: `[designer]`, `(designer)`.
+fn in_label(label: &str, line: &str) -> bool {
+    let parts = label.split(['[', ']', '(', ')', '|', '/', '\u{B7}', '\u{2014}', '\u{2013}', ',']);
+    parts.map(|p| p.trim().to_lowercase()).any(|p| p == line.trim().to_lowercase())
+}
+
+/// The letter for somebody without a picture: the first one of the name, not of what the label has
+/// before it. Empty where the name has none.
+fn letter(cfg: &Config, n: &Node) -> String {
+    let name = call::written_name(cfg, n).unwrap_or_else(|| util::nfc(&n.label).into_owned());
+    name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default()
+}
+
 /// The registered portrait of everybody who has one, by the id of the person.
 fn portraits(cfg: &Config, g: &Graph) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
@@ -186,12 +205,12 @@ pub fn people(ws: &Workspace, want: &Want) -> Result<Value, String> {
     };
     let person = |i: usize| {
         let n = &g.nodes[i];
-        let line = cfg.persona.basics.first().map(|f| one_line(&n.get_str(f))).unwrap_or_default();
+        let line = cfg.persona.basics.first().map(|f| one_line(&n.get_str(f))).filter(|l| !in_label(&n.label, l)).unwrap_or_default();
         let file = match &want.picture {
             Some(t) => filled(t, n),
             None => portraits.get(&(n.ty.clone(), n.id.clone())).cloned(),
         };
-        let mut v = json!({"id": n.id, "name": one_line(&n.label), "line": line, "group": one_line(&group(i, n))});
+        let mut v = json!({"id": n.id, "name": one_line(&n.label), "line": line, "letter": letter(cfg, n), "group": one_line(&group(i, n))});
         if let Some(f) = file.filter(|f| picture(&ws.root, f).is_some()) {
             v["file"] = json!(f);
         }
@@ -208,6 +227,14 @@ pub fn people(ws: &Workspace, want: &Want) -> Result<Value, String> {
         "left_out": all.len() - shown.len(),
         "rooms": rooms.iter().map(room).collect::<Vec<_>>(),
     }))
+}
+
+/// The first person of a room who works now: the name, and the file of the registered portrait.
+pub(crate) fn first_portrait(root: &Path, cfg: &Config, g: &Graph, room: &str) -> Option<(String, PathBuf)> {
+    let i = *rooms(cfg, g).iter().find(|r| r.id == room)?.people.first()?;
+    let n = &g.nodes[i];
+    let file = picture(root, portraits(cfg, g).get(&(n.ty.clone(), n.id.clone()))?)?;
+    Some((call::written_name(cfg, n).unwrap_or_else(|| one_line(&n.label)), file))
 }
 
 /// The file of a picture, when it is a file of the workspace.
@@ -237,6 +264,12 @@ fn from_server(ws: &Workspace, want: &Want) -> Option<Value> {
     (status == 200 && v["v"] == VERSION).then_some(v)
 }
 
+/// That the server is off, with the command that starts it in this folder.
+fn no_server(ws: &Workspace, lang: &str) -> String {
+    let itself = crate::setup::load(&ws.root).ok().flatten().is_some_and(|s| s.server.autostart);
+    say(lang, if itself { "no-server" } else { "no-server-by-hand" }, &[])
+}
+
 /// `seogo panel show`: everything the panel needs but the pictures.
 pub fn show(ws: &Workspace, host: &crate::connect::Host, lang: Option<&str>) -> Result<Value, String> {
     let chosen = install::chosen(&ws.root)?;
@@ -264,7 +297,7 @@ pub fn show(ws: &Workspace, host: &crate::connect::Host, lang: Option<&str>) -> 
         Err(e) => notes.push(e.say(&lang)),
     }
     if !server {
-        notes.push(say(&lang, "no-server", &[]));
+        notes.push(no_server(ws, &lang));
     }
     if let Some(n) = v["left_out"].as_u64().filter(|n| *n > 0) {
         notes.push(say(&lang, "left-out", &[("n", n.to_string())]));

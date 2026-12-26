@@ -547,7 +547,7 @@ fn lock_wait_times_out_with_the_path() {
     let p = dir.path().join("x.lock");
     let _held = txn::lock_file(&p, std::time::Duration::from_secs(1)).unwrap();
     // a second handle in the same process conflicts like another process would
-    let e = txn::lock_file(&p, std::time::Duration::from_millis(100)).unwrap_err();
+    let e = txn::lock_file(&p, std::time::Duration::from_millis(100)).unwrap_err().text;
     assert!(e.contains("timed out") && e.contains("x.lock"), "{e}");
 }
 

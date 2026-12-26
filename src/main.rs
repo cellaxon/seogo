@@ -250,7 +250,7 @@ enum Cmd {
         #[arg(long, requires = "push", conflicts_with_all = ["yes", "dry_run"], value_name = "CODE")]
         plan: Option<String>,
         /// Only fetch, and only what needs no decision of a person: nothing is pushed. This is what a server does by
-        /// itself after `seogo setup --receive 30`.
+        /// itself after `seogo setup --apply --receive 30`.
         #[arg(long, conflicts_with_all = ["push", "dry_run"])]
         receive: bool,
     },
@@ -521,6 +521,12 @@ enum PanelCmd {
         #[arg(long)]
         room: String,
     },
+    /// Open the page of the agent program where a person turns the panel on. When it is on
+    /// already, show the panel.
+    Settings,
+    /// Give the connected bot the portrait of the first person of its home room: opens the chat of
+    /// the bot and says what you select there. Without a terminal it opens nothing and prints JSON.
+    BotPicture,
 }
 
 #[derive(Subcommand)]
@@ -784,8 +790,10 @@ fn run(cli: Cli) -> Result<i32, String> {
         }
         Ok::<_, String>(ws)
     };
-    if !matches!(cli.command, None | Some(Cmd::Serve { .. })) {
-        seogo::writer::set_role("a seogo command");
+    match cli.command {
+        None | Some(Cmd::Serve { .. }) => {}
+        Some(Cmd::Sync { .. }) => seogo::writer::set_role(seogo::writer::SYNC),
+        _ => seogo::writer::set_role("a seogo command"),
     }
     match cli.command.unwrap_or(Cmd::Serve { http: false, stdio: true, port: None, direct: false }) {
         Cmd::Serve { http, port, direct, .. } => {
@@ -1139,6 +1147,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 panel,
                 panel_group,
                 panel_picture,
+                picture_later: false,
             };
             if let Some(code) = code {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
@@ -1147,8 +1156,15 @@ fn run(cli: Cli) -> Result<i32, String> {
                 print(&r);
                 return Ok(if r["ok"] == true { 0 } else { 1 });
             }
+            let whole = apply && !yes && !ask.only_chats() && !ask.only_receive();
             let r = setup_this_pc(&ws, apply, yes, recheck, ask)?;
             print(&r);
+            if whole && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                seogo::connect::server_first(&ws, &r).iter().for_each(|first| eprintln!("{first}"));
+            }
+            if whole {
+                by_a_person(&ws, &r)?;
+            }
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
         Cmd::Doctor { fix: true, plan: code, format, lang } => {
@@ -1249,6 +1265,17 @@ fn run(cli: Cli) -> Result<i32, String> {
                 PanelCmd::Faces { ids } => panel::faces(&ws, &ids)?,
                 PanelCmd::Call { room, ids } => panel::call::call(&ws, &host, &room, &ids, lang)?,
                 PanelCmd::Open { room } => panel::call::open(&ws, &host, &room, lang)?,
+                PanelCmd::Settings => panel::install::settings(&ws, &host, lang)?,
+                PanelCmd::BotPicture => {
+                    let person = std::io::IsTerminal::is_terminal(&std::io::stdin());
+                    let v = connect::picture::command(&ws, &host, lang, person)?;
+                    if person {
+                        // (a path to copy, so not as JSON has it)
+                        println!("{}", v["text"].as_str().unwrap_or_default());
+                        return Ok(0);
+                    }
+                    v
+                }
             };
             println!("{v}");
             Ok(0)
@@ -1290,6 +1317,7 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
     if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_receive() && seogo::pcs::to_ask(&ws.root) {
         ask.pc_name = pc_name(&ws.root)?;
     }
+    ask.picture_later = person;
     // the plan runs nothing; the commands it lists run only after confirmation
     let plan = seogo::setup::setup_connected(ws, Go::Plan, recheck, &ask, &host)?;
     let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
@@ -1308,6 +1336,25 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
         _ if go => seogo::setup::setup_connected(ws, Go::Apply, recheck, &ask, &host),
         _ => Ok(plan),
     }
+}
+
+/// After everything on a terminal, what only a person can do in the agent program: turn the panel
+/// on, and give the bot a picture.
+fn by_a_person(ws: &Workspace, done: &serde_json::Value) -> Result<(), String> {
+    use seogo::connect;
+    let open = done["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
+    if open || !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Ok(());
+    }
+    let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
+    let host = connect::Host::new(connect::home(), &run);
+    if let Some(said) = seogo::panel::install::after_setup(ws, &host, &mut prompt)? {
+        eprintln!("{said}");
+    }
+    for said in connect::picture::after_setup(ws, &host, &mut prompt)? {
+        eprintln!("{said}");
+    }
+    Ok(())
 }
 
 /// Ask once how the other PCs are to see this one. None: only by its number.
@@ -1408,6 +1455,7 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions)
                     seogo::connect::next(&ws)
                 )
             }
+            ServerIs::Off if let Some(first) = seogo::connect::server_first(&ws, &r) => first,
             ServerIs::Off => format!(
                 "One thing is left: the server does not run. In another window run `seogo serve --http` in the folder, and leave it open. {}",
                 seogo::connect::next(&ws)
@@ -1421,6 +1469,7 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions)
     if let Some(c) = go_there {
         println!("The commands of seogo work in the folder: {c}");
     }
+    by_a_person(&ws, &r)?;
     Ok(0)
 }
 

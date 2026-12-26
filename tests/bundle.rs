@@ -270,3 +270,18 @@ fn a_section_inside_a_shown_one_is_shown_with_it() {
     assert!(text(&fx, "session", "01", &[], &[]).unwrap().contains("Speak one at a time."));
     assert_eq!(unlisted(&fx), Vec::<String>::new());
 }
+
+/// A bundle that is not meant for a node is no error of `seogo check`, also when a bundle around it is.
+#[test]
+fn a_room_that_a_bundle_has_no_case_for_is_left_out() {
+    let some = "\n[[bundles]]\nname = \"some\"\ntarget = \"room\"\n[[bundles.cases]]\nwhen = { id = \"01\" }\nfooter = \"x\"\n";
+    let around = "\n[[bundles]]\nname = \"around\"\ntarget = \"room\"\nwrap = \"some\"\n[[bundles.cases]]\nfooter = \"y\"\n";
+    let fx = fx_with(|c| c + some + around);
+    let v = tools::check(&fx.ws).unwrap();
+    assert_eq!(v["ok"], true, "{v:#}");
+    for name in ["some", "around"] {
+        let v = sizes(&fx, name, None);
+        assert_eq!(v["targets"].as_array().unwrap().len(), 1, "{v:#}");
+        assert!(text(&fx, name, "02", &[], &[]).unwrap_err().contains("no case for room"), "{name}");
+    }
+}

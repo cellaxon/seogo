@@ -10,6 +10,7 @@
 //! takes the same way ([`prepare`]).
 
 use crate::copy::{Copy, Rebased};
+use crate::fail::{Fail, Kind};
 use crate::git::{self, git, git_input};
 use crate::store::Workspace;
 use crate::swap::{self, No, Ready, Tracking};
@@ -42,8 +43,8 @@ const OTHER: &str = "another sync of this folder runs now";
 pub(crate) fn turn(root: &Path, wait: bool) -> Result<txn::Locked, String> {
     let file = txn::local_folder(root, &[], true)?.join("receive.lock");
     match txn::lock_file(&file, Duration::ZERO) {
-        Err(e) if e.contains("timed out") => {}
-        r => return r,
+        Err(e) if e.is(Kind::Locked) => {}
+        r => return Ok(r?),
     }
     if !wait {
         return Err(OTHER.into());
@@ -52,7 +53,7 @@ pub(crate) fn turn(root: &Path, wait: bool) -> Result<txn::Locked, String> {
     // (tests of a debug build may set less)
     let limit = if txn::command_wait() < txn::LOCK_TIMEOUT { txn::command_wait() } else { LIMIT + 2 * txn::LOCK_TIMEOUT };
     txn::lock_file(&file, limit)
-        .map_err(|e| if e.contains("timed out") { format!("another sync of this folder still runs; nothing was done ({e})") } else { e })
+        .map_err(|e| if e.is(Kind::Locked) { format!("another sync of this folder still runs; nothing was done ({e})") } else { e.text })
 }
 
 // ------------------------------------------------------------ the new commit
@@ -66,7 +67,7 @@ pub(crate) enum Got {
     /// memory, which no commit has.
     Errors(Vec<String>, bool),
     /// It cannot be done file by file.
-    Unfit(String),
+    Unfit(swap::Unfit),
     /// Files that git does not have are where new ones go.
     InTheWay(Vec<String>),
 }
@@ -185,7 +186,10 @@ pub(crate) fn bring(ws: &Workspace, next: Next, tool: &str, up: &str, tracking: 
     if let Ok(d) = &mut done {
         // files that git does not have go after a folder that got another name
         d.follow = match ws.config().and_then(|cfg| crate::moves::settle(root, &cfg)) {
-            Ok(s) => crate::moves::said(ws, &s),
+            Ok(s) => {
+                ws.invalidate();
+                crate::moves::followed(ws, &s)
+            }
             Err(e) => Some(e),
         };
         ws.invalidate();
@@ -199,10 +203,9 @@ pub(crate) fn in_workspace(root: &Path, paths: &[String]) -> Result<Vec<String>,
     Ok(paths.iter().filter_map(|p| p.strip_prefix(&prefix)).map(String::from).collect())
 }
 
-/// What a person can do about [`Got::Unfit`]. (A name that no folder should get says itself
-/// that it is put right where it was made: git by hand would only bring it here.)
-pub(crate) fn by_hand(why: &str) -> &'static str {
-    if why.ends_with("on the PC that made it") { "" } else { "; `git pull --rebase` by hand does it" }
+/// What a person can do about [`Got::Unfit`].
+pub(crate) fn by_hand(u: &swap::Unfit) -> &'static str {
+    if u.there { "" } else { "; `git pull --rebase` by hand does it" }
 }
 
 /// Said of files that stay although git has them no more.
@@ -327,6 +330,12 @@ struct Refused {
     why: String,
     /// It would end the same way until one side has another commit.
     lasts: Option<(String, String)>,
+}
+
+impl From<Fail> for Refused {
+    fn from(e: Fail) -> Refused {
+        Refused::from(e.text)
+    }
 }
 
 impl From<String> for Refused {
@@ -464,7 +473,7 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
                 let why = format!("with what is on {up} the folder does not pass `seogo check`: {}", some(&errors));
                 return if private { refuse(why) } else { Err(lasts(why)) };
             }
-            Got::Unfit(why) => return refuse(format!("{why}. seogo does not receive that by itself{}", by_hand(&why))),
+            Got::Unfit(u) => return refuse(format!("{}. seogo does not receive that by itself{}", u.why, by_hand(&u))),
             Got::InTheWay(files) => {
                 return refuse(format!(
                     "new files of {up} would go where files are that git does not have here: {}; move them away or add them to git",
@@ -583,7 +592,7 @@ fn asked(root: &Path, args: &[&str]) -> Result<String, String> {
         env.push(("GIT_SSH_COMMAND", Path::new("ssh -o BatchMode=yes")));
     }
     let args = [&["-c", "credential.interactive=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false"], args].concat();
-    git_input(root, &args, &env, None).map(|b| String::from_utf8_lossy(&b).trim().to_string())
+    Ok(String::from_utf8_lossy(&git_input(root, &args, &env, None)?).trim().to_string())
 }
 
 /// The version of the server that runs for this folder, when it is another one.

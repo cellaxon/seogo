@@ -299,6 +299,36 @@ fn a_folder_without_a_world_gets_the_samples() {
     }
 }
 
+/// The world and the user have the names that the folder gave them: the rule says which ones.
+#[test]
+fn a_world_with_another_name() {
+    common::isolate_state();
+    let d = tempfile::tempdir().unwrap();
+    let other = |text: &str| {
+        let text = text.replace("{#world}", "{#village}").replace(r#"["world", "user"]"#, r#"["reedwater", "guest"]"#);
+        text.replace(r#"id="world" or "user""#, r#"id="reedwater" or "guest""#).replace("(world: ", "(reedwater: ")
+    };
+    let cfg = include_str!("../examples/team/seogo.toml").replace("name = \"world\"", "name = \"setting\"");
+    let cfg = cfg.replace("{ id = \"world\"", "{ id = \"reedwater\"").replace("{ id = \"user\"", "{ id = \"guest\"").replace("\"world\"]", "\"setting\"]");
+    let cfg = cfg.replace("\"Memory\", \"setting\"]", "\"Memory\", \"village\"]");
+    std::fs::write(d.path().join("seogo.toml"), cfg).unwrap();
+    std::fs::write(d.path().join("RULES.md"), other(include_str!("../examples/team/RULES.md"))).unwrap();
+    std::fs::write(d.path().join("people.jsonl"), include_str!("../examples/team/people.jsonl")).unwrap();
+    std::fs::write(d.path().join("resources.jsonl"), "").unwrap();
+    let ws = seogo::store::Workspace::open(d.path(), None).unwrap();
+    for lang in guide::languages() {
+        let text = |topic: &str| guide(&ws, Some(topic), Some(lang)).unwrap();
+        for topic in ["world", "interview"] {
+            let t = text(topic);
+            for part in ["(id=\"reedwater\"", "id=\"guest\"", "`village`"] {
+                assert!(t.contains(part), "{lang} {topic} {part}: {t}");
+            }
+            assert!(!t.contains("id=\"world\"") && !t.contains("id=\"user\"") && !t.contains("docs/config.md#a-world"), "{lang} {topic}: {t}");
+        }
+        assert!(text("interview").contains(r#"{"owner": ["reedwater", "guest"], "status": "active"}"#), "{}", text("interview"));
+    }
+}
+
 /// The help is the same whoever keeps the folder: no text knows the first person.
 #[test]
 fn no_text_names_the_first_person() {

@@ -21,6 +21,7 @@
 //!
 //! Lock order: request number, writer, then the locks of the memory store.
 
+use crate::fail::{Fail, Kind};
 use crate::{txn, util};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -62,6 +63,10 @@ impl Slot {
 /// The lock files this process uses.
 static SLOTS: LazyLock<Mutex<HashMap<PathBuf, Arc<Slot>>>> = LazyLock::new(Default::default);
 static ROLE: OnceLock<&'static str> = OnceLock::new();
+
+/// The role of `seogo sync`. It has the lock for a while where a folder is large, and whoever
+/// waited in vain hears that this ends.
+pub const SYNC: &str = "seogo sync";
 
 /// What this process is, for the error other processes show ("HTTP server").
 pub fn set_role(role: &'static str) {
@@ -106,7 +111,7 @@ impl Drop for Keep {
 
 /// Become the writer of the workspace, waiting at most `wait`. The error of a
 /// wait in vain names the lock file and who has it.
-pub fn hold(root: &Path, wait: Duration) -> Result<Held, String> {
+pub fn hold(root: &Path, wait: Duration) -> Result<Held, Fail> {
     let (held, first) = take(root, wait)?;
     if first && crate::swap::pending(root) {
         crate::swap::finish(root)?;
@@ -115,7 +120,7 @@ pub fn hold(root: &Path, wait: Duration) -> Result<Held, String> {
 }
 
 /// Also whether this thread did not have it yet.
-fn take(root: &Path, wait: Duration) -> Result<(Held, bool), String> {
+fn take(root: &Path, wait: Duration) -> Result<(Held, bool), Fail> {
     let until = Instant::now() + wait;
     let path = lock_path(root)?;
     let slot = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).entry(path.clone()).or_default().clone();
@@ -145,7 +150,7 @@ fn take(root: &Path, wait: Duration) -> Result<(Held, bool), String> {
     }
     drop(s);
     let file = txn::lock_file(&path, until.saturating_duration_since(Instant::now()))
-        .map_err(|e| if e.contains("timed out") { in_vain(&path, wait, &holder(&path)) } else { e })?;
+        .map_err(|e| if e.is(Kind::Locked) { in_vain(&path, wait, &holder(&path)) } else { e })?;
     let info = json!({"pid": std::process::id(), "what": ROLE.get().unwrap_or(&"seogo"), "since": util::now_rfc3339()});
     let _ = std::fs::write(info_path(&path), info.to_string());
     slot.state().file = Some(file);
@@ -158,8 +163,8 @@ pub(crate) fn mine(root: &Path) -> bool {
     slot.is_some_and(|s| s.state().owner.is_some_and(|(t, _)| t == std::thread::current().id()))
 }
 
-fn in_vain(path: &Path, wait: Duration, who: &str) -> String {
-    format!("timed out after {}s waiting for lock {}, held by {who}", (wait.as_secs_f64() * 10.0).round() / 10.0, util::display_path(path))
+fn in_vain(path: &Path, wait: Duration, who: &str) -> Fail {
+    Kind::Locked.with(format!("timed out after {}s waiting for lock {}, held by {who}", (wait.as_secs_f64() * 10.0).round() / 10.0, util::display_path(path)))
 }
 
 fn lock_path(root: &Path) -> Result<PathBuf, String> {
@@ -174,7 +179,10 @@ fn info_path(lock: &Path) -> PathBuf {
 fn holder(lock: &Path) -> String {
     let v: Value = std::fs::read_to_string(info_path(lock)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     match (v["what"].as_str(), v["pid"].as_u64(), v["since"].as_str()) {
-        (Some(what), Some(pid), Some(since)) => format!("{what} (pid {pid}, since {since})"),
+        (Some(what), Some(pid), Some(since)) => {
+            let ends = if what == SYNC { ". A sync is running; try again in a moment" } else { "" };
+            format!("{what} (pid {pid}, since {since}){ends}")
+        }
         _ => "another seogo".into(),
     }
 }
@@ -197,7 +205,7 @@ mod tests {
         let b = hold(d.path(), SHORT).unwrap();
         let elsewhere = || std::thread::scope(|t| t.spawn(|| hold(d.path(), SHORT).map(drop)).join().unwrap());
         drop(a);
-        let e = elsewhere().unwrap_err();
+        let e = elsewhere().unwrap_err().text;
         assert!(e.contains("timed out") && e.contains("write.lock"), "{e}");
         assert!(!others(d.path()));
         drop(b);
@@ -222,7 +230,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         drop(hold(d.path(), SHORT).unwrap());
         let other = txn::lock_file(&lock_path(d.path()).unwrap(), Duration::ZERO).unwrap();
-        let e = hold(d.path(), SHORT).err().unwrap();
+        let e = hold(d.path(), SHORT).err().unwrap().text;
         assert!(e.contains("timed out") && e.contains(&format!("pid {}", std::process::id())), "{e}");
         drop(other);
         hold(d.path(), SHORT).unwrap();

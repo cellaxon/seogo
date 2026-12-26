@@ -29,6 +29,10 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - A big file is read before the write when it is registered by its path, so it no longer fails after five seconds while others write.
 - An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
 - `node_related` with a relation that goes the other way, or that there is not, said only that there are none. Now `hint` has the call to make, or the names there are.
+- A search in a type that there is not (`node_search`) names the types there are; it answered that nothing was found. `seogo search --type` with such a type ends with an error (exit code 1) too; it ended with 0.
+- A write right after a change of `seogo.toml` read the files with the settings from before it.
+- `seogo setup --connect` without a running server left a bot whose tools were refused. Now it says to start the server first, and opens no chat before the tools are there.
+- A chat that another bot opened, with the name of that bot before the name of the room, was taken for a chat of no room.
 - A full disk is said as that. The hint was to look for another name.
 - `purge` of a copy over 64 MiB is refused at once, with what to do instead. It took three times its size in memory and failed.
 - The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
@@ -46,6 +50,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 - **The people of a folder beside the chats, in Orca's right sidebar.** Choose a room and click a face: that person is called in the chat of the room, which comes to the front. `seogo setup`
   asks once what the panel is to be called; a person turns it on in Orca. Nothing is sent when it is not certain whom or where. [orca.md](docs/clients/orca.md#the-people-beside-the-chats).
+- **A new bot can have the face of its first person.** While it still has one of Orca's drawings, `seogo init` and `seogo setup --apply` offer it once: seogo opens the bot's chat, says what to
+  select and shows the path of the picture. `seogo panel bot-picture` does it later. seogo changes no file of Orca. [orca.md](docs/clients/orca.md#connect).
 - "Call Sora", and the same in Korean, calls Sora: whoever is asked for like that speaks. Before, it was only a guess, and whoever leads the room answered.
 - **Another name for a person or a room, everywhere at once** (`node_rename`, `seogo rename`): the fields, the folder and the photos in it, the texts, the registry and the memories. It shows
   every place first and asks about the ones that may mean somebody else. All of it is done or nothing, also when it is ended in the middle, and `workspace_undo` takes it back. A whole name that is one word ("Home")
@@ -105,7 +111,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   - Orca without a bot is no longer passed over: seogo says how to make one and looks again.
   - The proposed port is the next free one when 47821 is used on this PC.
   - The installers: seogo works in the same window at once (Windows), or after one line to paste (macOS, Linux).
-- **What your other PCs push comes by itself.** `seogo setup --receive 30`: every 30 minutes the server of the folder looks at the remote and puts what is new into the
+- **What your other PCs push comes by itself.** `seogo setup --apply --receive 30`: every 30 minutes the server of the folder looks at the remote and puts what is new into the
   folder, also rules and settings, without a question. Off by default, and it never pushes. Commits and changes of a person are not touched: then nothing comes, and `seogo doctor` and the summary say why.
   `seogo sync --receive` does it once. [config.md](docs/config.md#receiving-from-other-pcs).
 - `.seogo/local/` has a `.gitignore` of its own, so git leaves it out also where the rule of the workspace is missing.

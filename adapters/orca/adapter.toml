@@ -80,3 +80,22 @@ off = "plugin_system_disabled"
 # a message as a person would send it: a chat that is answering reads it afterwards
 send = ["orca", "agent", "send", "--id", "orca_session_id:{chat}", "--text", "{text}", "--json"]
 open = ["orca", "bot", "chats", "open", "{chat}", "--bot", "{target}", "--focus", "--json"]
+# once it is turned on: show it in the right sidebar
+show = ["orca", "plugin", "open", "{key}", "--json"]
+# the page of the settings where a person turns it on. The link only shows that page
+settings = "orca://plugins/{key}"
+
+# the picture of a bot. The file is Orca's own and only read. The link shows the chat of the
+# bot: no link was found that goes on to its settings, where a person puts the picture
+[picture]
+file = "~/.orca/bots/{target}/bot.json"
+id = "id"
+now = "avatar"
+drawing = "mascot:"
+page = "orca://bot/{id}"
+
+# what opens a link on each system. (Only the one of Windows was tried with Orca)
+[link]
+windows = ["cmd", "/c", "start", "", "{link}"]
+macos = ["open", "{link}"]
+linux = ["xdg-open", "{link}"]

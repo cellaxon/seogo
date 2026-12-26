@@ -18,6 +18,7 @@
 //! log; it is added again with the date of the first try, which the store
 //! recognises as a duplicate.
 
+use crate::fail::{Fail, Kind};
 use crate::store::Workspace;
 use crate::{accept, txn, util};
 use serde_json::{Map, Value, json};
@@ -167,11 +168,11 @@ pub struct Ticket {
 
 /// Look a request up and, when it is new, remember that it runs from now on.
 /// Waits while the same number runs somewhere else.
-pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
+pub fn start(ws: &Workspace, r: &Request) -> Result<Start, Fail> {
     // a server that is gone may have answered this number: its log says so, not
     // the record here. Before the record is locked, because saving writes it
     accept::settled(ws, accept::look_until(0.5).map_or(crate::saver::PATIENCE, |u| u.saturating_duration_since(Instant::now())))
-        .map_err(|e| accept::not_started(&e))?;
+        .map_err(|e| Kind::NotAccepted.with(accept::not_started(&e)))?;
     let keep = keep(ws);
     let dir = folder(&ws.root)?;
     prune(&dir, keep);
@@ -180,19 +181,21 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
     // answered, and not in the files yet: its record here is made when it is
     if let Some(w) = ws.saver().and_then(|s| s.answered(&r.id)) {
         if w.request.as_ref().is_some_and(|q| q.hash != r.hash) {
-            return Err(format!("{REUSED}; nothing was written"));
+            return Err(Kind::Reused.with(format!("{REUSED}; nothing was written")));
         }
         return Ok(Start::Done(repeated(&w.answer.to_string(), None)));
     }
     let cannot = |e| not_recorded(&path, e);
-    let looked = || audited(ws, &r.id).map_err(|e| if e.starts_with(accept::NOT_ACCEPTED) { accept::not_started(&e) } else { e });
+    let looked = || audited(ws, &r.id).map_err(|e| if e.is(Kind::NotAccepted) { Kind::NotAccepted.with(accept::not_started(&e.text)) } else { e });
     let mut bytes = Vec::new();
     let read = file.read_to_end(&mut bytes);
     let text = String::from_utf8_lossy(&bytes);
     let mut lines = text.lines().map_while(|l| serde_json::from_str::<Value>(l).ok());
     let first = lines.next().filter(|f| f["at"].is_i64() && f["hash"].is_string());
     if bytes.is_empty() && crate::undo::is_own_number(&ws.root, &r.id) {
-        return Err(format!("{REUSED}: seogo gave it to a write that came without a number, and that write was answered; nothing was written"));
+        return Err(
+            Kind::Reused.with(format!("{REUSED}: seogo gave it to a write that came without a number, and that write was answered; nothing was written"))
+        );
     }
     // a file cut short by a power failure may hold anything: the audit log says
     // whether this number was written
@@ -201,7 +204,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
         && let Some(entry) = looked()?
     {
         if !is_of(&entry, r) {
-            return Err(format!("{REUSED}; nothing was written"));
+            return Err(Kind::Reused.with(format!("{REUSED}; nothing was written")));
         }
         return Ok(Start::Done(repeated(&from_audit(&entry, &r.id), Some("the record of this number is damaged; this answer is from the audit log"))));
     }
@@ -210,7 +213,7 @@ pub fn start(ws: &Workspace, r: &Request) -> Result<Start, String> {
     let unfinished = first.is_some();
     if let Some(f) = first {
         if f["hash"] != r.hash.as_str() {
-            return Err(format!("{REUSED}; nothing was written"));
+            return Err(Kind::Reused.with(format!("{REUSED}; nothing was written")));
         }
         if let Some(answer) = lines.next().and_then(|l| l["answer"].as_str().map(String::from)) {
             return Ok(Start::Done(repeated(&answer, None)));
@@ -286,8 +289,8 @@ impl Drop for Ticket {
     }
 }
 
-fn not_recorded(path: &Path, e: std::io::Error) -> String {
-    format!("{}the request number could not be recorded ({}: {e}); nothing was written", accept::NOT_ACCEPTED, util::display_path(path))
+fn not_recorded(path: &Path, e: std::io::Error) -> Fail {
+    Kind::NotAccepted.with(format!("{}the request number could not be recorded ({}: {e}); nothing was written", accept::NOT_ACCEPTED, util::display_path(path)))
 }
 
 fn from_audit(entry: &Value, id: &str) -> String {
@@ -329,7 +332,7 @@ fn is_of(entry: &Value, r: &Request) -> bool {
 
 /// The audit entry of the write with this number, if the write is in place. A
 /// write that a stopped process left half done is rolled back first.
-fn audited(ws: &Workspace, id: &str) -> Result<Option<Value>, String> {
+fn audited(ws: &Workspace, id: &str) -> Result<Option<Value>, Fail> {
     let cfg = ws.config()?;
     if !txn::leftovers(&ws.root).is_empty() {
         let _lock = accept::writer(ws, false)?;
@@ -357,7 +360,7 @@ fn keep(ws: &Workspace) -> Duration {
 
 /// The folder of this workspace's numbers. Answers name people and files, so
 /// only this user may read it.
-fn folder(root: &Path) -> Result<PathBuf, String> {
+fn folder(root: &Path) -> Result<PathBuf, Fail> {
     let d = crate::server::state_dir().join("requests").join(crate::server::instance_key(root));
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -369,7 +372,7 @@ fn folder(root: &Path) -> Result<PathBuf, String> {
 
 /// Open and lock one number's file. A server's request gives up before its
 /// time limit; other commands wait as long as they do for any lock.
-fn lock(path: &Path) -> Result<txn::Locked, String> {
+fn lock(path: &Path) -> Result<txn::Locked, Fail> {
     let until = accept::look_until(0.8).unwrap_or_else(|| Instant::now() + txn::LOCK_TIMEOUT);
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true).create(true).truncate(false);
@@ -383,7 +386,7 @@ fn lock(path: &Path) -> Result<txn::Locked, String> {
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err("timed out: the first request with this request_id is still running; send it again with the same number to get its answer".into());
             }
-            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", util::display_path(path))),
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", util::display_path(path)).into()),
         }
     }
 }

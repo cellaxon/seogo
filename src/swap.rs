@@ -18,6 +18,7 @@
 //! ignored, private memory, or registered with `local_only = true`), stays where it is ([`stays`]).
 
 use crate::config::Config;
+use crate::fail::Fail;
 use crate::git::{self, Entry, git, git_input, git_names};
 use crate::{commit, private, txn, util};
 use serde::{Deserialize, Serialize};
@@ -108,34 +109,43 @@ pub(crate) fn changes(top: &Path, from: &str, to: &str) -> Result<Vec<Change>, S
     Ok(out)
 }
 
+/// Why something cannot be done file by file.
+pub(crate) struct Unfit {
+    pub why: String,
+    /// Where it was made it is put right: git by hand would only bring it here.
+    pub there: bool,
+}
+
 /// Why this cannot be done file by file, if so. Asked before anything is changed.
-pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Result<Option<String>, String> {
+pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Result<Option<Unfit>, String> {
+    let unfit = |why: String| Ok(Some(Unfit { why, there: false }));
+    let there = |why: String| Ok(Some(Unfit { why, there: true }));
     // what seogo keeps for itself on each PC, and believes
     // (on Linux too: another PC of theirs may take capitals for the same)
     let own = format!("{}.seogo/local", git(root, &["rev-parse", "--show-prefix"])?).to_lowercase();
     if let Some(c) = changes.iter().find(|c| c.new.is_some() && private::below(&own, &c.path.to_lowercase())) {
-        return Ok(Some(format!("{} is in the folder that seogo keeps for this PC alone; take it out on the PC that made it", c.path)));
+        return there(format!("{} is in the folder that seogo keeps for this PC alone; take it out on the PC that made it", c.path));
     }
     for c in changes {
         for (mode, _) in c.old.iter().chain(&c.new) {
             match mode.as_str() {
-                "120000" => return Ok(Some(format!("{} is a symbolic link", c.path))),
-                "160000" => return Ok(Some(format!("{} is a submodule", c.path))),
+                "120000" => return unfit(format!("{} is a symbolic link", c.path)),
+                "160000" => return unfit(format!("{} is a submodule", c.path)),
                 _ => {}
             }
         }
         if let Err(e) = txn::plain_path(&c.path) {
-            return Ok(Some(format!("{e}; give it another name on the PC that made it")));
+            return there(format!("{e}; give it another name on the PC that made it"));
         }
         if let Err(e) = txn::safe_path(top, &c.path) {
-            return Ok(Some(e));
+            return unfit(e);
         }
     }
     // git refuses most of them too, but only when it has begun
     if cfg!(windows)
         && let Some((c, why)) = changes.iter().filter(|c| c.new.is_some()).find_map(|c| Some((c, c.path.split('/').find_map(txn::not_on_windows)?)))
     {
-        return Ok(Some(format!("{:?} cannot be on Windows ({why}); give it another name on the PC that made it", c.path)));
+        return there(format!("{:?} cannot be on Windows ({why}); give it another name on the PC that made it", c.path));
     }
     let names = |which: fn(&Change) -> bool| changes.iter().filter(|c| which(c)).map(|c| c.path.as_str()).collect::<HashSet<&str>>();
     let (added, deleted) = (names(|c| c.old.is_none()), names(|c| c.new.is_none()));
@@ -143,7 +153,7 @@ pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Re
     for (some, others) in [(&added, &deleted), (&deleted, &added)] {
         for p in some.iter() {
             if let Some(f) = folders(p).into_iter().find(|f| others.contains(f.as_str())) {
-                return Ok(Some(format!("{f} is a file on one side and a folder on the other")));
+                return unfit(format!("{f} is a file on one side and a folder on the other"));
             }
         }
     }
@@ -157,7 +167,7 @@ pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Re
                 && other != p
                 && (added.contains(p.as_str()) || added.contains(other.as_str()))
             {
-                return Ok(Some(format!("{other} and {p} differ only in capitals or in how an accent is written")));
+                return unfit(format!("{other} and {p} differ only in capitals or in how an accent is written"));
             }
         }
     }
@@ -167,10 +177,10 @@ pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Re
     for m in &marked {
         let (Some(tag), Some(path)) = (m.chars().next(), m.get(2..)) else { continue };
         if tag == 'S' {
-            return Ok(Some("this folder does not have all files of the repository (sparse checkout, `skip-worktree`)".into()));
+            return unfit("this folder does not have all files of the repository (sparse checkout, `skip-worktree`)".into());
         }
         if tag.is_ascii_lowercase() && mine.contains(path) {
-            return Ok(Some(format!("git was told not to look at {path} (`git update-index --assume-unchanged`)")));
+            return unfit(format!("git was told not to look at {path} (`git update-index --assume-unchanged`)"));
         }
     }
     Ok(None)
@@ -347,7 +357,7 @@ pub(crate) fn get_ready(root: &Path, copy: &Path, changes: &[Change], stay: Vec<
 
 /// A blob as git would write it at `path`.
 fn as_checked_out(top: &Path, path: &str, blob: &str) -> Result<Vec<u8>, String> {
-    git_input(top, &["cat-file", "--filters", &format!("--path={path}"), blob], &[], None)
+    Ok(git_input(top, &["cat-file", "--filters", &format!("--path={path}"), blob], &[], None)?)
 }
 
 #[cfg(unix)]
@@ -378,6 +388,12 @@ pub(crate) enum No {
     /// Another program has them open.
     Open(Vec<String>),
     Failed(String),
+}
+
+impl From<Fail> for No {
+    fn from(e: Fail) -> No {
+        No::Failed(e.text)
+    }
 }
 
 impl From<String> for No {
@@ -706,7 +722,7 @@ fn remove_empty_folders(top: &Path, files: &[File]) {
 
 /// The branch and the remote-tracking branch in one step. When somebody fetched
 /// meanwhile, theirs is newer, and only the branch moves.
-fn move_branch(root: &Path, j: &Journal) -> Result<(), String> {
+fn move_branch(root: &Path, j: &Journal) -> Result<(), Fail> {
     let branch = format!("update {} {} {}\n", j.branch, j.after, j.before);
     let run = |input: &str| git_input(root, &["update-ref", "-m", "seogo: receive", "--stdin"], &[], Some(input.as_bytes())).map(|_| ());
     let same = |t: &&Tracking| git(root, &["rev-parse", "--verify", "-q", &t.name]).is_ok_and(|now| now == t.before);

@@ -97,8 +97,9 @@ enum Outcome {
     /// There is one already, in use or taken out: what the answer says.
     Known(Value),
     /// It is registered, and its file is not on this PC: this is the very same one, and goes
-    /// back to its place. (The number, the owner, the copy.)
-    Back(String, (String, String), Box<Copy>),
+    /// back to its place, and its preview too when that is the same one. (The number, the
+    /// owner, the copy, the preview.)
+    Back(String, (String, String), Box<Copy>, Option<Box<Copy>>),
     Failed(String),
     /// There was no time for it.
     Left,
@@ -338,7 +339,7 @@ impl Work<'_> {
             return Err(resources::CHANGED.into());
         }
         if let Some(n) = known(ws, s, (rc, kind), p, &who, &[&made.sha256, &from]) {
-            return self.again(n, who, file, made);
+            return self.again(n, p, who, file, made, None);
         }
         let (to, pattern) = self.free(p, owner, &name, &made)?;
         self.stays_out(&to, &pattern)?;
@@ -346,12 +347,23 @@ impl Work<'_> {
     }
 
     /// What to do with a file that is registered already, now that there is a copy of it.
-    fn again(&self, n: &Node, who: (String, String), file: Incoming, made: Made) -> Result<Outcome, String> {
+    fn again(&self, n: &Node, p: &Picture, who: (String, String), file: Incoming, made: Made, preview: Option<(Incoming, Made)>) -> Result<Outcome, String> {
+        // the very same one, which is not here either
+        let preview = preview.and_then(|(file, made)| {
+            let (to, _) = parts::preview_of(n).filter(|(to, hash)| *hash == made.sha256 && !self.ws.exists(to))?;
+            Some(Box::new(Copy { file, made, to: to.into() }))
+        });
         Ok(match is_gone(self.ws, n) {
-            false => Outcome::Known(say_known(self.ws, n)?),
+            false => return self.known_already(n, p),
             true if n.get_str("sha256") != made.sha256 => Outcome::Failed(say_gone(n)),
-            true => Outcome::Back(n.id.clone(), who, Box::new(Copy { file, made, to: n.get_str("path") })),
+            true => Outcome::Back(n.id.clone(), who, Box::new(Copy { file, made, to: n.get_str("path") }), preview),
         })
+    }
+
+    fn known_already(&self, n: &Node, p: &Picture) -> Result<Outcome, String> {
+        let mut v = say_known(self.ws, n)?;
+        say_preview(self.ws, n, p, &mut v);
+        Ok(Outcome::Known(v))
     }
 
     /// Where it goes. One that takes the place of another may have the very name of that
@@ -395,13 +407,13 @@ impl Work<'_> {
         let who = (owner.ty.clone(), owner.id.clone());
         let known = |hash: &str| known(ws, s, (rc, kind), p, &who, &[hash]);
         if let Some(n) = resources::read_before(source).and_then(|(hash, ..)| known(&hash)).filter(|n| !is_gone(ws, n)) {
-            return Ok(Outcome::Known(say_known(ws, n)?));
+            return self.known_already(n, p);
         }
         let preview = p.preview.filter(|p| !p.is_empty()).map(|p| self.preview(p, owner, name)).transpose().map_err(|e| format!("preview: {e}"))?;
         let (file, sha256, bytes) = parts::copy_in(ws, source, rc.max_bytes)?;
         let made = Made { from: sha256.clone(), sha256, bytes, ext, converted: false, kept_metadata: true };
         if let Some(n) = known(&made.sha256) {
-            return self.again(n, who, file, made);
+            return self.again(n, p, who, file, made, preview);
         }
         let media = media::probe(&file.abs).and_then(|m| m.note(&made.sha256));
         let (to, pattern) = self.free(p, owner, name, &made)?;
@@ -433,8 +445,8 @@ pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, m
     }
     sweep(&ws.root);
     // the last one may begin right before the end
-    let outcomes = accept::reading(most + convert::LIMIT, |stop| -> Result<Vec<Outcome>, String> {
-        let s = ws.snapshot()?;
+    let outcomes = accept::reading(most + convert::LONGEST, |stop| -> Result<Vec<Outcome>, String> {
+        let s = ws.before_write()?;
         write::writable(&s.cfg)?;
         let (rc, kind) = of_kind(&s, kind)?;
         let mut w = Work { ws, s: &s, rc, kind, date: write::today(&s.cfg), asked: Asked::new() };
@@ -453,7 +465,7 @@ pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, m
         .iter()
         .flat_map(|o| match o {
             Outcome::Ready(r) => [Some(&r.copy), r.preview.as_ref()],
-            Outcome::Back(_, _, copy) => [Some(&**copy), None],
+            Outcome::Back(_, _, copy, preview) => [Some(&**copy), preview.as_deref()],
             _ => [None, None],
         })
         .flatten()
@@ -463,9 +475,21 @@ pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, m
     accept::op_on_all(ws, || write_down(ws, kind, all, &outcomes, many, git.as_deref(), o))
 }
 
+fn shown(ws: &Workspace, preview: &Copy) -> Value {
+    json!({"path": preview.to, "absolute_path": util::slash_path(&ws.root.join(&preview.to))})
+}
+
+/// What became of the preview of this call, when its file is registered already.
+fn say_preview(ws: &Workspace, n: &Node, p: &Picture, v: &mut Value) {
+    if let Some(note) = parts::of_known(ws, n, p.preview.is_some_and(|p| !p.is_empty())) {
+        v["preview_note"] = json!(note);
+    }
+}
+
 fn known_already(ws: &Workspace, n: &Node, p: &Picture) -> Value {
     match say_known(ws, n) {
         Ok(mut v) => {
+            say_preview(ws, n, p, &mut v);
             (v["source"], v["ok"]) = (json!(p.source), json!(true));
             v
         }
@@ -499,7 +523,7 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
                 told.push(v);
                 continue;
             }
-            Outcome::Back(id, owner, copy) => {
+            Outcome::Back(id, owner, copy, preview) => {
                 // (it may have come in since, or another one took its place)
                 let n = known(ws, &s, (rc, kind), p, owner, &[&copy.made.sha256]).filter(|n| n.id == *id && n.get_str("path") == copy.to);
                 let v = match n {
@@ -514,10 +538,16 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
                         Ok(()) => {
                             places.insert(copy.to.to_lowercase(), copy.made.sha256.clone());
                             back += 1;
-                            json!({
+                            let preview = preview.as_deref().filter(|p| p.put(ws, &mut plan).is_ok_and(|r| r.is_ok()));
+                            let mut v = json!({
                                 "source": p.source, "ok": true, "id": n.id, "path": copy.to, "absolute_path": util::slash_path(&ws.root.join(&copy.to)), "restored": true,
                                 "note": "this was registered already, but its file was not on this PC: it is back at its place now. Nothing new was registered, and the description is the one from before"
-                            })
+                            });
+                            match preview {
+                                Some(p) => v[parts::PREVIEW] = shown(ws, p),
+                                None => say_preview(ws, n, p, &mut v),
+                            }
+                            v
                         }
                     },
                 };
@@ -612,7 +642,7 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
             "size": util::size_text(made.bytes), "size_of_original": util::size_text(r.was),
         });
         if let Some(p) = &r.preview {
-            v[parts::PREVIEW] = json!({"path": p.to, "absolute_path": util::slash_path(&ws.root.join(&p.to))});
+            v[parts::PREVIEW] = shown(ws, p);
         }
         if r.video {
             v.as_object_mut().expect("an object").extend(pictures::of_new_video(r.media.as_ref(), r.preview.is_some(), p.description));
@@ -714,7 +744,7 @@ const CHOSEN: &str = " was chosen";
 /// the new one is kept as every other, with a number of its own, and the old one is archived.
 /// Its file stays. `None`: it is another kind of file.
 pub(crate) fn replace(ws: &Workspace, c: &resources::Change, source: &str, o: &Opts) -> Result<Option<Value>, String> {
-    let s = ws.snapshot()?;
+    let s = ws.before_write()?;
     let Some(rc) = &s.cfg.resources else { return Ok(None) };
     let [n] = resources::to_change(&s, rc, c)?[..] else { return Ok(None) };
     let Some(kind) = rc.kinds.iter().find(|k| k.name == n.get_str("kind") && takes(k)) else { return Ok(None) };
@@ -757,9 +787,18 @@ pub(crate) fn replace(ws: &Workspace, c: &resources::Change, source: &str, o: &O
     }
     if v["id"].is_string() && v["restored"].is_null() {
         v["note"] = json!(format!("this one is registered now, with an id of its own; {} is archived, and what lies at its place was not touched", n.id));
+        let mut next: Vec<String> = v["next"].as_str().map(String::from).into_iter().collect();
+        // ("" says that there is to be none)
+        if c.preview.is_none() && v[parts::PREVIEW].is_null() && parts::preview_of(n).is_some() {
+            v["preview_note"] = json!("the one before had a preview, and this one has none: the picture of that one may show something else");
+        }
         if c.description.is_none() && !before.trim().is_empty() {
-            v["next"] =
-                json!("the description is the one from before: open the picture and look whether it is right (resource_update with text and checked=true)");
+            next.push(
+                "the description is the one from before: open the picture and look whether it is right (resource_update with text and checked=true)".into(),
+            );
+        }
+        if !next.is_empty() {
+            v["next"] = json!(next.join(" "));
         }
     }
     Ok(Some(v))

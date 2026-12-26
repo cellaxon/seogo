@@ -2,6 +2,7 @@
 //! Every function returns JSON (or Markdown for bundles).
 
 use crate::bundle::{self, LookupError};
+use crate::fail::{Fail, Kind};
 use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
 use crate::memory::{Change, ListFilter, MemoryItem};
@@ -255,6 +256,12 @@ pub fn query(ws: &Workspace, ty: &str, filter: Option<&Value>, fields: &[String]
 
 pub fn search(ws: &Workspace, text: &str, ty: Option<&str>, filter: Option<&Value>, limit: usize) -> Result<Value, String> {
     let s = snap(ws)?;
+    if let Some(t) = ty {
+        let known = type_names(&s);
+        if !known.iter().any(|k| k == t) {
+            return Err(format!("unknown type {t:?} (known: {})", known.join(", ")));
+        }
+    }
     let f = Filter::parse(filter)?;
     let private = crate::private::owners(&s.cfg);
     let wanted = |n: &Node| n.matches(&f) && !crate::private::hidden(&s.cfg, &private, &f, n);
@@ -481,7 +488,7 @@ pub fn bundle_sizes(ws: &Workspace, name: &str, target: Option<&str>, req: &bund
     let s = snap(ws)?;
     let g = &s.graph;
     let ty = bundle::find(&s.cfg, name)?.target.clone();
-    let size = |t: usize, detail: bool| -> Result<Value, String> {
+    let size = |t: usize, detail: bool| -> Result<Value, Fail> {
         let r = bundle::render_marked(&s.cfg, g, &bundle::Request { name, target: &g.nodes[t].id, ..*req })?;
         Ok(size_json(g, t, &r, bundle::warn_bytes(&s.cfg, g, name, t)?, detail))
     };
@@ -491,8 +498,8 @@ pub fn bundle_sizes(ws: &Workspace, name: &str, target: Option<&str>, req: &bund
             .of_type(&ty)
             .filter_map(|(i, n)| match size(i, false) {
                 Ok(v) => Some(v),
-                Err(e) if e.contains("no case for") => None,
-                Err(e) => Some(json!({"id": n.id, "label": n.label, "error": e})),
+                Err(e) if e.is(Kind::NoCase) => None,
+                Err(e) => Some(json!({"id": n.id, "label": n.label, "error": e.text})),
             })
             .collect(),
     };
@@ -815,7 +822,7 @@ pub fn check(ws: &Workspace) -> Result<Value, String> {
                             large.push(large_bundle(&b.name, n, &r, warn));
                         }
                     }
-                    Err(e) if e.contains("no case for") => {}
+                    Err(e) if e.is(Kind::NoCase) => {}
                     Err(e) => errors.push(format!("bundle {} {}: {e}", b.name, n.id)),
                 }
             }
@@ -1311,7 +1318,8 @@ pub fn memory_lock_free(ws: &Workspace, owner: &str, wait: std::time::Duration) 
     }
     let d = svc.backend.location().join(".locks");
     crate::memory::lock_dir(&d)?;
-    crate::txn::lock_file(&d.join(format!("{owner}.lock")), wait).map(drop)
+    crate::txn::lock_file(&d.join(format!("{owner}.lock")), wait)?;
+    Ok(())
 }
 
 pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {

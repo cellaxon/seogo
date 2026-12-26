@@ -1,6 +1,7 @@
 //! Atomic multi-file write transactions with conflict detection, rollback,
 //! dry-run diffs and an append-only audit log.
 
+use crate::fail::{Fail, Kind};
 use crate::{util, writer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1433,7 +1434,7 @@ impl Drop for Locked {
 
 /// Take an exclusive lock on `path`, waiting up to `timeout`. The error
 /// names the lock file so a stuck holder can be found.
-pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<Locked, String> {
+pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<Locked, Fail> {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", util::display_path(d)))?;
     }
@@ -1444,13 +1445,13 @@ pub fn lock_file(path: &Path, timeout: std::time::Duration) -> Result<Locked, St
             Ok(()) => return Ok(Locked(f)),
             Err(std::fs::TryLockError::WouldBlock) if start.elapsed() < timeout => std::thread::sleep(std::time::Duration::from_millis(25)),
             Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(format!(
+                return Err(Kind::Locked.with(format!(
                     "timed out after {}s waiting for lock {} (another seogo write or commit is running)",
                     timeout.as_secs(),
                     util::display_path(path)
-                ));
+                )));
             }
-            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", util::display_path(path))),
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", util::display_path(path)).into()),
         }
     }
 }

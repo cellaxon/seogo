@@ -81,8 +81,7 @@ async function load() {
   room = known ?? a.rooms[0]?.id ?? ''
   faces.clear()
   frame()
-  if (a.notes?.length) say(a.notes.join('\n'), 'bad')
-  else hint()
+  hint()
   draw()
 }
 
@@ -112,9 +111,11 @@ function frame() {
   el('all').hidden = shown.rooms.length === 0 || shown.people.every((p) => place(room)?.people.includes(p.id))
 }
 
-/** What a click does, while there is nothing else to say. */
+/** What a click does, while there is nothing else to say; below what seogo said about everything. */
 function hint() {
-  say(shown.people.length ? (place(room)?.hint ?? '') : '')
+  const notes = shown.notes ?? []
+  const does = shown.people.length ? (place(room)?.hint ?? '') : ''
+  say([...notes, does].filter(Boolean).join('\n'), notes.length ? 'bad' : '')
 }
 
 function draw() {
@@ -194,7 +195,8 @@ function picture(face, p) {
   }
 }
 
-const letter = (p) => [...p.name].find((c) => /[\p{L}\p{N}]/u.test(c)) ?? ''
+// (a server that is still the one before says no letter)
+const letter = (p) => p.letter ?? [...p.name].find((c) => /[\p{L}\p{N}]/u.test(c)) ?? ''
 
 /** Ask for the pictures of those who can be seen and have none yet, some at a time. */
 let looking = false
@@ -282,7 +284,7 @@ function call(p, where) {
     if (['sent', 'sent_not_opened', 'just_called'].includes(a?.state)) {
       // a room that was chosen meanwhile stays
       if (where !== room && last()) choose(where)
-      say(a.text, a.state === 'sent_not_opened' ? 'bad' : 'good')
+      say(a.text, a.state === 'sent_not_opened' || a.server === false ? 'bad' : 'good')
     } else if (a?.state === 'elsewhere') {
       say(a.text, '', [
         [word('yes'), () => call(p, a.room.id)],

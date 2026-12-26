@@ -4,6 +4,7 @@
 //! [`crate::commit`].
 
 use crate::child;
+use crate::fail::Fail;
 use crate::txn;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -55,7 +56,7 @@ fn longest(args: &[&str]) -> Duration {
 }
 
 /// Run git in the workspace with a time limit. Errors carry the exit code and stderr.
-pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, String> {
+pub(crate) fn git_run(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Vec<u8>, Fail> {
     git_input(root, args, env, None)
 }
 
@@ -82,20 +83,20 @@ pub(crate) fn git_output(root: &Path, args: &[&str], env: &[(&str, &Path)], inpu
 }
 
 /// [`git_run`] with `input` on git's standard input.
-pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, String> {
-    let out = git_output(root, args, env, input, timeout(args)).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+pub(crate) fn git_input(root: &Path, args: &[&str], env: &[(&str, &Path)], input: Option<&[u8]>) -> Result<Vec<u8>, Fail> {
+    let out = git_output(root, args, env, input, timeout(args)).map_err(|e| Fail::of_program(&format!("git {}", args.join(" ")), &e))?;
     if out.code != Some(0) {
         let code = out.code.map(|c| c.to_string()).unwrap_or_else(|| "signal".into());
-        return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(format!("git {} failed (exit {code}): {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()).into());
     }
     Ok(out.stdout)
 }
 
-pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String, Fail> {
     git_env(root, args, &[])
 }
 
-pub(crate) fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, String> {
+pub(crate) fn git_env(root: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<String, Fail> {
     git_run(root, args, env).map(|b| String::from_utf8_lossy(&b).trim().to_string())
 }
 
@@ -185,7 +186,7 @@ pub(crate) fn changed_and_same(root: &Path) -> Result<(Vec<String>, Vec<String>)
 
 /// Tell git's index that these files ([`changed_and_same`]) are as it has them.
 /// No content is staged.
-pub(crate) fn note_same(root: &Path, same: &[String]) -> Result<(), String> {
+pub(crate) fn note_same(root: &Path, same: &[String]) -> Result<(), Fail> {
     if same.is_empty() {
         return Ok(());
     }
@@ -284,7 +285,7 @@ pub(crate) fn expected_blobs(
 
 /// path -> (mode, blob id) of the stage-0 entries of an index (the real one,
 /// or the one in `env`), for workspace-relative paths.
-pub(crate) fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std::collections::HashMap<String, Entry>, String> {
+pub(crate) fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) -> Result<std::collections::HashMap<String, Entry>, Fail> {
     let mut raw = Vec::new();
     for b in batches(paths) {
         raw.extend(git_run(root, &[&["ls-files", "-s", "-z", "--"], b.as_slice()].concat(), env)?);
@@ -303,7 +304,7 @@ pub(crate) fn index_blobs(root: &Path, paths: &[&str], env: &[(&str, &Path)]) ->
 }
 
 /// path -> (mode, blob id) in a commit, for workspace-relative paths.
-pub(crate) fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<std::collections::HashMap<String, Entry>, String> {
+pub(crate) fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<std::collections::HashMap<String, Entry>, Fail> {
     let mut raw = Vec::new();
     for b in batches(paths) {
         raw.extend(git_run(root, &[&["ls-tree", "-z", commit, "--"], b.as_slice()].concat(), &[])?);
@@ -324,7 +325,7 @@ pub(crate) fn tree_blobs(root: &Path, commit: &str, paths: &[&str]) -> Result<st
 /// A file of the workspace as a commit has it; None when it does not have it.
 pub(crate) fn file_in(root: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>, String> {
     let there = tree_blobs(root, commit, &[path])?.into_values().next();
-    there.map(|(_, blob)| git_run(root, &["cat-file", "blob", &blob], &[])).transpose()
+    Ok(there.map(|(_, blob)| git_run(root, &["cat-file", "blob", &blob], &[])).transpose()?)
 }
 
 /// The commit two others have in common; None when there is none.

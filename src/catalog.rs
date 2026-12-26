@@ -3,7 +3,7 @@
 //! or a file that something else keeps (`[[resources.catalogs]]`, read on every
 //! call and never written). An answer gives the paths, not the contents.
 
-use crate::config::{Catalog, ResourceKind, ResourcesConfig};
+use crate::config::{Catalog, Config, ResourceKind, ResourcesConfig};
 use crate::filter::Filter;
 use crate::graph::Node;
 use crate::parts;
@@ -177,8 +177,7 @@ impl About {
 }
 
 /// What a catalog lists, with those of its values that `keep` names.
-pub(crate) fn listed(ws: &Workspace, name: &str, keep: &[String]) -> Result<Vec<Listed>, String> {
-    let cfg = ws.config()?;
+pub(crate) fn listed(ws: &Workspace, cfg: &Config, name: &str, keep: &[String]) -> Result<Vec<Listed>, String> {
     let all = cfg.resources.as_ref().map(|r| r.catalogs.as_slice()).unwrap_or_default();
     let c = all.iter().find(|c| c.name == name).ok_or_else(|| {
         let names: Vec<&str> = all.iter().map(|c| c.name.as_str()).collect();

@@ -124,7 +124,7 @@ fn an_answered_write_is_seen_at_once_and_saved_when_asked() {
     let again = repeated(&ws, "1").unwrap();
     assert_eq!((&again["op"], &again["repeated"]), (&json!("1"), &json!(true)));
     let other = requests::Request::with_hash("request-1", "test_write", "0".into()).unwrap();
-    assert!(requests::start(&ws, &other).err().unwrap().starts_with(requests::REUSED));
+    assert!(requests::start(&ws, &other).err().unwrap().text.starts_with(requests::REUSED));
 
     assert!(told.try_recv().is_err(), "its files are not there");
     let r = s.flush(&ws, PATIENCE);

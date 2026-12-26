@@ -30,8 +30,11 @@ const QUALITY: u8 = 97;
 /// The side of the fields that a webp is made of.
 const FIELD: usize = 16;
 
-/// How long one picture may take.
-pub(crate) const LIMIT: Duration = Duration::from_secs(60);
+/// How long one picture may take, and a big one. On a busy PC 48 million pixels took 36
+/// seconds and 108 million 118.
+const LIMIT: Duration = Duration::from_secs(60);
+const MOST_PER_MILLION: f64 = 2.5;
+pub(crate) const LONGEST: Duration = Duration::from_secs(270);
 
 /// The same for a small picture, which a person waits for.
 const SMALL_LIMIT: Duration = Duration::from_secs(10);
@@ -170,6 +173,33 @@ fn has(b: &[u8], what: &[u8]) -> bool {
     b.windows(what.len()).any(|w| w == what)
 }
 
+/// Whether an XMP text names the place in words. An entry without a value does not.
+fn names_a_place(xmp: &[u8]) -> bool {
+    const WORDS: [&str; 7] = [
+        "photoshop:City",
+        "photoshop:State",
+        "Iptc4xmpCore:Location",
+        "Iptc4xmpExt:City",
+        "Iptc4xmpExt:Sublocation",
+        "Iptc4xmpExt:LocationName",
+        "Iptc4xmpExt:ProvinceState",
+    ];
+    WORDS.iter().any(|w| {
+        xmp.windows(w.len()).enumerate().filter(|(_, x)| *x == w.as_bytes()).any(|(at, _)| {
+            let rest = &xmp[at + w.len()..];
+            let closes = at > 0 && xmp[at - 1] == b'/';
+            let longer = rest.first().is_some_and(u8::is_ascii_alphanumeric);
+            let empty = [&b"=\"\""[..], b"=''", b"/>", b"></"].iter().any(|e| rest.starts_with(e));
+            !closes && !longer && !empty
+        })
+    })
+}
+
+/// The same of the older form (IPTC), in the part of Photoshop: city, part of it, state.
+fn iptc_names_a_place(b: &[u8]) -> bool {
+    has(b, b"8BIM\x04\x04") && b.windows(5).any(|w| matches!(w, [0x1C, 2, 90 | 92 | 95, high, low] if (*high, *low) != (0, 0) && *high < 8))
+}
+
 /// What the parts of a file beside its picture say.
 struct Beside {
     exif: Exif,
@@ -179,6 +209,7 @@ struct Beside {
 fn beside(format: Format, b: &[u8]) -> Beside {
     // each part that may have it: whether it is EXIF, and its content
     let mut parts: Vec<(bool, Vec<u8>)> = Vec::new();
+    let mut named = false;
     let mut unknown = matches!(format, Format::Png | Format::Apng | Format::Webp) && !to_the_end(format, b);
     match format {
         Format::Jpeg => {
@@ -187,7 +218,10 @@ fn beside(format: Format, b: &[u8]) -> Beside {
                     0xE1 if data.starts_with(b"Exif\0\0") => parts.push((true, data.to_vec())),
                     0xE1 => parts.push((false, data.to_vec())),
                     // of Photoshop, which may hold another copy of either
-                    0xED => parts.push((false, data.to_vec())),
+                    0xED => {
+                        named |= iptc_names_a_place(data);
+                        parts.push((false, data.to_vec()));
+                    }
                     _ => {}
                 }
             }
@@ -219,7 +253,7 @@ fn beside(format: Format, b: &[u8]) -> Beside {
         Format::Heif => unknown = true,
     }
     let mut all = Exif::default();
-    let mut place = false;
+    let mut place = named;
     for (is_exif, data) in &parts {
         if *is_exif {
             match exif(data) {
@@ -230,7 +264,7 @@ fn beside(format: Format, b: &[u8]) -> Beside {
                 None => unknown = true,
             }
         } else {
-            place |= [&b"GPSLatitude"[..], b"GPSLongitude", b"GPSPosition"].iter().any(|w| has(data, w));
+            place |= [&b"GPSLatitude"[..], b"GPSLongitude", b"GPSPosition"].iter().any(|w| has(data, w)) || names_a_place(data);
         }
     }
     let place = if place {
@@ -721,6 +755,36 @@ pub fn work(source: &Path, out: &Path, open: bool, most: u64) -> Result<String, 
     serde_json::to_string(&made).map_err(|e| e.to_string())
 }
 
+/// Width and height, as the head of a JPEG or a PNG says.
+fn size(b: &[u8]) -> Option<(usize, usize)> {
+    match Format::of(b)? {
+        Format::Jpeg => {
+            let head = jpeg_segments(b).0.into_iter().find(|(m, _)| matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC))?.1;
+            let two = |at: usize| Some(usize::from(u16::from_be_bytes(head.get(at..at + 2)?.try_into().ok()?)));
+            Some((two(3)?, two(1)?))
+        }
+        Format::Png => {
+            let four = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize);
+            Some((four(16)?, four(20)?))
+        }
+        _ => None,
+    }
+}
+
+/// How long this one may take: more for one that is bigger, and never without an end.
+fn limit(source: &Path) -> Duration {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    // (a JPEG whose size comes later than this has the time of a small one)
+    let read = std::fs::File::open(source).and_then(|f| f.take(4 << 20).read_to_end(&mut head));
+    let pixels = read.ok().and_then(|_| size(&head)).map_or(0, |(w, h)| w.saturating_mul(h));
+    limit_of(pixels)
+}
+
+fn limit_of(pixels: usize) -> Duration {
+    Duration::from_secs_f64(pixels as f64 / 1e6 * MOST_PER_MILLION).clamp(LIMIT, LONGEST)
+}
+
 /// Do that in a process of its own, one at a time: a big picture takes hundreds of
 /// megabytes for a moment.
 pub(crate) fn run(source: &Path, out: &Path, open: bool, most: u64) -> Result<Made, String> {
@@ -731,7 +795,7 @@ pub(crate) fn run(source: &Path, out: &Path, open: bool, most: u64) -> Result<Ma
     if open {
         c.arg("--open");
     }
-    let limit = crate::txn::fault::number("SEOGO_TEST_CONVERT_LIMIT_MS").map_or(LIMIT, Duration::from_millis);
+    let limit = crate::txn::fault::number("SEOGO_TEST_CONVERT_LIMIT_MS").map_or_else(|| limit(source), Duration::from_millis);
     let r = crate::child::run(c, limit, None);
     let failed = |e: String| {
         let _ = std::fs::remove_file(out);
@@ -885,6 +949,16 @@ mod tests {
         let (m, _) = make(&four, false).unwrap();
         assert!(!m.converted && m.ext == "jpg", "{m:?}");
         assert!(make(&four[..four.len() / 2], false).is_err());
+        // it keeps what was written into it, so not in git when that is a place
+        let xmp = |text: &str| (0xE1, format!("http://ns.adobe.com/xap/1.0/\0{text}").into_bytes());
+        let iptc = |id: u8| (0xED, [&b"Photoshop 3.0\x008BIM\x04\x04\0\0\0\0\0\x10\x1C\x02"[..], &[id], b"\0\x0BSpringfield"].concat());
+        for (part, is) in
+            [(xmp("<photoshop:City>Springfield</photoshop:City>"), true), (iptc(90), true), (xmp("<dc:title>x</dc:title>"), false), (iptc(105), false)]
+        {
+            let four = drawn::jpeg_with(&drawn::colours(64, 64), 64, 64, &[part], true);
+            assert_eq!(make(&four, true).is_err_and(|e| e.contains("says where")), is);
+            assert!(make(&four, false).is_ok());
+        }
     }
 
     #[test]
@@ -990,6 +1064,10 @@ mod tests {
         for (b, says) in [
             (with(b"EXIF", &drawn::exif(1, true)), Some("says where")),
             (with(b"XMP ", b"<exif:GPSLatitude>"), Some("says where")),
+            // in words
+            (with(b"XMP ", b"<photoshop:City>Springfield</photoshop:City>"), Some("says where")),
+            (with(b"XMP ", b"<x Iptc4xmpCore:Location=\"By the river\"/>"), Some("says where")),
+            (with(b"XMP ", b"<photoshop:City></photoshop:City><x photoshop:State=\"\" photoshop:CityOf=\"x\"/><Iptc4xmpCore:Location/>"), None),
             (with(b"EXIF", b"something else"), Some("may say where")),
             (with(b"EXIF", &drawn::exif(1, false)), None),
         ] {
@@ -998,6 +1076,26 @@ mod tests {
             assert!(says.is_none_or(|s| e.unwrap().contains(s)));
             assert!(make(&b, false).is_ok());
         }
+    }
+
+    #[test]
+    fn a_big_picture_gets_more_time() {
+        assert_eq!([0, 12_000_000, 48_000_000, MOST_PIXELS].map(|n| limit_of(n).as_secs()), [60, 60, 120, 270]);
+        assert_eq!(limit_of(usize::MAX), LONGEST);
+        let dir = tempfile::tempdir().unwrap();
+        let of = |b: &[u8]| {
+            let p = dir.path().join("a");
+            std::fs::write(&p, b).unwrap();
+            (size(b), limit(&p).as_secs())
+        };
+        let mut b = drawn::jpeg(16, 24, &[drawn::app1(1, true)]);
+        assert_eq!(of(&b), (Some((16, 24)), 60));
+        // only the head says it
+        let at = b.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+        b[at + 5..at + 9].copy_from_slice(&[6000u16.to_be_bytes(), 8000u16.to_be_bytes()].concat());
+        assert_eq!(of(&b), (Some((8000, 6000)), 120));
+        assert_eq!(of(&drawn::png(&drawn::noise(20, 10), 20, 10, false, false, None)), (Some((20, 10)), 60));
+        assert_eq!(of(b"no picture"), (None, 60));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! copy in memory and writes changes back to the file.
 
 use super::{Backend, Change, MemoryItem, apply_changes};
+use crate::fail::{Fail, Kind};
 use crate::util;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use std::path::{Path, PathBuf};
@@ -111,7 +112,7 @@ pub(super) fn all(c: &Connection) -> Result<Vec<MemoryItem>, String> {
 
 /// Apply changes for one owner in one write transaction; returns the rows
 /// written (as stored).
-pub(super) fn apply_on(c: &mut Connection, owner: &str, changes: &[Change]) -> Result<Vec<MemoryItem>, String> {
+pub(super) fn apply_on(c: &mut Connection, owner: &str, changes: &[Change]) -> Result<Vec<MemoryItem>, Fail> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate).map_err(e)?;
     // Load the owner's current rows inside the write transaction and reuse
     // the shared change logic so both backends behave identically.
@@ -123,7 +124,7 @@ pub(super) fn apply_on(c: &mut Connection, owner: &str, changes: &[Change]) -> R
     if let Some(Change::Insert(m)) = changes.iter().find(|c| matches!(c, Change::Insert(m) if !before.contains(&m.id)))
         && tx.query_row("SELECT 1 FROM memories WHERE id=?1", [&m.id], |_| Ok(())).optional().map_err(e)?.is_some()
     {
-        return Err(format!("memory {} already exists", m.id));
+        return Err(Kind::Exists.with(format!("memory {} already exists", m.id)));
     }
     apply_changes(&mut items, owner, changes)?;
     crate::accept::begin()?;
@@ -229,7 +230,7 @@ impl Backend for SqliteStore {
     fn get(&self, id: &str) -> Result<Option<MemoryItem>, String> {
         get(&self.conn(), id)
     }
-    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
+    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), Fail> {
         apply_on(&mut self.conn(), owner, changes).map(|_| ())
     }
     fn purge(&self, _owner: &str, ids: &[String]) -> Result<Vec<String>, String> {

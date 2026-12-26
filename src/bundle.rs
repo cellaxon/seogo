@@ -1,6 +1,7 @@
 //! Context bundles: one Markdown text with everything a session needs.
 
 use crate::config::{BundleDef, CaseDef, Config, OnDemand};
+use crate::fail::{Fail, Kind};
 use crate::filter::Filter;
 use crate::graph::{Graph, Lookup, Node};
 use crate::{names, util};
@@ -40,7 +41,7 @@ pub fn check_wrap(bundles: &[BundleDef]) -> Result<(), String> {
 }
 
 pub fn render(cfg: &Config, g: &Graph, req: &Request) -> Result<String, String> {
-    render_marked(cfg, g, req).map(|r| r.text)
+    Ok(render_marked(cfg, g, req)?.text)
 }
 
 /// What a stretch of a bundle's text is.
@@ -144,7 +145,7 @@ pub fn warn_bytes(cfg: &Config, g: &Graph, name: &str, t: usize) -> Result<Optio
     Ok(pick_case(b, &g.nodes[t])?.warn_bytes.or(b.warn_bytes))
 }
 
-pub fn render_marked(cfg: &Config, g: &Graph, req: &Request) -> Result<Rendered, String> {
+pub fn render_marked(cfg: &Config, g: &Graph, req: &Request) -> Result<Rendered, Fail> {
     let (t, cases) = chain(cfg, g, req.name, req.target)?;
     let (inner, outer) = cases.split_last().ok_or("a bundle without a case")?;
     let mut rules = Rendered::default();
@@ -282,13 +283,13 @@ fn is_missing(n: &Node, doc: &str) -> bool {
 
 /// The target of a bundle and the case of it and of each bundle it wraps,
 /// the innermost last.
-pub(crate) fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), String> {
+pub(crate) fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), Fail> {
     let mut b = find(cfg, name)?;
     let mut t = find_target(cfg, g, target, &b.target)?;
     let mut cases = vec![pick_case(b, &g.nodes[t])?];
     while let Some(inner) = &b.wrap {
         if cases.len() > cfg.bundles.len() {
-            return Err(format!("bundle {name}: wrap loop"));
+            return Err(format!("bundle {name}: wrap loop").into());
         }
         b = find(cfg, inner)?;
         t = find_target(cfg, g, target, &b.target)?;
@@ -442,13 +443,13 @@ pub fn target_json(n: &crate::graph::Node) -> serde_json::Value {
     serde_json::json!({"type": n.ty, "id": n.id, "label": n.label})
 }
 
-pub fn pick_case<'a>(b: &'a BundleDef, target: &Node) -> Result<&'a CaseDef, String> {
+pub fn pick_case<'a>(b: &'a BundleDef, target: &Node) -> Result<&'a CaseDef, Fail> {
     for c in &b.cases {
         if target.matches(&Filter::parse(c.when.as_ref())?) {
             return Ok(c);
         }
     }
-    Err(format!("bundle {}: no case for {} {}", b.name, target.ty, target.id))
+    Err(Kind::NoCase.with(format!("bundle {}: no case for {} {}", b.name, target.ty, target.id)))
 }
 
 /// The node a name in `rules` or `rules_on_demand` means.

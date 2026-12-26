@@ -556,6 +556,23 @@ fn a_record_of_another_pc_moves_only_what_is_of_whom_it_is_about() {
         }
         assert!(!w.b.join("yun-gaon").exists());
     }
+    // a record that is allowed brings a folder with their number and another word in it: that
+    // word is no name of theirs in the next one, whether they come together or not
+    let mut step = |id: &str, from: &str, to: &str| {
+        r["folders"] = json!([{"who": 0, "from": from, "to": to, "files": {}}]);
+        std::fs::write(records.join(format!("01ZZZZZZZZZZZZZZZZZZZZZZ{id}.json")), r.to_string()).unwrap();
+        git(w.a.root(), &["add", "-A"]);
+        git(w.a.root(), &["commit", "-qm", id]);
+        sync(w.a.root());
+        sync(&w.b).to_string()
+    };
+    step("AA", "zz/0002-haram", "zz/0002-secret");
+    assert!(std::fs::read_to_string(w.b.join(".seogo/local/moves-names.json")).unwrap().contains("0002-secret"));
+    step("AB", "secret", "0002-open");
+    for _ in 0..2 {
+        let v = sync(&w.b).to_string();
+        assert!(v.contains("left where they are") && w.b.join("secret/a.key").is_file() && !w.b.join("0002-open").exists(), "{v}");
+    }
 }
 
 /// a -> b -> a while the other PC sleeps, a -> b -> c, and the old name used by somebody new.
@@ -741,6 +758,136 @@ fn names_that_git_does_not_have_stay_out_of_the_record() {
     for name in ["studio", "representative", "haram-2", "haram2"] {
         assert!(!text.contains(name), "{name}: {text}");
     }
+}
+
+/// Two PCs that each have a registry of their own, as git does not have it.
+fn two_registries(photos: &[(&str, &str, &str)]) -> Two {
+    let w = pair(photos, &[]);
+    let list = w.a.read("resources.jsonl");
+    w.a.write(".gitignore", &(w.a.read(".gitignore") + "/resources.jsonl\n"));
+    git(w.a.root(), &["rm", "-q", "--cached", "resources.jsonl"]);
+    git(w.a.root(), &["commit", "-qam", "the registry stays here"]);
+    git(w.a.root(), &["push", "-q"]);
+    git(&w.b, &["pull", "-q"]);
+    std::fs::write(w.b.join("resources.jsonl"), &list).unwrap();
+    w
+}
+
+/// Also when the other PC hears of two changes at once.
+#[test]
+fn a_registry_follows_two_changes_at_once() {
+    let w = two_registries(&[("assets/faces/0002/yun-haram-1.webp", "face", "0002")]);
+    let of = |m: &BTreeMap<String, String>| m.iter().map(|(k, v)| (k.split(':').next().unwrap().to_string(), v.clone())).collect::<BTreeMap<_, _>>();
+    let before = of(&registered(&w.b));
+    done(&w.a.ws, &yun());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let second = Req {
+        changes: vec![change("0002", "\u{C724}\u{C194}", Some("yun-sol"), json!({GAON: "\u{C194}", "Yun Gaon": "Yun Sol", "gaon": "sol"}))],
+        ..Default::default()
+    };
+    done(&open(w.a.root()), &second);
+    sync(w.a.root());
+    sync(&w.b);
+    let after = registered(&w.b);
+    assert_eq!((&after, of(&after)), (&registered(w.a.root()), before));
+    assert_eq!(after["x-0 of 0002: assets/faces/0002/yun-sol-1.webp"], "face", "{after:#?}");
+}
+
+/// What was moved is said also when the registry cannot be looked at then.
+#[test]
+fn a_registry_that_cannot_follow_does_not_hide_what_was_moved() {
+    let w = two_registries(&[]);
+    done(&w.a.ws, &yun());
+    sync(w.a.root());
+    git(&w.b, &["pull", "-q"]);
+    let ws = open(&w.b);
+    let config = w.b.join("seogo.toml");
+    let (before, c) = (std::fs::read_to_string(&config).unwrap(), config.clone());
+    seogo::txn::fault::on("moves_folder", move || std::fs::write(&c, "this is [ no config").unwrap());
+    let said = seogo::moves::tidy(&ws, std::time::Duration::from_secs(5)).unwrap();
+    assert!(said.contains("went to the folder with the new name") && said.contains("seogo.toml"), "{said}");
+    std::fs::write(&config, before).unwrap();
+    assert_eq!(seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO), None);
+    assert_eq!(registered(&w.b), registered(w.a.root()));
+}
+
+/// Another picture is in the new place: the line does not become its line. The hash of the line
+/// says which file it is; without one, what was put aside does.
+#[test]
+fn a_registry_does_not_take_another_picture_for_its_photo() {
+    another_picture(false);
+}
+
+#[test]
+fn a_registry_with_hashes_knows_its_photo_by_them() {
+    another_picture(true);
+}
+
+fn another_picture(hashed: bool) {
+    let w = two_registries(&[]);
+    if hashed {
+        let with = |l: &str| {
+            let mut l: Value = serde_json::from_str(l).unwrap();
+            if let Ok(t) = std::fs::read(w.b.join(l["path"].as_str().unwrap_or("-"))) {
+                l["sha256"] = json!(seogo::txn::sha256(&t));
+            }
+            format!("{l}\n")
+        };
+        let list = std::fs::read_to_string(w.b.join("resources.jsonl")).unwrap();
+        std::fs::write(w.b.join("resources.jsonl"), list.lines().map(with).collect::<String>()).unwrap();
+        // put aside another time: that says nothing about now
+        let old = w.b.join(".seogo/local/moved-aside/before").join(PHOTOS[0]);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        std::fs::write(old, "of before").unwrap();
+    }
+    let place = w.b.join(NEW_PHOTOS[1]);
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::fs::write(&place, "another picture").unwrap();
+    done(&w.a.ws, &yun());
+    sync(w.a.root());
+    let (was, is) = (format!("r-1 of 0002: {}", PHOTOS[1]), format!("r-1 of 0002: {}", NEW_PHOTOS[1]));
+    // said as long as it is so, and once in a sync
+    for n in 0..2 {
+        let v = sync(&w.b)["warnings"].to_string();
+        assert_eq!((v.matches(&format!("r-1 ({})", PHOTOS[1])).count(), v.contains("their new place taken")), (1, n == 0), "{hashed}: {v}");
+        let now = registered(&w.b);
+        assert!(now[&was] == "not there" && !now.contains_key(&is), "{hashed}: {now:#?}");
+        assert_eq!(now[&format!("r-0 of 0002: {}", NEW_PHOTOS[0])], "photo 0", "{hashed}: {now:#?}");
+    }
+    assert_eq!(seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO), None);
+    // a person puts the right one there
+    let aside = std::fs::read_dir(w.b.join(".seogo/local/moved-aside")).unwrap().map(|d| d.unwrap().path().join(PHOTOS[1])).find(|p| p.exists()).unwrap();
+    std::fs::rename(aside, &place).unwrap();
+    let v = sync(&w.b).to_string();
+    assert!(!v.contains("r-1 (") && registered(&w.b)[&is] == "photo 1", "{hashed}: {v}");
+    assert!(!w.b.join(".seogo/local/moves-registry").exists());
+}
+
+/// The other PC has a registry of its own then, and nobody else can put the new paths into it.
+#[test]
+fn a_registry_that_git_does_not_have_follows_its_photos() {
+    // (the second is in a folder that keeps its name)
+    let w = two_registries(&[("assets/people/0002-yun-haram/yun-haram-summer.webp", "summer", "0002"), ("assets/faces/0002/yun-haram-1.webp", "face", "0002")]);
+    let before = registered(&w.b);
+    assert!(before.len() > 3 && before.values().all(|t| t != "not there"), "{before:#?}");
+    done(&w.a.ws, &yun());
+    sync(w.a.root());
+    sync(&w.b);
+    let after = registered(&w.b);
+    assert_eq!(after, registered(w.a.root()));
+    assert!(after.values().all(|t| t != "not there") && after.keys().any(|k| k.ends_with("yun-gaon-summer.webp")), "{after:#?}");
+    assert_eq!(after["x-1 of 0002: assets/faces/0002/yun-gaon-1.webp"], "face");
+    assert_eq!(errors(&open(&w.b)), json!([]));
+    // once is enough
+    let list = std::fs::read_to_string(w.b.join("resources.jsonl")).unwrap();
+    sync(&w.b);
+    assert_eq!(std::fs::read_to_string(w.b.join("resources.jsonl")).unwrap(), list);
+    // whoever was stopped after the files moved goes on with the registry
+    std::fs::write(w.b.join("resources.jsonl"), w.a.read("resources.jsonl").split_inclusive('\n').take(before.len()).collect::<String>()).unwrap();
+    assert!(registered(&w.b).values().any(|t| t == "not there"));
+    std::fs::write(w.b.join(".seogo/local/moves-registry"), "").unwrap();
+    seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO);
+    assert_eq!(registered(&w.b), after);
 }
 
 const FACES: [(&str, &str, &str); 2] = [("assets/faces/yun-haram/1.webp", "of 0002", "0002"), ("assets/faces/no-bada/1.webp", "of 0004", "0004")];

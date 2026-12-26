@@ -4,6 +4,7 @@
 //! `.gitignore`; this only looks and tells, it changes nothing in git.
 
 use crate::config::{Config, ResourceKind, ResourcesConfig};
+use crate::fail::Fail;
 use crate::git;
 use crate::graph::{self, Graph, Node};
 use crate::parts::{Entry, entries_of, paths_of};
@@ -272,7 +273,7 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
     if files.is_empty() {
         return None;
     }
-    let s = ws.snapshot().ok()?;
+    let s = ws.before_write().ok()?;
     let w = git::within(LIMIT, || look(Some(&s), ws, &files)).ok()?;
     let texts: Vec<String> = w.wrong().into_iter().chain(w.told(&s.cfg)).chain(w.waits()).collect();
     (!texts.is_empty()).then(|| texts.join(". "))
@@ -346,7 +347,7 @@ pub(crate) fn gone(ws: &Workspace, cfg: &Config, written: bool) -> Option<String
     }
     let paths = [file.as_str()];
     let in_git = || {
-        let has = |r: Result<HashMap<String, git::Entry>, String>| r.is_ok_and(|m| !m.is_empty());
+        let has = |r: Result<HashMap<String, git::Entry>, Fail>| r.is_ok_and(|m| !m.is_empty());
         (has(git::index_blobs(&ws.root, &paths, &[])), has(git::tree_blobs(&ws.root, "HEAD", &paths)))
     };
     let (index, head) = in_git();

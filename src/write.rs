@@ -3,6 +3,7 @@
 use crate::accept;
 use crate::bundle;
 use crate::config::{Config, EventWrite, EventsDef, FieldKind, FieldSpec, SourceDef, TypeDef};
+use crate::fail::{Fail, Kind};
 use crate::graph::Node;
 use crate::media;
 use crate::parts;
@@ -993,7 +994,7 @@ pub(crate) fn undo_plan(
     r: &crate::undo::Record,
     texts: &crate::undo::Texts,
     caller: &Caller,
-) -> Result<(Plan, Vec<&'static str>), String> {
+) -> Result<(Plan, Vec<&'static str>), Fail> {
     let cfg = &s.cfg;
     let mut plan = records_plan();
     let any_made = r.makes_node();
@@ -1117,7 +1118,7 @@ pub(crate) fn undo_plan(
     for (n, status, back) in wanted {
         let is = crate::undo::state(&after, &n.ty, &n.id, &back.keys().cloned().collect::<Vec<_>>());
         if is.is_none_or(|is| is.status != status || is.fields != back) {
-            return Err(format!("cannot undo: {} {} would not be as it was, because of other lines in its log", n.ty, n.id));
+            return Err(Kind::NotBack.with(format!("{} {} would not be as it was, because of other lines in its log", n.ty, n.id)));
         }
     }
     if gates.is_empty() {
@@ -1156,13 +1157,13 @@ impl Taken {
     }
 
     /// Whether this one can be active again.
-    fn free(&self, n: &Node) -> Result<(), String> {
+    fn free(&self, n: &Node) -> Result<(), Fail> {
         let path = n.get_str("path");
         if let Some(x) = self.paths.get(&path) {
-            return Err(format!("cannot undo: {path} is registered again as {x}"));
+            return Err(Kind::NotBack.with(format!("{path} is registered again as {x}")));
         }
         match self.owners.get(&whose(n)) {
-            Some(x) => Err(format!("cannot undo: {x} is the {} of {} by now", n.get_str("kind"), n.get_str("owner"))),
+            Some(x) => Err(Kind::NotBack.with(format!("{x} is the {} of {} by now", n.get_str("kind"), n.get_str("owner")))),
             None => Ok(()),
         }
     }
@@ -1411,7 +1412,7 @@ fn read_first(ws: &Workspace, a: &RegisterArgs, also: &Also) -> Result<First, St
 
 /// Where the file of a registration will be. None: it will be refused.
 fn place_of(ws: &Workspace, a: &RegisterArgs, first: &First) -> Option<String> {
-    let s = ws.snapshot().ok()?;
+    let s = ws.before_write().ok()?;
     let rc = s.cfg.resources.as_ref()?;
     let kind = rc.kinds.iter().find(|k| k.name == a.kind)?;
     if kind.mode == "link" {

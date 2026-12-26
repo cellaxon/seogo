@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 const DIR: &str = ".seogo/moves";
 /// Largest file and most files that are read.
@@ -35,6 +37,10 @@ const MAX_FILES: usize = 2000;
 const DAYS: i64 = 90;
 const DONE: &str = "moves-done.json";
 const ASIDE: &str = "moved-aside";
+/// Here while the registry may still have old paths ([`follow`]); with [`LEFT`] in it when it
+/// was looked at and a person has to do something first.
+const FOLLOW: &str = "moves-registry";
+const LEFT: &str = "left";
 /// What folders of each node were called in the changes that this PC made or followed:
 /// `<type>:<id>` -> names. The ledger may have lost one, when two PCs gave different names and
 /// a person took out a line. A record that was refused gets none in here.
@@ -82,7 +88,7 @@ pub(crate) struct Record {
 
 impl Record {
     pub fn new(root: &Path, nodes: Vec<String>, rooms: Vec<String>, words: Vec<Word>, folders: Vec<Folder>) -> Record {
-        let after = all(root).into_iter().rfind(|r| r.nodes.iter().any(|n| nodes.contains(n))).map(|r| r.id);
+        let after = all(root).iter().rfind(|r| r.nodes.iter().any(|n| nodes.contains(n))).map(|r| r.id.clone());
         Record { v: 1, id: util::ulid(), at: util::now_rfc3339(), after, nodes, rooms, words, folders }
     }
 
@@ -133,6 +139,32 @@ fn folder(root: &Path) -> Option<PathBuf> {
     Some(d)
 }
 
+/// A record as it was read once, by the size and time of its file. None: it is no good one.
+struct Seen {
+    len: u64,
+    at: SystemTime,
+    record: Option<Arc<Record>>,
+}
+
+/// How old a file has to be for its time to tell the next change of it.
+const SURE: Duration = Duration::from_secs(3);
+
+/// The records of the workspace that was asked for last. Every load asks for them, and a large
+/// one takes a while to read.
+static READ: Mutex<Option<(PathBuf, HashMap<String, Seen>)>> = Mutex::new(None);
+
+/// [`read`], or what it said before of the same file.
+fn seen(file: &Path, id: &str, before: &mut HashMap<String, Seen>) -> Option<Seen> {
+    let m = file.symlink_metadata().ok()?;
+    let (len, at) = (m.len(), m.modified().ok()?);
+    if let Some(s) = before.remove(id).filter(|s| m.is_file() && s.len == len && s.at == at)
+        && SystemTime::now().duration_since(at).is_ok_and(|age| age > SURE)
+    {
+        return Some(s);
+    }
+    Some(Seen { len, at, record: read(file, id).map(Arc::new) })
+}
+
 fn read(file: &Path, id: &str) -> Option<Record> {
     file.symlink_metadata().ok().filter(|m| m.is_file() && m.len() <= MAX_FILE)?;
     let mut r: Record = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
@@ -146,12 +178,19 @@ fn read(file: &Path, id: &str) -> Option<Record> {
 }
 
 /// Every record, in the order in which they were made.
-pub(crate) fn all(root: &Path) -> Vec<Record> {
+pub(crate) fn all(root: &Path) -> Vec<Arc<Record>> {
     let entries = folder(root).and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
     let ids = entries.filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".json").filter(|i| is_id(i))?.to_string(), e.path())));
-    let mut left: Vec<Record> = ids.take(MAX_FILES).filter_map(|(id, p)| read(&p, &id)).collect();
+    let mut left: Vec<Arc<Record>> = {
+        let mut last = READ.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut before = last.take().filter(|(of, _)| of == root).map(|(_, seen)| seen).unwrap_or_default();
+        let now: HashMap<String, Seen> = ids.take(MAX_FILES).filter_map(|(id, p)| seen(&p, &id, &mut before).map(|s| (id, s))).collect();
+        let good = now.values().filter_map(|s| s.record.clone()).collect();
+        *last = Some((root.to_path_buf(), now));
+        good
+    };
     left.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
-    let mut out: Vec<Record> = Vec::new();
+    let mut out = Vec::new();
     while !left.is_empty() {
         // the first whose one before is done, or not here
         let waits = |r: &Record| r.after.as_ref().is_some_and(|a| *a != r.id && left.iter().any(|x| x.id == *a));
@@ -234,7 +273,7 @@ fn stamp(root: &Path, rel: &str) -> Option<String> {
     Some(format!("{} {}", m.len(), at.as_nanos()))
 }
 
-fn note_stays(root: &Path, all: &[Record], stays: &HashMap<usize, Stays>) -> Result<(), String> {
+fn note_stays(root: &Path, all: &[Arc<Record>], stays: &HashMap<usize, Stays>) -> Result<(), String> {
     let old = done(root);
     let mut d = old.clone();
     for (i, r) in all.iter().enumerate() {
@@ -277,8 +316,11 @@ struct Now {
     others: Vec<String>,
     /// `<type>:<id>`: name and folder.
     of: HashMap<String, (String, String)>,
-    /// `<type>:<id>`: every name and folder that the log ever gave them, and what [`learned`] has.
+    /// `<type>:<id>`: every name and folder that the log ever gave them.
     ever: HashMap<String, Vec<String>>,
+    /// What [`learned`] has. A record of another PC may have brought these, so they are only
+    /// whole names of folders: "secret" is not theirs because "0002-secret" was.
+    learned: BTreeMap<String, Vec<String>>,
 }
 
 impl Now {
@@ -293,6 +335,7 @@ impl Now {
             })
         };
         !name.is_empty() && !id.is_empty() && within(&name, &id)
+            || self.learned.get(node).is_some_and(|known| known.contains(&name))
             || self.ever.get(node).into_iter().flatten().any(|known| name == *known || name.chars().count() > 1 && within(known, &name))
     }
 
@@ -316,7 +359,7 @@ fn guarded(cfg: &Config) -> Vec<String> {
 }
 
 fn now(cfg: &Config, root: &Path) -> Now {
-    let mut now = Now { names: HashSet::new(), others: Vec::new(), of: HashMap::new(), ever: learned(root).into_iter().collect() };
+    let mut now = Now { names: HashSet::new(), others: Vec::new(), of: HashMap::new(), ever: HashMap::new(), learned: learned(root) };
     for t in &cfg.types {
         for s in &t.sources {
             let SourceDef::Events(ev) = s else { continue };
@@ -418,7 +461,7 @@ impl Line<'_> {
     }
 
     /// What happens on that way to the names in a folder.
-    fn changes(&self, all: &[Record], others: &[String], at: &str) -> Vec<Names> {
+    fn changes(&self, all: &[Arc<Record>], others: &[String], at: &str) -> Vec<Names> {
         let mut out = Vec::new();
         // names that changed while the folder kept its own
         let stay = |place: &str, after: Option<usize>, before: usize, out: &mut Vec<Names>| {
@@ -477,21 +520,27 @@ pub(crate) fn by_rule(root: &Path, cfg: &Config, words: &[Word]) -> impl Fn(usiz
 
 /// The folders of everybody, by what belongs together. `ledger` is asked only where two
 /// PCs went two ways.
-fn lines<'a>(all: &'a [Record], ledger: &dyn Fn() -> HashMap<String, (String, String)>) -> Vec<Line<'a>> {
-    let mut out: Vec<Line> = Vec::new();
+fn lines<'a>(all: &'a [Arc<Record>], ledger: &dyn Fn() -> HashMap<String, (String, String)>) -> Vec<Line<'a>> {
+    // (a line that got another folder goes to the end)
+    let mut out: Vec<Option<Line>> = Vec::new();
+    let mut of: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, r) in all.iter().enumerate() {
         for f in &r.folders {
             let Some(node) = r.nodes.get(f.who) else { continue };
             let mut line = Line { node, steps: Vec::new(), now: String::new() };
-            let (same, rest): (Vec<Line>, Vec<Line>) = out.into_iter().partition(|l| l.node == node && (l.has(&f.from) || l.has(&f.to)));
-            out = rest;
-            line.steps = same.into_iter().flat_map(|l| l.steps).collect();
+            let places = of.entry(node).or_default();
+            let (same, rest) = places.iter().partition(|p| out[**p].as_ref().is_some_and(|l| l.has(&f.from) || l.has(&f.to)));
+            *places = rest;
+            let same: Vec<usize> = same;
+            line.steps = same.into_iter().filter_map(|p| out[p].take()).flat_map(|l| l.steps).collect();
             line.steps.sort_by_key(|(i, _)| *i);
             line.steps.push((i, f));
             line.now = f.to.clone();
-            out.push(line);
+            places.push(out.len());
+            out.push(Some(line));
         }
     }
+    let mut out: Vec<Line> = out.into_iter().flatten().collect();
     if out.iter().any(Line::forked) {
         let ledger = ledger();
         for line in out.iter_mut().filter(|l| l.forked()) {
@@ -517,7 +566,7 @@ pub(crate) fn had_by_another(root: &Path, node: &str, folder: &str) -> Option<(S
         let f = r.folders.iter().find(|f| f.from != f.to && (same(&f.from) || same(&f.to)) && r.nodes[f.who] != node)?;
         Some((r.nodes[f.who].clone(), r.at.clone()))
     };
-    all(root).iter().rev().find_map(of)
+    all(root).iter().rev().find_map(|r| of(r))
 }
 
 /// Whether every PC did a record of this time long ago, or there is no other PC.
@@ -546,10 +595,14 @@ pub struct Settled {
     pub(crate) new: Vec<String>,
 }
 
+/// The first few of them.
+fn some(v: &[String]) -> String {
+    v.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if v.len() > 3 { ", ..." } else { "" }
+}
+
 impl Settled {
     /// For a person; None when there is nothing to say.
     pub fn note(&self) -> Option<String> {
-        let some = |v: &[String]| v.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if v.len() > 3 { ", ..." } else { "" };
         let mut out = Vec::new();
         if self.moved > 0 {
             let places: Vec<String> = self.places.iter().map(|(a, b)| format!("{a} -> {b}")).collect();
@@ -584,7 +637,7 @@ impl Settled {
 }
 
 /// The records that this PC did so long ago that nothing is looked for any more.
-fn long_ago(root: &Path, all: &[Record]) -> HashSet<usize> {
+fn long_ago(root: &Path, all: &[Arc<Record>]) -> HashSet<usize> {
     let done = done(root);
     let since = util::now_secs() - DAYS * 86_400;
     let at = |v: &Value| v.get("at").unwrap_or(v).as_str().map(String::from);
@@ -640,6 +693,10 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
         if !out.new.contains(n) {
             out.new.push(n.clone());
         }
+    }
+    if cfg.resources.is_some() {
+        // noted before the first file moves: whoever is stopped here has done half of it
+        util::replace_file(&txn::local_folder(root, &[], true)?.join(FOLLOW), b"")?;
     }
     let now = now(cfg, root);
     let lines = lines(&all, &|| now.of.clone());
@@ -754,6 +811,126 @@ pub fn settle_now(root: &Path, cfg: &Config, wait: std::time::Duration) -> Resul
     }
     let _writer = crate::writer::hold(root, wait)?;
     settle(root, cfg)
+}
+
+/// After [`settle`]: a registry that git does not have is this PC's own, so nobody else put the
+/// new paths into it. A file that is gone from its old place and is in the new one gets a line. The
+/// caller has the writer lock. Doing it again does no harm. Returns what a person should know:
+/// the lines that did not follow, as nothing says that the file in the new place is theirs.
+fn follow(ws: &crate::store::Workspace) -> Result<Option<String>, String> {
+    let root = &*ws.root;
+    let noted = txn::local_dir(root).join(FOLLOW);
+    if !noted.exists() {
+        return Ok(None);
+    }
+    let end = || std::fs::remove_file(&noted).map(|()| None).map_err(|e| format!("{}: {e}", util::display_path(&noted)));
+    let cfg = ws.config()?;
+    let Some(rc) = &cfg.resources else { return end() };
+    if !root.join(&rc.registry).is_file() || !tracked(root, &rc.registry)?.is_empty() {
+        return end();
+    }
+    let protected = write::protected_paths(ws, &cfg);
+    txn::recover_locked(root, &cfg.write.audit_log, &protected)?;
+    ws.recheck();
+    let s = ws.snapshot()?;
+    let (all, now) = (all(root), now(&cfg, root));
+    let lines = lines(&all, &|| now.of.clone());
+    let nodes: Vec<_> = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") != "purged").collect();
+    let known: HashSet<String> = nodes.iter().flat_map(|n| crate::parts::paths_of(n)).collect();
+    let there = |p: &str| txn::safe_path(root, p).is_ok_and(|p| p.is_file());
+    let news = |path: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        for l in &lines {
+            for place in l.old().into_iter().chain([l.now.clone()]) {
+                let Some(rel) = path.strip_prefix(&place).and_then(|p| p.strip_prefix('/')) else { continue };
+                if now.refuses(l.node, &place, &l.now) {
+                    continue;
+                }
+                let mut go = |changes: &[Names]| out.push(format!("{}/{}", l.now, changes.iter().fold(rel.to_string(), |rel, c| c.go(&rel))));
+                if place != l.now {
+                    go(&l.changes(&all, &now.others, &place));
+                    continue;
+                }
+                // the folder kept its name; the line may have the name from before any of the changes
+                let here = l.steps.iter().filter(|(_, s)| s.from == s.to && s.to == l.now);
+                let changes: Vec<Names> = here.map(|(i, s)| Names::of(&all[*i], s, &now.others, true)).collect();
+                (0..changes.len()).for_each(|first| go(&changes[first..]));
+            }
+        }
+        out.retain(|new| new != path && there(new));
+        out
+    };
+    // What the line knows of its file decides, and not what lies in the new place: that may be
+    // somebody else's, for whom the file was put aside. A folder [`ASIDE`] may be from another
+    // time, so it is only asked where the line has no hash
+    let aside: Vec<PathBuf> = std::fs::read_dir(txn::local_dir(root).join(ASIDE)).into_iter().flatten().flatten().map(|d| d.path()).collect();
+    let is_it = |hashes: &[String], path: &str, new: &str| match hashes {
+        [] => !aside.iter().any(|d| d.join(path).exists()),
+        some => txn::safe_path(root, new).and_then(|p| txn::sha256_file(&p, u64::MAX)).is_ok_and(|(h, _)| some.contains(&h)),
+    };
+    let (mut events, mut left) = (Vec::new(), Vec::new());
+    for n in nodes {
+        let mut to: HashMap<String, String> = HashMap::new();
+        for (k, e) in crate::parts::entries_of(n).into_iter().enumerate().filter(|(_, e)| !there(&e.path)) {
+            // (a photo that was changed and looked at since)
+            let looked = crate::pictures::checked(n).filter(|_| k == 0).and_then(|c| c.get("sha256")).map(util::value_str);
+            let hashes: Vec<String> = [e.sha256].into_iter().chain(looked).filter(|h| !h.is_empty()).collect();
+            let news = news(&e.path);
+            match news.iter().find(|new| !known.contains(*new) && is_it(&hashes, &e.path, new)) {
+                Some(new) => drop(to.insert(e.path, new.clone())),
+                None if !news.is_empty() && n.get_str("status") != "archived" => left.push(format!("{} ({})", n.id, e.path)),
+                None => {}
+            }
+        }
+        let mut line = Map::new();
+        if let Some(to) = to.get(&n.get_str("path")) {
+            line.insert("path".into(), json!(to));
+        }
+        if let Some(parts) = crate::parts::moved(n, |path| to.get(path).cloned()) {
+            line.insert(crate::parts::PARTS.into(), parts);
+        }
+        if !line.is_empty() {
+            let (date, at) = crate::resources::after(&s, [&n.id]);
+            let mut e = json!({"date": date, "recorded": at, "op": "update", "id": n.id}).as_object().cloned().unwrap_or_default();
+            e.extend(line);
+            events.push(write::event_line(&e));
+        }
+    }
+    if !events.is_empty() {
+        let mut plan = txn::Plan::default();
+        write::add_timed_events(ws, &mut plan, &rc.registry, &events, "")?;
+        let ctx = txn::Context {
+            root,
+            audit_log: &cfg.write.audit_log,
+            actor: "seogo",
+            room: "",
+            tool: "node_rename",
+            targets: vec![rc.registry.clone()],
+            protected: &protected,
+        };
+        plan.apply_locked(&ctx, || Ok(()))?;
+        ws.invalidate();
+    }
+    if left.is_empty() {
+        return end();
+    }
+    util::replace_file(&noted, LEFT.as_bytes())?;
+    Ok(Some(format!(
+        "the registry still has the old path of {} file(s), as the file in the new place is another one, was changed since, or has a line of its own: {}. Look at both with the user. When the right file is in the new place, the next sync writes its path; the one that was there before may be in .seogo/local/{ASIDE}",
+        left.len(),
+        some(&left)
+    )))
+}
+
+/// What a person should know after [`settle`], with the registry done ([`follow`]). The caller has
+/// the writer lock. An error of the one does not take the words of the other away.
+pub(crate) fn followed(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
+    both(said(ws, s), follow(ws).unwrap_or_else(Some))
+}
+
+fn both(a: Option<String>, b: Option<String>) -> Option<String> {
+    let all: Vec<String> = a.into_iter().chain(b).collect();
+    (!all.is_empty()).then(|| all.join("; "))
 }
 
 /// The files under `dir` that git has: they are git's to move.
@@ -871,7 +1048,7 @@ pub(crate) fn settle_mirror(root: &Path, cfg: &Config, mirror: &Path) -> usize {
 
 /// What a person should know after [`settle`]: also of the memories that did not come
 /// with git.
-pub(crate) fn said(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
+fn said(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
     let memories = crate::rename::memories_left(ws, &s.new).unwrap_or(0);
     let who: Vec<&str> = s.new.iter().filter_map(|n| Some(n.split_once(':')?.1)).collect();
     let more = (memories > 0).then(|| {
@@ -904,7 +1081,46 @@ pub fn tidy(ws: &crate::store::Workspace, wait: std::time::Duration) -> Option<S
         if s.moved > 0 {
             ws.recheck();
         }
-        Ok(said(ws, &s))
+        // (what waits for a person is looked at again by a sync, not by every command)
+        let noted = std::fs::read(txn::local_dir(&ws.root).join(FOLLOW)).is_ok_and(|t| t != LEFT.as_bytes() || !wait.is_zero());
+        if !noted || crate::swap::pending(&ws.root) {
+            return Ok(said(ws, &s));
+        }
+        Ok(match crate::writer::hold(&ws.root, wait) {
+            Ok(_writer) => followed(ws, &s),
+            Err(e) => both(said(ws, &s), Some(e.to_string())),
+        })
     };
     after().unwrap_or_else(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_is_read_once_until_its_file_changes() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let write = |root: &Path, node: &str, age: u64| {
+            let r = Record { v: 1, id: id.into(), at: "2026-01-01T00:00:00Z".into(), nodes: vec![node.into()], ..Record::default() };
+            std::fs::create_dir_all(root.join(DIR)).unwrap();
+            let file = root.join(DIR).join(format!("{id}.json"));
+            std::fs::write(&file, r.text().unwrap()).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+        };
+        let nodes = |root: &Path| all(root).iter().flat_map(|r| r.nodes.clone()).collect::<Vec<_>>();
+        write(a.path(), "cast:0001", 100);
+        write(b.path(), "cast:0002", 100);
+        // (other tests of this process may ask for another workspace in between)
+        assert!((0..50).any(|_| Arc::ptr_eq(&all(a.path())[0], &all(a.path())[0])));
+        assert_eq!(nodes(b.path()), ["cast:0002"]);
+        write(a.path(), "cast:0003", 50);
+        assert_eq!(nodes(a.path()), ["cast:0003"]);
+        // a file of just now may change again without another time
+        write(a.path(), "cast:0004", 0);
+        assert!(!Arc::ptr_eq(&all(a.path())[0], &all(a.path())[0]));
+        std::fs::remove_dir_all(a.path().join(DIR)).unwrap();
+        assert!(all(a.path()).is_empty());
+    }
 }

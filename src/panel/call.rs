@@ -6,6 +6,7 @@
 
 use super::{Room, VERSION, rooms, say, working};
 use crate::connect::{self, Adapter, Chat, Connection, Host};
+use crate::fail::{Fail, Kind};
 use crate::graph::{self, Graph, Node};
 use crate::speaker;
 use crate::store::Workspace;
@@ -59,11 +60,11 @@ impl Chats {
         let silent = |_| NoChats::Silent(adapter.title.clone());
         let all = connect::chats(host, &adapter, &c).map_err(silent)?;
         let s = ws.snapshot().map_err(silent)?;
-        let room = |x: &Chat| if x.main { c.home_room.clone() } else { connect::room_of(&s.cfg, &s.graph, &x.title) };
+        let room = |x: &Chat| if x.main { c.home_room.clone() } else { x.room(&s.cfg, &s.graph) };
         // a chat that belongs to no room is none that could be meant; without rooms there is only the main one
         let (mut open, mut unclear) = (Vec::new(), Vec::new());
         for x in all.iter().filter(|x| x.main || room(x).is_some()) {
-            let before = if x.main { Vec::new() } else { connect::rooms_before(&s.cfg, &s.graph, &x.title) };
+            let before = if x.main { Vec::new() } else { connect::rooms_before(&s.cfg, &s.graph, x.called(&s.cfg, &s.graph)) };
             match before.is_empty() {
                 true => open.push((room(x), x.id.clone())),
                 false => unclear.push((x.title.clone(), room(x).into_iter().chain(before).collect())),
@@ -162,15 +163,15 @@ fn language(ws: &Workspace, asked: Option<&str>) -> Result<String, String> {
 }
 
 /// Whether an answer of the client says that it did nothing.
-fn refused(said: &str) -> bool {
+pub(super) fn refused(said: &str) -> bool {
     let v: Value = said.find('{').and_then(|at| serde_json::Deserializer::from_str(&said[at..]).into_iter().next()?.ok()).unwrap_or_default();
     v["ok"] == false
 }
 
 /// The same of a command that failed: only when it is certain that nothing arrived.
-fn nothing_arrived(e: &str) -> bool {
-    let bare: String = e.chars().filter(|c| !c.is_whitespace()).collect();
-    bare.contains("\"effectsApplied\":false") || e.contains(connect::NOT_INSTALLED)
+fn nothing_arrived(e: &Fail) -> bool {
+    let bare: String = e.text.chars().filter(|c| !c.is_whitespace()).collect();
+    bare.contains("\"effectsApplied\":false") || e.is(Kind::NotInstalled)
 }
 
 /// `seogo panel call`: call these people in a room, and bring its chat to the front.
@@ -241,6 +242,11 @@ pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Optio
     };
     called.again();
     v["sent"] = json!(message);
+    // the panel may have been open since before the server ended
+    if matches!(crate::server::running(ws), crate::server::Running::No) {
+        v["text"] = json!(format!("{} {}", util::value_str(&v["text"]), super::no_server(ws, &lang)));
+        v["server"] = json!(false);
+    }
     Ok(v)
 }
 
@@ -297,7 +303,8 @@ fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) 
     let own: Vec<String> = who.iter().map(|i| own_call_name(cfg, &g.nodes[*i]).unwrap_or_else(|| name(i))).collect();
     let whole: Vec<String> = who.iter().map(name).collect();
     let long: Vec<String> = who.iter().map(label).collect();
-    for names in [&own, &whole, &long].into_iter().filter(|names| names.iter().all(|n| may_be_sent(n))) {
+    // the name that the panel shows first; a shorter one only where that calls somebody else too
+    for names in [&whole, &own, &long].into_iter().filter(|names| names.iter().all(|n| may_be_sent(n))) {
         let text = called(names);
         if exact(&text) {
             return Some(text);
@@ -330,7 +337,7 @@ fn names_in_ledger(cfg: &Config, n: &Node) -> Vec<String> {
 
 /// The whole name as it is written down, without what else the label has. Nothing is taken off
 /// it: whether the first syllable is a surname only the ledger could say.
-fn written_name(cfg: &Config, n: &Node) -> Option<String> {
+pub(super) fn written_name(cfg: &Config, n: &Node) -> Option<String> {
     let label = util::nfc(&n.label).into_owned();
     let found = names_in_ledger(cfg, n).into_iter().find(|a| *a != label && label.contains(a.as_str()));
     found.or_else(|| {

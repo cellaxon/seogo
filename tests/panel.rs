@@ -6,6 +6,7 @@ mod drawn;
 #[path = "common/running.rs"]
 mod running;
 use seogo::connect::{self, Ask, Host};
+use seogo::fail::{Fail, Kind};
 use seogo::panel::{self, Want, call, install};
 use seogo::setup::{Go, doctor_connected, setup_connected};
 use seogo::store::Workspace;
@@ -44,19 +45,35 @@ struct Client {
     /// The state of the panel, once it was loaded.
     panel: RefCell<Option<(String, &'static str)>>,
     ran: RefCell<Vec<String>>,
+    /// The links that were opened.
+    links: RefCell<Vec<String>>,
     /// Sending takes so many seconds, then it says this ("": it worked; "ended": seogo is ended).
     slow: RefCell<Option<(u64, &'static str)>>,
 }
 
+/// A command of the client that failed like this.
+fn failed(says: &str) -> Fail {
+    match says {
+        s if s.contains("stopped after") => Kind::Stopped.with(s),
+        s if s.contains("not installed") => Kind::NotInstalled.with(s),
+        s => s.into(),
+    }
+}
+
 impl Client {
-    fn answer(&self, argv: &[String]) -> Result<String, String> {
+    fn answer(&self, argv: &[String]) -> Result<String, Fail> {
         let has = |k: &str| argv.iter().any(|a| a == k);
         let after = |k: &str| argv.iter().skip_while(|a| *a != k).nth(1).cloned().unwrap_or_default();
         self.ran.borrow_mut().push(argv[1..].join(" "));
         if let Some((_, says)) = self.broken.borrow().filter(|(word, _)| has(word)) {
-            return if says.starts_with('{') { Ok(says.into()) } else { Err(says.into()) };
+            return if says.starts_with('{') { Ok(says.into()) } else { Err(failed(says)) };
         }
         let list = |k: &str, v: Vec<Value>| Ok(json!({"ok": true, "result": {k: v}}).to_string());
+        // what opens a link is another program on each system
+        if let Some(link) = argv.last().filter(|a| a.contains("://plugins/") || a.contains("://bot/")) {
+            self.links.borrow_mut().push(link.clone());
+            return if self.broken.borrow().is_some_and(|(word, _)| word == "link") { Err(failed("exited 1: nothing opens this")) } else { Ok(String::new()) };
+        }
         match argv[1].as_str() {
             "agent" => {
                 self.sent.borrow_mut().push((after("--id"), after("--text")));
@@ -73,7 +90,7 @@ impl Client {
                 let dir = after("load");
                 let v: Value = serde_json::from_str(&std::fs::read_to_string(PathBuf::from(&dir).join(first_file())).unwrap()).unwrap();
                 *self.panel.borrow_mut() = Some((format!("local.{}", v["id"].as_str().unwrap()), "pending"));
-                return Err(format!("{} exited 3: {{\"error\": {{\"code\": \"approval_required\", \"approve\": \"{PRINT}\"}}}}", argv[0]));
+                return Err(format!("{} exited 3: {{\"error\": {{\"code\": \"approval_required\", \"approve\": \"{PRINT}\"}}}}", argv[0]).into());
             }
             "plugin" if has("unload") => *self.panel.borrow_mut() = None,
             "plugin" => {
@@ -110,7 +127,11 @@ impl Fx {
         let token = dir.path().join("token").to_string_lossy().replace('\\', "/");
         std::fs::write(root.join("seogo.toml"), config.replace("@TOKEN@", &token)).unwrap();
         std::fs::write(root.join(".seogo/setup.toml"), "schema_version = 1\n").unwrap();
-        let ws = Workspace::open(&root, None).unwrap();
+        Fx::connected(dir, Workspace::open(&root, None).unwrap(), home_room)
+    }
+
+    /// A folder with a bot, whose main chat is this room.
+    fn connected(dir: tempfile::TempDir, ws: Workspace, home_room: Option<&str>) -> Fx {
         let fx = Fx { dir, ws, client: Client::default() };
         let soul = fx.home().join(format!(".{}/bots/helper/SOUL.md", client_name()));
         std::fs::create_dir_all(soul.parent().unwrap()).unwrap();
@@ -190,11 +211,7 @@ fn the_list_has_who_works_now_and_no_text_or_path() {
     assert_eq!((v["v"].as_u64(), v["title"].as_str(), v["home"].as_str()), (Some(1), Some("\u{AD6C}\u{C131}\u{C6D0}"), Some("01")));
     assert_eq!(v["people"].as_array().unwrap().len(), 7);
     let sora = &v["people"][1];
-    assert_eq!(
-        (&sora["id"], &sora["line"], &sora["group"], &sora["face"]),
-        (&json!("0002"), &json!("\u{C548}\u{B0B4}"), &json!("\u{D648}"), &json!(true)),
-        "{sora}"
-    );
+    assert_eq!((&sora["id"], &sora["line"], &sora["group"], &sora["face"]), (&json!("0002"), &json!(""), &json!("\u{D648}"), &json!(true)), "{sora}");
     assert_eq!(v["people"][2]["face"], false);
     // grouped by the first room, by number
     assert_eq!((&v["people"][4]["group"], &v["people"][5]["group"]), (&json!("\u{ACF5}\u{BC29}"), &json!("")));
@@ -210,6 +227,12 @@ fn the_list_has_who_works_now_and_no_text_or_path() {
         assert!(!t.as_str().unwrap().contains("panel."), "{k}");
     }
     assert_eq!(v["notes"].as_array().unwrap().len(), 1, "no server: {v}");
+    // with the command that starts it: this folder does not do that by itself. A click says it too
+    assert!(v["notes"][0].as_str().unwrap().contains("`seogo serve --http`"), "{v}");
+    let sent = fx.call("01", "0003");
+    assert!(sent["state"] == "sent" && sent["server"] == false && sent["text"].as_str().unwrap().contains("`seogo serve --http`"), "{sent}");
+    std::fs::write(fx.ws.root.join(".seogo/setup.toml"), "schema_version = 1\n[server]\nautostart = true\n").unwrap();
+    assert!(fx.show()["notes"][0].as_str().unwrap().contains("`seogo setup --apply`"));
     // a field with names of its own
     let want = Want { group: Some("team".into()), picture: None };
     let v = panel::people(&fx.ws, &want).unwrap();
@@ -277,6 +300,26 @@ fn a_click_sends_words_that_call_exactly_that_person() {
     assert_eq!(v["sent"], "\u{C11C}\u{B791}\u{C774}\u{B2D8}, \u{BCA4}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.");
 }
 
+/// Somebody without a picture has the first letter of the name, and what the label says is not said again.
+#[test]
+fn the_letter_is_that_of_the_name() {
+    let ben = "role = \"\u{BAA9}\u{C218}\", name = \"\u{BCA4}\"";
+    let of = |config: &str| {
+        let v = Fx::with(config, Some("01")).show();
+        (v["people"][2]["letter"].as_str().unwrap().to_string(), v["people"][2]["line"].as_str().unwrap().to_string())
+    };
+    let own = |name: &str| of(&CONFIG.replace(ben, &format!("role = \"designer\", name = \"{name}\"")));
+    assert_eq!(of(CONFIG), ("\u{BCA4}".into(), "".into()));
+    assert_eq!(own("Ben Ito"), ("B".into(), "".into()));
+    assert_eq!(own("\u{1F3A8} ada"), ("A".into(), "".into()));
+    assert_eq!(own("\u{1F3A8}"), ("".into(), "".into()));
+    // a label without the role has it below, and one that only begins like it too
+    let bare = |label: &str| of(&CONFIG.replace("{emoji} [{role}] {name}", label));
+    assert_eq!(bare("{name}"), ("\u{BCA4}".into(), "\u{BAA9}\u{C218}".into()));
+    assert_eq!(bare("{name} ({role})"), ("\u{BCA4}".into(), "".into()));
+    assert_eq!(bare("[{role} {id}] {name}"), ("\u{BCA4}".into(), "\u{BAA9}\u{C218}".into()));
+}
+
 /// A name keeps its first syllable, which may be a surname or only look like one.
 #[test]
 fn nobody_loses_a_part_of_the_name() {
@@ -289,10 +332,15 @@ fn nobody_loses_a_part_of_the_name() {
     let haram = "\u{C724}\u{D558}\u{B78C}";
     let fx = Fx::with(&CONFIG.replace(ben, &format!("name = \"{haram}\"")), Some("01"));
     assert_eq!(fx.call("01", "0003")["sent"], format!("{haram}{end}"));
-    // the ledger has what they are called too
+    // the ledger has a shorter name too: what is sent is the name that the panel shows
     let known = CONFIG.replacen("aliases = [\"name\"]", "aliases = [\"name\", \"called\"]", 1);
     let fx = Fx::with(&known.replace(ben, &format!("name = \"{haram}\", called = \"\u{D558}\u{B78C}\"")), Some("01"));
-    assert_eq!(fx.call("01", "0003")["sent"], format!("\u{D558}\u{B78C}{end}"));
+    assert_eq!(fx.call("01", "0003")["sent"], format!("{haram}{end}"));
+    // of two with one whole name the shorter one says who is meant
+    let two = known.replace(ben, "name = \"Ben Ito\", called = \"Ito\"");
+    let two = two.replace("role = \"\u{C548}\u{B0B4}\", name = \"\u{C18C}\u{B77C}\"", "role = \"\u{C548}\u{B0B4}\", name = \"Ben Ito\"");
+    let fx = Fx::with(&two, Some("01"));
+    assert_eq!(fx.call("01", "0003")["sent"], format!("Ito{end}"));
 }
 
 #[test]
@@ -353,6 +401,9 @@ fn whoever_is_called_by_number_is_the_one_who_answers() {
     let fx = Fx::with(&CONFIG.replace("name = \"\u{BCA4}\"", "name = \"Yahoo!\""), Some("01"));
     let v = fx.at(|h| call::call(&fx.ws, h, "01", &["0001".into(), "0003".into()], None)).unwrap();
     assert_eq!(heard(&fx, "01", v["sent"].as_str().unwrap()), ["0001", "0003"], "{v}");
+    // the same number twice is one person
+    let twice = "0003\u{BC88}\u{B2D8}, 0003\u{BC88}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.";
+    assert_eq!(heard(&fx, "01", twice), ["0003"]);
 }
 
 /// A name comes from the workspace and the message is read as the words of the user.
@@ -404,6 +455,19 @@ fn nothing_is_sent_where_it_is_not_certain_whom_and_where() {
         assert!(!v["text"].as_str().unwrap().contains("panel."), "{v}");
         assert_eq!((fx.client.sent.borrow().len(), fx.client.opened.borrow().len()), (0, 0), "{v}");
     };
+    // a chat that another bot opened has the name of that bot before the title: it is the room's
+    fx.chats(&[("Home", true, false), ("helper: \u{C628}\u{C2E4}", false, false)]);
+    let v = fx.open("03");
+    assert!(v["state"] == "opened" && *fx.client.opened.borrow() == ["c1"], "{v}");
+    fx.client.opened.borrow_mut().clear();
+    // but not when the whole title is the name of two rooms: then nobody knows
+    let two = CONFIG.replace("\"\u{ACF5}\u{BC29}\"", "\"helper: \u{C628}\u{C2E4}\"").replace("\"\u{BD80}\u{B450}\"", "\"helper: \u{C628}\u{C2E4}\"");
+    assert_eq!(two.matches("\"helper: ").count(), 2);
+    let other = Fx::with(&two, Some("01"));
+    other.chats(&[("Home", true, false), ("helper: \u{C628}\u{C2E4}", false, false)]);
+    let v = other.open("03");
+    assert!(v["state"] == "no_chat" && other.client.opened.borrow().is_empty(), "{v}");
+    fx.chats(&[("Home", true, false)]);
     // no chat, one that is closed, one that is only nearly called so
     nothing(&fx.call("03", "0002"), "no_chat");
     fx.chats(&[("Home", true, false), ("\u{C628}\u{C2E4}", false, true), ("\u{C628}\u{C2E4} \u{C774}\u{C57C}\u{AE30}", false, false)]);
@@ -678,7 +742,11 @@ fn setup_makes_the_panel_and_a_person_turns_it_on() {
         v["items"].as_array().unwrap().iter().find(|i| i["check"] == "panel").cloned().unwrap()
     };
     let i = item();
-    assert!(i["status"] == "warning" && i["detail"].as_str().unwrap().contains("Settings"), "{i}");
+    assert!(i["status"] == "warn" && i["detail"].as_str().unwrap().contains("Settings"), "{i}");
+    // the plain words have it too
+    let v = fx.at(|h| doctor_connected(&fx.ws, h));
+    let text = seogo::mend::text(&v, &json!({}), Some("en"));
+    assert!(text.contains("The panel of people beside the chats") && v["warnings"].as_u64() > Some(0), "{text}");
     // the person turned it on: nothing is left
     let state = |s: &'static str| fx.client.panel.borrow_mut().as_mut().unwrap().1 = s;
     state("running");
@@ -690,7 +758,7 @@ fn setup_makes_the_panel_and_a_person_turns_it_on() {
     state("disabled");
     assert_eq!(item()["status"], "ok");
     state("errored");
-    assert_eq!(item()["status"], "warning");
+    assert_eq!(item()["status"], "warn");
 
     // another name: only the files with the name in them
     let v = fx.setup(Go::Plan, &named("\u{C870}\u{C9C1}\u{B3C4}")).unwrap();
@@ -811,6 +879,175 @@ fn the_panel_goes_with_the_connection_and_each_folder_has_its_own() {
     assert!(install::record(&a.ws.root).unwrap().unwrap().none);
     // without a connection there is no chat to call anybody in
     assert!(a.setup(Go::Plan, &named("People")).unwrap_err().contains("--connect"));
+}
+
+/// A person turns the panel on: seogo opens the page for that, and once it is on the panel.
+#[test]
+fn the_page_where_a_person_turns_the_panel_on_is_opened_after_a_yes() {
+    let fx = Fx::new();
+    let settings = || fx.at(|h| install::settings(&fx.ws, h, Some("en"))).unwrap();
+    let end = |line: &str| {
+        let mut asked = 0;
+        let mut ask = |_: &str| {
+            asked += 1;
+            Ok(line.to_string())
+        };
+        (fx.at(|h| install::after_setup(&fx.ws, h, &mut ask)).unwrap(), asked)
+    };
+    let links = || fx.client.links.borrow().len();
+    // nothing to open before there is a panel
+    assert_eq!((settings()["state"].as_str(), end("\n"), links()), (Some("no_panel"), (None, 0), 0));
+    let done = fx.setup(Go::Apply, &named("People")).unwrap();
+    assert!(done.to_string().contains("`seogo panel settings`") && links() == 0, "{done}");
+    // a no, and the end of the input, open nothing
+    for no in ["n\n", "no\n", ""] {
+        assert_eq!((end(no), links()), ((None, 1), 0), "{no:?}");
+    }
+    for (n, yes) in ["\n", "y\n", "\u{C608}\n"].iter().enumerate() {
+        let (said, asked) = end(yes);
+        assert!(asked == 1 && links() == n + 1 && said.unwrap().contains("People"), "{yes:?}");
+    }
+    let v = settings();
+    assert_eq!(v["state"], "settings", "{v}");
+    assert!(fx.client.links.borrow().iter().all(|l| l.ends_with(&format!("://plugins/local.{}", install::id(&fx.ws.root)))), "{:?}", fx.client.links);
+    // nothing on this PC opens such a link: the way by hand is said
+    *fx.client.broken.borrow_mut() = Some(("link", ""));
+    let v = settings();
+    assert!(v["state"] == "not_opened" && v["text"].as_str().unwrap().contains("Settings, then Plugins"), "{v}");
+    *fx.client.broken.borrow_mut() = None;
+    // turned off by the person: only who asks for the page gets it
+    let state = |s: &'static str| fx.client.panel.borrow_mut().as_mut().unwrap().1 = s;
+    state("disabled");
+    assert_eq!((end("\n"), settings()["state"].as_str()), ((None, 0), Some("settings")));
+    // turned on: the panel is shown, without a question and without the page
+    state("idle");
+    let before = links();
+    fx.client.ran.borrow_mut().clear();
+    let (said, asked) = end("n\n");
+    assert!(asked == 0 && said.is_some() && settings()["state"] == "shown" && links() == before);
+    let show = format!("plugin open local.{}", install::id(&fx.ws.root));
+    assert_eq!(fx.client.ran.borrow().iter().filter(|r| r.starts_with(&show)).count(), 2);
+    *fx.client.broken.borrow_mut() = Some(("open", "{\"ok\": false}"));
+    assert_eq!(settings()["state"], "not_shown");
+}
+
+/// A folder whose first person has a picture, with a bot that has this one.
+fn with_a_portrait(avatar: &str) -> (Fx, PathBuf) {
+    common::isolate_state();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("my team");
+    std::fs::create_dir_all(&root).unwrap();
+    let some = |s: &str| Some(s.to_string());
+    let o = seogo::server::InitOptions {
+        preset: some("personas"),
+        starter: some("yes"),
+        lang: some("en"),
+        access: some("full"),
+        personal: some("ask"),
+        ..Default::default()
+    };
+    seogo::server::init_options(&root, &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+    let ws = Workspace::open(&root, None).unwrap();
+    let v = panel::people(&ws, &Want::default()).unwrap();
+    let room = v["rooms"][0]["id"].as_str().unwrap_or_else(|| panic!("{v}"));
+    let fx = Fx::connected(dir, ws, Some(room));
+    let bot = fx.home().join(format!(".{}/bots/helper/bot.json", client_name()));
+    std::fs::write(&bot, json!({"id": "made-up_1", "name": "helper", "avatar": avatar}).to_string()).unwrap();
+    (fx, bot)
+}
+
+#[test]
+fn a_bot_with_a_drawing_can_get_the_portrait_of_the_first_person() {
+    use seogo::connect::picture;
+    let (fx, bot) = with_a_portrait("mascot:Made-up");
+    let before = std::fs::read(&bot).unwrap();
+    let end = |line: &str| {
+        let mut asked = 0;
+        let mut ask = |_: &str| {
+            asked += 1;
+            Ok(line.to_string())
+        };
+        (fx.at(|h| picture::after_setup(&fx.ws, h, &mut ask)).unwrap(), asked)
+    };
+    let command = |person: bool| fx.at(|h| picture::command(&fx.ws, h, Some("en"), person)).unwrap();
+    let links = || std::mem::take(&mut *fx.client.links.borrow_mut());
+    let one = |l: Vec<String>| assert!(l.len() == 1 && l[0].ends_with("://bot/made-up_1"), "{l:?}");
+    // the path is a line of its own, to be copied as it is
+    let path = |text: &Value| {
+        let line = text.as_str().unwrap().lines().last().unwrap().to_string();
+        assert!(line.ends_with(".webp") && line.contains("my team") && PathBuf::from(&line).is_file(), "{line}");
+        assert!(!cfg!(windows) || !line.contains('/'), "{line}");
+        line
+    };
+    // the end of the input is no answer
+    assert_eq!((end(""), links().len()), ((vec![], 1), 0));
+    let (said, asked) = end("\n");
+    assert!(asked == 1 && said.len() == 1, "{said:?}");
+    path(&json!(said[0]));
+    one(links());
+    // an agent, or a script: only what to do
+    let v = command(false);
+    assert!(v["state"] == "by_hand" && v["picture"] == path(&v["text"]) && links().is_empty(), "{v}");
+    let ask = Ask { connect: Some(format!("{}=helper", client_name())), ..Ask::default() };
+    let hint = |v: &Value| v["actions"].as_array().unwrap().iter().any(|a| a["picture"].is_string() && a["picture"] == path(&a["detail"]));
+    let plan = fx.setup(Go::Plan, &ask).unwrap();
+    assert!(hint(&plan) && links().is_empty(), "{plan:#}");
+    assert!(!hint(&fx.setup(Go::Plan, &Ask::default()).unwrap()));
+    // a person who is asked about it afterwards does not read it in the plan too
+    assert!(!hint(&fx.setup(Go::Plan, &Ask { picture_later: true, ..ask.clone() }).unwrap()));
+    // a person who asks for it
+    assert_eq!(command(true)["state"], "opened");
+    one(links());
+    *fx.client.broken.borrow_mut() = Some(("link", ""));
+    let v = command(true);
+    assert_eq!(v["state"], "not_opened");
+    path(&v["text"]);
+    *fx.client.broken.borrow_mut() = None;
+    links();
+    // a no is not asked about again, and only the person takes it back
+    assert_eq!((end("n\n"), end("\n"), links().len()), ((vec![], 1), (vec![], 0), 0));
+    assert!(!hint(&fx.setup(Go::Plan, &ask).unwrap()));
+    assert_eq!(command(true)["state"], "opened");
+    assert_eq!(std::fs::read(&bot).unwrap(), before);
+    assert_eq!(std::fs::read_dir(bot.parent().unwrap()).unwrap().count(), 2);
+}
+
+#[test]
+fn nobody_is_asked_about_a_picture_that_is_there_or_cannot_be_given() {
+    use seogo::connect::picture;
+    let quiet = |fx: &Fx, why: &str| {
+        let said = fx.at(|h| picture::after_setup(&fx.ws, h, &mut |q| panic!("{why}: {q}"))).unwrap();
+        assert!(said.is_empty() && fx.client.links.borrow().is_empty(), "{why}");
+    };
+    let state = |fx: &Fx| fx.at(|h| picture::command(&fx.ws, h, None, true)).unwrap()["state"].clone();
+    let (fx, bot) = with_a_portrait("upload:2");
+    quiet(&fx, "a picture of their own");
+    for (text, why) in [("{", "half a file"), ("{\"id\": \"x\"}", "no field"), ("{\"id\": \"x\", \"avatar\": 3}", "another kind")] {
+        std::fs::write(&bot, text).unwrap();
+        quiet(&fx, why);
+        assert_eq!(state(&fx), "unreadable", "{why}");
+    }
+    // the client could have put anything there
+    for id in ["x&calc", "../../plugins/x", "a.b", ""] {
+        std::fs::write(&bot, json!({"id": id, "avatar": "mascot:X"}).to_string()).unwrap();
+        quiet(&fx, id);
+        // what a person can do by hand is said all the same
+        let v = fx.at(|h| picture::command(&fx.ws, h, Some("en"), true)).unwrap();
+        assert!(v["state"] == "unreadable" && v["text"].as_str().unwrap().contains(".webp"), "{id:?}: {v}");
+        assert!(fx.client.links.borrow().is_empty(), "{id:?}");
+    }
+    std::fs::remove_file(&bot).unwrap();
+    quiet(&fx, "no bot");
+    assert_eq!(state(&fx), "no_bot");
+    // no picture in the ledger
+    let fx = Fx::new();
+    let bot = fx.home().join(format!(".{}/bots/helper/bot.json", client_name()));
+    std::fs::write(&bot, "{\"id\": \"x\", \"avatar\": \"mascot:X\"}").unwrap();
+    quiet(&fx, "nobody has a picture");
+    assert_eq!(state(&fx), "no_picture");
+    std::fs::remove_file(connect::record_path(&fx.ws.root)).unwrap();
+    quiet(&fx, "no connection");
+    assert_eq!(state(&fx), "no_bot");
 }
 
 #[test]
