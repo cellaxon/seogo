@@ -321,6 +321,7 @@ pub(crate) struct Rewritten {
 }
 
 const SHORT: &str = "a short name may be somebody else or an ordinary word";
+const WORD: &str = "the name is one word, which may be an ordinary word too";
 const SHARED: &str = "somebody else has this name too";
 const TAIL: &str = "the word goes on after the name";
 const CODE: &str = "it is in code or in a quote";
@@ -472,7 +473,7 @@ impl Words {
             } else if in_bracket || own || w.kind == Kind::Full && (!may_be_a_word(&w.old) || in_a_path(&text, at, end)) {
                 None
             } else {
-                Some(SHORT)
+                Some(if w.kind == Kind::Full { WORD } else { SHORT })
             };
             let new_tail = tail.filter(|_| known).unwrap_or_else(|| run.clone());
             let marked: String = text[end..end + marks].iter().collect();
@@ -742,6 +743,10 @@ mod tests {
             ("\u{C724}\u{D558}\u{B78C}\u{B3D9}\u{C5D0} \u{C0B0}\u{B2E4}".into(), 1)
         );
         assert_eq!(sure(&w, "Yun  Haram's book, YunHaram"), ("Yun Gaon's book, YunHaram".into(), 0));
+        // a whole name of one word is no short one
+        let home = Words::new(&[word(0, Kind::Full, "Home", "Lounge")], []);
+        assert_eq!(home.rewrite("Home is where I work.", Place::default(), |_| false).ask[0].why, WORD);
+        assert_eq!(w.rewrite("\u{D558}\u{B78C}\u{C774} \u{BA3C}\u{C800}", Place::default(), |_| false).ask[0].why, SHORT);
         // what took the place is in no other line
         assert_eq!(sure(&w, "a\r\n\u{C724}\u{D558}\u{B78C}\r\n"), ("a\r\n\u{C724}\u{AC00}\u{C628}\r\n".into(), 0));
     }
