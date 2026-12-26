@@ -8,6 +8,9 @@ Thanks for helping. A few rules keep this public repository safe and the code si
    staged files.
 2. Run `python scripts/leakcheck.py` (whole tree) and `cargo test`. On Windows,
    `./scripts/test-linux.ps1` runs `cargo test` in a Linux container (wslc or docker).
+   After a change in `adapters/orca/panel`, run `orca plugin test` there. It needs a `target.json`
+   beside `orca-plugin.json`, with a program that is not there:
+   `{"seogo": "no-such-program", "workspace": "."}`. Do not commit it.
 3. Never add real data. Tests use the fake fixtures in `tests/fixtures/`. If you test against a
    real workspace, use the opt-in comparison test (see README) and keep its config outside
    this repository.
