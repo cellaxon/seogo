@@ -462,9 +462,22 @@ impl Workspace {
             // the first load, or the command line: nothing to plan on without it
             _ => self.refresh()?.0?,
         };
-        let cfg = self.config()?;
-        let base = if Arc::ptr_eq(&cfg, &loaded.cfg) { loaded.clone() } else { self.view(&loaded, &cfg, Changes::new(), &[]).map_err(super::unreadable)? };
+        let base = self.with_settings(&loaded)?;
         Ok((loaded, base))
+    }
+
+    /// The same files with the settings as they are now.
+    fn with_settings(&self, s: &Arc<Snapshot>) -> Result<Arc<Snapshot>, String> {
+        let cfg = self.config()?;
+        if Arc::ptr_eq(&cfg, &s.cfg) { Ok(s.clone()) } else { self.view(s, &cfg, Changes::new(), &[]).map_err(super::unreadable) }
+    }
+
+    /// The snapshot for what a write tool reads before its write begins. A read
+    /// tool may answer with the settings from before a change that the watcher
+    /// did not bring in yet; what is written may not leave out what they name now.
+    pub(crate) fn before_write(&self) -> Result<Arc<Snapshot>, String> {
+        let s = self.snapshot()?;
+        if crate::accept::base().is_some() { Ok(s) } else { self.with_settings(&s) }
     }
 
     /// Have outside changes that wait loaded, within a write's time limit.

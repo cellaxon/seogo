@@ -434,7 +434,7 @@ pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, m
     sweep(&ws.root);
     // the last one may begin right before the end
     let outcomes = accept::reading(most + convert::LIMIT, |stop| -> Result<Vec<Outcome>, String> {
-        let s = ws.snapshot()?;
+        let s = ws.before_write()?;
         write::writable(&s.cfg)?;
         let (rc, kind) = of_kind(&s, kind)?;
         let mut w = Work { ws, s: &s, rc, kind, date: write::today(&s.cfg), asked: Asked::new() };
@@ -714,7 +714,7 @@ const CHOSEN: &str = " was chosen";
 /// the new one is kept as every other, with a number of its own, and the old one is archived.
 /// Its file stays. `None`: it is another kind of file.
 pub(crate) fn replace(ws: &Workspace, c: &resources::Change, source: &str, o: &Opts) -> Result<Option<Value>, String> {
-    let s = ws.snapshot()?;
+    let s = ws.before_write()?;
     let Some(rc) = &s.cfg.resources else { return Ok(None) };
     let [n] = resources::to_change(&s, rc, c)?[..] else { return Ok(None) };
     let Some(kind) = rc.kinds.iter().find(|k| k.name == n.get_str("kind") && takes(k)) else { return Ok(None) };

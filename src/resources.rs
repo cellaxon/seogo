@@ -483,7 +483,7 @@ fn find(
         }
         From::Catalog(name) => {
             let mut known: HashMap<String, Option<(String, String)>> = HashMap::new();
-            for e in catalog::listed(ws, name, &kind.fields)? {
+            for e in catalog::listed(ws, &s.cfg, name, &kind.fields)? {
                 let Some(rel) = relative(&ws.root, &e.path) else {
                     skipped.add("outside the workspace", &e.path);
                     continue;
@@ -622,7 +622,7 @@ pub fn register_some(ws: &Workspace, m: &Many, which: Which, o: &Opts, most: Dur
     let mut skipped = Skipped::default();
     let mut said = Told::default();
     let (read, left) = accept::reading(most, |stop| -> Result<(Vec<Read>, usize), String> {
-        let s = ws.snapshot()?;
+        let s = ws.before_write()?;
         let cfg = &s.cfg;
         write::writable(cfg)?;
         let (rc, kind) = kind_of(cfg, m.kind)?;

@@ -1620,7 +1620,7 @@ pub fn rename(ws: &Workspace, r: &Req, may: May, o: &Opts) -> Result<Value, Stri
     save_first(ws)?;
     // reading all of it takes longer than a write may wait
     accept::reading(READING, |_| -> Result<(), String> {
-        let s = ws.snapshot()?;
+        let s = ws.before_write()?;
         write::writable(&s.cfg)?;
         make(ws, &s, r, o, &hashed).map(|_| ())
     })?;

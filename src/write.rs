@@ -1411,7 +1411,7 @@ fn read_first(ws: &Workspace, a: &RegisterArgs, also: &Also) -> Result<First, St
 
 /// Where the file of a registration will be. None: it will be refused.
 fn place_of(ws: &Workspace, a: &RegisterArgs, first: &First) -> Option<String> {
-    let s = ws.snapshot().ok()?;
+    let s = ws.before_write().ok()?;
     let rc = s.cfg.resources.as_ref()?;
     let kind = rc.kinds.iter().find(|k| k.name == a.kind)?;
     if kind.mode == "link" {

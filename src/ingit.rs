@@ -272,7 +272,7 @@ pub(crate) fn note(ws: &Workspace, kind: &str, files: &[&str]) -> Option<String>
     if files.is_empty() {
         return None;
     }
-    let s = ws.snapshot().ok()?;
+    let s = ws.before_write().ok()?;
     let w = git::within(LIMIT, || look(Some(&s), ws, &files)).ok()?;
     let texts: Vec<String> = w.wrong().into_iter().chain(w.told(&s.cfg)).chain(w.waits()).collect();
     (!texts.is_empty()).then(|| texts.join(". "))

@@ -394,7 +394,7 @@ pub(crate) fn seen(ws: &Workspace, c: &Change) -> Result<Option<Seen>, String> {
         return Ok(None);
     }
     let [id] = c.ids else { return Err(ONE.into()) };
-    let s = ws.snapshot()?;
+    let s = ws.before_write()?;
     let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
     let n = &s.graph.nodes[i];

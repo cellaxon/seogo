@@ -192,6 +192,29 @@ fn a_time_far_ahead_stays_with_its_file() {
     assert!(last[1]["id"] == "r-2" && last[1]["recorded"].as_str().unwrap() < "2099" && last[1]["date"].as_str().unwrap() < "2099", "{last:?}");
 }
 
+/// A value of a list is not left out because the server did not bring the new
+/// settings into its snapshot yet: other rooms keep it from being idle.
+#[test]
+fn a_list_right_after_the_settings_changed_keeps_its_values() {
+    use seogo::idle::{Scheduler, Settings};
+    let fx = photos();
+    fx.write("seogo.toml", &fx.read("seogo.toml").replacen(r#"fields = ["scene", "best"], "#, "", 1));
+    fx.write("media/1.png", "one");
+    fx.write("list.json", r#"{"photos":[{"path":"media/1.png","scene":"cafe"}]}"#);
+    let ws = std::sync::Arc::new(seogo::store::Workspace::open(fx.root(), None).unwrap());
+    let never = Duration::from_secs(3600);
+    assert!(ws.set_scheduler(Scheduler::new(Settings { quiet: never, max_delay: never, full_check: never, watch: true })));
+    assert!(seogo::watch::start(&ws, None).active());
+    ws.snapshot().unwrap();
+    let new = fx.read("seogo.toml").replacen("local_only = true, ", r#"local_only = true, fields = ["scene"], "#, 1);
+    let catalog = "\n[[resources.catalogs]]\nname = \"old\"\nfile = \"list.json\"\nitems = \"photos[]\"\nfields = [\"scene\"]\n\n[wiki]\n";
+    fx.write("seogo.toml", &new.replacen("\n[wiki]\n", catalog, 1));
+    let m = Many { owner: Some("0001"), kind: "photo", from: From::Catalog("old"), description: "", fields: &Map::new() };
+    let v = resources::register_many(&ws, &m, &o(&hr(), "resource_register"), LONG).unwrap();
+    assert_eq!(v["registered"], 1, "{v}");
+    assert!(fx.read(REGISTRY).contains(r#""scene": "cafe""#), "{}", fx.read(REGISTRY));
+}
+
 /// A list may write the names in other capitals than the disk: the write is
 /// still what its preview showed.
 #[cfg(windows)]
