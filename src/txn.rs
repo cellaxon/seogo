@@ -843,11 +843,9 @@ fn on_the_way(to: &str, stamp: &str, n: usize) -> String {
 fn rename_free(root: &Path, from: &str, to: &str, until: std::time::Instant) -> Result<(), std::io::Error> {
     let (a, b) = (safe_path(root, from).map_err(std::io::Error::other)?, safe_path(root, to).map_err(std::io::Error::other)?);
     fault::run("txn_move");
-    while_busy(&a, until, || {
-        if std::fs::symlink_metadata(&b).is_ok() {
-            return Err(std::io::Error::other(format!("{to} is there already")));
-        }
-        std::fs::rename(&a, &b)
+    while_busy(&a, until, || match put_new(&a, &b)? {
+        true => Ok(()),
+        false => Err(std::io::Error::other(format!("{to} is there already"))),
     })
 }
 
@@ -1204,17 +1202,60 @@ pub(crate) fn swap(from: Option<&Path>, path: &Path, now: Now) -> std::io::Resul
 
 /// Give `new` the name `path` that no file has. False: one has it by now.
 pub(crate) fn put_new(new: &Path, path: &Path) -> std::io::Result<bool> {
-    match std::fs::hard_link(new, path) {
-        Ok(()) => {
-            // (a scanner may look at it; one that stays is removed with the rest)
-            let _ = while_busy(new, std::time::Instant::now() + BUSY_LOCKED, || std::fs::remove_file(new));
-            Ok(true)
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        // a file system without a second name for a file
-        Err(_) if std::fs::symlink_metadata(path).is_ok() => Ok(false),
-        Err(_) => std::fs::rename(new, path).map(|()| true),
+    match rename_new(new, path) {
+        Some(Ok(())) => Ok(true),
+        Some(Err(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Some(Err(e)) => Err(e),
+        // a file system that cannot do both in one step
+        None if std::fs::symlink_metadata(path).is_ok() => Ok(false),
+        None => std::fs::rename(new, path).map(|()| true),
     }
+}
+
+/// Rename a file, but not over another one, in one step. None: that cannot be done here.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_new(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
+    use rustix::{
+        fs::{CWD, RenameFlags, renameat_with},
+        io::Errno,
+    };
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => None,
+        r => Some(r.map_err(Into::into)),
+    }
+}
+
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
+    use std::os::windows::ffi::OsStrExt as _;
+    // as std does it: a long path needs its full form
+    let wide = |p: &Path| -> std::io::Result<Vec<u16>> {
+        let p = std::path::absolute(p)?;
+        let text = p.as_os_str().to_string_lossy();
+        let full = if text.starts_with(r"\\?\") {
+            p.clone()
+        } else if let Some(share) = text.strip_prefix(r"\\") {
+            PathBuf::from(format!(r"\\?\UNC\{share}"))
+        } else {
+            let mut full = std::ffi::OsString::from(r"\\?\");
+            full.push(&p);
+            full.into()
+        };
+        Ok(full.as_os_str().encode_wide().chain([0]).collect())
+    };
+    let (from, to) = match (wide(from), wide(to)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+    };
+    // SAFETY: both end with a zero and live until the call is over. Without
+    // MOVEFILE_REPLACE_EXISTING a name that is taken is an error.
+    let done = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+    Some(if done != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) })
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn rename_new(_from: &Path, _to: &Path) -> Option<std::io::Result<()>> {
+    None
 }
 
 /// Let `new` and `path` take each other's place, and back again when what was at
@@ -2336,4 +2377,27 @@ pub fn line_diff(before: Option<&[u8]>, after: Option<&[u8]>) -> LineDiff {
         text.push_str("\n…(diff truncated)\n");
     }
     LineDiff { added, removed, text }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Also where the path is longer than Windows takes without its full form.
+    #[test]
+    fn a_new_name_never_takes_the_place_of_a_file() {
+        let d = tempfile::tempdir().unwrap();
+        let deep = d.path().join("a".repeat(120)).join("b".repeat(120));
+        std::fs::create_dir_all(&deep).unwrap();
+        for dir in [d.path(), &deep] {
+            let (new, path) = (dir.join("new \u{e9}.md"), dir.join("page.md"));
+            std::fs::write(&new, "one").unwrap();
+            assert!(put_new(&new, &path).unwrap() && !new.exists());
+            std::fs::write(&new, "two").unwrap();
+            assert!(!put_new(&new, &path).unwrap());
+            assert!(!put_new(&new, dir).unwrap(), "a folder");
+            assert_eq!((std::fs::read(&path).unwrap(), std::fs::read(&new).unwrap()), (b"one".to_vec(), b"two".to_vec()));
+            assert!(put_new(&dir.join("nowhere"), &dir.join("x")).is_err());
+        }
+    }
 }
