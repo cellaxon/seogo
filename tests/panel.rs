@@ -401,6 +401,9 @@ fn whoever_is_called_by_number_is_the_one_who_answers() {
     let fx = Fx::with(&CONFIG.replace("name = \"\u{BCA4}\"", "name = \"Yahoo!\""), Some("01"));
     let v = fx.at(|h| call::call(&fx.ws, h, "01", &["0001".into(), "0003".into()], None)).unwrap();
     assert_eq!(heard(&fx, "01", v["sent"].as_str().unwrap()), ["0001", "0003"], "{v}");
+    // the same number twice is one person
+    let twice = "0003\u{BC88}\u{B2D8}, 0003\u{BC88}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.";
+    assert_eq!(heard(&fx, "01", twice), ["0003"]);
 }
 
 /// A name comes from the workspace and the message is read as the words of the user.

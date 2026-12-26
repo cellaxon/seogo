@@ -583,29 +583,30 @@ fn numbered<'t>(cfg: &Config, g: &Graph, members: &[usize], message: &'t str) ->
             let open = ["id", "name", "names"].map(|k| (k, format!("{{{k}}}")));
             crate::panel::say(lang, s, &open)
         });
-        let (mut who, mut rest, mut only) = (Vec::new(), text, false);
+        let (mut who, mut rest) = (Vec::new(), text);
         loop {
             let behind = |form: String| rest.strip_prefix(form.as_str()).filter(|r| r.starts_with(','));
-            let mut found: Vec<(usize, &str, bool)> = Vec::new();
+            let mut found: Vec<(usize, &str)> = Vec::new();
             for (i, names) in &there {
                 let id = &g.nodes[*i].id;
                 let with = names.iter().find_map(|n| behind(named.replace("{id}", id).replace("{name}", n)));
-                let by = with.map(|r| (*i, r, false)).or_else(|| Some((*i, behind(alone.replace("{id}", id))?, true)));
-                found.extend(by);
+                found.extend(with.or_else(|| behind(alone.replace("{id}", id))).map(|r| (*i, r)));
             }
             // of two with the same number none is certain
-            let [(i, after, by)] = found[..] else { break };
-            who.push(i);
-            only |= by;
+            let [(i, after)] = found[..] else { break };
+            if !who.contains(&i) {
+                who.push(i);
+            }
             rest = after;
             match rest.strip_prefix(", ") {
                 Some(next) => rest = next,
                 None => break,
             }
         }
-        // "number 12, the login page, is still open" is no call: in English only the whole sentence is
+        // "number 12, the login page, is still open" and "Hope (7), page 12" are no calls: in English
+        // only the whole sentence is
         let sentence = end.replace("{names}, ", "");
-        if !who.is_empty() && (!only || lang != "en" || rest == sentence) {
+        if !who.is_empty() && (lang != "en" || rest == sentence) {
             return (who, rest);
         }
     }
