@@ -51,7 +51,7 @@ seogo setup --panel "Members" --apply    # asks, then does it. "none" takes it a
 ```
 
 `seogo setup --apply` asks for a name by itself the first time. Then **you** turn the panel on: in Orca, open **Settings** → **Plugins**, select it, read what it asks for and
-enable it. `seogo setup --apply` offers to open that page, and `seogo panel settings` does it at any time (once the panel is on, it shows the panel instead). It uses the link `orca://plugins/...`,
+enable it. `seogo setup --apply` offers to open that page, and `seogo panel settings` does it at any time (once the panel is on, it shows the panel instead). It opens the page also when an agent runs it: an agent asks you first, and only the page of the settings opens; nothing is turned on. It uses the link `orca://plugins/...`,
 which was tried on Windows only; on macOS and Linux go there by hand when nothing opens. Orca says there that it runs code of its own with your user account. This one runs only the `seogo` it was made with, uses no network and asks for no other
 right; seogo never turns it on for you.
 
