@@ -18,6 +18,50 @@ fn crash(root: &Path, rel: &str, data: &str) -> PathBuf {
     dirs[0].clone()
 }
 
+/// A new file gets its place in one step, and where the file system cannot do that in
+/// two. A write that ends right there leaves nothing of itself.
+#[test]
+fn a_new_file_does_not_stay_from_a_write_that_ended_there() {
+    for (at_once, point) in [(true, "txn_put"), (false, "txn_linked"), (false, "txn_put")] {
+        if !at_once && cfg!(windows) {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("a.md"), "before\n").unwrap();
+        let mut plan = Plan::default();
+        plan.put(root, "a.md", Some(b"after\n".to_vec())).unwrap();
+        plan.put(root, "new/b.md", Some(b"new\n".to_vec())).unwrap();
+        if !at_once {
+            txn::fault::set("no_rename_new");
+        }
+        txn::fault::on(point, || panic!("power cut"));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plan.apply(&ctx(root), || Ok(())))).is_err(), "{point}");
+        assert_eq!(std::fs::read_to_string(root.join("new/b.md")).unwrap(), "new\n", "{point}");
+        next_write(root).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "before\n", "{point}");
+        assert!(!root.join("new").exists(), "{point}: the new file stayed");
+        assert_eq!(std::fs::read_dir(root).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains("tmp")).count(), 0);
+    }
+}
+
+#[test]
+fn a_name_that_is_taken_meanwhile_is_not_written_over() {
+    for at_once in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut plan = Plan::default();
+        plan.put(&root, "b.md", Some(b"new\n".to_vec())).unwrap();
+        if !at_once {
+            txn::fault::set("no_rename_new");
+        }
+        let b = root.join("b.md");
+        txn::fault::on("txn_swap", move || std::fs::write(b, "of a person\n").unwrap());
+        assert!(plan.apply(&ctx(&root), || Ok(())).is_err());
+        assert_eq!(std::fs::read_to_string(root.join("b.md")).unwrap(), "of a person\n");
+    }
+}
+
 fn edit_journal(dir: &Path, f: impl FnOnce(&mut serde_json::Value)) {
     let p = dir.join("journal.json");
     let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();

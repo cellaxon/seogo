@@ -436,6 +436,44 @@ fn what_was_taken_out_on_the_remote_stays_out() {
     });
 }
 
+/// A folder that was only cloned knows of the remote just what git noted there.
+#[test]
+fn what_was_taken_out_stays_out_of_a_folder_that_was_only_cloned() {
+    for (reflog, fetched) in [(true, false), (true, true), (false, false)] {
+        let which = format!("reflog {reflog}, fetched {fetched}");
+        let w = two();
+        let base = head(&w.b);
+        w.pushes(&[("many/secret.md", Some("Taken out later.\n"))]);
+        let url = git(&w.b, &["remote", "get-url", "origin"]);
+        let c = w.b.with_file_name("cloned");
+        git(&w.b, &["clone", "-q", &url, c.to_str().unwrap()]);
+        for (k, v) in [("user.name", "c"), ("user.email", "c@example.com"), ("core.logAllRefUpdates", if reflog { "true" } else { "false" })] {
+            git(&c, &["config", k, v]);
+        }
+        if !reflog {
+            std::fs::remove_dir_all(c.join(".git/logs")).unwrap();
+        }
+        let ws = seogo::store::Workspace::open(&c, None).unwrap();
+        git(&w.b, &["reset", "-q", "--hard", &base]);
+        std::fs::write(w.b.join("many/one.md"), "anew\n").unwrap();
+        git(&w.b, &["commit", "-q", "-am", "without it"]);
+        git(&w.b, &["push", "-q", "--force"]);
+        let there = head(&w.b);
+        if fetched {
+            git(&c, &["fetch", "-q"]);
+            let v = receive::receive(&ws).unwrap();
+            assert!(v["ok"] == false && v["message"].as_str().unwrap().contains("written anew"), "{which}: {v}");
+        }
+        // also the second time, when the fetch of the first one moved everything
+        for _ in 0..2 {
+            let mut r = sync::sync(&ws, false).unwrap();
+            assert!(r["ok"] == false && r["message"].as_str().unwrap().contains("written anew"), "{which}: {r}");
+            sync::push_into(&ws, &mut r);
+            assert_eq!(git(&w.b, &["ls-remote", "origin", "refs/heads/main"]).split_whitespace().next().unwrap(), there, "{which}");
+        }
+    }
+}
+
 /// The program that signs opens a window.
 #[test]
 fn commits_that_are_signed_are_not_moved() {

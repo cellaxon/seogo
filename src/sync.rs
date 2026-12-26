@@ -485,6 +485,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         return stop(report, format!("nothing was pulled or pushed: {why}"));
     }
     crate::txn::fault::run("sync_committed");
+    crate::receive::about_to_fetch(&root, &up);
     git(&root, &["fetch", "--no-tags", &remote, &format!("+refs/heads/{rbranch}:refs/remotes/{remote}/{rbranch}")])?;
     if dry_run {
         let incoming = count(&root, &format!("HEAD..{up}"))?;
