@@ -1205,6 +1205,40 @@ fn every_kind_of_error_keeps_its_code() {
         ("check_failed", &["verification failed, nothing written: x"]),
         ("forbidden_path", &["protected path: .git"]),
         ("invalid_argument", &["memory 01A already exists", "bundle work: no case for person 0001"]),
+        // the words of another error in a path, a title or a value change nothing
+        (
+            "conflict",
+            &[
+                "conflict: wiki/pages/approval notes.md changed since it was read; nothing written",
+                "conflict: people/0002/room token.md changed since it was read; nothing written",
+            ],
+        ),
+        (
+            "check_failed",
+            &[
+                "verification failed, nothing written: person 0009: tag \"approval board\" is there twice",
+                "verification failed, nothing written: person 0009: tag \"disabled\" is there twice",
+                "verification failed, nothing written: person 0009: tag \"not found\" is there twice",
+            ],
+        ),
+        ("invalid_argument", &["invalid arguments: unknown field `txt`, expected one of `owner`, `text`, `room`, `room_token`, `actor`"]),
+        (
+            "not_found",
+            &[
+                "nothing matches \"approval board\"",
+                "no page matches \"room token list\"",
+                "nothing matches \"timed out jobs\"",
+                "nothing matches \"conflict: how\"",
+                "no person has the id or alias \"approval board\"",
+                "no person/room matches \"disk full\"",
+            ],
+        ),
+        // as before
+        ("ambiguous", &["no person has the id or alias \"Mi\"; writes need an exact id or alias. Did you mean: person 0002 (Mira)"]),
+        ("unavailable", &["No space left on device (os error 28)", "memory store is read-only (set memory.read_only = false to allow writes)"]),
+        ("busy", &["a.md is open in another program that does not let it be replaced; nothing was written"]),
+        ("invalid_argument", &["limit 0 is out of range: use 1 to 1000"]),
+        ("forbidden_path", &["a.md is inside protected path docs"]),
     ] {
         for text in texts {
             let v: serde_json::Value = serde_json::from_str(&seogo::server::error_json(text)).unwrap();

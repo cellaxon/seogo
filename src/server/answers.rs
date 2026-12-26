@@ -11,7 +11,26 @@ pub(super) fn ok(mut v: Value) -> Result<String, String> {
     Ok(serde_json::to_string(&v).unwrap())
 }
 
+/// Codes with their hints that more than one text has.
+const CONFLICT: (&str, &str) = ("conflict", "the target changed since it was read; read it again and retry");
+const AMBIGUOUS: (&str, &str) = ("ambiguous", "give `type`, or use the exact id (node_search shows types and ids)");
+const NOT_FOUND: (&str, &str) = ("not_found", "use node_search to find the exact id");
+const CHECK_FAILED: (&str, &str) = ("check_failed", "nothing was written because the workspace checks fail with this change; fix the input");
+const INVALID: (&str, &str) = ("invalid_argument", "see the tool's input schema and description");
+
+/// Whether nothing is there under a name that was asked for. The name is in the text and may
+/// have any word in it, so only what stands before it counts.
+fn finds_nothing(message: &str) -> bool {
+    let before = message.split('"').next().unwrap_or_default();
+    message.starts_with("nothing matches ")
+        || message.starts_with("no page matches ")
+        || before.starts_with("no ") && (before.contains(" matches ") || before.contains(" has the id or alias "))
+}
+
 /// An error as `{"error": {"code", "message", "hint"}}`.
+///
+/// What a text begins with is looked at first: further on are paths, titles and values, which
+/// may have the words of another error in them.
 pub fn error_json(message: &str) -> String {
     let m = message.to_lowercase();
     let has = |xs: &[&str]| xs.iter().any(|x| m.contains(x));
@@ -32,12 +51,21 @@ pub fn error_json(message: &str) -> String {
         }
     } else if message.starts_with(crate::requests::REUSED) {
         ("request_id_reused", "use a new request_id for a new write; to repeat a write, send exactly the same arguments")
+    } else if message.starts_with("conflict:") {
+        CONFLICT
+    } else if message.starts_with("verification failed") {
+        CHECK_FAILED
+    } else if message.starts_with("invalid arguments:") {
+        INVALID
+    } else if finds_nothing(message) {
+        // (before the names of those it may have meant)
+        if message.contains("; writes need an exact id or alias. Did you mean: ") { AMBIGUOUS } else { NOT_FOUND }
     } else if has(&["not approved yet", "approval "]) {
         ("approval_required", "show the dry run to the owner; the owner runs `seogo approve <code>` in a terminal; then call again with confirm")
     } else if has(&["may not use", "room token", "room_token", "need `room`", "need `actor`", "differs from the identity"]) {
         ("permission_denied", "check room, room_token and actor; a room's token comes from `seogo token --room <name>`")
     } else if has(&["conflict:"]) {
-        ("conflict", "the target changed since it was read; read it again and retry")
+        CONFLICT
     } else if has(&[crate::txn::HELD]) {
         ("busy", "close the file in the program that has it open (an editor, a backup, a viewer), then send the same request again")
     } else if has(&["no space left", "not enough space", "os error 112)", "disk full", "database or disk is full"]) {
@@ -47,17 +75,17 @@ pub fn error_json(message: &str) -> String {
     } else if has(&["timed out"]) {
         ("busy", "another write is running; retry shortly (the message names the lock file)")
     } else if has(&["matches several", "ambiguous", "did you mean"]) {
-        ("ambiguous", "give `type`, or use the exact id (node_search shows types and ids)")
+        AMBIGUOUS
     } else if has(&["no page matches", "nothing matches", "not found", "has the id or alias", "no node", "unknown bundle", "unknown type", "unknown resource"])
         || m.starts_with("no ")
     {
-        ("not_found", "use node_search to find the exact id")
+        NOT_FOUND
     } else if has(&["disabled", "read_only", "read-only", "not configured", "is not writable"]) {
         ("unavailable", "this workspace does not allow it (see workspace_types and the config)")
     } else if has(&["verification failed"]) {
-        ("check_failed", "nothing was written because the workspace checks fail with this change; fix the input")
+        CHECK_FAILED
     } else {
-        ("invalid_argument", "see the tool's input schema and description")
+        INVALID
     };
     // a wiki_page_update / wiki_page_move expect_sha conflict names the page's current hash
     let hint = match message.split_once("current sha256 ").map(|(_, r)| r.trim_end_matches(')')) {
