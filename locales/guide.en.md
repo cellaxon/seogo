@@ -221,6 +221,7 @@ This workspace has no such kind of node. `seogo.toml` says what it holds; see ht
 5. An action marked "choose" means that no agent program is connected yet. Ask the user which of the `targets` should answer from this folder, and in which language its instructions should be. Then run `seogo setup --connect "<client>=<name>" --lang <en or ko>`, show that plan and go on with step 3. When there are several `rooms`, ask which one the main chat is and add `--home-room "<room>"`. When the user wants none, use `--connect none`: then nobody asks again.
 6. To connect another agent, take the example for its program from https://github.com/cellaxon/seogo/tree/main/adapters. A step that needs a token, or an address that holds one, is for the user in a terminal of their own: say which command to run there and where its output goes. It never comes into the chat.
 7. An agent that was just connected may show the new tools only in a new chat.
+8. A panel of the people is turned on by the user, in the settings of the agent program. Ask whether to open that page, and after a yes run `seogo panel settings`. Never turn the panel on yourself.
 <!-- nightly -->
 ## Commit every day
 

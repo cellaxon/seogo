@@ -521,6 +521,9 @@ enum PanelCmd {
         #[arg(long)]
         room: String,
     },
+    /// Open the page of the agent program where a person turns the panel on. When it is on
+    /// already, show the panel.
+    Settings,
 }
 
 #[derive(Subcommand)]
@@ -1149,8 +1152,12 @@ fn run(cli: Cli) -> Result<i32, String> {
                 print(&r);
                 return Ok(if r["ok"] == true { 0 } else { 1 });
             }
+            let whole = apply && !yes && !ask.only_chats() && !ask.only_receive();
             let r = setup_this_pc(&ws, apply, yes, recheck, ask)?;
             print(&r);
+            if whole {
+                panel_next(&ws, &r)?;
+            }
             Ok(if r["ok"] == true { 0 } else { 1 })
         }
         Cmd::Doctor { fix: true, plan: code, format, lang } => {
@@ -1251,6 +1258,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 PanelCmd::Faces { ids } => panel::faces(&ws, &ids)?,
                 PanelCmd::Call { room, ids } => panel::call::call(&ws, &host, &room, &ids, lang)?,
                 PanelCmd::Open { room } => panel::call::open(&ws, &host, &room, lang)?,
+                PanelCmd::Settings => panel::install::settings(&ws, &host, lang)?,
             };
             println!("{v}");
             Ok(0)
@@ -1310,6 +1318,20 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
         _ if go => seogo::setup::setup_connected(ws, Go::Apply, recheck, &ask, &host),
         _ => Ok(plan),
     }
+}
+
+/// After everything on a terminal: the page where a person turns the panel on, or the panel.
+fn panel_next(ws: &Workspace, done: &serde_json::Value) -> Result<(), String> {
+    use seogo::connect;
+    let open = done["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));
+    if open || !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        return Ok(());
+    }
+    let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
+    if let Some(said) = seogo::panel::install::after_setup(ws, &connect::Host::new(connect::home(), &run), &mut prompt)? {
+        eprintln!("{said}");
+    }
+    Ok(())
 }
 
 /// Ask once how the other PCs are to see this one. None: only by its number.
@@ -1423,6 +1445,7 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions)
     if let Some(c) = go_there {
         println!("The commands of seogo work in the folder: {c}");
     }
+    panel_next(&ws, &r)?;
     Ok(0)
 }
 

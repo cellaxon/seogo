@@ -178,7 +178,7 @@ librarian cat who looks after the folder and helps you add people and rooms, and
 
 Then it asks which bot should answer from this folder (type the number of `helper`), in which language its instructions should
 be, and whether it should do something every day (Enter: nothing). If your Orca can show panels, it also asks which name the
-panel with your people gets in the right sidebar (Enter: the first one; you can also choose none). It shows everything it is going to do on this PC; type `y` to go on.
+panel with your people gets in the right sidebar (Enter: the first one; you can also choose none). You turn that panel on yourself, and at the end `init` offers to open the page in Orca for it. It shows everything it is going to do on this PC; type `y` to go on.
 The bot gets the seogo tools and a marked section in its instructions, and the seogo server starts, now and at every login.
 When it says that systemd does not answer, open a second terminal in `my-team`, run `seogo serve --http` and leave it open.
 

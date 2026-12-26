@@ -229,10 +229,15 @@ enum Client {
     Silent,
 }
 
+/// What the client calls the panel of this workspace.
+fn key(a: &Adapter, root: &Path) -> String {
+    format!("{}{}", a.panel.prefix, id(root))
+}
+
 fn client(host: &Host, a: &Adapter, root: &Path) -> Client {
     match connect::panels(host, a, LIST) {
         Ok(all) => {
-            let key = format!("{}{}", a.panel.prefix, id(root));
+            let key = key(a, root);
             Client::Panels(all.iter().find(|p| p[&a.panel.key] == key.as_str()).map(|p| util::value_str(&p[&a.panel.state])))
         }
         Err(e) if e.contains(&a.panel.off) => Client::Off,
@@ -347,7 +352,7 @@ fn silent(a: &Adapter) -> String {
 /// What the state of the panel in the client means.
 fn told(a: &Adapter, r: &Record, state: &str) -> (&'static str, String) {
     match state {
-        "running" | "idle" => ("ok", "turned on".into()),
+        s if is_on(s) => ("ok", "turned on; `seogo panel settings` shows it".into()),
         "disabled" => ("ok", format!("turned off in {}", a.title)),
         "pending" => ("manual", turn_on(a, r)),
         s => ("warning", format!("{} says {s:?} about it; its log says why, and `seogo setup --apply` writes missing files again", a.title)),
@@ -356,7 +361,7 @@ fn told(a: &Adapter, r: &Record, state: &str) -> (&'static str, String) {
 
 fn turn_on(a: &Adapter, r: &Record) -> String {
     format!(
-        "one thing is left for you: in {}, open Settings, then Plugins, select {:?}, read what it asks for and turn it on. It runs code of its own as you, and this one only runs seogo. Everything else works without it too",
+        "one thing is left for you: in {}, open Settings, then Plugins, select {:?}, read what it asks for and turn it on. `seogo panel settings` opens that page; an agent asks you before it runs that, and never turns the panel on itself. It runs code of its own as you, and this one only runs seogo. Everything else works without it too",
         a.title, r.name
     )
 }
@@ -505,6 +510,69 @@ pub(crate) fn doctor(ws: &Workspace, host: &Host) -> Option<Value> {
         detail += &format!(". Somebody edited {}, so an update leaves it as it is", edited.join(", "));
     }
     item(if status == "manual" { "warning" } else { status }, detail)
+}
+
+// ------------------------------------------------------------------ turning it on
+
+/// `seogo panel settings`: the page of the client where a person turns the panel on. When it is
+/// on already, the panel itself. Nothing is turned on here.
+pub fn settings(ws: &Workspace, host: &Host, lang: Option<&str>) -> Result<Value, String> {
+    let r = chosen(&ws.root)?;
+    let lang = lang.map_or_else(|| r.language(), |l| text::language(Some(l)).to_string());
+    let answer = |state: &str, text: String| Ok(json!({"v": super::VERSION, "state": state, "text": text}));
+    let Some(a) = shown_by(ws)?.filter(|_| !r.none && !r.name.is_empty()) else { return answer("no_panel", say(&lang, "no-panel", &[])) };
+    let says = |sentence: &str| say(&lang, sentence, &[("client", a.title.clone()), ("name", r.name.clone())]);
+    match client(host, &a, &ws.root) {
+        Client::Panels(None) => answer("no_panel", says("not-loaded")),
+        Client::Panels(Some(s)) if is_on(&s) => match host.run(&with_key(&a, ws), LOAD) {
+            Ok(said) if !super::call::refused(&said) => answer("shown", says("panel-shown")),
+            _ => answer("not_shown", says("panel-not-shown")),
+        },
+        Client::Panels(Some(_)) => {
+            let link = a.panel.settings.replace("{key}", &key(&a, &ws.root));
+            match a.panel.link.command(&link).map(|c| host.run(&c, LIST)) {
+                Some(Ok(_)) => answer("settings", says("settings-opened")),
+                _ => answer("not_opened", says("settings-by-hand")),
+            }
+        }
+        Client::Off => answer("off", off(&a)),
+        Client::Silent => answer("no_client", silent(&a)),
+    }
+}
+
+fn is_on(state: &str) -> bool {
+    matches!(state, "running" | "idle")
+}
+
+/// The command that shows the panel.
+fn with_key(a: &Adapter, ws: &Workspace) -> Vec<String> {
+    a.panel.show.iter().map(|w| w.replace("{key}", &key(a, &ws.root))).collect()
+}
+
+/// The client that shows the panel: the first one that is connected.
+fn shown_by(ws: &Workspace) -> Result<Option<Adapter>, String> {
+    let first = connect::record(&ws.root)?.unwrap_or_default().connections.into_iter().next();
+    Ok(first.and_then(|c| connect::adapters().into_iter().find(|a| a.client == c.client)))
+}
+
+/// At the end of `seogo setup --apply` on a terminal: when the panel still waits to be turned on,
+/// ask whether to open that page; when it is on, show it. None: there is nothing to say.
+pub fn after_setup(ws: &Workspace, host: &Host, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Option<String>, String> {
+    let r = chosen(&ws.root)?;
+    let Some(a) = shown_by(ws)?.filter(|_| !r.none && !r.name.is_empty()) else { return Ok(None) };
+    match client(host, &a, &ws.root) {
+        Client::Panels(Some(s)) if is_on(&s) => {}
+        Client::Panels(Some(s)) if s == "pending" => {
+            let line = ask(&format!("{} ", say(&r.language(), "ask-settings", &[("client", a.title.clone()), ("name", r.name.clone())])))?;
+            // (no line at all: the input is over, and that is no yes)
+            let yes = ["y", "yes", "\u{C608}", "\u{B124}", "\u{3147}"].contains(&line.trim().to_lowercase().as_str());
+            if line.is_empty() || !(line.trim().is_empty() || yes) {
+                return Ok(None);
+            }
+        }
+        _ => return Ok(None),
+    }
+    Ok(settings(ws, host, None)?["text"].as_str().map(str::to_string))
 }
 
 // ------------------------------------------------------------------ on a terminal

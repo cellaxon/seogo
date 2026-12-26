@@ -45,6 +45,8 @@ struct Client {
     /// The state of the panel, once it was loaded.
     panel: RefCell<Option<(String, &'static str)>>,
     ran: RefCell<Vec<String>>,
+    /// The links that were opened.
+    links: RefCell<Vec<String>>,
     /// Sending takes so many seconds, then it says this ("": it worked; "ended": seogo is ended).
     slow: RefCell<Option<(u64, &'static str)>>,
 }
@@ -67,6 +69,11 @@ impl Client {
             return if says.starts_with('{') { Ok(says.into()) } else { Err(failed(says)) };
         }
         let list = |k: &str, v: Vec<Value>| Ok(json!({"ok": true, "result": {k: v}}).to_string());
+        // what opens a link is another program on each system
+        if let Some(link) = argv.last().filter(|a| a.contains("://plugins/")) {
+            self.links.borrow_mut().push(link.clone());
+            return if self.broken.borrow().is_some_and(|(word, _)| word == "link") { Err(failed("exited 1: nothing opens this")) } else { Ok(String::new()) };
+        }
         match argv[1].as_str() {
             "agent" => {
                 self.sent.borrow_mut().push((after("--id"), after("--text")));
@@ -848,6 +855,56 @@ fn the_panel_goes_with_the_connection_and_each_folder_has_its_own() {
     assert!(install::record(&a.ws.root).unwrap().unwrap().none);
     // without a connection there is no chat to call anybody in
     assert!(a.setup(Go::Plan, &named("People")).unwrap_err().contains("--connect"));
+}
+
+/// A person turns the panel on: seogo opens the page for that, and once it is on the panel.
+#[test]
+fn the_page_where_a_person_turns_the_panel_on_is_opened_after_a_yes() {
+    let fx = Fx::new();
+    let settings = || fx.at(|h| install::settings(&fx.ws, h, Some("en"))).unwrap();
+    let end = |line: &str| {
+        let mut asked = 0;
+        let mut ask = |_: &str| {
+            asked += 1;
+            Ok(line.to_string())
+        };
+        (fx.at(|h| install::after_setup(&fx.ws, h, &mut ask)).unwrap(), asked)
+    };
+    let links = || fx.client.links.borrow().len();
+    // nothing to open before there is a panel
+    assert_eq!((settings()["state"].as_str(), end("\n"), links()), (Some("no_panel"), (None, 0), 0));
+    let done = fx.setup(Go::Apply, &named("People")).unwrap();
+    assert!(done.to_string().contains("`seogo panel settings`") && links() == 0, "{done}");
+    // a no, and the end of the input, open nothing
+    for no in ["n\n", "no\n", ""] {
+        assert_eq!((end(no), links()), ((None, 1), 0), "{no:?}");
+    }
+    for (n, yes) in ["\n", "y\n", "\u{C608}\n"].iter().enumerate() {
+        let (said, asked) = end(yes);
+        assert!(asked == 1 && links() == n + 1 && said.unwrap().contains("People"), "{yes:?}");
+    }
+    let v = settings();
+    assert_eq!(v["state"], "settings", "{v}");
+    assert!(fx.client.links.borrow().iter().all(|l| l.ends_with(&format!("://plugins/local.{}", install::id(&fx.ws.root)))), "{:?}", fx.client.links);
+    // nothing on this PC opens such a link: the way by hand is said
+    *fx.client.broken.borrow_mut() = Some(("link", ""));
+    let v = settings();
+    assert!(v["state"] == "not_opened" && v["text"].as_str().unwrap().contains("Settings, then Plugins"), "{v}");
+    *fx.client.broken.borrow_mut() = None;
+    // turned off by the person: only who asks for the page gets it
+    let state = |s: &'static str| fx.client.panel.borrow_mut().as_mut().unwrap().1 = s;
+    state("disabled");
+    assert_eq!((end("\n"), settings()["state"].as_str()), ((None, 0), Some("settings")));
+    // turned on: the panel is shown, without a question and without the page
+    state("idle");
+    let before = links();
+    fx.client.ran.borrow_mut().clear();
+    let (said, asked) = end("n\n");
+    assert!(asked == 0 && said.is_some() && settings()["state"] == "shown" && links() == before);
+    let show = format!("plugin open local.{}", install::id(&fx.ws.root));
+    assert_eq!(fx.client.ran.borrow().iter().filter(|r| r.starts_with(&show)).count(), 2);
+    *fx.client.broken.borrow_mut() = Some(("open", "{\"ok\": false}"));
+    assert_eq!(settings()["state"], "not_shown");
 }
 
 #[test]

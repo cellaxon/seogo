@@ -47,7 +47,8 @@ seogo setup --panel "Members" --apply    # asks, then does it. "none" takes it a
 ```
 
 `seogo setup --apply` asks for a name by itself the first time. Then **you** turn the panel on: in Orca, open **Settings** → **Plugins**, select it, read what it asks for and
-enable it. Orca says there that it runs code of its own with your user account. This one runs only the `seogo` it was made with, uses no network and asks for no other
+enable it. `seogo setup --apply` offers to open that page, and `seogo panel settings` does it at any time (once the panel is on, it shows the panel instead). It uses the link `orca://plugins/...`,
+which was tried on Windows only; on macOS and Linux go there by hand when nothing opens. Orca says there that it runs code of its own with your user account. This one runs only the `seogo` it was made with, uses no network and asks for no other
 right; seogo never turns it on for you.
 
 - **Rooms.** Choosing a room opens its chat in Orca, and **Open** beside the list does it again. Orca does not tell a panel which chat is in front, so the panel does not follow when you
@@ -65,7 +66,7 @@ The choice and the files are only on this PC, in the [config folder](../config.m
 the new files when the server starts. One that you edited stays as it is; `seogo doctor` names it, and deleting it before `seogo setup --apply` brings the one of seogo back.
 On another PC the question comes again.
 
-`seogo panel show`, `faces`, `call --room <number> --id <number>` and `open --room <number>` are what the panel runs. They print JSON.
+`seogo panel show`, `faces`, `call --room <number> --id <number>` and `open --room <number>` are what the panel runs. They print JSON, and so does `settings`.
 
 ## Session start
 

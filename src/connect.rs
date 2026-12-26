@@ -96,6 +96,34 @@ pub(crate) struct Panel {
     /// Send a message to an open chat, as if a person wrote it, and bring a chat to the front.
     pub send: Vec<String>,
     pub open: Vec<String>,
+    /// Show the panel itself, once it is turned on.
+    pub show: Vec<String>,
+    /// The link to the place where a person turns it on, and what opens a link.
+    pub settings: String,
+    pub link: Openers,
+}
+
+/// The command that opens a link, on each system.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Openers {
+    windows: Vec<String>,
+    macos: Vec<String>,
+    linux: Vec<String>,
+}
+
+impl Openers {
+    /// The command for this link here. The link is part of a command line of the shell on Windows,
+    /// so it may only have what is no sign there.
+    pub fn command(&self, link: &str) -> Option<Vec<String>> {
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-' | '_');
+        let words = match () {
+            _ if cfg!(windows) => &self.windows,
+            _ if cfg!(target_os = "macos") => &self.macos,
+            _ => &self.linux,
+        };
+        link.chars().all(plain).then(|| words.iter().map(|w| w.replace("{link}", link)).collect())
+    }
 }
 
 /// A command that prints JSON, where its list is and which field has the name.
@@ -181,6 +209,7 @@ pub fn adapters() -> Vec<Adapter> {
                 &mut a.panel.unload,
                 &mut a.panel.send,
                 &mut a.panel.open,
+                &mut a.panel.show,
             ] {
                 c[0] = name.clone();
             }

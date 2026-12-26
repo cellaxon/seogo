@@ -163,7 +163,7 @@ fn language(ws: &Workspace, asked: Option<&str>) -> Result<String, String> {
 }
 
 /// Whether an answer of the client says that it did nothing.
-fn refused(said: &str) -> bool {
+pub(super) fn refused(said: &str) -> bool {
     let v: Value = said.find('{').and_then(|at| serde_json::Deserializer::from_str(&said[at..]).into_iter().next()?.ok()).unwrap_or_default();
     v["ok"] == false
 }

@@ -80,3 +80,13 @@ off = "plugin_system_disabled"
 # a message as a person would send it: a chat that is answering reads it afterwards
 send = ["orca", "agent", "send", "--id", "orca_session_id:{chat}", "--text", "{text}", "--json"]
 open = ["orca", "bot", "chats", "open", "{chat}", "--bot", "{target}", "--focus", "--json"]
+# once it is turned on: show it in the right sidebar
+show = ["orca", "plugin", "open", "{key}", "--json"]
+# the page of the settings where a person turns it on. The link only shows that page
+settings = "orca://plugins/{key}"
+
+# what opens a link on each system. (Only the one of Windows was tried with Orca)
+[panel.link]
+windows = ["cmd", "/c", "start", "", "{link}"]
+macos = ["open", "{link}"]
+linux = ["xdg-open", "{link}"]
