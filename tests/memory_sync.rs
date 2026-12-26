@@ -552,3 +552,59 @@ fn a_folder_above_that_may_not_be_read_is_no_obstacle() {
     r.unwrap();
     assert!(kept);
 }
+
+/// Every line of a pending file is a write that was answered. One that cannot be read
+/// takes no other with it, and is kept and told.
+fn with_a_damaged_line(bad: &[u8]) {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("m.db");
+    let s = MemSqliteStore::open(&db).unwrap();
+    insert(&s, &item("a", "p1", "One.", "2026-12-22T00:00:01.000Z"));
+    insert(&s, &item("b", "p1", "Two.", "2026-12-22T00:00:02.000Z"));
+    s.abandon();
+    let p = pending_files(&db).remove(0);
+    let good = std::fs::read(&p).unwrap();
+    let first = good.iter().position(|c| *c == b'\n').unwrap() + 1;
+    std::fs::write(&p, [&good[..first], bad, b"\n", &good[first..]].concat()).unwrap();
+    let s = MemSqliteStore::open(&db).unwrap();
+    let there = ["a", "b"].map(|id| s.get(id).unwrap().is_some());
+    assert_eq!(there, [true, true], "an answered write after the damaged line is gone");
+    let kept = || {
+        let files = std::fs::read_dir(d.path().join(".locks")).unwrap().flatten();
+        files.filter(|f| std::fs::read(f.path()).is_ok_and(|b| b.windows(bad.len()).any(|w| w == bad))).count()
+    };
+    assert_eq!(kept(), 1, "the damaged line is nowhere any more");
+    assert!(doctor_items(&db).iter().any(|(st, _)| *st == "warn"), "{:?}", doctor_items(&db));
+    // the next start neither stops at it nor writes its rows once more
+    drop(s);
+    assert_eq!((MemSqliteStore::open(&db).unwrap().stats().recovered, kept()), (0, 1));
+}
+
+#[test]
+fn a_damaged_line_takes_no_other_with_it() {
+    with_a_damaged_line(b"{\"id\": \"x\", \xff\xfe");
+}
+
+#[test]
+fn a_line_that_is_no_entry_is_kept() {
+    with_a_damaged_line(b"{\"id\": ");
+}
+
+/// A last line that was cut short is of a write that nobody was told about.
+#[test]
+fn a_last_line_that_was_cut_short_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("m.db");
+    let s = MemSqliteStore::open(&db).unwrap();
+    insert(&s, &item("a", "p1", "One.", "2026-12-22T00:00:01.000Z"));
+    s.abandon();
+    let p = pending_files(&db).remove(0);
+    // (in the middle of a letter)
+    let mut b = std::fs::read(&p).unwrap();
+    b.extend_from_slice(b"{\"id\": \"b\", \"text\": \"caf\xc3");
+    std::fs::write(&p, b).unwrap();
+    let s = MemSqliteStore::open(&db).unwrap();
+    assert!(s.get("a").unwrap().is_some());
+    let left = std::fs::read_dir(d.path().join(".locks")).unwrap().flatten().filter(|f| f.file_name().to_string_lossy().contains("m.db")).count();
+    assert_eq!(left, 2, "the pending file and the status of this server");
+}

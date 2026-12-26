@@ -707,6 +707,12 @@ fn clean(ws: &Workspace, cfg: &Config, svc: &MemoryService, owners: &[String], i
             there = found();
         }
         left.extend(there.iter().map(|p| util::display_path(p)));
+        if let Some(p) = there.iter().find(|p| p.to_string_lossy().ends_with(crate::memory::sqlite_mem::DAMAGED)) {
+            notes.push(format!(
+                "{} has lines that could not be read after a server ended: seogo changes nothing in it. Look at it with the person and delete it",
+                util::display_path(p)
+            ));
+        }
     }
     left.sort();
     left.dedup();

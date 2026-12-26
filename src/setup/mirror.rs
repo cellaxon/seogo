@@ -80,7 +80,8 @@ pub fn mirror_in(ws: &Workspace, setup: &Setup, dir: &Path, dry_run: bool, compa
     // private memory needs a word of its own, whatever the rules say
     let cfg = ws.config()?;
     let places = crate::private::places(&cfg);
-    let private = |rel: &str| places.iter().any(|p| crate::private::below(p, rel));
+    // (and the notes of the store beside it are of this PC: they may have such texts too)
+    let private = |rel: &str| places.iter().any(|p| crate::private::below(p, rel)) || rel.split('/').any(|part| part == ".locks");
     let local: Vec<(String, String, Option<usize>)> =
         classify(ws, setup).into_iter().filter(|(rel, st, _)| st == "exclude" && !waits(rel) && !private(rel)).collect();
     let mut seen = Seen::load(&ws.root, dir);

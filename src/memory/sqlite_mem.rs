@@ -29,7 +29,8 @@
 //! per-process pending file (`.locks/<db>.pending-<pid>-<n>.jsonl`, flushed
 //! to disk before the write call returns) and the file is emptied after a
 //! sync that left nothing unwritten. The next server start writes the rows of a
-//! pending file whose process is gone (later `updated` wins) and deletes it.
+//! pending file whose process is gone (later `updated` wins) and deletes it. A line in it that
+//! is no entry goes to `.locks/<db>.damaged.jsonl`, for a person to look at.
 //! Each server also keeps `.locks/<db>.sync-<pid>-<n>.json` up to date for `seogo doctor`.
 
 use super::sqlite::{self as sq, e};
@@ -41,7 +42,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead as _, Write as _};
+use std::io::{Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -90,6 +91,24 @@ struct State {
 struct Journal {
     file: Locked,
     path: PathBuf,
+    /// How long it was before a write to it that failed, e.g. on a full disk: half a line may be
+    /// behind that, and the next one would become a part of it.
+    torn: Option<u64>,
+}
+
+impl Journal {
+    fn add(&mut self, text: &str) -> std::io::Result<()> {
+        if let Some(n) = self.torn {
+            self.file.set_len(n)?;
+            self.torn = None;
+        }
+        let end = self.file.seek(std::io::SeekFrom::End(0))?;
+        let r = self.file.write_all(text.as_bytes()).and_then(|()| self.file.sync_data());
+        if r.is_err() {
+            self.torn = Some(end);
+        }
+        r
+    }
 }
 
 struct Inner {
@@ -178,24 +197,43 @@ fn pending_files(path: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
-fn read_pending(f: &File) -> (Vec<MemoryItem>, usize) {
-    let mut items = Vec::new();
-    let mut bad = 0;
-    for line in std::io::BufReader::new(f).lines() {
-        let Ok(line) = line else {
-            bad += 1;
-            break;
-        };
-        if line.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<MemoryItem>(&line) {
+/// The entries in a pending file, and the lines that are none, with their numbers. A last line
+/// without an end was cut short by a crash: nobody was told about that write.
+fn entries(bytes: &[u8]) -> (Vec<MemoryItem>, Vec<(usize, &[u8])>) {
+    let (mut items, mut bad) = (Vec::new(), Vec::new());
+    for (n, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate().filter(|(_, l)| !l.trim_ascii().is_empty()) {
+        match serde_json::from_slice::<MemoryItem>(line) {
             Ok(m) => items.push(m),
-            // a line cut short by a crash mid-append
-            Err(_) => bad += 1,
+            Err(_) if line.ends_with(b"\n") => bad.push((n + 1, line)),
+            Err(_) => {}
         }
     }
     (items, bad)
+}
+
+fn all_of(mut f: &File) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Lines of ended servers that are no entries: writes that were answered, so a person decides.
+pub(crate) const DAMAGED: &str = ".damaged.jsonl";
+
+fn damaged_file(path: &Path) -> PathBuf {
+    state_dir(path).join(format!("{}{DAMAGED}", db_name(path)))
+}
+
+/// Keep them, each once: whoever is stopped before the pending file is deleted comes again.
+fn keep_damaged(path: &Path, lines: &[(usize, &[u8])]) -> Result<(), String> {
+    let to = damaged_file(path);
+    let err = |x: std::io::Error| format!("{}: {x}", crate::util::display_path(&to));
+    super::lock_dir(&state_dir(path))?;
+    let mut f = std::fs::OpenOptions::new().create(true).read(true).append(true).open(&to).map_err(err)?;
+    let had = all_of(&f).map_err(err)?;
+    let had: HashSet<&[u8]> = had.split_inclusive(|b| *b == b'\n').collect();
+    let new: Vec<&[u8]> = lines.iter().map(|(_, l)| *l).filter(|l| !had.contains(l)).collect();
+    f.write_all(&new.concat()).and_then(|()| f.sync_all()).map_err(err)
 }
 
 /// Lock a pending file for the life of its server. Others find out that the
@@ -230,11 +268,11 @@ fn unwritten(path: &Path) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
     let gone = crate::private::gone(&state_dir(path))?;
     for (p, tag) in pending_files(path) {
         let mut tries = 0;
-        let text = loop {
+        let bytes = loop {
             match std::fs::read(&p) {
-                Ok(b) => break Some(String::from_utf8_lossy(&b).into_owned()),
+                Ok(b) => break Some(b),
                 // its server wrote everything and ended
-                Err(x) if x.kind() == std::io::ErrorKind::NotFound => break Some(String::new()),
+                Err(x) if x.kind() == std::io::ErrorKind::NotFound => break Some(Vec::new()),
                 // someone probes the lock for a moment
                 Err(_) if tries < 10 => {
                     tries += 1;
@@ -243,9 +281,8 @@ fn unwritten(path: &Path) -> Result<(Vec<MemoryItem>, Vec<String>), String> {
                 Err(_) => break None,
             }
         };
-        match text {
-            // a line cut short belongs to a write that has not been answered
-            Some(t) => items.extend(t.lines().filter_map(|l| serde_json::from_str::<MemoryItem>(l).ok())),
+        match bytes {
+            Some(b) => items.extend(entries(&b).0),
             // a server of an earlier version locks the whole file on Windows
             None => {
                 let status: Value = std::fs::read_to_string(state_dir(path).join(format!("{}.sync-{tag}.json", db_name(path))))
@@ -328,18 +365,33 @@ fn recover_pending(path: &Path, file: &mut Connection) -> Result<u64, String> {
             continue;
         }
         let f = Locked::of(f);
-        let (mut items, bad) = read_pending(&f);
+        // (left as it is for the next start; doctor speaks of it)
+        let leave = |x: &str| eprintln!("seogo: memory sync: pending memory changes of a server that ended early are left: {}: {x}", p.display());
+        let bytes = match all_of(&f) {
+            Ok(b) => b,
+            Err(x) => {
+                leave(&x.to_string());
+                continue;
+            }
+        };
+        let (mut items, bad) = entries(&bytes);
         let gone = crate::private::gone(&state_dir(path))?;
         items.retain(|m| !gone.contains(&m.id));
         let w = upsert_newer(file, &items)?;
-        if w > 0 || bad > 0 {
+        n += w;
+        if !bad.is_empty()
+            && let Err(x) = keep_damaged(path, &bad)
+        {
+            leave(&x);
+            continue;
+        }
+        if w > 0 || !bad.is_empty() {
             eprintln!(
                 "seogo: memory sync: wrote {w} pending memory change(s) left by a server that ended early ({}){}",
                 p.display(),
-                if bad > 0 { format!(", {bad} unreadable line(s) skipped") } else { String::new() }
+                if bad.is_empty() { String::new() } else { format!(", {} unreadable line(s) put into {}", bad.len(), damaged_file(path).display()) }
             );
         }
-        n += w;
         drop(f);
         let _ = std::fs::remove_file(&p);
         if let Some(rest) =
@@ -356,11 +408,8 @@ fn recover_pending(path: &Path, file: &mut Connection) -> Result<u64, String> {
 pub(crate) fn check_left(path: &Path) -> Result<(), String> {
     for (p, _) in pending_files(path) {
         let bytes = std::fs::read(&p).map_err(|x| format!("{}: {x}", p.display()))?;
-        let text = String::from_utf8_lossy(&bytes);
-        // a last line that was cut short belongs to a write that was not answered
-        let whole = text.rfind('\n').map_or("", |i| &text[..i]);
-        if let Some(i) = whole.lines().position(|l| !l.trim().is_empty() && serde_json::from_str::<MemoryItem>(l).is_err()) {
-            return Err(format!("{}: line {} could not be read", p.display(), i + 1));
+        if let Some((n, _)) = entries(&bytes).1.first() {
+            return Err(format!("{}: line {n} could not be read", p.display()));
         }
     }
     Ok(())
@@ -429,7 +478,7 @@ impl MemSqliteStore {
                 retry_at: None,
                 stats: SyncStats { recovered, ..Default::default() },
             }),
-            journal: Mutex::new(Some(Journal { file: Locked::of(jf), path: jpath })),
+            journal: Mutex::new(Some(Journal { file: Locked::of(jf), path: jpath, torn: None })),
             status_path: dir.join(format!("{}.sync-{tag}.json", db_name(path))),
         });
         inner.write_status();
@@ -690,9 +739,9 @@ impl Inner {
 }
 
 fn empty_journal(j: &mut Journal) -> Result<(), String> {
-    use std::io::Seek as _;
     let err = |x: std::io::Error| format!("{}: {x}", j.path.display());
     j.file.set_len(0).map_err(err)?;
+    j.torn = None;
     j.file.seek(std::io::SeekFrom::Start(0)).map_err(err)?;
     j.file.sync_data().map_err(err)
 }
@@ -728,11 +777,8 @@ impl Backend for MemSqliteStore {
             let journaled = crate::calllog::phase("memory.pending_file", || -> Result<(), String> {
                 let mut j = lock(&i.journal);
                 if let Some(j) = j.as_mut() {
-                    let err = |x: std::io::Error| format!("{}: {x}", j.path.display());
-                    for m in &written {
-                        writeln!(j.file, "{}", serde_json::to_string(m).unwrap_or_default()).map_err(err)?;
-                    }
-                    j.file.sync_data().map_err(err)?;
+                    let text: String = written.iter().map(|m| serde_json::to_string(m).unwrap_or_default() + "\n").collect();
+                    j.add(&text).map_err(|x| format!("{}: {x}", j.path.display()))?;
                 }
                 Ok(())
             });
@@ -809,19 +855,37 @@ impl Backend for MemSqliteStore {
 pub fn doctor_items(path: &Path) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let name = db_name(path);
+    let damaged = damaged_file(path);
+    if let Ok(b) = std::fs::read(&damaged) {
+        let n = b.split(|b| *b == b'\n').filter(|l| !l.trim_ascii().is_empty()).count();
+        out.push((
+            "warn",
+            format!(
+                "{n} memory change(s) that a server had answered could not be read after it ended, and are in no search: {}. Look at the file with the user, write again what is missing, then delete it",
+                crate::util::display_path(&damaged)
+            ),
+        ));
+    }
     for (p, tag) in pending_files(path) {
         let Ok(f) = std::fs::OpenOptions::new().read(true).write(true).open(&p) else { continue };
         if f.try_lock().is_ok() {
             let f = Locked::of(f);
-            let (items, bad) = read_pending(&f);
-            if items.is_empty() && bad == 0 {
+            let bytes = match all_of(&f) {
+                Ok(b) => b,
+                Err(x) => {
+                    out.push(("warn", format!("memory changes of a server that ended cannot be read: {}: {x}", crate::util::display_path(&p))));
+                    continue;
+                }
+            };
+            let (items, bad) = entries(&bytes);
+            if items.is_empty() && bad.is_empty() {
                 out.push(("info", format!("{}: empty pending file of a server that ended; the next server start removes it", crate::util::display_path(&p))));
             } else {
                 out.push((
                     "warn",
                     format!(
                         "{} memory change(s) a server wrote to {} but not yet to {} (it ended before a sync); the next server start writes them",
-                        items.len() + bad,
+                        items.len() + bad.len(),
                         crate::util::display_path(&p),
                         crate::util::display_path(path)
                     ),
@@ -846,4 +910,25 @@ pub fn doctor_items(path: &Path) -> Vec<(&'static str, String)> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A full disk took half a line. The next write that is answered starts a line of its own.
+    #[test]
+    fn a_line_after_half_a_line_can_be_read() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("p.jsonl");
+        let f = std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(&path).unwrap();
+        let mut j = Journal { file: Locked::of(f), path: path.clone(), torn: None };
+        j.add("one\n").unwrap();
+        let before = std::fs::metadata(&path).unwrap().len();
+        j.file.write_all(b"{\"id\": \"ha").unwrap();
+        j.torn = Some(before);
+        j.add("two\n").unwrap();
+        j.add("three\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\nthree\n");
+    }
 }

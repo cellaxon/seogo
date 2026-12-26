@@ -1070,3 +1070,26 @@ fn what_was_deleted_is_known_after_a_change_of_the_store() {
         assert!(!files_with(fx.root(), "Something else.").is_empty(), "{from:?} {to:?}");
     }
 }
+
+/// A line of an ended server that cannot be read may have a private text: it stays on this PC,
+/// and who deletes the entry hears of it.
+#[test]
+fn lines_that_could_not_be_read_go_nowhere_and_are_named() {
+    let fx = world(Sqlite);
+    let nas = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&nas).unwrap();
+    fx.write(".seogo/setup.toml", "[resources.mirror]\nenabled = true\n[[resources.tracking]]\npath = \"**/*.jsonl\"\nstore = \"exclude\"\n");
+    let local = fx.dir.path().join("config/workspaces").join(seogo::local::path(fx.root()).file_name().unwrap());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", nas.to_string_lossy().replace('\\', "/"))).unwrap();
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    let damaged = ".locks/mem.db.damaged.jsonl";
+    fx.write(damaged, "{\"text\": \"The Zanzibar matter.\n");
+    fx.write("other.jsonl", "{}\n");
+    assert!(!git(fx.root(), &["status", "--porcelain", "-uall"]).contains("damaged"));
+    cli(&fx, &["mirror"]);
+    assert!(nas.join("other.jsonl").exists() && !nas.join(".locks").exists());
+    let v = forget(&fx, &id);
+    assert!(v["left"].to_string().contains("damaged.jsonl") && v["notes"].to_string().contains("delete it"), "{v}");
+    assert!(fx.root().join(damaged).exists());
+}
