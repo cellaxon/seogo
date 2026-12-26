@@ -599,8 +599,8 @@ fn some(v: &[String]) -> String {
 }
 
 impl Settled {
-    /// For a person; None when there is nothing to say.
-    pub fn note(&self) -> Option<String> {
+    /// For a person, one text for each thing.
+    fn notes(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.moved > 0 {
             let places: Vec<String> = self.places.iter().map(|(a, b)| format!("{a} -> {b}")).collect();
@@ -630,7 +630,7 @@ impl Settled {
                 some(&from)
             ));
         }
-        (!out.is_empty()).then(|| out.join("; "))
+        out
     }
 }
 
@@ -973,13 +973,8 @@ fn follow(ws: &crate::store::Workspace) -> Result<Option<String>, String> {
 
 /// What a person should know after [`settle`], with the registry done ([`follow`]). The caller has
 /// the writer lock. An error of the one does not take the words of the other away.
-pub(crate) fn followed(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
-    both(said(ws, s), follow(ws).unwrap_or_else(Some))
-}
-
-fn both(a: Option<String>, b: Option<String>) -> Option<String> {
-    let all: Vec<String> = a.into_iter().chain(b).collect();
-    (!all.is_empty()).then(|| all.join("; "))
+pub(crate) fn followed(ws: &crate::store::Workspace, s: &Settled) -> Vec<String> {
+    said(ws, s).into_iter().chain(follow(ws).unwrap_or_else(Some)).collect()
 }
 
 /// The files under `dir` that git has: they are git's to move.
@@ -1097,7 +1092,7 @@ pub(crate) fn settle_mirror(root: &Path, cfg: &Config, mirror: &Path) -> usize {
 
 /// What a person should know after [`settle`]: also of the memories that did not come
 /// with git.
-fn said(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
+fn said(ws: &crate::store::Workspace, s: &Settled) -> Vec<String> {
     let memories = crate::rename::memories_left(ws, &s.new).unwrap_or(0);
     let who: Vec<&str> = s.new.iter().filter_map(|n| Some(n.split_once(':')?.1)).collect();
     let more = (memories > 0).then(|| {
@@ -1107,14 +1102,19 @@ fn said(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
         )
     });
     let chats = if s.new.is_empty() { None } else { crate::connect::tell_note(ws, None) };
-    let all: Vec<String> = s.note().into_iter().chain(more).chain(chats).collect();
-    (!all.is_empty()).then(|| all.join("; "))
+    s.notes().into_iter().chain(more).chain(chats).collect()
 }
 
 /// All that a change of a name left to do here, whoever made it. Cheap when there is
 /// nothing.
 pub fn tidy(ws: &crate::store::Workspace, wait: std::time::Duration) -> Option<String> {
-    let after = || -> Result<Option<String>, String> {
+    let all = tidied(ws, wait);
+    (!all.is_empty()).then(|| all.join("; "))
+}
+
+/// [`tidy`], one text for each thing.
+pub(crate) fn tidied(ws: &crate::store::Workspace, wait: std::time::Duration) -> Vec<String> {
+    let after = || -> Result<Vec<String>, String> {
         if txn::unfinished(&ws.root)
             && let Ok(_writer) = crate::writer::hold(&ws.root, wait)
         {
@@ -1137,10 +1137,10 @@ pub fn tidy(ws: &crate::store::Workspace, wait: std::time::Duration) -> Option<S
         }
         Ok(match crate::writer::hold(&ws.root, wait) {
             Ok(_writer) => followed(ws, &s),
-            Err(e) => both(said(ws, &s), Some(e.to_string())),
+            Err(e) => said(ws, &s).into_iter().chain([e.to_string()]).collect(),
         })
     };
-    after().unwrap_or_else(Some)
+    after().unwrap_or_else(|e| vec![e])
 }
 
 #[cfg(test)]

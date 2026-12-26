@@ -898,6 +898,13 @@ fn another_picture(hashed: bool) {
         assert_eq!(now[&format!("r-0 of 0002: {}", NEW_PHOTOS[0])], "photo 0", "{hashed}: {now:#?}");
     }
     assert_eq!(seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO), None);
+    // once also in a sync that receives something, whatever it is
+    w.a.write("notes.txt", "one\n");
+    git(w.a.root(), &["add", "notes.txt"]);
+    git(w.a.root(), &["commit", "-qm", "a note"]);
+    git(w.a.root(), &["push", "-q"]);
+    let v = sync(&w.b)["warnings"].to_string();
+    assert!(v.matches("the registry still").count() == 1 && w.b.join("notes.txt").exists(), "{hashed}: {v}");
     // nor when there is something else to say of the old folder
     let old = w.b.join("assets/people/0002-yun-haram");
     std::fs::create_dir_all(&old).unwrap();

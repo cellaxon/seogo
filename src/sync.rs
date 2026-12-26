@@ -176,8 +176,11 @@ fn in_the_way(left: &Left, incoming: u64) -> Option<String> {
     })
 }
 
+/// (the same is said once, whatever part of the sync finds it again)
 fn warn(report: &mut Value, w: String) {
-    if let Some(a) = report["warnings"].as_array_mut() {
+    if let Some(a) = report["warnings"].as_array_mut()
+        && !a.iter().any(|had| had == w.as_str())
+    {
         a.push(json!(w));
     }
 }
@@ -287,9 +290,7 @@ fn pull(ws: &Workspace, before: &str, up: &str, lock: &mut Option<crate::writer:
         report["left"] = json!(done.left);
         warn(report, crate::receive::left_note(&done.left));
     }
-    if let Some(f) = done.follow {
-        warn(report, f);
-    }
+    done.follow.into_iter().for_each(|f| warn(report, f));
     if !done.theirs.is_empty() {
         warn(report, crate::receive::theirs_note(&done.theirs));
     }
@@ -440,7 +441,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
         ));
     }
     if !dry_run {
-        warnings.extend(crate::moves::tidy(ws, crate::txn::command_wait()));
+        warnings.extend(crate::moves::tidied(ws, crate::txn::command_wait()));
         warnings.extend(crate::commit::behind(&root, &crate::commit::catch_up(&root)?));
     }
     let (blocks, held) = blocks_to_write(ws)?;

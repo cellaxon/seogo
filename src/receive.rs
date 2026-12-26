@@ -190,7 +190,7 @@ pub(crate) fn bring(ws: &Workspace, next: Next, tool: &str, up: &str, tracking: 
                 ws.invalidate();
                 crate::moves::followed(ws, &s)
             }
-            Err(e) => Some(e),
+            Err(e) => vec![e],
         };
         ws.invalidate();
     }
@@ -519,7 +519,7 @@ fn all(ws: &Workspace) -> Result<Value, Refused> {
             note["left"] = json!(done.left);
             tell(left_note(&done.left));
         }
-        done.follow.iter().for_each(|f| tell(f.clone()));
+        done.follow.into_iter().for_each(&mut tell);
         if !done.theirs.is_empty() {
             tell(theirs_note(&done.theirs));
         }

@@ -410,7 +410,7 @@ pub(crate) struct Done {
     /// Out of git, and still in the folder.
     pub left: Vec<String>,
     /// What became of files that git does not have when a folder got another name.
-    pub follow: Option<String>,
+    pub follow: Vec<String>,
 }
 
 /// Look at the folder once more and then change it. The caller has the writer lock.
