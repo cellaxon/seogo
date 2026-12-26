@@ -181,6 +181,7 @@ be, and whether it should do something every day (Enter: nothing). If your Orca 
 panel with your people gets in the right sidebar (Enter: the first one; you can also choose none). You turn that panel on yourself, and at the end `init` offers to open the page in Orca for it. If the bot still has one of Orca's drawings, it offers to help you give it Seorangi's picture. It shows everything it is going to do on this PC; type `y` to go on.
 The bot gets the seogo tools and a marked section in its instructions, and the seogo server starts, now and at every login.
 When it says that systemd does not answer, open a second terminal in `my-team`, run `seogo serve --http` and leave it open.
+Then run `seogo setup --apply` in `my-team` once more: the bot gets the tools only from a running server.
 
 A colleague who clones the folder runs the same command on it, `seogo init <folder>`. It then asks only about their PC.
 

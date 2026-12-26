@@ -1158,6 +1158,9 @@ fn run(cli: Cli) -> Result<i32, String> {
             let whole = apply && !yes && !ask.only_chats() && !ask.only_receive();
             let r = setup_this_pc(&ws, apply, yes, recheck, ask)?;
             print(&r);
+            if whole && std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                seogo::connect::server_first(&ws, &r).iter().for_each(|first| eprintln!("{first}"));
+            }
             if whole {
                 by_a_person(&ws, &r)?;
             }
@@ -1450,6 +1453,7 @@ fn init(ws_arg: &Option<PathBuf>, dir: Option<PathBuf>, o: &server::InitOptions)
                     seogo::connect::next(&ws)
                 )
             }
+            ServerIs::Off if let Some(first) = seogo::connect::server_first(&ws, &r) => first,
             ServerIs::Off => format!(
                 "One thing is left: the server does not run. In another window run `seogo serve --http` in the folder, and leave it open. {}",
                 seogo::connect::next(&ws)
