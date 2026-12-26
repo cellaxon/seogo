@@ -21,6 +21,10 @@ const AGAIN: i64 = 10;
 /// How long the client may take to answer.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long a message counts as being sent when nothing says what became of it: longer than the
+/// client may take for it and for opening the chat.
+const SENDING: i64 = 120;
+
 /// Why there are no chats to look at.
 pub(crate) enum NoChats {
     NotConnected,
@@ -181,17 +185,23 @@ pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Optio
     };
     let called = Called::new(&dir, &room.id, &who.iter().map(|i| g.nodes[*i].id.as_str()).collect::<Vec<_>>());
     if called.lately() {
-        return Ok(match show(host, &chats, chat) {
+        let v = match show(host, &chats, chat) {
             Ok(()) => answer("just_called", say(&lang, "just-called", &[("name", shown)])),
             Err(()) => answer("sent_not_opened", say(&lang, "sent-not-opened", &[("name", shown)])),
-        });
+        };
+        called.again();
+        return Ok(v);
     }
     let message = words(cfg, g, &room.people, &who, &lang);
     // noted before: whoever is stopped here may have sent it
-    called.note()?;
+    called.note(SENDING)?;
     match host.run(&chats.command(&chats.adapter.panel.send, chat, &message), TIMEOUT) {
-        Ok(said) if !refused(&said) => {}
-        Err(e) if !nothing_arrived(&e) => return Ok(answer("unknown", say(&lang, "unknown", &[]))),
+        // the seconds count from now: the client may have taken longer than they are
+        Ok(said) if !refused(&said) => called.again(),
+        Err(e) if !nothing_arrived(&e) => {
+            called.again();
+            return Ok(answer("unknown", say(&lang, "unknown", &[])));
+        }
         _ => {
             called.forget();
             return Ok(answer("not_sent", say(&lang, "not-sent", &[("client", chats.adapter.title.clone())])));
@@ -202,6 +212,7 @@ pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Optio
         Ok(()) => answer("sent", say(&lang, "sent", &[("name", shown)])),
         Err(()) => answer("sent_not_opened", say(&lang, "sent-not-opened", &[("name", shown)])),
     };
+    called.again();
     v["sent"] = json!(message);
     Ok(v)
 }
@@ -304,7 +315,8 @@ impl Called {
     fn all(&self) -> serde_json::Map<String, Value> {
         let mut all: serde_json::Map<String, Value> = std::fs::read(&self.file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
         let now = util::now_secs();
-        all.retain(|_, at| at.as_i64().is_some_and(|at| (0..AGAIN).contains(&(now - at))));
+        // [when, for how many seconds]
+        all.retain(|_, v| matches!((v[0].as_i64(), v[1].as_i64()), (Some(at), Some(most)) if (0..most).contains(&(now - at))));
         all
     }
 
@@ -312,10 +324,15 @@ impl Called {
         self.all().contains_key(&self.key)
     }
 
-    fn note(&self) -> Result<(), String> {
+    fn note(&self, most: i64) -> Result<(), String> {
         let mut all = self.all();
-        all.insert(self.key.clone(), json!(util::now_secs()));
+        all.insert(self.key.clone(), json!([util::now_secs(), most]));
         util::replace_file(&self.file, Value::Object(all).to_string().as_bytes())
+    }
+
+    /// It was sent, or may have been. (When this cannot be written the longer note stays.)
+    fn again(&self) {
+        let _ = self.note(AGAIN);
     }
 
     fn forget(&self) {

@@ -44,6 +44,8 @@ struct Client {
     /// The state of the panel, once it was loaded.
     panel: RefCell<Option<(String, &'static str)>>,
     ran: RefCell<Vec<String>>,
+    /// Sending takes so many seconds, then it says this ("": it worked; "ended": seogo is ended).
+    slow: RefCell<Option<(u64, &'static str)>>,
 }
 
 impl Client {
@@ -56,7 +58,17 @@ impl Client {
         }
         let list = |k: &str, v: Vec<Value>| Ok(json!({"ok": true, "result": {k: v}}).to_string());
         match argv[1].as_str() {
-            "agent" => self.sent.borrow_mut().push((after("--id"), after("--text"))),
+            "agent" => {
+                self.sent.borrow_mut().push((after("--id"), after("--text")));
+                if let Some((secs, says)) = *self.slow.borrow() {
+                    std::thread::sleep(std::time::Duration::from_secs(secs));
+                    match says {
+                        "" => {}
+                        "ended" => std::panic::panic_any("ended"),
+                        says => return Err(says.into()),
+                    }
+                }
+            }
             "plugin" if has("load") => {
                 let dir = after("load");
                 let v: Value = serde_json::from_str(&std::fs::read_to_string(PathBuf::from(&dir).join(first_file())).unwrap()).unwrap();
@@ -369,6 +381,41 @@ fn it_is_never_sent_twice_by_itself() {
         fx.client.opened.borrow_mut().truncate(opened);
     }
     assert_eq!(fx.client.sent.borrow().len(), 3);
+}
+
+/// The seconds in which nothing is sent again count from the end of a slow call.
+fn a_slow_one(secs: u64, says: &'static str, state: &str) {
+    let fx = Fx::new();
+    *fx.client.slow.borrow_mut() = Some((secs, says));
+    assert_eq!(fx.call("01", "0003")["state"], state);
+    let v = fx.call("01", "0003");
+    assert_eq!((v["state"].as_str(), fx.client.sent.borrow().len()), (Some("just_called"), 1), "{v}");
+}
+
+#[test]
+fn a_slow_client_gets_the_message_once() {
+    a_slow_one(11, "", "sent");
+}
+
+#[test]
+fn a_slow_client_that_says_nothing_clear_gets_it_once() {
+    a_slow_one(11, "cli exited 1: connection lost", "unknown");
+}
+
+#[test]
+fn a_client_that_is_stopped_gets_it_once() {
+    a_slow_one(30, "cli: stopped after 30 s", "unknown");
+}
+
+/// Whoever ends seogo while it sends does not make the next click send again.
+#[test]
+fn seogo_that_is_ended_while_it_sends() {
+    let fx = Fx::new();
+    *fx.client.slow.borrow_mut() = Some((0, "ended"));
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fx.call("01", "0003"))).is_err());
+    *fx.client.slow.borrow_mut() = None;
+    std::thread::sleep(std::time::Duration::from_secs(12));
+    assert_eq!((fx.call("01", "0003")["state"].as_str(), fx.client.sent.borrow().len()), (Some("just_called"), 1));
 }
 
 #[test]
