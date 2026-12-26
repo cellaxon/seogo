@@ -313,7 +313,7 @@ fn a_name_that_goes_on_as_a_sentence_is_not_sent() {
     let with = |id: &str, name: &str| {
         let of = |s: &str| toml::Value::String(s.into()).to_string();
         let config = CONFIG
-            .replace(&format!("id = \"0003\", emoji = \"\u{1FA9A}\""), &format!("id = {}, emoji = \"\u{1FA9A}\"", of(id)))
+            .replace("id = \"0003\", emoji = \"\u{1FA9A}\"", &format!("id = {}, emoji = \"\u{1FA9A}\"", of(id)))
             .replace(ben, &format!("name = {}", of(name)));
         let fx = Fx::with(&config, Some("01"));
         let v = fx.call("01", id);
