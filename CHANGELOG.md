@@ -44,13 +44,16 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **The people of a folder beside the chats, in Orca's right sidebar.** Choose a room and click a face: that person is called in the chat of the room, which comes to the front. `seogo setup`
+  asks once what the panel is to be called; a person turns it on in Orca. Nothing is sent when it is not certain whom or where. [orca.md](docs/clients/orca.md#the-people-beside-the-chats).
+- "Call Sora", and the same in Korean, calls Sora: whoever is asked for like that speaks. Before, it was only a guess, and whoever leads the room answered.
 - **Another name for a person or a room, everywhere at once** (`node_rename`, `seogo rename`): the fields, the folder and the photos in it, the texts, the registry and the memories. It shows
   every place first and asks about the ones that may mean somebody else. All of it is done or nothing, also when it is ended in the middle, and `workspace_undo` takes it back. A whole name that is one word ("Home")
   is asked about where it may be just that word. Other PCs move the photos that git does not have by themselves, by a list of the old and new paths, and never over another file. [config.md](docs/config.md#changing-a-name).
 - **Open chats hear of a changed name.** `next` in the answer of `node_rename` is a command that tells the open chats of its rooms to prepare the room again; the yes to the new name counts
   for that too. `seogo summary` names what is left, also on the other PCs. [config.md](docs/config.md#changing-a-name).
 - **"Keep this photo" in one call.** `resource_register` with `source` makes a smaller copy (webp) of a photo, also of one from the chat, gives it a name and a folder, registers it and writes down
-  what it shows. The place where it was taken and the camera are left out, a damaged picture is refused, and the same photo is not kept twice. When it is registered but its file is not on this PC, it goes back to its place, or the answer says that it is not kept. The original stays where it is. Up to 20 at once
+  what it shows. The place where it was taken and the camera are left out, a damaged picture is refused, and the same photo is not kept twice. When it is registered but its file is not on this PC, it goes back to its place, or the answer says that it is not kept; so it does when another file lies at that place, and `resource_update` with `replace_with` keeps the photo in the place of that one. The original stays where it is. Up to 20 at once
   (`pictures`). It needs a `store` in the kind. [config.md](docs/config.md#keeping-a-photo).
 - **Videos.** A folder of videos is registered as videos (`media="video"`; before, only the pictures in it got in), with their length and size (mp4, m4v, mov, webm; `where` takes `media.seconds`), a description that is
   checked like that of a picture, and `preview`, a small picture that others made of the file. The preview goes along when a name changes and stays out of git with its video. "Keep this video" copies one in one call.

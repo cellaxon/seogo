@@ -6,6 +6,8 @@
 pub struct Embedded {
     pub toml: &'static str,
     pub texts: &'static [Texts],
+    /// The files of the panel of people; the one the program reads first is the last.
+    pub panel: &'static [(&'static str, &'static str)],
 }
 
 /// The texts of an adapter in one language.
@@ -43,5 +45,11 @@ pub const ADAPTERS: &[Embedded] = &[Embedded {
             renamed: include_str!("orca/renamed.ko.md"),
             nightly: include_str!("orca/nightly.ko.md"),
         },
+    ],
+    panel: &[
+        ("src/worker.mjs", include_str!("orca/panel/src/worker.mjs")),
+        ("src/panel.html", include_str!("orca/panel/src/panel.html")),
+        ("src/panel.js", include_str!("orca/panel/src/panel.js")),
+        ("orca-plugin.json", include_str!("orca/panel/orca-plugin.json")),
     ],
 }];

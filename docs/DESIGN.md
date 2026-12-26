@@ -358,6 +358,8 @@ database file while the server runs.
 - `GET /bundle/<token>?name=&target=&people=&include=&workspace=` returns a bundle as text; the
   `seogo bundle` CLI asks it first and reads the files itself when no server answers (the
   output is identical either way).
+- `GET /panel?workspace=&group=&picture=` returns the people who work now and the rooms as JSON, for `seogo panel`. Only with the bearer header: there is no address
+  with the token in it.
 - `GET /hello?nonce=...` (no token) answers `{"proof"}`: an HMAC-SHA256 of the nonce and the port
   under the server token. A command (also `status`, `bundle` and `doctor`) asks this first and sends its token and request, on the same
   connection, only when the proof fits: the port in the state file may be that of a server that
@@ -583,6 +585,11 @@ in `adapters/`) or an `adapters/*/adapter.toml` that is compiled into the progra
 chooses what such an adapter writes or where: the choice is kept per PC in the config folder
 ([connections](config.md#connections)).
 
+The panel of people (`seogo setup --panel`, `src/panel.rs`) is code that the client runs as the user, so its files are part of the program and lie in the config folder,
+never in the workspace: a pull must not change what runs here. They hold no token, address or name, ask for no right of the client but to start a process, and only
+run the `seogo` that made them. seogo decides which chat a click goes to and what it says: it sends the first words that `speaker::called` takes for a call of exactly
+that person (what the ledger says they are called, else the whole name: a surname is never cut off), to the one open chat of the room, and nothing when there is not exactly one. The client's number that would turn the plugin on without a person is neither used nor shown.
+
 - setup.toml arrives with a clone or a pull, so its commands are untrusted until a person looks
   at them: `seogo doctor` and the `seogo setup` plan never run them (nor the OS scheduler
   commands); they run only in `seogo setup --apply`, after the plan listed every command and a
@@ -669,7 +676,9 @@ are not mentioned.
 `node_rename` ([config.md](config.md#changing-a-name)) changes all texts and moves in one transaction. Git does not have every photo, so other PCs move theirs themselves:
 
 - `.seogo/moves/` has one file for each change, in git: who it is about, the words, and for each folder its old and its new path with the paths of the registered files in it, and of every other file that did not go
-  by the rule (the names of photos that nobody registered are otherwise not written into git). The receiving PC takes the list first and the rule, which is the same code, for files that are not in it.
+  by the rule (the names of photos that nobody registered, or of all when git does not have the registry, are otherwise not written into git; `names_in_git` tells a person of those that are). The receiving PC takes the list first and the rule, which is the same code, for files that are not in it.
+- A record is text from others. Its folder is moved when it lies where it lay and both names are of that node: its id, or a name, folder or slug that the event log gave it, or that a change had which this PC made or followed (`.seogo/local/moves-names.json`), but not what the record says. Each file is
+  checked against the memories, `[write] protected`, the registry and the audit log, on its way out and in. The answer names the folders, and each time what was refused.
 - Every folder that somebody had by any of these records is an old one, and the ledger says which is theirs now. So two PCs that gave one person two names end in the same place once a person settled the ledger.
 - A move there is one step and replaces nothing. A folder that is somebody else's by now is left alone, said, and looked at again; the change is not marked as done. That is also why a folder without a number cannot be swapped or handed over at once.
 - A chat hears of changes together: the ones that nobody was told of yet, in one message with the last name.
@@ -852,6 +861,7 @@ identity (room/session), scheduling.
 | Memory | memory tools, two backends | `seogo import/export/migrate`, `memory review` | weekly review in an automation | OS scheduler or by hand | yes |
 | Daily commit | `seogo commit` | `[commit.schedule]`, OS scheduler | Orca automation (schedule off) | Task Scheduler, cron, launchd | yes |
 | Notifications | — | local config `[hooks] on_commit`, `on_change` (argv) | automation posts the result to a chat | any command (notify-send, mail script) | yes |
+| People beside the chats | `seogo panel` | `[panel]` of an adapter: how plugins are listed and loaded, and a message sent | plugin in the right sidebar (`seogo setup --panel`) | none has a place for it | yes, without it |
 | Autostart | — | `seogo setup --apply` registers it; `seogo service install` prints it | same (systemd user unit) | same (not tested) | yes |
 | Protected folders | `settings.protected_paths` | config | lists the client's own state folders | same | yes |
 

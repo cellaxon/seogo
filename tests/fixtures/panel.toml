@@ -1,0 +1,58 @@
+# Made-up people and rooms for the panel (tests/panel.rs).
+schema_version = 1
+[settings]
+utc_offset_hours = 0
+[server]
+token_file = "@TOKEN@"
+port = 47996
+
+[[types]]
+name = "person"
+label = "{emoji} [{role}] {name}"
+aliases = ["name"]
+[[types.sources]]
+kind = "inline"
+records = [
+  { id = "0001", emoji = "🐈", role = "사서", name = "서랑이", team = "a", rooms = ["01", "02"], status = "active" },
+  { id = "0002", emoji = "🌊", role = "안내", name = "소라", team = "a", rooms = ["01", "03", "04"], status = "active" },
+  { id = "0003", emoji = "🪚", role = "목수", name = "벤", team = "b", rooms = ["01", "02"], status = "active" },
+  { id = "0004", emoji = "🍀", role = "정원사", name = "소라", team = "b", rooms = ["01", "04"], status = "active" },
+  { id = "0005", emoji = "🚢", role = "항해사", name = "카이", team = "c", rooms = ["02", "04"], status = "active" },
+  { id = "0006", emoji = "⏰", role = "시계공", name = "타냐", rooms = [], status = "active" },
+  { id = "0007", emoji = "🎨", role = "염색가", name = "윤파랑", rooms = ["05"], status = "active" },
+]
+
+[[types]]
+name = "room"
+label = "{name}"
+aliases = ["name"]
+[[types.sources]]
+kind = "inline"
+records = [
+  { id = "01", name = "홈" },
+  { id = "02", name = "공방" },
+  { id = "03", name = "온실" },
+  { id = "04", name = "부두" },
+  { id = "05", name = "다락" },
+]
+
+[[relations]]
+kind = "field"
+name = "in_room"
+from = "person"
+to = "room"
+field = "rooms"
+
+[persona]
+types = ["person"]
+basics = ["role"]
+
+[maps.team]
+a = "안채"
+b = "바깥채"
+
+[[bundles]]
+name = "session"
+target = "room"
+[[bundles.cases]]
+members = ["<-in_room"]

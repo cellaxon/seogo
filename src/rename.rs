@@ -1218,7 +1218,7 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
             "slug": {"before": w.old_slug, "after": w.new_slug}, "words": rows, "taken_for_no_name": others,
         }));
     }
-    let folder_moves = told_folders(s, root, &theirs, &lies, &words_all, |path| gone_with(&theirs, &words, path, &skip), &plan.moving.hashes);
+    let (folder_moves, named) = told_folders(s, root, &theirs, &lies, &words_all, |path| gone_with(&theirs, &words, path, &skip), &plan.moving.hashes);
     let page_of = |v: Vec<Value>| -> (usize, Vec<Value>) { (v.len(), v.into_iter().skip(r.offset).take(SHOWN).collect()) };
     let (texts, texts_shown) = (shown_texts.len(), shown_texts.iter().take(200).cloned().collect::<Vec<_>>());
     let (line_count, lines) = page_of(lines_shown);
@@ -1238,6 +1238,12 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
     let left = |n: usize| n > r.offset + SHOWN;
     if left(line_count) || left(spot_count) {
         v["next_offset"] = json!(r.offset + SHOWN);
+    }
+    if !named.is_empty() {
+        v["names_in_git"] = json!({
+            "why": "somebody chose what becomes of these files, which the other PCs could not tell. So their old and new names are written into .seogo/moves, which git has, though git has neither the files nor a registry with their names. Say so before the yes",
+            "count": named.len(), "files": named.iter().take(SHOWN).collect::<Vec<_>>()
+        });
     }
     if !read.is_empty() {
         v["read_these"] = json!({"why": "how the new name sounds at its end cannot be told, so the ending behind it was left as it is", "lines": read.iter().take(SHOWN).collect::<Vec<_>>()});
@@ -1353,7 +1359,9 @@ fn gone_with(theirs: &[Theirs], words: &Words, path: &str, skip: &dyn Fn(&str) -
 
 /// What the other PCs are told of the folders ([`moves::Folder`]): where every registered
 /// file went, and each other one that did not go by the rule. The names of photos that
-/// nobody registered are otherwise not written into a file that git has.
+/// nobody registered are otherwise not written into a file that git has, nor are those of
+/// registered ones when git does not have the registry. Also those that are written all the
+/// same, for a person.
 fn told_folders(
     s: &Snapshot,
     root: &Path,
@@ -1362,13 +1370,19 @@ fn told_folders(
     words: &[Word],
     gone: impl Fn(&str) -> Option<String>,
     in_git: &HashMap<String, String>,
-) -> Vec<moves::Folder> {
+) -> (Vec<moves::Folder>, Vec<String>) {
     if theirs.is_empty() {
-        return Vec::new();
+        return Default::default();
     }
     let rule = moves::by_rule(root, &s.cfg, words);
     let known = s.cfg.resources.iter().flat_map(|rc| s.graph.of_type(&rc.node_type)).filter(|(_, n)| n.get_str("status") != "purged");
-    let known: BTreeSet<String> = known.flat_map(|(_, n)| crate::parts::paths_of(n)).collect();
+    let mut known: BTreeSet<String> = known.flat_map(|(_, n)| crate::parts::paths_of(n)).collect();
+    let git = root.ancestors().any(|d| d.join(".git").exists());
+    let registry: Vec<String> = s.cfg.resources.iter().map(|rc| rc.registry.clone()).collect();
+    if git && !crate::private::not_ignored(root, &registry).is_ok_and(|had| had == registry) {
+        known.clear();
+    }
+    let mut named = Vec::new();
     let here: HashSet<&str> = lies.iter().map(|l| l.from.as_str()).collect();
     let mut out = Vec::new();
     for t in theirs {
@@ -1379,6 +1393,9 @@ fn told_folders(
             let (Some(a), Some(b)) = (inner(&l.from, &t.from), inner(&l.to, &t.to)) else { continue };
             any |= a != b;
             if !in_git.contains_key(&l.from) && (known.contains(&l.from) || rule(t.who, &a) != b) {
+                if git && !known.contains(&l.from) {
+                    named.push(l.from.clone());
+                }
                 files.insert(a, b);
             }
         }
@@ -1392,7 +1409,7 @@ fn told_folders(
             out.push(moves::Folder { who: t.who, from: t.from.clone(), to: t.to.clone(), files });
         }
     }
-    out
+    (out, named)
 }
 
 /// Relations by a name that would be gone afterwards: what one side says stays in a file
@@ -1636,7 +1653,7 @@ pub fn rename(ws: &Workspace, r: &Req, may: May, o: &Opts) -> Result<Value, Stri
         v["id"] = json!(record.map(|r| r.id));
         // where an old name still is, and what is left to a person
         shown["not_chosen"] = shown["choose"]["not_chosen"].take();
-        for k in ["stays", "not_chosen", "read_these", "named_after", "pages_named_after", "lists", "rooms", "afterwards", "undo"] {
+        for k in ["stays", "not_chosen", "read_these", "named_after", "pages_named_after", "lists", "rooms", "names_in_git", "afterwards", "undo"] {
             if !shown[k].is_null() {
                 v[k] = shown[k].take();
             }

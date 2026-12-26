@@ -1595,6 +1595,7 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     }
     if let Some(host) = host {
         items.extend(connect::doctor_items(ws, &cfg, host));
+        items.extend(crate::panel::install::doctor(ws, host));
     }
     let Some(setup) = setup else {
         items.push(item("setup", "info", format!("no {SETUP_FILE}; only the workspace was checked")));

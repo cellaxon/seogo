@@ -632,8 +632,9 @@ another program has open stops it before anything changes. `workspace_undo` take
 the open chats of the rooms the person is in, and of all rooms when a text that every room gets has the name. The first answer says so (`chats`), so one yes is enough. The chat the command runs in
 cannot be told and is named instead. The server sends nothing by itself: for 30 days `seogo summary` says how many rooms are left and with which command, on every PC for its own chats.
 
-**Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, which has the old and the new path of each registered file, right after it receives, and later when something turns up
-in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Let every PC sync before you change a name, and upgrade all of them first. Memories that
+**Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, which has the old and the new path of each registered file (when git has the registry; else of none), right after it receives, and later when something turns up
+in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Only folders of the one with the new name are moved, by what the ledger and the changes this PC made or followed say they are and were called, and nothing goes
+out of or into the memories or a `protected` path; what a list names beyond that stays, and `seogo sync` says so as long as it is there. The names of photos that you chose where seogo asked are written there too: `names_in_git` in the preview. Let every PC sync before you change a name, and upgrade all of them first. Memories that
 only one PC has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
 
 `seogo rename <id> --left` counts where former names still are. Several at once, also two who swap names: up to 20 in `changes`, or `seogo rename --from names.json`.
@@ -988,8 +989,10 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 - **Git.** With `local_only = true` nothing is written while git would take the file; the answer has the rule for `.seogo/setup.toml`.
 - **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`).
   When it is registered but its file is not on this PC (a photo that git does not have, kept on another PC, or deleted by mistake), the same copy goes back to its place (`restored`). A copy that turns out different, as another version of seogo makes it,
-  is not written: the answer is an error that says the file is not here and the original must not be deleted. To know it again the registry has
+  is not written: the answer is an error that says the file is not here and the original must not be deleted. So it is when another file lies at its place, because somebody changed it or it is damaged: seogo compares the hash. To know a photo again the registry has
   the hash of the original (`_from`). A copy that another program made earlier is another file, so its original is not known.
+- **Another file in the place of a photo or a video**: `resource_update` with its `id` and `replace_with`. The new one is kept like every other, with an id of its own, and has the description and fields of the one before
+  unless you give others; that one is archived. Only one in use can be replaced: of an archived one the answer names the one that has its place. The file of the one before stays as it is, also when it is damaged. When the very same file is only missing, it goes back to its place.
 - A picture from outside the workspace has to lie in one of the `import_roots`.
 
 <a id="videos"></a>**Videos.** A registered video has `media` in the answers: `seconds`, `width` and `height`, as the head of the file says (mp4, m4v, mov, webm). What it does not say is left out. seogo
@@ -1006,7 +1009,7 @@ does not play a video and makes no pictures of it.
 {"id": "0001", "kind": "video", "source": "inbox/sea.mp4", "preview": "inbox/sea.jpg", "text": "Ada runs to the water, then she swims", "checked": true}
 ```
 
-`replace_with` takes files of up to 64 MiB, and `purge` deletes such; register a bigger one anew, and archive the old one. An agent shows a video as its preview and a link: chat programs show no video in `![]()`.
+Of a kind with `mode = "copy"`, `replace_with` takes files of up to 64 MiB, and `purge` deletes such; register a bigger one anew, and archive the old one. An agent shows a video as its preview and a link: chat programs show no video in `![]()`.
 
 A script that has to know of new photos is a hook of this PC: [`on_change`](#local-config) gets their number, kind and path under `resources`.
 
@@ -1591,6 +1594,8 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   text). When there are several, none is removed: the step is `failed` and names them.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
   it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
+- **The people beside the chats** (`--panel "<name>"`, `--panel-group <field>`, `--panel-picture <path>`; `none` takes it away): [orca.md](clients/orca.md#the-people-beside-the-chats).
+  The choice is in `<folder>-<hash>.panel.toml` there, and 0.4.0 does not read it.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.

@@ -43,7 +43,7 @@ fn o(c: &seogo::perms::Caller) -> Opts<'_> {
 }
 
 fn picture<'a>(owner: &'a str, source: &'a str, fields: &'a Map<String, Value>) -> Picture<'a> {
-    Picture { owner, source, name: None, description: "", checked: false, fields, preview: None }
+    Picture { owner, source, name: None, description: "", checked: false, fields, preview: None, instead: None }
 }
 
 fn keep(fx: &Fx, owner: &str, source: &str) -> Result<Value, String> {
@@ -179,6 +179,132 @@ fn one_whose_file_is_not_here() {
     write::resource_delete(&ws, id, "Ada does not like it", false, &Opts { tool: "resource_delete", ..o(&hr()) }).unwrap();
     let v = keep::keep(&ws, "photo", &[picture("0001", "inbox/a.jpg", &Map::new())], false, &o(&hr()), LONG).unwrap();
     assert!(v["note"].as_str().unwrap().contains("must not be deleted"), "{v}");
+}
+
+/// The registry says that it is kept, but what lies at its place is another file.
+#[test]
+fn one_whose_file_is_damaged() {
+    let fx = photos();
+    put(&fx, "inbox/a.jpg", &jpeg(0));
+    let first = keep(&fx, "0001", "inbox/a.jpg").unwrap();
+    let path = first["path"].as_str().unwrap();
+    let good = std::fs::read(fx.root().join(path)).unwrap();
+    let log = fx.read(REGISTRY);
+    // cut off, and as long as before
+    let mut changed = good.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    for bad in [&good[..good.len() / 2], &changed] {
+        put(&fx, path, bad);
+        let e = keep(&fx, "0001", "inbox/a.jpg").unwrap_err();
+        assert!(e.contains("NOT kept") && e.contains("must not be deleted") && !e.contains("kept already"), "{e}");
+        let v = keep::keep(&fx.ws, "photo", &[picture("0001", "inbox/a.jpg", &Map::new())], true, &o(&hr()), LONG).unwrap();
+        assert!(v["kept"] == 0 && v["pictures"][0]["ok"] == false && v["pictures"][0]["already"].is_null(), "{v}");
+        assert!(std::fs::read(fx.root().join(path)).unwrap() == bad && fx.read(REGISTRY) == log);
+    }
+    put(&fx, path, &good);
+    assert_eq!(keep(&fx, "0001", "inbox/a.jpg").unwrap()["already"]["id"], first["id"]);
+    // one that was taken out
+    write::resource_delete(&fx.ws, first["id"].as_str().unwrap(), "blurred", false, &Opts { tool: "resource_delete", ..o(&hr()) }).unwrap();
+    put(&fx, path, &changed);
+    let v = keep(&fx, "0001", "inbox/a.jpg").unwrap();
+    assert!(v["removed_before"]["reason"] == "blurred" && v["note"].as_str().unwrap().contains("must not be deleted"), "{v}");
+}
+
+/// What the answer of a photo that is not kept says to do: it works for one that is damaged,
+/// one that is nowhere any more, and for another photo.
+#[test]
+fn another_file_takes_the_place_of_a_photo() {
+    let fx = photos();
+    put(&fx, "inbox/a.jpg", &jpeg(0));
+    put(&fx, "inbox/b.jpg", &jpeg(1));
+    let fields = json!({"scene": "cafe"}).as_object().unwrap().clone();
+    let p = Picture { description: "Ada at a table", checked: true, ..picture("0001", "inbox/a.jpg", &fields) };
+    let first = keep::keep(&fx.ws, "photo", &[p], false, &o(&hr()), LONG).unwrap();
+    let c = hr();
+    let replace = |id: &Value, with: &str, text: Option<&str>, dry_run: bool| {
+        let ids = [id.as_str().unwrap().to_string()];
+        let c2 = seogo::resources::Change { ids: &ids, replace_with: Some(with), description: text, checked: text.is_some(), ..Default::default() };
+        write::resource_change(&fx.ws, &c2, &Opts { tool: "resource_update", dry_run, ..o(&c) })
+    };
+    let path = first["path"].as_str().unwrap();
+    let state = |id: &Value| {
+        let s = fx.ws.snapshot().unwrap();
+        s.graph
+            .nodes
+            .iter()
+            .find(|n| n.id == id.as_str().unwrap())
+            .map(|n| (n.get_str("status"), n.get_str("reason"), n.get_str("description"), n.get_str("scene")))
+            .unwrap()
+    };
+    // it is there as it was kept: there is nothing to do
+    let v = replace(&first["id"], "inbox/a.jpg", None, false).unwrap();
+    assert!(v["already"]["id"] == first["id"] && lines(&fx).len() == 1, "{v}");
+    // damaged: the original is kept anew, and the damaged file is not touched
+    put(&fx, path, b"damaged");
+    let look = replace(&first["id"], "inbox/a.jpg", None, true).unwrap();
+    assert!(look["dry_run"] == true && lines(&fx).len() == 1, "{look}");
+    let second = replace(&first["id"], "inbox/a.jpg", None, false).unwrap();
+    let new = second["path"].as_str().unwrap();
+    assert!(new != path && second["id"] != first["id"] && second["archived"] == json!([first["id"]]), "{second}");
+    assert!(second["next"].as_str().unwrap().contains("the one from before"), "{second}");
+    assert_eq!(std::fs::read(fx.root().join(path)).unwrap(), b"damaged");
+    assert_eq!(lines(&fx)[1]["sha256"], sha(&fx, new));
+    assert!(lines(&fx)[1]["_checked"].is_null());
+    assert_eq!(state(&second["id"]), ("active".into(), "".into(), "Ada at a table".into(), "cafe".into()));
+    let (status, reason, ..) = state(&first["id"]);
+    assert!(status == "archived" && reason.contains("took its place"), "{status} {reason}");
+    assert_eq!(keep(&fx, "0001", "inbox/a.jpg").unwrap()["already"]["id"], second["id"]);
+    // nowhere any more: the same photo goes back, another one takes its place
+    std::fs::remove_file(fx.root().join(new)).unwrap();
+    let v = replace(&second["id"], "inbox/a.jpg", None, false).unwrap();
+    assert!(v["restored"] == true && v["id"] == second["id"], "{v}");
+    std::fs::remove_file(fx.root().join(new)).unwrap();
+    let third = replace(&second["id"], "inbox/b.jpg", Some("Ada at the window"), false).unwrap();
+    assert!(third["archived"] == json!([second["id"]]) && third["next"].is_null(), "{third}");
+    assert_eq!(state(&third["id"]).2, "Ada at the window");
+    // one that is archived has no place any more, and the answer names the one that has it
+    let log = lines(&fx).len();
+    for id in [&first["id"], &second["id"]] {
+        let e = replace(id, "inbox/a.jpg", None, false).unwrap_err();
+        assert!(e.contains("is archived") && e.contains(third["id"].as_str().unwrap()), "{e}");
+    }
+    // a file that is registered with another id already: the one that was meant stays in use
+    put(&fx, "inbox/c.jpg", &jpeg(2));
+    let other = keep(&fx, "0001", "inbox/c.jpg").unwrap();
+    let v = replace(&third["id"], "inbox/c.jpg", None, false).unwrap();
+    assert!(v["already"]["id"] == other["id"] && v["still_used"] == third["id"] && v["note"].as_str().unwrap().starts_with("nothing was replaced"), "{v}");
+    assert_eq!((state(&third["id"]).0, lines(&fx).len()), ("active".into(), log + 1));
+    // taken out for another reason
+    write::resource_delete(&fx.ws, other["id"].as_str().unwrap(), "blurred", false, &Opts { tool: "resource_delete", ..o(&c) }).unwrap();
+    let e = replace(&other["id"], "inbox/b.jpg", None, false).unwrap_err();
+    assert!(e.contains("nothing to replace"), "{e}");
+    assert_eq!(seogo::tools::check(&fx.ws).unwrap()["ok"], true);
+    assert!(incoming(&fx).is_empty());
+}
+
+/// Several at once for one photo: one of them has its place, the others are told.
+#[test]
+fn one_place_is_taken_once() {
+    let fx = photos();
+    for n in 0..5 {
+        put(&fx, &format!("inbox/{n}.jpg"), &jpeg(n));
+    }
+    let first = keep(&fx, "0001", "inbox/0.jpg").unwrap();
+    let ids = [first["id"].as_str().unwrap().to_string()];
+    let done: Vec<bool> = std::thread::scope(|s| {
+        let one = |n: usize| {
+            let (fx, ids) = (&fx, &ids);
+            s.spawn(move || {
+                let (c, with) = (hr(), format!("inbox/{n}.jpg"));
+                let change = seogo::resources::Change { ids, replace_with: Some(&with), ..Default::default() };
+                write::resource_change(&fx.ws, &change, &Opts { tool: "resource_update", ..o(&c) }).is_ok()
+            })
+        };
+        let all: Vec<_> = (1..5).map(one).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(done.iter().filter(|d| **d).count(), 1);
+    assert_eq!(lines(&fx).len(), 3);
 }
 
 /// Two people in one picture, where the place says nothing of the owner, in one call.

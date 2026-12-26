@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="__LANG__" data-words="__WORDS__">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>__NAME__</title>
+    <style>
+      html.dark { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: var(--orca-background, transparent); color: var(--orca-foreground, CanvasText); font: 13px/1.45 var(--orca-font-sans, system-ui, sans-serif); }
+      header { position: sticky; top: 0; z-index: 1; padding: 10px 12px; background: var(--orca-background, Canvas); border-bottom: 1px solid var(--orca-border, #8884); }
+      .top, .room { display: flex; align-items: center; gap: 6px; }
+      .top { justify-content: space-between; }
+      h1 { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+      h2 { margin: 0; font-size: 12px; font-weight: 600; }
+      button, select, input { font: inherit; color: inherit; }
+      select, input[type='search'] { width: 100%; min-width: 0; padding: 5px 8px; border: 1px solid var(--orca-input, var(--orca-border, #8886)); border-radius: 6px; background: var(--orca-background, Canvas); }
+      .room, input[type='search'], label { margin-top: 8px; }
+      .small { flex: none; padding: 4px 9px; border: 1px solid var(--orca-border, #8886); border-radius: 6px; background: var(--orca-secondary, transparent); cursor: pointer; }
+      label { display: flex; align-items: center; gap: 6px; color: var(--orca-muted-foreground, GrayText); }
+      #say { margin: 8px 0 0; padding: 7px 9px; border-left: 3px solid var(--orca-border, #8886); border-radius: 6px; background: var(--orca-muted, #8881); overflow-wrap: anywhere; white-space: pre-line; }
+      #say.good { border-color: #2e9e5b; }
+      #say.bad { border-color: #d9822b; }
+      #say .small { margin: 6px 6px 0 0; }
+      main { padding: 6px 8px 16px; }
+      summary { padding: 8px 4px 4px; color: var(--orca-muted-foreground, GrayText); cursor: pointer; }
+      summary h2 { display: inline; }
+      .person { display: flex; align-items: center; gap: 10px; width: 100%; padding: 5px 4px; border: 0; border-radius: 7px; background: none; text-align: left; cursor: pointer; }
+      .person:hover { background: var(--orca-accent, #8882); }
+      .person[aria-busy='true'] { opacity: 0.6; }
+      :focus-visible { outline: 2px solid var(--orca-ring, Highlight); outline-offset: 1px; }
+      .person > span:last-child { min-width: 0; }
+      .person b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+      .person small { display: block; overflow: hidden; color: var(--orca-muted-foreground, GrayText); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+      .away .face { opacity: 0.5; }
+      .away b { color: var(--orca-muted-foreground, GrayText); }
+      .face { display: grid; flex: none; place-items: center; width: 42px; height: 42px; overflow: hidden; border: 1px solid var(--orca-border, #8886); border-radius: 50%; background: var(--orca-muted, #8882); color: var(--orca-muted-foreground, GrayText); font-size: 17px; font-weight: 600; }
+      .face img { display: block; width: 100%; height: 100%; object-fit: cover; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="top">
+        <h1 id="title">__NAME__</h1>
+        <button id="refresh" class="small" type="button">&#x21bb;</button>
+      </div>
+      <div id="places" class="room" hidden>
+        <select id="room"></select>
+        <button id="open" class="small" type="button"></button>
+      </div>
+      <input id="search" type="search" autocomplete="off" hidden />
+      <label id="all" hidden><input id="everybody" type="checkbox" /><span></span></label>
+      <div id="say" role="status" hidden></div>
+    </header>
+    <main id="people"></main>
+    <script type="module" src="./panel.js"></script>
+  </body>
+</html>

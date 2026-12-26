@@ -455,7 +455,8 @@ fn another_pc_moves_what_git_does_not_have() {
     done(&w.a.ws, &yun());
     sync(w.a.root());
     let v = sync(&w.b);
-    assert!(v.to_string().contains("went to the folder with the new name"), "{v:#}");
+    let said = v.to_string();
+    assert!(said.contains("went to the folder with the new name") && said.contains("people/0002-yun-haram -> "), "{v:#}");
     // what only that PC remembers is changed there, by a word of its own
     assert!(v.to_string().contains("1 memories that only this PC has"), "{v:#}");
     let b = open(&w.b);
@@ -484,6 +485,77 @@ fn another_pc_moves_what_git_does_not_have() {
     let t = tree(&w.b);
     assert_eq!((text(&t, "assets/people/0002-yun-gaon/gaon-4.webp"), text(&t, NEW_PHOTOS[2])), ("four".into(), "photo 2".into()));
     assert!(!w.b.join("assets/people/0002-yun-haram").exists());
+}
+
+/// A record comes from whoever may push. It moves the folders of the one it is about, and
+/// nothing out of or into a place that the config guards.
+#[test]
+fn a_record_of_another_pc_moves_only_what_is_of_whom_it_is_about() {
+    let w = two();
+    let settings =
+        w.a.read("seogo.toml")
+            .replace("[write]\nenabled = true", "[write]\nenabled = true\nprotected = [\"vault/locked\", \"assets/people/0002-yun-gaon/locked\"]");
+    w.a.write("seogo.toml", &settings);
+    w.a.write(".gitignore", &(w.a.read(".gitignore") + "/secret/\n/vault/\n*.key\n"));
+    git(w.a.root(), &["commit", "-qam", "settings"]);
+    git(w.a.root(), &["push", "-q"]);
+    git(&w.b, &["pull", "-q"]);
+    let theirs = ["secret/a.key", "vault/locked/b.key", "vault/c.key", "memories/me/d.txt", "assets/people/0002-yun-haram/locked/e.key"];
+    for p in theirs {
+        std::fs::create_dir_all(w.b.join(p).parent().unwrap()).unwrap();
+        std::fs::write(w.b.join(p), p).unwrap();
+    }
+    done(&w.a.ws, &yun());
+    let records = w.a.root().join(".seogo/moves");
+    let own = std::fs::read_dir(&records).unwrap().next().unwrap().unwrap().path();
+    let mut r: Value = serde_json::from_slice(&std::fs::read(&own).unwrap()).unwrap();
+    // it may call any word a name of theirs
+    let kind = r["words"][0]["kind"].clone();
+    r["words"].as_array_mut().unwrap().extend([("secret", "open"), ("vault", "open")].map(|(a, b)| json!({"who": 0, "kind": kind, "old": a, "new": b})));
+    let nodes = r["nodes"].clone();
+    for (n, (from, to, files)) in [
+        ("secret", "docs/open", json!({})),
+        ("secret", "secret-open", json!({})),
+        ("memories", "docs/open", json!({})),
+        ("vault", "docs/open", json!({})),
+        ("secret", "vault/locked", json!({"a.key": "new.key"})),
+        ("secret", "docs/0002-yun-gaon", json!({})),
+        ("vault", "0002-yun-gaon", json!({})),
+        ("memories/me", "memories/0002", json!({})),
+        // one that would make a name theirs, for the next one
+        ("yun-haram", "secret", json!({})),
+        ("secret", "yun-gaon", json!({})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        r["folders"] = json!([{"who": 0, "from": from, "to": to, "files": files}]);
+        std::fs::write(records.join(format!("01ZZZZZZZZZZZZZZZZZZZZZZZ{n}.json")), r.to_string()).unwrap();
+    }
+    assert_eq!(nodes, json!(["person:0002"]));
+    git(w.a.root(), &["add", "-A"]);
+    git(w.a.root(), &["commit", "-qm", "records"]);
+    sync(w.a.root());
+    let v = sync(&w.b).to_string();
+    for p in theirs {
+        assert_eq!(std::fs::read_to_string(w.b.join(p)).unwrap_or_else(|_| panic!("{p} went away: {v}")), p);
+    }
+    assert!(v.contains("left where they are") && v.contains("secret"), "{v}");
+    assert!(!w.b.join("docs/open").exists() && !w.b.join("0002-yun-gaon").exists() && !w.b.join("vault/locked/new.key").exists());
+    // the photos of the one who has another name go along, those that nobody registered too
+    let t = tree(&w.b);
+    for (n, p) in NEW_PHOTOS.iter().enumerate() {
+        assert_eq!(text(&t, p), format!("photo {n}"));
+    }
+    // it is said as long as they are there, and what was refused once is not known afterwards
+    for _ in 0..2 {
+        let v = sync(&w.b).to_string();
+        assert!(v.contains("left where they are"), "{v}");
+        for p in theirs {
+            assert!(w.b.join(p).is_file(), "{p}: {v}");
+        }
+        assert!(!w.b.join("yun-gaon").exists());
+    }
 }
 
 /// a -> b -> a while the other PC sleeps, a -> b -> c, and the old name used by somebody new.
@@ -642,6 +714,35 @@ fn a_photo_has_the_same_name_on_every_pc() {
     check(&[(&in_people, "summer", "0002")], &only_name, &["0002-yun-haram/\u{C724}\u{AC00}\u{C628} \u{C5EC}\u{B984}.webp"]);
 }
 
+/// Where git does not have the registry it does not have the names of the photos either.
+#[test]
+fn names_that_git_does_not_have_stay_out_of_the_record() {
+    let extra = [("assets/people/0002-yun-haram/haram2.webp", "two", "0002")];
+    let w = pair(&extra, &[]);
+    w.a.write(".gitignore", &(w.a.read(".gitignore") + "/resources.jsonl\n"));
+    git(w.a.root(), &["rm", "-q", "--cached", "resources.jsonl"]);
+    git(w.a.root(), &["commit", "-qam", "the registry stays here"]);
+    let record = || {
+        let one = std::fs::read_dir(w.a.root().join(".seogo/moves")).unwrap().next().unwrap().unwrap().path();
+        std::fs::read_to_string(one).unwrap()
+    };
+    // one that nobody registered, and that only a person can tell
+    w.a.write("assets/people/0002-yun-haram/haram3.webp", "three");
+    let v = go(&w.a.ws, &yun(), None).unwrap();
+    assert!(v["names_in_git"].is_null(), "{v:#}");
+    let n = v["choose"]["shown"].as_array().unwrap().iter().find(|x| x["file"].as_str().is_some_and(|f| f.contains("haram3"))).unwrap()["n"].clone();
+    let r = Req { choose: Some(json!([n])), ..yun() };
+    let v = go(&w.a.ws, &r, None).unwrap();
+    assert!(v["names_in_git"]["count"] == 1 && v["names_in_git"]["files"][0] == "assets/people/0002-yun-haram/haram3.webp", "{v:#}");
+    let v = done(&w.a.ws, &r);
+    assert_eq!(v["names_in_git"]["count"], 1, "{v:#}");
+    let text = record();
+    assert!(text.contains("haram3.webp") && text.contains("gaon3.webp"), "{text}");
+    for name in ["studio", "representative", "haram-2", "haram2"] {
+        assert!(!text.contains(name), "{name}: {text}");
+    }
+}
+
 const FACES: [(&str, &str, &str); 2] = [("assets/faces/yun-haram/1.webp", "of 0002", "0002"), ("assets/faces/no-bada/1.webp", "of 0004", "0004")];
 
 /// A folder without a number that two people would have one after the other: another PC
@@ -750,6 +851,40 @@ fn two_pcs_that_give_another_name_each() {
         let left: Vec<String> = tree(root).into_keys().filter(|k| k.contains("0002-yun-") && !k.contains("0002-yun-sol") && !k.starts_with("backup")).collect();
         assert_eq!(left, Vec::<String>::new());
     }
+}
+
+/// The same, and the line of one PC is taken out of the ledger. That PC still knows the name
+/// that it gave, so the folders without a number go along too.
+#[test]
+fn the_ledger_may_forget_a_name_that_a_pc_gave() {
+    let w = pair(&FACES[..1], &[]);
+    let photos = registered(w.a.root());
+    done(&w.a.ws, &yun());
+    w.a.write("assets/faces/yun-gaon/2.webp", "nobody registered it");
+    sync(w.a.root());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    done(&open(&w.b), &sol());
+    assert_eq!(seogo::sync::sync(&open(&w.b), false).unwrap()["ok"], false);
+    git(&w.b, &["merge", "-q", "-s", "ours", "--no-edit", "origin/main"]);
+    git(&w.b, &["checkout", "-q", "origin/main", "--", ".seogo/moves"]);
+    git(&w.b, &["add", "-A"]);
+    git(&w.b, &["commit", "-q", "-m", "only the name of this PC"]);
+    assert!(!std::fs::read_to_string(w.b.join("people.jsonl")).unwrap().contains("yun-gaon"));
+    sync(&w.b);
+    let v = sync(w.a.root());
+    let t = tree(w.a.root());
+    assert_eq!(text(&t, "assets/faces/yun-sol/1.webp"), "of 0002", "{v:#}");
+    assert_eq!(text(&t, "assets/faces/yun-sol/2.webp"), "nobody registered it");
+    assert!(!w.a.root().join("assets/faces/yun-gaon").exists() && !v.to_string().contains("left where they are"), "{v:#}");
+    both_have_all(&w, &photos);
+    // a PC that knows nothing of that name leaves the folder, and says so each time
+    std::fs::remove_file(w.a.root().join(".seogo/local/moves-names.json")).unwrap();
+    w.a.write("assets/faces/yun-gaon/3.webp", "late");
+    for _ in 0..2 {
+        let v = sync(w.a.root()).to_string();
+        assert!(v.contains("left where they are") && v.contains("assets/faces/yun-gaon"), "{v}");
+    }
+    assert_eq!(w.a.read("assets/faces/yun-gaon/3.webp"), "late");
 }
 
 /// Another program makes files in the new folder while they are moved there: none is

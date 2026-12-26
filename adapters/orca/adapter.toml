@@ -61,3 +61,22 @@ edit = ["orca", "automations", "edit", "{id}", "--prompt", "{text}"]
 # added to `edit` when another time was chosen
 retime = ["--trigger", "daily", "--time", "{time}"]
 remove = ["orca", "automations", "remove", "{id}"]
+
+# the panel of people in the right sidebar, as a plugin from a folder of this PC.
+# {dir} is that folder. A person turns it on in Orca: the answer of `load` has a
+# number that would do it, and seogo neither uses nor shows that
+[panel]
+since = "1.4.246"
+command = ["orca", "plugin", "list", "--json"]
+at = "result.plugins"
+key = "pluginKey"
+prefix = "local."
+state = "status"
+load = ["orca", "plugin", "dev", "load", "{dir}", "--json"]
+unload = ["orca", "plugin", "dev", "unload", "{dir}", "--json"]
+# how `load` exits when a person has to turn it on first
+waits = 3
+off = "plugin_system_disabled"
+# a message as a person would send it: a chat that is answering reads it afterwards
+send = ["orca", "agent", "send", "--id", "orca_session_id:{chat}", "--text", "{text}", "--json"]
+open = ["orca", "bot", "chats", "open", "{chat}", "--bot", "{target}", "--focus", "--json"]

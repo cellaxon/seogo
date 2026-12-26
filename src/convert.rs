@@ -33,6 +33,9 @@ const FIELD: usize = 16;
 /// How long one picture may take.
 pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 
+/// The same for a small picture, which a person waits for.
+const SMALL_LIMIT: Duration = Duration::from_secs(10);
+
 /// The hidden command that does the work.
 pub const COMMAND: &str = "convert-picture";
 
@@ -292,7 +295,14 @@ fn bare(b: &[u8], turned: Option<u16>) -> Option<Vec<u8>> {
         let len = usize::from(u16::from_be_bytes([*b.get(at + 2)?, *b.get(at + 3)?]));
         let whole = b.get(at..at + 2 + len.max(2))?;
         let stays = match marker {
-            0xE0 => whole[4..].starts_with(b"JFIF\0"),
+            // without the small picture that may be in it, which shows what the big one showed once
+            0xE0 if whole.len() >= 18 && whole[4..].starts_with(b"JFIF\0") => {
+                out.extend(b"\xFF\xE0\0\x10");
+                out.extend_from_slice(&whole[4..16]);
+                out.extend([0, 0]);
+                false
+            }
+            0xE0 => false,
             0xE2 => whole[4..].starts_with(b"ICC_PROFILE\0"),
             // how the colours are meant
             0xEE => whole[4..].starts_with(b"Adobe"),
@@ -628,6 +638,73 @@ fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
     Ok((made, copy.map(|(c, _)| c)))
 }
 
+/// The same picture with at most `side` on its longer side: the mean of the pixels
+/// that become one.
+fn shrunk(p: Pixels, side: usize) -> Pixels {
+    let longer = p.width.max(p.height);
+    if longer <= side {
+        return p;
+    }
+    let (width, height) = ((p.width * side / longer).max(1), (p.height * side / longer).max(1));
+    let step = p.step();
+    let mut data = Vec::with_capacity(width * height * step);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0u64; 4];
+            let mut weight = 0;
+            let mut count = 0;
+            for sy in y * p.height / height..((y + 1) * p.height / height).max(y * p.height / height + 1) {
+                for sx in x * p.width / width..((x + 1) * p.width / width).max(x * p.width / width + 1) {
+                    let at = (sy * p.width + sx) * step;
+                    let c = &p.data[at..at + step];
+                    // what is transparent has no colour
+                    let a = c.get(3).map_or(255, |a| u64::from(*a));
+                    for n in 0..3 {
+                        sum[n] += u64::from(c[n]) * a;
+                    }
+                    sum[3] += a;
+                    weight += a;
+                    count += 1;
+                }
+            }
+            for s in &sum[..3] {
+                data.push(s.checked_div(weight).unwrap_or(0) as u8);
+            }
+            if p.alpha {
+                data.push((sum[3] / count) as u8);
+            }
+        }
+    }
+    Pixels { data, width, height, ..p }
+}
+
+/// The command for a small picture: a webp of at most `side` pixels. A webp or
+/// another kind that seogo does not decode is refused.
+pub fn small_work(source: &Path, out: &Path, side: u32, most: u64) -> Result<(), String> {
+    let len = std::fs::metadata(source).map_err(|e| e.to_string())?.len();
+    if len > most {
+        return Err("the file is too large".into());
+    }
+    let b = std::fs::read(source).map_err(|e| e.to_string())?;
+    let pixels = match Format::of(&b) {
+        Some(Format::Jpeg) => jpeg(&b)?,
+        Some(Format::Png | Format::Apng) => Some(png(&b)?),
+        _ => None,
+    };
+    let p = pixels.ok_or("not a picture that can be made smaller")?;
+    let turned = beside(Format::of(&b).ok_or(BROKEN)?, &b).exif.turned;
+    let webp = lossy(&shrunk(p, side as usize).upright(turned))?;
+    crate::util::write_new_file(out, &webp).map_err(|e| e.to_string())
+}
+
+/// Do that in a process of its own.
+pub(crate) fn small(source: &Path, out: &Path, side: u32, most: u64) -> Result<(), String> {
+    let mut c = std::process::Command::new(program()?);
+    c.arg(COMMAND).arg(source).arg(out).arg("--most").arg(most.to_string()).arg("--side").arg(side.to_string());
+    let r = crate::child::run(c, SMALL_LIMIT, None).map_err(|e| e.to_string())?;
+    if r.code == Some(0) { Ok(()) } else { Err("the picture could not be made smaller".into()) }
+}
+
 /// The command: read `source`, write what is to be kept to the new file `out`, and
 /// say what it is as JSON.
 pub fn work(source: &Path, out: &Path, open: bool, most: u64) -> Result<String, String> {
@@ -822,6 +899,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_small_picture_has_the_mean_colours() {
+        let of = |data: Vec<u8>, width, height, alpha| Pixels { data, width, height, alpha, icc: None };
+        // four pixels become one, and what is transparent gives no colour
+        let p = shrunk(of(vec![0, 10, 0, 100, 30, 0, 0, 10, 0, 100, 30, 0], 2, 2, false), 1);
+        assert_eq!((p.width, p.height, p.data), (1, 1, vec![50, 20, 0]));
+        let p = shrunk(of(vec![200, 0, 0, 255, 0, 200, 0, 0], 2, 1, true), 1);
+        assert_eq!(p.data, [200, 0, 0, 127]);
+        // every pixel is in one, the shape stays, and nothing gets larger
+        for (w, h, to) in [(1000, 10, (96, 1)), (10, 1000, (1, 96)), (97, 95, (96, 94)), (96, 96, (96, 96)), (5, 3, (5, 3))] {
+            let p = shrunk(of([7, 8, 9].repeat(w * h), w, h, false), 96);
+            assert_eq!((p.width, p.height), to, "{w}x{h}");
+            assert!(p.data == [7, 8, 9].repeat(to.0 * to.1), "{w}x{h}");
+        }
+    }
+
     /// The webp of a JPEG that is small for what it shows would be bigger: the JPEG stays,
     /// but not what the camera wrote into it.
     #[test]
@@ -853,6 +946,22 @@ mod tests {
             assert!(m.ext == "webp" || make(&j, true).unwrap().0.sha256 == m.sha256);
         }
         assert_eq!(kept, 8, "the webp got smaller");
+    }
+
+    /// The head of a JPEG may have a small picture, and that one may show what was cut away.
+    #[test]
+    fn a_jpeg_that_stays_loses_the_small_picture_in_its_head() {
+        let head = [&b"JFIF\0\x01\x02\x01\0\x48\0\x48"[..], &[4, 5], &b"tiny".repeat(15)].concat();
+        let made = |head: &[u8]| drawn::jpeg_steps(&drawn::noise(96, 64), 96, 64, &[(0xE0, head.to_vec())], false, 60.0);
+        let (b, plain) = (made(&head), made(&[&head[..12], &[0, 0]].concat()));
+        let j = bare(&b, None).unwrap();
+        assert!(!has(&j, b"tiny") && j == plain, "the head says that there is no small picture");
+        assert_eq!(jpeg(&j).unwrap().unwrap().data, jpeg(&b).unwrap().unwrap().data);
+        // one that is cut off says nothing
+        let short = bare(&made(b"JFIF\0\x01\x02"), None).unwrap();
+        assert!(!has(&short, b"JFIF") && jpeg(&short).unwrap().is_some());
+        let (m, c) = make(&b, true).unwrap();
+        assert!(m.converted && !has(&c.unwrap(), b"tiny"), "{m:?}");
     }
 
     #[test]

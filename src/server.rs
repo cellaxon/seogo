@@ -555,6 +555,7 @@ write_req! {
         /// "active" brings an archived file back.
         #[serde(default)]
         pub status: Option<String>,
+        /// Path of the file that takes its place. A copied file is replaced; of a photo or video that seogo keeps, the new one is kept and the old one archived (new id).
         #[serde(default)]
         pub replace_with: Option<String>,
         /// What is new in the picture's description, put behind it as a new line (instead of text).
@@ -1737,7 +1738,16 @@ impl Seogo {
                 let one = |(p, fields)| -> Option<keep::Picture> {
                     let p: &PictureReq = p;
                     let owner = p.id.as_deref().or(id.as_deref())?;
-                    Some(keep::Picture { owner, source: &p.source, name: p.name.as_deref(), description: &p.text, checked: p.checked, fields, preview: None })
+                    Some(keep::Picture {
+                        owner,
+                        source: &p.source,
+                        name: p.name.as_deref(),
+                        description: &p.text,
+                        checked: p.checked,
+                        fields,
+                        preview: None,
+                        instead: None,
+                    })
                 };
                 let pictures: Option<Vec<keep::Picture>> = r.pictures.iter().zip(&all).map(one).collect();
                 pictures
@@ -1747,7 +1757,7 @@ impl Seogo {
             _ if !r.pictures.is_empty() => Err("pictures: give no path, source or catalog with it".into()),
             (None, None, Some(source), Some(id)) if keeps() => {
                 let (name, preview) = (r.name.as_deref(), r.preview.as_deref());
-                let p = keep::Picture { owner: id, source, name, description: &r.text, checked: r.checked, fields: &r.fields, preview };
+                let p = keep::Picture { owner: id, source, name, description: &r.text, checked: r.checked, fields: &r.fields, preview, instead: None };
                 keep::keep(&self.ws, &r.kind, &[p], false, &o, resources::READING)
             }
             (Some(name), None, None, _) => many(resources::From::Catalog(name)),
@@ -2599,6 +2609,13 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
     // on every call where folders cannot be watched)
     crate::watch::start(&ws, log.clone());
     crate::undo::sweep_from_now_on();
+    if http {
+        match crate::panel::install::refresh(&ws) {
+            Ok(w) if w.is_empty() => {}
+            Ok(w) => eprintln!("seogo: the panel of people has the files of this version now: {}", w.join(", ")),
+            Err(e) => eprintln!("seogo: the panel of people: {e}"),
+        }
+    }
     crate::page::let_go_when_idle(&ws);
     let last_lines = log.clone();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
@@ -2705,6 +2722,17 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
             let seogo = Seogo::with_hooks(ws5.clone(), hooks3.clone()).with_log(log3.clone());
             call_endpoint(seogo, c)
         };
+        let ws6 = ws.clone();
+        let panel = move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+            use axum::response::IntoResponse;
+            let ws = ws6.clone();
+            async move {
+                match tokio::task::spawn_blocking(move || panel_endpoint(&ws, &q).into_response()).await {
+                    Ok(r) => r,
+                    Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, format!("panel failed: {e}")).into_response(),
+                }
+            }
+        };
         // proves to a command that this is the server, before it sends its token
         let hello_token = token.clone();
         let hello = move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
@@ -2721,6 +2749,8 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
             .route("/health", axum::routing::get(health.clone()))
             .route("/bundle", axum::routing::get(bundle.clone()))
             .route("/call", axum::routing::post(call))
+            // (only with the header: no address with the token in it)
+            .route("/panel", axum::routing::get(panel))
             .nest_service("/mcp", service.clone())
             .route_layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
                 let ok = bearer_ok(req.headers(), &bearer_token);
@@ -2912,6 +2942,19 @@ fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>
             0 => (StatusCode::UNPROCESSABLE_ENTITY, e),
             n => (StatusCode::UNPROCESSABLE_ENTITY, format!("{e} ({})", stale_hint(n))),
         },
+    }
+}
+
+/// The people and rooms for [`crate::panel`].
+fn panel_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>) -> (axum::http::StatusCode, String) {
+    use axum::http::StatusCode;
+    if q.get("workspace").is_some_and(|w| !serves(ws, w)) {
+        return (StatusCode::CONFLICT, "this server serves another workspace".into());
+    }
+    let want = crate::panel::Want { group: q.get("group").cloned(), picture: q.get("picture").cloned() };
+    match going_on(|| crate::panel::people(ws, &want)) {
+        Ok(v) => (StatusCode::OK, v.to_string()),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e),
     }
 }
 

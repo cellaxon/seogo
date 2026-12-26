@@ -538,6 +538,11 @@ fn keeper(ws: &Workspace, l: &str) -> Result<String, String> {
 /// How many people or files a list names.
 const NAMED: usize = 5;
 
+/// The kind of file that is the picture of one of these people.
+pub(crate) fn portrait<'a>(cfg: &'a Config, person: &str) -> Option<&'a ResourceKind> {
+    Pictures::new(cfg, person).portrait
+}
+
 /// The kinds of files that hold the pictures of people.
 struct Pictures<'a> {
     portrait: Option<&'a ResourceKind>,

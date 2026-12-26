@@ -36,6 +36,37 @@ orca bot tools add http://127.0.0.1:<port>/mcp/<token> --name seogo --bot <bot>
 `orca bot tools add` takes a URL only (no headers), which is why the token is
 part of the path. The server listens on 127.0.0.1 only.
 
+## The people beside the chats
+
+seogo can show the people of the folder in Orca's right sidebar (Orca 1.4.246 or later). Choose a room there and click a face: seogo sends that room's chat
+a message such as "Ben, can we talk?" and brings the chat to the front.
+
+```sh
+seogo setup --panel "Members"            # shows what it would do; any name up to 24 characters
+seogo setup --panel "Members" --apply    # asks, then does it. "none" takes it away
+```
+
+`seogo setup --apply` asks for a name by itself the first time. Then **you** turn the panel on: in Orca, open **Settings** → **Plugins**, select it, read what it asks for and
+enable it. Orca says there that it runs code of its own with your user account. This one runs only the `seogo` it was made with, uses no network and asks for no other
+right; seogo never turns it on for you.
+
+- **Rooms.** Choosing a room opens its chat in Orca, and **Open** beside the list does it again. Orca does not tell a panel which chat is in front, so the panel does not follow when you
+  change the chat yourself. A room needs exactly one open chat: `seogo setup --open-chat "<room>"` opens one.
+- **People.** The list has those of the room; **Everybody** shows the others too. Somebody who is not in the room is called in another one, after the panel has asked.
+- **Sent is not answered.** A chat that is still answering reads the message afterwards. When nobody knows whether a message arrived, the panel says so and does not send it again.
+  The same person clicked twice within 10 seconds gets one message.
+- **Pictures** are the registered portraits. For others: `--panel-picture "{_path}/avatar.webp"`, with fields of the person in `{}`. PNG, JPEG and WebP; a PNG or JPEG over 200 KB is
+  shown from a small copy in `.seogo/local/faces`, a WebP that large only up to 700 KB.
+- **Groups** in the list of everybody are the first room of each person, or a field: `--panel-group team`. Names for its values come from `[maps.team]`.
+- **Several bots** in one folder: the panel looks at the chats of the first one that was connected, and a room whose chat is with another bot counts as one without a chat.
+- **Without the server** the panel shows what is in the files and says that the server is off.
+
+The choice and the files are only on this PC, in the [config folder](../config.md): `workspaces/<folder>-<hash>.panel.toml` and `panels/<folder>-<hash>/`. An update of seogo brings
+the new files when the server starts. One that you edited stays as it is; `seogo doctor` names it, and deleting it before `seogo setup --apply` brings the one of seogo back.
+On another PC the question comes again.
+
+`seogo panel show`, `faces`, `call --room <number> --id <number>` and `open --room <number>` are what the panel runs. They print JSON.
+
 ## Session start
 
 Orca has no session-start hook for chats. `seogo setup --connect` writes the rule into the bot's instructions. By hand, put it in the workspace's
@@ -73,6 +104,7 @@ With a remote, let the command be `sync --push --yes`: else the summary says eve
 
 ## Limits and fallbacks
 
+* The panel of people needs Orca on the same PC; it is not for a paired host.
 * No hook: if a chat forgets to call `context_bundle`, it reads files the old way;
   the room rule makes the call the first step.
 * Bot tool timeouts: `context_bundle` answers in tens of milliseconds once the

@@ -292,6 +292,30 @@ fn greeted(text: &[char], at: usize) -> bool {
     end < at && GREETINGS.contains(&word.as_str()) && starts_sentence(text, start)
 }
 
+/// Whether the person is asked for: "call <name>" and "<name> bulleojwo", also with
+/// a title or a particle. "The song that <name> sang" has the same verb and asks for nobody.
+fn summoned(text: &[char], at: usize, end: usize) -> bool {
+    static FORMS: std::sync::OnceLock<[regex::Regex; 3]> = std::sync::OnceLock::new();
+    let [korean, before, behind] = FORMS.get_or_init(|| {
+        [
+            // jom, jigeum, dasi, ppalli, eolleun, yeogi(ro), iri(ro), han beon; then bulleo with
+            // jwo(yo), juseyo, jura, jusipsio, jullae(yo), dao, wa(yo), bwa(yo); not "bulleojworago",
+            // nor where the words are only spoken of: "bulleojwo hago" (but "hago sip..." is a wish),
+            // "bulleowa dalla...", "bulleojwo neun"
+            r"^ ?(?:\u{B2D8}|\u{C528})?(?:\u{C774}?\u{B97C}|\u{C744}|\u{C774}?\u{B3C4})? +(?:(?:\u{C880}|\u{C9C0}\u{AE08}|\u{B2E4}\u{C2DC}|\u{BE68}\u{B9AC}|\u{C5BC}\u{B978}|\u{C5EC}\u{AE30}\u{B85C}?|\u{C774}\u{B9AC}\u{B85C}?|\u{D55C} ?\u{BC88}) +)*\u{BD88}\u{B7EC} ?(?:\u{C918}\u{C694}?|\u{C8FC}\u{C138}\u{C694}|\u{C8FC}\u{B77C}|\u{C8FC}\u{C2ED}\u{C2DC}\u{C624}|\u{C904}\u{B798}\u{C694}?|\u{B2E4}\u{C624}|\u{C640}\u{C694}?|\u{BD10}\u{C694}?)(?:$|[.!?~,\n)\u{2026}]| +(?:$|[^\u{B77C}\u{ACE0}\u{D558}\u{B2EC}\u{B294}]|\u{D558}(?:$|[^\u{ACE0}]|\u{ACE0} \u{C2F6})|\u{B2EC}(?:$|[^\u{B77C}])))",
+            // "What would you call <name>?" asks for a name: "would you" only where the sentence starts
+            r"(?:^|[.!?\n] *|(?:^|[^\p{L}])(?:please|hey|okay|ok),? +|(?:^|[.!?\n]) *(?:(?:please|hey|okay|ok),? +)*(?:can|could|will|would) you(?: please)?,? +)call +$",
+            r"^(?:$|[.!?~\n)\u{2026}]|,? +(?:please|here|over|in) *(?:$|[.!?~\n]))",
+        ]
+        .map(|p| regex::Regex::new(p).expect("a valid pattern"))
+    });
+    let stretch = |from: usize, to: usize| text[from..to.min(text.len())].iter().map(|c| low(*c)).collect::<String>();
+    let next = stretch(end, end + 60);
+    // (where it is cut no sentence starts)
+    let cut = if at > 60 { "x" } else { "" };
+    korean.is_match(&next) || (behind.is_match(&next) && before.is_match(&format!("{cut}{}", stretch(at.saturating_sub(60), at))))
+}
+
 fn is_comma(c: Option<&char>) -> bool {
     matches!(c, Some(',' | '\u{FF0C}' | '\u{3001}'))
 }
@@ -537,10 +561,80 @@ pub(crate) fn own_text(message: &str) -> String {
     out
 }
 
+/// Languages in which the panel calls somebody.
+const PANEL: [&str; 2] = ["ko", "en"];
+
+/// Who is called by number at the start of a message in the words of the panel, and what
+/// follows them. A number is often something else (a year, an issue), so nothing but those
+/// words counts, with the whole number of somebody in the room and a name that is theirs.
+fn numbered<'t>(cfg: &Config, g: &Graph, members: &[usize], message: &'t str) -> (Vec<usize>, &'t str) {
+    let text = message.trim();
+    // (most messages have no number, and a room may have many people)
+    let there: Vec<(usize, Vec<String>)> = members
+        .iter()
+        .filter(|i| text.contains(&g.nodes[**i].id))
+        .map(|i| (*i, std::iter::once(util::nfc(&g.nodes[*i].label).into_owned()).chain(names(cfg, &g.nodes[*i]).into_iter().map(|(n, _)| n)).collect()))
+        .collect();
+    if there.is_empty() {
+        return (vec![], message);
+    }
+    for lang in PANEL {
+        let [alone, named, end] = ["by-number", "with-number", "call"].map(|s| {
+            let open = ["id", "name", "names"].map(|k| (k, format!("{{{k}}}")));
+            crate::panel::say(lang, s, &open)
+        });
+        let (mut who, mut rest, mut only) = (Vec::new(), text, false);
+        loop {
+            let behind = |form: String| rest.strip_prefix(form.as_str()).filter(|r| r.starts_with(','));
+            let mut found: Vec<(usize, &str, bool)> = Vec::new();
+            for (i, names) in &there {
+                let id = &g.nodes[*i].id;
+                let with = names.iter().find_map(|n| behind(named.replace("{id}", id).replace("{name}", n)));
+                let by = with.map(|r| (*i, r, false)).or_else(|| Some((*i, behind(alone.replace("{id}", id))?, true)));
+                found.extend(by);
+            }
+            // of two with the same number none is certain
+            let [(i, after, by)] = found[..] else { break };
+            who.push(i);
+            only |= by;
+            rest = after;
+            match rest.strip_prefix(", ") {
+                Some(next) => rest = next,
+                None => break,
+            }
+        }
+        // "number 12, the login page, is still open" is no call: in English only the whole sentence is
+        let sentence = end.replace("{names}, ", "");
+        if !who.is_empty() && (!only || lang != "en" || rest == sentence) {
+            return (who, rest);
+        }
+    }
+    (vec![], message)
+}
+
 /// Whom among `members` a message calls. Who is spoken to comes before who is
 /// spoken about; of several who are only spoken about none is certain.
 pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Called {
-    let text: Vec<char> = own_text(&util::nfc(message)).chars().take(MAX_TEXT).collect();
+    let text = own_text(&util::nfc(message));
+    let (mut sure, rest) = numbered(cfg, g, members, &text);
+    let others = by_name(cfg, g, members, rest);
+    if sure.is_empty() {
+        return others;
+    }
+    // "0002, and Ada, ..."
+    let more = others.sure.into_iter().filter(|_| others.spoken);
+    more.for_each(|i| {
+        if !sure.contains(&i) {
+            sure.push(i)
+        }
+    });
+    let maybe = others.maybe.into_iter().filter(|i| !sure.contains(i)).collect();
+    Called { sure, spoken: true, maybe, absent: others.absent }
+}
+
+/// [`called`], by the names in it.
+fn by_name(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Called {
+    let text: Vec<char> = message.chars().take(MAX_TEXT).collect();
     let by_first = known(cfg, g, members);
     let mut hits: Vec<Hit> = Vec::new();
     for at in 0..text.len() {
@@ -574,7 +668,7 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
                 && text.get(name_end + 2).is_some_and(|c| c.is_alphabetic());
             let titled = matches!(after, After::Title | After::Job);
             let hello = greeted && (titled || (same && after == After::Word && !is_hangul(text[at]) && !surname));
-            let spoken = tagged || call || hello;
+            let spoken = tagged || call || hello || summoned(&text, at, name_end);
             let person = titled || (k.full && whole);
             let comma = stop.is_some_and(|s| is_comma(text.get(s)));
             let end = stop.unwrap_or(name_end);
