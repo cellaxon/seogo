@@ -4,6 +4,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+**On the upgrade from 0.4.0** (also for `seogo sync` in a daily job; [more](docs/compatibility.md#upgrading-from-040-to-050)):
+
+- **A folder with a sparse checkout (`skip-worktree`) cannot be synced any more** when the remote has something new: check it out completely, or `git pull --rebase` by hand.
+- `seogo sync` also leaves symbolic links, submodules and names that differ only in capitals to `git pull --rebase`, and needs free space on this PC for a copy of all files that git has, plus 500 MB.
+
 ### Fixed
 
 - **The HTTP server ends within seconds after it has saved.** An MCP client keeps a stream open for as long as it runs, and a server that was asked to end
@@ -15,7 +20,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **A file that somebody takes out of git is no longer deleted by `seogo sync`**, neither on that PC nor on the others, when a `.gitignore` leaves it out or it is registered with `local_only = true`. The
   answer names such files (`left`). `git pull` still deletes them.
 - **A `seogo sync` that is ended in the middle leaves no half changed folder.** It puts the commits together and checks them in a copy, then renames the files into place; the next write, sync
-  or start of the server does what is left. There is no moment without a `seogo.toml` any more. With symbolic links, submodules, sparse checkouts and names that differ only in capitals among the new files it says to use `git pull --rebase`.
+  or start of the server does what is left. There is no moment without a `seogo.toml` any more, others can write while it copies and checks, and a file that somebody saves at the last moment stays theirs.
+- **`seogo sync` does not bring back what was taken out of the remote.** Commits of this folder that a push with force removed there stopped nothing: they went on top of the new ones and were pushed again. Now a person decides, and the message has the commands.
 - When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
   says so, and the next one puts it right.
 - `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
@@ -44,7 +50,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - The hook `on_change` gets the number, kind and path of newly registered files.
 - **People are found by a former name**, with a note who it is now. A message that calls somebody by the old name reaches them.
 - **Several people answer one message.** "Sora, Ben, Seorangi. What do you think?" calls all three; before, the last name was missed. In a new
-  folder a question to everyone ("What does everyone think?") brings everyone in the room, and three people in a room of more than five. Rooms you have stay as they are; one line in the
+  folder a question to everyone ("What does everyone think?", "What do you guys think?") brings everyone in the room, and three people in a room of more than five. A task ("translate all comments") is still done by one. Rooms you have stay as they are; one line in the
   room's document turns it on. [config.md](docs/config.md#who-speaks).
 - **A new room with its chat after one question, and all chats of a new PC at once.** On a PC with a connected agent program the answer of `node_create` holds
   the command that opens the chat of the new room, with a code for this one chat. `seogo setup --open-chats` opens a chat for every room that has none.

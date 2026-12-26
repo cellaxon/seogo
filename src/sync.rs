@@ -107,7 +107,9 @@ fn commit_rest(ws: &Workspace, report: &mut Value) -> Result<Left, String> {
         left = Left::look(&ws.root, true)?;
     }
     if !again.is_empty() {
-        report["committed_again"] = json!(again);
+        // (of the rounds before too)
+        let before = report["committed_again"].as_array().cloned().unwrap_or_default();
+        report["committed_again"] = json!([before, again].concat());
     }
     refused.map_or(Ok(left), Err)
 }
@@ -147,6 +149,9 @@ fn name_left(report: &mut Value, left: &Left) {
     }
     let mut all = [&left.tracked[..], &left.untracked[..]].concat();
     all.sort();
+    if report["dirty"] == json!(all) {
+        return;
+    }
     report["dirty"] = json!(all);
     if !left.untracked.is_empty() {
         report["untracked"] = json!(left.untracked);
@@ -189,12 +194,21 @@ fn errors_in(ws: &Workspace, commit: &str) -> Result<Vec<String>, String> {
     copy.errors(ws)
 }
 
-/// Bring the workspace to a commit that has those of `up` too. None: it is there.
-/// The caller has the writer lock.
-fn pull(ws: &Workspace, before: &str, up: &str, report: &mut Value) -> Result<Option<String>, String> {
+/// What became of [`pull`].
+enum Pulled {
+    /// The folder is there.
+    Yes,
+    No(String),
+    /// Something was written or committed meanwhile, and nothing was done.
+    Again,
+}
+
+/// Bring the workspace to a commit that has those of `up` too. The new commit is made
+/// and checked without the writer lock (it takes as long as copying the folder), and
+/// `lock` is taken again to change the files.
+fn pull(ws: &Workspace, before: &str, up: &str, lock: &mut Option<crate::writer::Held>, report: &mut Value) -> Result<Pulled, String> {
     let head = &before[..before.len().min(12)];
-    let not = |why: String| Ok(Some(format!("nothing was pulled or pushed (HEAD is still {head}): {why}")));
-    let by_hand = "`git pull --rebase` by hand does it; then sync again";
+    let not = |why: String| Ok(Pulled::No(format!("nothing was pulled or pushed (HEAD is still {head}): {why}")));
     let names = |f: &[String]| format!("{}{}", f[..f.len().min(10)].join(", "), if f.len() > 10 { ", ..." } else { "" });
     // (inside it they were looked at before)
     let top = crate::swap::top(&ws.root)?;
@@ -204,6 +218,7 @@ fn pull(ws: &Workspace, before: &str, up: &str, report: &mut Value) -> Result<Op
         return not(format!("the repository has uncommitted changes outside this workspace: {}. Commit or set them aside, then sync again", names(&elsewhere)));
     }
     let there = git(&ws.root, &["rev-parse", up])?;
+    drop(lock.take());
     let next = match prepare(ws, before, &there).inspect(|g| {
         if !matches!(g, Got::Ready(_)) {
             let _ = crate::swap::clear(&ws.root);
@@ -213,7 +228,7 @@ fn pull(ws: &Workspace, before: &str, up: &str, report: &mut Value) -> Result<Op
         Ok(Got::Conflict(files, e)) => {
             report["conflicts"] = json!(files);
             report["rebase_aborted"] = json!(true);
-            return Ok(Some(if files.is_empty() {
+            return Ok(Pulled::No(if files.is_empty() {
                 format!("git could not rebase onto {up}; nothing was changed (HEAD is still {head}). ({e})")
             } else {
                 format!(
@@ -225,11 +240,11 @@ fn pull(ws: &Workspace, before: &str, up: &str, report: &mut Value) -> Result<Op
             report["rolled_back"] = json!(true);
             report["new_errors"] = json!(errors);
             report["check"] = json!({"ok": false, "errors": errors});
-            return Ok(Some(format!(
+            return Ok(Pulled::No(format!(
                 "the changes from {up} together with this PC's commits do not pass check (see new_errors). This PC is still at {head} and nothing was pushed. For an id created on two PCs, give the one made here a new id, commit and sync again; errors that come from {up} alone are fixed on the PC that made them"
             )));
         }
-        Ok(Got::Unfit(why)) => return not(format!("{why}, which seogo does not do; {by_hand}")),
+        Ok(Got::Unfit(why)) => return not(format!("{why}. seogo does not do that{}. Then sync again", crate::receive::by_hand(&why))),
         Ok(Got::InTheWay(files)) => {
             return not(format!(
                 "new files of {up} would go where files are that git does not have here: {}. Move them away or add them to git, then sync again",
@@ -239,27 +254,20 @@ fn pull(ws: &Workspace, before: &str, up: &str, report: &mut Value) -> Result<Op
         Err(e) => return not(e),
     };
     crate::txn::fault::run("sync_rebase");
+    *lock = Some(take_over(&ws.root, &report["commit"])?);
     let done = match crate::receive::bring(ws, *next, "sync", up, None) {
         Ok(d) => d,
         Err(no) => {
             // when the change of the folder had begun, whoever writes next goes on with it
             if let Some(w) = crate::swap::waiting(&ws.root) {
-                return Ok(Some(match no {
+                return Ok(Pulled::No(match no {
                     No::Failed(e) => e,
                     _ => w,
                 }));
             }
             crate::swap::clear(&ws.root)?;
             return match no {
-                No::Changed(files) => {
-                    report["dirty"] = json!(files);
-                    report["conflicts"] = json!([]);
-                    report["rebase_aborted"] = json!(true);
-                    Ok(Some(format!(
-                        "files were changed while syncing, not by seogo; nothing was pulled or pushed (HEAD is still {head}). Commit or set them aside, then sync again"
-                    )))
-                }
-                No::Moved => Ok(Some("somebody made a commit or checked out another branch while syncing; nothing was pulled or pushed. Sync again".into())),
+                No::Changed(_) | No::Moved => Ok(Pulled::Again),
                 No::InTheWay(files) => not(format!(
                     "new files of {up} would go where files are that git does not have here: {}. Move them away or add them to git, then sync again",
                     names(&files)
@@ -279,7 +287,7 @@ fn pull(ws: &Workspace, before: &str, up: &str, report: &mut Value) -> Result<Op
     if !done.theirs.is_empty() {
         warn(report, crate::receive::theirs_note(&done.theirs));
     }
-    Ok(None)
+    Ok(Pulled::Yes)
 }
 
 /// After a merge by lines the wiki log and index are not always right
@@ -491,53 +499,83 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             v.retain(|f| !pending.contains(f) && !blocks.contains(f));
         }
         name_left(&mut report, &left);
+        let there = git(&root, &["rev-parse", &up])?;
+        let gone = crate::receive::taken_out(&root, &up, &there)?;
+        if !gone.is_empty() {
+            report["taken_out"] = json!(gone);
+            return stop(report, crate::receive::taken_out_note(&gone, &up, &there));
+        }
         return match in_the_way(&left, incoming) {
             Some(why) => stop(report, why),
             None => Ok(report),
         };
     }
-    // from here on no other seogo writes; what one wrote since the commit above
-    // is committed first
-    let lock = take_over(&root, &report["commit"])?;
-    if let Some(what) = git_busy(&root)? {
-        report["in_progress"] = json!(what);
-        name_left(&mut report, &Left::look(&root, true)?);
-        return stop(report, busy(what));
-    }
-    if upstream(&root)?.2 != up {
-        return stop(report, "another branch was checked out while syncing; nothing was pulled or pushed. Sync again");
-    }
-    let left = match commit_rest(ws, &mut report) {
-        Ok(l) => l,
-        Err(why) => {
+    let mut round = 0;
+    let (lock, left, before, incoming) = loop {
+        round += 1;
+        // no other seogo writes now; what one wrote since the commit above is committed first
+        let mut lock = Some(take_over(&root, &report["commit"])?);
+        if let Some(what) = git_busy(&root)? {
+            report["in_progress"] = json!(what);
             name_left(&mut report, &Left::look(&root, true)?);
-            return stop(report, format!("nothing was pulled or pushed: seogo's own changes could not be committed: {why}"));
+            return stop(report, busy(what));
+        }
+        if upstream(&root)?.2 != up {
+            return stop(report, "another branch was checked out while syncing; nothing was pulled or pushed. Sync again");
+        }
+        let left = match commit_rest(ws, &mut report) {
+            Ok(l) => l,
+            Err(why) => {
+                name_left(&mut report, &Left::look(&root, true)?);
+                return stop(report, format!("nothing was pulled or pushed: seogo's own changes could not be committed: {why}"));
+            }
+        };
+        let incoming = count(&root, &format!("HEAD..{up}"))?;
+        report["incoming"] = json!(incoming);
+        name_left(&mut report, &left);
+        if let Some(why) = in_the_way(&left, incoming) {
+            if round == 1 {
+                return stop(report, why);
+            }
+            report["conflicts"] = json!([]);
+            report["rebase_aborted"] = json!(true);
+            return stop(report, "files were changed while syncing, not by seogo; nothing was pulled or pushed. Commit or set them aside, then sync again");
+        }
+        let there = git(&root, &["rev-parse", &up])?;
+        let gone = crate::receive::taken_out(&root, &up, &there)?;
+        if !gone.is_empty() {
+            report["taken_out"] = json!(gone);
+            return stop(report, format!("nothing was pulled or pushed: {}", crate::receive::taken_out_note(&gone, &up, &there)));
+        }
+        crate::held::settle(&root, Some(&up))?;
+        let held = crate::held::between(&root, &up, "HEAD")?;
+        if let Some((c, what)) = held.first() {
+            report["held_commits"] = json!(held.iter().map(|(c, w)| json!({"commit": c, "files": w})).collect::<Vec<_>>());
+            let why = crate::held::advice(c, what);
+            return stop(report, format!("nothing was pulled or pushed: {why}"));
+        }
+        if let Some(why) = lost(&root, &up, "HEAD", &mut report)? {
+            return stop(report, format!("nothing was pulled or pushed: {why}"));
+        }
+        let before = git(&root, &["rev-parse", "HEAD"])?;
+        if incoming == 0 {
+            crate::txn::fault::run("sync_rebase");
+            break (lock, left, before, incoming);
+        }
+        match pull(ws, &before, &up, &mut lock, &mut report)? {
+            Pulled::Yes => break (lock, left, before, incoming),
+            Pulled::Again if round < ROUNDS => continue,
+            Pulled::Again => {
+                return stop(report, "something was written or committed again and again while syncing; nothing was pulled or pushed. Sync again");
+            }
+            Pulled::No(why) => {
+                report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
+                report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
+                return stop(report, why);
+            }
         }
     };
-    let incoming = count(&root, &format!("HEAD..{up}"))?;
-    report["incoming"] = json!(incoming);
-    name_left(&mut report, &left);
-    if let Some(why) = in_the_way(&left, incoming) {
-        return stop(report, why);
-    }
-    crate::held::settle(&root, Some(&up))?;
-    let held = crate::held::between(&root, &up, "HEAD")?;
-    if let Some((c, what)) = held.first() {
-        report["held_commits"] = json!(held.iter().map(|(c, w)| json!({"commit": c, "files": w})).collect::<Vec<_>>());
-        let why = crate::held::advice(c, what);
-        return stop(report, format!("nothing was pulled or pushed: {why}"));
-    }
-    if let Some(why) = lost(&root, &up, "HEAD", &mut report)? {
-        return stop(report, format!("nothing was pulled or pushed: {why}"));
-    }
-    let before = git(&root, &["rev-parse", "HEAD"])?;
-    if incoming == 0 {
-        crate::txn::fault::run("sync_rebase");
-    } else if let Some(why) = pull(ws, &before, &up, &mut report)? {
-        report["head"] = json!(git(&root, &["rev-parse", "HEAD"])?);
-        report["outgoing"] = json!(count(&root, &format!("{up}..HEAD"))?);
-        return stop(report, why);
-    }
+    crate::receive::has_been(&root, &up, &git(&root, &["rev-parse", &up])?);
     crate::txn::fault::run("sync_rebased");
     // (once: reading the folder again takes long on a hard disk)
     ws.invalidate();
@@ -555,13 +593,11 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     }
     // this commit is checked, and only this one may be pushed
     let head = git(&root, &["rev-parse", "HEAD"])?;
-    let check = crate::tools::check(ws).unwrap_or_else(|e| json!({"ok": false, "errors": [e]}));
-    let errs = errors_of(&check);
     crate::receive::settled(&root);
     report["outgoing"] = json!(count(&root, &format!("{up}..{head}"))?);
     report["head"] = json!(head);
     if let Err(why) = wiki {
-        report["check"] = check;
+        report["check"] = crate::tools::check(ws).unwrap_or_else(|e| json!({"ok": false, "errors": [e]}));
         return stop(report, format!("nothing was pushed: the wiki log and index were not put right after the merge: {why}"));
     }
     // one that came after the first look. Later the lock is free, and a file that
@@ -569,11 +605,13 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
     if let Some(why) = lost(&root, &up, &head, &mut report)? {
         return stop(report, format!("nothing was pushed: {why}"));
     }
+    drop(lock);
+    let check = crate::tools::check(ws).unwrap_or_else(|e| json!({"ok": false, "errors": [e]}));
+    let errs = errors_of(&check);
     crate::txn::fault::run("sync_checked");
     // the check above read the files of the workspace. They are those of the
     // commit only when nothing else is there, still now
     let same = left.is_empty() && Left::look(&root, true)?.is_empty() && !hidden(&root)? && git(&root, &["rev-parse", "HEAD"])? == head;
-    drop(lock);
     let failed = |report: Value, errors: &[String]| {
         stop(
             report,
@@ -779,6 +817,7 @@ pub fn push(ws: &Workspace, commit: &str, up: &str) -> Result<Value, String> {
         return Ok(json!({"pushed": false, "commits": 0, "note": "nothing to push"}));
     }
     git(&ws.root, &["push", "--no-follow-tags", &remote, &format!("{commit}:refs/heads/{rbranch}")])?;
+    crate::receive::has_been(&ws.root, up, commit);
     Ok(json!({"pushed": true, "commits": n, "to": up}))
 }
 

@@ -377,6 +377,65 @@ fn work_that_is_under_way_stops_it() {
     w.refuses("written anew");
 }
 
+/// Commits that somebody took out of the remote do not come back, also when the
+/// remote-tracking branch does not tell any more that they were there. The commands
+/// in the text lead out of it.
+#[test]
+fn what_was_taken_out_on_the_remote_stays_out() {
+    std::thread::scope(|s| {
+        // whose commit it is, whether git keeps a reflog, and what a person decides
+        for (ours, reflog, keep) in [(true, true, false), (true, false, false), (false, true, false), (false, false, true)] {
+            s.spawn(move || {
+                let which = format!("ours {ours}, reflog {reflog}, keep {keep}");
+                let w = two();
+                if !reflog {
+                    git(w.a(), &["config", "core.logAllRefUpdates", "false"]);
+                }
+                let shares = |text: &str| {
+                    w.writes(text);
+                    let mut r = sync::sync(&w.fx.ws, false).unwrap();
+                    sync::push_into(&w.fx.ws, &mut r);
+                    assert_eq!(r["push"]["pushed"], true, "{r}");
+                };
+                shares("First.");
+                git(&w.b, &["pull", "-q"]);
+                let base = head(&w.b);
+                if ours {
+                    shares("Taken out later.");
+                } else {
+                    w.pushes(&[("many/secret.md", Some("Taken out later.\n"))]);
+                    w.gets(1);
+                }
+                // written here since, and not pushed
+                w.writes("Stays.");
+                assert_eq!(write::commit(&w.fx.ws, false).unwrap()["ok"], true);
+                git(&w.b, &["reset", "-q", "--hard", &base]);
+                std::fs::write(w.b.join("many/one.md"), "anew\n").unwrap();
+                git(&w.b, &["commit", "-q", "-am", "without it"]);
+                git(&w.b, &["push", "-q", "--force"]);
+                w.refuses("written anew");
+                git(w.a(), &["fetch", "-q"]);
+                let v = w.refuses("written anew");
+                let before = head(w.a());
+                let r = sync::sync(&w.fx.ws, false).unwrap();
+                assert!(r["ok"] == false && r["message"].as_str().unwrap().contains("written anew"), "{which}: {r}");
+                assert_eq!((head(w.a()), sync::sync(&w.fx.ws, true).unwrap()["ok"].clone()), (before, json!(false)), "{which}");
+                let text = v["message"].as_str().unwrap().to_string();
+                let run = |starts: &str| {
+                    let c = text.split('`').skip(1).step_by(2).find(|c| c.starts_with(starts)).unwrap_or_else(|| panic!("no {starts}: {text}"));
+                    git(w.a(), &c.split(' ').skip(1).collect::<Vec<_>>())
+                };
+                assert!(!run("git log").is_empty());
+                run(if keep { "git rebase --no-fork-point" } else { "git rebase --onto" });
+                let r = sync::sync(&w.fx.ws, false).unwrap();
+                assert_eq!(r["ok"], true, "{which}: {r}");
+                let there = if ours { w.remembers("Taken out later.") } else { w.a().join("many/secret.md").exists() };
+                assert_eq!((there, w.remembers("Stays."), w.fx.read("many/one.md")), (keep, true, "anew\n".into()), "{which}");
+            });
+        }
+    });
+}
+
 /// The program that signs opens a window.
 #[test]
 fn commits_that_are_signed_are_not_moved() {
@@ -451,6 +510,8 @@ fn what_cannot_be_done_file_by_file_is_left_to_git() {
         ("120000", blob.as_str(), "many/link", "symbolic link"),
         ("160000", &head(&w.b), "many/module", "submodule"),
         ("100644", &blob, "many/ONE.md", "differ only in capitals"),
+        ("100644", &blob, ".seogo/local/own-commits.json", "keeps for this PC"),
+        ("100644", &blob, ".SEOGO/Local/x", "keeps for this PC"),
     ] {
         puts(mode, id, path);
         w.refuses(why);
@@ -475,6 +536,38 @@ fn what_cannot_be_done_file_by_file_is_left_to_git() {
     w.refuses("sparse checkout");
     git(w.a(), &["update-index", "--no-skip-worktree", NOTES]);
     w.gets(2);
+}
+
+/// Files that another PC can have and Windows cannot: said before anything is changed.
+#[test]
+fn a_name_that_windows_does_not_have_is_refused_there() {
+    let w = two();
+    let blob = git(&w.b, &["hash-object", "-w", "many/one.md"]);
+    let from = head(&w.b);
+    let mut bad = Vec::new();
+    for name in ["what?.md", "a*b.md", "a<b.md", "a>b.md", "a|b.md", "a\"b.md", "bell\u{7}.md", "COM\u{B9}", "lpt\u{B2}.txt", "COM1.md", "what?/x.md"] {
+        // git for Windows does not take such a path into its index
+        let mut c = std::process::Command::new("git");
+        c.args(["-c", "core.protectNTFS=false", "fast-import", "--quiet", "--force"]).current_dir(&w.b).stdin(Stdio::piped());
+        let mut c = c.spawn().unwrap();
+        let path = format!("many/{name}").replace('"', "\\\"");
+        let text =
+            format!("commit refs/heads/main\ncommitter T <t@example.com> 1700000000 +0000\ndata 1\nx\nfrom {from}\nM 100644 {blob} \"{path}\"\n\ndone\n");
+        std::io::Write::write_all(&mut c.stdin.take().unwrap(), text.as_bytes()).unwrap();
+        assert!(c.wait().unwrap().success(), "{name}");
+        git(&w.b, &["push", "-q", "--force", "origin", "main"]);
+        let before = (head(w.a()), status(w.a()));
+        let v = receive::receive(&w.fx.ws).unwrap();
+        let said = v["message"].as_str().is_some_and(|m| m.contains(if name == "COM1.md" { "reserved device name" } else { "cannot be on Windows" }));
+        let as_it_was = (head(w.a()), status(w.a())) == before && !w.a().join(".seogo/local/receive.json").exists();
+        // the others can have such files, but for one that no PC takes
+        let refused = cfg!(windows) || name == "COM1.md";
+        if (refused && !(said && as_it_was)) || (!refused && v["ok"] != true) {
+            bad.push(format!("{name:?}: {v}"));
+        }
+        git(w.a(), &["reset", "-q", "--hard", &from]);
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
 /// Seen before anything is written: later all writes would have to wait for it.
@@ -881,7 +974,132 @@ fn a_write_of_seogo_in_between_comes_along() {
     all_there(&w, &new, "just now");
 }
 
+/// A person saves a file of those that come, at any moment: their text stays.
+#[test]
+fn a_file_saved_at_the_last_moment_stays() {
+    const POINTS: [&str; 7] = ["receive_look", "receive_read", "receive_ref", "receive_note", "receive_file", "swap#1", "swap#2"];
+    std::thread::scope(|s| {
+        for by_hand in [false, true] {
+            for file in ["many/one.md", "many/new.md"] {
+                s.spawn(move || {
+                    for point in POINTS {
+                        let (w, _) = before_the_end();
+                        let (path, (tell, saved)) = (w.a().join(file), std::sync::mpsc::channel());
+                        // (on Windows a file that is being replaced cannot be saved, and the program hears that)
+                        let save = move || tell.send(std::fs::write(&path, "by a person\n").is_ok()).unwrap();
+                        match point {
+                            "swap#1" => seogo::txn::fault::on("txn_swap", save),
+                            "swap#2" => seogo::txn::fault::on("txn_swap", || seogo::txn::fault::on("txn_swap", save)),
+                            p => seogo::txn::fault::on(p, save),
+                        }
+                        let v = if by_hand { sync::sync(&w.fx.ws, false) } else { receive::receive(&w.fx.ws) }.unwrap();
+                        let kept = w.fx.read(file);
+                        let which = format!("{point} {file} {by_hand}: {kept:?} {v}");
+                        let said_no = !saved.try_recv().unwrap();
+                        assert!(!said_no || (cfg!(windows) && point.starts_with("swap")), "{which}");
+                        assert!(said_no || kept == "by a person\n", "{which}");
+                        assert!(!w.a().join(".seogo/local/receive").exists(), "{which}");
+                    }
+                });
+            }
+        }
+    });
+}
+
+/// The new commit is made and checked while others write: only the change of the
+/// folder itself makes them wait.
+#[test]
+fn a_sync_makes_nobody_wait_while_it_copies() {
+    let (w, new) = before_the_end();
+    let (tell, writes) = std::sync::mpsc::channel();
+    for point in ["sync_copy", "sync_rebase"] {
+        let (root, tell) = (w.a().to_path_buf(), tell.clone());
+        seogo::txn::fault::on(point, move || {
+            let free = std::thread::spawn(move || {
+                let lock = seogo::writer::hold(&root, std::time::Duration::ZERO).map(drop);
+                lock.map(|()| note(&Workspace::open(&root, None).unwrap(), point).unwrap())
+            });
+            tell.send(free.join().unwrap().map(|_| ())).unwrap();
+        });
+    }
+    let r = sync::sync(&w.fx.ws, false).unwrap();
+    assert_eq!((r["ok"].clone(), writes.try_iter().collect::<Vec<_>>()), (json!(true), vec![Ok(()), Ok(())]), "{r}");
+    assert!(w.fx.read("people.jsonl").contains("sync_rebase"), "{r}");
+    all_there(&w, &new, "sync");
+}
+
+/// It was ended when the branch was there already, and an older seogo or a person
+/// committed on top of that: it ends by itself.
+#[test]
+fn a_commit_on_top_of_what_came_is_no_obstacle() {
+    let (w, new) = before_the_end();
+    w.dies("receive_moved");
+    git(w.a(), &["reset", "-q"]);
+    git(w.a(), &["commit", "-q", "--allow-empty", "-m", "by hand"]);
+    note(&w.fx.ws, "goes on").unwrap();
+    assert_eq!(write::commit(&w.fx.ws, false).unwrap()["ok"], true);
+    all_there(&w, &new, "on top");
+}
+
+/// git's lock was left, and nothing newer comes: the index follows all the same.
+#[test]
+fn the_index_follows_when_nothing_new_comes() {
+    let w = two();
+    w.pushes(&[("many/one.md", Some("one from there\n"))]);
+    let lock = w.a().join(".git/index.lock");
+    let l = lock.clone();
+    seogo::txn::fault::on("receive_moved", move || std::fs::write(l, "").unwrap());
+    assert_eq!(receive::receive(&w.fx.ws).unwrap()["received"], 1);
+    std::fs::remove_file(&lock).unwrap();
+    assert_ne!(status(w.a()), "");
+    w.gets(0);
+}
+
+/// The note of what is still to do cannot be read: nothing is written, and the text
+/// says what a person can do.
+#[test]
+fn a_broken_note_is_for_a_person() {
+    let (w, _) = before_the_end();
+    w.dies("receive_file#2");
+    w.fx.write(".seogo/local/receive.json", "{\"branch\": ");
+    let e = note(&w.fx.ws, "not now").unwrap_err();
+    assert!(e.contains("Look at `git status`") && e.contains("Then delete") && e.contains("receive.json"), "{e}");
+    std::fs::remove_file(w.a().join(".seogo/local/receive.json")).unwrap();
+    git(w.a(), &["checkout", "-q", "--", "."]);
+    git(w.a(), &["clean", "-q", "-f", "many"]);
+    note(&w.fx.ws, "works again").unwrap();
+    assert_eq!(sync::sync(&w.fx.ws, false).unwrap()["ok"], true);
+    assert!(w.fx.read(NOTES).contains("from there"));
+}
+
 // ------------------------------------------------------------ by itself
+
+/// However it fails, `doctor` says so until it works again.
+#[test]
+fn an_error_is_remembered() {
+    let w = two_with("false", |fx| fx.write(".seogo/setup.toml", "schema_version = 1\n[server]\nautostart = false\n"));
+    let o = w.cli().args(["setup", "--apply", "--yes", "--receive", "30"]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let refused = || {
+        let o = w.cli().arg("doctor").output().unwrap();
+        String::from_utf8_lossy(&o.stdout).contains("receive_refused")
+    };
+    let local = w.a().join(".seogo/local");
+    w.gets(0);
+    assert!(!refused());
+    // no lock can be made there, and what an ended one left cannot be removed
+    std::fs::remove_file(local.join("receive.lock")).unwrap();
+    std::fs::create_dir(local.join("receive.lock")).unwrap();
+    assert!(receive::receive(&w.fx.ws).is_err() && refused());
+    std::fs::remove_dir(local.join("receive.lock")).unwrap();
+    w.gets(0);
+    assert!(!refused());
+    std::fs::write(local.join("receive"), "").unwrap();
+    assert!(receive::receive(&w.fx.ws).unwrap()["ok"] == false && refused());
+    std::fs::remove_file(local.join("receive")).unwrap();
+    w.gets(0);
+    assert!(!refused());
+}
 
 /// `seogo setup --receive` shows what it means and asks; the setting is on this PC only.
 #[test]
@@ -916,7 +1134,9 @@ fn it_is_turned_on_by_a_person() {
         let v: Value = serde_json::from_slice(&o.stdout).unwrap();
         v["items"].as_array().unwrap().iter().find(|i| i["code"] == code).cloned()
     };
-    assert_eq!(item("receive").unwrap()["status"], "ok");
+    // nobody does it as long as no server runs
+    let receive = item("receive").unwrap();
+    assert!(receive["status"] == "warn" && receive["detail"].as_str().unwrap().contains("none runs"), "{receive}");
     // what is in the way is said until it is gone
     w.pushes(&[("many/new.md", Some("n\n"))]);
     w.fx.write("many/one.md", "by hand\n");

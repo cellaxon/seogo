@@ -136,6 +136,15 @@ A config without `[[wiki.areas]]` behaves as before. A room whose agents use
 the new tool arguments needs a server that knows them; an older server
 answers `invalid_argument` (unknown field).
 
+### Upgrading from 0.4.0 to 0.5.0
+
+`seogo sync`, also the one of a daily job, now puts the new commit together in a copy instead of running `git rebase` in the folder. So:
+
+- **It stops, and `git pull --rebase` by hand goes on,** when what comes has symbolic links, submodules, files in `.seogo/local/`, a file that becomes a folder, or names that differ only in capitals.
+- **A folder without all files of the repository (sparse checkout, `skip-worktree`) cannot be synced any more** when the remote has something new. Check it out completely (`git sparse-checkout disable`), or pull by hand.
+- It stops when commits of this folder were taken out of the remote (a push with force), instead of putting them on top again.
+- It needs free space in the state folder of this PC: all files that git has, plus 500 MB.
+
 ### Going back from 0.5.0 to 0.4.0
 
 `seogo update --back`, or install 0.4.0 and restart the servers. The formats are the same, in the workspace and in `.seogo/local/`, also with `[accept]`. 0.4.0

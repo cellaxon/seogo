@@ -1295,6 +1295,7 @@ dependencies = [
  "regex",
  "rmcp",
  "rusqlite",
+ "rustix",
  "schemars",
  "seogo",
  "serde",

@@ -168,3 +168,14 @@
  |  | 미나, 새 가입 화면 어때?
 0001 | 0003 | Ada, Will you check this?
  | 0002 0005 | 보라님 지훈님 사이에 앉아.
+# after two names with a comma the third needs no mark
+0012 0025 0026 |  | 소라, 벤, 서랑이 어떻게 생각해?
+0012 0025 0026 |  | Sora, Ben, Seorangi what do you think?
+0012 0025 0026 |  | 새 가입 화면 봤어? 소라, 벤, 서랑이 어때?
+0025 | 0026 | 소라, 벤 이거 어떻게 생각해?
+0001 0009 | 0003 | Hope, Ada, Will you check this?
+ | 0012 0025 0026 | We asked Sora, Ben, Seorangi about it.
+# quoted lines and code are of somebody else
+ |  | > 소라야, 이거 봐 줘.\n답장 써 줘.
+ |  | ```\n@Sora look\n```\nWhat does this do?
+0026 |  | > Sora, look at this.\nBen, what do you think?

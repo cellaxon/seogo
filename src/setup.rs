@@ -1576,7 +1576,7 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     if let Some((status, detail)) = crate::pcs::doctor_item(&ws.root, setup.as_ref().and_then(|s| s.min_seogo.as_deref())) {
         items.push(item("other PCs", status, detail));
     }
-    items.extend(crate::receive::doctor(&ws.root).into_iter().map(|(name, status, detail)| item(name, status, detail)));
+    items.extend(crate::receive::doctor(ws).into_iter().map(|(name, status, detail)| item(name, status, detail)));
     // agent instructions: the [agents] file, else an AGENTS.md that is there
     let (agents_file, managed) = match setup.as_ref().and_then(|s| s.agents.as_ref()) {
         Some(a) => (a.file.clone(), true),

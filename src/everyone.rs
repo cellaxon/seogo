@@ -39,9 +39,9 @@ pub fn large(here: usize) -> bool {
     here > EVERYONE_UP_TO
 }
 
-/// The words of a language, from the table `[everyone]` of its file.
+/// The words of a language, from the table `[everyone]` of its file (the one of
+/// `en.toml` says what each is).
 struct Words {
-    /// Left out before the others are looked for.
     here: Regex,
     all: Regex,
     others: Regex,
@@ -49,37 +49,80 @@ struct Words {
     numbers: Vec<Regex>,
     opinion: Regex,
     not: Regex,
+    quoted: Regex,
     alone: Regex,
     no_subject: Regex,
 }
 
-static WORDS: LazyLock<Vec<Words>> = LazyLock::new(|| {
-    let of = |lang: &str| {
-        let get = |k: &str| Regex::new(&text::sentence_of(Some(lang), &format!("everyone.{k}"))?).ok();
-        Some(Words {
-            here: get("here")?,
-            all: get("all")?,
-            others: get("others")?,
-            numbers: ["two", "three", "four", "five"].into_iter().map(get).collect::<Option<_>>()?,
-            opinion: get("opinion")?,
-            not: get("not")?,
-            alone: get("alone")?,
-            no_subject: get("no_subject")?,
+impl Words {
+    fn of(lang: &str) -> Result<Words, String> {
+        let get = |k: &str| text::sentence_of(Some(lang), &format!("everyone.{k}")).ok_or_else(|| format!("{lang}: everyone.{k} is missing"));
+        let make = |k: &str, text: String| {
+            // a line is one of several
+            let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+            Regex::new(&format!("(?i){}", lines.join("|"))).map_err(|e| format!("{lang}: everyone.{k}: {e}"))
+        };
+        let (noun, asks) = (get("noun")?, get("asks")?);
+        let opinion = get("opinion")?.replace("{noun}", &noun);
+        let any = opinion.lines().filter(|l| !l.is_empty()).collect::<Vec<_>>().join("|");
+        let asks = asks.replace("{noun}", &noun).replace("{opinion}", &any);
+        let who = |names: &str| Ok::<_, String>(get("who")?.replace("{names}", &get(names)?));
+        // a line without {who} has words of its own for everyone
+        let of_some = |names: &str| {
+            let lines: Vec<&str> = asks.lines().filter(|l| l.contains("{who}")).collect();
+            make(names, lines.join("\n").replace("{who}", &who(names)?))
+        };
+        Ok(Words {
+            here: make("here", get("here")?)?,
+            all: make("asks", asks.replace("{who}", &who("people")?))?,
+            others: of_some("others")?,
+            numbers: ["two", "three", "four", "five"].into_iter().map(of_some).collect::<Result<_, _>>()?,
+            opinion: make("opinion", opinion)?,
+            not: make("not", get("not")?)?,
+            quoted: make("quoted", get("quoted")?)?,
+            alone: make("alone", get("alone")?)?,
+            no_subject: make("no_subject", get("no_subject")?)?,
         })
-    };
-    text::languages().filter_map(of).collect()
-});
+    }
+}
+
+/// (That all of them can be read is tested below.)
+static WORDS: LazyLock<Vec<Words>> = LazyLock::new(|| text::languages().filter_map(|l| Words::of(l).ok()).collect());
+
+/// A line without what is quoted in it: that is said by, or to, somebody else.
+fn unquoted(line: &str) -> String {
+    const MARKS: [(char, char); 6] =
+        [('"', '"'), ('\u{201C}', '\u{201D}'), ('\u{2018}', '\u{2019}'), ('\u{300C}', '\u{300D}'), ('\u{300E}', '\u{300F}'), ('\'', '\'')];
+    let c: Vec<char> = line.chars().collect();
+    let letter = |i: Option<usize>| i.and_then(|i| c.get(i)).is_some_and(|c| c.is_alphanumeric());
+    let (mut out, mut at) = (String::new(), 0);
+    while at < c.len() {
+        out.push(c[at]);
+        if let Some((open, close)) = MARKS.into_iter().find(|(open, _)| *open == c[at]) {
+            // it's, the others'
+            let (single, begun) = (open == '\'', !letter(at.checked_sub(1)));
+            let end = (at + 1..c.len()).find(|i| c[*i] == close && !(single && letter(Some(i + 1))));
+            if let Some(end) = end.filter(|_| !single || begun) {
+                out.push(close);
+                at = end;
+            }
+        }
+        at += 1;
+    }
+    out
+}
 
 /// The sentences of a message, without what is quoted in it.
 fn sentences(message: &str) -> Vec<String> {
-    let mut fenced = false;
     let mut out = Vec::new();
-    for line in message.lines() {
-        let start = line.trim_start();
-        if start.starts_with("```") {
-            fenced = !fenced;
-        } else if !fenced && !start.starts_with('>') {
-            out.extend(line.split_inclusive(['.', '?', '!', '\u{2026}', '\u{3002}', '\u{FF1F}', '\u{FF01}']).map(|s| s.trim().to_string()));
+    for line in speaker::own_text(message).lines() {
+        let from = out.len();
+        for s in unquoted(line).split_inclusive(['.', '?', '!', '\u{2026}', '\u{3002}', '\u{FF1F}', '\u{FF01}']) {
+            // a client may pass the message on without its quotation marks: What does everyone think? in Korean
+            if out.len() > from && WORDS.iter().any(|w| w.quoted.is_match(s)) {
+                out.pop();
+            }
+            out.push(s.trim().to_string());
         }
     }
     out.retain(|s| !s.is_empty());
@@ -87,25 +130,21 @@ fn sentences(message: &str) -> Vec<String> {
 }
 
 /// Whether a message asks everyone for an opinion, in any language there are words
-/// for. `here`: how many people work in the room. Only a sentence that has both
-/// everyone and an opinion counts: "delete all of them" is no question.
+/// for. `here`: how many people work in the room. A task ("delete all of them",
+/// "translate all of it") is no question: better one answer than one from each.
 pub fn asks(message: &str, here: usize) -> Option<Asked> {
     let text: String = util::nfc(message).chars().take(speaker::MAX_TEXT).collect();
     let all = sentences(&text);
-    let mut looked: Vec<String> = Vec::new();
-    for (i, s) in all.iter().enumerate() {
-        if WORDS.iter().any(|w| w.alone.is_match(s)) {
-            // "Everyone!" belongs to the sentence beside it
-            looked.extend(i.checked_sub(1).map(|p| format!("{} {s}", all[p])));
-            looked.extend(all.get(i + 1).map(|n| format!("{s} {n}")));
-        } else {
-            looked.push(s.clone());
+    let opinion = |s: &str| WORDS.iter().any(|w| w.opinion.is_match(s) && !w.not.is_match(s));
+    all.iter().enumerate().find_map(|(i, s)| {
+        // "Everyone!" belongs to the sentence beside it
+        let beside = || i.checked_sub(1).into_iter().chain([i + 1]).filter_map(|n| all.get(n)).any(|s| opinion(s));
+        if WORDS.iter().any(|w| w.alone.is_match(s)) && beside() {
+            return Some(Asked::All);
         }
-    }
-    looked.iter().find_map(|s| {
         WORDS.iter().find_map(|w| {
             let s = w.here.replace_all(s, "");
-            if w.not.is_match(&s) || !w.opinion.is_match(&s) {
+            if w.not.is_match(&s) {
                 None
             } else if w.others.is_match(&s) {
                 Some(Asked::Others)
@@ -144,4 +183,29 @@ pub fn who(cfg: &Config, g: &Graph, case: &CaseDef, people: &[usize], had: &[usi
     free.truncate(SOME - chosen.len());
     chosen.append(&mut free);
     (chosen, why(Why::Some))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A table that cannot be read would turn a language off without a word.
+    #[test]
+    fn the_words_of_every_language_are_read() {
+        let broken: Vec<String> = text::languages().filter_map(|l| Words::of(l).err()).collect();
+        assert_eq!((broken, WORDS.len()), (vec![], text::languages().count()));
+    }
+
+    #[test]
+    fn quotes_are_left_out_and_apostrophes_are_not() {
+        for (line, want) in [
+            ("Say \"hello all\" now", "Say \"\" now"),
+            ("Is 'this one' it?", "Is '' it?"),
+            ("everyone's and the others' views, isn't it", "everyone's and the others' views, isn't it"),
+            ("5\" wide", "5\" wide"),
+            ("\u{201C}a\u{201D} b \u{300C}c\u{300D}", "\u{201C}\u{201D} b \u{300C}\u{300D}"),
+        ] {
+            assert_eq!(unquoted(line), want);
+        }
+    }
 }

@@ -52,3 +52,170 @@ others | What does everyone else think?
  | 다른 사람들은 자고 있어.
  | > 다들 어떻게 생각해?\n이 메일에 답장 써 줘.
  | Both of you, what do you think?
+# things, or people who are not here
+ | 이사 갈 때 필요한 서류를 모두 말해 줘.
+ | 오타를 모두 찾아서 말해 줘.
+ | 빠진 게 있으면 모두 얘기해 줘.
+ | 의견을 모두 반영해 줘.
+ | 댓글 의견 모두 번역해 줘.
+ | 회의 날짜를 모두 평일로 바꿔 줘.
+ | 제목을 모두 한 줄로 줄여 줘.
+ | 가족들이 모두 반대해. 어떻게 설득하지?
+ | 우리 팀은 모두 찬성해. 다음은 뭐 하지?
+ | "다들 어떻게 생각해?"를 영어로 번역해 줘.
+ | “다들 어떻게 생각해?”는 높임말로 어떻게 써?
+ | ‘모두 의견 줘’라는 제목이 어색해?
+ | 다른 사람들 의견은 신경 쓰지 말고 이거 고쳐 줘.
+ | 제목을 모두 고쳐 줘.
+ | 모두 고쳐 줘.
+ | 다들 볼 수 있게 이 글을 고쳐 줘.
+ | 다들 의견대로 바꿔 줘.
+ | 각자 의견을 표에 반영해 줘.
+ | 다들 말한 대로 지워 줘.
+ | 여러분의 의견을 번역해 줘.
+ | 다른 사람들 의견을 모아 줘.
+ | 다른 분들이 좋아할 영화 찾아 줘.
+ | 친구들은 다들 어떻게 생각할까?
+ | 파일 이름이 모두 이상해. 어때?
+ | 서류를 모두 어떻게 보내?
+ | 모두 몇 개야?
+ | 이 색들 모두 좋아.
+ | 모두 바꾸면 어떻게 돼?
+ | How do I get everybody to agree on a date?
+ | Do you think everyone will like this design?
+ | What did everyone say in the meeting yesterday?
+ | Take everyone's feedback into account, please.
+ | Write a line for everyone, please.
+ | Translate "What does everyone think?" into Korean.
+ | Is 'Everyone, thoughts?' a good subject line?
+ | Fix the typos everyone found, please.
+ | Change the title so that everyone will agree.
+ | Everyone's feedback is in the file. Delete it.
+ | I know what everyone thinks.
+ | Send everyone's opinions to the client, please.
+ | How can we make everyone feel welcome?
+ | Everyone, stop.
+# an opinion of everyone in the room
+all | 다들 어떤 것 같아?
+all | 다들 생각은?
+all | 다들 의견 있어?
+all | 다들 괜찮아?
+all | 다들 뭐가 나아 보여?
+all | 다들 추천해 줘
+all | 모두의 생각이 궁금해
+all | 모두 어떻게생각해?
+all | 모두 어떤 것 같아?
+all | 모두 생각은?
+all | 모두 괜찮아?
+all | 모두 의견 있어?
+all | 모두 한마디씩.
+all | 모두 말해 줘.
+all | 모두 얘기해 줘.
+all | 다들 의견 적어 줘
+all | 각자 생각을 정리해서 말해 줘
+all | 너희 생각은 어때?
+all | 너희들은 어떻게 생각해?
+all | 다 같이 의견 좀 줘
+all | 모든 사람 의견 듣고 싶어
+others | 나머지 분들은 어때요?
+all | 여러분 안녕하세요. 새 가입 화면 어때요?
+all | 다들 한번 봐 줘. 새 화면 어때?
+all | 모두! 새 가입 화면 어때?
+all | "새 가입" 화면 다들 어때?
+all | 다들 이 번역 어때?
+all | 다들 이거 지워도 괜찮아?
+all | What do you guys think?
+all | Hey all, what do you think?
+others | What about the others?
+all | Hi everyone! How is the new screen?
+all | What do you think, everyone?
+all | Everyone, which one do you prefer?
+all | What are everyone's thoughts on this?
+all | I'd like everyone's opinion on the new screen.
+all | What does everyone think we should remove?
+all | Would you all recommend it?
+# more of both kinds
+all | 다들 이 로고 마음에 들어?
+all | 이 안으로 가도 될까? 다들 말해 줘.
+all | 여러분이라면 어느 쪽을 고를 것 같아요?
+all | 이 제목 별로야? 다들 솔직하게 말해 줘
+all | 각자 제일 좋은 안 하나씩 골라 줘
+all | 돌아가면서 한 줄씩 평가해 줘
+all | 너희라면 어떻게 할래?
+all | 다들 찬성이야 반대야?
+all | 모두에게 물어볼게. 이 가격 어때?
+all | 여러분 생각을 들려주세요
+all | 다들 한 표씩 던져 줘. A안이 좋아, B안이 좋아?
+all | Guys, is this too long?
+all | Can I get a quick take from each of you?
+all | Would everybody be okay with moving the launch to Friday?
+all | Everyone, please tell me which logo you like best.
+all | What's everyone's take on this headline?
+all | I'd love to hear from all of you.
+all | Do you all agree with Ben?
+ | 준비물을 모두 말해 볼래?
+ | 이 중에 틀린 말을 모두 알려 줘.
+ | 손님들이 다들 어떻게 알고 왔대?
+ | 다들 퇴근했어?
+ | 모두 합쳐서 얼마야?
+ | 모두 맞는지 봐 줘.
+ | 여러분께 드리는 감사 편지를 써 줘. 어떤 말투가 좋을까?
+ | 각자 내야 할 돈을 계산해서 말해 줘.
+ | 투표한 사람들이 모두 뭐라고 했는지 말해 줘.
+ | 동생이랑 둘 다 좋아할 선물 추천해 줘.
+ | 고객들이 다들 좋다고 하던데 정말 괜찮은 거야?
+ | 다들 하는 게임 추천해 줘.
+ | Is everyone here a real person?
+ | Did everybody get the invitation?
+ | Everyone says it is too expensive. What should I do?
+ | How would you explain this to everyone in the family?
+ | List all the things everyone needs to bring.
+ | Can you make this easier for everybody to read?
+ | What would you say to everyone if you were leaving?
+ | Everybody loves cake, right?
+all | 이 디자인 다들 별로인가요? 각자 걱정을 말해 줘.
+all | 여러분, 이거 너무 길어요?
+all | 저마다 이유를 말해 줘.
+all | 다들 이 가격이면 괜찮을까?
+all | 너네는 어떻게 할 거야?
+all | 새 이름 후보야. 한 명씩 하나씩 골라 줘.
+all | 모두 어떤 것 같아요?
+all | 모든 분들 생각이 궁금합니다
+others | 나머지 사람들 생각은 어때?
+others | 다른 분들도 한마디씩 해 주세요.
+all | Folks, any thoughts on the pricing page?
+all | Good morning everyone, how does the draft look?
+all | How do you guys feel about working on Saturdays?
+all | Which layout do you all prefer?
+all | Give me one sentence each from all of you, please.
+others | Do the others agree?
+others | How does everyone else see it?
+ | 모두의 이름을 표에 적어 줘.
+ | 사람들이 모두 어디로 갔는지 말해 줘.
+ | 각자 맡은 일을 표로 만들어 줘.
+ | 책을 모두 읽었는데 어때 보여?
+ | 다른 사람이 쓴 글인데 어색한 곳을 고쳐 줘.
+ | 여러분의 성원에 감사드립니다.
+ | 이 약은 모두 하루에 몇 번 먹어?
+ | 아이들이 다들 좋아할 간식 추천해 줘.
+ | 모두 삭제하고 새로 만들어 줘.
+ | 다들 아는 이야기 말고 새 이야기를 해 줘.
+ | 회의록에서 다들 동의한 것만 골라 줘.
+ | 너희 회사 전화번호 알려 줘.
+ | Make a slide that tells everyone what we think.
+ | Please make sure everyone gets the opinion survey.
+ | Why does everyone hate Mondays?
+ | What time should everybody arrive?
+ | How many of you all are bots?
+ | I told everyone that you like it.
+ | Tell everyone else how to feel better.
+ | The others are fine, but change this one.
+ | ```\n다들 어떻게 생각해?\n```\n이 글 고쳐 줘.
+# a quoted question whose marks are gone
+ | 다들 어떻게 생각해?를 영어로 번역해 줘.
+ | 다들 어떻게 생각해? 를 영어로 번역해 줘.
+ | 모두 의견 줘!라는 제목이 어색해?
+ | 다들 어떻게 생각해?는 높임말로 어떻게 써?
+ | How do you say What does everyone think? in Korean?
+all | 다들 어떻게 생각해? 이 화면 말이야.
+all | What does everyone think? Is it too long?

@@ -62,12 +62,13 @@ command; threads of one process take turns the same way.
   (`not_accepted`), `seogo memory add` for `--lock-wait` seconds (then it
   queues the entry), other commands for 30 seconds. The error says that nothing was
   written and which process has the lock (`held by the HTTP server (pid ...)`).
-  `seogo sync` takes the lock again after its local commit; its error says
+  `seogo sync` takes the lock after its local commit, gives it back while it makes and checks the new commit
+  in a copy, and takes it again to change the files; its error says
   what was done before. With the lock it first commits what another process
   wrote in between, so such a write does not stop it.
 - **A sync that is ended in the middle of changing the folder is gone on with.** `.seogo/local/receive.json` says what is still to do, and
   whoever takes the lock next does it before anything is written; each file is the old one or the new one, never half of it. When something is in
-  the way (a program has a file open, or somebody checked out another branch meanwhile), the write is refused with the reason. Do not
+  the way (a program has a file open, or somebody checked out another branch meanwhile), the write is refused with the reason. A file that a person saves at that very moment stays theirs. Do not
   delete that file unless the error says so. [How](DESIGN.md#how-the-folder-gets-to-another-commit).
 - **A process that ends gives the lock up,** also when it is killed: the
   operating system does that. The next process takes over by itself and first
