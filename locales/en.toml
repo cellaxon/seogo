@@ -304,10 +304,11 @@ asks = '''
 ^(?:(?:okay|ok|so|hey|hi|hello|and|now)[,!]?\s+)*{who}(?:.s|s.)?\s*,?\s+(?:your\s+)?(?:(?:quick|honest|first)\s+)*{noun}\b(?:\s+(?:on|about)\b[^,;]*)?,?(?:\s+please)?\s*[.?!]*$
 (?:^|\b(?:please|like|love|want|need|hear|give me|get|any|some|share)\s+(?:\w+\s+)?(?:\w+\s+)?)(?:{noun}|(?:one|a)\s+(?:line|sentence|word|comment))(?:\s+each)?(?:\s+(?:on|about)\s+[^,;]*)?,?\s+from\s+{who}(?:,?\s+please)?\s*[.?!]*$
 \b(?:want|like|love|need|hear|what are|what is|what.s|share)\s+{who}.?s?\s+(?:\w+\s+)?{noun}\b
-{who}\s*,?\s+(?:please\s+|can\s+|could\s+)*(?:share|give me|send me|tell me)\s+(?:your\s+|a\s+|one\s+)*(?:\w+\s+)?(?:{noun}|line|sentence|word|what you think)\b
+{who}\s*,?\s+(?:please\s+|can\s+|could\s+)*(?:share|give me|send me|tell me)\s+(?:your\s+|a\s+|one\s+)*(?:\w+\s+)?(?:{noun}|idea|line|sentence|word|what you think)\b
 {who}.*\b(?:weigh|chime)\s+in\b
 \bhear\s+from\s+{who}
 ^(?:and\s+)?(?:what|how)\s+about\s+{who}\s*[?!.]*$
+^(?:any\s+)?{noun}\s*,?\s+{who}\s*[?!.]*$
 ^(?:please\s+)?ask\s+{who}\s+(?:what|how)\s+they\s+(?:think|feel)\b
 '''
 not = '''

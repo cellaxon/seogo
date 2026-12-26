@@ -206,7 +206,9 @@ enum Pulled {
 /// Bring the workspace to a commit that has those of `up` too. The new commit is made
 /// and checked without the writer lock (it takes as long as copying the folder), and
 /// `lock` is taken again to change the files.
-fn pull(ws: &Workspace, before: &str, up: &str, lock: &mut Option<crate::writer::Held>, report: &mut Value) -> Result<Pulled, String> {
+/// The lock is free while the new commit is made, but not the `last` time: where somebody
+/// writes every few seconds it would never be done.
+fn pull(ws: &Workspace, before: &str, up: &str, lock: &mut Option<crate::writer::Held>, last: bool, report: &mut Value) -> Result<Pulled, String> {
     let head = &before[..before.len().min(12)];
     let not = |why: String| Ok(Pulled::No(format!("nothing was pulled or pushed (HEAD is still {head}): {why}")));
     let names = |f: &[String]| format!("{}{}", f[..f.len().min(10)].join(", "), if f.len() > 10 { ", ..." } else { "" });
@@ -218,7 +220,9 @@ fn pull(ws: &Workspace, before: &str, up: &str, lock: &mut Option<crate::writer:
         return not(format!("the repository has uncommitted changes outside this workspace: {}. Commit or set them aside, then sync again", names(&elsewhere)));
     }
     let there = git(&ws.root, &["rev-parse", up])?;
-    drop(lock.take());
+    if !last {
+        drop(lock.take());
+    }
     let next = match prepare(ws, before, &there).inspect(|g| {
         if !matches!(g, Got::Ready(_)) {
             let _ = crate::swap::clear(&ws.root);
@@ -254,7 +258,9 @@ fn pull(ws: &Workspace, before: &str, up: &str, lock: &mut Option<crate::writer:
         Err(e) => return not(e),
     };
     crate::txn::fault::run("sync_rebase");
-    *lock = Some(take_over(&ws.root, &report["commit"])?);
+    if lock.is_none() {
+        *lock = Some(take_over(&ws.root, &report["commit"])?);
+    }
     let done = match crate::receive::bring(ws, *next, "sync", up, None) {
         Ok(d) => d,
         Err(no) => {
@@ -563,7 +569,7 @@ pub fn sync(ws: &Workspace, dry_run: bool) -> Result<Value, String> {
             crate::txn::fault::run("sync_rebase");
             break (lock, left, before, incoming);
         }
-        match pull(ws, &before, &up, &mut lock, &mut report)? {
+        match pull(ws, &before, &up, &mut lock, round >= ROUNDS, &mut report)? {
             Pulled::Yes => break (lock, left, before, incoming),
             Pulled::Again if round < ROUNDS => continue,
             Pulled::Again => {

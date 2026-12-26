@@ -20,7 +20,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **A file that somebody takes out of git is no longer deleted by `seogo sync`**, neither on that PC nor on the others, when a `.gitignore` leaves it out or it is registered with `local_only = true`. The
   answer names such files (`left`). `git pull` still deletes them.
 - **A `seogo sync` that is ended in the middle leaves no half changed folder.** It puts the commits together and checks them in a copy, then renames the files into place; the next write, sync
-  or start of the server does what is left. There is no moment without a `seogo.toml` any more, others can write while it copies and checks, and a file that somebody saves at the last moment stays theirs.
+  or start of the server does what is left. There is no moment without a `seogo.toml` any more, others can write while it copies and checks, and a file that somebody saves at the last moment stays theirs. Where somebody writes every few seconds it lets
+  them wait the third time, so it ends.
 - **`seogo sync` does not bring back what was taken out of the remote.** Commits of this folder that a push with force removed there stopped nothing: they went on top of the new ones and were pushed again. Now a person decides, and the message has the commands.
 - When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
   says so, and the next one puts it right.

@@ -479,7 +479,7 @@ the workspace. It goes only forward, and whoever comes next finishes:
 3. The journal `.seogo/local/receive.json` says what goes where: the branch, both commits, and for each
    file its hash before and after. From here on there is no way back, and none is needed.
 4. Each file is renamed into place, the deleted ones last. One that is not what was read in step 2 is a person's and stays. On Windows
-   the file is held from the comparison to the rename; on Linux and macOS the two files take each other's place in one step, and
+   the file is held from the comparison to the rename, so nobody writes into it; an editor that saves by putting a new file in its place can still do so in that moment, and its text is lost. On Linux and macOS the two files take each other's place in one step, and
    what comes out is compared; a new file never replaces one. What is left: a file that is deleted, a file system that cannot do this (there a moment remains between the
    comparison and the rename), and a program that still writes into the file it opened before. Then the branch moves (`git update-ref`), git's
    index follows for these paths, and the journal goes.

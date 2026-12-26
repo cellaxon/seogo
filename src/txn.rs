@@ -805,12 +805,19 @@ impl Plan {
             if !is(from)?.is_some_and(|m| m.is_file()) {
                 return Err(format!("conflict: {from} is no file any more; nothing written"));
             }
-            if !taken.insert(to.to_lowercase()) || (is(to)?.is_some() && !leaves.contains(to.as_str())) {
+            // (where the case of the letters says nothing, the file itself is there)
+            let same = || from != to && from.to_lowercase() == to.to_lowercase() && one_place(&root.join(from), &root.join(to));
+            if !taken.insert(to.to_lowercase()) || (is(to)?.is_some() && !leaves.contains(to.as_str()) && !same()) {
                 return Err(format!("{to} is there already, and {from} would take its place; nothing was written"));
             }
         }
         Ok(())
     }
+}
+
+/// Whether two names lead to one file.
+fn one_place(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 /// Where the rest of a transaction is written down: what is done, and never taken
@@ -843,7 +850,7 @@ fn on_the_way(to: &str, stamp: &str, n: usize) -> String {
 fn rename_free(root: &Path, from: &str, to: &str, until: std::time::Instant) -> Result<(), std::io::Error> {
     let (a, b) = (safe_path(root, from).map_err(std::io::Error::other)?, safe_path(root, to).map_err(std::io::Error::other)?);
     fault::run("txn_move");
-    while_busy(&a, until, || match put_new(&a, &b)? {
+    while_busy(&a, until, || match put_new(&a, &b)? || one_file(&a, &b) && std::fs::remove_file(&a).is_ok() {
         true => Ok(()),
         false => Err(std::io::Error::other(format!("{to} is there already"))),
     })
@@ -886,6 +893,12 @@ fn move_back(root: &Path, dir: &Path, j: &mut Journal, until: std::time::Instant
         }
     };
     if j.step == 2 {
+        // (it ended while a file had both names, [`link_new`])
+        for (m, name) in j.moves.iter().zip(&names).filter(|(m, name)| there(name) && there(&m.to)) {
+            if one_file(&root.join(name), &root.join(&m.to)) {
+                let _ = std::fs::remove_file(root.join(&m.to));
+            }
+        }
         // (one that is nowhere was deleted by somebody)
         for (m, name) in j.moves.iter().zip(&names).filter(|(m, name)| !there(name) && there(&m.to)) {
             go(&m.to, name, &mut failed);
@@ -902,6 +915,21 @@ fn move_back(root: &Path, dir: &Path, j: &mut Journal, until: std::time::Instant
         go(name, &m.from, &mut failed);
     }
     failed
+}
+
+/// Files that wait under a name of seogo's own for their old place, which is taken. No
+/// backup has them, so it is said where they are.
+fn still_moving(root: &Path, j: &Journal) -> Option<String> {
+    let there = |rel: &str| safe_path(root, rel).is_ok_and(|p| std::fs::symlink_metadata(p).is_ok());
+    let on = j.moves.iter().enumerate().map(|(n, m)| (on_the_way(&m.to, &j.txn, n), &m.from)).filter(|(name, _)| there(name));
+    let all: Vec<String> = on.map(|(name, from)| format!("{name} is {from}")).collect();
+    let more = if all.len() > 10 { format!(", and {} more in the same folders", all.len() - 10) } else { String::new() };
+    (!all.is_empty()).then(|| {
+        format!(
+            "these files were on their way and are in NO backup: {}{more}. Move away what took the place of each, and the next write puts them back; do not delete the journal folder before that",
+            all[..all.len().min(10)].join(", ")
+        )
+    })
 }
 
 /// Remove folders that have nothing in them, the inner ones first.
@@ -1302,7 +1330,7 @@ fn rename_new(_from: &Path, _to: &Path) -> Option<std::io::Result<()>> {
 fn exchange(new: &Path, path: &Path, was: &[u8]) -> Option<std::io::Result<bool>> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
     let turn = || renameat_with(CWD, new, CWD, path, RenameFlags::EXCHANGE);
-    let ours = std::fs::read(new).ok()?;
+    let mut placed = std::fs::read(new).ok()?;
     match turn() {
         Ok(()) => {}
         // deleted just now
@@ -1312,14 +1340,21 @@ fn exchange(new: &Path, path: &Path, was: &[u8]) -> Option<std::io::Result<bool>
     if std::fs::read(new).is_ok_and(|d| d == was) {
         return Some(std::fs::remove_file(new).map(|()| true));
     }
-    // and if it is saved once more meanwhile, the newest one goes back
-    for _ in 0..5 {
+    fault::run("txn_exchanged");
+    // What came out goes back. When that brings out what was put there last, nobody saved
+    // in between; else it is a newer one, and goes back in its turn
+    for _ in 0..100 {
+        let back = match std::fs::read(new) {
+            Ok(d) => d,
+            Err(e) => return Some(Err(e)),
+        };
         if let Err(e) = turn() {
             return Some(Err(e.into()));
         }
-        if std::fs::read(new).is_ok_and(|d| d == ours) {
+        if std::fs::read(new).is_ok_and(|d| d == placed) {
             break;
         }
+        placed = back;
     }
     Some(Ok(false))
 }
@@ -1872,9 +1907,14 @@ fn undo_read(root: &Path, dir: &Path, f: &JournalFile, read: impl Fn(&Path) -> s
     if path.is_dir() {
         return Ok((Undo::Changed, NOT_READ));
     }
+    // It ended while the two files took each other's place ([`swap`]), and what came out is
+    // no text of seogo: somebody saved it at that moment, and it goes back
+    let theirs = |t: &String| safe_path(root, t).ok().and_then(|p| read_regular(&p).ok()).filter(|d| old.as_ref() != Some(d));
+    let saved = old.as_ref().and(f.tmp.as_ref()).and_then(theirs);
     let now = read(&path)?;
     let undo = match &now.data {
-        data if *data == old => Undo::Nothing,
+        data if *data == old || saved.is_some() && *data == saved => Undo::Nothing,
+        data if saved.is_some() && data.as_ref().map(|d| sha256(d)) == f.after => Undo::Restore(saved),
         data if data.as_ref().map(|d| sha256(d)) == f.after => Undo::Restore(old),
         _ => Undo::Changed,
     };
@@ -1951,10 +1991,9 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
             }
         }
     }
-    for (why, held) in move_back(root, dir, j, until) {
-        held_only &= held;
-        failed.push(why);
-    }
+    let stuck = move_back(root, dir, j, until);
+    held_only &= stuck.iter().all(|(_, held)| *held);
+    failed.extend(stuck.into_iter().map(|(why, _)| why));
     let done = failed.is_empty();
     // first what is settled, then the staged files that say so too
     j.state = if done { j.under_way() } else { j.not_back() }.into();
@@ -2000,6 +2039,7 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
         held_only = false;
         failed.push(e);
     }
+    failed.extend(still_moving(root, j));
     let what = if again { "an earlier rollback did not finish" } else { "rollback incomplete" };
     // the only copy of the old content is never deleted
     Err(Unfinished { why: format!("{what} ({}), backup kept in {}; the next write tries again", failed.join("; "), util::display_path(dir)), held: held_only })

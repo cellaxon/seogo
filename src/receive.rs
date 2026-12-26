@@ -199,9 +199,10 @@ pub(crate) fn in_workspace(root: &Path, paths: &[String]) -> Result<Vec<String>,
     Ok(paths.iter().filter_map(|p| p.strip_prefix(&prefix)).map(String::from).collect())
 }
 
-/// What a person can do about [`Got::Unfit`]. (What cannot be on Windows says it itself.)
+/// What a person can do about [`Got::Unfit`]. (A name that no folder should get says itself
+/// that it is put right where it was made: git by hand would only bring it here.)
 pub(crate) fn by_hand(why: &str) -> &'static str {
-    if why.contains("cannot be on Windows") { "" } else { "; `git pull --rebase` by hand does it" }
+    if why.ends_with("on the PC that made it") { "" } else { "; `git pull --rebase` by hand does it" }
 }
 
 /// Said of files that stay although git has them no more.
