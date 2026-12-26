@@ -297,6 +297,12 @@ impl Incoming {
         txn::local_folder(&ws.root, &[txn::INCOMING], true)?;
         Ok(Incoming { abs: ws.root.join(&rel), rel })
     }
+
+    /// Whether it is still there: a copy that is left for long is tidied away. (No write
+    /// that waits is about a file of seogo's own folder, so the disk is asked.)
+    pub fn is_here(&self) -> bool {
+        self.abs.is_file()
+    }
 }
 
 impl Drop for Incoming {

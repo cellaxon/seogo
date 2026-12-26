@@ -1202,6 +1202,17 @@ pub fn read_import(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &st
     std::fs::read(import_path(ws, rc, src)?).map_err(|e| format!("{src}: {e}"))
 }
 
+/// The file of a source with its size. None: an answered write changes it, so its text
+/// is in memory ([`waiting_import`]), or it may not be read, which [`read_import`] says.
+fn import_file(ws: &Workspace, rc: &crate::config::ResourcesConfig, src: &str) -> Result<Option<(std::path::PathBuf, u64)>, String> {
+    if waiting_import(ws, rc, src)?.is_some() {
+        return Ok(None);
+    }
+    let Ok(p) = import_path(ws, rc, src) else { return Ok(None) };
+    let len = std::fs::symlink_metadata(&p).map_err(|e| format!("{src}: {e}"))?.len();
+    Ok(Some((p, len)))
+}
+
 /// Why a file is not copied.
 pub(crate) fn too_big(bytes: u64, most: u64) -> String {
     format!(
@@ -1377,11 +1388,10 @@ fn read_first(ws: &Workspace, a: &RegisterArgs, also: &Also) -> Result<First, St
     if kind.mode == "copy"
         && let Some(source) = a.source
         // (one that an answered write changes is a text)
-        && waiting_import(ws, rc, source)?.is_none()
-        && let Ok(p) = import_path(ws, rc, source)
+        && let Some((p, len)) = import_file(ws, rc, source)?
     {
         let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, a.owner, &kind.owner_types)?];
-        if std::fs::metadata(&p).is_ok_and(|m| m.len() > BIG) {
+        if len > BIG {
             slow();
             first.copy = Some(parts::copy_in(ws, &p, rc.max_bytes).map_err(|e| format!("{source}: {e}"))?);
         }
@@ -1462,7 +1472,7 @@ fn register(ws: &Workspace, a: &RegisterArgs, also: &Also, first: &First, git: O
                 // of a single kind the name says what is in it
                 let same = || kind.single && resources::read(&there, u64::MAX).is_ok_and(|(h, ..)| h == *hash);
                 if std::fs::symlink_metadata(&there).is_err() {
-                    if !copy.abs.is_file() {
+                    if !copy.is_here() {
                         return Err(format!("the copy of {src} is gone; call again"));
                     }
                     plan.place(&copy.rel, &rel, hash);
@@ -1641,8 +1651,8 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         if n.get_str("mode") != "copy" {
             return Err("only copied resources can be replaced; linked files belong to their owner".into());
         }
-        let from = import_path(ws, rc, src);
-        if from.as_ref().is_ok_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > MOST_REPLACED)) {
+        let from = import_file(ws, rc, src)?;
+        if from.as_ref().is_some_and(|(_, len)| *len > MOST_REPLACED) {
             return Err(format!(
                 "replace_with takes files of up to {}. Register the new one instead (resource_register with source), then take the old one out (resource_delete)",
                 util::size_text(MOST_REPLACED)
@@ -1652,7 +1662,7 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
         plan.put(ws, &n.get_str("path"), Some(data.clone()))?;
         ev["sha256"] = json!(txn::sha256(&data));
         ev["bytes"] = json!(data.len());
-        let head = from.ok().and_then(|p| media::note(&p, &value_str(&ev["sha256"])));
+        let head = from.and_then(|(p, _)| media::note(&p, &value_str(&ev["sha256"])));
         if head.is_some() || n.fields.contains_key(media::MEDIA) {
             ev[media::MEDIA] = head.unwrap_or(Value::Null);
         }
