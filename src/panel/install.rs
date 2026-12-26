@@ -330,7 +330,7 @@ pub(crate) fn plan(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a:
         Client::Panels(Some(state)) => {
             let (status, detail) = told(a, &new, &state);
             // (the files of a broken one may have been put right just now)
-            out.say(load, if status == "warning" { "manual" } else { status }, detail);
+            out.say(load, if status == "warn" { "manual" } else { status }, detail);
         }
         Client::Off => out.say(load, "manual", off(a)),
         Client::Silent => out.say(load, "manual", silent(a)),
@@ -355,7 +355,7 @@ fn told(a: &Adapter, r: &Record, state: &str) -> (&'static str, String) {
         s if is_on(s) => ("ok", "turned on; `seogo panel settings` shows it".into()),
         "disabled" => ("ok", format!("turned off in {}", a.title)),
         "pending" => ("manual", turn_on(a, r)),
-        s => ("warning", format!("{} says {s:?} about it; its log says why, and `seogo setup --apply` writes missing files again", a.title)),
+        s => ("warn", format!("{} says {s:?} about it; its log says why, and `seogo setup --apply` writes missing files again", a.title)),
     }
 }
 
@@ -484,12 +484,12 @@ pub(crate) fn doctor(ws: &Workspace, host: &Host) -> Option<Value> {
     let item = |status: &str, detail: String| Some(json!({"check": "panel", "code": "panel", "status": status, "detail": detail}));
     let r = match record(&ws.root) {
         Ok(r) => r.filter(|r| !r.none && !r.name.is_empty())?,
-        Err(e) => return item("warning", e),
+        Err(e) => return item("warn", e),
     };
     let connections = connect::record(&ws.root).ok().flatten().unwrap_or_default().connections;
     let a = connect::adapters().into_iter().find(|a| connections.first().is_some_and(|c| c.client == a.client));
     let Some(a) = a else {
-        return item("warning", "there is a panel, and no client is connected that could show it; `seogo setup --panel none --apply` takes it away".into());
+        return item("warn", "there is a panel, and no client is connected that could show it; `seogo setup --panel none --apply` takes it away".into());
     };
     let dir = folder(&ws.root);
     let texts = files(ws, &a, &r).unwrap_or_default();
@@ -498,18 +498,18 @@ pub(crate) fn doctor(ws: &Workspace, host: &Host) -> Option<Value> {
     };
     let (old, edited) = (with(Is::Ours), with(Is::Edited));
     if !old.is_empty() {
-        return item("warning", format!("missing or of another version: {}; run `seogo setup --apply`", old.join(", ")));
+        return item("warn", format!("missing or of another version: {}; run `seogo setup --apply`", old.join(", ")));
     }
     let (status, mut detail) = match client(host, &a, &ws.root) {
         Client::Panels(Some(state)) => told(&a, &r, &state),
-        Client::Panels(None) => ("warning", format!("{} does not know it; run `seogo setup --apply`", a.title)),
-        Client::Off => ("warning", off(&a)),
-        Client::Silent => ("warning", silent(&a)),
+        Client::Panels(None) => ("warn", format!("{} does not know it; run `seogo setup --apply`", a.title)),
+        Client::Off => ("warn", off(&a)),
+        Client::Silent => ("warn", silent(&a)),
     };
     if !edited.is_empty() {
         detail += &format!(". Somebody edited {}, so an update leaves it as it is", edited.join(", "));
     }
-    item(if status == "manual" { "warning" } else { status }, detail)
+    item(if status == "manual" { "warn" } else { status }, detail)
 }
 
 // ------------------------------------------------------------------ turning it on

@@ -272,7 +272,7 @@ pub fn text(doctor: &Value, plan: &Value, lang: Option<&str>) -> String {
     let say = |name: &str, n: usize| sentence(lang, &format!("doctor.{name}"), &[("n", n.to_string())]);
     let fixes = plan["fixes"].as_array().map(Vec::as_slice).unwrap_or_default();
     let items = doctor["items"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let bad = |i: &&Value| matches!(i["status"].as_str(), Some("warn" | "error"));
+    let bad = |i: &&Value| !matches!(i["status"].as_str(), Some("ok" | "info"));
     let person: Vec<&Value> = items.iter().filter(bad).filter(|i| !fixes.iter().any(|f| f["code"] == i["code"])).collect();
     let mut out = Vec::new();
     if fixes.is_empty() && person.is_empty() {
@@ -320,6 +320,14 @@ pub fn text(doctor: &Value, plan: &Value, lang: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A word for the status that nobody knows is shown, not left out.
+    #[test]
+    fn an_item_with_another_status_is_shown() {
+        let doctor =
+            json!({"items": [{"check": "one", "code": "one", "status": "odd", "detail": "look here"}, {"check": "two", "code": "two", "status": "ok"}]});
+        assert!(text(&doctor, &json!({}), None).contains("look here"));
+    }
 
     /// An item without a sentence shows its English detail, which is no error, but nobody should forget one.
     #[test]

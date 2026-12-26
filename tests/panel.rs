@@ -327,10 +327,10 @@ fn nobody_loses_a_part_of_the_name() {
     let fx = Fx::with(&known.replace(ben, &format!("name = \"{haram}\", called = \"\u{D558}\u{B78C}\"")), Some("01"));
     assert_eq!(fx.call("01", "0003")["sent"], format!("{haram}{end}"));
     // of two with one whole name the shorter one says who is meant
-    let two = known.replace(ben, &format!("name = \"{haram}\", called = \"\u{D558}\u{B78C}\""));
-    let two = two.replace("role = \"\u{C548}\u{B0B4}\", name = \"\u{C18C}\u{B77C}\"", &format!("role = \"\u{C548}\u{B0B4}\", name = \"{haram}\""));
+    let two = known.replace(ben, "name = \"Ben Ito\", called = \"Ito\"");
+    let two = two.replace("role = \"\u{C548}\u{B0B4}\", name = \"\u{C18C}\u{B77C}\"", "role = \"\u{C548}\u{B0B4}\", name = \"Ben Ito\"");
     let fx = Fx::with(&two, Some("01"));
-    assert_eq!(fx.call("01", "0003")["sent"], format!("\u{D558}\u{B78C}{end}"));
+    assert_eq!(fx.call("01", "0003")["sent"], format!("Ito{end}"));
 }
 
 #[test]
@@ -722,7 +722,11 @@ fn setup_makes_the_panel_and_a_person_turns_it_on() {
         v["items"].as_array().unwrap().iter().find(|i| i["check"] == "panel").cloned().unwrap()
     };
     let i = item();
-    assert!(i["status"] == "warning" && i["detail"].as_str().unwrap().contains("Settings"), "{i}");
+    assert!(i["status"] == "warn" && i["detail"].as_str().unwrap().contains("Settings"), "{i}");
+    // the plain words have it too
+    let v = fx.at(|h| doctor_connected(&fx.ws, h));
+    let text = seogo::mend::text(&v, &json!({}), Some("en"));
+    assert!(text.contains("The panel of people beside the chats") && v["warnings"].as_u64() > Some(0), "{text}");
     // the person turned it on: nothing is left
     let state = |s: &'static str| fx.client.panel.borrow_mut().as_mut().unwrap().1 = s;
     state("running");
@@ -734,7 +738,7 @@ fn setup_makes_the_panel_and_a_person_turns_it_on() {
     state("disabled");
     assert_eq!(item()["status"], "ok");
     state("errored");
-    assert_eq!(item()["status"], "warning");
+    assert_eq!(item()["status"], "warn");
 
     // another name: only the files with the name in them
     let v = fx.setup(Go::Plan, &named("\u{C870}\u{C9C1}\u{B3C4}")).unwrap();

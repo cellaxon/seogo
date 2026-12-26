@@ -2139,6 +2139,10 @@ fn finish_doctor(mut items: Vec<Value>) -> Value {
     for i in items.iter_mut().filter(|i| i["code"].is_null()) {
         i["code"] = json!(crate::mend::code_of(&crate::util::value_str(&i["check"])));
     }
+    // whoever reads this knows these four: another word is something to look at, never nothing
+    for i in items.iter_mut().filter(|i| !matches!(i["status"].as_str(), Some("ok" | "info" | "warn" | "error"))) {
+        i["status"] = json!("warn");
+    }
     let ok = !items.iter().any(|i| i["status"] == "error");
     let warnings = items.iter().filter(|i| i["status"] == "warn").count();
     json!({"ok": ok, "warnings": warnings, "items": items})
