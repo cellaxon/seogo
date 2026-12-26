@@ -44,3 +44,4 @@ rooms = ["bridge"]
 key = "bridge"
 name = "Bridge"
 purpose = "deciding where to go and who does what"
+everyone = true

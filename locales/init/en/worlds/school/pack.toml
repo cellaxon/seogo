@@ -44,3 +44,4 @@ rooms = ["classroom"]
 key = "classroom"
 name = "Classroom"
 purpose = "learning, asking and working things out together"
+everyone = true

@@ -52,3 +52,4 @@ rooms = ["workshop"]
 key = "workshop"
 name = "작업장"
 purpose = "일을 나누고 진행을 맞추는 곳"
+everyone = true

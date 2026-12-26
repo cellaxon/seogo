@@ -44,3 +44,4 @@ rooms = ["market"]
 key = "market"
 name = "장터"
 purpose = "마을 소식을 나누고 쉬는 곳"
+everyone = true

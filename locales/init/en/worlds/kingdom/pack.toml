@@ -52,3 +52,4 @@ rooms = ["long-table"]
 key = "long-table"
 name = "Long Table"
 purpose = "talking things over and deciding together"
+everyone = true

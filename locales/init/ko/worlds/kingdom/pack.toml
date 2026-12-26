@@ -52,3 +52,4 @@ rooms = ["long-table"]
 key = "long-table"
 name = "긴 식탁"
 purpose = "함께 이야기하고 정하는 곳"
+everyone = true

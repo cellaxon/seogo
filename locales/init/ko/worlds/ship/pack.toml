@@ -44,3 +44,4 @@ rooms = ["bridge"]
 key = "bridge"
 name = "조종실"
 purpose = "갈 곳을 정하고 일을 나누는 곳"
+everyone = true

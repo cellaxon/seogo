@@ -5,6 +5,7 @@
 //! version may add some, and an older one still reads the pack.
 
 use super::check::{Found, Rule};
+use super::look::Lines;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use toml::Spanned;
@@ -102,8 +103,7 @@ enum Kind {
     Line(usize),
     /// At most so many lines of at most so many characters.
     Lines(usize, usize),
-    /// `a-z`, `0-9` and `-`; for the id of the pack with a letter first.
-    Id,
+    /// `a-z`, `0-9` and `-`, with a letter first.
     Key,
     Keys(usize),
     /// Words of a list that later versions may add to: another one is left out.
@@ -116,6 +116,9 @@ enum Kind {
     Yes,
 }
 
+/// Where no other length is given.
+const MOST_LINE: usize = 100;
+
 /// A key, whether it must be there, and what it may be.
 type Key = (&'static str, bool, Kind);
 
@@ -126,12 +129,12 @@ const MOST_ROOMS: usize = 20;
 pub(super) const MOST_REFERENCES: usize = 5;
 pub(super) const MOST_OTHERS: usize = 20;
 const NAME: Kind = Kind::Line(80);
-const LICENSE: Key = ("license", false, Kind::Line(100));
+const LICENSE: Key = ("license", false, Kind::Line(MOST_LINE));
 const SOURCE: Key = ("source", false, Kind::Line(300));
 
 const TOP: &[Key] = &[
     // (`format` and `needs` are looked at before the others: [`first_look`])
-    ("id", true, Kind::Id),
+    ("id", true, Kind::Key),
     ("version", true, Kind::Version),
     ("name", true, NAME),
     ("language", true, Kind::Language),
@@ -139,7 +142,7 @@ const TOP: &[Key] = &[
     ("uses", false, Kind::Words(&["work", "learning", "play"])),
     LICENSE,
     ("created", false, Kind::Day),
-    ("made_with", false, Kind::Line(40)),
+    ("made_with", false, Kind::Line(MOST_LINE)),
 ];
 
 /// The tables: whether there may be several, and how many, and their keys.
@@ -183,46 +186,24 @@ const TABLES: &[(&str, Option<usize>, &[Key])] = &[
     ),
     (
         "pictures",
-        Some(MOST_PEOPLE * (1 + MOST_REFERENCES + MOST_OTHERS)),
+        Some(super::files::MOST_FILES),
         &[
             ("file", true, Kind::Line(120)),
-            ("description", false, Kind::Line(300)),
+            ("description", false, Kind::Line(1000)),
             ("made", false, Kind::Word(&["drawn", "generated", "photo"])),
             ("by", false, NAME),
             SOURCE,
             LICENSE,
         ],
     ),
-    ("credits", Some(MOST_PEOPLE), &[("people", false, Kind::Keys(MOST_PEOPLE)), ("by", true, NAME), SOURCE, LICENSE]),
+    ("credits", Some(100), &[("people", false, Kind::Keys(MOST_PEOPLE)), ("by", true, NAME), SOURCE, LICENSE]),
 ];
 
-/// Names of keys that a pack never has, in any version: what is about the user, and what
-/// would become a rule or a setting.
-const NEVER: &[&str] = &[
-    "memory",
-    "memories",
-    "private",
-    "user",
-    "users",
-    "rule",
-    "rules",
-    "setting",
-    "settings",
-    "config",
-    "permissions",
-    "hook",
-    "hooks",
-    "command",
-    "commands",
-    "script",
-    "scripts",
-    "server",
-    "servers",
-    "token",
-    "tokens",
-    "secrets",
-    "system_prompt",
-];
+/// Names of keys and tables that no version of a pack has anywhere, but for `user` in `[world]`.
+const NEVER: &[&str] = &["memory", "memories", "rules", "settings", "user"];
+/// Keys of the top that are looked at before the others.
+const FIRST: &[&str] = &["format", "needs"];
+const MOST_NEEDS: usize = 20;
 
 /// A text of the list, with its place: what [`super::text`] looks through.
 pub struct Said {
@@ -237,45 +218,49 @@ pub struct Read {
     pub manifest: Option<Manifest>,
     pub found: Vec<Found>,
     pub said: Vec<Said>,
+    /// Names and texts that this version does not know. They get nowhere, but what is hidden or
+    /// secret in them is in the pack.
+    pub unknown: Vec<Said>,
 }
 
 /// Read the list. Everything that is wrong is found at once, except in one of another format.
 pub fn read(text: &str) -> Read {
-    let mut r = Reader { text, found: Vec::new(), said: Vec::new(), world: 0 };
+    let mut r = Reader { lines: Lines::of(text), found: Vec::new(), said: Vec::new(), unknown: Vec::new(), world: 0 };
     let table = match DeTable::parse(text) {
         Ok(t) => t,
         Err(e) => {
             let at = e.span().map_or(1, |s| r.line(s.start));
             // (its message may show a part of the file)
             r.found.push(Found::new(Rule::Value, FILE, "it is no TOML that can be read from here on").line(at));
-            return Read { manifest: None, found: r.found, said: Vec::new() };
+            return Read { manifest: None, found: r.found, said: Vec::new(), unknown: Vec::new() };
         }
     };
     let table = table.into_inner();
     if !r.first_look(&table) {
-        return Read { manifest: None, found: r.found, said: Vec::new() };
+        return Read { manifest: None, found: r.found, said: Vec::new(), unknown: Vec::new() };
     }
     let clean = r.table(&table);
     let manifest = clean.try_into::<Manifest>().ok().filter(|_| !r.found.iter().any(|f| f.rule == Rule::Value));
     if let Some(m) = &manifest {
         r.fits(m);
     }
-    Read { manifest, found: r.found, said: r.said }
+    Read { manifest, found: r.found, said: r.said, unknown: r.unknown }
 }
 
-struct Reader<'a> {
-    text: &'a str,
+struct Reader {
+    lines: Lines,
     found: Vec<Found>,
     said: Vec<Said>,
+    unknown: Vec<Said>,
     /// The line of `[world]`.
     world: usize,
 }
 
 type Table<'i> = DeTable<'i>;
 
-impl Reader<'_> {
+impl Reader {
     fn line(&self, at: usize) -> usize {
-        1 + self.text.as_bytes()[..at.min(self.text.len())].iter().filter(|b| **b == b'\n').count()
+        self.lines.at(at).0
     }
 
     fn find(&mut self, rule: Rule, at: usize, key: &str, what: impl Into<String>) {
@@ -297,22 +282,23 @@ impl Reader<'_> {
         }
         if let Some(v) = t.get("needs") {
             let at = v.span().start;
+            let form = "it must be a list of up to 20 names of small letters, digits and -";
             match v.get_ref().as_array() {
-                Some(all) => {
+                Some(all) if all.len() <= MOST_NEEDS => {
                     for n in all.iter() {
                         match n.get_ref().as_str() {
                             Some(n) if KNOWN_NEEDS.contains(&n) => {}
-                            Some(n) => self.find(
+                            Some(n) if n.len() <= MOST_KEY && !n.is_empty() && n.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'-')) => self.find(
                                 Rule::Needs,
                                 at,
                                 "needs",
                                 format!("this pack needs something that this seogo does not know ({n}). Run `seogo update`"),
                             ),
-                            None => self.find(Rule::Value, at, "needs", "it must be a list of texts"),
+                            _ => self.find(Rule::Value, at, "needs", form),
                         }
                     }
                 }
-                None => self.find(Rule::Value, at, "needs", "it must be a list of texts"),
+                _ => self.find(Rule::Value, at, "needs", form),
             }
         }
         self.found.len() == before
@@ -323,7 +309,7 @@ impl Reader<'_> {
         let mut out = toml::Table::new();
         for (name, value) in t.iter() {
             let name = name.get_ref().as_ref();
-            if matches!(name, "format" | "needs") {
+            if FIRST.contains(&name) {
                 continue;
             }
             let Some((_, many, keys)) = TABLES.iter().find(|(n, ..)| *n == name) else { continue };
@@ -359,7 +345,7 @@ impl Reader<'_> {
         let mut out = toml::Table::new();
         for (name, value) in t.iter() {
             let (start, name) = (name.span().start, name.get_ref().as_ref());
-            if place.is_empty() && (matches!(name, "format" | "needs") || TABLES.iter().any(|(n, ..)| *n == name)) {
+            if place.is_empty() && (FIRST.contains(&name) || TABLES.iter().any(|(n, ..)| *n == name)) {
                 continue;
             }
             let key = full(name);
@@ -369,16 +355,53 @@ impl Reader<'_> {
                         out.insert(name.into(), v);
                     }
                 }
-                None if NEVER.contains(&name.to_lowercase().as_str()) => {
-                    self.find(Rule::NotForOthers, start, &key, "a pack has no memories, nothing about the user, no rules and no settings");
+                None => {
+                    let before = self.found.len();
+                    self.not_known(name, start, value, &key);
+                    if self.found.len() == before {
+                        self.find(Rule::UnknownKey, start, &key, left_out(name, known.iter().map(|(n, ..)| *n)));
+                    }
                 }
-                None => self.find(Rule::UnknownKey, start, &key, "this seogo does not know it"),
             }
         }
         for (name, ..) in known.iter().filter(|(n, must, _)| *must && t.get(*n).is_none()) {
             self.find(Rule::Value, at, &full(name), "it is missing");
         }
         out
+    }
+
+    /// Something of a later version, or a typo. It may hold anything but what no pack has and what
+    /// was meant for the top.
+    fn not_known(&mut self, name: &str, at: usize, v: &Spanned<DeValue>, key: &str) {
+        let line = self.line(at);
+        self.unknown.push(Said { key: key.into(), line, text: name.into() });
+        if NEVER.contains(&name.to_lowercase().as_str()) {
+            self.find(Rule::NotForOthers, at, key, "a pack has no memories, nothing about the user, no rules and no settings");
+        } else if FIRST.contains(&name) {
+            self.find(Rule::Value, at, key, format!("write {name} at the top, before the first [table]: here it is a part of the table above it"));
+        }
+        self.in_not_known(v, key);
+    }
+
+    fn in_not_known(&mut self, v: &Spanned<DeValue>, key: &str) {
+        match v.get_ref() {
+            DeValue::Table(t) => {
+                for (name, v) in t.iter() {
+                    let name_at = name.span().start;
+                    self.not_known(name.get_ref(), name_at, v, &format!("{key}.{}", name.get_ref()));
+                }
+            }
+            DeValue::Array(all) => {
+                for (i, v) in all.iter().enumerate() {
+                    self.in_not_known(v, &format!("{key}[{}]", i + 1));
+                }
+            }
+            DeValue::String(s) => {
+                let line = self.line(v.span().start);
+                self.unknown.push(Said { key: key.into(), line, text: s.to_string() });
+            }
+            _ => {}
+        }
     }
 
     fn value(&mut self, v: &Spanned<DeValue>, kind: Kind, key: &str) -> Option<toml::Value> {
@@ -415,7 +438,9 @@ impl Reader<'_> {
                         && !words.contains(&t.as_str())
                     {
                         self.unknown_word(v.span().start, &key, words);
-                    } else if !out.iter().any(|o| o.as_str() == Some(&t)) {
+                    } else if out.iter().any(|o| o.as_str() == Some(&t)) {
+                        self.find(Rule::KeyTwice, v.span().start, &key, "it is there twice in this list");
+                    } else {
                         out.push(t.into());
                     }
                 }
@@ -425,13 +450,10 @@ impl Reader<'_> {
                 let most = match kind {
                     Kind::Line(n) => n,
                     Kind::Https => 300,
-                    _ => MOST_KEY,
+                    _ => MOST_LINE,
                 };
                 let t = one(self, v, key, most)?;
                 let wrong = match kind {
-                    Kind::Id if !is_key(&t) || !t.starts_with(|c: char| c.is_ascii_lowercase()) => {
-                        "it must have a small letter first, then small letters a-z, digits and - only"
-                    }
                     Kind::Key if !is_key(&t) => KEY,
                     Kind::Version if !is_version(&t) => "it must be one to four numbers with dots between them, such as \"1\" or \"1.2\"",
                     Kind::Language if !is_language(&t) => "it must be the tag of a language, such as \"en\", \"ko\" or \"pt-BR\"",
@@ -466,7 +488,7 @@ impl Reader<'_> {
             return None;
         };
         self.said.push(Said { key: key.into(), line: self.line(at), text: t.into() });
-        let long = t.chars().count();
+        let long = crate::util::nfc(t).chars().count();
         let wrong = if t.trim().is_empty() {
             "it is empty: leave the key out".to_string()
         } else if t.trim() != t {
@@ -540,12 +562,28 @@ impl Reader<'_> {
     }
 }
 
-const KEY: &str = "it must be small letters a-z, digits and - only, and begin and end with none of the last";
+const KEY: &str =
+    "it must be up to 40 small letters a-z, digits and -, with a letter first and no - at the end, and no name that Windows keeps for itself (con, aux, nul)";
+
+/// What is said about a key that is not known, and which one was perhaps meant.
+fn left_out<'a>(name: &str, known: impl Iterator<Item = &'a str>) -> String {
+    let meant = known.chain(TABLES.iter().map(|(n, ..)| *n)).find(|k| typo(&name.to_lowercase(), k));
+    let ask = meant.map(|k| format!(" Is it a typo for {k}?")).unwrap_or_default();
+    format!("it is left out: this seogo does not know it.{ask}")
+}
+
+/// Whether one letter more, less, or another one, or two that changed places, makes the one word of the other.
+fn typo(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let end = a[start..].iter().rev().zip(b[start..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (x, y) = (&a[start..a.len() - end], &b[start..b.len() - end]);
+    a.len() > 2 && (x.len().max(y.len()) <= 1 || matches!((x, y), ([p, q], [r, s]) if p == s && q == r))
+}
 
 pub(super) fn is_key(t: &str) -> bool {
     t.len() <= MOST_KEY
-        && !t.is_empty()
-        && !t.starts_with('-')
+        && t.starts_with(|c: char| c.is_ascii_lowercase())
         && !t.ends_with('-')
         && t.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         // it is the name of a folder
@@ -553,7 +591,7 @@ pub(super) fn is_key(t: &str) -> bool {
 }
 
 fn is_version(t: &str) -> bool {
-    let number = |n: &str| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit()) && (n == "0" || !n.starts_with('0'));
+    let number = |n: &str| (1..=9).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit());
     t.split('.').count() <= 4 && t.split('.').all(number)
 }
 
@@ -639,7 +677,12 @@ mod tests {
         let needs = |n: &str| codes(&SMALL.replace("id = ", &format!("needs = {n}\nid = ")));
         assert_eq!(needs("[]"), []);
         assert_eq!(needs("[\"voices\"]"), [("needs".into(), "needs".into(), 2)]);
-        assert_eq!(needs("3")[0].0, "value");
+        assert_eq!((needs("3")[0].0.as_str(), needs("[\"No name\"]")[0].0.as_str()), ("value", "value"));
+        // below the first table they are a part of it, and nobody would see them
+        for (more, key) in [("needs = [\"x\"]\n", "people[1].needs"), ("\n[later]\nformat = \"x\"\n", "later.format")] {
+            let c = codes(&with(more));
+            assert!(c.iter().any(|c| (c.0.as_str(), c.1.as_str()) == ("value", key)), "{c:?}");
+        }
     }
 
     #[test]
@@ -650,6 +693,18 @@ mod tests {
         assert_eq!(m.uses, ["play"]);
         let keys: Vec<_> = r.found.iter().map(|f| (f.rule, f.key.as_deref().unwrap(), f.line.unwrap())).collect();
         assert_eq!(keys, [(Rule::UnknownKey, "people[1].team", 12), (Rule::UnknownKey, "uses[2]", 3), (Rule::UnknownKey, "weather", 14)]);
+        // whatever its form is, and it is still looked through
+        let r = read(&with(&format!("later = {{ a = [\"\", \"x | y{}\"] }}\n", "z".repeat(999))));
+        assert!(r.manifest.is_some() && r.found.len() == 1, "{:?}", r.found);
+        assert_eq!(
+            r.unknown.iter().map(|s| s.key.as_str()).collect::<Vec<_>>(),
+            ["people[1].later", "people[1].later.a", "people[1].later.a[1]", "people[1].later.a[2]"]
+        );
+        for (typed, meant) in [("licence", "license"), ("nmae", "name"), ("aliasse", "aliases"), ("weather", "")] {
+            let what = left_out(typed, TOP.iter().chain(TABLES[2].2).map(|k| k.0));
+            assert_eq!(what.contains("typo for"), !meant.is_empty(), "{typed}");
+            assert!(what.contains(meant), "{what}");
+        }
     }
 
     #[test]
@@ -659,11 +714,12 @@ mod tests {
             ("\n[[memories]]\ntext = \"x\"\n", "memories"),
             ("\n[Rules]\na = 1\n", "Rules"),
             ("rules = [\"x\"]\n", "people[1].rules"),
-            ("system_prompt = \"x\"\n", "people[1].system_prompt"),
+            ("later = [{ settings = 1 }]\n", "people[1].later[1].settings"),
         ] {
             let c = codes(&with(more));
             assert_eq!((c[0].0.as_str(), c[0].1.as_str()), ("not_for_others", key), "{c:?}");
         }
+        assert!(codes(&with("\n[world]\nkind = \"a street\"\nuser = \"a guest\"\n")).is_empty());
     }
 
     #[test]
@@ -679,7 +735,12 @@ mod tests {
             (SMALL.replace("key = \"sora\"", "key = \"So ra\""), "value", "people[1].key"),
             (SMALL.replace("key = \"sora\"", "key = \"con\""), "value", "people[1].key"),
             (SMALL.replace("key = \"sora\"", "key = \"../x\""), "value", "people[1].key"),
+            (SMALL.replace("key = \"sora\"", "key = \"9a\""), "value", "people[1].key"),
+            (SMALL.replace("key = \"sora\"", "key = \"a-\""), "value", "people[1].key"),
             (SMALL.replace("id = \"sora\"", "id = \"9\""), "value", "id"),
+            (with("aliases = [\"a\", \"a\"]\n"), "key_twice", "people[1].aliases[2]"),
+            (with("aliases = [\"so ra\"]\n"), "key_twice", "people[1].aliases[1]"),
+            (with(&"\n[[credits]]\nby = \"a\"\n".repeat(101)), "limit", "credits"),
             (SMALL.replace("version = \"1\"", "version = \"1.x\""), "value", "version"),
             (SMALL.replace("version = \"1\"", "version = 1"), "value", "version"),
             (SMALL.replace("\"en\"", "\"English\""), "value", "language"),
@@ -702,6 +763,11 @@ mod tests {
             let c = codes(&text);
             assert!(c.iter().any(|(a, k, line)| a == code && k == key && *line > 0), "{code} {key}: {c:?}\n{text}");
         }
+        for version in ["0.1", "2026.01.05", "1.2.3.4"] {
+            assert_eq!(codes(&SMALL.replace("version = \"1\"", &format!("version = \"{version}\""))), [], "{version}");
+        }
+        // 80 letters of Korean, also when each of them is written in parts
+        assert_eq!(codes(&SMALL.replace("\"Baker\"", &format!("\"{}\"", "\u{1112}\u{1161}\u{11AB}".repeat(80)))), []);
         assert_eq!(codes(SMALL.split("\n[[").next().unwrap())[0].0, "value", "nobody and no world");
         let many = (0..51).map(|i| format!("[[people]]\nkey = \"p{i}\"\nname = \"P{i}\"\nrole = \"x\"\n")).collect::<String>();
         assert_eq!(codes(&(SMALL.split("[[").next().unwrap().to_string() + &many))[0].0, "limit");

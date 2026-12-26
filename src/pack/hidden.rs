@@ -40,24 +40,20 @@ enum Class {
     Seen,
     /// Joins or parts the letters beside it.
     Joiner,
-    /// How the character before it looks.
-    Variation,
-    /// The letters of a flag, or of a hidden text.
-    Tag,
-    /// Which way a word goes, in a line of a script that goes to the left.
-    Mark,
+    /// Whether the character before it has colours.
+    Colour,
     /// Nothing that a text needs.
     Never,
 }
 
+/// What has no shape of its own: all that Unicode calls default ignorable, and the ends of lines
+/// and the marks for notes that most programs do not show.
 fn class(c: char) -> Class {
     match c as u32 {
         0x200C | 0x200D => Class::Joiner,
-        0xFE00..=0xFE0F | 0xE0100..=0xE01EF => Class::Variation,
-        0xE0020..=0xE007F => Class::Tag,
-        0x200E | 0x200F | 0x061C => Class::Mark,
-        0x00AD | 0x034F | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B | 0x2028..=0x202E | 0x2060..=0x206F => Class::Never,
-        0x3164 | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF => Class::Never,
+        0xFE0E | 0xFE0F => Class::Colour,
+        0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F => Class::Never,
+        0x3164 | 0xFE00..=0xFE0D | 0xFEFF | 0xFFA0 | 0xFFF0..=0xFFFB | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF => Class::Never,
         _ => Class::Seen,
     }
 }
@@ -71,57 +67,25 @@ fn joins(c: char) -> bool {
     matches!(c as u32, 0x0600..=0x0DFF | 0x0F00..=0x109F | 0x1780..=0x18AF | 0xA840..=0xA87F | 0xFB50..=0xFDFF | 0xFE70..=0xFEFC | 0x10A00..=0x11FFF | 0x1E900..=0x1E95F)
 }
 
-fn to_the_left(c: char) -> bool {
-    matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF) && class(c) == Class::Seen
-}
-
-fn ideograph(c: char) -> bool {
-    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
-}
-
-/// Every hidden character: its place, counted in characters, and what it is.
+/// Every hidden character: its place, counted in bytes, and what it is.
 pub fn find(text: &str) -> Vec<(usize, char)> {
     let all: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < all.len() {
-        let c = all[i];
-        let before = i.checked_sub(1).map(|b| all[b]);
-        // the emoji before it, over how that one looks
-        let picture = || match before {
-            Some(b) if class(b) == Class::Variation => i >= 2 && emoji(all[i - 2]),
-            Some(b) => emoji(b),
-            None => false,
-        };
-        let fine = match class(c) {
-            Class::Seen => true,
-            Class::Never => false,
-            Class::Joiner => (c == '\u{200D}' && picture() && all.get(i + 1).is_some_and(|n| emoji(*n))) || before.is_some_and(joins),
-            Class::Variation if (c as u32) < 0xFE10 => {
-                before.is_some_and(|b| (matches!(c, '\u{FE0E}' | '\u{FE0F}') && emoji(b)) || (c <= '\u{FE02}' && ideograph(b)))
+    let is = |i: Option<usize>, what: fn(char) -> bool| i.and_then(|i| all.get(i)).is_some_and(|c| what(*c));
+    let hides = |i: usize| {
+        let before = i.checked_sub(1);
+        match class(all[i]) {
+            Class::Seen => false,
+            Class::Never => true,
+            Class::Colour => !is(before, emoji),
+            Class::Joiner => {
+                // (the emoji before it, over the sign for its colour)
+                let coloured = is(before, |c| class(c) == Class::Colour) && is(i.checked_sub(2), emoji);
+                let picture = all[i] == '\u{200D}' && (coloured || is(before, emoji)) && is(Some(i + 1), emoji);
+                !(picture || is(before, joins))
             }
-            Class::Variation => before.is_some_and(ideograph),
-            Class::Mark => {
-                let line = |c: &&char| **c != '\n';
-                all[..i].iter().rev().take_while(line).any(|c| to_the_left(*c)) || all[i..].iter().take_while(line).any(|c| to_the_left(*c))
-            }
-            Class::Tag => {
-                // the flags of England, Scotland and Wales are the only ones that are spelled
-                let end = all[i..].iter().position(|c| class(*c) != Class::Tag).map_or(all.len(), |n| i + n);
-                let word: String = all[i..end].iter().filter_map(|c| char::from_u32(*c as u32 - 0xE0000)).collect();
-                if before == Some('\u{1F3F4}') && ["gbeng\u{7F}", "gbsct\u{7F}", "gbwls\u{7F}"].contains(&word.as_str()) {
-                    i = end;
-                    continue;
-                }
-                false
-            }
-        };
-        if !fine {
-            out.push((i, c));
         }
-        i += 1;
-    }
-    out
+    };
+    text.char_indices().enumerate().filter(|(i, _)| hides(*i)).map(|(_, found)| found).collect()
 }
 
 #[cfg(test)]
@@ -138,12 +102,10 @@ mod tests {
             "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
             "\u{2764}\u{FE0F}\u{200D}\u{1F525} 1\u{FE0F}\u{20E3}",
             "\u{1F44B}\u{1F3FD}\u{200D}\u{2642}\u{FE0F}",
-            "\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}!",
             "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}",
             "\u{915}\u{94D}\u{200D}\u{937}",
             "\u{D55C}\u{AE00} \u{4F60}\u{597D} \u{1112}\u{1161}",
-            "\u{845B}\u{E0100}",
-            "\u{5D0}\u{5D1} (C++)\u{200E}",
+            "\u{0DC1}\u{0DCA}\u{200D}\u{0DBB}",
             "a\u{A0}b\u{3000}c",
         ] {
             assert_eq!(found(t), [0u32; 0], "{t:?}");
@@ -156,8 +118,10 @@ mod tests {
             ("a\u{200B}b", 1),
             ("a\u{200D}b", 1),
             ("\u{E0068}\u{E0069}", 2),
-            // a text behind a flag
-            ("\u{1F3F4}\u{E0067}\u{E0062}\u{E0068}\u{E0069}", 4),
+            // the flag of Scotland is made as a hidden text is
+            ("\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}", 6),
+            ("\u{845B}\u{E0100}", 1),
+            ("\u{5D0}\u{5D1} (C++)\u{200E}", 1),
             ("\u{202E}abc", 1),
             ("\u{2066}abc\u{2069}", 2),
             ("abc\u{200F}", 1),

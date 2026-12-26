@@ -44,3 +44,4 @@ rooms = ["market"]
 key = "market"
 name = "Market"
 purpose = "the news of the village and a rest"
+everyone = true

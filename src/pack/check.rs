@@ -41,10 +41,11 @@ pub enum Rule {
     Executable,
     OtherContent,
     UnknownFile,
+    Nobody,
     PictureKind,
     PictureBroken,
+    PictureMissing,
     PicturePlace,
-    Checksum,
     Changed,
     // what it is
     Backup,
@@ -67,7 +68,7 @@ pub enum Rule {
     Hidden,
     Html,
     LinkAddress,
-    WebPicture,
+    TextPicture,
     Look,
 }
 
@@ -100,13 +101,16 @@ pub const TABLE: &[Row] = {
         row(Rule::Executable, "executable", Refuse, Refuse, LeaveOut),
         row(Rule::OtherContent, "other_content", Refuse, Refuse, Pass),
         row(Rule::UnknownFile, "unknown_file", LeaveOut, LeaveOut, LeaveOut),
+        // a folder below people/ whose key is not in the list: perhaps a typo, and then somebody is missing
+        row(Rule::Nobody, "nobody", LeaveOut, LeaveOut, Pass),
         row(Rule::PictureKind, "picture_kind", LeaveOut, LeaveOut, Pass),
         row(Rule::PictureBroken, "picture_broken", LeaveOut, LeaveOut, Pass),
+        // an entry of the list whose file is left out or not there
+        row(Rule::PictureMissing, "picture_missing", LeaveOut, LeaveOut, Pass),
         // the place goes out of the copy; a backup keeps the photo as it is
         row(Rule::PicturePlace, "picture_place", Tell, Tell, Tell),
-        row(Rule::Checksum, "checksum", Refuse, Refuse, Refuse),
-        // a folder that was changed after seogo wrote its checksums
-        row(Rule::Changed, "changed", Refuse, Tell, Refuse),
+        // after seogo wrote checksums.json. Perhaps on purpose, and whoever means harm takes that file out
+        row(Rule::Changed, "changed", Refuse, Ask, Refuse),
         row(Rule::Backup, "backup", Refuse, Refuse, Pass),
         row(Rule::Format, "format", Refuse, Refuse, Refuse),
         row(Rule::Needs, "needs", Refuse, Refuse, Refuse),
@@ -124,7 +128,7 @@ pub const TABLE: &[Row] = {
         row(Rule::Hidden, "hidden", Refuse, Refuse, Pass),
         row(Rule::Html, "html", LeaveOut, Refuse, Pass),
         row(Rule::LinkAddress, "link_address", Refuse, Refuse, Pass),
-        row(Rule::WebPicture, "web_picture", Refuse, Refuse, Pass),
+        row(Rule::TextPicture, "text_picture", Refuse, Refuse, Pass),
         row(Rule::Look, "look", Tell, Tell, Pass),
     ]
 };
@@ -189,7 +193,7 @@ impl Found {
             v["line"] = json!(l);
         }
         if let Some(k) = &self.key {
-            v["key"] = json!(super::hidden::shown(k, MOST_SHOWN));
+            v["key"] = json!(super::hidden::shown(k, MOST_KEY));
         }
         v["what"] = json!(super::hidden::shown(&self.what, 4 * MOST_SHOWN));
         if let Some(t) = &self.text {
@@ -201,6 +205,8 @@ impl Found {
 
 /// Most characters of a line of a pack in an answer.
 const MOST_SHOWN: usize = 160;
+/// And of a key, which can be any text when nobody knows it.
+const MOST_KEY: usize = 60;
 
 #[cfg(test)]
 mod tests {
