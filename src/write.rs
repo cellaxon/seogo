@@ -1,4 +1,4 @@
-//! Write tools: persona (node) CRUD, resources, and `seogo commit`.
+//! Write tools: persona (node) CRUD and resources.
 
 use crate::accept;
 use crate::bundle;
