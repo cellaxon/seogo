@@ -146,7 +146,7 @@ pub(crate) fn of(s: &Snapshot, ws: &Workspace, files: &[&str]) -> Places {
     let rc = s.cfg.resources.as_ref();
     let in_git = |kind: &str| rc.is_some_and(|r| r.kinds.iter().any(|k| k.name == kind && k.local_only == Some(false)));
     let registered = rc.into_iter().flat_map(|r| s.graph.of_type(&r.node_type)).map(|(_, n)| n);
-    let wanted = registered.filter(|n| n.get_str("status") == "active" && in_git(&n.get_str("kind"))).map(|n| n.get_str("path")).collect();
+    let wanted = registered.filter(|n| n.get_str("status") == "active" && in_git(&n.get_str("kind"))).flat_map(crate::parts::paths_of).collect();
     let pure = Pure { root, people: &people, wanted, unsaved: ws.unsaved() };
 
     let mut dirs: BTreeMap<&str, usize> = BTreeMap::new();

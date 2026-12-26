@@ -707,6 +707,7 @@ fn photos(ws: &Workspace, l: &str) -> Result<String, String> {
         ("referencearg", argument(reference)),
         ("git", git),
         ("lists", lists),
+        ("thumbs", "{dir}/thumbs/{stem}.webp".into()),
     ];
     Ok(say(l, "photos", &values.each_ref().map(|(k, v)| (*k, v.as_str()))))
 }

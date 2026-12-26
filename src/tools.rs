@@ -15,12 +15,15 @@ pub fn snap(ws: &Workspace) -> Result<Arc<Snapshot>, String> {
     ws.snapshot()
 }
 
+/// What the registry of files notes for seogo itself.
+const NOTES: [&str; 4] = [crate::pictures::CHECKED, crate::keep::FROM, crate::media::MEDIA, crate::parts::PARTS];
+
 pub fn node_json(g: &Graph, i: usize, fields: &[String], docs: &[String], with_rel: bool) -> Value {
     let n = &g.nodes[i];
     let mut f = Map::new();
     for (k, v) in &n.fields {
-        // (told as `checked` and `checked_by`)
-        if fields.contains(k) || (fields.is_empty() && k != crate::pictures::CHECKED) {
+        // (told as `checked`, `media` and `preview`)
+        if fields.contains(k) || (fields.is_empty() && !NOTES.contains(&k.as_str())) {
             f.insert(k.clone(), v.clone());
         }
     }

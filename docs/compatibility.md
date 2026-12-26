@@ -59,6 +59,8 @@ on one clone, or a PC that upgrades before the others.
   folder may prepare a room on one PC and refuse it on an older one, and `seogo check` there reports an error.
 - **A photo that was [kept](config.md#keeping-a-photo)** (0.5.0) is a photo like every other for 0.4.0. It reads a `store` in a kind with `mode = "link"` and does
   nothing with it, and it leaves the `_from` of a line alone.
+- **A video or a preview** (0.5.0): 0.4.0 leaves `_media` and `_parts` of a line alone too, and `node_get` there shows them as they are. It knows nothing of the
+  preview: its lists have no `preview`, and it may register the picture as a file of its own. It still refuses to register a file over `max_bytes`.
 - **`<!-- seogo:everyone -->` in a room's document** (0.5.0: a question to everyone is answered by everyone) is only a comment for 0.4.0: there the one who
   answers first gets such a question.
 - **Per-PC settings and state** (`[idle]` in the local config, the call log,
@@ -103,7 +105,7 @@ Added in 0.4.0 (0.3.1 refuses them):
 | `[[resources.catalogs]]` | `seogo.toml` | yes |
 | `where`, `pick`, `text`, `describe`, `history` in `resource_list` | MCP tool arguments | n/a |
 | `single`, `use`, `fields`, `owner_fields` in `[[resources.kinds]]` | `seogo.toml` | yes |
-| `fields`, `catalog`, `checked`, `name`, `pictures` in `resource_register`; `ids`, `fields`, `status`, `add`, `checked`, `expect_sha` in `resource_update` | MCP tool arguments | n/a |
+| `fields`, `catalog`, `checked`, `name`, `pictures`, `media`, `preview` in `resource_register`; `ids`, `fields`, `status`, `add`, `checked`, `expect_sha`, `preview` in `resource_update` | MCP tool arguments | n/a |
 | `not_in_bundles` in a `sections` source | `seogo.toml` | yes |
 | `[persona]` | `seogo.toml` | yes |
 | `layout` in `[[bundles]]`, `people`, `max_basics` and `lead_where` in `[[bundles.cases]]` | `seogo.toml` | yes |

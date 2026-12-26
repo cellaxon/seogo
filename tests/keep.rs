@@ -43,7 +43,7 @@ fn o(c: &seogo::perms::Caller) -> Opts<'_> {
 }
 
 fn picture<'a>(owner: &'a str, source: &'a str, fields: &'a Map<String, Value>) -> Picture<'a> {
-    Picture { owner, source, name: None, description: "", checked: false, fields }
+    Picture { owner, source, name: None, description: "", checked: false, fields, preview: None }
 }
 
 fn keep(fx: &Fx, owner: &str, source: &str) -> Result<Value, String> {

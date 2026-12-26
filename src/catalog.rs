@@ -6,6 +6,7 @@
 use crate::config::{Catalog, ResourceKind, ResourcesConfig};
 use crate::filter::Filter;
 use crate::graph::Node;
+use crate::parts;
 use crate::pictures::{self, Pictures, State};
 use crate::server::ResourceListReq;
 use crate::store::Workspace;
@@ -231,8 +232,11 @@ fn shown(ws: &Workspace, c: &Catalog, waiting: &Waiting, e: &Entry) -> Value {
 fn conditions(c: &Catalog, r: &ResourceListReq, setting: &str) -> Result<Filter, String> {
     let filter = Filter::parse(r.filter.as_ref())?;
     let open: Vec<&String> = open_fields(c);
-    if let Some(k) = filter.fields().into_iter().find(|k| *k != c.path && !open.iter().any(|o| o == k)) {
-        let open = open.into_iter().map(String::as_str).collect::<Vec<_>>().join(", ");
+    // (what seogo knows of a video, in the registry only)
+    let media = |k: &str| c.file.is_empty() && parts::is_media_field(k);
+    if let Some(k) = filter.fields().into_iter().find(|k| *k != c.path && !open.iter().any(|o| o == k) && !media(k)) {
+        let of_media = c.file.is_empty().then_some("media.seconds, media.width, media.height");
+        let open = open.into_iter().map(String::as_str).chain(of_media).collect::<Vec<_>>().join(", ");
         return Err(format!("{}: where has the field {k:?}; it takes {open} (`fields` in [[{setting}]] adds others)", c.name));
     }
     Ok(filter)
@@ -265,6 +269,7 @@ fn registered(ws: &Workspace, rc: &ResourcesConfig, k: &ResourceKind, r: &Resour
         .map(|n| {
             let mut m = Map::from_iter([("id".to_string(), json!(n.id))]);
             m.extend(pictures::shown(pictures::checked(n)));
+            m.extend(parts::media_fields(n));
             if let Some(i) = s.graph.node(&n.get_str("owner_type"), &n.get_str("owner")) {
                 m.extend(k.owner_fields.iter().filter_map(|f| Some((f.clone(), s.graph.nodes[i].fields.get(f)?.clone()))));
             }

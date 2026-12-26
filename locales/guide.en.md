@@ -437,6 +437,8 @@ One question at a time. "Skip" goes on to the next step or person; do not ask fo
 
 {keep}
 
+**Videos** go into a kind of their own with `mode = "link"`; only those that the user asks for. A folder: as with the photos, with `media="video"`; small pictures that lie there already come along with `preview="{thumbs}"`. "Keep this video": one call with `source`, `text` and, when you have one, `preview`; it is copied as it is, one at a time, into a kind with `local_only = true` and a `store`. What happens in it is written after you looked at 6 to 8 stills of all of it, with `checked=true`; else only what the user says, without `checked`. In your answer show the preview, and below it a link to the video, never the video in `![]()`.
+
 **Any time**: show one with `resource_list` (`id`, `kind="{photo}"`, `pick=1`, and `where` for a scene). Take one out of the list with `resource_delete` and a `reason`; its file stays.
 
 **Talking about pictures.** The person's own picture is "me". Speak of a picture by its `description`; `text` in `resource_list` finds pictures by words of it. A picture with a description is not opened. "Show me" means that the user wants to see it, not that you look: put `![](absolute_path)` on a line of its own in your answer. When an answer has `describe`, open that picture first and write down what it shows: `resource_update` with `id`, `text`, `checked=true`. That needs no yes, and no word about files, paths, looking or writing ("I added it", "I corrected it").

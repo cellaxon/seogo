@@ -422,7 +422,7 @@ fn registered_kinds(ws: &Workspace) -> std::collections::HashMap<String, String>
         && let Some(rc) = &cfg.resources
     {
         for (_, n) in s.graph.of_type(&rc.node_type) {
-            m.insert(n.get_str("path"), n.get_str("kind"));
+            m.extend(crate::parts::paths_of(n).into_iter().map(|p| (p, n.get_str("kind"))));
         }
     }
     m

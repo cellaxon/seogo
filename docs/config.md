@@ -875,7 +875,7 @@ programs running as the same OS user.
 | `kinds` | array of tables | `[]` | Resource kinds (below). |
 | `node_type` | string | `"resource"` | Type name of resource nodes. |
 | `import_roots` | array of strings | `[]` | Folders outside the workspace that a `source` may lie in, e.g. where a chat program puts pictures (variables expanded). Empty: sources must be inside the workspace. A source must not be a symlink itself and must resolve to a file inside the workspace or one of these folders; relative sources may not pass through any symlink. Files in protected paths (`.git`, `.seogo`, the config file, `[write] protected`) are never copied. |
-| `max_bytes` | integer | `104857600` (100 MiB) | Largest file that is registered or copied. |
+| `max_bytes` | integer | `104857600` (100 MiB) | Largest file that is copied into the workspace (`mode = "copy"`, and what is [kept](#keeping-a-photo)). A file that is registered where it lies may have any size. |
 | `catalogs` | array of tables | `[]` | Lists of files that something else keeps, see below. |
 
 `[[resources.catalogs]]`: a JSON file that lists files, e.g. an index of photos a script writes. `resource_list`
@@ -926,7 +926,7 @@ names = { scene = "scenes" }
 | `owner_fields` | array of strings | `[]` | Fields of the owner, e.g. the name, that `where` takes and that `resource_list` shows when it is called with `where` or `pick`. |
 
 `resource_list` with `kind` and `where` or `pick` finds files of that kind, or some at random, as it does in a catalog. `where`
-takes `path`, `owner`, `id`, `description`, `checked`, `checked_by`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
+takes `path`, `owner`, `id`, `description`, `checked`, `checked_by`, `media.seconds`, `media.width`, `media.height`, `fields` and `owner_fields`. When nothing matches, the answer names up to 20 values
 that the fields do have. So the registry is the list of photos, and no script has to keep one. With `pick` and without
 `id` the files of those who left or rest are not drawn.
 
@@ -952,8 +952,9 @@ only those with `none`, `changed` or `done` (a description of the file that is t
 A catalog whose files are registered too has this under `registered`. When `resource_register` takes files from a catalog, it also takes `description`,
 `checked` (`YYYY-MM-DD`), `checked_by` and `checked_sha256` of an entry. The check only counts when the hash, if there is one, is that of the file; when it is not, the description comes along and the picture is `changed`. So is one whose file is replaced (`replace_with`). Files that are registered already stay as they are.
 
-**Many files at once.** `resource_register` takes a folder as `path` (its images, also in folders below) or a pattern
-(`media/photos/ada/*cafe*`; only images unless its last part has a dot, as `*.pdf`), for kinds with `mode = "link"`. With `catalog` = the name of a catalog it takes the files that catalog
+**Many files at once.** `resource_register` takes a folder as `path` (also what is in folders below) or a pattern
+(`media/photos/ada/*cafe*`), for kinds with `mode = "link"`. `media` says which files are meant: `image`, `video`, `audio` or `pdf`. Without it these are the ones that
+are like all that are registered of the kind, else images; a pattern whose last part has a dot (`*.pdf`) says it itself. The answer names it (`media`), and the others under `skipped`. With `catalog` = the name of a catalog it takes the files that catalog
 lists, with their owners and those of their values that the kind has in `fields`. The files stay where they are. One call
 registers up to 500 files in one write and, when a server does it, reads for at most 20 seconds; `left` says how many remain, and the same call again goes
 on with them. Left out, with the reason and their number in `skipped`: files that are registered or were archived, a second
@@ -981,6 +982,22 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 - **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`). To know it again the registry has
   the hash of the original (`_from`). A copy that another program made earlier is another file, so its original is not known.
 - A picture from outside the workspace has to lie in one of the `import_roots`.
+
+<a id="videos"></a>**Videos.** A registered video has `media` in the answers: `seconds`, `width` and `height`, as the head of the file says (mp4, m4v, mov, webm). What it does not say is left out. seogo
+does not play a video and makes no pictures of it.
+
+- **`preview`** is a small picture that others made of a file: a frame of a video, the cover of a document. `resource_register` and `resource_update` take its path in the workspace. For many files it is a pattern,
+  `"{dir}/thumbs/{stem}.webp"` (`{dir}`: the folder of the file, `{stem}`: its name without the ending, `{file}`: its name); files without one are named in `without_preview`. `""` takes it away; the picture stays. Answers have
+  `preview` with `absolute_path` and `exists`, and `old` when the file is another one than the preview was made of. It is no file of its own in lists and numbers, stays out of git with its file, and goes along when a name changes.
+- **What happens in it** is the `description`, with `describe`, `checked` and the rest as for a picture. A list never reads a video for this: it compares the size.
+- **Keeping one**: as a photo, one at a time, with `source` and, if there is one, `preview` (from the workspace or `import_roots`). It is copied as it is, up to `max_bytes`, with all that the camera wrote into it
+  (`metadata: "kept"`). So the kind needs `local_only = true`. The preview becomes a webp next to it (`<name of the video>.preview.webp`).
+
+```json
+{"id": "0001", "kind": "video", "source": "inbox/sea.mp4", "preview": "inbox/sea.jpg", "text": "Ada runs to the water, then she swims", "checked": true}
+```
+
+`replace_with` takes files of up to 64 MiB; register a bigger one anew. An agent shows a video as its preview and a link: chat programs show no video in `![]()`.
 
 A script that has to know of new photos is a hook of this PC: [`on_change`](#local-config) gets their number, kind and path under `resources`.
 

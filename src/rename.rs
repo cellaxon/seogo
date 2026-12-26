@@ -431,7 +431,8 @@ fn folders(s: &Snapshot, ws: &Workspace, all: &[(usize, Who)], skip: &dyn Fn(&st
         .collect();
         let of = |n: &&&Node| n.get_str("owner") == w.id && n.get_str("owner_type") == w.ty;
         let mut above: BTreeSet<String> = BTreeSet::new();
-        for (f, mine) in files.iter().filter(|n| n.get_str("owner_type") == w.ty).map(|n| (n.get_str("path"), of(&n))) {
+        for (f, mine) in files.iter().filter(|n| n.get_str("owner_type") == w.ty).flat_map(|n| crate::parts::paths_of(n).into_iter().map(move |p| (p, of(&n))))
+        {
             let dirs: Vec<&str> = f.split('/').collect();
             for at in 1..dirs.len() {
                 let folder = dirs[..at].join("/");
@@ -902,9 +903,12 @@ fn make(ws: &Workspace, s: &Snapshot, r: &Req, o: &Opts, hashed: &Hashed) -> Res
             let mut e = Map::new();
             let path = n.get_str("path");
             // (a file that is not on this PC goes with its folder too)
-            let to = goes.get(path.as_str()).map(|t| t.to_string()).or_else(|| gone_with(&theirs, &words, &path, &skip));
-            if let Some(to) = to.filter(|t| *t != path) {
+            let to = |path: &str| goes.get(path).map(|t| t.to_string()).or_else(|| gone_with(&theirs, &words, path, &skip));
+            if let Some(to) = to(&path).filter(|t| *t != path) {
                 e.insert("path".into(), json!(to));
+            }
+            if let Some(parts) = crate::parts::moved(n, to) {
+                e.insert(crate::parts::PARTS.into(), parts);
             }
             let owner = all.iter().position(|(_, w)| n.get_str("owner") == w.id && n.get_str("owner_type") == w.ty);
             let about = n.get_str("description");

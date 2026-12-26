@@ -484,10 +484,16 @@ write_req! {
         #[serde(default)]
         pub id: Option<String>,
         pub kind: String,
-        /// Workspace-relative path (link kinds). A folder (its images) or a pattern like
+        /// Workspace-relative path (link kinds). A folder or a pattern like
         /// "photos/ada/*cafe*" registers many at once: up to 500 a call, `left` says how many remain.
         #[serde(default)]
         pub path: Option<String>,
+        /// Which files of a folder or pattern: "image", "video", "audio" or "pdf". Without it those the kind has already, else images.
+        #[serde(default)]
+        pub media: Option<String>,
+        /// A small picture that others made of the file, e.g. of a video: its path. For many files a pattern: "{dir}/thumbs/{stem}.webp".
+        #[serde(default)]
+        pub preview: Option<String>,
         /// Name of a catalog: register the files it lists, for the owners it names.
         #[serde(default)]
         pub catalog: Option<String>,
@@ -503,7 +509,7 @@ write_req! {
         /// What it shows.
         #[serde(default)]
         pub text: String,
-        /// true: you opened the picture and `text` is what it shows.
+        /// true: you opened the picture (of a video: looked at stills of all of it) and `text` is what it shows.
         #[serde(default)]
         pub checked: bool,
         /// Up to 20 pictures to keep at once, instead of source; id and fields count for those without their own.
@@ -543,6 +549,9 @@ write_req! {
         /// Changed values of the fields of the kind.
         #[serde(default)]
         pub fields: Map<String, Value>,
+        /// Path of a small picture of the file, as in resource_register; with `ids` a pattern. "" takes it away.
+        #[serde(default)]
+        pub preview: Option<String>,
         /// "active" brings an archived file back.
         #[serde(default)]
         pub status: Option<String>,
@@ -1699,7 +1708,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Register a file (image, document ...), or a folder of images, as resources of a node (id = owner). To keep a photo the user gives you: look at it, then source, text and checked=true in one call; the original stays. To choose or sort pictures of people with the user, call workspace_guide(topic=\"photos\") first. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
+        description = "Register a file (image, document ...), or a folder of images or videos, as resources of a node (id = owner). To keep a photo the user gives you: look at it, then source, text and checked=true in one call; the original stays. To choose or sort pictures of people with the user, call workspace_guide(topic=\"photos\") first. Of a `single` kind (e.g. a portrait) the new one takes the place of the one before, which is archived. Files are referenced by path, never returned as binary.",
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     fn resource_register(&self, Parameters(r): Parameters<ResourceRegisterReq>) -> Result<String, String> {
@@ -1707,11 +1716,17 @@ impl Seogo {
         let o = Self::opts(&c, "resource_register", r.dry_run, &r.confirm, &None);
         let many = |from| {
             let m = resources::Many { owner: r.id.as_deref(), kind: &r.kind, from, description: &r.text, fields: &r.fields };
-            resources::register_many(&self.ws, &m, &o, resources::READING)
+            resources::register_some(&self.ws, &m, resources::Which { media: r.media.as_deref(), preview: r.preview.as_deref() }, &o, resources::READING)
         };
         let keeps = || self.ws.config().is_ok_and(|c| c.resources.as_ref().is_some_and(|rc| rc.kinds.iter().any(|k| k.name == r.kind && k.mode == "link")));
         if r.checked && (r.catalog.is_some() || r.path.as_ref().is_some_and(|p| resources::is_many(&self.ws, p))) {
-            return Err(fail("checked is for one picture at a time".into()));
+            return Err(fail("checked is for one picture or video at a time".into()));
+        }
+        if r.media.is_some() && !(r.catalog.is_some() || r.path.as_ref().is_some_and(|p| resources::is_many(&self.ws, p))) {
+            return Err(fail("media is for a folder or a pattern as path".into()));
+        }
+        if r.preview.is_some() && !r.pictures.is_empty() {
+            return Err(fail("preview is for one video at a time (source), not for pictures".into()));
         }
         let v = match (&r.catalog, &r.path, &r.source, &r.id) {
             (None, None, None, id) if !r.pictures.is_empty() => {
@@ -1720,7 +1735,7 @@ impl Seogo {
                 let one = |(p, fields)| -> Option<keep::Picture> {
                     let p: &PictureReq = p;
                     let owner = p.id.as_deref().or(id.as_deref())?;
-                    Some(keep::Picture { owner, source: &p.source, name: p.name.as_deref(), description: &p.text, checked: p.checked, fields })
+                    Some(keep::Picture { owner, source: &p.source, name: p.name.as_deref(), description: &p.text, checked: p.checked, fields, preview: None })
                 };
                 let pictures: Option<Vec<keep::Picture>> = r.pictures.iter().zip(&all).map(one).collect();
                 pictures
@@ -1729,7 +1744,8 @@ impl Seogo {
             }
             _ if !r.pictures.is_empty() => Err("pictures: give no path, source or catalog with it".into()),
             (None, None, Some(source), Some(id)) if keeps() => {
-                let p = keep::Picture { owner: id, source, name: r.name.as_deref(), description: &r.text, checked: r.checked, fields: &r.fields };
+                let (name, preview) = (r.name.as_deref(), r.preview.as_deref());
+                let p = keep::Picture { owner: id, source, name, description: &r.text, checked: r.checked, fields: &r.fields, preview };
                 keep::keep(&self.ws, &r.kind, &[p], false, &o, resources::READING)
             }
             (Some(name), None, None, _) => many(resources::From::Catalog(name)),
@@ -1738,7 +1754,7 @@ impl Seogo {
             (None, _, _, None) => Err("give the owner as `id`".into()),
             (None, path, source, Some(id)) => {
                 let a = write::RegisterArgs { owner: id, kind: &r.kind, path: path.as_deref(), source: source.as_deref(), description: &r.text };
-                write::resource_register_seen(&self.ws, &a, &r.fields, r.checked, &o)
+                write::resource_register_as(&self.ws, &a, &write::Also { fields: Some(&r.fields), checked: r.checked, preview: r.preview.as_deref() }, &o)
             }
         };
         self.wrote(&c, "resource_register", r.diff, v)
@@ -1761,6 +1777,7 @@ impl Seogo {
             add: r.add.as_deref(),
             checked: r.checked,
             expect_sha: r.expect_sha.as_deref(),
+            preview: r.preview.as_deref(),
         };
         self.wrote(&c, "resource_update", r.diff, write::resource_change(&self.ws, &change, &o))
     }
@@ -1776,7 +1793,7 @@ impl Seogo {
     }
 
     #[tool(
-        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) in your answer. Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
+        description = "Resources (absolute paths, whether the file is on this PC) by owner (id), kind and status; with kind also by their fields (where), by words of their descriptions (text), or some at random (pick). Speak of a picture by its description and do not open the file then; \"show me\" means a line ![](absolute_path) of a picture in your answer (a video: see `next`). Only one with `describe` is to be opened first, see `next` in the answer. When the user wants to sort their pictures of people or go on with that, call workspace_guide(topic=\"photos\") instead.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     fn resource_list(&self, Parameters(r): Parameters<ResourceListReq>) -> Result<String, String> {

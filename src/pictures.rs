@@ -1,7 +1,8 @@
 //! What a registered picture shows, in words. The registry keeps the text
 //! (`description`) and, when somebody looked at the file for it, who, when and
 //! at which file (`_checked`). An answer says of a picture without such a text,
-//! or with one of an older file, that it is to be looked at first.
+//! or with one of an older file, that it is to be looked at first. The same of a
+//! video, which an agent cannot simply open: it looks at stills of it.
 
 use crate::config::{Config, ResourcesConfig};
 use crate::files;
@@ -10,7 +11,7 @@ use crate::resources::{self, Change};
 use crate::store::{Snapshot, Workspace};
 use crate::util::{self, value_str};
 use crate::waiting::Waiting;
-use crate::{perms, txn};
+use crate::{parts, perms, txn};
 use serde_json::{Map, Value, json};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -76,8 +77,13 @@ pub(crate) fn sha(description: &str) -> String {
     txn::sha256(description.as_bytes())[..16].to_string()
 }
 
-pub(crate) fn is_picture(n: &Node) -> bool {
-    files::media(&n.get_str("path")) == Some("image")
+/// Whether a description says what is seen in it: a picture or a video.
+fn is_seen(n: &Node) -> bool {
+    matches!(files::media(&n.get_str("path")), Some("image" | "video"))
+}
+
+fn is_video(n: &Node) -> bool {
+    files::media(&n.get_str("path")) == Some("video")
 }
 
 fn plain(s: &str) -> String {
@@ -136,7 +142,7 @@ impl<'s> Pictures<'s> {
     /// What to note when this picture's file is replaced: that its description
     /// is of the one before. None: there is no description, or a check says it.
     pub fn replaced(&self, n: &Node) -> Option<Value> {
-        let note = is_picture(n) && of_file(n).is_none() && self.described(n);
+        let note = is_seen(n) && of_file(n).is_none() && self.described(n);
         note.then(|| older(&n.get_str("sha256"), Some(&n.get_str("bytes"))))
     }
 
@@ -153,23 +159,24 @@ impl<'s> Pictures<'s> {
         if m.len().to_string() != bytes {
             return true;
         }
+        // (a video is not read for this, it may be of any size)
         let now = resources::read_before(&p).or_else(|| {
-            self.left.set(self.left.get().checked_sub(m.len())?);
+            self.left.set(self.left.get().checked_sub(m.len()).filter(|_| !is_video(n))?);
             resources::read(&p, self.rc.max_bytes).ok()
         });
         // not read: a note without a look says that it is of another file
         now.map_or_else(|| checked(n).is_none() && hash != n.get_str("sha256"), |(now, ..)| now != hash)
     }
 
-    /// Whether this is a picture in that state. Its file is only looked at when
+    /// Whether this is a picture or a video in that state. Its file is only looked at when
     /// that says something.
     pub fn is(&self, n: &Node, want: State) -> bool {
-        is_picture(n) && if want == State::None { !self.described(n) } else { self.state(n) == Some(want) }
+        is_seen(n) && if want == State::None { !self.described(n) } else { self.state(n) == Some(want) }
     }
 
-    /// None: this is no picture.
+    /// None: this is no picture and no video.
     pub fn state(&self, n: &Node) -> Option<State> {
-        is_picture(n).then(|| {
+        is_seen(n).then(|| {
             if !self.described(n) {
                 State::None
             } else if self.changed(n) {
@@ -183,6 +190,7 @@ impl<'s> Pictures<'s> {
     /// Say in an answer about this file what is known of the picture. `v` has
     /// the values of the registry already, and whether the file is `here`.
     pub fn tell(&self, n: &Node, v: &mut Value, here: bool) {
+        parts::tell(self.ws, n, v);
         let Some(state) = self.state(n) else { return };
         for (k, x) in shown(checked(n)) {
             if v.get(&k).is_none() && v["fields"].get(&k).is_none() {
@@ -199,7 +207,8 @@ impl<'s> Pictures<'s> {
         }
         if !here {
             let note = v["note"].as_str().map(|s| format!("{s}. ")).unwrap_or_default();
-            v["note"] = json!(format!("{note}{NOT_HERE}"));
+            let what = if is_video(n) { "video" } else { "picture" };
+            v["note"] = json!(format!("{note}The {what} {NOT_HERE}"));
         }
     }
 
@@ -222,7 +231,7 @@ pub(crate) fn has(text: &str, words: &[String]) -> bool {
     words.iter().all(|w| text.contains(w.as_str()))
 }
 
-const NOT_HERE: &str = "The picture is not on this PC: speak of it by its description only, never as if you had seen it";
+const NOT_HERE: &str = "is not on this PC: speak of it by its description only, never as if you had seen it";
 
 /// Whether the caller may write a description down.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -259,10 +268,55 @@ pub(crate) fn rights(cfg: &Config, bound: Option<(&str, &str)>) -> Rights {
 /// are no pictures that could be opened.
 pub(crate) fn next(shown: &Value, rights: Rights) -> Option<String> {
     let here: Vec<&Value> = shown.as_array()?.iter().filter(|v| v["exists"] == true).collect();
-    let any = |f: &dyn Fn(&Value) -> bool| here.iter().any(|v| f(v) || f(&v["registered"]));
-    let open = any(&|v| v.get("describe").is_some()).then(|| to_open(rights));
-    let done = any(&|v| v.get("description_sha").is_some() && v.get("describe").is_none()).then(|| described(rights));
-    (open.is_some() || done.is_some()).then(|| open.into_iter().chain(done).collect::<Vec<_>>().join(" "))
+    let (videos, here): (Vec<&Value>, Vec<&Value>) =
+        here.into_iter().partition(|v| v["absolute_path"].as_str().is_some_and(|p| files::media(p) == Some("video")));
+    let any = |of: &[&Value], f: &dyn Fn(&Value) -> bool| of.iter().any(|v| f(v) || f(&v["registered"]));
+    let describe = |v: &Value| v.get("describe").is_some();
+    let open = any(&here, &describe).then(|| to_open(rights));
+    let done = any(&here, &|v| v.get("description_sha").is_some() && v.get("describe").is_none()).then(|| described(rights));
+    let video = (!videos.is_empty()).then(|| SHOW_VIDEO.to_string());
+    let look = any(&videos, &describe).then(|| to_look(rights));
+    let all: Vec<String> = open.into_iter().chain(done).chain(video).chain(look).collect();
+    (!all.is_empty()).then(|| all.join(" "))
+}
+
+/// How a video gets into a chat, where `![]()` is for pictures only.
+const SHOW_VIDEO: &str = "To show a video: its preview, ![](preview.absolute_path), on a line of its own, and below it a link, \
+                          [a few words of what it is](absolute_path). Without `preview` only the link. Never put a video into ![]().";
+
+/// What to do about a video without a description.
+fn to_look(rights: Rights) -> String {
+    let look = "A video with `describe` has no description, or one of an older file. Leave that alone unless the user asks what is in it, or to keep or sort it. \
+                You can hardly open a video: when you can take stills from it (e.g. with ffmpeg, if this PC has it), take 6 to 8 spread evenly over `media.seconds` and look at all of them";
+    let not = "Never tell a whole video from its preview or the name of its file";
+    let write = "write what happens, in order: resource_update(id, text, checked=true, actor=<you>; for changed also expect_sha = its description_sha). \
+                 When you cannot, say what the preview shows and that it is one moment of it, and do not use checked. What the user tells you of it is written without checked";
+    match rights {
+        Rights::No => format!("{look}, then say what happens. {not}."),
+        _ => format!("{look}, then {write}. {not}."),
+    }
+}
+
+/// What the answer says of a video that was just registered.
+pub(crate) fn of_new_video(media: Option<&Value>, preview: bool, description: &str) -> Map<String, Value> {
+    let mut says = Map::new();
+    if let Some(m) = media.and_then(Value::as_object) {
+        says.insert("media".into(), m.iter().filter(|(k, _)| *k != "of").map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>().into());
+    }
+    let mut next = Vec::new();
+    if !preview {
+        next.push(
+            "It has no preview: when you can make a small picture of one moment, put it into the workspace and call resource_update(id, preview=<its path>)."
+                .to_string(),
+        );
+    }
+    if description.trim().is_empty() {
+        next.push(to_look(Rights::Yes));
+    }
+    if !next.is_empty() {
+        says.insert("next".into(), json!(next.join(" ")));
+    }
+    says
 }
 
 fn described(rights: Rights) -> String {
@@ -344,15 +398,17 @@ pub(crate) fn seen(ws: &Workspace, c: &Change) -> Result<Option<Seen>, String> {
     let rc = s.cfg.resources.as_ref().ok_or("no [resources] configured")?;
     let i = s.graph.node(&rc.node_type, id).ok_or_else(|| format!("resource {id} not found"))?;
     let n = &s.graph.nodes[i];
-    if !is_picture(n) {
-        return Err(format!("{id} is no picture; checked is for pictures"));
+    if !is_seen(n) {
+        return Err(format!("{id} is no picture and no video; checked is for those"));
     }
     let path = n.get_str("path");
     if let Some(name) = files::waits(&ws.unsaved(), &path) {
         let b = ws.read_file(&name)?.ok_or_else(|| format!("{path} is not there any more"))?;
         return Ok(Some((txn::sha256(&b), b.len() as u64)));
     }
-    let (hash, bytes, _) = resources::read(&ws.root.join(&path), rc.max_bytes)
+    let p = ws.root.join(&path);
+    let (hash, bytes, _) = resources::read_before(&p)
+        .map_or_else(|| resources::read(&p, u64::MAX), Ok)
         .map_err(|e| format!("{path}: {e}. checked says that you looked at this file; leave it out for what the user told you"))?;
     Ok(Some((hash, bytes)))
 }
@@ -395,7 +451,7 @@ pub(crate) fn change(p: &Pictures, nodes: &[&Node], c: &Change, seen: Option<See
         }
         None if about && checked(n).is_some() && !now.trim().is_empty() => {
             return Err(format!(
-                "this picture has a checked description (description_sha {is}): {now:?}. Read it, then call again with expect_sha={is}; `add` puts something new behind it"
+                "this file has a checked description (description_sha {is}): {now:?}. Read it, then call again with expect_sha={is}; `add` puts something new behind it"
             ));
         }
         _ => {}
@@ -405,13 +461,13 @@ pub(crate) fn change(p: &Pictures, nodes: &[&Node], c: &Change, seen: Option<See
             return Err("add: give what is new in the description".into());
         }
         // behind a mere name of the file there is nothing to be kept
-        let text = if is_picture(n) && !p.described(n) || now.trim().is_empty() { more.to_string() } else { format!("{}\n{more}", now.trim_end()) };
+        let text = if is_seen(n) && !p.described(n) || now.trim().is_empty() { more.to_string() } else { format!("{}\n{more}", now.trim_end()) };
         out.insert("description".into(), json!(text));
     }
     let text = out.get("description").map(value_str);
     if let Some((hash, bytes)) = seen {
         if text.as_ref().map_or(!p.described(n), |t| t.trim().is_empty()) {
-            return Err("there is no description yet: give what the picture shows as text".into());
+            return Err("there is no description yet: give what is seen in it as text".into());
         }
         out.insert(CHECKED.into(), json!({"on": today, "by": by, "sha256": hash, "bytes": bytes}));
     } else if of_file(n).is_some() && text.is_some_and(|t| t.trim().is_empty() || checked(n).is_none() && c.add.is_none()) {

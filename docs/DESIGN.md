@@ -620,6 +620,10 @@ chooses what such an adapter writes or where: the choice is kept per PC in the c
   are decoded in Rust, strictly; libwebp only gets the pixels. The webp is decoded again and compared before it counts. It lies in
   `.seogo/local/incoming/` until the write renames it into its place, in the same transaction as the line of the registry; what a stopped
   seogo leaves there goes an hour later.
+- A video is kept the same way but copied as it is, a piece at a time, so its size does not matter to the memory; the write only renames it. The same holds for a
+  file over 4 MiB of a kind that copies. seogo reads the head of a video (`media.rs`, no library) and never decodes one: a decoder would bring licences, patents and C code.
+- What belongs to a registered file (`_parts` in its line, only `preview` so far) is no resource of its own, or it would be in every list, number and pick.
+  Whoever asks for the paths of registered files asks `parts::paths_of`. `_from`, `_media` and `_parts` say with `of` which file they are about.
 - Registered resources whose file is not on this PC say so: `exists: false` and a `note` in
   `resource_list`, `present: false` in `node_get`.
 
@@ -773,8 +777,8 @@ or writes the connection's room may not do, are not listed.
 | `workspace_keeper` | `id` | another keeper (`[persona] keeper`) | yes |
 | `node_suspend` | `id, type?, reason?` | dormant | yes |
 | `node_resume` | `id, type?, reason?` | active again | yes |
-| `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), checked?, fields?, name?, pictures? (up to 20)` | metadata; for many files how many, how many are left and what was skipped | yes |
-| `resource_update` | `id or ids, text? (description), add?, checked?, expect_sha?, fields?, status? ("active"), replace_with?` | metadata | yes |
+| `resource_register` | `id (owner), kind, path (also a folder or a pattern), source or from (a catalog), text? (description), checked?, fields?, name?, pictures? (up to 20), media?, preview?` | metadata; for many files how many, how many are left and what was skipped | yes |
+| `resource_update` | `id or ids, text? (description), add?, checked?, expect_sha?, fields?, status? ("active"), replace_with?, preview?` | metadata | yes |
 | `resource_delete` | `id, reason, purge?` | archived or purged | yes |
 | `resource_list` | `id? (owner), kind? (or a catalog), where?, text?, describe? (with kind), history?, pick?, status?, limit?, offset?, max_bytes?` | metadata, absolute path, whether the file is on this PC, which pictures to look at first | |
 | `wiki_page_get` | `id, offset?, max_bytes?` | page with links, backlinks, `sha256`, `area`, `read_only` | |
