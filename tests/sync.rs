@@ -1375,6 +1375,16 @@ fn an_edit_right_before_the_rebase_is_named_as_the_reason() {
     assert_eq!(fx.read("rooms/02-ops.md"), text);
 }
 
+/// Whoever cannot write because of it hears that a sync runs and that it ends.
+#[test]
+fn a_write_during_a_sync_is_told_to_come_back() {
+    let (fx, _b, _t) = two_pcs();
+    assert_eq!(nightly(fx.root()).0, 0);
+    let _sync = seogo::txn::lock_file(&fx.root().join(".seogo/local/write.lock"), std::time::Duration::ZERO).unwrap();
+    let e = seogo::writer::hold(fx.root(), std::time::Duration::from_millis(50)).err().unwrap();
+    assert!(e.contains("held by seogo sync (pid ") && e.ends_with("A sync is running; try again in a moment"), "{e}");
+}
+
 /// `seogo doctor` says what is only on this PC, without asking the remote.
 #[test]
 fn doctor_shows_what_is_not_committed_and_not_pushed() {

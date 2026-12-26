@@ -63,6 +63,10 @@ impl Slot {
 static SLOTS: LazyLock<Mutex<HashMap<PathBuf, Arc<Slot>>>> = LazyLock::new(Default::default);
 static ROLE: OnceLock<&'static str> = OnceLock::new();
 
+/// The role of `seogo sync`. It has the lock for a while where a folder is large, and whoever
+/// waited in vain hears that this ends.
+pub const SYNC: &str = "seogo sync";
+
 /// What this process is, for the error other processes show ("HTTP server").
 pub fn set_role(role: &'static str) {
     let _ = ROLE.set(role);
@@ -174,7 +178,10 @@ fn info_path(lock: &Path) -> PathBuf {
 fn holder(lock: &Path) -> String {
     let v: Value = std::fs::read_to_string(info_path(lock)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     match (v["what"].as_str(), v["pid"].as_u64(), v["since"].as_str()) {
-        (Some(what), Some(pid), Some(since)) => format!("{what} (pid {pid}, since {since})"),
+        (Some(what), Some(pid), Some(since)) => {
+            let ends = if what == SYNC { ". A sync is running; try again in a moment" } else { "" };
+            format!("{what} (pid {pid}, since {since}){ends}")
+        }
         _ => "another seogo".into(),
     }
 }

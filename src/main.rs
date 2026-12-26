@@ -784,8 +784,10 @@ fn run(cli: Cli) -> Result<i32, String> {
         }
         Ok::<_, String>(ws)
     };
-    if !matches!(cli.command, None | Some(Cmd::Serve { .. })) {
-        seogo::writer::set_role("a seogo command");
+    match cli.command {
+        None | Some(Cmd::Serve { .. }) => {}
+        Some(Cmd::Sync { .. }) => seogo::writer::set_role(seogo::writer::SYNC),
+        _ => seogo::writer::set_role("a seogo command"),
     }
     match cli.command.unwrap_or(Cmd::Serve { http: false, stdio: true, port: None, direct: false }) {
         Cmd::Serve { http, port, direct, .. } => {
