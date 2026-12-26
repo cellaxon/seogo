@@ -238,7 +238,7 @@ fn a_click_sends_words_that_call_exactly_that_person() {
     let fx = Fx::new();
     let cases = [
         ("01", "0003", "\u{BCA4}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
-        ("01", "0001", "\u{B791}\u{C774}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
+        ("01", "0001", "\u{C11C}\u{B791}\u{C774}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
         // two have this name in the room, and the whole label is one of them
         ("01", "0002", "🌊 [\u{C548}\u{B0B4}] \u{C18C}\u{B77C}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
         ("01", "0004", "🍀 [\u{C815}\u{C6D0}\u{C0AC}] \u{C18C}\u{B77C}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
@@ -257,12 +257,30 @@ fn a_click_sends_words_that_call_exactly_that_person() {
     // each time the chat came to the front
     assert_eq!(*fx.client.opened.borrow(), ["c0", "c0", "c0", "c0", "c2"]);
     assert_eq!(fx.show()["last"], "04");
-    // the same words in English, where the surname is left out
+    // the same words in English
     let v = fx.at(|h| call::call(&fx.ws, h, "02", &["0003".into()], Some("en"))).unwrap();
     assert_eq!(v["sent"], "\u{BCA4}, can we talk?");
     // and several at once, which the panel does not do yet
     let v = fx.at(|h| call::call(&fx.ws, h, "01", &["0001".into(), "0003".into()], None)).unwrap();
-    assert_eq!(v["sent"], "\u{B791}\u{C774}\u{B2D8}, \u{BCA4}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.");
+    assert_eq!(v["sent"], "\u{C11C}\u{B791}\u{C774}\u{B2D8}, \u{BCA4}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.");
+}
+
+/// A name keeps its first syllable, which may be a surname or only look like one.
+#[test]
+fn nobody_loses_a_part_of_the_name() {
+    let end = "\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.";
+    // a person of the start: the name has no surname
+    let fx = Fx::new();
+    assert_eq!(fx.call("01", "0001")["sent"], format!("\u{C11C}\u{B791}\u{C774}{end}"));
+    // one with a surname
+    let ben = "name = \"\u{BCA4}\"";
+    let haram = "\u{C724}\u{D558}\u{B78C}";
+    let fx = Fx::with(&CONFIG.replace(ben, &format!("name = \"{haram}\"")), Some("01"));
+    assert_eq!(fx.call("01", "0003")["sent"], format!("{haram}{end}"));
+    // the ledger has what they are called too
+    let known = CONFIG.replacen("aliases = [\"name\"]", "aliases = [\"name\", \"called\"]", 1);
+    let fx = Fx::with(&known.replace(ben, &format!("name = \"{haram}\", called = \"\u{D558}\u{B78C}\"")), Some("01"));
+    assert_eq!(fx.call("01", "0003")["sent"], format!("\u{D558}\u{B78C}{end}"));
 }
 
 #[test]

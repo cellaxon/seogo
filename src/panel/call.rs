@@ -6,11 +6,11 @@
 
 use super::{Room, VERSION, rooms, say, working};
 use crate::connect::{self, Adapter, Chat, Connection, Host};
-use crate::graph::{Graph, Node};
+use crate::graph::{self, Graph, Node};
 use crate::speaker;
 use crate::store::Workspace;
 use crate::summary::text;
-use crate::{config::Config, names, util};
+use crate::{config::Config, util};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
@@ -234,9 +234,11 @@ fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) 
         c.sure.len() == who.len() && who.iter().all(|i| c.sure.contains(i))
     };
     let label = |i: &usize| util::nfc(&g.nodes[*i].label).into_owned();
-    let short: Vec<String> = who.iter().map(|i| short_name(cfg, &g.nodes[*i]).unwrap_or_else(|| label(i))).collect();
+    let name = |i: &usize| written_name(cfg, &g.nodes[*i]).unwrap_or_else(|| label(i));
+    let own: Vec<String> = who.iter().map(|i| own_call_name(cfg, &g.nodes[*i]).unwrap_or_else(|| name(i))).collect();
+    let whole: Vec<String> = who.iter().map(name).collect();
     let long: Vec<String> = who.iter().map(label).collect();
-    for names in [&short, &long] {
+    for names in [&own, &whole, &long] {
         let text = called(names);
         if exact(&text) {
             return text;
@@ -246,20 +248,32 @@ fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) 
     form(who.iter().map(|i| say(lang, "with-number", &[("name", label(i)), ("id", g.nodes[*i].id.clone())])).collect())
 }
 
-/// What somebody is called: the given name in the label, or another name that the label holds.
-fn short_name(cfg: &Config, n: &Node) -> Option<String> {
-    let label = util::nfc(&n.label).into_owned();
-    let plain = label.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
-    if let Some(s) = names::called_by(&plain) {
-        return Some(s);
-    }
-    let aliases = cfg.types.iter().filter(|t| t.name == n.ty).flat_map(|t| &t.aliases).filter_map(|a| n.get(a));
-    let all = aliases.flat_map(|v| match v {
+/// The names of somebody that the ledger has.
+fn names_in_ledger(cfg: &Config, n: &Node) -> Vec<String> {
+    let t = cfg.types.iter().find(|t| t.name == n.ty);
+    let fields = t.into_iter().flat_map(|t| graph::name_field(t).into_iter().chain(t.aliases.iter().map(String::as_str)));
+    let all = fields.filter_map(|a| n.get(a)).flat_map(|v| match v {
         Value::Array(a) => a.iter().map(util::value_str).collect(),
         v => vec![util::value_str(&v)],
     });
-    let found = all.map(|a| util::nfc(a.trim()).into_owned()).find(|a| !a.is_empty() && *a != n.id && *a != label && label.contains(a.as_str()))?;
-    names::called_by(&found).or(Some(found))
+    all.map(|a| util::nfc(a.trim()).into_owned()).filter(|a| !a.is_empty() && *a != n.id).collect()
+}
+
+/// The whole name as it is written down, without what else the label has. Nothing is taken off
+/// it: whether the first syllable is a surname only the ledger could say.
+fn written_name(cfg: &Config, n: &Node) -> Option<String> {
+    let label = util::nfc(&n.label).into_owned();
+    let found = names_in_ledger(cfg, n).into_iter().find(|a| *a != label && label.contains(a.as_str()));
+    found.or_else(|| {
+        let bare = label.trim_matches(|c: char| !c.is_alphanumeric());
+        (!bare.is_empty() && bare.chars().all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '\'' | '.'))).then(|| bare.to_string())
+    })
+}
+
+/// What somebody is called, where the ledger has that beside the name: a shorter form of it.
+fn own_call_name(cfg: &Config, n: &Node) -> Option<String> {
+    let name = written_name(cfg, n)?;
+    names_in_ledger(cfg, n).into_iter().find(|a| *a != name && name.contains(a.as_str()))
 }
 
 /// The room that was chosen last: the panel begins with it. (The page of the panel

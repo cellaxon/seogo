@@ -588,7 +588,7 @@ chooses what such an adapter writes or where: the choice is kept per PC in the c
 The panel of people (`seogo setup --panel`, `src/panel.rs`) is code that the client runs as the user, so its files are part of the program and lie in the config folder,
 never in the workspace: a pull must not change what runs here. They hold no token, address or name, ask for no right of the client but to start a process, and only
 run the `seogo` that made them. seogo decides which chat a click goes to and what it says: it sends the first words that `speaker::called` takes for a call of exactly
-that person, to the one open chat of the room, and nothing when there is not exactly one. The client's number that would turn the plugin on without a person is neither used nor shown.
+that person (what the ledger says they are called, else the whole name: a surname is never cut off), to the one open chat of the room, and nothing when there is not exactly one. The client's number that would turn the plugin on without a person is neither used nor shown.
 
 - setup.toml arrives with a clone or a pull, so its commands are untrusted until a person looks
   at them: `seogo doctor` and the `seogo setup` plan never run them (nor the OS scheduler
