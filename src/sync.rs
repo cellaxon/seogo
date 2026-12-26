@@ -718,7 +718,7 @@ fn push_plan(ws: &Workspace, head: &str, up: &str) -> Result<Option<Value>, Stri
     let target = Target::now(&ws.root, up)?;
     let code = target.code(head);
     let settings = ws.config()?.settings.clone();
-    let hide = |t: &str| crate::tools::hide_secrets(t.to_string(), &settings);
+    let hide = |t: &str| crate::secrets::hide_secrets(t.to_string(), &settings);
     let log = git(&ws.root, &["log", &format!("--max-count={SHOWN}"), "--format=%h %s", &format!("{up}..{head}")])?;
     let mut hidden = 0;
     let newest: Vec<String> = log

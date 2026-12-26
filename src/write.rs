@@ -873,7 +873,7 @@ fn no_secrets(cfg: &Config, fields: &Map<String, Value>, docs: &Map<String, Valu
                 Value::String(s) => s.clone(),
                 other => other.to_string(),
             };
-            crate::tools::refuse_secrets(&text, &cfg.settings)?;
+            crate::secrets::refuse_secrets(&text, &cfg.settings)?;
         }
     }
     Ok(())

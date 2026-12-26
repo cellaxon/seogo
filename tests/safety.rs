@@ -854,9 +854,9 @@ fn person_writes_and_common_tokens_are_refused_as_secrets() {
         format!("Authorization: {} {tail}", "Bearer"),
     ];
     for s in &samples {
-        assert!(seogo::tools::refuse_secrets(s, &Default::default()).is_err(), "{s}");
+        assert!(seogo::secrets::refuse_secrets(s, &Default::default()).is_err(), "{s}");
     }
-    assert!(seogo::tools::refuse_secrets("bearer of good news, eyes on the sky", &Default::default()).is_ok());
+    assert!(seogo::secrets::refuse_secrets("bearer of good news, eyes on the sky", &Default::default()).is_ok());
     let mut docs = serde_json::Map::new();
     docs.insert("NOTES.md".into(), json!(format!("key {}\n", samples[0])));
     let e = write::node_update(&fx.ws, "0002", None, serde_json::Map::new(), docs, &opts(&c, "node_update")).unwrap_err();
@@ -869,16 +869,16 @@ fn person_writes_and_common_tokens_are_refused_as_secrets() {
         "Set password: use the vault",
         "order 1234 5678 9012 3456 shipped",
     ] {
-        assert!(seogo::tools::refuse_secrets(ok, &Default::default()).is_ok(), "{ok}");
+        assert!(seogo::secrets::refuse_secrets(ok, &Default::default()).is_ok(), "{ok}");
     }
     for bad in ["password: hunter2hunter2", "card 4111 1111 1111 1111", &format!("AK{}", "IAABCDEFGHIJKLMNOP")] {
-        let e = seogo::tools::refuse_secrets(bad, &Default::default()).unwrap_err();
+        let e = seogo::secrets::refuse_secrets(bad, &Default::default()).unwrap_err();
         assert!(e.contains("at character"), "{e}");
     }
     let off = seogo::config::Settings { secret_builtin: false, ..Default::default() };
-    assert!(seogo::tools::refuse_secrets(&samples[0], &off).is_ok());
+    assert!(seogo::secrets::refuse_secrets(&samples[0], &off).is_ok());
     let custom = seogo::config::Settings { secret_builtin: false, secret_patterns: vec!["(?i)passcode".into()], ..Default::default() };
-    assert!(seogo::tools::refuse_secrets("Passcode 1", &custom).unwrap_err().contains("secret_patterns[0]"));
+    assert!(seogo::secrets::refuse_secrets("Passcode 1", &custom).unwrap_err().contains("secret_patterns[0]"));
     let mut fields = serde_json::Map::new();
     fields.insert("note".into(), json!(samples[1]));
     let e = write::node_update(&fx.ws, "0002", None, fields, serde_json::Map::new(), &opts(&c, "node_update")).unwrap_err();

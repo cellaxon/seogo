@@ -169,7 +169,7 @@ pub(crate) fn plain_addresses(text: &str) -> String {
 /// An error cut to [`MAX_ERROR`] characters, without [the secrets of an
 /// address](plain_addresses) and lines that look like a secret.
 fn short(e: &str) -> String {
-    let (e, _) = crate::tools::hide_secrets(plain_addresses(e.trim()), &Default::default());
+    let (e, _) = crate::secrets::hide_secrets(plain_addresses(e.trim()), &Default::default());
     match e.char_indices().nth(MAX_ERROR) {
         Some((i, _)) => format!("{}...", &e[..i]),
         None => e,
