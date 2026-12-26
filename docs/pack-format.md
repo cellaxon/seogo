@@ -75,7 +75,8 @@ A [TOML](https://toml.io) file in UTF-8. All texts in it are **one line**, witho
 | `made_with` | | the version of seogo that wrote the file. Only shown; leave it out when you write by hand |
 | `needs` | | names of things a reader has to know to read this pack. **There are none yet**: leave it out. See [versions](#versions) |
 
-A pack has **one language**. For a second one make a second pack with the same `id`, the same `version` and the same keys.
+A pack has **one language**. For a second one make a second pack with the same `id` and `version`, and the same `key` for whom
+or what is the same.
 
 No list of all packs exists, so two authors may choose the same `id`. seogo tells packs apart by `id` and the name of the author together.
 
@@ -175,13 +176,13 @@ Markdown in UTF-8, up to 64 KB each.
 Write about the person, not about your folder: no paths, no numbers of people, no names of files. Lines such as `- Voice: ...` are a good form, but any
 Markdown will do. Write names out as they are; when a person gets another name somewhere else, seogo shows the lines with the old one and changes nothing.
 
-**What cannot be in any text of a pack:** HTML tags and comments, also in examples of code, invisible characters, pictures from the web (`![](https://...)`),
-and links that show another address than they open.
+**What cannot be in these two texts and in `pack.toml`:** HTML tags and comments, also in examples of code, invisible characters, pictures from the web (`![](https://...)`),
+and links that show another address than they open. (`README.md` may have them all but the invisible characters: it never gets into a seogo folder.)
 
 ## Pictures
 
 - WebP, PNG or JPEG that does not move. Up to 10 MB and 24 million pixels each.
-- seogo makes a clean copy of each: without the place, the camera and the time that phones write into a photo. PNG and JPEG become WebP.
+- seogo makes a clean copy of each: without the place, the camera and the time that phones write into a photo. A PNG becomes WebP, and so does a JPEG unless that would be larger.
 - A picture that is damaged, or has something behind its end, is left out.
 
 ## As a zip

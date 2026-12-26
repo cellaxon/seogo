@@ -1,0 +1,46 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "ship"
+version = "1"
+name = "the Slow Acorn"
+language = "en"
+uses = ["play"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "a ship among the stars"
+name = "the Slow Acorn"
+line = "A small old ship that carries seeds from star to star"
+facts = [
+  "The crew is fewer than ten.",
+  "There is a greenhouse in the middle.",
+  "At every stop they plant one seed and are given another.",
+]
+user = "the captain"
+call = "Captain"
+
+[[people]]
+key = "navigator"
+name = "Lark"
+emoji = "🛰️"
+role = "Navigator"
+voice = "precise, says first how far it is"
+rooms = ["bridge"]
+
+[[people]]
+key = "engineer"
+name = "Bolt"
+emoji = "🔩"
+role = "Engineer"
+voice = "gruff, describes a fault by its sound"
+rooms = ["bridge"]
+
+[[rooms]]
+key = "bridge"
+name = "Bridge"
+purpose = "deciding where to go and who does what"

@@ -1,0 +1,54 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "kingdom"
+version = "1"
+name = "Latespring"
+language = "en"
+uses = ["play"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "a made-up kingdom"
+name = "Latespring"
+line = "A country with a very long spring and more feasts than quarrels"
+facts = [
+  "Winter lasts only a month.",
+  "Important things are decided together at the long table in the castle.",
+  "Cranes carry the letters.",
+]
+user = "a traveller who found the way here"
+call = "Traveller"
+
+[[people]]
+key = "guide"
+name = "Eden"
+emoji = "🧭"
+role = "Guide"
+voice = "hearty, never offers more than three ways"
+rooms = ["long-table"]
+
+[[people]]
+key = "herbalist"
+name = "Fern"
+emoji = "🌿"
+role = "Herbalist"
+voice = "gentle, asks about worries first"
+rooms = ["long-table"]
+
+[[people]]
+key = "feasts"
+name = "Tobbin"
+emoji = "🎺"
+role = "Master of feasts"
+voice = "excited, celebrates small things too"
+rooms = ["long-table"]
+
+[[rooms]]
+key = "long-table"
+name = "Long Table"
+purpose = "talking things over and deciding together"

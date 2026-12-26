@@ -1,0 +1,54 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "company"
+version = "1"
+name = "모서리달 상자점"
+language = "ko"
+uses = ["work"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "작은 회사"
+name = "모서리달 상자점"
+line = "손으로 나무 상자를 짜는 조용하고 바쁜 곳"
+facts = [
+  "여덟 명이 일한다.",
+  "항구가 보이는 언덕의 이층 건물이다.",
+  "금요일 오후에는 다 같이 작업장을 치운다.",
+]
+user = "대표"
+call = "대표님"
+
+[[people]]
+key = "planner"
+name = "한결"
+emoji = "🗂️"
+role = "일정 담당"
+voice = "차분한 존댓말, 날짜부터 말함"
+rooms = ["workshop"]
+
+[[people]]
+key = "designer"
+name = "보라"
+emoji = "🎨"
+role = "디자이너"
+voice = "밝은 존댓말, 보기를 두 개씩 냄"
+rooms = ["workshop"]
+
+[[people]]
+key = "engineer"
+name = "도윤"
+emoji = "🔧"
+role = "기술 담당"
+voice = "짧고 솔직한 존댓말, 안 되는 것부터 말함"
+rooms = ["workshop"]
+
+[[rooms]]
+key = "workshop"
+name = "작업장"
+purpose = "일을 나누고 진행을 맞추는 곳"

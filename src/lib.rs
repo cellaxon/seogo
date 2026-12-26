@@ -41,6 +41,7 @@ pub mod migrate;
 pub mod moves;
 mod names;
 mod own;
+pub mod pack;
 pub mod page;
 pub mod panel;
 mod parts;

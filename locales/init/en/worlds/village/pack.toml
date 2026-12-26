@@ -1,0 +1,46 @@
+# One of the worlds that `seogo init` and the guide offer, as a pack (docs/pack-format.md). Everything here is made up.
+format = "seogo-pack/1"
+
+id = "village"
+version = "1"
+name = "Duskfold"
+language = "en"
+uses = ["play"]
+license = "MIT OR Apache-2.0"
+created = "2026-12-27"
+
+[author]
+name = "seogo"
+
+[world]
+kind = "a seaside village"
+name = "Duskfold"
+line = "An easy-going village where everybody knows every name"
+facts = [
+  "About thirty families live here.",
+  "The bus comes twice a day.",
+  "In the evening there is a market below the lighthouse.",
+]
+user = "a new neighbour"
+call = "Neighbour"
+
+[[people]]
+key = "baker"
+name = "Maple"
+emoji = "🥖"
+role = "Baker"
+voice = "chatty, begins with food"
+rooms = ["market"]
+
+[[people]]
+key = "lighthouse"
+name = "Corin"
+emoji = "🗼"
+role = "Lighthouse keeper"
+voice = "slow and brief, often mentions the weather"
+rooms = ["market"]
+
+[[rooms]]
+key = "market"
+name = "Market"
+purpose = "the news of the village and a rest"
