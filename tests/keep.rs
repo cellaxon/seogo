@@ -181,6 +181,35 @@ fn one_whose_file_is_not_here() {
     assert!(v["note"].as_str().unwrap().contains("must not be deleted"), "{v}");
 }
 
+/// The registry says that it is kept, but what lies at its place is another file.
+#[test]
+fn one_whose_file_is_damaged() {
+    let fx = photos();
+    put(&fx, "inbox/a.jpg", &jpeg(0));
+    let first = keep(&fx, "0001", "inbox/a.jpg").unwrap();
+    let path = first["path"].as_str().unwrap();
+    let good = std::fs::read(fx.root().join(path)).unwrap();
+    let log = fx.read(REGISTRY);
+    // cut off, and as long as before
+    let mut changed = good.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    for bad in [&good[..good.len() / 2], &changed] {
+        put(&fx, path, bad);
+        let e = keep(&fx, "0001", "inbox/a.jpg").unwrap_err();
+        assert!(e.contains("NOT kept") && e.contains("must not be deleted") && !e.contains("kept already"), "{e}");
+        let v = keep::keep(&fx.ws, "photo", &[picture("0001", "inbox/a.jpg", &Map::new())], true, &o(&hr()), LONG).unwrap();
+        assert!(v["kept"] == 0 && v["pictures"][0]["ok"] == false && v["pictures"][0]["already"].is_null(), "{v}");
+        assert!(std::fs::read(fx.root().join(path)).unwrap() == bad && fx.read(REGISTRY) == log);
+    }
+    put(&fx, path, &good);
+    assert_eq!(keep(&fx, "0001", "inbox/a.jpg").unwrap()["already"]["id"], first["id"]);
+    // one that was taken out
+    write::resource_delete(&fx.ws, first["id"].as_str().unwrap(), "blurred", false, &Opts { tool: "resource_delete", ..o(&hr()) }).unwrap();
+    put(&fx, path, &changed);
+    let v = keep(&fx, "0001", "inbox/a.jpg").unwrap();
+    assert!(v["removed_before"]["reason"] == "blurred" && v["note"].as_str().unwrap().contains("must not be deleted"), "{v}");
+}
+
 /// Two people in one picture, where the place says nothing of the owner, in one call.
 #[test]
 fn two_people_in_one_picture() {

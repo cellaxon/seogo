@@ -180,31 +180,70 @@ fn is_gone(ws: &Workspace, n: &Node) -> bool {
     n.get_str("status") == "active" && std::fs::symlink_metadata(ws.root.join(n.get_str("path"))).is_err()
 }
 
+/// What is at the place of a registered file.
+enum There {
+    /// That file. (Also when the registry does not say which one it is.)
+    It,
+    Nothing,
+    /// Another file, or one that cannot be read: why.
+    Other(String),
+}
+
+/// Reads the file, unless it was read since it was last changed.
+fn there(ws: &Workspace, n: &Node) -> There {
+    let (abs, hash) = (ws.root.join(n.get_str("path")), n.get_str("sha256"));
+    if std::fs::symlink_metadata(&abs).is_err() {
+        return There::Nothing;
+    }
+    match resources::read_before(&abs).map_or_else(|| resources::read(&abs, u64::MAX), Ok) {
+        Ok((now, ..)) if hash.is_empty() || now == hash => There::It,
+        Ok(_) => There::Other("the file that is there now is another one: somebody changed it, or it is damaged".into()),
+        Err(e) => There::Other(format!("the file that is there cannot be read ({e})")),
+    }
+}
+
+/// The way that puts the picture of this call in the place of the one that is registered.
+fn instead(n: &Node) -> String {
+    format!("resource_update with id = \"{}\" and replace_with keeps this one in its place", n.id)
+}
+
 /// Its file is not here, and what was made now is not the same file: nothing here may
 /// sound as if the picture were safe.
 fn say_gone(n: &Node) -> String {
     format!(
-        "NOT kept: this picture is registered already as {} ({}), but that file is NOT on this PC, and the copy made of it now is not the same file, so nothing was written. Tell the user, and that the original must not be deleted. The file is on the PC that kept it: get it from there (`seogo mirror`, or copy it to that path). When it is nowhere any more, resource_update with id = \"{}\" and replace_with puts this one in its place",
+        "NOT kept: this picture is registered already as {} ({}), but that file is NOT on this PC, and the copy made of it now is not the same file, so nothing was written. Tell the user, and that the original must not be deleted. The file is on the PC that kept it: get it from there (`seogo mirror`, or copy it to that path). When it is nowhere any more, {}",
         n.id,
         n.get_str("path"),
-        n.id
+        instead(n)
     )
 }
 
-fn say_known(ws: &Workspace, n: &Node) -> Value {
+/// `Err`: what is there is not the file that was kept once.
+fn say_known(ws: &Workspace, n: &Node) -> Result<Value, String> {
     let path = n.get_str("path");
-    let abs = ws.root.join(&path);
+    let (abs, there) = (ws.root.join(&path), there(ws, n));
     let mut one = json!({"id": n.id, "path": path, "absolute_path": util::slash_path(&abs), "exists": abs.is_file()});
     if n.get_str("status") == "active" {
-        return json!({"already": one, "note": "this file is kept already; nothing was written, and its description is the one from before"});
+        if let There::Other(why) = there {
+            return Err(format!(
+                "NOT kept: this picture is registered already as {} ({path}), but {why}. Nothing was written. Tell the user, and that the original must not be deleted. When the file there is to stay as it is, keep the original too; when it is damaged, get the right one from another PC or a backup, or {}",
+                n.id,
+                instead(n)
+            ));
+        }
+        return Ok(json!({"already": one, "note": "this file is kept already; nothing was written, and its description is the one from before"}));
     }
     one["reason"] = json!(n.get_str("reason"));
-    let gone = if abs.is_file() { "" } else { ". Its file is NOT on this PC, so the original must not be deleted" };
+    let gone = match there {
+        There::It => String::new(),
+        There::Nothing => ". Its file is NOT on this PC, so the original must not be deleted".into(),
+        There::Other(why) => format!(". But {why}, so the original must not be deleted"),
+    };
     let note = format!(
         "this file was kept before and then taken out; nothing was written. Tell the user the reason. resource_update with id = \"{}\" and status = \"active\" brings it back{gone}",
         n.id
     );
-    json!({"removed_before": one, "note": note})
+    Ok(json!({"removed_before": one, "note": note}))
 }
 
 /// Remove what a stopped seogo left in its folder.
@@ -269,7 +308,7 @@ impl Work<'_> {
         }
         let (from, was, _) = resources::read(&source, rc.max_bytes)?;
         if let Some(n) = known(s, rc, kind, &who, &[&from]).filter(|n| !is_gone(ws, n)) {
-            return Ok(Outcome::Known(say_known(ws, n)));
+            return Ok(Outcome::Known(say_known(ws, n)?));
         }
         // before the work: whether there is a place for it at all
         self.may_go(owner, &name, "webp")?;
@@ -279,7 +318,7 @@ impl Work<'_> {
             return Err(resources::CHANGED.into());
         }
         if let Some(n) = known(s, rc, kind, &who, &[&made.sha256, &from]) {
-            return Ok(self.again(n, who, file, made));
+            return self.again(n, who, file, made);
         }
         let (to, pattern) = place(kind, owner, &file_name(&self.date, &name, &kind.name, &made))?;
         self.stays_out(&to, &pattern)?;
@@ -287,12 +326,12 @@ impl Work<'_> {
     }
 
     /// What to do with a file that is registered already, now that there is a copy of it.
-    fn again(&self, n: &Node, who: (String, String), file: Incoming, made: Made) -> Outcome {
-        match is_gone(self.ws, n) {
-            false => Outcome::Known(say_known(self.ws, n)),
+    fn again(&self, n: &Node, who: (String, String), file: Incoming, made: Made) -> Result<Outcome, String> {
+        Ok(match is_gone(self.ws, n) {
+            false => Outcome::Known(say_known(self.ws, n)?),
             true if n.get_str("sha256") != made.sha256 => Outcome::Failed(say_gone(n)),
             true => Outcome::Back(n.id.clone(), who, Box::new(Copy { file, made, to: n.get_str("path") })),
-        }
+        })
     }
 
     /// Whether a file with this ending may go where the kind keeps those of the owner.
@@ -317,13 +356,13 @@ impl Work<'_> {
         let who = (owner.ty.clone(), owner.id.clone());
         let known = |hash: &str| known(s, rc, kind, &who, &[hash]);
         if let Some(n) = resources::read_before(source).and_then(|(hash, ..)| known(&hash)).filter(|n| !is_gone(ws, n)) {
-            return Ok(Outcome::Known(say_known(ws, n)));
+            return Ok(Outcome::Known(say_known(ws, n)?));
         }
         let preview = p.preview.filter(|p| !p.is_empty()).map(|p| self.preview(p, owner, name)).transpose().map_err(|e| format!("preview: {e}"))?;
         let (file, sha256, bytes) = parts::copy_in(ws, source, rc.max_bytes)?;
         let made = Made { from: sha256.clone(), sha256, bytes, ext, converted: false, kept_metadata: true };
         if let Some(n) = known(&made.sha256) {
-            return Ok(self.again(n, who, file, made));
+            return self.again(n, who, file, made);
         }
         let media = media::probe(&file.abs).and_then(|m| m.note(&made.sha256));
         let (to, pattern) = place(kind, owner, &file_name(&self.date, name, &kind.name, &made))?;
@@ -385,6 +424,16 @@ pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, m
     accept::op_on_all(ws, || write_down(ws, kind, all, &outcomes, many, git.as_deref(), o))
 }
 
+fn known_already(ws: &Workspace, n: &Node, p: &Picture) -> Value {
+    match say_known(ws, n) {
+        Ok(mut v) => {
+            (v["source"], v["ok"]) = (json!(p.source), json!(true));
+            v
+        }
+        Err(why) => json!({"source": p.source, "ok": false, "error": why}),
+    }
+}
+
 fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome], many: bool, git: Option<&str>, o: &Opts) -> Result<Value, String> {
     let s = ws.snapshot()?;
     let cfg = &s.cfg;
@@ -419,11 +468,7 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
                     Some(_) if txn::protected(&copy.to, &write::protected_paths(ws, cfg)).is_some() => {
                         failed(&format!("{} is inside a protected path", copy.to))
                     }
-                    Some(n) if !is_gone(ws, n) => {
-                        let mut v = say_known(ws, n);
-                        (v["source"], v["ok"]) = (json!(p.source), json!(true));
-                        v
-                    }
+                    Some(n) if !is_gone(ws, n) => known_already(ws, n, p),
                     Some(_) if places.contains_key(&copy.to.to_lowercase()) => failed("the same picture is in this call twice"),
                     Some(n) => match copy.put(ws, &mut plan)? {
                         Err(why) => failed(&why),
@@ -456,9 +501,7 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
                 told.push(failed(&say_gone(n)));
                 continue;
             }
-            let mut v = say_known(ws, n);
-            (v["source"], v["ok"]) = (json!(p.source), json!(true));
-            told.push(v);
+            told.push(known_already(ws, n, p));
             continue;
         }
         if !seen.insert((&r.owner, &made.sha256)) {

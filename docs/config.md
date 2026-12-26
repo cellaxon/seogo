@@ -989,7 +989,7 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 - **Git.** With `local_only = true` nothing is written while git would take the file; the answer has the rule for `.seogo/setup.toml`.
 - **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`).
   When it is registered but its file is not on this PC (a photo that git does not have, kept on another PC, or deleted by mistake), the same copy goes back to its place (`restored`). A copy that turns out different, as another version of seogo makes it,
-  is not written: the answer is an error that says the file is not here and the original must not be deleted. To know it again the registry has
+  is not written: the answer is an error that says the file is not here and the original must not be deleted. So it is when another file lies at its place, because somebody changed it or it is damaged: seogo compares the hash. To know a photo again the registry has
   the hash of the original (`_from`). A copy that another program made earlier is another file, so its original is not known.
 - A picture from outside the workspace has to lie in one of the `import_roots`.
 

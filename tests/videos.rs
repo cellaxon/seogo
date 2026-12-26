@@ -315,6 +315,11 @@ fn a_video_whose_file_is_not_here() {
     assert_eq!(lines(&fx).len(), log);
     let again = register(&fx, args());
     assert!(again["already"]["id"] == v["id"] && again["restored"].is_null(), "{again}");
+    // another file lies there: it stays, and the answer does not call the video kept
+    put(&fx, path, &mp4(8));
+    let e = not(&fx, args());
+    assert!(e.contains("NOT kept") && e.contains("must not be deleted"), "{e}");
+    assert_eq!((std::fs::read(fx.root().join(path)).unwrap(), lines(&fx).len()), (mp4(8), log));
 }
 
 /// A big copy cannot be purged: said at once, with the way that is left.
