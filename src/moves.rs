@@ -26,6 +26,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 const DIR: &str = ".seogo/moves";
 /// Largest file and most files that are read.
@@ -82,7 +84,7 @@ pub(crate) struct Record {
 
 impl Record {
     pub fn new(root: &Path, nodes: Vec<String>, rooms: Vec<String>, words: Vec<Word>, folders: Vec<Folder>) -> Record {
-        let after = all(root).into_iter().rfind(|r| r.nodes.iter().any(|n| nodes.contains(n))).map(|r| r.id);
+        let after = all(root).iter().rfind(|r| r.nodes.iter().any(|n| nodes.contains(n))).map(|r| r.id.clone());
         Record { v: 1, id: util::ulid(), at: util::now_rfc3339(), after, nodes, rooms, words, folders }
     }
 
@@ -133,6 +135,32 @@ fn folder(root: &Path) -> Option<PathBuf> {
     Some(d)
 }
 
+/// A record as it was read once, by the size and time of its file. None: it is no good one.
+struct Seen {
+    len: u64,
+    at: SystemTime,
+    record: Option<Arc<Record>>,
+}
+
+/// How old a file has to be for its time to tell the next change of it.
+const SURE: Duration = Duration::from_secs(3);
+
+/// The records of the workspace that was asked for last. Every load asks for them, and a large
+/// one takes a while to read.
+static READ: Mutex<Option<(PathBuf, HashMap<String, Seen>)>> = Mutex::new(None);
+
+/// [`read`], or what it said before of the same file.
+fn seen(file: &Path, id: &str, before: &mut HashMap<String, Seen>) -> Option<Seen> {
+    let m = file.symlink_metadata().ok()?;
+    let (len, at) = (m.len(), m.modified().ok()?);
+    if let Some(s) = before.remove(id).filter(|s| m.is_file() && s.len == len && s.at == at)
+        && SystemTime::now().duration_since(at).is_ok_and(|age| age > SURE)
+    {
+        return Some(s);
+    }
+    Some(Seen { len, at, record: read(file, id).map(Arc::new) })
+}
+
 fn read(file: &Path, id: &str) -> Option<Record> {
     file.symlink_metadata().ok().filter(|m| m.is_file() && m.len() <= MAX_FILE)?;
     let mut r: Record = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
@@ -146,12 +174,19 @@ fn read(file: &Path, id: &str) -> Option<Record> {
 }
 
 /// Every record, in the order in which they were made.
-pub(crate) fn all(root: &Path) -> Vec<Record> {
+pub(crate) fn all(root: &Path) -> Vec<Arc<Record>> {
     let entries = folder(root).and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
     let ids = entries.filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".json").filter(|i| is_id(i))?.to_string(), e.path())));
-    let mut left: Vec<Record> = ids.take(MAX_FILES).filter_map(|(id, p)| read(&p, &id)).collect();
+    let mut left: Vec<Arc<Record>> = {
+        let mut last = READ.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut before = last.take().filter(|(of, _)| of == root).map(|(_, seen)| seen).unwrap_or_default();
+        let now: HashMap<String, Seen> = ids.take(MAX_FILES).filter_map(|(id, p)| seen(&p, &id, &mut before).map(|s| (id, s))).collect();
+        let good = now.values().filter_map(|s| s.record.clone()).collect();
+        *last = Some((root.to_path_buf(), now));
+        good
+    };
     left.sort_by(|a, b| (&a.at, &a.id).cmp(&(&b.at, &b.id)));
-    let mut out: Vec<Record> = Vec::new();
+    let mut out = Vec::new();
     while !left.is_empty() {
         // the first whose one before is done, or not here
         let waits = |r: &Record| r.after.as_ref().is_some_and(|a| *a != r.id && left.iter().any(|x| x.id == *a));
@@ -234,7 +269,7 @@ fn stamp(root: &Path, rel: &str) -> Option<String> {
     Some(format!("{} {}", m.len(), at.as_nanos()))
 }
 
-fn note_stays(root: &Path, all: &[Record], stays: &HashMap<usize, Stays>) -> Result<(), String> {
+fn note_stays(root: &Path, all: &[Arc<Record>], stays: &HashMap<usize, Stays>) -> Result<(), String> {
     let old = done(root);
     let mut d = old.clone();
     for (i, r) in all.iter().enumerate() {
@@ -422,7 +457,7 @@ impl Line<'_> {
     }
 
     /// What happens on that way to the names in a folder.
-    fn changes(&self, all: &[Record], others: &[String], at: &str) -> Vec<Names> {
+    fn changes(&self, all: &[Arc<Record>], others: &[String], at: &str) -> Vec<Names> {
         let mut out = Vec::new();
         // names that changed while the folder kept its own
         let stay = |place: &str, after: Option<usize>, before: usize, out: &mut Vec<Names>| {
@@ -481,21 +516,27 @@ pub(crate) fn by_rule(root: &Path, cfg: &Config, words: &[Word]) -> impl Fn(usiz
 
 /// The folders of everybody, by what belongs together. `ledger` is asked only where two
 /// PCs went two ways.
-fn lines<'a>(all: &'a [Record], ledger: &dyn Fn() -> HashMap<String, (String, String)>) -> Vec<Line<'a>> {
-    let mut out: Vec<Line> = Vec::new();
+fn lines<'a>(all: &'a [Arc<Record>], ledger: &dyn Fn() -> HashMap<String, (String, String)>) -> Vec<Line<'a>> {
+    // (a line that got another folder goes to the end)
+    let mut out: Vec<Option<Line>> = Vec::new();
+    let mut of: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, r) in all.iter().enumerate() {
         for f in &r.folders {
             let Some(node) = r.nodes.get(f.who) else { continue };
             let mut line = Line { node, steps: Vec::new(), now: String::new() };
-            let (same, rest): (Vec<Line>, Vec<Line>) = out.into_iter().partition(|l| l.node == node && (l.has(&f.from) || l.has(&f.to)));
-            out = rest;
-            line.steps = same.into_iter().flat_map(|l| l.steps).collect();
+            let places = of.entry(node).or_default();
+            let (same, rest) = places.iter().partition(|p| out[**p].as_ref().is_some_and(|l| l.has(&f.from) || l.has(&f.to)));
+            *places = rest;
+            let same: Vec<usize> = same;
+            line.steps = same.into_iter().filter_map(|p| out[p].take()).flat_map(|l| l.steps).collect();
             line.steps.sort_by_key(|(i, _)| *i);
             line.steps.push((i, f));
             line.now = f.to.clone();
-            out.push(line);
+            places.push(out.len());
+            out.push(Some(line));
         }
     }
+    let mut out: Vec<Line> = out.into_iter().flatten().collect();
     if out.iter().any(Line::forked) {
         let ledger = ledger();
         for line in out.iter_mut().filter(|l| l.forked()) {
@@ -521,7 +562,7 @@ pub(crate) fn had_by_another(root: &Path, node: &str, folder: &str) -> Option<(S
         let f = r.folders.iter().find(|f| f.from != f.to && (same(&f.from) || same(&f.to)) && r.nodes[f.who] != node)?;
         Some((r.nodes[f.who].clone(), r.at.clone()))
     };
-    all(root).iter().rev().find_map(of)
+    all(root).iter().rev().find_map(|r| of(r))
 }
 
 /// Whether every PC did a record of this time long ago, or there is no other PC.
@@ -588,7 +629,7 @@ impl Settled {
 }
 
 /// The records that this PC did so long ago that nothing is looked for any more.
-fn long_ago(root: &Path, all: &[Record]) -> HashSet<usize> {
+fn long_ago(root: &Path, all: &[Arc<Record>]) -> HashSet<usize> {
     let done = done(root);
     let since = util::now_secs() - DAYS * 86_400;
     let at = |v: &Value| v.get("at").unwrap_or(v).as_str().map(String::from);
@@ -911,4 +952,35 @@ pub fn tidy(ws: &crate::store::Workspace, wait: std::time::Duration) -> Option<S
         Ok(said(ws, &s))
     };
     after().unwrap_or_else(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_record_is_read_once_until_its_file_changes() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let id = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let write = |root: &Path, node: &str, age: u64| {
+            let r = Record { v: 1, id: id.into(), at: "2026-01-01T00:00:00Z".into(), nodes: vec![node.into()], ..Record::default() };
+            std::fs::create_dir_all(root.join(DIR)).unwrap();
+            let file = root.join(DIR).join(format!("{id}.json"));
+            std::fs::write(&file, r.text().unwrap()).unwrap();
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+        };
+        let nodes = |root: &Path| all(root).iter().flat_map(|r| r.nodes.clone()).collect::<Vec<_>>();
+        write(a.path(), "cast:0001", 100);
+        write(b.path(), "cast:0002", 100);
+        // (other tests of this process may ask for another workspace in between)
+        assert!((0..50).any(|_| Arc::ptr_eq(&all(a.path())[0], &all(a.path())[0])));
+        assert_eq!(nodes(b.path()), ["cast:0002"]);
+        write(a.path(), "cast:0003", 50);
+        assert_eq!(nodes(a.path()), ["cast:0003"]);
+        // a file of just now may change again without another time
+        write(a.path(), "cast:0004", 0);
+        assert!(!Arc::ptr_eq(&all(a.path())[0], &all(a.path())[0]));
+        std::fs::remove_dir_all(a.path().join(DIR)).unwrap();
+        assert!(all(a.path()).is_empty());
+    }
 }

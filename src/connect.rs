@@ -1929,11 +1929,11 @@ fn is_late(m: &crate::moves::Record) -> bool {
 
 /// The change with this number and the others about the same ones that nobody was told of: a chat
 /// hears once of all of them. The last is the one that counts.
-fn together<'m>(root: &Path, all: &'m [crate::moves::Record], c: &Connection, id: &str) -> Vec<&'m crate::moves::Record> {
+fn together<'m>(root: &Path, all: &'m [std::sync::Arc<crate::moves::Record>], c: &Connection, id: &str) -> Vec<&'m crate::moves::Record> {
     let of = |m: &crate::moves::Record, n: &crate::moves::Record| m.nodes.iter().any(|x| n.nodes.contains(x));
     let Some(last) = all.iter().find(|m| m.id == id).and_then(|one| all.iter().rfind(|m| of(m, one))) else { return Vec::new() };
     let open = |m: &crate::moves::Record| (m.id == id || !is_late(m)) && told(root, c, &m.id).is_none_or(|l| !l.is_empty());
-    all.iter().filter(|m| m.id == last.id || of(m, last) && open(m)).collect()
+    all.iter().map(|m| &**m).filter(|m| m.id == last.id || of(m, last) && open(m)).collect()
 }
 
 /// What the open chats are told about changes of a name ([`together`]). It says nothing about the
