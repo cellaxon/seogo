@@ -122,6 +122,12 @@ fn stdio_lists_tools_and_answers_reads() {
     assert!(v["related"].as_array().unwrap().iter().all(|r| r["direction"] == "in"));
     let v = s.call("node_related", json!({"id": "01", "relation": "in_room"})).unwrap();
     assert_eq!(v["count"], 0, "outgoing only: {v}");
+    assert!(v["hint"].as_str().unwrap().contains("relation=\"<-in_room\""), "{v}");
+    let v = s.call("node_related", json!({"id": "0001", "relation": "<-in_room"})).unwrap();
+    assert!(v["count"] == 0 && v["hint"].as_str().unwrap().contains("relation=\"in_room\""), "{v}");
+    let v = s.call("node_related", json!({"id": "01", "relation": "members"})).unwrap();
+    assert!(v["count"] == 0 && v["hint"].as_str().unwrap().contains("known: ") && v["hint"].as_str().unwrap().contains("in_room"), "{v}");
+    assert!(s.call("node_related", json!({"id": "01", "type": "room", "relation": "<-in_room"})).unwrap()["hint"].is_null());
     let t = std::time::Instant::now();
     s.call("node_related", json!({"id": "01", "depth": 1_000_000})).unwrap();
     assert!(t.elapsed() < Duration::from_secs(2));

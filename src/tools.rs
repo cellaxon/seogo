@@ -348,7 +348,28 @@ pub fn related_of_type(
         }
         frontier = next;
     }
-    Ok(json!({"from": {"type": g.nodes[start].ty, "id": g.nodes[start].id, "label": g.nodes[start].label}, "count": out.len(), "related": out}))
+    let hint = match rel {
+        Some(rel) if out.is_empty() => why_none(&s, start, rel, dir == Some(true)),
+        _ => None,
+    };
+    let mut v = json!({"from": {"type": g.nodes[start].ty, "id": g.nodes[start].id, "label": g.nodes[start].label}, "count": out.len(), "related": out});
+    if let Some(h) = hint {
+        v["hint"] = json!(h);
+    }
+    Ok(v)
+}
+
+/// Why a node has nothing of this relation, when the question itself is the reason.
+fn why_none(s: &Snapshot, node: usize, rel: &str, outgoing: bool) -> Option<String> {
+    let g = &s.graph;
+    let has = |list: &[usize]| list.iter().filter(|e| g.edges[**e].rel == rel).count();
+    let (n, call) = if outgoing { (has(&g.inc[node]), format!("<-{rel}")) } else { (has(&g.out[node]), rel.to_string()) };
+    if n > 0 {
+        return Some(format!("this relation goes the other way here, to {n} node(s): call it with relation={call:?}"));
+    }
+    let known: std::collections::BTreeSet<&str> = s.cfg.relations.iter().map(|r| r.name()).chain(g.edges.iter().map(|e| e.rel.as_str())).collect();
+    let names = known.iter().copied().collect::<Vec<_>>().join(", ");
+    (!known.contains(rel)).then(|| format!("there is no relation {rel:?} here (known: {names}; \"<-\" before a name asks the other way)"))
 }
 
 pub fn bundle(ws: &Workspace, name: &str, target: &str, people: &[String], include: &[String]) -> Result<String, String> {
