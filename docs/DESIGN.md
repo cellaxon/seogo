@@ -676,7 +676,7 @@ are not mentioned.
 `node_rename` ([config.md](config.md#changing-a-name)) changes all texts and moves in one transaction. Git does not have every photo, so other PCs move theirs themselves:
 
 - `.seogo/moves/` has one file for each change, in git: who it is about, the words, and for each folder its old and its new path with the paths of the registered files in it, and of every other file that did not go
-  by the rule (the names of photos that nobody registered are otherwise not written into git). The receiving PC takes the list first and the rule, which is the same code, for files that are not in it.
+  by the rule (the names of photos that nobody registered, or of all when git does not have the registry, are otherwise not written into git; `names_in_git` tells a person of those that are). The receiving PC takes the list first and the rule, which is the same code, for files that are not in it.
 - A record is text from others. Its folder is moved when it lies where it lay and both names are of that node: its id, or a name, folder or slug that the event log gave it (not what the record says). Each file is
   checked against the memories, `[write] protected`, the registry and the audit log, on its way out and in. The answer names the folders, and once what was refused.
 - Every folder that somebody had by any of these records is an old one, and the ledger says which is theirs now. So two PCs that gave one person two names end in the same place once a person settled the ledger.

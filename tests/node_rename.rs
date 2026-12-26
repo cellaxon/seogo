@@ -704,6 +704,35 @@ fn a_photo_has_the_same_name_on_every_pc() {
     check(&[(&in_people, "summer", "0002")], &only_name, &["0002-yun-haram/\u{C724}\u{AC00}\u{C628} \u{C5EC}\u{B984}.webp"]);
 }
 
+/// Where git does not have the registry it does not have the names of the photos either.
+#[test]
+fn names_that_git_does_not_have_stay_out_of_the_record() {
+    let extra = [("assets/people/0002-yun-haram/haram2.webp", "two", "0002")];
+    let w = pair(&extra, &[]);
+    w.a.write(".gitignore", &(w.a.read(".gitignore") + "/resources.jsonl\n"));
+    git(w.a.root(), &["rm", "-q", "--cached", "resources.jsonl"]);
+    git(w.a.root(), &["commit", "-qam", "the registry stays here"]);
+    let record = || {
+        let one = std::fs::read_dir(w.a.root().join(".seogo/moves")).unwrap().next().unwrap().unwrap().path();
+        std::fs::read_to_string(one).unwrap()
+    };
+    // one that nobody registered, and that only a person can tell
+    w.a.write("assets/people/0002-yun-haram/haram3.webp", "three");
+    let v = go(&w.a.ws, &yun(), None).unwrap();
+    assert!(v["names_in_git"].is_null(), "{v:#}");
+    let n = v["choose"]["shown"].as_array().unwrap().iter().find(|x| x["file"].as_str().is_some_and(|f| f.contains("haram3"))).unwrap()["n"].clone();
+    let r = Req { choose: Some(json!([n])), ..yun() };
+    let v = go(&w.a.ws, &r, None).unwrap();
+    assert!(v["names_in_git"]["count"] == 1 && v["names_in_git"]["files"][0] == "assets/people/0002-yun-haram/haram3.webp", "{v:#}");
+    let v = done(&w.a.ws, &r);
+    assert_eq!(v["names_in_git"]["count"], 1, "{v:#}");
+    let text = record();
+    assert!(text.contains("haram3.webp") && text.contains("gaon3.webp"), "{text}");
+    for name in ["studio", "representative", "haram-2", "haram2"] {
+        assert!(!text.contains(name), "{name}: {text}");
+    }
+}
+
 const FACES: [(&str, &str, &str); 2] = [("assets/faces/yun-haram/1.webp", "of 0002", "0002"), ("assets/faces/no-bada/1.webp", "of 0004", "0004")];
 
 /// A folder without a number that two people would have one after the other: another PC
