@@ -11,7 +11,7 @@ mod common;
 
 use seogo::agents::{self, Doc, Status};
 use seogo::server::Seogo;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn repo() -> PathBuf {
@@ -380,7 +380,12 @@ fn doctor_reports_old_names_versions_and_values() {
     let d = seogo::setup::doctor(&fx.ws);
     let text = d["items"].to_string();
     assert!(text.contains("template sections behind this seogo: outage"), "{d}");
-    assert!(text.contains("values to fill in: <APPROVER>"), "{d}");
+    // a blank is no work for `seogo setup`: which file, which line
+    let blanks = d["items"].as_array().unwrap().iter().find(|i| i["code"] == "agents_values").unwrap_or_else(|| panic!("{d}"));
+    let line = fx.read("AGENTS.md").lines().position(|l| l.contains("<APPROVER>")).unwrap() + 1;
+    assert!(blanks["check"] == "AGENTS.md" && blanks["detail"].as_str().unwrap().contains(&format!("values to fill in: <APPROVER> (line {line})")), "{d}");
+    let said = seogo::mend::text(&json!({"items": [blanks]}), &json!({}), Some("en"));
+    assert!(said.contains("AGENTS.md") && said.contains("blanks") && !said.contains("setup --apply"), "{said}");
     // with [agents], a missing file is a warning
     std::fs::remove_file(fx.root().join("AGENTS.md")).unwrap();
     fx.write(".seogo/setup.toml", "schema_version = 1\n[agents]\n");

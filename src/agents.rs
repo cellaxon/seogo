@@ -654,7 +654,9 @@ pub fn doctor_items(root: &Path, file: &str, managed: bool, tools: &[String]) ->
     }
     let ph = placeholders(&doc);
     if !ph.is_empty() {
-        items.push(item("warn", format!("values to fill in: {}", ph.join(", "))));
+        let at = |p: &String| text.lines().position(|l| l.contains(p.as_str())).map(|n| format!("{p} (line {})", n + 1)).unwrap_or_else(|| p.clone());
+        let detail = format!("values to fill in: {}", ph.iter().map(at).collect::<Vec<_>>().join(", "));
+        items.push(json!({"check": file, "code": "agents_values", "status": "warn", "detail": detail}));
     }
     items
 }
