@@ -1536,8 +1536,8 @@ With one connection the other options work without `--connect`.
 
 | command | meaning |
 |---|---|
-| `seogo setup --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other PCs pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup`; alone it does only this. |
-| `seogo setup --receive off` | It does not (the default). |
+| `seogo setup --apply --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other PCs pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup --apply`; without `--apply` it only shows it. Alone it does only this. |
+| `seogo setup --apply --receive off` | It does not (the default). |
 | `seogo sync --receive` | Once, now, by the same rules. |
 
 The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of the config folder, so a `git pull` cannot turn it on.

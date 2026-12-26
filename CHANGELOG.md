@@ -105,7 +105,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   - Orca without a bot is no longer passed over: seogo says how to make one and looks again.
   - The proposed port is the next free one when 47821 is used on this PC.
   - The installers: seogo works in the same window at once (Windows), or after one line to paste (macOS, Linux).
-- **What your other PCs push comes by itself.** `seogo setup --receive 30`: every 30 minutes the server of the folder looks at the remote and puts what is new into the
+- **What your other PCs push comes by itself.** `seogo setup --apply --receive 30`: every 30 minutes the server of the folder looks at the remote and puts what is new into the
   folder, also rules and settings, without a question. Off by default, and it never pushes. Commits and changes of a person are not touched: then nothing comes, and `seogo doctor` and the summary say why.
   `seogo sync --receive` does it once. [config.md](docs/config.md#receiving-from-other-pcs).
 - `.seogo/local/` has a `.gitignore` of its own, so git leaves it out also where the rule of the workspace is missing.

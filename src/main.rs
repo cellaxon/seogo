@@ -250,7 +250,7 @@ enum Cmd {
         #[arg(long, requires = "push", conflicts_with_all = ["yes", "dry_run"], value_name = "CODE")]
         plan: Option<String>,
         /// Only fetch, and only what needs no decision of a person: nothing is pushed. This is what a server does by
-        /// itself after `seogo setup --receive 30`.
+        /// itself after `seogo setup --apply --receive 30`.
         #[arg(long, conflicts_with_all = ["push", "dry_run"])]
         receive: bool,
     },
