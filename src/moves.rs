@@ -908,8 +908,20 @@ fn follow(ws: &crate::store::Workspace) -> Result<Option<String>, String> {
     // then the hash of the line. A folder [`ASIDE`] may be from another time, so it is only asked
     // where the line has no hash
     let aside: Vec<PathBuf> = std::fs::read_dir(txn::local_dir(root).join(ASIDE)).into_iter().flatten().flatten().map(|d| d.path()).collect();
+    let hash = |p: &Path| txn::sha256_file(p, u64::MAX).ok().map(|(h, _)| h);
+    // Another file can have the same size and time by chance: when the one that was moved still
+    // lies where it was put aside, what is in both decides
+    let moved = |path: &str, new: &str| {
+        was.get(path).is_some_and(|w| {
+            stamp(root, new).as_ref() == Some(w)
+                && aside.iter().find(|d| stamp(d, path).as_ref() == Some(w)).is_none_or(|d| {
+                    let of = hash(&d.join(path));
+                    of.is_some() && of == hash(&root.join(new))
+                })
+        })
+    };
     let is_it = |hashes: &[String], path: &str, new: &str| match hashes {
-        _ if was.get(path).is_some_and(|w| stamp(root, new).as_ref() == Some(w)) => true,
+        _ if moved(path, new) => true,
         [] => !aside.iter().any(|d| d.join(path).exists()),
         some => txn::safe_path(root, new).and_then(|p| txn::sha256_file(&p, u64::MAX)).is_ok_and(|(h, _)| some.contains(&h)),
     };

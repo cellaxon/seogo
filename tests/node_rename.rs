@@ -1244,3 +1244,38 @@ fn a_photo_that_is_open() {
     drop(held);
     assert_eq!(go(&fx.ws, &yun(), Some(&code)).unwrap()["ok"], true);
 }
+
+/// A picture of the same size and time is in the new place, with and without a hash in the
+/// registry: whether it is taken for the one that was moved.
+fn same_size_and_time_in_the_new_place(same: bool) {
+    for hashes in [true, false] {
+        let w = two_registries(&[]);
+        if hashes {
+            with_hashes(&w);
+        }
+        let (old, place) = (w.b.join(PHOTOS[1]), w.b.join(NEW_PHOTOS[1]));
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        let was = std::fs::read(&old).unwrap();
+        std::fs::write(&place, if same { was.clone() } else { vec![b'x'; was.len()] }).unwrap();
+        let at = std::fs::metadata(&old).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&place).unwrap().set_modified(at).unwrap();
+        done(&w.a.ws, &yun());
+        sync(w.a.root());
+        let v = sync(&w.b).to_string();
+        let now = registered(&w.b);
+        let path = if same { NEW_PHOTOS[1] } else { PHOTOS[1] };
+        assert!(v.contains("r-1 (") != same && now.contains_key(&format!("r-1 of 0002: {path}")), "{hashes} {same}: {v} {now:#?}");
+    }
+}
+
+/// It is not the one that was moved, as that is still where it was put aside.
+#[test]
+fn another_picture_with_the_same_size_and_time_is_not_followed() {
+    same_size_and_time_in_the_new_place(false);
+}
+
+/// Another program had copied the picture there already.
+#[test]
+fn a_copy_of_the_picture_in_the_new_place_is_followed() {
+    same_size_and_time_in_the_new_place(true);
+}
