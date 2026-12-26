@@ -811,6 +811,57 @@ fn a_registry_that_cannot_follow_does_not_hide_what_was_moved() {
     assert_eq!(registered(&w.b), registered(w.a.root()));
 }
 
+/// The registry of the other PC with the hashes of its files.
+fn with_hashes(w: &Two) {
+    let with = |l: &str| {
+        let mut l: Value = serde_json::from_str(l).unwrap();
+        if let Ok(t) = std::fs::read(w.b.join(l["path"].as_str().unwrap_or("-"))) {
+            l["sha256"] = json!(seogo::txn::sha256(&t));
+        }
+        format!("{l}\n")
+    };
+    let list = std::fs::read_to_string(w.b.join("resources.jsonl")).unwrap();
+    std::fs::write(w.b.join("resources.jsonl"), list.lines().map(with).collect::<String>()).unwrap();
+}
+
+/// A photo that somebody changed in its place has another hash than its line. It is the one
+/// that was moved all the same, also for whoever was stopped after that; what was in the new
+/// place before is not.
+#[test]
+fn a_photo_that_was_changed_in_its_place_is_followed() {
+    let w = two_registries(&[]);
+    with_hashes(&w);
+    for n in [0, 1] {
+        std::fs::write(w.b.join(PHOTOS[n]), format!("brighter {n}")).unwrap();
+    }
+    let place = w.b.join(NEW_PHOTOS[1]);
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+    std::fs::write(&place, "another picture").unwrap();
+    done(&w.a.ws, &yun());
+    sync(w.a.root());
+    git(&w.b, &["pull", "-q"]);
+    // stopped when all of it is moved
+    let ws = open(&w.b);
+    let config = w.b.join("seogo.toml");
+    let (before, c) = (std::fs::read_to_string(&config).unwrap(), config.clone());
+    seogo::txn::fault::on("moves_folder", move || std::fs::write(&c, "this is [ no config").unwrap());
+    assert!(seogo::moves::tidy(&ws, std::time::Duration::from_secs(5)).unwrap().contains("seogo.toml"));
+    std::fs::write(&config, before).unwrap();
+    let said = seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO).unwrap();
+    assert!(said.contains(&format!("r-1 ({})", PHOTOS[1])) && !said.contains("r-0"), "{said}");
+    assert!(said.contains("resource_register") && said.contains("resource_delete"), "{said}");
+    let now = registered(&w.b);
+    assert_eq!(now[&format!("r-0 of 0002: {}", NEW_PHOTOS[0])], "brighter 0", "{now:#?}");
+    assert_eq!(now[&format!("r-1 of 0002: {}", PHOTOS[1])], "not there", "{now:#?}");
+    // the one that was put aside is known when it comes to its place
+    let aside = std::fs::read_dir(w.b.join(".seogo/local/moved-aside")).unwrap().map(|d| d.unwrap().path().join(PHOTOS[1])).find(|p| p.exists()).unwrap();
+    std::fs::rename(aside, &place).unwrap();
+    let v = sync(&w.b).to_string();
+    let now = registered(&w.b);
+    assert!(!v.contains("r-1 (") && now[&format!("r-1 of 0002: {}", NEW_PHOTOS[1])] == "brighter 1", "{v} {now:#?}");
+    assert!(!w.b.join(".seogo/local/moves-registry").exists());
+}
+
 /// Another picture is in the new place: the line does not become its line. The hash of the line
 /// says which file it is; without one, what was put aside does.
 #[test]
@@ -826,15 +877,7 @@ fn a_registry_with_hashes_knows_its_photo_by_them() {
 fn another_picture(hashed: bool) {
     let w = two_registries(&[]);
     if hashed {
-        let with = |l: &str| {
-            let mut l: Value = serde_json::from_str(l).unwrap();
-            if let Ok(t) = std::fs::read(w.b.join(l["path"].as_str().unwrap_or("-"))) {
-                l["sha256"] = json!(seogo::txn::sha256(&t));
-            }
-            format!("{l}\n")
-        };
-        let list = std::fs::read_to_string(w.b.join("resources.jsonl")).unwrap();
-        std::fs::write(w.b.join("resources.jsonl"), list.lines().map(with).collect::<String>()).unwrap();
+        with_hashes(&w);
         // put aside another time: that says nothing about now
         let old = w.b.join(".seogo/local/moved-aside/before").join(PHOTOS[0]);
         std::fs::create_dir_all(old.parent().unwrap()).unwrap();
@@ -855,9 +898,30 @@ fn another_picture(hashed: bool) {
         assert_eq!(now[&format!("r-0 of 0002: {}", NEW_PHOTOS[0])], "photo 0", "{hashed}: {now:#?}");
     }
     assert_eq!(seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO), None);
+    // once also in a sync that receives something, whatever it is
+    w.a.write("notes.txt", "one\n");
+    git(w.a.root(), &["add", "notes.txt"]);
+    git(w.a.root(), &["commit", "-qm", "a note"]);
+    git(w.a.root(), &["push", "-q"]);
+    let v = sync(&w.b)["warnings"].to_string();
+    assert!(v.matches("the registry still").count() == 1 && w.b.join("notes.txt").exists(), "{hashed}: {v}");
+    // nor when there is something else to say of the old folder
+    let old = w.b.join("assets/people/0002-yun-haram");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("list.txt"), "a list\n").unwrap();
+    git(&w.b, &["add", "assets/people/0002-yun-haram/list.txt"]);
+    git(&w.b, &["commit", "-qm", "a list"]);
+    for _ in 0..2 {
+        let said = seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO).unwrap();
+        assert!(said.contains("git has 1 file(s)") && !said.contains("the registry"), "{hashed}: {said}");
+    }
     // a person puts the right one there
     let aside = std::fs::read_dir(w.b.join(".seogo/local/moved-aside")).unwrap().map(|d| d.unwrap().path().join(PHOTOS[1])).find(|p| p.exists()).unwrap();
-    std::fs::rename(aside, &place).unwrap();
+    match hashed {
+        // (a copy: only the hash says that it is the one)
+        true => std::fs::write(&place, std::fs::read(&aside).unwrap()).unwrap(),
+        false => std::fs::rename(&aside, &place).unwrap(),
+    }
     let v = sync(&w.b).to_string();
     assert!(!v.contains("r-1 (") && registered(&w.b)[&is] == "photo 1", "{hashed}: {v}");
     assert!(!w.b.join(".seogo/local/moves-registry").exists());
@@ -1179,4 +1243,39 @@ fn a_photo_that_is_open() {
     assert_eq!(differs(&before, &tree(fx.root())), Vec::<String>::new());
     drop(held);
     assert_eq!(go(&fx.ws, &yun(), Some(&code)).unwrap()["ok"], true);
+}
+
+/// A picture of the same size and time is in the new place, with and without a hash in the
+/// registry: whether it is taken for the one that was moved.
+fn same_size_and_time_in_the_new_place(same: bool) {
+    for hashes in [true, false] {
+        let w = two_registries(&[]);
+        if hashes {
+            with_hashes(&w);
+        }
+        let (old, place) = (w.b.join(PHOTOS[1]), w.b.join(NEW_PHOTOS[1]));
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        let was = std::fs::read(&old).unwrap();
+        std::fs::write(&place, if same { was.clone() } else { vec![b'x'; was.len()] }).unwrap();
+        let at = std::fs::metadata(&old).unwrap().modified().unwrap();
+        std::fs::File::options().write(true).open(&place).unwrap().set_modified(at).unwrap();
+        done(&w.a.ws, &yun());
+        sync(w.a.root());
+        let v = sync(&w.b).to_string();
+        let now = registered(&w.b);
+        let path = if same { NEW_PHOTOS[1] } else { PHOTOS[1] };
+        assert!(v.contains("r-1 (") != same && now.contains_key(&format!("r-1 of 0002: {path}")), "{hashes} {same}: {v} {now:#?}");
+    }
+}
+
+/// It is not the one that was moved, as that is still where it was put aside.
+#[test]
+fn another_picture_with_the_same_size_and_time_is_not_followed() {
+    same_size_and_time_in_the_new_place(false);
+}
+
+/// Another program had copied the picture there already.
+#[test]
+fn a_copy_of_the_picture_in_the_new_place_is_followed() {
+    same_size_and_time_in_the_new_place(true);
 }

@@ -106,7 +106,7 @@ Added in 0.4.0 (0.3.1 refuses them):
 | `[[resources.catalogs]]` | `seogo.toml` | yes |
 | `where`, `pick`, `text`, `describe`, `history` in `resource_list` | MCP tool arguments | n/a |
 | `single`, `use`, `fields`, `owner_fields` in `[[resources.kinds]]` | `seogo.toml` | yes |
-| `fields`, `catalog`, `checked`, `name`, `pictures`, `media`, `preview` in `resource_register`; `ids`, `fields`, `status`, `add`, `checked`, `expect_sha`, `preview` in `resource_update` | MCP tool arguments | n/a |
+| `fields`, `catalog` in `resource_register`; `ids`, `fields`, `status`, `add`, `checked`, `expect_sha` in `resource_update` | MCP tool arguments | n/a |
 | `not_in_bundles` in a `sections` source | `seogo.toml` | yes |
 | `[persona]` | `seogo.toml` | yes |
 | `layout` in `[[bundles]]`, `people`, `max_basics` and `lead_where` in `[[bundles.cases]]` | `seogo.toml` | yes |
@@ -115,12 +115,21 @@ Added in 0.4.0 (0.3.1 refuses them):
 | `keeper` in `[persona]` and in `[[bundles.cases]]` | `seogo.toml` | yes |
 | `workspace_keeper` | MCP tool | n/a |
 | The group `workspace` in `[[permissions.roles]]`, `workspace_keeper` in `[permissions] confirm` | `seogo.toml` | yes |
-| `node_rename` | MCP tool | n/a |
-| `node_rename` in `[permissions] confirm` | `seogo.toml` | yes (not needed: `node_update` there holds for it too) |
-| `.seogo/moves/<number>.json`, `_former` in a line of an event log | files of the workspace | yes; versions before 0.5.0 do not read them |
 | `for`, `pick` and `have` in `context_bundle` | MCP tool arguments; `--for`, `--pick` and `--have` of `seogo bundle` | n/a |
 | `list` in `[types.sources.write.fields]` | `seogo.toml` | yes |
-| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer until 0.5.0 at least, with a `deprecated` note | n/a |
+| `node_query`, `resource_get` | MCP tools: not listed any more (`node_get` does the same), still answer in 0.5.0, with a `deprecated` note, and go away in a later version | n/a |
+
+Added in 0.5.0. No setting that you need is new: 0.4.0 reads every folder, unless its `seogo.toml` has the first line of this table.
+
+| setting or argument | where | shared |
+|---|---|---|
+| `node_rename` in `[permissions] confirm` | `seogo.toml` | yes; 0.4.0 refuses it (not needed: `node_update` there holds for it too) |
+| `memory = "private"` in the record of an owner | `seogo.toml` | yes; 0.4.0 reads over it, see [going back](#going-back-from-050-to-040) |
+| `.seogo/moves/<number>.json`, `_former` in a line of an event log | files of the workspace | yes; 0.4.0 does not read them |
+| `.seogo/pcs/<number>.toml` | files of the workspace | yes; 0.4.0 does not read them |
+| `node_rename` | MCP tool | n/a |
+| `checked`, `name`, `pictures`, `media`, `preview` in `resource_register`; `preview` in `resource_update`; `purge` in `memory_forget` | MCP tool arguments | n/a |
+| `*.receive.toml`, `*.panel.toml` | beside the local config (per PC, outside the workspace) | no |
 
 **Upgrade the server together with the command.** `seogo call` and `seogo memory add` hand their
 work to the running server. A server of 0.2.1 or earlier does not take it: `seogo call` writes then
@@ -151,7 +160,7 @@ answers `invalid_argument` (unknown field).
 ### Going back from 0.5.0 to 0.4.0
 
 `seogo update --back`, or install 0.4.0 and restart the servers. The formats are the same, in the workspace and in `.seogo/local/`, also with `[accept]`. 0.4.0
-does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.json`, `index-follows.json`, `own-commits.json`, `receive-state.json`, `moves-done.json`, `moves-names.json` and `moves-registry` there, `<config dir>/pc-id`, `<config dir>/workspaces/*.receive.toml` (it does not receive), nor in the state folder `*.start.json` and `programs/`; they can stay.
+does not read `.seogo/pcs/`, `.seogo/local/pc.json`, `.seogo/local/index-behind.json`, `index-follows.json`, `own-commits.json`, `receive-state.json`, `moves-done.json`, `moves-names.json` and `moves-registry` there, `.locks/<db>.damaged.jsonl` beside a memory database, `<config dir>/pc-id`, `<config dir>/workspaces/*.receive.toml` (it does not receive), nor in the state folder `*.start.json` and `programs/`; they can stay.
 
 **While `.seogo/local/receive.json` is there**, a `seogo sync` was ended in the middle of changing the folder. 0.4.0 does not know that file: the files that are new already look like changes of a
 person, and its sync stops. Nothing is lost. Run `seogo check` with 0.5.0 first; it finishes that.

@@ -2,49 +2,46 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
-## Unreleased
+## 0.5.0 (2026-12-27)
 
-**On the upgrade from 0.4.0** (also for `seogo sync` in a daily job; [more](docs/compatibility.md#upgrading-from-040-to-050)):
+seogo upgrades itself with one command, keeps the photos and videos you give it, changes a name everywhere at once, and brings what your other PCs push by itself.
+The formats of the workspace files stay as they are, and no setting has to change.
 
-- **A folder with a sparse checkout (`skip-worktree`) cannot be synced any more** when the remote has something new: check it out completely, or `git pull --rebase` by hand.
-- `seogo sync` also leaves symbolic links, submodules and names that differ only in capitals to `git pull --rebase`, and needs free space on this PC for a copy of all files that git has, plus 500 MB.
+### Changes to make
 
-### Fixed
+**On every upgrade**
 
-- **The HTTP server ends within seconds after it has saved.** An MCP client keeps a stream open for as long as it runs, and a server that was asked to end
-  (`systemctl --user stop`, Ctrl+C) waited for it without a limit. Now it saves what it answered, gives calls that run 3 seconds, and ends.
-- The unit that `seogo service install` prints keeps a `$` in a path, and has the folder settings of the terminal. The launch agent is started again only
-  after a failure.
-- `install.ps1` leaves entries such as `%USERPROFILE%\bin` in the PATH of the user as they are written.
-- `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
-- **A file that somebody takes out of git is no longer deleted by `seogo sync`**, neither on that PC nor on the others, when a `.gitignore` leaves it out or it is registered with `local_only = true`. The
-  answer names such files (`left`). `git pull` still deletes them.
-- **A `seogo sync` that is ended in the middle leaves no half changed folder.** It puts the commits together and checks them in a copy, then renames the files into place; the next write, sync
-  or start of the server does what is left. There is no moment without a `seogo.toml` any more, others can write while it copies and checks, and a file that somebody saves at the last moment stays theirs. Where somebody writes every few seconds it lets
-  them wait the third time, so it ends.
-- **`seogo sync` does not bring back what was taken out of the remote.** Commits of this folder that a push with force removed there stopped nothing: they went on top of the new ones and were pushed again. Now a person decides, and the message has the commands.
-- When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
-  says so, and the next one puts it right.
-- `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
-- A big file is read before the write when it is registered by its path, so it no longer fails after five seconds while others write.
-- An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
-- `node_related` with a relation that goes the other way, or that there is not, said only that there are none. Now `hint` has the call to make, or the names there are.
-- A search in a type that there is not (`node_search`) names the types there are; it answered that nothing was found. `seogo search --type` with such a type ends with an error (exit code 1) too; it ended with 0.
-- A write right after a change of `seogo.toml` read the files with the settings from before it.
-- `seogo setup --connect` without a running server left a bot whose tools were refused. Now it says to start the server first, and opens no chat before the tools are there.
-- A chat that another bot opened, with the name of that bot before the name of the room, was taken for a chat of no room.
-- A full disk is said as that. The hint was to look for another name.
-- `purge` of a copy over 64 MiB is refused at once, with what to do instead. It took three times its size in memory and failed.
-- The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
+- Run the usual line of the installer ([README](README.md#quick-start)): it finds 0.4.0 or 0.3.x, shows a plan, asks, replaces the program and restarts the servers. From 0.5.0 on
+  `seogo update` does the same. Then let the rooms reconnect: new tools and arguments are seen only then. A server that was started by hand is left alone; restart it yourself.
+- An installer that runs without a terminal now installs nothing over an older seogo and ends with an error. In a script use `-ProgramOnly` (Windows) or `--program-only`.
+- `min_seogo` can stay as it is: no new setting needs it. For [private memory](docs/config.md#private-memory) upgrade every PC first.
 
-### Changed
+**When you use one of these**
 
-- `max_bytes` in `[resources]` is only about files that are copied. One that is registered where it lies may have any size. A big copy no longer goes through memory: 200 MB were refused before, whatever the limit.
-- **`seogo commit` stops when the list of registered files is broken or gone** and a kind has `local_only = true`: a photo that is to stay out of git could get in.
-  [config.md](docs/config.md#resources).
-- **A person without a style document no longer stops the room.** With `require_docs = true` only the first of `docs` is needed: without it nobody knows who
-  that is, and the bundle fails as before. Another one that is missing, also one of `docs_on_demand`, is named where that person speaks, and `seogo check`
-  warns. A PC with 0.4.0 or older still refuses such a room.
+- `seogo sync`, also in a daily job, puts commits together in a copy and no longer runs `git rebase` in the folder ([more](docs/compatibility.md#upgrading-from-040-to-050)):
+  - **A folder with a sparse checkout (`skip-worktree`) cannot be synced any more** when the remote has something new: check it out completely, or `git pull --rebase` by hand.
+  - It leaves symbolic links, submodules and names that differ only in capitals to `git pull --rebase`, and needs free space on this PC for a copy of all files that git has, plus 500 MB.
+- `autostart = true` in `.seogo/setup.toml` on Linux or macOS: the next `seogo setup --apply` also makes a service of your user that starts the server at every login. The plan shows it first.
+- Scripts: `seogo setup --open-chat` alone does only that and no longer the rest of the setup; `seogo search --type` with a type that there is not ends with exit code 1; some errors have
+  another code than before (a wrong argument is `invalid_argument`, not `permission_denied`).
+- `node_query` and `resource_get` still answer, with a `deprecated` note. They go away in a later version: use `node_get`.
+
+**What cannot be undone**
+
+- **A changed name (`node_rename`) cannot be undone with 0.4.0.** Undo it with 0.5.0, within the days that `workspace_undo` keeps, before you go back. Upgrade every PC before you change a name.
+- `memory_forget` with `purge = true` deletes a private memory for good.
+- Going back to 0.4.0 is `seogo update --back`. The folders stay as they are; what 0.4.0 does not know then: [compatibility.md](docs/compatibility.md#going-back-from-050-to-040).
+
+### In short
+
+1. **`seogo update`**: a newer version with one command, and `--back` for the one before.
+2. **Photos and videos**: "keep this photo" in one call, with a smaller copy, a name and a description. Videos have a length, a size and a preview.
+3. **Another name** for a person or a room, everywhere at once: fields, folders, photos, texts, memories, and the open chats.
+4. **Private memory** stays on this PC and never goes into git.
+5. **Other PCs**: what they push comes by itself when you turn it on (off by default), and a sync that is ended in the middle leaves no half changed folder.
+6. **Who speaks**: several people answer one message, "call Sora" calls Sora, and a former name still finds the person.
+7. **An easier beginning**: `seogo init` does the whole setup, the server starts at login on Linux too, and `seogo doctor` says in plain words what is wrong and puts it right with `--fix`.
+8. **In Orca**: the people of a room beside its chat, a chat for every room, and a picture for a new bot.
 
 ### Added
 
@@ -119,6 +116,48 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   a name if you gave one), when the version changed and it sends other commits anyway. `seogo doctor` lists the `other PCs` and warns about one that is
   older than `min_seogo`. `seogo setup --pc-name` gives the name. To have none of it, let git ignore `.seogo/pcs/`. [config.md](docs/config.md#other-pcs).
 - `seogo setup` looks whether another program has the port before it registers anything, and names the folder when it is another seogo server.
+
+### Changed
+
+- `max_bytes` in `[resources]` is only about files that are copied. One that is registered where it lies may have any size. A big copy no longer goes through memory: 200 MB were refused before, whatever the limit.
+- **`seogo commit` stops when the list of registered files is broken or gone** and a kind has `local_only = true`: a photo that is to stay out of git could get in.
+  [config.md](docs/config.md#resources).
+- **A person without a style document no longer stops the room.** With `require_docs = true` only the first of `docs` is needed: without it nobody knows who
+  that is, and the bundle fails as before. Another one that is missing, also one of `docs_on_demand`, is named where that person speaks, and `seogo check`
+  warns. A PC with 0.4.0 or older still refuses such a room.
+
+### Fixed
+
+- **The HTTP server ends within seconds after it has saved.** An MCP client keeps a stream open for as long as it runs, and a server that was asked to end
+  (`systemctl --user stop`, Ctrl+C) waited for it without a limit. Now it saves what it answered, gives calls that run 3 seconds, and ends.
+- The unit that `seogo service install` prints keeps a `$` in a path, and has the folder settings of the terminal. The launch agent is started again only
+  after a failure.
+- `install.ps1` leaves entries such as `%USERPROFILE%\bin` in the PATH of the user as they are written.
+- `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
+- **A file that somebody takes out of git is no longer deleted by `seogo sync`**, neither on that PC nor on the others, when a `.gitignore` leaves it out or it is registered with `local_only = true`. The
+  answer names such files (`left`). `git pull` still deletes them.
+- **A `seogo sync` that is ended in the middle leaves no half changed folder.** It puts the commits together and checks them in a copy, then renames the files into place; the next write, sync
+  or start of the server does what is left. There is no moment without a `seogo.toml` any more, others can write while it copies and checks, and a file that somebody saves at the last moment stays theirs. Where somebody writes every few seconds it lets
+  them wait the third time, so it ends.
+- **`seogo sync` does not bring back what was taken out of the remote.** Commits of this folder that a push with force removed there stopped nothing: they went on top of the new ones and were pushed again. Now a person decides, and the message has the commands.
+- When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
+  says so, and the next one puts it right.
+- `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
+- A big file is read before the write when it is registered by its path, so it no longer fails after five seconds while others write.
+- An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
+- `node_related` with a relation that goes the other way, or that there is not, said only that there are none. Now `hint` has the call to make, or the names there are.
+- A search in a type that there is not (`node_search`) names the types there are; it answered that nothing was found. `seogo search --type` with such a type ends with an error (exit code 1) too; it ended with 0.
+- The code of an error goes by how its text begins: a wrong argument was `permission_denied`, and a conflict, a failed check or a search without a result had the code of a word in a file name, a title or a value.
+- A list of private memories deleted for good that was damaged, or open in another program for a moment, counted as empty: `seogo mirror`, an import or the next deletion could forget or bring back what was deleted.
+- `seogo migrate` to another store takes along which private memories were deleted for good; an old copy could bring them back there.
+  With `--merge` one that is alive in the target stays there and is named in `deleted_elsewhere`.
+- After a server with SQLite memory was ended, a line of its pending file that could not be read took the ones behind it along. All others are written now; that line is kept in `.locks/<db>.damaged.jsonl`, and `seogo doctor` says so.
+- A write right after a change of `seogo.toml` read the files with the settings from before it.
+- `seogo setup --connect` without a running server left a bot whose tools were refused. Now it says to start the server first, and opens no chat before the tools are there.
+- A chat that another bot opened, with the name of that bot before the name of the room, was taken for a chat of no room.
+- A full disk is said as that. The hint was to look for another name.
+- `purge` of a copy over 64 MiB is refused at once, with what to do instead. It took three times its size in memory and failed.
+- The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
 
 ## 0.4.0 (2026-12-25)
 

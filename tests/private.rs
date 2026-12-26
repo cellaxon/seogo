@@ -941,3 +941,213 @@ fn a_summary_names_nothing_private() {
     let (_, v, err) = run(&fx, &["check"], "");
     assert!(format!("{v}{err}").contains(OWNER), "{err}");
 }
+
+// ------------------------------------------ a list of deleted entries that cannot be read
+
+/// Where a workspace with Markdown entries notes what was deleted for good.
+const DELETED: &str = "memories/.locks/purged";
+
+/// Make a list unreadable as text and keep what it says.
+fn damage(list: &Path) {
+    let mut b = std::fs::read(list).unwrap();
+    b.extend_from_slice(b"\xff\xfe\n");
+    std::fs::write(list, b).unwrap();
+}
+
+/// The next deletion must not forget the earlier ones: it stops, or keeps them.
+#[test]
+fn a_list_that_cannot_be_read_is_not_written_anew() {
+    let fx = world(Markdown);
+    let (first, second) = (add(&fx, OWNER, "The Zanzibar matter."), add(&fx, OWNER, "Zanzibar again."));
+    forget(&fx, &first);
+    let list = fx.root().join(DELETED);
+    damage(&list);
+    let ask = ok(&fx, "memory_forget", hr(&fx, json!({"id": second, "reason": "asked to", "purge": true})));
+    let args = hr(&fx, json!({"id": second, "reason": "asked to", "purge": true, "confirm": ask["confirm"]}));
+    let (code, v, _) = call(&fx, "memory_forget", &args, &[]);
+    assert!(holds(&std::fs::read(&list).unwrap(), &first), "the deletion of the first entry was forgotten (code {code}): {v}");
+    let there = fx.root().join("memories").join(OWNER).join(format!("{second}.md")).exists();
+    assert_eq!(there, code != 0, "deleted when it says so, and only then: {v}");
+}
+
+/// A workspace with a mirror that may have private entries, and one that is in both.
+fn mirrored_entry() -> (common::Fx, PathBuf, String) {
+    let fx = world(Markdown);
+    let nas = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&nas).unwrap();
+    fx.write(".seogo/setup.toml", "[resources.mirror]\nenabled = true\n[[resources.tracking]]\npath = \"memories/me-private/**\"\nstore = \"exclude\"\n");
+    let local = seogo::local::path(fx.root()).file_name().unwrap().to_owned();
+    let local = fx.dir.path().join("config/workspaces").join(local);
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", nas.to_string_lossy().replace('\\', "/"))).unwrap();
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    cli(&fx, &["mirror", "--private", "yes"]);
+    assert_eq!(cli(&fx, &["mirror"])["private"]["to_mirror"], 1);
+    // another PC deletes it for good: there is only its id left in the mirror
+    let there = nas.join("memories").join(OWNER);
+    std::fs::remove_file(there.join(format!("{id}.md"))).unwrap();
+    std::fs::write(there.join("purged"), format!("{id}\n")).unwrap();
+    let m = cli(&fx, &["mirror"]);
+    assert_eq!((&m["private"]["deleted_elsewhere"], files_with(&nas, MARK).len()), (&json!([id]), 0), "{m}");
+    (fx, there.join("purged"), id)
+}
+
+#[test]
+fn an_entry_deleted_elsewhere_stays_out_of_a_mirror_whose_list_is_damaged() {
+    let (fx, list, id) = mirrored_entry();
+    damage(&list);
+    let (_, m, _) = run(&fx, &["mirror"], "");
+    assert_eq!(files_with(&fx.dir.path().join("nas"), MARK), Vec::<String>::new(), "it is in the mirror again: {m}");
+    assert!(holds(&std::fs::read(&list).unwrap(), &id));
+}
+
+/// As a cloud program does it while it brings the file up to date.
+#[cfg(windows)]
+#[test]
+fn an_entry_deleted_elsewhere_stays_out_of_a_mirror_whose_list_is_in_use() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (fx, list, _) = mirrored_entry();
+    let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&list).unwrap();
+    let (_, m, _) = run(&fx, &["mirror"], "");
+    assert_eq!(files_with(&fx.dir.path().join("nas"), MARK), Vec::<String>::new(), "it is in the mirror again: {m}");
+    assert!(m.to_string().contains("purged"), "it says which list: {m}");
+    // it is the mirror that waits, and not who writes here
+    let more = add(&fx, OWNER, "Something else.");
+    // the next run is like every other
+    drop(held);
+    let v = cli(&fx, &["mirror"]);
+    assert!(v["private"]["deleted_elsewhere"].is_array() && v["private"]["to_mirror"] == 1 && v["private"]["problems"].is_null(), "{v}");
+    // one that can be read and not written is waited for too
+    ok(&fx, "memory_forget", {
+        let args = |confirm: Value| hr(&fx, json!({"id": more, "reason": "asked to", "purge": true, "confirm": confirm}));
+        args(ok(&fx, "memory_forget", args(Value::Null))["confirm"].clone())
+    });
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&list).unwrap();
+    let v = cli(&fx, &["mirror"]);
+    assert!(v["private"]["problems"][0].as_str().is_some_and(|p| p.contains("left out")) && v["error"].is_null(), "{v}");
+    drop(held);
+    cli(&fx, &["mirror"]);
+    assert!(holds(&std::fs::read(&list).unwrap(), &more));
+}
+
+#[test]
+fn a_copy_brings_nothing_back_when_the_list_cannot_be_read() {
+    let fx = world(Markdown);
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    let copy = format!("markdown:{}", fx.dir.path().join("copy").to_string_lossy());
+    cli(&fx, &["export", "--private-only", "--to", &copy]);
+    forget(&fx, &id);
+    damage(&fx.root().join(DELETED));
+    let store = format!("markdown:{}", fx.root().join("memories").display());
+    let (code, v, _) = run(&fx, &["migrate", "--from", &copy, "--to", &store, "--merge"], "");
+    assert_eq!(anywhere(&fx), Vec::<String>::new(), "it is back (code {code}): {v}");
+}
+
+/// The entries go to another store, and with them the word of what was deleted.
+#[test]
+fn what_was_deleted_is_known_after_a_change_of_the_store() {
+    let config = |kind: &str, path: &str| format!("backend = \"{kind}\"\npath = \"{path}\"");
+    for (store, from, to) in [
+        (Markdown, ("markdown", "memories"), ("markdown", "notes")),
+        (Markdown, ("markdown", "memories"), ("sqlite", "mem.db")),
+        (Sqlite, ("sqlite", "mem.db"), ("markdown", "notes")),
+    ] {
+        let fx = world(store);
+        fx.write(".gitignore", &(std::fs::read_to_string(fx.root().join(".gitignore")).unwrap_or_default() + "\n/mem.db*\n"));
+        let id = add(&fx, OWNER, "The Zanzibar matter.");
+        add(&fx, OWNER, "Something else.");
+        let copy = format!("markdown:{}", fx.dir.path().join("copy").to_string_lossy());
+        cli(&fx, &["export", "--private-only", "--to", &copy]);
+        forget(&fx, &id);
+        let [old, new] = [from, to].map(|(kind, path)| format!("{kind}:{}", fx.root().join(path).display()));
+        cli(&fx, &["migrate", "--from", &old, "--to", &new]);
+        let before = fx.read("seogo.toml");
+        let after = before.replacen(&config(from.0, from.1), &config(to.0, to.1), 1);
+        assert_ne!(before, after);
+        fx.write("seogo.toml", &after);
+        let v = cli(&fx, &["migrate", "--from", &copy, "--to", &new, "--merge"]);
+        assert_eq!((&v["purged_before"], anywhere(&fx)), (&json!(1), Vec::<String>::new()), "{from:?} {to:?}: it is back: {v}");
+        assert!(!files_with(fx.root(), "Something else.").is_empty(), "{from:?} {to:?}");
+    }
+}
+
+/// A line of an ended server that cannot be read may have a private text: it stays on this PC,
+/// and who deletes the entry hears of it.
+#[test]
+fn lines_that_could_not_be_read_go_nowhere_and_are_named() {
+    let fx = world(Sqlite);
+    let nas = fx.dir.path().join("nas");
+    std::fs::create_dir_all(&nas).unwrap();
+    fx.write(".seogo/setup.toml", "[resources.mirror]\nenabled = true\n[[resources.tracking]]\npath = \"**/*.jsonl\"\nstore = \"exclude\"\n");
+    let local = fx.dir.path().join("config/workspaces").join(seogo::local::path(fx.root()).file_name().unwrap());
+    std::fs::create_dir_all(local.parent().unwrap()).unwrap();
+    std::fs::write(&local, format!("[mirror]\npath = \"{}\"\n", nas.to_string_lossy().replace('\\', "/"))).unwrap();
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    let damaged = ".locks/mem.db.damaged.jsonl";
+    fx.write(damaged, "{\"text\": \"The Zanzibar matter.\n");
+    fx.write("other.jsonl", "{}\n");
+    assert!(!git(fx.root(), &["status", "--porcelain", "-uall"]).contains("damaged"));
+    cli(&fx, &["mirror"]);
+    assert!(nas.join("other.jsonl").exists() && !nas.join(".locks").exists());
+    let v = forget(&fx, &id);
+    assert!(v["left"].to_string().contains("damaged.jsonl") && v["notes"].to_string().contains("delete it"), "{v}");
+    assert!(fx.root().join(damaged).exists());
+}
+
+/// A store of another PC, where an entry was deleted for good that is alive here. Its file may
+/// still lie there, with a newer text.
+fn deleted_there_alive_here(store: Store) -> (common::Fx, String, [String; 2]) {
+    let fx = world(store);
+    fx.write(".gitignore", &(std::fs::read_to_string(fx.root().join(".gitignore")).unwrap_or_default() + "\n/mem.db*\n"));
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    add(&fx, OWNER, "Something else.");
+    let copy = fx.dir.path().join("copy");
+    let from = format!("markdown:{}", copy.to_string_lossy());
+    cli(&fx, &["export", "--private-only", "--to", &from]);
+    std::fs::create_dir_all(copy.join(".locks")).unwrap();
+    std::fs::write(copy.join(".locks/purged"), format!("{id}\n")).unwrap();
+    let to = match store {
+        Sqlite => format!("sqlite:{}", fx.root().join("mem.db").display()),
+        _ => format!("markdown:{}", fx.root().join("memories").display()),
+    };
+    (fx, id, [from, to])
+}
+
+/// Taking in what that store has neither deletes the one here nor closes it, and says so.
+#[test]
+fn a_list_from_elsewhere_deletes_nothing_that_is_alive_here() {
+    for (store, file_left) in [(Markdown, false), (Markdown, true), (Sqlite, false), (Sqlite, true)] {
+        let (fx, id, [from, to]) = deleted_there_alive_here(store);
+        let file = fx.dir.path().join("copy").join(OWNER).join(format!("{id}.md"));
+        if file_left {
+            let t = std::fs::read_to_string(&file).unwrap();
+            let line = t.lines().find(|l| l.contains("updated")).unwrap();
+            std::fs::write(&file, t.replace(line, &line.replace("202", "209")).replace("matter", "newer matter")).unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let v = cli(&fx, &["migrate", "--from", &from, "--to", &to, "--merge"]);
+        assert_eq!((&v["target_entries_after"], &v["deleted_elsewhere"]), (&json!(2), &json!([id])), "{store:?} {file_left}: {v}");
+        assert!(v["next"].as_str().is_some_and(|n| n.contains("still here")), "{v}");
+        let now = ok(&fx, "memory_list", json!({"id": OWNER})).to_string();
+        assert!(now.contains("The Zanzibar matter."), "{store:?} {file_left}: {now}");
+        ok(&fx, "memory_update", hr(&fx, json!({"id": id, "text": "The Zanzibar matter, again."})));
+        // with --force the target gets what the source has, and with it the word of the deletion
+        let v = cli(&fx, &["migrate", "--from", &from, "--to", &to, "--force"]);
+        assert_eq!((&v["target_entries_after"], &v["deleted_elsewhere"]), (&json!(1), &Value::Null), "{v}");
+        std::fs::remove_file(fx.dir.path().join("copy/.locks/purged")).unwrap();
+        let v = cli(&fx, &["migrate", "--from", &from, "--to", &to, "--merge"]);
+        assert_eq!(v["target_entries_after"], 1, "it is back: {v}");
+    }
+}
+
+/// Ended before the target was written: what is alive here is not closed.
+#[test]
+fn a_migration_that_was_ended_closes_nothing_that_is_alive_here() {
+    for (store, how) in [(Markdown, "--merge"), (Markdown, "--force"), (Sqlite, "--merge"), (Sqlite, "--force")] {
+        let (fx, id, [from, to]) = deleted_there_alive_here(store);
+        let o = command(&fx).args(["migrate", "--from", &from, "--to", &to, how]).env("SEOGO_TEST_DIE", "migrate_read@0").output().unwrap();
+        assert!(!o.status.success(), "{store:?} {how}: it was not ended");
+        ok(&fx, "memory_update", hr(&fx, json!({"id": id, "text": "The Zanzibar matter, again."})));
+    }
+}

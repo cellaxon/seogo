@@ -328,7 +328,8 @@ to disk (`fsync`) before the write call returns; the file is emptied after
 a sync that left nothing unwritten. The next server start writes the rows of
 pending files whose server is gone (later `updated` wins, so a newer
 command-line write is kept) and deletes them; `seogo doctor` reports them
-meanwhile. What remains:
+meanwhile. A line in it that is no entry goes to `.locks/<db>.damaged.jsonl`;
+`seogo doctor` speaks of it, and seogo never deletes that file. What remains:
 
 - Until a server starts again, other readers of the file (the command line,
   `seogo export`) do not see a killed server's last changes. `seogo commit`

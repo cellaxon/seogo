@@ -881,15 +881,18 @@ fn without_a_server_no_tools_are_registered_and_no_chat_is_opened() {
     let run = |argv: &[String], _| fx.client.answer(argv);
     let ask = Ask { home_room: Some("Home".into()), open_chat: Some("Design".into()), ..fx.ask("Helper") };
     let with = |is: ServerIs, go: Go| setup_connected(&fx.ws, go, false, &ask, &Host::new(fx.client.home.clone(), &run).with_server(is)).unwrap();
-    let mut first = String::new();
-    for go in [Go::Plan, Go::Apply] {
+    let mut first = None;
+    for (go, plan) in [(Go::Plan, true), (Go::Apply, false)] {
         let v = with(ServerIs::Off, go);
         let tools = fx.step(&v, " tools");
         assert!(status(&tools) == "manual" && tools["detail"].as_str().unwrap().contains("`seogo serve --http`"), "{v}");
         assert_eq!(status(&fx.step(&v, "chat Design")), "skipped", "{v}");
         assert!(fx.client.ran.borrow().is_empty() && titles(&fx).is_empty(), "{v}");
-        first = connect::server_first(&fx.ws, &v).unwrap();
+        // (a person who says no to the plan gets the plan: nothing is half done then)
+        first = connect::server_first(&fx.ws, &v);
+        assert_eq!(first.is_none(), plan, "{v}");
     }
+    let first = first.unwrap();
     // nobody is sent to a chat without tools: the server, the setup again, and then the chat
     let at = |s: &str| first.find(s).unwrap_or_else(|| panic!("{s}: {first}"));
     assert!(at("`seogo serve --http`") < at("`seogo setup --apply`") && at("`seogo setup --apply`") < at("new chat"), "{first}");

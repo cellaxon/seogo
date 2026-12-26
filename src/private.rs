@@ -241,8 +241,14 @@ impl Fence {
     }
 
     /// Ids of this store that were deleted for good.
-    pub fn gone(&self) -> HashSet<String> {
+    pub fn gone(&self) -> Result<HashSet<String>, String> {
         gone(&self.locks())
+    }
+
+    /// The entries come from another store, in which these were deleted for good: here too, or an
+    /// old copy could bring them back.
+    pub fn take_gone(&self, ids: &HashSet<String>) -> Result<(), String> {
+        if ids.is_empty() { Ok(()) } else { note_gone(&self.locks(), &ids.iter().cloned().collect::<Vec<_>>()) }
     }
 
     /// Put a `.gitignore` of `*` into the folder of `owner`. git reads it whatever
@@ -276,7 +282,7 @@ impl Fence {
             return Ok(());
         }
         let ids: Vec<&str> = ids.collect();
-        let gone = gone(&self.locks());
+        let gone = gone(&self.locks()).map_err(|e| format!("nothing was written: {e}"))?;
         if let Some(id) = ids.iter().find(|i| gone.contains(**i)) {
             return Err(format!("nothing was written: memory {id} was deleted for good"));
         }
@@ -489,14 +495,37 @@ pub(crate) fn refuse_unkept(cfg: &Config, n: &crate::graph::Node) -> Result<(), 
 /// runs, an import) must not bring it back. It has no text.
 const GONE: &str = "purged";
 
-pub(crate) fn gone(locks: &Path) -> HashSet<String> {
-    let text = std::fs::read_to_string(locks.join(GONE)).unwrap_or_default();
-    text.lines().filter(|l| !l.is_empty()).map(String::from).collect()
+/// What a person has to know of entries that only another store has in its list.
+pub(crate) const STILL_HERE: &str = "these were deleted for good on another PC and are still here; memory_forget with purge deletes them here too";
+
+/// [`gone`] of the store at `store`.
+pub(crate) fn gone_in(kind: &str, store: &Path) -> Result<HashSet<String>, String> {
+    gone(&if kind == "sqlite" { crate::memory::sqlite_mem::state_dir(store) } else { store.join(".locks") })
+}
+
+/// Only a list that is not there is empty. Of a damaged one the lines count that can be read:
+/// else nothing private could be written until somebody repairs it. One that another program
+/// has open is tried again for a moment.
+pub(crate) fn gone(locks: &Path) -> Result<HashSet<String>, String> {
+    let file = locks.join(GONE);
+    let mut tries = 0;
+    let bytes = loop {
+        match std::fs::read(&file) {
+            Ok(b) => break b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+            Err(_) if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("the list of what was deleted for good cannot be read ({}: {e}); try again", util::display_path(&file))),
+        }
+    };
+    Ok(String::from_utf8_lossy(&bytes).lines().filter(|l| !l.is_empty()).map(String::from).collect())
 }
 
 fn note_gone(locks: &Path, ids: &[String]) -> Result<(), String> {
     crate::memory::lock_dir(locks)?;
-    let mut all: Vec<String> = gone(locks).into_iter().collect();
+    let mut all: Vec<String> = gone(locks)?.into_iter().collect();
     let new: Vec<&String> = ids.iter().filter(|i| !all.contains(i)).collect();
     if new.is_empty() {
         return Ok(());
@@ -552,9 +581,10 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
     let alone = crate::accept::alone(ws);
     let _writer = if dry_run { None } else { Some(crate::accept::writer(ws, alone)?) };
     let locks = svc.locks();
+    let known = gone(&locks)?;
     let items = family(&svc.backend.all()?, id);
     let Some(first) = items.first() else {
-        if dry_run || !gone(&locks).contains(id) {
+        if dry_run || !known.contains(id) {
             // "not found" would be read as "deleted"
             return Err(match waits {
                 Some(w) => format!("memory {id} is not in the folder now, and was not deleted: {w}. Then call again"),
@@ -680,6 +710,12 @@ fn clean(ws: &Workspace, cfg: &Config, svc: &MemoryService, owners: &[String], i
             there = found();
         }
         left.extend(there.iter().map(|p| util::display_path(p)));
+        if let Some(p) = there.iter().find(|p| p.to_string_lossy().ends_with(crate::memory::sqlite_mem::DAMAGED)) {
+            notes.push(format!(
+                "{} has lines that could not be read after a server ended: seogo changes nothing in it. Look at it with the person and delete it",
+                util::display_path(p)
+            ));
+        }
     }
     left.sort();
     left.dedup();
@@ -753,20 +789,30 @@ pub(crate) fn mirror(ws: &Workspace, dir: &Path, dry_run: bool) -> Result<Option
     let allowed = may_mirror(&ws.root, dir);
     let (mut up, mut down, mut deleted, mut elsewhere, mut problems) = (0, 0, 0, Vec::new(), Vec::new());
     let mut there_only = 0;
+    let own = gone(&locks)?;
     for owner in &fence.owners {
         let place = format!("{}/{owner}", fence.base);
         let (here, there) = (txn::safe_path(&ws.root, &place)?, dir.join(&place));
         // what another PC deleted for good, in a file without text
-        let mut dead = gone(&there);
+        // (unknown: then nothing of this owner goes either way, until the next run)
+        let mut dead = match gone(&there) {
+            Ok(d) => d,
+            Err(e) => {
+                problems.push(format!("{place} was left out: {e}"));
+                continue;
+            }
+        };
         elsewhere.extend(dead.iter().filter(|i| here.join(format!("{i}.md")).is_file()).cloned());
-        let own = gone(&locks);
         if !dry_run && there.is_dir() && !own.is_subset(&dead) {
             let mut all: Vec<&String> = own.union(&dead).collect();
             all.sort();
             let text = all.iter().map(|i| format!("{i}\n")).collect::<String>();
-            util::replace_file(&there.join(GONE), text.as_bytes())?;
+            if let Err(e) = util::replace_file(&there.join(GONE), text.as_bytes()) {
+                problems.push(format!("{place} was left out: {e}"));
+                continue;
+            }
         }
-        dead.extend(own);
+        dead.extend(own.iter().cloned());
         let read = |d: &Path| -> std::collections::BTreeMap<String, (Vec<u8>, Option<MemoryItem>)> {
             let files = std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file()));
             let names = files.filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".md").filter(|n| !n.starts_with('.'))?.to_string(), e.path())));
@@ -840,7 +886,7 @@ pub(crate) fn mirror(ws: &Workspace, dir: &Path, dry_run: bool) -> Result<Option
     if !elsewhere.is_empty() {
         elsewhere.sort();
         v["deleted_elsewhere"] = json!(elsewhere);
-        v["next"] = json!("these were deleted for good on another PC and are still here; memory_forget with purge deletes them here too");
+        v["next"] = json!(STILL_HERE);
     }
     if !problems.is_empty() {
         v["problems"] = json!(problems);

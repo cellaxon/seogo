@@ -2525,10 +2525,12 @@ pub fn next(ws: &Workspace) -> String {
 }
 
 /// Instead of [`next`] when the tools of a target wait for the server (`done`: the answer of
-/// `seogo setup --apply`): a chat now would have none.
+/// `seogo setup --apply`): a chat now would have none. Not when it is still a plan (`would`): a
+/// person who said no is told nothing more.
 pub fn server_first(ws: &Workspace, done: &Value) -> Option<String> {
     let waits = |x: &Value| x["status"] == "manual" && x["step"].as_str().is_some_and(|s| s.ends_with(" tools"));
-    done["actions"].as_array()?.iter().any(waits).then(|| {
+    let all = done["actions"].as_array()?;
+    (all.iter().any(waits) && !all.iter().any(|x| x["status"] == "would")).then(|| {
         format!(
             "Not done yet: the server does not run, and without it the agent gets no tools. In another window run `seogo serve --http` in the folder, and leave it open. Then run `seogo setup --apply` in the folder once more. {}",
             next(ws).replacen("Now open", "After that open", 1)
