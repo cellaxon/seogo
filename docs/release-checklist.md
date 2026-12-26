@@ -20,7 +20,7 @@ Run these in a clean checkout of `main`.
 - [ ] **What changed in settings and formats?** List the new keys since the last release:
 
   ```sh
-  git diff v<old> -- src/config.rs src/local.rs src/setup.rs | grep '^+ *pub [a-z_]*:'
+  git diff v<old> -- src/config.rs src/local.rs src/setup.rs src/setup | grep '^+ *pub [a-z_]*:'
   ```
 
   No output means no new key. Every key it prints belongs in
