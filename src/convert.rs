@@ -295,7 +295,14 @@ fn bare(b: &[u8], turned: Option<u16>) -> Option<Vec<u8>> {
         let len = usize::from(u16::from_be_bytes([*b.get(at + 2)?, *b.get(at + 3)?]));
         let whole = b.get(at..at + 2 + len.max(2))?;
         let stays = match marker {
-            0xE0 => whole[4..].starts_with(b"JFIF\0"),
+            // without the small picture that may be in it, which shows what the big one showed once
+            0xE0 if whole.len() >= 18 && whole[4..].starts_with(b"JFIF\0") => {
+                out.extend(b"\xFF\xE0\0\x10");
+                out.extend_from_slice(&whole[4..16]);
+                out.extend([0, 0]);
+                false
+            }
+            0xE0 => false,
             0xE2 => whole[4..].starts_with(b"ICC_PROFILE\0"),
             // how the colours are meant
             0xEE => whole[4..].starts_with(b"Adobe"),
@@ -939,6 +946,22 @@ mod tests {
             assert!(m.ext == "webp" || make(&j, true).unwrap().0.sha256 == m.sha256);
         }
         assert_eq!(kept, 8, "the webp got smaller");
+    }
+
+    /// The head of a JPEG may have a small picture, and that one may show what was cut away.
+    #[test]
+    fn a_jpeg_that_stays_loses_the_small_picture_in_its_head() {
+        let head = [&b"JFIF\0\x01\x02\x01\0\x48\0\x48"[..], &[4, 5], &b"tiny".repeat(15)].concat();
+        let made = |head: &[u8]| drawn::jpeg_steps(&drawn::noise(96, 64), 96, 64, &[(0xE0, head.to_vec())], false, 60.0);
+        let (b, plain) = (made(&head), made(&[&head[..12], &[0, 0]].concat()));
+        let j = bare(&b, None).unwrap();
+        assert!(!has(&j, b"tiny") && j == plain, "the head says that there is no small picture");
+        assert_eq!(jpeg(&j).unwrap().unwrap().data, jpeg(&b).unwrap().unwrap().data);
+        // one that is cut off says nothing
+        let short = bare(&made(b"JFIF\0\x01\x02"), None).unwrap();
+        assert!(!has(&short, b"JFIF") && jpeg(&short).unwrap().is_some());
+        let (m, c) = make(&b, true).unwrap();
+        assert!(m.converted && !has(&c.unwrap(), b"tiny"), "{m:?}");
     }
 
     #[test]
