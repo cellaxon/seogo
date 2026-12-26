@@ -2,6 +2,12 @@
 
 All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.md).
 
+## Unreleased (0.6.0)
+
+In development; it reports itself as `0.6.0-dev`.
+
+- **Fixed:** `seogo migrate --merge` no longer lists an entry under `deleted_elsewhere` ("still here") that was deleted for good in the target too and only had its file left.
+
 ## 0.5.0 (2026-12-27)
 
 seogo upgrades itself with one command, keeps the photos and videos you give it, changes a name everywhere at once, and brings what your other PCs push by itself.
