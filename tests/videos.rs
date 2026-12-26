@@ -143,6 +143,23 @@ fn a_folder_of_videos_with_their_pictures() {
     sound(&fx);
 }
 
+/// A video that is archived takes its preview along: that is still no photo of its own.
+#[test]
+fn the_preview_of_an_archived_video_is_no_new_photo() {
+    let fx = fx("");
+    put(&fx, "media/sea.mp4", &mp4(1));
+    put(&fx, "media/sea.jpg", &thumb(1));
+    let v = register(&fx, json!({"kind": "video", "path": "media/sea.mp4", "preview": "media/sea.jpg"}));
+    ok(&fx, "resource_delete", hr(&fx, json!({"id": v["id"], "reason": "double"})));
+    put(&fx, "media/other.jpg", &thumb(2));
+    let v = register(&fx, json!({"kind": "photo", "path": "media"}));
+    assert!(v["registered"] == 1 && v["skipped"].to_string().contains("preview of a registered"), "{v}");
+    // who wants it says so
+    let v = register(&fx, json!({"kind": "photo", "path": "media/sea.jpg"}));
+    assert!(v["id"].is_string() || v["ids"][0].is_string(), "{v}");
+    sound(&fx);
+}
+
 /// What is no video, or says nothing of its length, is registered where it lies.
 #[test]
 fn a_head_that_says_nothing_is_no_error() {

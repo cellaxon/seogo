@@ -517,7 +517,7 @@ fn find(
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum As {
     Archived,
-    /// Of another file that is in use.
+    /// Of another file.
     Preview,
     Used,
 }
@@ -532,7 +532,8 @@ fn known(s: &Snapshot, rc: &ResourcesConfig) -> HashMap<String, As> {
             *was = is.max(*was);
         };
         add(&n.get_str("path"), if used { As::Used } else { As::Archived });
-        parts::previews(n).filter(|_| used).for_each(|p| add(&p, As::Preview));
+        // (also of one that was archived: it did not become a photo by that)
+        parts::previews(n).for_each(|p| add(&p, As::Preview));
     }
     m
 }
