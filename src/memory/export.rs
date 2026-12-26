@@ -23,6 +23,7 @@
 
 use super::markdown::{self, MarkdownStore};
 use super::{ACTIVE, ARCHIVED, Backend, Change, MemoryItem};
+use crate::fail::{Fail, Kind};
 use crate::private::Fence;
 use crate::util;
 use serde::{Deserialize, Serialize};
@@ -272,20 +273,19 @@ impl Exported {
         let mut done = self.reconcile_once(mode, wait, &mut settled);
         // an entry was changed while it was compared: compare again
         for _ in 0..3 {
-            if !done.as_ref().is_err_and(|e| e.starts_with("conflict: ") || e.ends_with(" already exists")) {
+            if !done.as_ref().is_err_and(|e| matches!(e.kind, Kind::Conflict | Kind::Exists)) {
                 break;
             }
             done = self.reconcile_once(mode, wait, &mut settled);
         }
-        done.map(|mut r| {
-            settled.append(&mut r.conflicts);
-            Report { conflicts: settled, ..r }
-        })
+        let mut r = done?;
+        settled.append(&mut r.conflicts);
+        Ok(Report { conflicts: settled, ..r })
     }
 
     /// `settled` gets the conflicts of owners that were taken in before another
     /// one failed: the next try does not find them again.
-    fn reconcile_once(&self, mode: Mode, wait: Duration, settled: &mut Vec<Conflict>) -> Result<Report, String> {
+    fn reconcile_once(&self, mode: Mode, wait: Duration, settled: &mut Vec<Conflict>) -> Result<Report, Fail> {
         let _lock = self.lock(wait)?;
         let dry_run = mode == Mode::Out { dry_run: true };
         // taken before the files are read, so a later change is seen again
@@ -487,7 +487,7 @@ impl Backend for Exported {
     fn get(&self, id: &str) -> Result<Option<MemoryItem>, String> {
         self.inner.get(id)
     }
-    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
+    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), Fail> {
         if let Some(f) = &self.fence {
             f.before_write(owner, changes.iter().map(Change::id))?;
         }

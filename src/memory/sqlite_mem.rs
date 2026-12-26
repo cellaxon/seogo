@@ -34,6 +34,7 @@
 
 use super::sqlite::{self as sq, e};
 use super::{Backend, Change, MemoryItem};
+use crate::fail::Fail;
 use crate::idle::{IdleJob, Reason, Waiting};
 use crate::txn::Locked;
 use rusqlite::{Connection, TransactionBehavior};
@@ -709,7 +710,7 @@ impl Backend for MemSqliteStore {
     fn get(&self, id: &str) -> Result<Option<MemoryItem>, String> {
         sq::get(&lock(&self.inner.mem), id)
     }
-    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
+    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), Fail> {
         let i = &self.inner;
         {
             let mut mem = lock(&i.mem);
@@ -739,7 +740,7 @@ impl Backend for MemSqliteStore {
                 // no pending file to fall back on: write to the database now
                 eprintln!("seogo: memory sync: {x}; writing to the database file now");
                 drop(mem);
-                return crate::calllog::phase("memory.sync", || i.sync(true));
+                crate::calllog::phase("memory.sync", || i.sync(true))?;
             }
         }
         Ok(())

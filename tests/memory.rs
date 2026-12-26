@@ -1,6 +1,7 @@
 //! Memory store: the same behaviour on both backends, migrate and import.
 mod common;
 use seogo::config::MemoryConfig;
+use seogo::fail::Kind;
 use seogo::memory::{self, Change, ListFilter, MemoryItem, MemoryService};
 use seogo::migrate;
 use std::path::Path;
@@ -73,7 +74,9 @@ fn suite(kind: &str) {
     x.text = "changed elsewhere".into();
     let e =
         s.backend.apply("p1", &[Change::Replace { item: x, old: Box::new(MemoryItem { updated: "1999-01-01T00:00:00Z".into(), ..cur.clone() }) }]).unwrap_err();
-    assert!(e.contains("conflict"), "{e}");
+    assert!(e.is(Kind::Conflict) && e.text == format!("conflict: memory {} was changed concurrently", cur.id), "{e}");
+    let e = s.backend.apply("p1", &[Change::Insert(cur.clone())]).unwrap_err();
+    assert!(e.is(Kind::Exists) && e.text == format!("memory {} already exists", cur.id), "{e}");
     assert_eq!(s.backend.get(&new.id).unwrap().unwrap(), cur);
     // read-only service refuses writes
     let ro = svc(kind, d.path(), true);
@@ -125,7 +128,7 @@ fn markdown_detects_concurrent_file_edit() {
     let mut x = a.clone();
     x.text = "Fact v2.".into();
     let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: x, old: Box::new(a.clone()) }]).unwrap_err();
-    assert!(e.contains("conflict") || e.contains("changed"), "{e}");
+    assert!(e.is(Kind::Conflict) && e.text.starts_with("conflict: "), "{e}");
     assert!(std::fs::read_to_string(&path).unwrap().contains("edited by hand"));
 }
 
@@ -140,7 +143,7 @@ fn an_edit_by_hand_without_a_new_time_is_a_conflict() {
     let by_hand = std::fs::read_to_string(&path).unwrap().replace("Fact.", "Fact, edited by hand.");
     std::fs::write(&path, &by_hand).unwrap();
     let item = MemoryItem { status: "archived".into(), ..a.clone() };
-    let e = s.backend.apply("p1", &[Change::Replace { item, old: Box::new(a.clone()) }]).unwrap_err();
+    let e = s.backend.apply("p1", &[Change::Replace { item, old: Box::new(a.clone()) }]).unwrap_err().text;
     assert!(e.contains("conflict"), "{e}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), by_hand);
     // other line ends are no change
@@ -505,7 +508,7 @@ fn markdown_multi_file_writes_are_all_or_nothing() {
     let mut new = a.clone();
     new.id = "01NEWENTRY0000000000000000".into();
     new.text = "Fact v2.".into();
-    let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: archived, old: Box::new(a.clone()) }, Change::Insert(new)]).unwrap_err();
+    let e = memory::Backend::apply(&store, "p1", &[Change::Replace { item: archived, old: Box::new(a.clone()) }, Change::Insert(new)]).unwrap_err().text;
     assert!(e.contains("restored"), "{e}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "the first file has its old content");
     let left: Vec<String> = std::fs::read_dir(d.path().join("m/p1"))

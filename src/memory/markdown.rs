@@ -29,6 +29,7 @@
 
 use super::{ACTIVE, ARCHIVED, Backend, Change, MemoryItem, apply_changes, safe_owner};
 use crate::accept_log::FileOp;
+use crate::fail::{Fail, Kind};
 use crate::private::Fence;
 use crate::util;
 use crate::waiting::{Shared, Waiting};
@@ -421,7 +422,7 @@ impl MarkdownStore {
     /// first, nothing is switched if any file changed since it was read, and
     /// if a switch fails the files already switched get their old content
     /// back. Each file is replaced by an atomic rename.
-    fn write_all(&self, ops: &[Op]) -> Result<(), String> {
+    fn write_all(&self, ops: &[Op]) -> Result<(), Fail> {
         let mut tmps: Vec<Option<PathBuf>> = Vec::new();
         let drop_tmps = |tmps: &[Option<PathBuf>]| {
             for t in tmps.iter().flatten() {
@@ -434,7 +435,7 @@ impl MarkdownStore {
                     Ok(t) => tmps.push(Some(t)),
                     Err(e) => {
                         drop_tmps(&tmps);
-                        return Err(e);
+                        return Err(e.into());
                     }
                 },
                 None => tmps.push(None),
@@ -448,7 +449,7 @@ impl MarkdownStore {
         for op in ops {
             if std::fs::read(&op.path).ok() != op.before {
                 drop_tmps(&tmps);
-                return Err(format!("conflict: {} was changed by someone else; nothing written", op.path.display()));
+                return Err(Kind::Conflict.with(format!("conflict: {} was changed by someone else; nothing written", op.path.display())));
             }
         }
         for (k, op) in ops.iter().enumerate() {
@@ -469,7 +470,7 @@ impl MarkdownStore {
                     }
                 }
                 let undo = if kept.is_empty() { "earlier files restored".to_string() } else { format!("could not restore {}", kept.join("; ")) };
-                return Err(format!("{}: {e} ({undo})", op.path.display()));
+                return Err(format!("{}: {e} ({undo})", op.path.display()).into());
             }
         }
         Ok(())
@@ -479,14 +480,14 @@ impl MarkdownStore {
     /// before the first file is switched, so a full disk changes nothing).
     /// Each entry comes with what its file said when it was read (None = no
     /// file): one that says something else by now stops the write.
-    pub(super) fn put(&self, items: &[(MemoryItem, Option<MemoryItem>)]) -> Result<(), String> {
+    pub(super) fn put(&self, items: &[(MemoryItem, Option<MemoryItem>)]) -> Result<(), Fail> {
         let mut ops = Vec::new();
         for (m, was) in items {
             let path = self.item_file(&m.owner, &m.id)?;
             let before = std::fs::read(&path).ok();
             let now = before.as_ref().map(|b| strict_text(b, &path).and_then(|t| parse_item(&t)));
             if now.map(|r| r.ok()) != was.clone().map(Some) {
-                return Err(format!("conflict: {} was changed by someone else; nothing written", path.display()));
+                return Err(Kind::Conflict.with(format!("conflict: {} was changed by someone else; nothing written", path.display())));
             }
             let text = self.render_item(m);
             if before.as_deref() != Some(text.as_bytes()) {
@@ -510,7 +511,7 @@ impl MarkdownStore {
     }
 
     /// The new content of a legacy owner file after `changes` (None = remove it).
-    fn legacy_op(&self, view: &View, owner: &str, changes: &[Change]) -> Result<Op, String> {
+    fn legacy_op(&self, view: &View, owner: &str, changes: &[Change]) -> Result<Op, Fail> {
         let path = self.legacy_file(owner)?;
         let before = view.bytes(&path);
         let mut items = match &before {
@@ -523,7 +524,7 @@ impl MarkdownStore {
     }
 
     /// The file changes that make these changes.
-    fn ops(&self, owner: &str, changes: &[Change]) -> Result<Vec<Op>, String> {
+    fn ops(&self, owner: &str, changes: &[Change]) -> Result<Vec<Op>, Fail> {
         safe_owner(owner)?;
         let view = self.view();
         let legacy = self.legacy_ids(&view, owner);
@@ -537,14 +538,14 @@ impl MarkdownStore {
                     }
                     let p = self.item_file(owner, &m.id)?;
                     if view.waits(&p).map_or_else(|| p.exists(), |w| w.is_some()) || legacy.contains(&m.id) || ops.iter().any(|o| o.path == p) {
-                        return Err(format!("memory {} already exists", m.id));
+                        return Err(Kind::Exists.with(format!("memory {} already exists", m.id)));
                     }
                     ops.push(Op { path: p, before: None, after: Some(self.render_item(m)) });
                 }
                 Change::Replace { item, old } => {
                     let p = self.item_file(owner, &item.id)?;
                     if ops.iter().any(|o| o.path == p) {
-                        return Err(format!("memory {} is changed twice in one write", item.id));
+                        return Err(format!("memory {} is changed twice in one write", item.id).into());
                     }
                     if view.waits(&p).map_or_else(|| p.exists(), |w| w.is_some()) {
                         let before = match view.waits(&p).flatten() {
@@ -553,13 +554,13 @@ impl MarkdownStore {
                         };
                         // also an edit by hand that left `updated` as it was
                         if parse_item(&crate::inputs::decode(&p, before.clone())?)? != **old {
-                            return Err(format!("conflict: memory {} was changed concurrently", item.id));
+                            return Err(Kind::Conflict.with(format!("conflict: memory {} was changed concurrently", item.id)));
                         }
                         ops.push(Op { path: p, before: Some(before), after: Some(self.render_item(item)) });
                     } else if legacy.contains(&item.id) {
                         legacy_changes.push(c.clone());
                     } else {
-                        return Err(format!("memory {} not found", item.id));
+                        return Err(format!("memory {} not found", item.id).into());
                     }
                 }
             }
@@ -938,7 +939,7 @@ impl Backend for MarkdownStore {
             .collect::<Result<Vec<_>, String>>()
             .map(Some)
     }
-    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String> {
+    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), Fail> {
         safe_owner(owner)?;
         let _lock = crate::accept::lock_file(&self.lock_path(owner)?)?;
         let ops = self.ops(owner, changes)?;
@@ -1008,7 +1009,7 @@ impl Backend for MarkdownStore {
             let before = std::fs::read(&path).ok();
             ops.push(Op { path, before, after: None });
         }
-        self.write_all(&ops)
+        Ok(self.write_all(&ops)?)
     }
     fn signature(&self) -> String {
         let mut s = String::new();

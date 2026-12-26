@@ -10,6 +10,7 @@ pub mod markdown;
 pub mod sqlite;
 pub mod sqlite_mem;
 
+use crate::fail::{Fail, Kind};
 use crate::txn::Locked;
 use crate::util;
 use serde::{Deserialize, Serialize};
@@ -102,7 +103,7 @@ pub trait Backend: Send + Sync {
         Ok(None)
     }
     /// Apply changes for one owner atomically.
-    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), String>;
+    fn apply(&self, owner: &str, changes: &[Change]) -> Result<(), Fail>;
     /// Replace the whole store content (used by migrate --force/--merge).
     fn replace_all(&self, items: &[MemoryItem]) -> Result<(), String>;
     /// Delete these entries of one owner for good, with everything the store kept of
@@ -442,7 +443,7 @@ impl MemoryService {
     /// Store a planned entry in one write.
     pub fn insert(&self, item: &MemoryItem) -> Result<(), String> {
         self.writable()?;
-        self.backend.apply(&item.owner, &[Change::Insert(item.clone())])
+        Ok(self.backend.apply(&item.owner, &[Change::Insert(item.clone())])?)
     }
 
     fn existing(&self, id: &str) -> Result<MemoryItem, String> {
@@ -613,7 +614,7 @@ impl MemoryService {
 }
 
 /// Apply a change list to an owner's in-memory entries (shared by backends).
-pub fn apply_changes(items: &mut Vec<MemoryItem>, owner: &str, changes: &[Change]) -> Result<(), String> {
+pub fn apply_changes(items: &mut Vec<MemoryItem>, owner: &str, changes: &[Change]) -> Result<(), Fail> {
     for c in changes {
         match c {
             Change::Insert(m) => {
@@ -621,14 +622,14 @@ pub fn apply_changes(items: &mut Vec<MemoryItem>, owner: &str, changes: &[Change
                     return Err("owner mismatch".into());
                 }
                 if items.iter().any(|x| x.id == m.id) {
-                    return Err(format!("memory {} already exists", m.id));
+                    return Err(Kind::Exists.with(format!("memory {} already exists", m.id)));
                 }
                 items.push(m.clone());
             }
             Change::Replace { item, old } => {
                 let slot = items.iter_mut().find(|x| x.id == item.id).ok_or_else(|| format!("memory {} not found", item.id))?;
                 if *slot != **old {
-                    return Err(format!("conflict: memory {} was changed concurrently", item.id));
+                    return Err(Kind::Conflict.with(format!("conflict: memory {} was changed concurrently", item.id)));
                 }
                 *slot = item.clone();
             }

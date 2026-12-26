@@ -12,6 +12,10 @@ pub enum Kind {
     Other,
     /// Somebody else had the lock all the time.
     Locked,
+    /// It is not any more what it was when it was read, and nothing was written.
+    Conflict,
+    /// Something with this id or name is there already.
+    Exists,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
