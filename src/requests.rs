@@ -360,7 +360,7 @@ fn keep(ws: &Workspace) -> Duration {
 
 /// The folder of this workspace's numbers. Answers name people and files, so
 /// only this user may read it.
-fn folder(root: &Path) -> Result<PathBuf, String> {
+fn folder(root: &Path) -> Result<PathBuf, Fail> {
     let d = crate::server::state_dir().join("requests").join(crate::server::instance_key(root));
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true);
@@ -372,7 +372,7 @@ fn folder(root: &Path) -> Result<PathBuf, String> {
 
 /// Open and lock one number's file. A server's request gives up before its
 /// time limit; other commands wait as long as they do for any lock.
-fn lock(path: &Path) -> Result<txn::Locked, String> {
+fn lock(path: &Path) -> Result<txn::Locked, Fail> {
     let until = accept::look_until(0.8).unwrap_or_else(|| Instant::now() + txn::LOCK_TIMEOUT);
     let mut o = std::fs::OpenOptions::new();
     o.read(true).write(true).create(true).truncate(false);
@@ -386,7 +386,7 @@ fn lock(path: &Path) -> Result<txn::Locked, String> {
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err("timed out: the first request with this request_id is still running; send it again with the same number to get its answer".into());
             }
-            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", util::display_path(path))),
+            Err(std::fs::TryLockError::Error(e)) => return Err(format!("{}: {e}", util::display_path(path)).into()),
         }
     }
 }

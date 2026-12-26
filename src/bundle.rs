@@ -283,13 +283,13 @@ fn is_missing(n: &Node, doc: &str) -> bool {
 
 /// The target of a bundle and the case of it and of each bundle it wraps,
 /// the innermost last.
-pub(crate) fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), String> {
+pub(crate) fn chain<'a>(cfg: &'a Config, g: &Graph, name: &str, target: &str) -> Result<(usize, Vec<&'a CaseDef>), Fail> {
     let mut b = find(cfg, name)?;
     let mut t = find_target(cfg, g, target, &b.target)?;
     let mut cases = vec![pick_case(b, &g.nodes[t])?];
     while let Some(inner) = &b.wrap {
         if cases.len() > cfg.bundles.len() {
-            return Err(format!("bundle {name}: wrap loop"));
+            return Err(format!("bundle {name}: wrap loop").into());
         }
         b = find(cfg, inner)?;
         t = find_target(cfg, g, target, &b.target)?;
