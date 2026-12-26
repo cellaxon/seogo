@@ -938,10 +938,17 @@ fn a_file_opened_in_between_is_waited_for() {
     let (w, new) = before_the_end();
     w.dies("receive_file#1");
     let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(w.a().join(NOTES)).unwrap();
-    let e = note(&w.fx.ws, "not now").unwrap_err();
-    assert!(e.contains("nothing was written") && e.contains(NOTES), "{e}");
+    let e = note(&w.fx.ws, "not now").unwrap_err().replace('\\', "/");
+    // (or it looked at the changed files before it went on with them)
+    assert!((e.contains("nothing was written") || e.contains("cannot be read")) && e.contains(NOTES), "{e}");
     drop(open);
-    note(&w.fx.ws, "now").unwrap();
+    assert!(!w.fx.read("people.jsonl").contains("not now"));
+    // (what could not be read is looked at again after a pause)
+    let begun = std::time::Instant::now();
+    while let Err(e) = note(&w.fx.ws, "now") {
+        assert!(e.contains("cannot be read") && begun.elapsed() < std::time::Duration::from_secs(20), "{e}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert_eq!(write::commit(&w.fx.ws, false).unwrap()["ok"], true);
     all_there(&w, &new, "opened");
 }
