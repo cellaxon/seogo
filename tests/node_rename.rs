@@ -785,7 +785,7 @@ fn a_registry_that_git_does_not_have_follows_its_photos() {
     sync(&w.b);
     assert_eq!(std::fs::read_to_string(w.b.join("resources.jsonl")).unwrap(), list);
     // whoever was stopped after the files moved goes on with the registry
-    std::fs::write(w.b.join("resources.jsonl"), &w.a.read("resources.jsonl").split_inclusive('\n').take(before.len()).collect::<String>()).unwrap();
+    std::fs::write(w.b.join("resources.jsonl"), w.a.read("resources.jsonl").split_inclusive('\n').take(before.len()).collect::<String>()).unwrap();
     assert!(registered(&w.b).values().any(|t| t == "not there"));
     std::fs::write(w.b.join(".seogo/local/moves-registry"), "").unwrap();
     seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO);
