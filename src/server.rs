@@ -555,6 +555,7 @@ write_req! {
         /// "active" brings an archived file back.
         #[serde(default)]
         pub status: Option<String>,
+        /// Path of the file that takes its place. A copied file is replaced; of a photo or video that seogo keeps, the new one is kept and the old one archived (new id).
         #[serde(default)]
         pub replace_with: Option<String>,
         /// What is new in the picture's description, put behind it as a new line (instead of text).
@@ -1737,7 +1738,16 @@ impl Seogo {
                 let one = |(p, fields)| -> Option<keep::Picture> {
                     let p: &PictureReq = p;
                     let owner = p.id.as_deref().or(id.as_deref())?;
-                    Some(keep::Picture { owner, source: &p.source, name: p.name.as_deref(), description: &p.text, checked: p.checked, fields, preview: None })
+                    Some(keep::Picture {
+                        owner,
+                        source: &p.source,
+                        name: p.name.as_deref(),
+                        description: &p.text,
+                        checked: p.checked,
+                        fields,
+                        preview: None,
+                        instead: None,
+                    })
                 };
                 let pictures: Option<Vec<keep::Picture>> = r.pictures.iter().zip(&all).map(one).collect();
                 pictures
@@ -1747,7 +1757,7 @@ impl Seogo {
             _ if !r.pictures.is_empty() => Err("pictures: give no path, source or catalog with it".into()),
             (None, None, Some(source), Some(id)) if keeps() => {
                 let (name, preview) = (r.name.as_deref(), r.preview.as_deref());
-                let p = keep::Picture { owner: id, source, name, description: &r.text, checked: r.checked, fields: &r.fields, preview };
+                let p = keep::Picture { owner: id, source, name, description: &r.text, checked: r.checked, fields: &r.fields, preview, instead: None };
                 keep::keep(&self.ws, &r.kind, &[p], false, &o, resources::READING)
             }
             (Some(name), None, None, _) => many(resources::From::Catalog(name)),

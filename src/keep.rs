@@ -46,6 +46,8 @@ pub struct Picture<'a> {
     pub fields: &'a Map<String, Value>,
     /// Of a video: a small picture of it, somewhere like `source`.
     pub preview: Option<&'a str>,
+    /// The id of a registered one whose place it takes.
+    pub instead: Option<&'a str>,
 }
 
 /// Whether files are kept in this way for a kind.
@@ -160,8 +162,17 @@ fn file_name(date: &str, name: &str, kind: &str, made: &Made) -> String {
     format!("{date}-{name}-{}.{}", &made.sha256[..8], made.ext)
 }
 
-/// A picture of this owner and kind that is, or was made from, one of these files.
-fn known<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &ResourceKind, (ty, id): &(String, String), files: &[&str]) -> Option<&'s Node> {
+/// A picture of this owner and kind that is, or was made from, one of these files. When it
+/// takes the place of one: not that one, unless it is here as it was kept or gets its own
+/// file again, and none that was taken out and is not here any more.
+fn known<'s>(
+    ws: &Workspace,
+    s: &'s Snapshot,
+    (rc, kind): (&'s ResourcesConfig, &ResourceKind),
+    p: &Picture,
+    (ty, id): &(String, String),
+    files: &[&str],
+) -> Option<&'s Node> {
     let is = |hash: &str| files.contains(&hash);
     let from = |n: &Node| resources::of_now(n, FROM).and_then(|f| f.get("sha256")).is_some_and(|h| is(&value_str(h)));
     let same = |n: &Node| {
@@ -170,6 +181,12 @@ fn known<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &ResourceKind, (ty,
             && n.get_str("owner_type") == *ty
             && n.get_str("status") != "purged"
             && (is(&n.get_str("sha256")) || from(n))
+            && (p.instead.is_none_or(|id| id != n.id && n.get_str("status") == "active")
+                || match there(ws, n) {
+                    There::It => true,
+                    There::Nothing => n.get_str("status") == "active" && is(&n.get_str("sha256")),
+                    There::Other(_) => false,
+                })
     };
     let all = || s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| same(n));
     all().find(|n| n.get_str("status") == "active").or_else(|| all().next())
@@ -285,7 +302,10 @@ impl Work<'_> {
         if p.checked && p.description.trim().is_empty() {
             return Err(NO_TEXT.into());
         }
-        let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, p.owner, &kind.owner_types)?];
+        // (the owner of the one before is an id, which a node of another type may have too)
+        let before = p.instead.and_then(|id| Some(s.graph.nodes[s.graph.node(&rc.node_type, id)?].get_str("owner_type")));
+        let types = before.map_or_else(|| kind.owner_types.clone(), |ty| vec![ty]);
+        let owner = &s.graph.nodes[bundle::resolve_exact(&s.graph, p.owner, &types)?];
         let who = (owner.ty.clone(), owner.id.clone());
         let source = write::import_path(ws, rc, p.source)?;
         if let Some(rel) = source.strip_prefix(&ws.root).ok().map(|r| r.to_string_lossy().replace('\\', "/"))
@@ -307,7 +327,7 @@ impl Work<'_> {
             return Err("preview is for a video; of a picture leave it out".into());
         }
         let (from, was, _) = resources::read(&source, rc.max_bytes)?;
-        if let Some(n) = known(s, rc, kind, &who, &[&from]).filter(|n| !is_gone(ws, n)) {
+        if let Some(n) = known(ws, s, (rc, kind), p, &who, &[&from]).filter(|n| !is_gone(ws, n)) {
             return Ok(Outcome::Known(say_known(ws, n)?));
         }
         // before the work: whether there is a place for it at all
@@ -317,10 +337,10 @@ impl Work<'_> {
         if made.from != from {
             return Err(resources::CHANGED.into());
         }
-        if let Some(n) = known(s, rc, kind, &who, &[&made.sha256, &from]) {
+        if let Some(n) = known(ws, s, (rc, kind), p, &who, &[&made.sha256, &from]) {
             return self.again(n, who, file, made);
         }
-        let (to, pattern) = place(kind, owner, &file_name(&self.date, &name, &kind.name, &made))?;
+        let (to, pattern) = self.free(p, owner, &name, &made)?;
         self.stays_out(&to, &pattern)?;
         Ok(Outcome::Ready(Box::new(Ready { copy: Copy { file, made, to }, owner: who, was, video: false, media: None, preview: None })))
     }
@@ -332,6 +352,25 @@ impl Work<'_> {
             true if n.get_str("sha256") != made.sha256 => Outcome::Failed(say_gone(n)),
             true => Outcome::Back(n.id.clone(), who, Box::new(Copy { file, made, to: n.get_str("path") })),
         })
+    }
+
+    /// Where it goes. One that takes the place of another may have the very name of that
+    /// one, whose file stays.
+    fn free(&self, p: &Picture, owner: &Node, name: &str, made: &Made) -> Result<(String, String), String> {
+        let file = file_name(&self.date, name, &self.kind.name, made);
+        let first = place(self.kind, owner, &file)?;
+        let taken = |to: &str| std::fs::symlink_metadata(self.ws.root.join(to)).is_ok();
+        if p.instead.is_none() || !taken(&first.0) {
+            return Ok(first);
+        }
+        let stem = file.strip_suffix(&format!(".{}", made.ext)).unwrap_or(&file);
+        for n in 2..100 {
+            let next = place(self.kind, owner, &format!("{stem}-{n}.{}", made.ext))?;
+            if !taken(&next.0) {
+                return Ok(next);
+            }
+        }
+        Err(format!("{} is there already and is another file", first.0))
     }
 
     /// Whether a file with this ending may go where the kind keeps those of the owner.
@@ -354,7 +393,7 @@ impl Work<'_> {
         }
         self.may_go(owner, name, &ext)?;
         let who = (owner.ty.clone(), owner.id.clone());
-        let known = |hash: &str| known(s, rc, kind, &who, &[hash]);
+        let known = |hash: &str| known(ws, s, (rc, kind), p, &who, &[hash]);
         if let Some(n) = resources::read_before(source).and_then(|(hash, ..)| known(&hash)).filter(|n| !is_gone(ws, n)) {
             return Ok(Outcome::Known(say_known(ws, n)?));
         }
@@ -365,7 +404,7 @@ impl Work<'_> {
             return self.again(n, who, file, made);
         }
         let media = media::probe(&file.abs).and_then(|m| m.note(&made.sha256));
-        let (to, pattern) = place(kind, owner, &file_name(&self.date, name, &kind.name, &made))?;
+        let (to, pattern) = self.free(p, owner, name, &made)?;
         self.stays_out(&to, &pattern)?;
         let preview = preview.map(|(file, made)| {
             let to = format!("{}.preview.{}", to.rsplit_once('.').map_or(to.as_str(), |(stem, _)| stem), made.ext);
@@ -462,7 +501,7 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
             }
             Outcome::Back(id, owner, copy) => {
                 // (it may have come in since, or another one took its place)
-                let n = known(&s, rc, kind, owner, &[&copy.made.sha256]).filter(|n| n.id == *id && n.get_str("path") == copy.to);
+                let n = known(ws, &s, (rc, kind), p, owner, &[&copy.made.sha256]).filter(|n| n.id == *id && n.get_str("path") == copy.to);
                 let v = match n {
                     None => failed("what is registered was changed meanwhile; call again"),
                     Some(_) if txn::protected(&copy.to, &write::protected_paths(ws, cfg)).is_some() => {
@@ -496,7 +535,7 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
         };
         let Copy { made, to, .. } = &r.copy;
         // it may have come in since, and the owner may have another name
-        if let Some(n) = known(&s, rc, kind, &r.owner, &[&made.from, &made.sha256]) {
+        if let Some(n) = known(ws, &s, (rc, kind), p, &r.owner, &[&made.from, &made.sha256]) {
             if is_gone(ws, n) {
                 told.push(failed(&say_gone(n)));
                 continue;
@@ -536,7 +575,15 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
             }
         }
         let new = format!("r-{}", util::ulid());
-        let old = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&new));
+        let mut old = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&new));
+        if let Some(id) = p.instead {
+            let n = s.graph.node(&rc.node_type, id).map(|i| &s.graph.nodes[i]);
+            let same = |n: &&Node| n.get_str("owner") == owner.id && n.get_str("owner_type") == owner.ty && n.get_str("kind") == kind.name;
+            let n = n.filter(same).ok_or("what is registered was changed meanwhile; call again")?;
+            if n.get_str("status") == "active" && !old.contains(&n.id) {
+                old.push(n.id.clone());
+            }
+        }
         let (date, recorded) = resources::after(&s, &old);
         let checked = p.checked.then(|| json!({"on": write::today(cfg), "by": o.caller.actor, "sha256": made.sha256, "bytes": made.bytes}));
         let from = made.converted.then(|| json!({"sha256": made.from, "of": made.sha256}));
@@ -548,11 +595,10 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
         lines.push(line(&new, &recorded));
         same.push(line("", ""));
         for id in &old {
+            let why = if p.instead == Some(id.as_str()) { "took its place" } else { "was chosen" };
             let ev = |recorded: &str, new: &str| {
                 write::event_line(
-                    json!({"date": date, "recorded": recorded, "op": "archive", "id": id, "reason": format!("{new} was chosen")})
-                        .as_object()
-                        .expect("an object"),
+                    json!({"date": date, "recorded": recorded, "op": "archive", "id": id, "reason": format!("{new} {why}")}).as_object().expect("an object"),
                 )
             };
             lines.push(ev(&recorded, &new));
@@ -621,7 +667,53 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
         write::add_timed_events(ws, &mut plan, &rc.registry, &lines, &same.join("\n"))?;
     }
     plan.says.extend(says);
-    write::finish(ws, cfg, plan, o, "resource_register", ids, None)
+    let tool = if all.iter().any(|p| p.instead.is_some()) { "resource_update" } else { "resource_register" };
+    write::finish(ws, cfg, plan, o, tool, ids, None)
+}
+
+/// [`crate::write::resource_change`] with `replace_with`, of a file that is kept in this way:
+/// the new one is kept as every other, with a number of its own, and the old one is archived.
+/// Its file stays. `None`: it is another kind of file.
+pub(crate) fn replace(ws: &Workspace, c: &resources::Change, source: &str, o: &Opts) -> Result<Option<Value>, String> {
+    let s = ws.snapshot()?;
+    let Some(rc) = &s.cfg.resources else { return Ok(None) };
+    let [n] = resources::to_change(&s, rc, c)?[..] else { return Ok(None) };
+    let Some(kind) = rc.kinds.iter().find(|k| k.name == n.get_str("kind") && takes(k)) else { return Ok(None) };
+    if n.get_str("mode") != "link" {
+        return Ok(None);
+    }
+    if n.get_str("status") == "purged" {
+        return Err(format!("{}: its file was deleted; register the file again", n.id));
+    }
+    if c.add.is_some() || c.status.is_some() || c.expect_sha.is_some() {
+        return Err("with replace_with give text, checked, fields or preview; the rest in a call of its own, with the id that this one gets".into());
+    }
+    if c.checked && c.description.is_none() {
+        return Err(NO_TEXT.into());
+    }
+    let mut fields: Map<String, Value> = kind.fields.iter().filter_map(|k| Some((k.clone(), n.fields.get(k)?.clone()))).collect();
+    fields.extend(c.fields.iter().map(|(k, v)| (k.clone(), v.clone())));
+    fields.retain(|_, v| !v.is_null());
+    let (before, owner) = (n.get_str("description"), n.get_str("owner"));
+    let p = Picture {
+        owner: &owner,
+        source,
+        name: None,
+        description: c.description.unwrap_or(&before),
+        checked: c.checked,
+        fields: &fields,
+        preview: c.preview.filter(|p| !p.is_empty()),
+        instead: Some(&n.id),
+    };
+    let mut v = keep(ws, &kind.name, &[p], false, o, resources::READING)?;
+    if v["id"].is_string() && v["restored"].is_null() {
+        v["note"] = json!(format!("this one is registered now, with an id of its own; {} is archived, and what lies at its place was not touched", n.id));
+        if c.description.is_none() && !before.trim().is_empty() {
+            v["next"] =
+                json!("the description is the one from before: open the picture and look whether it is right (resource_update with text and checked=true)");
+        }
+    }
+    Ok(Some(v))
 }
 
 #[cfg(test)]

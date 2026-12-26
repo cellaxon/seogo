@@ -320,6 +320,13 @@ fn a_video_whose_file_is_not_here() {
     let e = not(&fx, args());
     assert!(e.contains("NOT kept") && e.contains("must not be deleted"), "{e}");
     assert_eq!((std::fs::read(fx.root().join(path)).unwrap(), lines(&fx).len()), (mp4(8), log));
+    // the way that it names
+    put(&fx, "inbox/one.jpg", &thumb(1));
+    let new = update(&fx, json!({"id": v["id"], "replace_with": "inbox/sea.mp4", "preview": "inbox/one.jpg"}));
+    assert!(new["archived"] == json!([v["id"]]) && new["preview"]["path"].is_string() && new["media"]["seconds"] == 9.0, "{new}");
+    assert_eq!(std::fs::read(fx.root().join(new["path"].as_str().unwrap())).unwrap(), mp4(9));
+    assert_eq!((std::fs::read(fx.root().join(path)).unwrap(), one(&fx, id(&new))["description"].as_str()), (mp4(8), Some("The sea")));
+    assert_eq!(register(&fx, args())["already"]["id"], new["id"]);
 }
 
 /// A big copy cannot be purged: said at once, with the way that is left.

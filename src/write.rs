@@ -1560,6 +1560,11 @@ pub fn resource_update(ws: &Workspace, id: &str, description: Option<&str>, repl
 
 /// Change one registered file, or some of them in the same way.
 pub fn resource_change(ws: &Workspace, c: &resources::Change, o: &Opts) -> Result<Value, String> {
+    if let Some(source) = c.replace_with
+        && let Some(v) = crate::keep::replace(ws, c, source, o)?
+    {
+        return Ok(v);
+    }
     let (seen, first) = accept::reading(resources::READING, |stop| Ok::<_, String>((pictures::seen(ws, c)?, look_at_previews(ws, c, stop)?)))?;
     accept::op_on_all(ws, || change_resources(ws, c, seen.clone(), &first, o))
 }
@@ -1649,7 +1654,7 @@ fn change_resources(ws: &Workspace, c: &resources::Change, seen: Option<pictures
     if let Some(src) = c.replace_with {
         let [n] = nodes[..] else { return Err("replace_with changes one resource at a time".into()) };
         if n.get_str("mode") != "copy" {
-            return Err("only copied resources can be replaced; linked files belong to their owner".into());
+            return Err("only copied resources can be replaced, and photos and videos of a kind with a `store`; other linked files belong to their owner. Register the new file, then take this one out (resource_delete)".into());
         }
         let from = import_file(ws, rc, src)?;
         if from.as_ref().is_some_and(|(_, len)| *len > MOST_REPLACED) {
