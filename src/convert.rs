@@ -672,6 +672,149 @@ fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
     Ok((made, copy.map(|(c, _)| c)))
 }
 
+/// A picture for others, with nothing in it but what can be seen and its colours.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clean {
+    /// The ending of its name: webp or jpg.
+    pub ext: String,
+    /// The original said where it was taken.
+    pub place: bool,
+}
+
+/// What a pack may have, by its first bytes: the usual ending. None: another picture or none.
+pub(crate) fn still(b: &[u8]) -> Option<&'static str> {
+    match Format::of(b)? {
+        Format::Jpeg => Some("jpg"),
+        Format::Png => Some("png"),
+        Format::Webp => Some("webp"),
+        _ => None,
+    }
+}
+
+/// Whether it is a picture of any kind that is known here, or an SVG.
+pub(crate) fn is_picture(b: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&b[..b.len().min(1024)]).to_lowercase();
+    Format::of(b).is_some() || head.contains("<svg")
+}
+
+/// The copy for others. Unlike [`make`], it never keeps what stands beside the picture.
+fn clean(b: &[u8]) -> Result<(Clean, Vec<u8>), String> {
+    let format = Format::of(b).ok_or("this is no picture")?;
+    let beside = beside(format, b);
+    if matches!(format, Format::Png | Format::Webp) && !to_the_end(format, b) {
+        return Err("there is something behind the end of the picture, or it is cut off".into());
+    }
+    let (ext, out) = match format {
+        Format::Webp => ("webp", clean_webp(b)?),
+        Format::Jpeg => {
+            let p = jpeg(b)?.ok_or("its colours are for printing (CMYK), not for a screen; save it as RGB")?.upright(beside.exif.turned);
+            let made = lossy(&p)?;
+            if !same(&made, &p) {
+                return Err("the copy does not look like the original".into());
+            }
+            let shows = |j: &Vec<u8>| j.len() < made.len() && jpeg(j).is_ok_and(|q| q.is_some_and(|q| q.upright(beside.exif.turned).data == p.data));
+            match bare(b, beside.exif.turned).filter(shows) {
+                Some(j) => ("jpg", j),
+                None => ("webp", made),
+            }
+        }
+        Format::Png => {
+            let p = png(b)?.upright(beside.exif.turned);
+            let (small, exact) = (lossy(&p)?, lossless(&p)?);
+            let made = if exact.len() <= small.len() { exact } else { small };
+            if !same(&made, &p) {
+                return Err("the copy does not look like the original".into());
+            }
+            ("webp", made)
+        }
+        _ => return Err("only WebP, PNG and JPEG that do not move are in a pack".into()),
+    };
+    Ok((Clean { ext: ext.into(), place: beside.place == Place::Yes }, out))
+}
+
+/// The parts of a webp that are the picture. It is not decoded: only its form is looked at.
+fn clean_webp(b: &[u8]) -> Result<Vec<u8>, String> {
+    let (width, height) = webp_size(b).ok_or(BROKEN)?;
+    small_enough(width, height)?;
+    let mut parts: Vec<(&[u8], Vec<u8>)> = Vec::new();
+    for (name, data) in webp_chunks(b) {
+        match name {
+            b"ANIM" | b"ANMF" => return Err("it moves; only still pictures are in a pack".into()),
+            b"VP8X" | b"ICCP" | b"ALPH" | b"VP8 " | b"VP8L" => {
+                if parts.iter().any(|(n, _)| *n == name) {
+                    return Err(BROKEN.into());
+                }
+                parts.push((name, data.to_vec()));
+            }
+            _ => {}
+        }
+    }
+    let there = |n: &[u8]| parts.iter().any(|(name, _)| *name == n);
+    let (icc, alpha, simple) = (there(b"ICCP"), there(b"ALPH"), !there(b"VP8X"));
+    if there(b"VP8 ") == there(b"VP8L") || (simple && parts.len() != 1) {
+        return Err(BROKEN.into());
+    }
+    if let Some((_, head)) = parts.iter_mut().find(|(n, _)| *n == b"VP8X") {
+        // it says what comes: a colour profile, transparent parts, and nothing beside them
+        let lossless_alpha = head[0] & 0x10;
+        head[0] = if icc { 0x20 } else { 0 } | if alpha { 0x10 } else { lossless_alpha };
+    }
+    let mut out = b"RIFF\0\0\0\0WEBP".to_vec();
+    for (name, data) in parts {
+        out.extend_from_slice(name);
+        out.extend_from_slice(&u32::try_from(data.len()).map_err(|e| e.to_string())?.to_le_bytes());
+        out.extend_from_slice(&data);
+        out.resize(out.len() + data.len() % 2, 0);
+    }
+    let len = u32::try_from(out.len() - 8).map_err(|e| e.to_string())?;
+    out[4..8].copy_from_slice(&len.to_le_bytes());
+    Ok(out)
+}
+
+/// Width and height of a webp, when all that say it say the same.
+fn webp_size(b: &[u8]) -> Option<(usize, usize)> {
+    let three = |d: &[u8], at: usize| Some(usize::from(*d.get(at)?) | usize::from(*d.get(at + 1)?) << 8 | usize::from(*d.get(at + 2)?) << 16);
+    let mut sizes = Vec::new();
+    for (name, d) in webp_chunks(b) {
+        sizes.push(match name {
+            b"VP8X" => (d.len() == 10).then_some((three(d, 4)? + 1, three(d, 7)? + 1))?,
+            b"VP8 " if d.first()? & 1 == 0 && d.get(3..6)? == [0x9D, 0x01, 0x2A] => {
+                let two = |at: usize| Some((usize::from(*d.get(at)?) | usize::from(*d.get(at + 1)?) << 8) & 0x3FFF);
+                (two(6)?, two(8)?)
+            }
+            b"VP8L" if *d.first()? == 0x2F => {
+                let n = u32::from_le_bytes(d.get(1..5)?.try_into().ok()?);
+                ((n & 0x3FFF) as usize + 1, (n >> 14 & 0x3FFF) as usize + 1)
+            }
+            b"VP8 " | b"VP8L" => return None,
+            _ => continue,
+        });
+    }
+    let first = *sizes.first()?;
+    sizes.iter().all(|s| *s == first).then_some(first)
+}
+
+/// How many pixels a picture says that it has. Nothing is decoded.
+pub(crate) fn pixels(b: &[u8]) -> Option<usize> {
+    let (w, h) = if Format::of(b)? == Format::Webp { webp_size(b)? } else { size(b)? };
+    Some(w.saturating_mul(h))
+}
+
+/// The command for it.
+pub fn clean_work(source: &Path, out: &Path, most: u64) -> Result<String, String> {
+    if std::fs::metadata(source).map_err(|e| e.to_string())?.len() > most {
+        return Err("the file is too large".into());
+    }
+    let (what, copy) = clean(&std::fs::read(source).map_err(|e| e.to_string())?)?;
+    crate::util::write_new_file(out, &copy).map_err(|e| e.to_string())?;
+    serde_json::to_string(&what).map_err(|e| e.to_string())
+}
+
+/// Do that in a process of its own.
+pub(crate) fn cleaned(source: &Path, out: &Path, most: u64) -> Result<Clean, String> {
+    in_its_own(source, out, most, Some("--clean"))
+}
+
 /// The same picture with at most `side` on its longer side: the mean of the pixels
 /// that become one.
 fn shrunk(p: Pixels, side: usize) -> Pixels {
@@ -788,13 +931,15 @@ fn limit_of(pixels: usize) -> Duration {
 /// Do that in a process of its own, one at a time: a big picture takes hundreds of
 /// megabytes for a moment.
 pub(crate) fn run(source: &Path, out: &Path, open: bool, most: u64) -> Result<Made, String> {
+    in_its_own(source, out, most, open.then_some("--open"))
+}
+
+fn in_its_own<T: serde::de::DeserializeOwned>(source: &Path, out: &Path, most: u64, how: Option<&str>) -> Result<T, String> {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut c = std::process::Command::new(program()?);
     c.arg(COMMAND).arg(source).arg(out).arg("--most").arg(most.to_string());
-    if open {
-        c.arg("--open");
-    }
+    c.args(how);
     let limit = crate::txn::fault::number("SEOGO_TEST_CONVERT_LIMIT_MS").map_or_else(|| limit(source), Duration::from_millis);
     let r = crate::child::run(c, limit, None);
     let failed = |e: String| {
@@ -898,6 +1043,53 @@ mod tests {
             let (a, b) = (at(&p, 0.5 - 0.4 * f64::from(dx), 0.5 - 0.4 * f64::from(dy))[0], at(&p, 0.5 + 0.4 * f64::from(dx), 0.5 + 0.4 * f64::from(dy))[0]);
             assert!(i32::from(b) - i32::from(a) > 100, "{} {a} {b}", n + 1);
         }
+    }
+
+    #[test]
+    fn a_picture_for_others_has_nothing_beside_it() {
+        let small = drawn::jpeg(16, 16, &[drawn::app1(6, true), drawn::xmp()]);
+        let photo = drawn::jpeg(160, 120, &[drawn::app1(6, true), drawn::xmp()]);
+        let png = drawn::png(&drawn::noise(40, 30), 40, 30, false, false, None);
+        // a webp as a phone writes it: with a head, and the camera and the place behind
+        let plain = webp(&drawn::jpeg(160, 120, &[]));
+        let part = |name: &[u8], d: &[u8]| [name, &(d.len() as u32).to_le_bytes(), d, &[0][..d.len() % 2]].concat();
+        let camera = |plain: &[u8], more: &[u8]| {
+            let head = [0x0C, 0, 0, 0, 159, 0, 0, 119, 0, 0];
+            let mut b =
+                [&plain[..12], &part(b"VP8X", &head), &plain[12..], &part(b"EXIF", &drawn::app1(1, true).1), &part(b"XMP ", b"GPSLatitude"), more].concat();
+            let len = (b.len() - 8) as u32;
+            b[4..8].copy_from_slice(&len.to_le_bytes());
+            b
+        };
+        for (b, place) in [(small, true), (photo, true), (png, false), (plain.clone(), false), (camera(&plain, b""), true)] {
+            let (c, out) = clean(&b).unwrap();
+            assert_eq!((c.place, Format::of(&out).unwrap().ext(&out)), (place, c.ext.as_str()));
+            for gone in [&b"EXIF"[..], b"XMP ", b"GPS", b"CAM"] {
+                assert!(!has(&out, gone), "{gone:?}");
+            }
+            if c.ext == "webp" {
+                assert!(back(&out).is_some());
+            }
+        }
+        assert_eq!(pixels_of(&clean(&camera(&plain, b"")).unwrap().1), pixels_of(&plain), "the picture itself stays");
+        for (b, why) in [
+            ([&plain[..], b"PK\x03\x04"].concat(), "behind the end"),
+            ([&drawn::png(&drawn::colours(8, 8), 8, 8, false, false, None)[..], b"PK\x03\x04"].concat(), "behind the end"),
+            (camera(&plain, &part(b"ANMF", b"x")), "moves"),
+            (drawn::gif(), "do not move"),
+            (plain[..plain.len() / 2].to_vec(), "cut off"),
+            (drawn::jpeg_with(&drawn::colours(16, 16), 16, 16, &[], true), "CMYK"),
+        ] {
+            assert!(clean(&b).as_ref().is_err_and(|e| e.contains(why)), "{why}: {:?}", clean(&b).map(|c| c.0));
+        }
+        // two sizes: a program may take either
+        let mut two = camera(&plain, b"");
+        two[24] = 9;
+        assert!(clean(&two).is_err() && super::pixels(&two).is_none() && super::pixels(&plain) == Some(160 * 120));
+    }
+
+    fn pixels_of(webp: &[u8]) -> Vec<u8> {
+        back(webp).unwrap().data
     }
 
     #[test]
