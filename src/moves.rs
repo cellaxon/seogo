@@ -35,6 +35,10 @@ const MAX_FILES: usize = 2000;
 const DAYS: i64 = 90;
 const DONE: &str = "moves-done.json";
 const ASIDE: &str = "moved-aside";
+/// What folders of each node were called in the changes that this PC made or followed:
+/// `<type>:<id>` -> names. The ledger may have lost one, when two PCs gave different names and
+/// a person took out a line. A record that was refused gets none in here.
+const NAMES: &str = "moves-names.json";
 
 /// A folder of somebody that got another name, or in which only files did (then `from`
 /// is `to`).
@@ -172,7 +176,30 @@ pub(crate) fn write(root: &Path, cfg: &Config, r: &Record, by: &Caller) -> Resul
         txn::append_audit(root, &cfg.write.audit_log, &entry)?;
         util::replace_file(&file, text.as_bytes())?;
     }
+    let own = r.folders.iter().filter_map(|f| Some((r.nodes.get(f.who)?.as_str(), f)));
+    learn(root, own.flat_map(|(node, f)| [(node, last(&f.from)), (node, last(&f.to))]))?;
     mark(root, std::slice::from_ref(&r.id))
+}
+
+fn learned(root: &Path) -> BTreeMap<String, Vec<String>> {
+    let t = std::fs::read(txn::local_dir(root).join(NAMES)).ok();
+    t.and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default()
+}
+
+fn learn<'a>(root: &Path, names: impl Iterator<Item = (&'a str, &'a str)>) -> Result<(), String> {
+    let old = learned(root);
+    let mut all = old.clone();
+    for (node, name) in names {
+        let (of, name) = (all.entry(node.into()).or_default(), util::norm(name));
+        if !of.contains(&name) {
+            of.push(name);
+        }
+    }
+    if all == old {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&all).map_err(|e| e.to_string())?;
+    util::replace_file(&txn::local_folder(root, &[], true)?.join(NAMES), text.as_bytes())
 }
 
 fn done(root: &Path) -> Map<String, Value> {
@@ -250,13 +277,13 @@ struct Now {
     others: Vec<String>,
     /// `<type>:<id>`: name and folder.
     of: HashMap<String, (String, String)>,
-    /// `<type>:<id>`: every name and folder that the log ever gave them.
+    /// `<type>:<id>`: every name and folder that the log ever gave them, and what [`learned`] has.
     ever: HashMap<String, Vec<String>>,
 }
 
 impl Now {
     /// Whether a folder has the name of this node: its id, or a name, folder or slug that
-    /// the log knows of it. What the record itself says of names does not count.
+    /// the log or this PC knows of it. What the record itself says of names does not count.
     fn is_of(&self, node: &str, path: &str) -> bool {
         let (name, id) = (util::norm(last(path)), util::norm(node.split_once(':').map_or(node, |(_, id)| id)));
         let within = |whole: &str, part: &str| {
@@ -289,7 +316,7 @@ fn guarded(cfg: &Config) -> Vec<String> {
 }
 
 fn now(cfg: &Config, root: &Path) -> Now {
-    let mut now = Now { names: HashSet::new(), others: Vec::new(), of: HashMap::new(), ever: HashMap::new() };
+    let mut now = Now { names: HashSet::new(), others: Vec::new(), of: HashMap::new(), ever: learned(root).into_iter().collect() };
     for t in &cfg.types {
         for s in &t.sources {
             let SourceDef::Events(ev) = s else { continue };
@@ -505,7 +532,7 @@ pub struct Settled {
     pub moved: usize,
     /// The folders they were in, and where they are now.
     pub places: Vec<(String, String)>,
-    /// Files and folders that a new record names and that it may not move.
+    /// Files and folders that a record names and that it may not move.
     pub kept: Vec<String>,
     /// Files whose place was taken: they are in `.seogo/local/moved-aside/`.
     pub aside: Vec<String>,
@@ -530,7 +557,7 @@ impl Settled {
         }
         if !self.kept.is_empty() {
             out.push(format!(
-                "a change of a name on another PC (.seogo/moves) also names {} folder(s) or file(s) that are not of whoever it is about, or are protected; seogo left them where they are. Tell the user, as seogo itself writes no such change: {}",
+                "a change of a name (.seogo/moves) speaks of {} folder(s) or file(s) that seogo left where they are: nothing here says that they are of whoever it is about, or they are protected. Ask the user to look at them. When two PCs gave somebody different names they may be theirs, and a person moves them to the folder with the name of now; else somebody wrote a wrong record: {}",
                 self.kept.len(),
                 some(&self.kept)
             ));
@@ -617,6 +644,8 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
     let now = now(cfg, root);
     let lines = lines(&all, &|| now.of.clone());
     let old = long_ago(root, &all);
+    let mine = lines.iter().flat_map(|l| l.steps.iter().filter(|(i, s)| is_new(i) && !now.refuses(l.node, &s.from, &s.to)).map(|(_, s)| (l.node, *s)));
+    learn(root, mine.flat_map(|(node, s)| [(node, last(&s.from)), (node, last(&s.to))]))?;
     let guarded = guarded(cfg);
     let mut stuck: HashSet<usize> = HashSet::new();
     let mut stays: HashMap<usize, Stays> = HashMap::new();
@@ -645,7 +674,8 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
             let to = &line.now;
             let news = about.iter().any(is_new);
             if now.refuses(line.node, &from, to) || [&from, to].into_iter().any(|p| txn::protected(p, &guarded).is_some()) {
-                if news {
+                // (said as long as something is in it)
+                if !out.kept.contains(&from) && std::fs::read_dir(root.join(&from)).is_ok_and(|mut d| d.next().is_some()) {
                     out.kept.push(from.clone());
                 }
                 continue;
@@ -688,9 +718,7 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
                     continue;
                 }
                 if [f, &new].into_iter().any(|p| txn::protected(p, &guarded).is_some()) {
-                    if news {
-                        out.kept.push(f.clone());
-                    }
+                    out.kept.push(f.clone());
                     continue;
                 }
                 match put(root, id, f, &new) {

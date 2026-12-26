@@ -522,6 +522,9 @@ fn a_record_of_another_pc_moves_only_what_is_of_whom_it_is_about() {
         ("secret", "docs/0002-yun-gaon", json!({})),
         ("vault", "0002-yun-gaon", json!({})),
         ("memories/me", "memories/0002", json!({})),
+        // one that would make a name theirs, for the next one
+        ("yun-haram", "secret", json!({})),
+        ("secret", "yun-gaon", json!({})),
     ]
     .into_iter()
     .enumerate()
@@ -537,15 +540,22 @@ fn a_record_of_another_pc_moves_only_what_is_of_whom_it_is_about() {
     for p in theirs {
         assert_eq!(std::fs::read_to_string(w.b.join(p)).unwrap_or_else(|_| panic!("{p} went away: {v}")), p);
     }
-    assert!(v.contains("left them where they are") && v.contains("secret"), "{v}");
+    assert!(v.contains("left where they are") && v.contains("secret"), "{v}");
     assert!(!w.b.join("docs/open").exists() && !w.b.join("0002-yun-gaon").exists() && !w.b.join("vault/locked/new.key").exists());
     // the photos of the one who has another name go along, those that nobody registered too
     let t = tree(&w.b);
     for (n, p) in NEW_PHOTOS.iter().enumerate() {
         assert_eq!(text(&t, p), format!("photo {n}"));
     }
-    // it is said once
-    assert!(!sync(&w.b).to_string().contains("left them where they are"));
+    // it is said as long as they are there, and what was refused once is not known afterwards
+    for _ in 0..2 {
+        let v = sync(&w.b).to_string();
+        assert!(v.contains("left where they are"), "{v}");
+        for p in theirs {
+            assert!(w.b.join(p).is_file(), "{p}: {v}");
+        }
+        assert!(!w.b.join("yun-gaon").exists());
+    }
 }
 
 /// a -> b -> a while the other PC sleeps, a -> b -> c, and the old name used by somebody new.
@@ -841,6 +851,40 @@ fn two_pcs_that_give_another_name_each() {
         let left: Vec<String> = tree(root).into_keys().filter(|k| k.contains("0002-yun-") && !k.contains("0002-yun-sol") && !k.starts_with("backup")).collect();
         assert_eq!(left, Vec::<String>::new());
     }
+}
+
+/// The same, and the line of one PC is taken out of the ledger. That PC still knows the name
+/// that it gave, so the folders without a number go along too.
+#[test]
+fn the_ledger_may_forget_a_name_that_a_pc_gave() {
+    let w = pair(&FACES[..1], &[]);
+    let photos = registered(w.a.root());
+    done(&w.a.ws, &yun());
+    w.a.write("assets/faces/yun-gaon/2.webp", "nobody registered it");
+    sync(w.a.root());
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    done(&open(&w.b), &sol());
+    assert_eq!(seogo::sync::sync(&open(&w.b), false).unwrap()["ok"], false);
+    git(&w.b, &["merge", "-q", "-s", "ours", "--no-edit", "origin/main"]);
+    git(&w.b, &["checkout", "-q", "origin/main", "--", ".seogo/moves"]);
+    git(&w.b, &["add", "-A"]);
+    git(&w.b, &["commit", "-q", "-m", "only the name of this PC"]);
+    assert!(!std::fs::read_to_string(w.b.join("people.jsonl")).unwrap().contains("yun-gaon"));
+    sync(&w.b);
+    let v = sync(w.a.root());
+    let t = tree(w.a.root());
+    assert_eq!(text(&t, "assets/faces/yun-sol/1.webp"), "of 0002", "{v:#}");
+    assert_eq!(text(&t, "assets/faces/yun-sol/2.webp"), "nobody registered it");
+    assert!(!w.a.root().join("assets/faces/yun-gaon").exists() && !v.to_string().contains("left where they are"), "{v:#}");
+    both_have_all(&w, &photos);
+    // a PC that knows nothing of that name leaves the folder, and says so each time
+    std::fs::remove_file(w.a.root().join(".seogo/local/moves-names.json")).unwrap();
+    w.a.write("assets/faces/yun-gaon/3.webp", "late");
+    for _ in 0..2 {
+        let v = sync(w.a.root()).to_string();
+        assert!(v.contains("left where they are") && v.contains("assets/faces/yun-gaon"), "{v}");
+    }
+    assert_eq!(w.a.read("assets/faces/yun-gaon/3.webp"), "late");
 }
 
 /// Another program makes files in the new folder while they are moved there: none is
