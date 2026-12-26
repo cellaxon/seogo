@@ -786,9 +786,9 @@ fn a_new_file_has_a_name_for_every_system() {
     page("a", "what").unwrap();
     #[cfg(unix)]
     {
-        fx.write("wiki/pages/what?/old?.md", "# Old\n");
-        page("new", "what?").unwrap();
-        let old = seogo::wiki::page_update(&fx.ws, "wiki/pages/what?/old?.md", "# Old\n\nstill here\n", &o);
+        fx.write("wiki/pages/say \"hi\"/old?.md", "# Old\n");
+        page("new", "say \"hi\"").unwrap();
+        let old = seogo::wiki::page_update(&fx.ws, "wiki/pages/say \"hi\"/old?.md", "# Old\n\nstill here\n", &o);
         assert!(old.is_ok(), "{old:?}");
     }
 }
