@@ -389,6 +389,31 @@ fn nothing_is_sent_where_it_is_not_certain_whom_and_where() {
     nothing(&fx.call("01", "0003"), "no_client");
 }
 
+/// People copy a command that seogo shows: no name of a room says something to the shell.
+#[test]
+fn a_command_has_no_name_that_a_shell_reads() {
+    for name in ["x\\\" & calc & \\\"", "$(calc)", "`calc`", "%PATH%", "\u{201D}; calc; \u{201D}"] {
+        let fx = Fx::with(
+            &CONFIG
+                .replace("id = \"03\", name = \"\u{C628}\u{C2E4}\"", &format!("id = \"3 \u{C628}\", name = \"{name}\""))
+                .replace("rooms = [\"01\", \"03\", \"04\"]", "rooms = [\"01\", \"3 \u{C628}\"]"),
+            Some("01"),
+        );
+        let v = fx.call("3 \u{C628}", "0002");
+        let text = v["text"].as_str().unwrap();
+        assert!(v["state"] == "no_chat" && !text.contains("--open-chat") && !text.contains("panel."), "{v}");
+        let real = name.replace("\\\"", "\"");
+        let options = Ask { open_chat: Some(real), ..Ask::default() }.options();
+        assert_eq!(options, " --open-chat \"...\"");
+    }
+    let fx = Fx::with(
+        &CONFIG.replace("id = \"03\"", "id = \"3 \u{C628}\"").replace("rooms = [\"01\", \"03\", \"04\"]", "rooms = [\"01\", \"3 \u{C628}\"]"),
+        Some("01"),
+    );
+    let v = fx.call("3 \u{C628}", "0002");
+    assert!(v["text"].as_str().unwrap().contains("--open-chat \"\u{C628}\u{C2E4}\""), "{v}");
+}
+
 /// A room has the name now that another one had before: the chat with it may be of either.
 #[test]
 fn a_chat_with_the_former_name_of_another_room() {

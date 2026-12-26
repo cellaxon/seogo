@@ -385,6 +385,8 @@ impl Ask {
         let mut out = String::new();
         let mut add = |k: &str, v: &Option<String>| {
             if let Some(v) = v {
+                // (what a shell would read as something else is left to whoever typed it)
+                let v = if in_quotes(v) { v } else { "..." };
                 out.push_str(&format!(" --{k} \"{v}\""));
             }
         };
@@ -510,17 +512,24 @@ pub struct Plan {
     room: Option<String>,
 }
 
-/// How a command names a room: by its number. A name may begin with `-` or hold what
-/// a shell reads as something else.
-pub(crate) fn for_command(id: &str, name: &str) -> String {
-    let plain = !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
-    if plain { id } else { name }.to_string()
+/// Whether a value means itself between double quotation marks, in every shell: people copy
+/// the commands that seogo shows. (PowerShell takes curly marks for the straight ones.)
+fn in_quotes(v: &str) -> bool {
+    let bad = |c: char| c.is_control() || "\"`$%!&|<>^;\u{2028}\u{2029}".contains(c) || matches!(c, '\u{201C}'..='\u{201F}');
+    !v.starts_with('-') && !v.contains(bad) && !v.ends_with('\\') && !v.contains("\\\\")
+}
+
+/// How a command names a room: by its number, else by its name. None: neither can stand there.
+pub(crate) fn for_command(id: &str, name: &str) -> Option<String> {
+    let plain = !id.is_empty() && !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let word = if plain { id } else { name };
+    in_quotes(word).then(|| word.to_string())
 }
 
 impl Plan {
     /// The options of the command that carries this out.
     pub fn options(&self, ask: &Ask) -> String {
-        let named = ask.open_chat.as_ref().map(|name| self.room.as_ref().map_or_else(|| name.clone(), |id| for_command(id, name)));
+        let named = ask.open_chat.as_ref().map(|name| self.room.as_ref().and_then(|id| for_command(id, name)).unwrap_or_else(|| name.clone()));
         Ask { open_chat: named, ..ask.clone() }.options()
     }
 
@@ -1868,11 +1877,12 @@ pub fn chat_for(ws: &Workspace, id: &str) -> Option<String> {
     let s = ws.snapshot().ok()?;
     let (_, title) = rooms_with_chats(&s.cfg, &s.graph, c).into_iter().find(|(r, _)| r == id)?;
     plain_value("room", &title, MAX_NAME).ok()?;
+    let room = for_command(id, &title)?;
     let mut plan = Plan::default();
     opening(&mut plan, &a, c, id, &title);
     let code = crate::setup::plan_code(&ws.root, plan.steps.iter().map(|s| &s.shown))?;
     let connect = (connections.len() > 1).then(|| format!("{}={}", c.client, c.target));
-    let options = Ask { connect, open_chat: Some(for_command(id, &title)), ..Ask::default() }.options();
+    let options = Ask { connect, open_chat: Some(room), ..Ask::default() }.options();
     Some(format!(
         "`seogo setup --apply{options} --plan {code}` opens the chat of this room ({title}) in {}, where its agent answers once. Run it when the people of the room are in it and the user has agreed to the chat too, else ask first; where you cannot run commands, show it to the user",
         a.title

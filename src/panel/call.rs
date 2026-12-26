@@ -101,15 +101,23 @@ fn one<'c>(chats: &'c Chats, room: &Room, lang: &str) -> Result<&'c str, Value> 
             let (title, rooms) = unclear.cloned().unwrap_or_default();
             Err(answer("unclear_chat", say(lang, "unclear-chat", &[("title", super::one_line(&title)), ("rooms", rooms.join(", "))])))
         }
-        [] => Err(answer("no_chat", say(lang, "no-chat-in", &[&name[..], &[("command", open_command(&room.id, &room.label))]].concat()))),
+        [] => Err(answer("no_chat", with_command(lang, "no-chat-in", room, Vec::new()))),
         [""] => Err(answer("old_client", say(lang, "old-client", &[("client", chats.adapter.title.clone())]))),
         [id] => Ok(id),
         all => Err(answer("many_chats", say(lang, "many-chats-in", &[&name[..], &[("n", all.len().to_string())]].concat()))),
     }
 }
 
-fn open_command(id: &str, label: &str) -> String {
-    format!("seogo setup --open-chat \"{}\"", connect::for_command(id, label))
+/// The sentence with the command that opens the chat of a room; without it where its name cannot stand in one.
+fn with_command(lang: &str, sentence: &str, room: &Room, mut values: Vec<(&str, String)>) -> String {
+    values.push(("room", super::one_line(&room.label)));
+    match connect::for_command(&room.id, &room.label) {
+        Some(word) => {
+            values.push(("command", format!("seogo setup --open-chat \"{word}\"")));
+            say(lang, sentence, &values)
+        }
+        None => say(lang, &format!("{sentence}-by-hand"), &values),
+    }
 }
 
 /// The room with this number; "" is the whole folder where there are no rooms.
@@ -244,7 +252,7 @@ fn elsewhere(cfg: &Config, g: &Graph, chats: &Chats, room: &Room, who: &[usize],
     let other = match (best, with.first()) {
         (Some(r), _) => r,
         (None, Some(r)) => {
-            return answer("no_open_room", say(lang, "no-open-room", &[name, ("room", r.label.clone()), ("command", open_command(&r.id, &r.label))]));
+            return answer("no_open_room", with_command(lang, "no-open-room", r, vec![name]));
         }
         (None, None) => return answer("in_no_room", say(lang, "in-no-room", &[name])),
     };
