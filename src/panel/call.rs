@@ -170,7 +170,7 @@ fn refused(said: &str) -> bool {
 /// The same of a command that failed: only when it is certain that nothing arrived.
 fn nothing_arrived(e: &str) -> bool {
     let bare: String = e.chars().filter(|c| !c.is_whitespace()).collect();
-    bare.contains("\"effectsApplied\":false") || e.contains("not installed on this PC")
+    bare.contains("\"effectsApplied\":false") || e.contains(connect::NOT_INSTALLED)
 }
 
 /// `seogo panel call`: call these people in a room, and bring its chat to the front.

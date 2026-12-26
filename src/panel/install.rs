@@ -417,7 +417,12 @@ pub(crate) fn carry_out(ws: &Workspace, host: &Host, a: Option<&Adapter>, act: &
         PanelAct::Away { unload } => {
             let r = record(root)?.unwrap_or_default();
             if let Some(a) = a.filter(|_| *unload) {
-                run(&a.panel.unload).map_err(|_| format!("{} did not take the panel out; start it and run this again", a.title))?;
+                match run(&a.panel.unload) {
+                    Ok(_) => {}
+                    // the client is gone, and the files are all that is left of it
+                    Err(e) if e.contains(connect::NOT_INSTALLED) => {}
+                    Err(_) => return Err(format!("{} did not take the panel out; start it and run this again", a.title)),
+                }
             }
             let mut left = Vec::new();
             let names: std::collections::BTreeSet<&String> = r.files.keys().chain(r.writing.keys()).collect();

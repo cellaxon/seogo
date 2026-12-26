@@ -683,6 +683,21 @@ fn a_file_that_somebody_edited_stays() {
     assert_eq!(steps(&fx.setup(Go::Plan, &named("none")).unwrap()), [("panel", "ok")]);
 }
 
+/// The program with the chats is not on this PC any more: the files go all the same.
+#[test]
+fn a_panel_goes_without_its_client() {
+    let fx = Fx::new();
+    fx.setup(Go::Apply, &named("People")).unwrap();
+    // it is there and does not answer: then it may still have the panel
+    *fx.client.broken.borrow_mut() = Some(("plugin", "cli exited 1: not running"));
+    let v = fx.setup(Go::Apply, &named("none")).unwrap();
+    assert!(steps(&v).contains(&("panel People", "failed")) && fx.folder().exists(), "{v}");
+    *fx.client.broken.borrow_mut() = Some(("plugin", "cli: not installed on this PC"));
+    let v = fx.setup(Go::Apply, &named("none")).unwrap();
+    assert!(steps(&v).contains(&("panel People", "done")) && !fx.folder().exists(), "{v}");
+    assert!(install::record(&fx.ws.root).unwrap().unwrap().none);
+}
+
 /// Whatever stops the writing of the files, nothing of it is taken for an edit of the user.
 #[test]
 fn files_that_are_half_written_are_still_those_of_seogo() {

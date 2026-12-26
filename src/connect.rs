@@ -231,11 +231,14 @@ pub fn home() -> PathBuf {
     profile.map_or_else(|| PathBuf::from(crate::perms::expand("~/")), PathBuf::from)
 }
 
+/// What [`run`] says of a program that is not there.
+pub(crate) const NOT_INSTALLED: &str = "not installed on this PC";
+
 /// Run a command of an adapter outside the workspace, so nothing in there is
 /// taken for the client. The answer is its standard output.
 pub fn run(workspace: &Path, argv: &[String], timeout: Duration) -> Result<String, String> {
     let (prog, args) = argv.split_first().ok_or("empty command")?;
-    let exe = find_program(Some(workspace), prog).ok_or_else(|| format!("{prog}: not installed on this PC"))?;
+    let exe = find_program(Some(workspace), prog).ok_or_else(|| format!("{prog}: {NOT_INSTALLED}"))?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args).current_dir(home());
     let out = util::run_command(cmd, timeout).map_err(|e| format!("{prog}: {e}"))?;

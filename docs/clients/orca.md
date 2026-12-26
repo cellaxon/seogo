@@ -58,6 +58,7 @@ right; seogo never turns it on for you.
 - **Pictures** are the registered portraits. For others: `--panel-picture "{_path}/avatar.webp"`, with fields of the person in `{}`. PNG, JPEG and WebP; a PNG or JPEG over 200 KB is
   shown from a small copy in `.seogo/local/faces`, a WebP that large only up to 700 KB.
 - **Groups** in the list of everybody are the first room of each person, or a field: `--panel-group team`. Names for its values come from `[maps.team]`.
+- **Several bots** in one folder: the panel looks at the chats of the first one that was connected, and a room whose chat is with another bot counts as one without a chat.
 - **Without the server** the panel shows what is in the files and says that the server is off.
 
 The choice and the files are only on this PC, in the [config folder](../config.md): `workspaces/<folder>-<hash>.panel.toml` and `panels/<folder>-<hash>/`. An update of seogo brings
