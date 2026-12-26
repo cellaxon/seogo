@@ -1042,3 +1042,31 @@ fn a_copy_brings_nothing_back_when_the_list_cannot_be_read() {
     let (code, v, _) = run(&fx, &["migrate", "--from", &copy, "--to", &store, "--merge"], "");
     assert_eq!(anywhere(&fx), Vec::<String>::new(), "it is back (code {code}): {v}");
 }
+
+/// The entries go to another store, and with them the word of what was deleted.
+#[test]
+fn what_was_deleted_is_known_after_a_change_of_the_store() {
+    let config = |kind: &str, path: &str| format!("backend = \"{kind}\"\npath = \"{path}\"");
+    for (store, from, to) in [
+        (Markdown, ("markdown", "memories"), ("markdown", "notes")),
+        (Markdown, ("markdown", "memories"), ("sqlite", "mem.db")),
+        (Sqlite, ("sqlite", "mem.db"), ("markdown", "notes")),
+    ] {
+        let fx = world(store);
+        fx.write(".gitignore", &(std::fs::read_to_string(fx.root().join(".gitignore")).unwrap_or_default() + "\n/mem.db*\n"));
+        let id = add(&fx, OWNER, "The Zanzibar matter.");
+        add(&fx, OWNER, "Something else.");
+        let copy = format!("markdown:{}", fx.dir.path().join("copy").to_string_lossy());
+        cli(&fx, &["export", "--private-only", "--to", &copy]);
+        forget(&fx, &id);
+        let [old, new] = [from, to].map(|(kind, path)| format!("{kind}:{}", fx.root().join(path).display()));
+        cli(&fx, &["migrate", "--from", &old, "--to", &new]);
+        let before = fx.read("seogo.toml");
+        let after = before.replacen(&config(from.0, from.1), &config(to.0, to.1), 1);
+        assert_ne!(before, after);
+        fx.write("seogo.toml", &after);
+        let v = cli(&fx, &["migrate", "--from", &copy, "--to", &new, "--merge"]);
+        assert_eq!((&v["purged_before"], anywhere(&fx)), (&json!(1), Vec::<String>::new()), "{from:?} {to:?}: it is back: {v}");
+        assert!(!files_with(fx.root(), "Something else.").is_empty(), "{from:?} {to:?}");
+    }
+}

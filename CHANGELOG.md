@@ -32,6 +32,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - A search in a type that there is not (`node_search`) names the types there are; it answered that nothing was found. `seogo search --type` with such a type ends with an error (exit code 1) too; it ended with 0.
 - The code of an error goes by how its text begins: a wrong argument was `permission_denied`, and a conflict, a failed check or a search without a result had the code of a word in a file name, a title or a value.
 - A list of private memories deleted for good that was damaged, or open in another program for a moment, counted as empty: `seogo mirror`, an import or the next deletion could forget or bring back what was deleted.
+- `seogo migrate` to another store takes along which private memories were deleted for good; an old copy could bring them back there.
 - A write right after a change of `seogo.toml` read the files with the settings from before it.
 - `seogo setup --connect` without a running server left a bot whose tools were refused. Now it says to start the server first, and opens no chat before the tools are there.
 - A chat that another bot opened, with the name of that bot before the name of the room, was taken for a chat of no room.

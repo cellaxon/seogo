@@ -245,6 +245,12 @@ impl Fence {
         gone(&self.locks())
     }
 
+    /// The entries come from another store, in which these were deleted for good: here too, or an
+    /// old copy could bring them back.
+    pub fn take_gone(&self, ids: &HashSet<String>) -> Result<(), String> {
+        if ids.is_empty() { Ok(()) } else { note_gone(&self.locks(), &ids.iter().cloned().collect::<Vec<_>>()) }
+    }
+
     /// Put a `.gitignore` of `*` into the folder of `owner`. git reads it whatever
     /// the one of the workspace says, and it hides itself too.
     fn close(&self, owner: &str) -> Result<(), String> {
@@ -488,6 +494,11 @@ pub(crate) fn refuse_unkept(cfg: &Config, n: &crate::graph::Node) -> Result<(), 
 /// the store. A copy of such an entry (the mirror, a database of a server that still
 /// runs, an import) must not bring it back. It has no text.
 const GONE: &str = "purged";
+
+/// [`gone`] of the store at `store`.
+pub(crate) fn gone_in(kind: &str, store: &Path) -> Result<HashSet<String>, String> {
+    gone(&if kind == "sqlite" { crate::memory::sqlite_mem::state_dir(store) } else { store.join(".locks") })
+}
 
 /// Only a list that is not there is empty. Of a damaged one the lines count that can be read:
 /// else nothing private could be written until somebody repairs it. One that another program

@@ -365,8 +365,10 @@ fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option
         Some(root) => crate::private::Fence::at(&root, &crate::config::Config::load_for(&root, &root.join("seogo.toml"))?, &tk, &tp),
         None => None,
     };
+    // (nor with one that comes to the new store later)
+    let there = if fence.is_some() { crate::private::gone_in(&fk, &fp)? } else { Default::default() };
     let (gone, before) = (fence.as_ref().map(|f| f.gone()).transpose()?.unwrap_or_default(), result.len());
-    result.retain(|m| !gone.contains(&m.id));
+    result.retain(|m| !gone.contains(&m.id) && !there.contains(&m.id));
     let purged = before - result.len();
     let mut report = json!({
         "ok": true, "dry_run": dry_run, "from": from, "to": to,
@@ -387,6 +389,9 @@ fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option
         if let Some(fence) = &fence {
             fence.before_write(owner, result.iter().filter(|m| m.owner == owner).map(|m| m.id.as_str()))?;
         }
+    }
+    if let Some(fence) = &fence {
+        fence.take_gone(&there)?;
     }
     crate::txn::fault::run("migrate_read");
     dst.replace_all(&result)?;
