@@ -332,6 +332,16 @@ enum Cmd {
         /// asking. `off`: it does not.
         #[arg(long, value_name = "MINUTES|off")]
         receive: Option<String>,
+        /// The people of this folder in the right sidebar of the connected program, under this name: a click calls one of them in
+        /// the room that is chosen there. It is turned on there by a person. `none`: no panel, and never ask.
+        #[arg(long, value_name = "NAME")]
+        panel: Option<String>,
+        /// The field that its list of everybody is grouped by, e.g. team ("" = the first room of each).
+        #[arg(long, value_name = "FIELD")]
+        panel_group: Option<String>,
+        /// Where its pictures are, e.g. "{_path}/avatar.webp" ("" = the registered portraits).
+        #[arg(long, value_name = "PATH")]
+        panel_picture: Option<String>,
     },
     /// Check this PC against .seogo/setup.toml and the workspace (never runs setup.toml commands; without --fix it changes nothing).
     Doctor {
@@ -450,6 +460,17 @@ enum Cmd {
         open: bool,
         #[arg(long)]
         most: u64,
+        /// A small picture with at most this many pixels on a side.
+        #[arg(long)]
+        side: Option<u32>,
+    },
+    /// What the panel of people beside the chats asks and does (`seogo setup --panel`). Prints JSON.
+    Panel {
+        #[command(subcommand)]
+        cmd: PanelCmd,
+        /// Language of what it says (default: the one of the panel).
+        #[arg(long, global = true, value_parser = clap::builder::PossibleValuesParser::new(seogo::summary::text::languages()))]
+        lang: Option<String>,
     },
     /// Print the OS command for autostart at login.
     Service {
@@ -475,6 +496,30 @@ enum Cmd {
     Token {
         #[arg(long)]
         room: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum PanelCmd {
+    /// The people who work now, the rooms, and how many chats each room has.
+    Show,
+    /// The pictures of these people, as far as they fit into one answer.
+    Faces {
+        #[arg(long = "id", required = true, value_name = "ID")]
+        ids: Vec<String>,
+    },
+    /// Call somebody in the chat of a room, and bring that chat to the front.
+    Call {
+        /// The number of the room ("" in a folder without rooms).
+        #[arg(long)]
+        room: String,
+        #[arg(long = "id", required = true, value_name = "ID")]
+        ids: Vec<String>,
+    },
+    /// Bring the chat of a room to the front. Nothing is sent.
+    Open {
+        #[arg(long)]
+        room: String,
     },
 }
 
@@ -1073,10 +1118,28 @@ fn run(cli: Cli) -> Result<i32, String> {
             nightly_at,
             pc_name,
             receive,
+            panel,
+            panel_group,
+            panel_picture,
         } => {
             use seogo::{connect, setup::Go};
             let ws = workspace()?;
-            let ask = connect::Ask { connect, home_room, lang, own_text, open_chat, open_chats, tell_chats, nightly, nightly_at, pc_name, receive };
+            let ask = connect::Ask {
+                connect,
+                home_room,
+                lang,
+                own_text,
+                open_chat,
+                open_chats,
+                tell_chats,
+                nightly,
+                nightly_at,
+                pc_name,
+                receive,
+                panel,
+                panel_group,
+                panel_picture,
+            };
             if let Some(code) = code {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
                 let host = connect::Host::new(connect::home(), &run);
@@ -1175,7 +1238,26 @@ fn run(cli: Cli) -> Result<i32, String> {
             let a = seogo::update::Args { plan, to, from, into, back, yes, log };
             seogo::update::command(&a, person.then_some(&ask as &dyn Fn(&str) -> Result<bool, String>))
         }
-        Cmd::ConvertPicture { source, out, open, most } => {
+        Cmd::Panel { cmd, lang } => {
+            use seogo::{connect, panel};
+            let ws = workspace()?;
+            let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
+            let host = connect::Host::new(connect::home(), &run);
+            let lang = lang.as_deref();
+            let v = match cmd {
+                PanelCmd::Show => panel::show(&ws, &host, lang)?,
+                PanelCmd::Faces { ids } => panel::faces(&ws, &ids)?,
+                PanelCmd::Call { room, ids } => panel::call::call(&ws, &host, &room, &ids, lang)?,
+                PanelCmd::Open { room } => panel::call::open(&ws, &host, &room, lang)?,
+            };
+            println!("{v}");
+            Ok(0)
+        }
+        Cmd::ConvertPicture { source, out, side: Some(side), most, .. } => {
+            seogo::convert::small_work(&source, &out, side, most)?;
+            Ok(0)
+        }
+        Cmd::ConvertPicture { source, out, open, most, side: None } => {
             println!("{}", seogo::convert::work(&source, &out, open, most)?);
             Ok(0)
         }
@@ -1199,8 +1281,11 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
         && !ask.only_receive()
         && let Some(a) = connect::questions(ws, &*ws.config()?, &host, &mut prompt)?
     {
-        ask =
-            connect::Ask { open_chat: ask.open_chat, open_chats: ask.open_chats, tell_chats: ask.tell_chats, pc_name: ask.pc_name, receive: ask.receive, ..a };
+        ask = connect::Ask { connect: a.connect, home_room: a.home_room, lang: a.lang, nightly: a.nightly, ..ask };
+    }
+    if person && !ask.only_chats() && !ask.only_receive() {
+        let name = seogo::panel::install::question(ws, &*ws.config()?, &host, &ask, &mut prompt)?;
+        ask.panel = name.or(ask.panel);
     }
     if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_receive() && seogo::pcs::to_ask(&ws.root) {
         ask.pc_name = pc_name(&ws.root)?;

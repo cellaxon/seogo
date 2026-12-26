@@ -1,0 +1,638 @@
+//! `seogo panel`: who is shown, whom a click calls and where, and the panel on this
+//! PC. The program with the chats is played by [`Client`]; nothing real is asked.
+mod common;
+#[path = "common/drawn.rs"]
+mod drawn;
+#[path = "common/running.rs"]
+mod running;
+use seogo::connect::{self, Ask, Host};
+use seogo::panel::{self, Want, call, install};
+use seogo::setup::{Go, doctor_connected, setup_connected};
+use seogo::store::Workspace;
+use seogo::{speaker, tools};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+/// The program that is played, and the file that it reads first.
+fn client_name() -> String {
+    connect::adapters()[0].client.clone()
+}
+
+fn first_file() -> String {
+    format!("{}-plugin.json", client_name())
+}
+
+fn in_client(step: &str) -> String {
+    format!("{step} in {}", connect::adapters()[0].title)
+}
+
+const CONFIG: &str = include_str!("fixtures/panel.toml");
+
+/// What the program says to somebody who may turn a panel on.
+const PRINT: &str = "sha256-made-up-fingerprint";
+
+#[derive(Default)]
+struct Client {
+    /// (title, main chat, closed)
+    chats: RefCell<Vec<(&'static str, bool, bool)>>,
+    /// (chat, words)
+    sent: RefCell<Vec<(String, String)>>,
+    opened: RefCell<Vec<String>>,
+    /// Commands with this word fail, and what they say.
+    broken: RefCell<Option<(&'static str, &'static str)>>,
+    /// The state of the panel, once it was loaded.
+    panel: RefCell<Option<(String, &'static str)>>,
+    ran: RefCell<Vec<String>>,
+}
+
+impl Client {
+    fn answer(&self, argv: &[String]) -> Result<String, String> {
+        let has = |k: &str| argv.iter().any(|a| a == k);
+        let after = |k: &str| argv.iter().skip_while(|a| *a != k).nth(1).cloned().unwrap_or_default();
+        self.ran.borrow_mut().push(argv[1..].join(" "));
+        if let Some((_, says)) = self.broken.borrow().filter(|(word, _)| has(word)) {
+            return if says.starts_with('{') { Ok(says.into()) } else { Err(says.into()) };
+        }
+        let list = |k: &str, v: Vec<Value>| Ok(json!({"ok": true, "result": {k: v}}).to_string());
+        match argv[1].as_str() {
+            "agent" => self.sent.borrow_mut().push((after("--id"), after("--text"))),
+            "plugin" if has("load") => {
+                let dir = after("load");
+                let v: Value = serde_json::from_str(&std::fs::read_to_string(PathBuf::from(&dir).join(first_file())).unwrap()).unwrap();
+                *self.panel.borrow_mut() = Some((format!("local.{}", v["id"].as_str().unwrap()), "pending"));
+                return Err(format!("{} exited 3: {{\"error\": {{\"code\": \"approval_required\", \"approve\": \"{PRINT}\"}}}}", argv[0]));
+            }
+            "plugin" if has("unload") => *self.panel.borrow_mut() = None,
+            "plugin" => {
+                let p = self.panel.borrow();
+                let ours = p.iter().map(|(k, s)| json!({"pluginKey": k, "status": s, "consentFingerprint": PRINT}));
+                return list("plugins", [json!({"pluginKey": "made.up", "status": "idle"})].into_iter().chain(ours).collect());
+            }
+            _ if has("open") => self.opened.borrow_mut().push(after("open")),
+            _ if has("chats") => {
+                let one = |(n, c): (usize, &(&str, bool, bool))| json!({"id": format!("c{n}"), "title": c.0, "home": c.1, "closed": c.2});
+                return list("chats", self.chats.borrow().iter().enumerate().map(one).collect());
+            }
+            "bot" if has("list") => return list("bots", vec![json!({"name": "helper", "id": "h"})]),
+            "bot" if has("tools") => return list("own", vec![]),
+            "automations" => return list("automations", vec![]),
+            x => panic!("{x}: {argv:?}"),
+        }
+        Ok("{\"ok\": true}".into())
+    }
+}
+
+struct Fx {
+    dir: tempfile::TempDir,
+    ws: Workspace,
+    client: Client,
+}
+
+impl Fx {
+    fn with(config: &str, home_room: Option<&str>) -> Fx {
+        common::isolate_state();
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("ws");
+        std::fs::create_dir_all(root.join(".seogo")).unwrap();
+        let token = dir.path().join("token").to_string_lossy().replace('\\', "/");
+        std::fs::write(root.join("seogo.toml"), config.replace("@TOKEN@", &token)).unwrap();
+        std::fs::write(root.join(".seogo/setup.toml"), "schema_version = 1\n").unwrap();
+        let ws = Workspace::open(&root, None).unwrap();
+        let fx = Fx { dir, ws, client: Client::default() };
+        let soul = fx.home().join(format!(".{}/bots/helper/SOUL.md", client_name()));
+        std::fs::create_dir_all(soul.parent().unwrap()).unwrap();
+        std::fs::write(soul, "# Helper\n\nHelps.\n").unwrap();
+        let connection = json!({"schema_version": 1, "connections": [{"client": client_name(), "target": "helper", "lang": "ko", "home_room": home_room}]});
+        let r: connect::Record = serde_json::from_value(connection).unwrap();
+        let p = connect::record_path(&fx.ws.root);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, toml::to_string(&r).unwrap()).unwrap();
+        *fx.client.chats.borrow_mut() = vec![("Home", true, false), ("\u{ACF5}\u{BC29}", false, false), ("\u{BD80}\u{B450}", false, false)];
+        fx
+    }
+
+    fn new() -> Fx {
+        Fx::with(CONFIG, Some("01"))
+    }
+
+    fn home(&self) -> PathBuf {
+        self.dir.path().join("home")
+    }
+
+    fn at<T>(&self, f: impl FnOnce(&Host) -> T) -> T {
+        let run = |argv: &[String], _| self.client.answer(argv);
+        f(&Host::new(self.home(), &run))
+    }
+
+    fn call(&self, room: &str, id: &str) -> Value {
+        self.at(|h| call::call(&self.ws, h, room, &[id.to_string()], None)).unwrap()
+    }
+
+    fn open(&self, room: &str) -> Value {
+        self.at(|h| call::open(&self.ws, h, room, None)).unwrap()
+    }
+
+    fn show(&self) -> Value {
+        self.at(|h| panel::show(&self.ws, h, None)).unwrap()
+    }
+
+    fn setup(&self, go: Go, ask: &Ask) -> Result<Value, String> {
+        self.at(|h| setup_connected(&self.ws, go, false, ask, h))
+    }
+
+    fn chats(&self, chats: &[(&'static str, bool, bool)]) {
+        *self.client.chats.borrow_mut() = chats.to_vec();
+    }
+
+    fn folder(&self) -> PathBuf {
+        install::folder(&self.ws.root)
+    }
+}
+
+fn named(name: &str) -> Ask {
+    Ask { panel: Some(name.into()), ..Ask::default() }
+}
+
+fn steps(v: &Value) -> Vec<(&str, &str)> {
+    let all = v["actions"].as_array().unwrap().iter().map(|a| (a["step"].as_str().unwrap(), a["status"].as_str().unwrap()));
+    all.filter(|(s, _)| s.starts_with("panel")).collect()
+}
+
+#[test]
+fn the_list_has_who_works_now_and_no_text_or_path() {
+    let config = CONFIG.replace(
+        "name = \"\u{C724}\u{D30C}\u{B791}\", rooms = [\"05\"], status = \"active\"",
+        "name = \"\u{C724}\u{D30C}\u{B791}\", rooms = [\"05\"], status = \"active\", secret = \"a hidden word\", about = \"long story\"",
+    );
+    let fx = Fx::with(&config, Some("01"));
+    std::fs::create_dir_all(fx.ws.root.join("faces")).unwrap();
+    std::fs::write(fx.ws.root.join("faces/0002.png"), drawn::png(&drawn::colours(4, 4), 4, 4, false, false, None)).unwrap();
+    let r = "schema_version = 1\nname = \"\u{AD6C}\u{C131}\u{C6D0}\"\nlang = \"ko\"\npicture = \"faces/{id}.png\"\n";
+    std::fs::write(install::record_path(&fx.ws.root), r).unwrap();
+    let v = fx.show();
+    let text = v.to_string();
+    for no in ["hidden word", "long story", "faces/", "token", fx.dir.path().to_str().unwrap()] {
+        assert!(!text.contains(no), "{no}: {text}");
+    }
+    assert_eq!((v["v"].as_u64(), v["title"].as_str(), v["home"].as_str()), (Some(1), Some("\u{AD6C}\u{C131}\u{C6D0}"), Some("01")));
+    assert_eq!(v["people"].as_array().unwrap().len(), 7);
+    let sora = &v["people"][1];
+    assert_eq!(
+        (&sora["id"], &sora["line"], &sora["group"], &sora["face"]),
+        (&json!("0002"), &json!("\u{C548}\u{B0B4}"), &json!("\u{D648}"), &json!(true)),
+        "{sora}"
+    );
+    assert_eq!(v["people"][2]["face"], false);
+    // grouped by the first room, by number
+    assert_eq!((&v["people"][4]["group"], &v["people"][5]["group"]), (&json!("\u{ACF5}\u{BC29}"), &json!("")));
+    let rooms: Vec<(&str, u64, usize)> = v["rooms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["name"].as_str().unwrap(), r["chats"].as_u64().unwrap(), r["people"].as_array().unwrap().len()))
+        .collect();
+    assert_eq!(rooms, [("\u{D648}", 1, 4), ("\u{ACF5}\u{BC29}", 1, 3), ("\u{C628}\u{C2E4}", 0, 1), ("\u{BD80}\u{B450}", 1, 3), ("\u{B2E4}\u{B77D}", 0, 1)]);
+    // no sentence is missing: a missing one is its own name
+    for (k, t) in v["labels"].as_object().unwrap() {
+        assert!(!t.as_str().unwrap().contains("panel."), "{k}");
+    }
+    assert_eq!(v["notes"].as_array().unwrap().len(), 1, "no server: {v}");
+    // a field with names of its own
+    let want = Want { group: Some("team".into()), picture: None };
+    let v = panel::people(&fx.ws, &want).unwrap();
+    let groups: Vec<&str> = v["people"].as_array().unwrap().iter().map(|p| p["group"].as_str().unwrap()).collect();
+    assert_eq!(groups, ["\u{C548}\u{CC44}", "\u{C548}\u{CC44}", "\u{BC14}\u{AE65}\u{CC44}", "\u{BC14}\u{AE65}\u{CC44}", "c", "", ""]);
+}
+
+#[test]
+fn a_folder_without_people_or_rooms_and_one_with_300() {
+    let (start, rest) = CONFIG.split_once("records = [\n").unwrap();
+    let (_, rest) = rest.split_once("\n]").unwrap();
+    let with = |records: String| format!("{start}records = [\n{records}\n]{rest}");
+    let fx = Fx::with(&with(String::new()), Some("01"));
+    let v = fx.show();
+    assert_eq!(v["people"], json!([]));
+    assert!(v["notes"][0].as_str().unwrap().contains("\u{C544}\u{C9C1} \u{C0AC}\u{B78C}\u{C774} \u{C5C6}\u{C2B5}\u{B2C8}\u{B2E4}"), "{v}");
+
+    let many = (1..=300)
+        .map(|n| format!("  {{ id = \"{n:04}\", emoji = \"x\", role = \"\u{C77C} {n}\", name = \"\u{C0AC}\u{B78C}{n}\", rooms = [\"01\"] }},"))
+        .collect::<Vec<_>>();
+    let fx = Fx::with(&with(many.join("\n")), Some("01"));
+    let v = fx.show();
+    assert_eq!(v["rooms"][0]["people"].as_array().unwrap().len(), 300);
+    assert!(v.to_string().len() < 200_000);
+
+    // no rooms: one list, and the main chat
+    let config = CONFIG.split_once("[[relations]]").unwrap().0.split_once("[[types]]\nname = \"room\"").unwrap().0.to_string()
+        + "[persona]\ntypes = [\"person\"]\nbasics = [\"role\"]\n";
+    let fx = Fx::with(&config, None);
+    let v = fx.show();
+    assert_eq!((v["rooms"].as_array().unwrap().len(), v["people"].as_array().unwrap().len()), (0, 7));
+    assert_eq!(fx.call("", "0003")["state"], "sent");
+    assert_eq!(fx.client.sent.borrow()[0].0, "orca_session_id:c0");
+}
+
+#[test]
+fn a_click_sends_words_that_call_exactly_that_person() {
+    let fx = Fx::new();
+    let cases = [
+        ("01", "0003", "\u{BCA4}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
+        ("01", "0001", "\u{B791}\u{C774}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
+        // two have this name in the room, and the whole label is one of them
+        ("01", "0002", "🌊 [\u{C548}\u{B0B4}] \u{C18C}\u{B77C}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
+        ("01", "0004", "🍀 [\u{C815}\u{C6D0}\u{C0AC}] \u{C18C}\u{B77C}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
+        ("04", "0005", "\u{CE74}\u{C774}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}."),
+    ];
+    let s = fx.ws.snapshot().unwrap();
+    for (room, id, words) in cases {
+        let v = fx.call(room, id);
+        assert_eq!((v["state"].as_str(), v["sent"].as_str()), (Some("sent"), Some(words)), "{v}");
+        let members: Vec<usize> = s.graph.of_type("person").filter(|(_, n)| n.get("rooms").unwrap().to_string().contains(room)).map(|(i, _)| i).collect();
+        let c = speaker::called(&s.cfg, &s.graph, &members, words);
+        assert_eq!(c.sure.iter().map(|i| s.graph.nodes[*i].id.as_str()).collect::<Vec<_>>(), [id], "{words}");
+    }
+    let sent: Vec<String> = fx.client.sent.borrow().iter().map(|(c, _)| c.clone()).collect();
+    assert_eq!(sent, ["c0", "c0", "c0", "c0", "c2"].map(|c| format!("orca_session_id:{c}")));
+    // each time the chat came to the front
+    assert_eq!(*fx.client.opened.borrow(), ["c0", "c0", "c0", "c0", "c2"]);
+    assert_eq!(fx.show()["last"], "04");
+    // the same words in English, where the surname is left out
+    let v = fx.at(|h| call::call(&fx.ws, h, "02", &["0003".into()], Some("en"))).unwrap();
+    assert_eq!(v["sent"], "\u{BCA4}, can we talk?");
+    // and several at once, which the panel does not do yet
+    let v = fx.at(|h| call::call(&fx.ws, h, "01", &["0001".into(), "0003".into()], None)).unwrap();
+    assert_eq!(v["sent"], "\u{B791}\u{C774}\u{B2D8}, \u{BCA4}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.");
+}
+
+#[test]
+fn two_with_the_same_label_are_told_apart_by_number() {
+    let fx = Fx::with(&CONFIG.replace("emoji = \"🍀\", role = \"\u{C815}\u{C6D0}\u{C0AC}\"", "emoji = \"🌊\", role = \"\u{C548}\u{B0B4}\""), Some("01"));
+    assert_eq!(fx.call("01", "0004")["sent"], "🌊 [\u{C548}\u{B0B4}] \u{C18C}\u{B77C}\u{B2D8}(0004), \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.");
+    // a name that begins like an option is one argument with the rest of the words
+    let fx = Fx::with(&CONFIG.replace("name = \"\u{CE74}\u{C774}\"", "name = \"-\u{CE74}\u{C774}\"").replace("{emoji} [{role}] {name}", "{name}"), Some("01"));
+    let v = fx.call("04", "0005");
+    assert_eq!(v["state"], "sent", "{v}");
+    assert_eq!(fx.client.sent.borrow().len(), 1);
+}
+
+#[test]
+fn nothing_is_sent_where_it_is_not_certain_whom_and_where() {
+    let fx = Fx::new();
+    let nothing = |v: &Value, state: &str| {
+        assert_eq!(v["state"], state, "{v}");
+        assert!(!v["text"].as_str().unwrap().contains("panel."), "{v}");
+        assert_eq!((fx.client.sent.borrow().len(), fx.client.opened.borrow().len()), (0, 0), "{v}");
+    };
+    // no chat, one that is closed, one that is only nearly called so
+    nothing(&fx.call("03", "0002"), "no_chat");
+    fx.chats(&[("Home", true, false), ("\u{C628}\u{C2E4}", false, true), ("\u{C628}\u{C2E4} \u{C774}\u{C57C}\u{AE30}", false, false)]);
+    let v = fx.call("03", "0002");
+    nothing(&v, "no_chat");
+    assert!(v["text"].as_str().unwrap().contains("--open-chat \"03\""), "{v}");
+    nothing(&fx.open("03"), "no_chat");
+    fx.chats(&[("Home", true, false), ("\u{ACF5}\u{BC29}", false, false), ("\u{ACF5}\u{BC29}", false, false)]);
+    nothing(&fx.call("02", "0003"), "many_chats");
+    nothing(&fx.open("02"), "many_chats");
+    // the main chat and another one of the same room
+    fx.chats(&[("Home", true, false), ("\u{D648}", false, false)]);
+    nothing(&fx.call("01", "0003"), "many_chats");
+    // somebody who is elsewhere: the room with the most people that has a chat
+    fx.chats(&[("Home", true, false), ("\u{ACF5}\u{BC29}", false, false), ("\u{BD80}\u{B450}", false, false)]);
+    let v = fx.call("01", "0005");
+    nothing(&v, "elsewhere");
+    assert_eq!(v["room"], json!({"id": "02", "name": "\u{ACF5}\u{BC29}"}), "{v}");
+    fx.chats(&[("Home", true, false), ("\u{BD80}\u{B450}", false, false)]);
+    assert_eq!(fx.call("01", "0005")["room"]["id"], "04");
+    nothing(&fx.call("01", "0007"), "no_open_room");
+    nothing(&fx.call("01", "0006"), "in_no_room");
+    nothing(&fx.call("01", "0099"), "gone");
+    nothing(&fx.call("99", "0003"), "no_room");
+    nothing(&fx.open("99"), "no_room");
+    // the program does not answer
+    *fx.client.broken.borrow_mut() = Some(("chats", "cli exited 1: not running"));
+    nothing(&fx.call("01", "0003"), "no_client");
+    assert_eq!(fx.show()["people"].as_array().unwrap().len(), 7);
+    std::fs::remove_file(connect::record_path(&fx.ws.root)).unwrap();
+    *fx.client.broken.borrow_mut() = None;
+    nothing(&fx.call("01", "0003"), "no_client");
+}
+
+#[test]
+fn it_is_never_sent_twice_by_itself() {
+    let fx = Fx::new();
+    assert_eq!(fx.call("01", "0003")["state"], "sent");
+    // clicked again: only the chat comes to the front
+    assert_eq!(fx.call("01", "0003")["state"], "just_called");
+    assert_eq!((fx.client.sent.borrow().len(), fx.client.opened.borrow().len()), (1, 2));
+    // somebody else, or another room, is another call
+    assert_eq!(fx.call("02", "0003")["state"], "sent");
+    // sent, and the chat did not come to the front
+    *fx.client.broken.borrow_mut() = Some(("open", "cli exited 1: no window"));
+    let v = fx.call("01", "0001");
+    assert_eq!(v["state"], "sent_not_opened", "{v}");
+    assert_eq!(fx.client.sent.borrow().len(), 3);
+    assert_eq!(fx.open("01")["state"], "not_opened");
+
+    // refused: nothing arrived, so the next click tries again and no chat is opened
+    let opened = fx.client.opened.borrow().len();
+    for says in ["cli exited 1: {\"ok\": false, \"error\": {\"data\": {\"effectsApplied\": false}}}", "{\"ok\": false}"] {
+        *fx.client.broken.borrow_mut() = Some(("send", says));
+        assert_eq!(fx.call("02", "0001")["state"], "not_sent", "{says}");
+    }
+    // nobody knows: it is not sent again, and the next click says that too
+    for says in ["cli: stopped after 30 s", "cli exited 1: connection lost"] {
+        *fx.client.broken.borrow_mut() = Some(("send", says));
+        let id = if says.contains("lost") { "0005" } else { "0001" };
+        assert_eq!(fx.call("02", id)["state"], "unknown", "{says}");
+        assert_eq!(fx.client.opened.borrow().len(), opened);
+        *fx.client.broken.borrow_mut() = None;
+        assert_eq!(fx.call("02", id)["state"], "just_called");
+        fx.client.opened.borrow_mut().truncate(opened);
+    }
+    assert_eq!(fx.client.sent.borrow().len(), 3);
+}
+
+#[test]
+fn pictures_are_small_and_only_from_the_folder() {
+    let fx = Fx::new();
+    let root = &fx.ws.root;
+    std::fs::create_dir_all(root.join("faces")).unwrap();
+    let put = |id: &str, b: &[u8]| std::fs::write(root.join(format!("faces/{id}.webp")), b).unwrap();
+    std::fs::write(install::record_path(root), "schema_version = 1\nname = \"x\"\nlang = \"ko\"\npicture = \"faces/{id}.webp\"\n").unwrap();
+    let faces = |ids: &[&str]| panel::faces(&fx.ws, &ids.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+    // as it is; a jpeg with another ending; too large, so made smaller; no picture; a broken one
+    let small = drawn::png(&drawn::colours(8, 8), 8, 8, false, false, None);
+    put("0001", &small);
+    put("0002", &drawn::jpeg(16, 16, &[]));
+    let big = drawn::png(&drawn::noise(400, 300), 400, 300, false, false, None);
+    assert!(big.len() > 200_000);
+    put("0003", &big);
+    put("0004", b"<svg onload=\"alert(1)\"></svg>");
+    put("0005", &[&big[..150_000], &[0; 100_000]].concat());
+    let v = faces(&["0001", "0002", "0003", "0004", "0005", "0006", "0099"]);
+    let f = v["faces"].as_object().unwrap();
+    let start = |id: &str| f.get(id).and_then(Value::as_str).unwrap_or("").split(';').next().unwrap().to_string();
+    assert_eq!(start("0001"), "data:image/png");
+    assert_eq!(start("0002"), "data:image/jpeg");
+    assert_eq!(start("0003"), "data:image/webp");
+    assert!(f["0003"].as_str().unwrap().len() < 20_000);
+    // (the broken one still begins like a picture, and is small enough to be given; the panel shows a letter then)
+    assert!(!f.contains_key("0004") && !f.contains_key("0006") && !f.contains_key("0099"), "{:?}", f.keys());
+    // kept: the second time nothing is decoded
+    let dir = root.join(".seogo/local/faces");
+    let kept = || {
+        std::fs::read_dir(&dir).unwrap().flatten().map(|f| (f.path(), f.metadata().unwrap().modified().unwrap())).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = kept();
+    assert_eq!(before.len(), 2);
+    assert_eq!(faces(&["0003"])["faces"]["0003"], f["0003"]);
+    assert_eq!(kept(), before);
+    // one answer has room for so much
+    let webp = [b"RIFF\0\0\0\0WEBP".to_vec(), vec![7; 400_000]].concat();
+    put("0001", &webp);
+    put("0002", &webp);
+    let v = faces(&["0001", "0002", "0003"]);
+    assert_eq!((v["faces"].as_object().unwrap().len(), &v["left"]), (1, &json!(["0002", "0003"])));
+    assert!(v.to_string().len() < 1 << 20);
+    // outside of the folder
+    std::fs::write(fx.dir.path().join("0001.webp"), &small).unwrap();
+    std::fs::write(install::record_path(root), "schema_version = 1\nname = \"x\"\nlang = \"ko\"\npicture = \"../{id}.webp\"\n").unwrap();
+    assert_eq!(faces(&["0001"])["faces"], json!({}));
+    assert_eq!(fx.show()["people"][0]["face"], false);
+}
+
+#[test]
+fn the_registered_portrait_is_the_picture() {
+    common::isolate_state();
+    let dir = tempfile::tempdir().unwrap();
+    let some = |s: &str| Some(s.to_string());
+    let o = seogo::server::InitOptions {
+        preset: some("personas"),
+        starter: some("yes"),
+        lang: some("en"),
+        access: some("full"),
+        personal: some("ask"),
+        ..Default::default()
+    };
+    seogo::server::init_options(dir.path(), &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+    let ws = Workspace::open(dir.path(), None).unwrap();
+    let v = panel::people(&ws, &Want::default()).unwrap();
+    assert!(v["people"][0]["file"].as_str().is_some_and(|f| f.ends_with(".webp")), "{v}");
+    let v = panel::faces(&ws, &["0001".into()]).unwrap();
+    assert!(v["faces"]["0001"].as_str().unwrap().starts_with("data:image/webp;base64,"));
+    assert_eq!(tools::check(&ws).unwrap()["ok"], true);
+}
+
+// ------------------------------------------------------------------ on this PC
+
+#[test]
+fn setup_makes_the_panel_and_a_person_turns_it_on() {
+    let fx = Fx::new();
+    // nobody asked for one
+    assert!(steps(&fx.setup(Go::Plan, &Ask::default()).unwrap()).is_empty());
+    assert!(!fx.client.ran.borrow().iter().any(|c| c.starts_with("plugin")));
+    let ask = Ask { panel_group: Some("team".into()), ..named("\u{AD6C}\u{C131}\u{C6D0}") };
+    let plan = fx.setup(Go::Plan, &ask).unwrap();
+    assert_eq!(steps(&plan), [("panel \u{AD6C}\u{C131}\u{C6D0}", "would"), (in_client("panel \u{AD6C}\u{C131}\u{C6D0}").as_str(), "would")], "{plan}");
+    assert!(plan["next"].to_string().contains("--panel-group") || plan.to_string().contains("--panel-group \\\"team\\\""), "{plan}");
+    assert!(!fx.folder().exists());
+    let done = fx.setup(Go::Code(plan["plan"].as_str().unwrap()), &ask).unwrap();
+    // waiting for the person is no failure, and what would turn it on is not shown
+    assert_eq!(steps(&done), [("panel \u{AD6C}\u{C131}\u{C6D0}", "done"), (in_client("panel \u{AD6C}\u{C131}\u{C6D0}").as_str(), "done")], "{done}");
+    assert_eq!(done["ok"], true);
+    assert!(!done.to_string().contains(PRINT) && !plan.to_string().contains(PRINT), "{done}");
+    assert!(done.to_string().contains("Settings"), "{done}");
+
+    let read = |f: &str| std::fs::read_to_string(fx.folder().join(f)).unwrap();
+    let v: Value = serde_json::from_str(&read(&first_file())).unwrap();
+    assert_eq!((&v["name"], &v["contributes"]["panels"][0]["title"]), (&json!("\u{AD6C}\u{C131}\u{C6D0}"), &json!("\u{AD6C}\u{C131}\u{C6D0}")));
+    assert_eq!(v["capabilities"], json!([]));
+    assert!(v["id"].as_str().unwrap().starts_with("seogo-people-") && v["id"].as_str().unwrap().len() == 25, "{v}");
+    // no token, no address and nobody's name
+    let token = seogo::server::load_or_create_token(&fx.ws.config().unwrap().server.token_file).unwrap();
+    for f in [first_file().as_str(), "src/worker.mjs", "src/panel.html", "src/panel.js", "target.json"] {
+        for no in [token.as_str(), "127.0.0.1", "localhost", "47996", "\u{C18C}\u{B77C}", "\u{C11C}\u{B791}\u{C774}"] {
+            assert!(!read(f).contains(no), "{no} in {f}");
+        }
+        assert!(!read(f).contains("__"), "{f} has a place that nobody filled");
+    }
+    assert_eq!(fx.show()["title"], "\u{AD6C}\u{C131}\u{C6D0}");
+    assert_eq!(fx.show()["people"][0]["group"], "\u{C548}\u{CC44}");
+
+    let item = || {
+        let v = fx.at(|h| doctor_connected(&fx.ws, h));
+        v["items"].as_array().unwrap().iter().find(|i| i["check"] == "panel").cloned().unwrap()
+    };
+    let i = item();
+    assert!(i["status"] == "warning" && i["detail"].as_str().unwrap().contains("Settings"), "{i}");
+    // the person turned it on: nothing is left
+    let state = |s: &'static str| fx.client.panel.borrow_mut().as_mut().unwrap().1 = s;
+    state("running");
+    assert_eq!(item()["status"], "ok");
+    assert_eq!(
+        steps(&fx.setup(Go::Plan, &Ask::default()).unwrap()),
+        [("panel \u{AD6C}\u{C131}\u{C6D0}", "ok"), (in_client("panel \u{AD6C}\u{C131}\u{C6D0}").as_str(), "ok")]
+    );
+    state("disabled");
+    assert_eq!(item()["status"], "ok");
+    state("errored");
+    assert_eq!(item()["status"], "warning");
+
+    // another name: only the files with the name in them
+    let v = fx.setup(Go::Plan, &named("\u{C870}\u{C9C1}\u{B3C4}")).unwrap();
+    let files = v["actions"].as_array().unwrap().iter().find(|a| a["step"] == "panel \u{C870}\u{C9C1}\u{B3C4}").unwrap()["files"].clone();
+    assert_eq!(files, json!(["src/panel.html", first_file()]), "{v}");
+    fx.setup(Go::Apply, &named("\u{C870}\u{C9C1}\u{B3C4}")).unwrap();
+    assert!(std::fs::read_to_string(fx.folder().join(first_file())).unwrap().contains("\u{C870}\u{C9C1}\u{B3C4}"));
+    assert_eq!(fx.show()["people"][0]["group"], "\u{C548}\u{CC44}", "what was chosen before stays");
+}
+
+#[test]
+fn a_file_that_somebody_edited_stays() {
+    let fx = Fx::new();
+    fx.setup(Go::Apply, &named("People")).unwrap();
+    let js = fx.folder().join("src/panel.js");
+    let html = fx.folder().join("src/panel.html");
+    let ours = std::fs::read_to_string(&js).unwrap();
+    std::fs::write(&js, "// mine\n").unwrap();
+    std::fs::remove_file(&html).unwrap();
+    // a server that starts puts back what is missing, and nothing else
+    assert_eq!(install::refresh(&fx.ws).unwrap(), ["src/panel.html"]);
+    assert_eq!(install::refresh(&fx.ws).unwrap(), Vec::<String>::new());
+    assert_eq!(std::fs::read_to_string(&js).unwrap(), "// mine\n");
+    let v = fx.setup(Go::Apply, &Ask::default()).unwrap();
+    assert!(steps(&v).contains(&("panel People", "manual")), "{v}");
+    // the file of an older seogo: known by its hash, so it is replaced
+    let mut r = install::record(&fx.ws.root).unwrap().unwrap();
+    r.files.insert("src/panel.js".into(), seogo::txn::sha256(b"// mine\n"));
+    std::fs::write(install::record_path(&fx.ws.root), toml::to_string(&r).unwrap()).unwrap();
+    assert_eq!(install::refresh(&fx.ws).unwrap(), ["src/panel.js"]);
+    assert_eq!(std::fs::read_to_string(&js).unwrap(), ours);
+
+    // taken away: what was edited is left
+    std::fs::write(&js, "// mine\n").unwrap();
+    let v = fx.setup(Go::Apply, &named("none")).unwrap();
+    assert_eq!(steps(&v), [("panel People", "done")], "{v}");
+    assert!(fx.client.panel.borrow().is_none());
+    assert!(js.exists() && !html.exists() && !fx.folder().join(first_file()).exists());
+    assert!(steps(&fx.setup(Go::Plan, &Ask::default()).unwrap()).is_empty());
+    assert_eq!(install::refresh(&fx.ws).unwrap(), Vec::<String>::new());
+    assert_eq!(steps(&fx.setup(Go::Plan, &named("none")).unwrap()), [("panel", "ok")]);
+}
+
+#[test]
+fn the_panel_goes_with_the_connection_and_each_folder_has_its_own() {
+    let (a, b) = (Fx::new(), Fx::new());
+    a.setup(Go::Apply, &named("People")).unwrap();
+    b.setup(Go::Apply, &named("People")).unwrap();
+    assert_ne!(install::id(&a.ws.root), install::id(&b.ws.root));
+    let none = Ask { connect: Some("none".into()), ..Ask::default() };
+    a.setup(Go::Apply, &none).unwrap();
+    assert!(!a.folder().exists() && b.folder().join("target.json").exists());
+    assert!(install::record(&a.ws.root).unwrap().unwrap().none);
+    // without a connection there is no chat to call anybody in
+    assert!(a.setup(Go::Plan, &named("People")).unwrap_err().contains("--connect"));
+}
+
+#[test]
+fn what_cannot_be_is_refused_before_anything_is_written() {
+    let fx = Fx::new();
+    let long = "x".repeat(25);
+    for name in ["", " a", "a\nb", "a\"b", long.as_str()] {
+        assert!(fx.setup(Go::Plan, &named(name)).is_err(), "{name:?}");
+    }
+    for picture in ["../x.png", "/x.png", concat!("C:", "/x.png"), "a/../../x.png"] {
+        assert!(fx.setup(Go::Plan, &Ask { panel_picture: Some(picture.into()), ..named("People") }).is_err(), "{picture}");
+    }
+    assert!(fx.setup(Go::Plan, &Ask { panel_group: Some("team".into()), ..Ask::default() }).unwrap_err().contains("--panel"));
+    // the plugins are turned off, or the program is too old: the files are made and the rest is said
+    for (says, word) in [("cli exited 1: {\"error\": {\"code\": \"plugin_system_disabled\"}}", "turned off"), ("cli exited 1: unknown command", "1.4.246")] {
+        *fx.client.broken.borrow_mut() = Some(("plugin", says));
+        let v = fx.setup(Go::Plan, &named("People")).unwrap();
+        assert_eq!(steps(&v), [("panel People", "would"), (in_client("panel People").as_str(), "manual")], "{v}");
+        assert!(v.to_string().contains(word), "{v}");
+    }
+}
+
+#[test]
+fn the_question_is_asked_once_and_enter_takes_the_first_name() {
+    let fx = Fx::new();
+    let asked = |lines: &[&str]| {
+        let mut left: Vec<String> = lines.iter().rev().map(|l| l.to_string()).collect();
+        let mut shown = String::new();
+        let mut ask = |q: &str| {
+            shown.push_str(q);
+            Ok(left.pop().unwrap_or_default())
+        };
+        let r = fx.at(|h| install::question(&fx.ws, &fx.ws.config().unwrap(), h, &Ask::default(), &mut ask)).unwrap();
+        (r, shown)
+    };
+    let (r, shown) = asked(&["\n"]);
+    assert_eq!(r.as_deref(), Some("\u{AD6C}\u{C131}\u{C6D0}"));
+    for l in [
+        "1) \u{AD6C}\u{C131}\u{C6D0}",
+        "2) \u{C870}\u{C9C1}\u{B3C4}",
+        "3) \u{C0AC}\u{B78C}\u{B4E4}",
+        "4) \u{B4F1}\u{C7A5}\u{C778}\u{BB3C}",
+        "5) \u{C9C1}\u{C811} \u{C4F0}\u{AE30}",
+        "6) \u{B9CC}\u{B4E4}\u{C9C0} \u{C54A}\u{C74C}",
+    ] {
+        assert!(shown.contains(l), "{shown}");
+    }
+    assert_eq!(asked(&["9\n", "2\n"]).0.as_deref(), Some("\u{C870}\u{C9C1}\u{B3C4}"));
+    assert_eq!(asked(&["5\n", "\n", "\u{C6B0}\u{B9AC} \u{B9C8}\u{C744}\n"]).0.as_deref(), Some("\u{C6B0}\u{B9AC} \u{B9C8}\u{C744}"));
+    assert_eq!(asked(&["6\n"]).0.as_deref(), Some("none"));
+    // the input is over: nobody chose, so nothing is made and it is asked again another time
+    assert_eq!(asked(&[]).0, None);
+    // an old program is not asked about
+    *fx.client.broken.borrow_mut() = Some(("plugin", "cli exited 1: unknown command"));
+    assert_eq!(asked(&["1\n"]), (None, String::new()));
+    *fx.client.broken.borrow_mut() = None;
+    fx.setup(Go::Apply, &named("none")).unwrap();
+    assert_eq!(asked(&["1\n"]), (None, String::new()));
+}
+
+/// The command says the same with a server and without one, and the server gives the
+/// list only to who has the token, in a header.
+#[test]
+fn a_server_gives_the_same_list_and_only_with_the_token() {
+    use std::io::{Read as _, Write as _};
+    let fx = common::fixture();
+    let show = || {
+        let (code, mut v, e) = running::run(&fx, &["panel", "show"], "");
+        assert_eq!(code, 0, "{v} {e}");
+        let notes = v.as_object_mut().unwrap().remove("notes").unwrap();
+        (v, notes.as_array().unwrap().len())
+    };
+    let (without, notes) = show();
+    let people = without["people"].as_array().unwrap();
+    assert!(!people.is_empty() && !without["rooms"].as_array().unwrap().is_empty(), "{without}");
+    let (_server, port) = running::serve(&fx);
+    let (with, fewer) = show();
+    assert_eq!((&with, fewer), (&without, notes - 1), "only that no server runs is not said any more");
+
+    let token = running::token(&fx);
+    let get = |path: &str, host: &str, more: &str| {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{more}Connection: close\r\n\r\n").as_bytes()).unwrap();
+        let mut t = String::new();
+        let _ = s.read_to_string(&mut t);
+        (t.split(' ').nth(1).unwrap_or_default().parse::<u16>().unwrap_or(0), t.contains("\"people\""))
+    };
+    let own = format!("127.0.0.1:{port}");
+    let key = format!("Authorization: {} {token}\r\n", "Bearer");
+    assert_eq!(get("/panel", &own, &key), (200, true));
+    for (path, host, more) in [
+        ("/panel", own.as_str(), String::new()),
+        ("/panel", &own, format!("Authorization: {} wrong\r\n", "Bearer")),
+        ("/panel", &own, format!("{key}Origin: http://example.com\r\n")),
+        ("/panel", "example.com", key.clone()),
+        ("/panel?workspace=elsewhere", &own, key.clone()),
+        (&format!("/panel/{token}"), &own, String::new()),
+        (&format!("/panel/{token}"), &own, key.clone()),
+    ] {
+        let (code, given) = get(path, host, &more);
+        assert!((400..500).contains(&code) && !given, "{} {host}: {code}", path.replace(&token, "<token>"));
+    }
+}

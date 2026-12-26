@@ -63,7 +63,7 @@ pub fn read_token(file: &str) -> Option<String> {
     std::fs::read_to_string(crate::perms::expand(file)).ok().map(|t| t.trim().to_string()).filter(|t| crate::perms::valid_token(t))
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
@@ -167,6 +167,15 @@ pub fn get_with_token(port: u16, token: &str, path: &str, wait: Duration, read: 
         return Err(format!("what answers on port {port} is not a seogo of this version with this token; the token was not sent"));
     }
     exchange(&mut s, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"), read)
+}
+
+/// The same for a path without the token: it goes in a header.
+pub(crate) fn get_with_bearer(port: u16, token: &str, path: &str, wait: Duration, read: Duration) -> Result<(u16, String), String> {
+    let mut s = connect(port, wait).map_err(|e| e.to_string())?;
+    if !proves(&mut s, port, token, read)? {
+        return Err(format!("what answers on port {port} is not a seogo of this version with this token; the token was not sent"));
+    }
+    exchange(&mut s, &format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n"), read)
 }
 
 /// What a server answers to `GET /hello?nonce=...`: only who has the token can

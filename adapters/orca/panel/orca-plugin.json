@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 2,
+  "id": "__ID__",
+  "name": "__NAME__",
+  "version": "1.0.0",
+  "description": "__ABOUT__",
+  "license": "MIT OR Apache-2.0",
+  "homepage": "https://github.com/cellaxon/seogo",
+  "engines": { "orca": ">=1.4.246" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [{ "id": "people", "title": "__NAME__", "icon": "bot", "entry": "src/panel.html", "ui": "html" }]
+  },
+  "capabilities": []
+}

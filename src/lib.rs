@@ -41,6 +41,7 @@ pub mod moves;
 mod names;
 mod own;
 pub mod page;
+pub mod panel;
 mod parts;
 pub mod pc;
 pub mod pcs;

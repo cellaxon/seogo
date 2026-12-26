@@ -2599,6 +2599,13 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
     // on every call where folders cannot be watched)
     crate::watch::start(&ws, log.clone());
     crate::undo::sweep_from_now_on();
+    if http {
+        match crate::panel::install::refresh(&ws) {
+            Ok(w) if w.is_empty() => {}
+            Ok(w) => eprintln!("seogo: the panel of people has the files of this version now: {}", w.join(", ")),
+            Err(e) => eprintln!("seogo: the panel of people: {e}"),
+        }
+    }
     crate::page::let_go_when_idle(&ws);
     let last_lines = log.clone();
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
@@ -2705,6 +2712,17 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
             let seogo = Seogo::with_hooks(ws5.clone(), hooks3.clone()).with_log(log3.clone());
             call_endpoint(seogo, c)
         };
+        let ws6 = ws.clone();
+        let panel = move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
+            use axum::response::IntoResponse;
+            let ws = ws6.clone();
+            async move {
+                match tokio::task::spawn_blocking(move || panel_endpoint(&ws, &q).into_response()).await {
+                    Ok(r) => r,
+                    Err(e) => (axum::http::StatusCode::INTERNAL_SERVER_ERROR, format!("panel failed: {e}")).into_response(),
+                }
+            }
+        };
         // proves to a command that this is the server, before it sends its token
         let hello_token = token.clone();
         let hello = move |axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>| {
@@ -2721,6 +2739,8 @@ fn serve(ws: Workspace, port: Option<u16>, direct: bool, attempt: Option<&mut cr
             .route("/health", axum::routing::get(health.clone()))
             .route("/bundle", axum::routing::get(bundle.clone()))
             .route("/call", axum::routing::post(call))
+            // (only with the header: no address with the token in it)
+            .route("/panel", axum::routing::get(panel))
             .nest_service("/mcp", service.clone())
             .route_layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
                 let ok = bearer_ok(req.headers(), &bearer_token);
@@ -2912,6 +2932,19 @@ fn bundle_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>
             0 => (StatusCode::UNPROCESSABLE_ENTITY, e),
             n => (StatusCode::UNPROCESSABLE_ENTITY, format!("{e} ({})", stale_hint(n))),
         },
+    }
+}
+
+/// The people and rooms for [`crate::panel`].
+fn panel_endpoint(ws: &Workspace, q: &std::collections::HashMap<String, String>) -> (axum::http::StatusCode, String) {
+    use axum::http::StatusCode;
+    if q.get("workspace").is_some_and(|w| !serves(ws, w)) {
+        return (StatusCode::CONFLICT, "this server serves another workspace".into());
+    }
+    let want = crate::panel::Want { group: q.get("group").cloned(), picture: q.get("picture").cloned() };
+    match going_on(|| crate::panel::people(ws, &want)) {
+        Ok(v) => (StatusCode::OK, v.to_string()),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, e),
     }
 }
 

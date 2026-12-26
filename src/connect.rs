@@ -58,8 +58,43 @@ pub struct Adapter {
     tools: Tools,
     chats: Chats,
     nightly: Jobs,
+    pub(crate) panel: Panel,
     #[serde(skip)]
     texts: &'static [embedded::Texts],
+    #[serde(skip)]
+    files: &'static [(&'static str, &'static str)],
+}
+
+impl Adapter {
+    /// The files of its panel; the one the program reads first is the last.
+    pub(crate) fn panel_files(&self) -> &'static [(&'static str, &'static str)] {
+        self.files
+    }
+}
+
+/// A panel beside the chats ([`crate::panel`]), as a plugin of the client.
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Panel {
+    /// The first version with panels like this.
+    pub since: String,
+    /// The plugins it knows.
+    pub command: Vec<String>,
+    pub at: String,
+    /// The field with the name of a plugin, and what comes before the id of ours.
+    pub key: String,
+    pub prefix: String,
+    /// The field that says whether it runs.
+    pub state: String,
+    pub load: Vec<String>,
+    pub unload: Vec<String>,
+    /// How `load` exits when a person has to turn the panel on first.
+    pub waits: i32,
+    /// What an answer has in it when all plugins are turned off.
+    pub off: String,
+    /// Send a message to an open chat, as if a person wrote it, and bring a chat to the front.
+    pub send: Vec<String>,
+    pub open: Vec<String>,
 }
 
 /// A command that prints JSON, where its list is and which field has the name.
@@ -126,7 +161,7 @@ struct Jobs {
 
 pub fn adapters() -> Vec<Adapter> {
     let read = |e: &embedded::Embedded| {
-        let mut a = Adapter { texts: e.texts, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
+        let mut a = Adapter { texts: e.texts, files: e.panel, ..toml::from_str(e.toml).expect("adapters/*/adapter.toml is valid") };
         if let Some(name) = a.linux.clone().filter(|n| cfg!(target_os = "linux") && find_program(None, n).is_some()) {
             let jobs = &mut a.nightly;
             for c in [&mut jobs.command, &mut jobs.create, &mut jobs.edit, &mut jobs.remove] {
@@ -140,6 +175,11 @@ pub fn adapters() -> Vec<Adapter> {
                 &mut a.chats.command,
                 &mut a.chats.open,
                 &mut a.chats.tell,
+                &mut a.panel.command,
+                &mut a.panel.load,
+                &mut a.panel.unload,
+                &mut a.panel.send,
+                &mut a.panel.open,
             ] {
                 c[0] = name.clone();
             }
@@ -171,7 +211,7 @@ impl<'a> Host<'a> {
         Host { home, run, silent: RefCell::default() }
     }
 
-    fn run(&self, argv: &[String], timeout: Duration) -> Result<String, String> {
+    pub(crate) fn run(&self, argv: &[String], timeout: Duration) -> Result<String, String> {
         let prog = argv.first().cloned().unwrap_or_default();
         if self.silent.borrow().contains(&prog) {
             return Err(format!("{prog} did not answer in time before; it was not asked again"));
@@ -305,6 +345,10 @@ pub struct Ask {
     pub pc_name: Option<String>,
     /// Minutes, or `off` ([`crate::receive`]).
     pub receive: Option<String>,
+    /// The name of the panel of people, or `none` ([`crate::panel`]).
+    pub panel: Option<String>,
+    pub panel_group: Option<String>,
+    pub panel_picture: Option<String>,
 }
 
 impl Ask {
@@ -324,12 +368,16 @@ impl Ask {
 
     /// Nothing but chats was asked for.
     pub fn only_chats(&self) -> bool {
-        self.chats() && !self.changes() && self.pc_name.is_none() && self.receive.is_none()
+        self.chats() && !self.changes() && self.pc_name.is_none() && self.receive.is_none() && !self.panels()
     }
 
     /// Nothing but `--receive` was asked for.
     pub fn only_receive(&self) -> bool {
-        self.receive.is_some() && self.connect.is_none() && self.pc_name.is_none() && !self.more()
+        self.receive.is_some() && self.connect.is_none() && self.pc_name.is_none() && !self.more() && !self.panels()
+    }
+
+    pub(crate) fn panels(&self) -> bool {
+        self.panel.is_some() || self.panel_group.is_some() || self.panel_picture.is_some()
     }
 
     /// The options again, for the command that carries the plan out.
@@ -346,6 +394,9 @@ impl Ask {
         add("nightly", &self.nightly);
         add("nightly-at", &self.nightly_at);
         add("open-chat", &self.open_chat);
+        add("panel", &self.panel);
+        add("panel-group", &self.panel_group);
+        add("panel-picture", &self.panel_picture);
         add("pc-name", &self.pc_name);
         add("receive", &self.receive);
         add("tell-chats", &self.tell_chats);
@@ -363,7 +414,7 @@ impl Ask {
 
 /// What a step does when it is carried out.
 #[derive(Debug, Clone)]
-enum Act {
+pub(crate) enum Act {
     Record(Record),
     /// Forget the connections of which every step was done.
     Forget(Vec<Of>),
@@ -374,6 +425,7 @@ enum Act {
     /// The command that takes the tools of a connection away.
     RemoveTools(Connection, Vec<String>),
     Job(JobStep),
+    Panel(PanelAct),
     Write {
         /// The user's folder, below which no folder may be a link.
         home: PathBuf,
@@ -385,9 +437,21 @@ enum Act {
     },
 }
 
+/// What is done for the panel of people.
+#[derive(Debug, Clone)]
+pub(crate) enum PanelAct {
+    /// Remember it, and write these files.
+    Put(crate::panel::install::Record, Vec<(String, String)>),
+    Load,
+    /// `unload`: the client knows it.
+    Away {
+        unload: bool,
+    },
+}
+
 /// A command that makes, changes or removes a job.
 #[derive(Debug, Clone)]
-struct JobStep {
+pub(crate) struct JobStep {
     c: Connection,
     cmd: Vec<String>,
     /// The job there is already.
@@ -400,7 +464,7 @@ struct JobStep {
 
 /// A chat for a room that has none.
 #[derive(Debug, Clone)]
-struct Opening {
+pub(crate) struct Opening {
     c: Connection,
     room: String,
     title: String,
@@ -409,7 +473,7 @@ struct Opening {
 
 /// What the open chats of some rooms are told after a name changed.
 #[derive(Debug, Clone)]
-struct Telling {
+pub(crate) struct Telling {
     c: Connection,
     /// The number of the change: the last one about these names.
     id: String,
@@ -448,7 +512,7 @@ pub struct Plan {
 
 /// How a command names a room: by its number. A name may begin with `-` or hold what
 /// a shell reads as something else.
-fn for_command(id: &str, name: &str) -> String {
+pub(crate) fn for_command(id: &str, name: &str) -> String {
     let plain = !id.starts_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     if plain { id } else { name }.to_string()
 }
@@ -460,11 +524,11 @@ impl Plan {
         Ask { open_chat: named, ..ask.clone() }.options()
     }
 
-    fn say(&mut self, step: impl Into<String>, status: &str, detail: impl Into<String>) {
+    pub(crate) fn say(&mut self, step: impl Into<String>, status: &str, detail: impl Into<String>) {
         self.steps.push(Step { shown: json!({"step": step.into(), "status": status, "detail": detail.into()}), act: None, edited: false, of: None });
     }
 
-    fn would(&mut self, step: impl Into<String>, detail: impl Into<String>, more: Value, act: Act) {
+    pub(crate) fn would(&mut self, step: impl Into<String>, detail: impl Into<String>, more: Value, act: Act) {
         let mut shown = json!({"step": step.into(), "status": "would", "detail": detail.into()});
         for (k, v) in more.as_object().into_iter().flatten() {
             shown[k] = v.clone();
@@ -620,6 +684,12 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             Ok("opened".into())
         }
         Act::Job(s) => carry_out_job(ws, host, s),
+        Act::Panel(p) => {
+            let client = record(&ws.root)?.unwrap_or_default().connections.into_iter().next().map(|c| c.client);
+            // (without a connection there is only one to take away)
+            let a = adapters().into_iter().find(|a| client.as_ref().is_none_or(|c| *c == a.client));
+            crate::panel::install::carry_out(ws, host, a.as_ref(), p)
+        }
         Act::RemoveTools(c, cmd) => {
             host.run(cmd, TIMEOUT)?;
             // done is only what the list shows
@@ -646,8 +716,31 @@ fn url(cfg: &Config, token: &str) -> String {
     format!("http://127.0.0.1:{}/mcp/{token}", cfg.server.port)
 }
 
-/// What there is to do for the connections of this PC, and for the one asked for.
+/// What there is to do for the connections of this PC, for the one asked for, and for the panel.
 pub fn plan(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan, String> {
+    let mut out = plan_connections(ws, cfg, host, ask)?;
+    if out.alone {
+        return Ok(out);
+    }
+    let new = out.steps.iter().find_map(|s| match &s.act {
+        Some(Act::Record(r)) => Some(r.connections.clone()),
+        _ => None,
+    });
+    let connections = match new {
+        Some(c) => c,
+        None => record(&ws.root)?.unwrap_or_default().connections,
+    };
+    let all = adapters();
+    let a = connections.first().and_then(|c| all.iter().find(|a| a.client == c.client));
+    // where nothing is to be connected yet nothing is said about a panel either
+    let waits = connections.is_empty() && ask.connect.as_deref().is_some_and(|c| c != "none");
+    if !waits {
+        crate::panel::install::plan(&mut out, ws, cfg, host, a, ask)?;
+    }
+    Ok(out)
+}
+
+fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Result<Plan, String> {
     let mut out = Plan::default();
     let old = record(&ws.root)?;
     let rec = old.clone().unwrap_or(Record { schema_version: 1, ..Record::default() });
@@ -840,6 +933,13 @@ fn at<'v>(v: &'v Value, path: &str) -> Option<&'v Value> {
     path.split('.').try_fold(v, |v, k| v.get(k))
 }
 
+/// The plugins of the client.
+pub(crate) fn panels(host: &Host, a: &Adapter, timeout: Duration) -> Result<Vec<Value>, String> {
+    let v: Value = serde_json::from_str(host.run(&a.panel.command, timeout)?.trim()).map_err(|e| e.to_string())?;
+    let all = at(&v, &a.panel.at).and_then(Value::as_array).cloned().ok_or("no list")?;
+    if v["ok"] == false { Err(v["error"].to_string()) } else { Ok(all) }
+}
+
 /// The entries of a list a command prints. An entry without one of the fields
 /// `needs` is an error: read as "another one" or "none", it would make
 /// something that is still there look gone.
@@ -962,7 +1062,7 @@ fn section(ws: &Workspace, cfg: &Config, a: &Adapter, c: &Connection) -> Result<
     Ok(Section { id: section_id(&ws.root), v: SECTION_VERSION, sha: None, body: body.trim_end().to_string() })
 }
 
-fn fill(text: &str, values: &[(&str, &str)]) -> String {
+pub(crate) fn fill(text: &str, values: &[(&str, &str)]) -> String {
     util::render_template(&text.replace("\r\n", "\n"), |k| values.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()))
 }
 
@@ -1555,17 +1655,17 @@ fn not_ready(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connect
     Some(format!("first run `seogo setup --apply`: {why}, so the agent of a new chat could not prepare its room"))
 }
 
-struct Chat {
-    title: String,
-    main: bool,
+pub(crate) struct Chat {
+    pub title: String,
+    pub main: bool,
     /// Empty when the client does not say it.
-    id: String,
+    pub id: String,
     /// The one this command runs in.
     this: bool,
 }
 
 /// The open chats of a target, without those no person opened.
-fn chats(host: &Host, a: &Adapter, c: &Connection) -> Result<Vec<Chat>, String> {
+pub(crate) fn chats(host: &Host, a: &Adapter, c: &Connection) -> Result<Vec<Chat>, String> {
     let skip = util::regex(&a.chats.skip).map_err(|e| e.to_string())?;
     let needs = [(a.chats.name.as_str(), Need::Text), (a.chats.main.as_str(), Need::Flag), (a.chats.closed.as_str(), Need::Flag)];
     let all = list(host, &a.chats.command, &a.chats.at, &needs, &c.target)?;
@@ -1606,7 +1706,7 @@ fn alike(a: &str, b: &str) -> bool {
 }
 
 /// The room a chat with this title belongs to, by its name, id or another name of it.
-fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Option<String> {
+pub(crate) fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Option<String> {
     let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
     crate::bundle::resolve_former(g, title, &types).map(|i| g.nodes[i].id.clone())
 }

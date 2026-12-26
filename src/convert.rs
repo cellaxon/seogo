@@ -33,6 +33,9 @@ const FIELD: usize = 16;
 /// How long one picture may take.
 pub(crate) const LIMIT: Duration = Duration::from_secs(60);
 
+/// The same for a small picture, which a person waits for.
+const SMALL_LIMIT: Duration = Duration::from_secs(10);
+
 /// The hidden command that does the work.
 pub const COMMAND: &str = "convert-picture";
 
@@ -628,6 +631,73 @@ fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
     Ok((made, copy.map(|(c, _)| c)))
 }
 
+/// The same picture with at most `side` on its longer side: the mean of the pixels
+/// that become one.
+fn shrunk(p: Pixels, side: usize) -> Pixels {
+    let longer = p.width.max(p.height);
+    if longer <= side {
+        return p;
+    }
+    let (width, height) = ((p.width * side / longer).max(1), (p.height * side / longer).max(1));
+    let step = p.step();
+    let mut data = Vec::with_capacity(width * height * step);
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0u64; 4];
+            let mut weight = 0;
+            let mut count = 0;
+            for sy in y * p.height / height..((y + 1) * p.height / height).max(y * p.height / height + 1) {
+                for sx in x * p.width / width..((x + 1) * p.width / width).max(x * p.width / width + 1) {
+                    let at = (sy * p.width + sx) * step;
+                    let c = &p.data[at..at + step];
+                    // what is transparent has no colour
+                    let a = c.get(3).map_or(255, |a| u64::from(*a));
+                    for n in 0..3 {
+                        sum[n] += u64::from(c[n]) * a;
+                    }
+                    sum[3] += a;
+                    weight += a;
+                    count += 1;
+                }
+            }
+            for s in &sum[..3] {
+                data.push(s.checked_div(weight).unwrap_or(0) as u8);
+            }
+            if p.alpha {
+                data.push((sum[3] / count) as u8);
+            }
+        }
+    }
+    Pixels { data, width, height, ..p }
+}
+
+/// The command for a small picture: a webp of at most `side` pixels. A webp or
+/// another kind that seogo does not decode is refused.
+pub fn small_work(source: &Path, out: &Path, side: u32, most: u64) -> Result<(), String> {
+    let len = std::fs::metadata(source).map_err(|e| e.to_string())?.len();
+    if len > most {
+        return Err("the file is too large".into());
+    }
+    let b = std::fs::read(source).map_err(|e| e.to_string())?;
+    let pixels = match Format::of(&b) {
+        Some(Format::Jpeg) => jpeg(&b)?,
+        Some(Format::Png | Format::Apng) => Some(png(&b)?),
+        _ => None,
+    };
+    let p = pixels.ok_or("not a picture that can be made smaller")?;
+    let turned = beside(Format::of(&b).ok_or(BROKEN)?, &b).exif.turned;
+    let webp = lossy(&shrunk(p, side as usize).upright(turned))?;
+    crate::util::write_new_file(out, &webp).map_err(|e| e.to_string())
+}
+
+/// Do that in a process of its own.
+pub(crate) fn small(source: &Path, out: &Path, side: u32, most: u64) -> Result<(), String> {
+    let mut c = std::process::Command::new(program()?);
+    c.arg(COMMAND).arg(source).arg(out).arg("--most").arg(most.to_string()).arg("--side").arg(side.to_string());
+    let r = crate::child::run(c, SMALL_LIMIT, None).map_err(|e| e.to_string())?;
+    if r.code == Some(0) { Ok(()) } else { Err("the picture could not be made smaller".into()) }
+}
+
 /// The command: read `source`, write what is to be kept to the new file `out`, and
 /// say what it is as JSON.
 pub fn work(source: &Path, out: &Path, open: bool, most: u64) -> Result<String, String> {
@@ -819,6 +889,22 @@ mod tests {
             let (m, w) = make(&png(place), open).unwrap();
             assert_eq!((m.converted, m.kept_metadata), (converted, !converted), "{place} {open}");
             assert!(w.is_none_or(|w| w.len() > png(place).len() && !has(&w, b"EXIF")));
+        }
+    }
+
+    #[test]
+    fn a_small_picture_has_the_mean_colours() {
+        let of = |data: Vec<u8>, width, height, alpha| Pixels { data, width, height, alpha, icc: None };
+        // four pixels become one, and what is transparent gives no colour
+        let p = shrunk(of(vec![0, 10, 0, 100, 30, 0, 0, 10, 0, 100, 30, 0], 2, 2, false), 1);
+        assert_eq!((p.width, p.height, p.data), (1, 1, vec![50, 20, 0]));
+        let p = shrunk(of(vec![200, 0, 0, 255, 0, 200, 0, 0], 2, 1, true), 1);
+        assert_eq!(p.data, [200, 0, 0, 127]);
+        // every pixel is in one, the shape stays, and nothing gets larger
+        for (w, h, to) in [(1000, 10, (96, 1)), (10, 1000, (1, 96)), (97, 95, (96, 94)), (96, 96, (96, 96)), (5, 3, (5, 3))] {
+            let p = shrunk(of([7, 8, 9].repeat(w * h), w, h, false), 96);
+            assert_eq!((p.width, p.height), to, "{w}x{h}");
+            assert!(p.data == [7, 8, 9].repeat(to.0 * to.1), "{w}x{h}");
         }
     }
 

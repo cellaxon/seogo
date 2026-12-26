@@ -1,0 +1,312 @@
+//! A click in the panel: whom it calls, in which chat, and with which words.
+//!
+//! Both numbers are looked up again here, so a panel that shows an old name calls
+//! the right person. The words are tried first: [`speaker::called`] has to say that
+//! they call these people and nobody else, as it will when the message arrives.
+
+use super::{Room, VERSION, rooms, say, working};
+use crate::connect::{self, Adapter, Chat, Connection, Host};
+use crate::graph::{Graph, Node};
+use crate::speaker;
+use crate::store::Workspace;
+use crate::summary::text;
+use crate::{config::Config, names, util};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Duration;
+
+/// The same people are not called again in the same room for this many seconds.
+const AGAIN: i64 = 10;
+
+/// How long the client may take to answer.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Why there are no chats to look at.
+pub(crate) enum NoChats {
+    NotConnected,
+    Silent(String),
+}
+
+impl NoChats {
+    pub(crate) fn say(&self, lang: &str) -> String {
+        match self {
+            NoChats::NotConnected => say(lang, "not-connected", &[]),
+            NoChats::Silent(client) => say(lang, "no-answer", &[("client", client.clone())]),
+        }
+    }
+}
+
+/// The open chats of the target that answers from this folder.
+pub(crate) struct Chats {
+    adapter: Adapter,
+    c: Connection,
+    /// The room of each one, and its number.
+    open: Vec<(Option<String>, String)>,
+}
+
+impl Chats {
+    pub(crate) fn of(ws: &Workspace, host: &Host) -> Result<Chats, NoChats> {
+        let connections = connect::record(&ws.root).ok().flatten().map(|r| r.connections).unwrap_or_default();
+        let c = connections.into_iter().next().ok_or(NoChats::NotConnected)?;
+        let adapter = connect::adapters().into_iter().find(|a| a.client == c.client).ok_or(NoChats::NotConnected)?;
+        let silent = |_| NoChats::Silent(adapter.title.clone());
+        let all = connect::chats(host, &adapter, &c).map_err(silent)?;
+        let s = ws.snapshot().map_err(silent)?;
+        let room = |x: &Chat| if x.main { c.home_room.clone() } else { connect::room_of(&s.cfg, &s.graph, &x.title) };
+        // a chat that belongs to no room is none that could be meant; without rooms there is only the main one
+        let open = all.iter().filter(|x| x.main || room(x).is_some()).map(|x| (room(x), x.id.clone())).collect();
+        Ok(Chats { adapter, c, open })
+    }
+
+    pub(crate) fn home_room(&self) -> &str {
+        self.c.home_room.as_deref().unwrap_or_default()
+    }
+
+    /// The chats of a room ("" where there are no rooms).
+    pub(crate) fn of_room(&self, room: &str) -> Vec<&str> {
+        self.open.iter().filter(|(r, _)| r.as_deref().unwrap_or_default() == room).map(|(_, id)| id.as_str()).collect()
+    }
+
+    /// A command of the panel with everything in its place. The words are one argument each: no shell reads them.
+    fn command(&self, words: &[String], chat: &str, message: &str) -> Vec<String> {
+        words.iter().map(|w| connect::fill(w, &[("chat", chat), ("target", &self.c.target), ("text", message)])).collect()
+    }
+}
+
+/// An answer to a click.
+fn answer(state: &str, text: String) -> Value {
+    json!({"v": VERSION, "state": state, "text": text})
+}
+
+/// The one chat of a room, or why there is not exactly one.
+fn one<'c>(chats: &'c Chats, room: &Room, lang: &str) -> Result<&'c str, Value> {
+    let name = [("room", room.label.clone())];
+    match chats.of_room(&room.id).as_slice() {
+        [] => Err(answer("no_chat", say(lang, "no-chat-in", &[&name[..], &[("command", open_command(&room.id, &room.label))]].concat()))),
+        [""] => Err(answer("old_client", say(lang, "old-client", &[("client", chats.adapter.title.clone())]))),
+        [id] => Ok(id),
+        all => Err(answer("many_chats", say(lang, "many-chats-in", &[&name[..], &[("n", all.len().to_string())]].concat()))),
+    }
+}
+
+fn open_command(id: &str, label: &str) -> String {
+    format!("seogo setup --open-chat \"{}\"", connect::for_command(id, label))
+}
+
+/// The room with this number; "" is the whole folder where there are no rooms.
+fn room_with(cfg: &Config, g: &Graph, id: &str) -> Option<Room> {
+    let all = rooms(cfg, g);
+    if id.is_empty() && all.is_empty() {
+        return Some(Room { id: String::new(), label: String::new(), people: working(cfg, g) });
+    }
+    all.into_iter().find(|r| r.id == id)
+}
+
+/// `seogo panel open`: the chat of a room comes to the front.
+pub fn open(ws: &Workspace, host: &Host, room: &str, lang: Option<&str>) -> Result<Value, String> {
+    let lang = language(ws, lang)?;
+    let s = ws.snapshot()?;
+    let Some(room) = room_with(&s.cfg, &s.graph, room) else { return Ok(answer("no_room", say(&lang, "no-room", &[]))) };
+    let chats = match Chats::of(ws, host) {
+        Ok(c) => c,
+        Err(e) => return Ok(answer("no_client", e.say(&lang))),
+    };
+    note_room(&ws.root, &room.id);
+    let chat = match one(&chats, &room, &lang) {
+        Ok(c) => c,
+        Err(v) => return Ok(v),
+    };
+    Ok(match show(host, &chats, chat) {
+        Ok(()) => answer("opened", String::new()),
+        Err(()) => answer("not_opened", say(&lang, "not-opened", &[("room", room.label)])),
+    })
+}
+
+fn show(host: &Host, chats: &Chats, chat: &str) -> Result<(), ()> {
+    let said = host.run(&chats.command(&chats.adapter.panel.open, chat, ""), TIMEOUT).map_err(|_| ())?;
+    if refused(&said) { Err(()) } else { Ok(()) }
+}
+
+fn language(ws: &Workspace, asked: Option<&str>) -> Result<String, String> {
+    Ok(match asked {
+        Some(l) => text::language(Some(l)).to_string(),
+        None => super::install::chosen(&ws.root)?.language(),
+    })
+}
+
+/// Whether an answer of the client says that it did nothing.
+fn refused(said: &str) -> bool {
+    let v: Value = said.find('{').and_then(|at| serde_json::Deserializer::from_str(&said[at..]).into_iter().next()?.ok()).unwrap_or_default();
+    v["ok"] == false
+}
+
+/// The same of a command that failed: only when it is certain that nothing arrived.
+fn nothing_arrived(e: &str) -> bool {
+    let bare: String = e.chars().filter(|c| !c.is_whitespace()).collect();
+    bare.contains("\"effectsApplied\":false") || e.contains("not installed on this PC")
+}
+
+/// `seogo panel call`: call these people in a room, and bring its chat to the front.
+pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Option<&str>) -> Result<Value, String> {
+    let lang = language(ws, lang)?;
+    let s = ws.snapshot()?;
+    let (cfg, g) = (&s.cfg, &s.graph);
+    let Some(room) = room_with(cfg, g, room) else { return Ok(answer("no_room", say(&lang, "no-room", &[]))) };
+    let all = working(cfg, g);
+    let mut who: Vec<usize> = Vec::new();
+    for id in ids {
+        match all.iter().find(|i| g.nodes[**i].id == *id) {
+            Some(i) if who.contains(i) => {}
+            Some(i) => who.push(*i),
+            None => return Ok(answer("gone", say(&lang, "gone", &[]))),
+        }
+    }
+    if who.is_empty() {
+        return Err("nobody to call; give --id".into());
+    }
+    let shown = who.iter().map(|i| g.nodes[*i].label.clone()).collect::<Vec<_>>().join(", ");
+    // two clicks at once are one after the other here
+    let dir = crate::txn::local_folder(&ws.root, &[], true)?;
+    let _one = crate::txn::lock_file(&dir.join("panel.lock"), TIMEOUT)?;
+    let chats = match Chats::of(ws, host) {
+        Ok(c) => c,
+        Err(e) => return Ok(answer("no_client", e.say(&lang))),
+    };
+    if let Some(i) = who.iter().find(|i| !room.people.contains(i)) {
+        return Ok(elsewhere(cfg, g, &chats, &room, &who, *i, &lang));
+    }
+    let chat = match one(&chats, &room, &lang) {
+        Ok(c) => c,
+        Err(v) => return Ok(v),
+    };
+    let called = Called::new(&dir, &room.id, &who.iter().map(|i| g.nodes[*i].id.as_str()).collect::<Vec<_>>());
+    if called.lately() {
+        return Ok(match show(host, &chats, chat) {
+            Ok(()) => answer("just_called", say(&lang, "just-called", &[("name", shown)])),
+            Err(()) => answer("sent_not_opened", say(&lang, "sent-not-opened", &[("name", shown)])),
+        });
+    }
+    let message = words(cfg, g, &room.people, &who, &lang);
+    // noted before: whoever is stopped here may have sent it
+    called.note()?;
+    match host.run(&chats.command(&chats.adapter.panel.send, chat, &message), TIMEOUT) {
+        Ok(said) if !refused(&said) => {}
+        Err(e) if !nothing_arrived(&e) => return Ok(answer("unknown", say(&lang, "unknown", &[]))),
+        _ => {
+            called.forget();
+            return Ok(answer("not_sent", say(&lang, "not-sent", &[("client", chats.adapter.title.clone())])));
+        }
+    }
+    note_room(&ws.root, &room.id);
+    let mut v = match show(host, &chats, chat) {
+        Ok(()) => answer("sent", say(&lang, "sent", &[("name", shown)])),
+        Err(()) => answer("sent_not_opened", say(&lang, "sent-not-opened", &[("name", shown)])),
+    };
+    v["sent"] = json!(message);
+    Ok(v)
+}
+
+/// What to do about somebody who is not in the room: the room with the most people
+/// that has all of them and one open chat.
+fn elsewhere(cfg: &Config, g: &Graph, chats: &Chats, room: &Room, who: &[usize], missing: usize, lang: &str) -> Value {
+    let name = ("name", g.nodes[missing].label.clone());
+    let with: Vec<Room> = rooms(cfg, g).into_iter().filter(|r| who.iter().all(|i| r.people.contains(i))).collect();
+    // (of two with as many people the one with the lower number)
+    let best = with.iter().filter(|r| chats.of_room(&r.id).len() == 1).rev().max_by_key(|r| r.people.len());
+    let other = match (best, with.first()) {
+        (Some(r), _) => r,
+        (None, Some(r)) => {
+            return answer("no_open_room", say(lang, "no-open-room", &[name, ("room", r.label.clone()), ("command", open_command(&r.id, &r.label))]));
+        }
+        (None, None) => return answer("in_no_room", say(lang, "in-no-room", &[name])),
+    };
+    let mut v = answer("elsewhere", say(lang, "elsewhere", &[name, ("here", room.label.clone()), ("room", other.label.clone())]));
+    v["room"] = json!({"id": other.id, "name": other.label});
+    v
+}
+
+/// The first words that call exactly these people.
+fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) -> String {
+    let form = |names: Vec<String>| say(lang, "call", &[("names", names.join(", "))]);
+    let called = |names: &[String]| form(names.iter().map(|n| say(lang, "called", &[("name", n.clone())])).collect());
+    let exact = |text: &str| {
+        let c = speaker::called(cfg, g, members, text);
+        c.sure.len() == who.len() && who.iter().all(|i| c.sure.contains(i))
+    };
+    let label = |i: &usize| util::nfc(&g.nodes[*i].label).into_owned();
+    let short: Vec<String> = who.iter().map(|i| short_name(cfg, &g.nodes[*i]).unwrap_or_else(|| label(i))).collect();
+    let long: Vec<String> = who.iter().map(label).collect();
+    for names in [&short, &long] {
+        let text = called(names);
+        if exact(&text) {
+            return text;
+        }
+    }
+    // the agent sees the number, whatever seogo makes of the names
+    form(who.iter().map(|i| say(lang, "with-number", &[("name", label(i)), ("id", g.nodes[*i].id.clone())])).collect())
+}
+
+/// What somebody is called: the given name in the label, or another name that the label holds.
+fn short_name(cfg: &Config, n: &Node) -> Option<String> {
+    let label = util::nfc(&n.label).into_owned();
+    let plain = label.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    if let Some(s) = names::called_by(&plain) {
+        return Some(s);
+    }
+    let aliases = cfg.types.iter().filter(|t| t.name == n.ty).flat_map(|t| &t.aliases).filter_map(|a| n.get(a));
+    let all = aliases.flat_map(|v| match v {
+        Value::Array(a) => a.iter().map(util::value_str).collect(),
+        v => vec![util::value_str(&v)],
+    });
+    let found = all.map(|a| util::nfc(a.trim()).into_owned()).find(|a| !a.is_empty() && *a != n.id && *a != label && label.contains(a.as_str()))?;
+    names::called_by(&found).or(Some(found))
+}
+
+/// The room that was chosen last: the panel begins with it. (The page of the panel
+/// itself may keep nothing.) Without a note it begins with the room of the main chat.
+const ROOM: &str = "panel-room";
+
+fn note_room(root: &Path, id: &str) {
+    if let Ok(dir) = crate::txn::local_folder(root, &[], true) {
+        let _ = util::replace_file(&dir.join(ROOM), id.as_bytes());
+    }
+}
+
+pub(crate) fn last_room(root: &Path) -> Option<String> {
+    std::fs::read_to_string(crate::txn::local_folder(root, &[], false).ok()?.join(ROOM)).ok().filter(|r| r.len() < 300)
+}
+
+/// Who was called a moment ago.
+struct Called {
+    file: std::path::PathBuf,
+    key: String,
+}
+
+impl Called {
+    fn new(dir: &Path, room: &str, ids: &[&str]) -> Called {
+        Called { file: dir.join("panel-called.json"), key: format!("{room} {}", ids.join(" ")) }
+    }
+
+    fn all(&self) -> serde_json::Map<String, Value> {
+        let mut all: serde_json::Map<String, Value> = std::fs::read(&self.file).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
+        let now = util::now_secs();
+        all.retain(|_, at| at.as_i64().is_some_and(|at| (0..AGAIN).contains(&(now - at))));
+        all
+    }
+
+    fn lately(&self) -> bool {
+        self.all().contains_key(&self.key)
+    }
+
+    fn note(&self) -> Result<(), String> {
+        let mut all = self.all();
+        all.insert(self.key.clone(), json!(util::now_secs()));
+        util::replace_file(&self.file, Value::Object(all).to_string().as_bytes())
+    }
+
+    fn forget(&self) {
+        let mut all = self.all();
+        all.remove(&self.key);
+        let _ = util::replace_file(&self.file, Value::Object(all).to_string().as_bytes());
+    }
+}

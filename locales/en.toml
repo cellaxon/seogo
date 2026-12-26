@@ -234,6 +234,7 @@ receive = "The setting for receiving from other PCs cannot be read."
 receive_refused = "What other PCs push does not come into this folder."
 receive_stopped = "The folder is only partly at the newer state of another PC, and nothing is written until that is settled."
 receive_theirs = "Somebody changed files here while newer ones came."
+panel = "The panel of people beside the chats does not work yet."
 
 # What a person does next, by the code of the item. One that has no sentence here is for the agent.
 [next]
@@ -268,6 +269,7 @@ receive = "`seogo setup --receive 30 --apply` writes it anew, `--receive off` tu
 receive_refused = "Show this text to your agent. It says what is in the way."
 receive_stopped = "Show this text to your agent before anything else is done in the folder."
 receive_theirs = "Look at the difference, and commit your own version or take the one of the other PC."
+panel = "If this names a command, run it. Otherwise it is one step in the program with the chats: its settings, under Plugins."
 
 # How a message asks everyone in a room for an opinion (regular expressions; src/everyone.rs).
 # A sentence counts that matches a line of `asks` and none of `not`, when quoted text and `here` are left out.
@@ -323,3 +325,60 @@ not = '''
 quoted = '(?-i)^\s*(?:in|into|to|as|is|sounds)\s'
 alone = '(?i)^(?:(?:hey|hi|hello|good morning)[, ]+)?(?:everyone|everybody|all of you|you all|all|guys|folks)[.,!?\s]*$'
 no_subject = '^(everyone|everybody|each|both|three|four|five|others?|else|rest|room|what|does|would|which|think|thinks|thoughts?|opinions?|views?|takes?|feel|feels|agree|prefer|like|hear|know|wonder|curious|tell|feedback|line|sentence|word|weigh|about|please|your|want|with|have|there|same|should|could|when|where|some|more|most|very|just|than|then|they|them|that|this|from|guys|folks|hello|morning|recommend|suggest)$'
+
+# The panel of people beside the chats (`seogo panel`, src/panel.rs)
+[panel]
+about = "The people of a seogo folder. A click calls one of them in the room you choose. It only runs seogo."
+refresh = "Refresh"
+room = "Room"
+open = "Open"
+search = "Find a name"
+everybody = "Everybody"
+others = "In no room"
+nobody = "There is nobody here yet. Ask for people in a chat."
+nobody-here = "There is nobody in this room yet. Ask in a chat to add people to it."
+none-found = "Nobody has this name."
+calling = "Calling..."
+opening = "Opening..."
+loading = "Reading the people..."
+yes = "Call"
+no = "Leave it"
+retry = "Try again"
+no-chat = "no open chat"
+many-chats = "several chats"
+hint = "A click calls somebody in the chat of \"{room}\"."
+left-out = "{n} more people are not shown."
+no-server = "The seogo server is not running, so whoever you call may not be able to prepare. `seogo setup --apply` starts it."
+not-connected = "No agent program answers from this folder on this PC. Connect one with `seogo setup --apply`."
+no-answer = "{client} did not list its chats, so nobody can be called now."
+no-room = "This room is not there any more. Refresh the panel."
+gone = "This person is not there any more. Refresh the panel."
+no-chat-in = "There is no open chat for \"{room}\". This opens one, and its agent answers once: {command}"
+many-chats-in = "{n} chats are open for \"{room}\", so nothing was done. Close all but one."
+old-client = "This version of {client} does not say the number of a chat. Update it."
+elsewhere = "{name} is not in \"{here}\". Call in \"{room}\"?"
+no-open-room = "No room that {name} is in has one open chat. This opens the one of \"{room}\", and its agent answers once: {command}"
+in-no-room = "{name} is in no room yet. Ask in a chat to add them to one."
+sent = "Sent to {name}. A chat that is still answering reads it afterwards."
+sent-not-opened = "Sent to {name}, but the room did not open. Open its chat yourself; do not send it again."
+just-called = "{name} was called a moment ago, so nothing was sent again."
+not-sent = "{client} did not take the message. Nothing was sent."
+unknown = "It is not certain whether the message arrived. Look at the chat first, before you call again."
+not-opened = "The chat of \"{room}\" did not open. Nothing was sent."
+failed = "seogo gave no answer."
+no-seogo = "The seogo of this panel is not there any more. Install seogo again, or run `seogo setup --apply` in the folder."
+old-seogo = "This panel works with seogo 0.5.0 and later. Update seogo."
+other-version = "This panel and seogo do not fit together. Run `seogo setup --apply` in the folder."
+# {names}: one or more `called`, with a comma between them
+call = "{names}, can we talk?"
+called = "{name}"
+with-number = "{name} ({id})"
+ask = "Show the people of this folder in the right sidebar of {client}? A click on a face calls that person in the room you choose. Pick a name for the panel. (Enter: 1)"
+ask-number = "Number:"
+ask-own = "The name, up to {n} characters:"
+name-1 = "Members"
+name-2 = "Org chart"
+name-3 = "People"
+name-4 = "Cast"
+name-own = "my own name"
+name-none = "no panel"
