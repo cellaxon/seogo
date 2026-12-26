@@ -627,6 +627,56 @@ fn a_file_that_somebody_edited_stays() {
     assert_eq!(steps(&fx.setup(Go::Plan, &named("none")).unwrap()), [("panel", "ok")]);
 }
 
+/// Whatever stops the writing of the files, nothing of it is taken for an edit of the user.
+#[test]
+fn files_that_are_half_written_are_still_those_of_seogo() {
+    let fx = Fx::new();
+    let first = fx.folder().join(first_file());
+    let blocked = |on: bool| {
+        // (a folder there: no program can put a file in its place)
+        if on {
+            std::fs::remove_file(&first).unwrap();
+            std::fs::create_dir(&first).unwrap();
+        } else {
+            std::fs::remove_dir(&first).unwrap();
+        }
+    };
+    fx.setup(Go::Apply, &named("People")).unwrap();
+    // another name, and the last file cannot be written
+    blocked(true);
+    let v = fx.setup(Go::Apply, &named("Cast")).unwrap();
+    assert!(steps(&v).contains(&("panel Cast", "failed")), "{v}");
+    assert!(std::fs::read_to_string(fx.folder().join("src/panel.html")).unwrap().contains("Cast"));
+    blocked(false);
+    let v = fx.setup(Go::Apply, &named("Members")).unwrap();
+    assert!(!v.to_string().contains("edited") && steps(&v).contains(&("panel Members", "done")), "{v}");
+    let page = std::fs::read_to_string(fx.folder().join("src/panel.html")).unwrap();
+    assert!(page.contains("Members") && !page.contains("Cast"));
+
+    // files of an older seogo, and the same when a server starts
+    let old = |name: &str| {
+        let p = install::record_path(&fx.ws.root);
+        let mut r: install::Record = toml::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        std::fs::write(fx.folder().join(name), "older").unwrap();
+        r.files.insert(name.into(), seogo::txn::sha256(b"older"));
+        std::fs::write(&p, toml::to_string(&r).unwrap()).unwrap();
+    };
+    old("src/worker.mjs");
+    blocked(true);
+    install::refresh(&fx.ws).unwrap_err();
+    blocked(false);
+    let r = install::record(&fx.ws.root).unwrap().unwrap();
+    let worker = std::fs::read(fx.folder().join("src/worker.mjs")).unwrap();
+    assert!(worker != b"older" && r.files["src/worker.mjs"] == seogo::txn::sha256(&worker));
+    install::refresh(&fx.ws).unwrap();
+    // a record that is behind its file is put right
+    let p = install::record_path(&fx.ws.root);
+    std::fs::write(&p, std::fs::read_to_string(&p).unwrap().replace(&seogo::txn::sha256(&worker), &"0".repeat(64))).unwrap();
+    assert!(install::refresh(&fx.ws).unwrap().is_empty());
+    let v = fx.setup(Go::Apply, &named("none")).unwrap();
+    assert!(!v.to_string().contains("edited") && !fx.folder().exists(), "{v}");
+}
+
 #[test]
 fn the_panel_goes_with_the_connection_and_each_folder_has_its_own() {
     let (a, b) = (Fx::new(), Fx::new());

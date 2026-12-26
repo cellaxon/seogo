@@ -44,6 +44,9 @@ pub struct Record {
     /// The hash of every file as seogo wrote it: another one was edited.
     #[serde(default)]
     pub files: BTreeMap<String, String>,
+    /// The same of a file that is being written: whoever is stopped here left it or the one before.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub writing: BTreeMap<String, String>,
 }
 
 impl Record {
@@ -54,6 +57,16 @@ impl Record {
     pub(crate) fn language(&self) -> String {
         let set = std::env::var("SEOGO_LANG").ok();
         text::language(Some(self.lang.as_str()).filter(|l| !l.is_empty()).or(set.as_deref())).to_string()
+    }
+
+    /// Whether seogo wrote the file with this hash.
+    fn wrote(&self, name: &str, sha: &str) -> bool {
+        [&self.files, &self.writing].iter().any(|m| m.get(name).is_some_and(|s| s == sha))
+    }
+
+    /// Whether this is what it says of the file, and nothing else.
+    fn knows(&self, name: &str, text: &str) -> bool {
+        self.files.get(name) == Some(&txn::sha256(text.as_bytes())) && !self.writing.contains_key(name)
     }
 }
 
@@ -157,18 +170,28 @@ fn is(dir: &Path, r: &Record, name: &str, text: &str) -> Is {
     match std::fs::read(dir.join(name)) {
         Err(_) => Is::Ours,
         Ok(b) if b == text.as_bytes() => Is::Same,
-        Ok(b) if r.files.get(name) == Some(&txn::sha256(&b)) => Is::Ours,
+        Ok(b) if r.wrote(name, &txn::sha256(&b)) => Is::Ours,
         Ok(_) => Is::Edited,
     }
 }
 
+/// Write a file, and in the record before and after it, so that at every moment seogo knows
+/// the file that lies there as its own.
 fn put(root: &Path, r: &mut Record, name: &str, text: &str) -> Result<(), String> {
+    r.writing.insert(name.into(), txn::sha256(text.as_bytes()));
+    write_record(root, r)?;
     let p = folder(root).join(name);
     let dir = p.parent().ok_or("no folder")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", util::display_path(dir)))?;
     util::replace_file(&p, text.as_bytes())?;
+    noted(root, r, name, text)
+}
+
+/// The file is there with this text.
+fn noted(root: &Path, r: &mut Record, name: &str, text: &str) -> Result<(), String> {
     r.files.insert(name.into(), txn::sha256(text.as_bytes()));
-    Ok(())
+    r.writing.remove(name);
+    write_record(root, r)
 }
 
 // ------------------------------------------------------------------ setup
@@ -254,6 +277,7 @@ pub(crate) fn plan(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a:
         group: or(&ask.panel_group, &before.group),
         picture: or(&ask.panel_picture, &before.picture),
         files: before.files.clone(),
+        writing: before.writing.clone(),
     };
     new.group.as_deref().map_or(Ok(()), check_group)?;
     new.picture.as_deref().map_or(Ok(()), check_picture)?;
@@ -265,7 +289,7 @@ pub(crate) fn plan(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a:
     let mut edited = Vec::new();
     for (name, text) in files(ws, a, &new)? {
         match is(&dir, &new, &name, &text) {
-            Is::Same if new.files.contains_key(&name) => {}
+            Is::Same if new.knows(&name, &text) => {}
             Is::Same | Is::Ours => write.push((name, text)),
             Is::Edited => edited.push(name),
         }
@@ -338,7 +362,7 @@ fn turn_on(a: &Adapter, r: &Record) -> String {
 
 fn away(out: &mut Plan, ws: &Workspace, host: &Host, a: Option<&Adapter>, old: Option<Record>, asked: bool) {
     let r = match old {
-        Some(r) if !r.files.is_empty() => r,
+        Some(r) if !r.files.is_empty() || !r.writing.is_empty() => r,
         old => {
             if asked && old.as_ref().is_none_or(|r| !r.none) {
                 out.would("panel", "no panel; `seogo setup` does not ask again", Value::Null, connect::Act::Panel(PanelAct::Away { unload: false }));
@@ -369,7 +393,6 @@ pub(crate) fn carry_out(ws: &Workspace, host: &Host, a: Option<&Adapter>, act: &
     match act {
         PanelAct::Put(r, write) => {
             let mut r = r.clone();
-            // noted before the files are there: what a stop leaves is known as written by seogo
             for (name, text) in write {
                 if is(&dir, &r, name, text) == Is::Edited {
                     return Err(format!("{name} changed since the plan; run `seogo setup` again"));
@@ -397,10 +420,11 @@ pub(crate) fn carry_out(ws: &Workspace, host: &Host, a: Option<&Adapter>, act: &
                 run(&a.panel.unload).map_err(|_| format!("{} did not take the panel out; start it and run this again", a.title))?;
             }
             let mut left = Vec::new();
-            for (name, sha) in &r.files {
+            let names: std::collections::BTreeSet<&String> = r.files.keys().chain(r.writing.keys()).collect();
+            for name in names {
                 let p = dir.join(name);
                 match std::fs::read(&p) {
-                    Ok(b) if txn::sha256(&b) == *sha => std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", util::display_path(&p)))?,
+                    Ok(b) if r.wrote(name, &txn::sha256(&b)) => std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", util::display_path(&p)))?,
                     Ok(_) => left.push(name.clone()),
                     Err(_) => {}
                 }
@@ -421,7 +445,7 @@ pub(crate) fn carry_out(ws: &Workspace, host: &Host, a: Option<&Adapter>, act: &
 /// so an update brings the new panel too. What somebody edited stays, and so does
 /// the seogo that the panel runs while that is there. Returns what was written.
 pub fn refresh(ws: &Workspace) -> Result<Vec<String>, String> {
-    let Some(mut r) = record(&ws.root)?.filter(|r| !r.none && !r.files.is_empty()) else { return Ok(vec![]) };
+    let Some(mut r) = record(&ws.root)?.filter(|r| !r.none && !(r.files.is_empty() && r.writing.is_empty())) else { return Ok(vec![]) };
     let connections = connect::record(&ws.root)?.unwrap_or_default().connections;
     let all = connect::adapters();
     let Some(a) = connections.first().and_then(|c| all.iter().find(|a| a.client == c.client)) else { return Ok(vec![]) };
@@ -432,14 +456,14 @@ pub fn refresh(ws: &Workspace) -> Result<Vec<String>, String> {
     };
     let mut written = Vec::new();
     for (name, text) in files(ws, a, &r)? {
-        if name == TARGET && runs(&dir) || is(&dir, &r, &name, &text) != Is::Ours {
-            continue;
+        match is(&dir, &r, &name, &text) {
+            Is::Same if !r.knows(&name, &text) => noted(&ws.root, &mut r, &name, &text)?,
+            Is::Ours if name != TARGET || !runs(&dir) => {
+                put(&ws.root, &mut r, &name, &text)?;
+                written.push(name);
+            }
+            _ => {}
         }
-        put(&ws.root, &mut r, &name, &text)?;
-        written.push(name);
-    }
-    if !written.is_empty() {
-        write_record(&ws.root, &r)?;
     }
     Ok(written)
 }
