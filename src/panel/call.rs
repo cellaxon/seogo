@@ -207,8 +207,10 @@ pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Optio
         Err(v) => return Ok(v),
     };
     let called = Called::new(&dir, &room.id, &who.iter().map(|i| g.nodes[*i].id.as_str()).collect::<Vec<_>>());
-    if called.lately() {
+    if let Some(most) = called.lately() {
         let v = match show(host, &chats, chat) {
+            // seogo was ended while it sent: nobody knows
+            _ if most > AGAIN => answer("unknown", say(&lang, "unknown", &[])),
             Ok(()) => answer("just_called", say(&lang, "just-called", &[("name", shown)])),
             Err(()) => answer("sent_not_opened", say(&lang, "sent-not-opened", &[("name", shown)])),
         };
@@ -282,7 +284,7 @@ fn may_be_sent(name: &str) -> bool {
     !name.trim().is_empty() && name.chars().count() <= MOST_NAME && !name.contains(bad) && name.match_indices('.').all(|(at, _)| short(&name[..at]))
 }
 
-/// The first words that call exactly these people. None: not even a number of theirs may be sent.
+/// The first words that call exactly these people. None: also those with their numbers do not.
 fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) -> Option<String> {
     let form = |names: Vec<String>| say(lang, "call", &[("names", names.join(", "))]);
     let called = |names: &[String]| form(names.iter().map(|n| say(lang, "called", &[("name", n.clone())])).collect());
@@ -301,18 +303,18 @@ fn words(cfg: &Config, g: &Graph, members: &[usize], who: &[usize], lang: &str) 
             return Some(text);
         }
     }
-    // the agent sees the number, whatever seogo makes of the names
-    let numbered = who.iter().map(|i| {
-        let id = g.nodes[*i].id.clone();
-        if !may_be_sent(&id) || id.contains(char::is_whitespace) {
-            return None;
+    // their numbers, with the names that may be sent
+    if who.iter().map(|i| &g.nodes[*i].id).any(|id| !may_be_sent(id) || id.contains(char::is_whitespace)) {
+        return None;
+    }
+    let numbered = |i: &usize, named: bool| {
+        let id = ("id", g.nodes[*i].id.clone());
+        match [label(i), name(i)].into_iter().find(|n| named && may_be_sent(n)) {
+            Some(name) => say(lang, "with-number", &[("name", name), id]),
+            None => say(lang, "by-number", &[id]),
         }
-        Some(match [label(i), name(i)].into_iter().find(|n| may_be_sent(n)) {
-            Some(name) => say(lang, "with-number", &[("name", name), ("id", id)]),
-            None => say(lang, "by-number", &[("id", id)]),
-        })
-    });
-    numbered.collect::<Option<Vec<_>>>().map(form)
+    };
+    [true, false].into_iter().map(|named| form(who.iter().map(|i| numbered(i, named)).collect())).find(|text| exact(text))
 }
 
 /// The names of somebody that the ledger has.
@@ -376,8 +378,9 @@ impl Called {
         all
     }
 
-    fn lately(&self) -> bool {
-        self.all().contains_key(&self.key)
+    /// For how many seconds that was noted.
+    fn lately(&self) -> Option<i64> {
+        self.all().get(&self.key)?[1].as_i64()
     }
 
     fn note(&self, most: i64) -> Result<(), String> {

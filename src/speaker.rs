@@ -561,10 +561,80 @@ pub(crate) fn own_text(message: &str) -> String {
     out
 }
 
+/// Languages in which the panel calls somebody.
+const PANEL: [&str; 2] = ["ko", "en"];
+
+/// Who is called by number at the start of a message in the words of the panel, and what
+/// follows them. A number is often something else (a year, an issue), so nothing but those
+/// words counts, with the whole number of somebody in the room and a name that is theirs.
+fn numbered<'t>(cfg: &Config, g: &Graph, members: &[usize], message: &'t str) -> (Vec<usize>, &'t str) {
+    let text = message.trim();
+    // (most messages have no number, and a room may have many people)
+    let there: Vec<(usize, Vec<String>)> = members
+        .iter()
+        .filter(|i| text.contains(&g.nodes[**i].id))
+        .map(|i| (*i, std::iter::once(util::nfc(&g.nodes[*i].label).into_owned()).chain(names(cfg, &g.nodes[*i]).into_iter().map(|(n, _)| n)).collect()))
+        .collect();
+    if there.is_empty() {
+        return (vec![], message);
+    }
+    for lang in PANEL {
+        let [alone, named, end] = ["by-number", "with-number", "call"].map(|s| {
+            let open = ["id", "name", "names"].map(|k| (k, format!("{{{k}}}")));
+            crate::panel::say(lang, s, &open)
+        });
+        let (mut who, mut rest, mut only) = (Vec::new(), text, false);
+        loop {
+            let behind = |form: String| rest.strip_prefix(form.as_str()).filter(|r| r.starts_with(','));
+            let mut found: Vec<(usize, &str, bool)> = Vec::new();
+            for (i, names) in &there {
+                let id = &g.nodes[*i].id;
+                let with = names.iter().find_map(|n| behind(named.replace("{id}", id).replace("{name}", n)));
+                let by = with.map(|r| (*i, r, false)).or_else(|| Some((*i, behind(alone.replace("{id}", id))?, true)));
+                found.extend(by);
+            }
+            // of two with the same number none is certain
+            let [(i, after, by)] = found[..] else { break };
+            who.push(i);
+            only |= by;
+            rest = after;
+            match rest.strip_prefix(", ") {
+                Some(next) => rest = next,
+                None => break,
+            }
+        }
+        // "number 12, the login page, is still open" is no call: in English only the whole sentence is
+        let sentence = end.replace("{names}, ", "");
+        if !who.is_empty() && (!only || lang != "en" || rest == sentence) {
+            return (who, rest);
+        }
+    }
+    (vec![], message)
+}
+
 /// Whom among `members` a message calls. Who is spoken to comes before who is
 /// spoken about; of several who are only spoken about none is certain.
 pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Called {
-    let text: Vec<char> = own_text(&util::nfc(message)).chars().take(MAX_TEXT).collect();
+    let text = own_text(&util::nfc(message));
+    let (mut sure, rest) = numbered(cfg, g, members, &text);
+    let others = by_name(cfg, g, members, rest);
+    if sure.is_empty() {
+        return others;
+    }
+    // "0002, and Ada, ..."
+    let more = others.sure.into_iter().filter(|_| others.spoken);
+    more.for_each(|i| {
+        if !sure.contains(&i) {
+            sure.push(i)
+        }
+    });
+    let maybe = others.maybe.into_iter().filter(|i| !sure.contains(i)).collect();
+    Called { sure, spoken: true, maybe, absent: others.absent }
+}
+
+/// [`called`], by the names in it.
+fn by_name(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Called {
+    let text: Vec<char> = message.chars().take(MAX_TEXT).collect();
     let by_first = known(cfg, g, members);
     let mut hits: Vec<Hit> = Vec::new();
     for at in 0..text.len() {
