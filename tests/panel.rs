@@ -200,11 +200,7 @@ fn the_list_has_who_works_now_and_no_text_or_path() {
     assert_eq!((v["v"].as_u64(), v["title"].as_str(), v["home"].as_str()), (Some(1), Some("\u{AD6C}\u{C131}\u{C6D0}"), Some("01")));
     assert_eq!(v["people"].as_array().unwrap().len(), 7);
     let sora = &v["people"][1];
-    assert_eq!(
-        (&sora["id"], &sora["line"], &sora["group"], &sora["face"]),
-        (&json!("0002"), &json!("\u{C548}\u{B0B4}"), &json!("\u{D648}"), &json!(true)),
-        "{sora}"
-    );
+    assert_eq!((&sora["id"], &sora["line"], &sora["group"], &sora["face"]), (&json!("0002"), &json!(""), &json!("\u{D648}"), &json!(true)), "{sora}");
     assert_eq!(v["people"][2]["face"], false);
     // grouped by the first room, by number
     assert_eq!((&v["people"][4]["group"], &v["people"][5]["group"]), (&json!("\u{ACF5}\u{BC29}"), &json!("")));
@@ -285,6 +281,26 @@ fn a_click_sends_words_that_call_exactly_that_person() {
     // and several at once, which the panel does not do yet
     let v = fx.at(|h| call::call(&fx.ws, h, "01", &["0001".into(), "0003".into()], None)).unwrap();
     assert_eq!(v["sent"], "\u{C11C}\u{B791}\u{C774}\u{B2D8}, \u{BCA4}\u{B2D8}, \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.");
+}
+
+/// Somebody without a picture has the first letter of the name, and what the label says is not said again.
+#[test]
+fn the_letter_is_that_of_the_name() {
+    let ben = "role = \"\u{BAA9}\u{C218}\", name = \"\u{BCA4}\"";
+    let of = |config: &str| {
+        let v = Fx::with(config, Some("01")).show();
+        (v["people"][2]["letter"].as_str().unwrap().to_string(), v["people"][2]["line"].as_str().unwrap().to_string())
+    };
+    let own = |name: &str| of(&CONFIG.replace(ben, &format!("role = \"designer\", name = \"{name}\"")));
+    assert_eq!(of(CONFIG), ("\u{BCA4}".into(), "".into()));
+    assert_eq!(own("Ben Ito"), ("B".into(), "".into()));
+    assert_eq!(own("\u{1F3A8} ada"), ("A".into(), "".into()));
+    assert_eq!(own("\u{1F3A8}"), ("".into(), "".into()));
+    // a label without the role has it below, and one that only begins like it too
+    let bare = |label: &str| of(&CONFIG.replace("{emoji} [{role}] {name}", label));
+    assert_eq!(bare("{name}"), ("\u{BCA4}".into(), "\u{BAA9}\u{C218}".into()));
+    assert_eq!(bare("{name} ({role})"), ("\u{BCA4}".into(), "".into()));
+    assert_eq!(bare("[{role} {id}] {name}"), ("\u{BCA4}".into(), "\u{BAA9}\u{C218}".into()));
 }
 
 /// A name keeps its first syllable, which may be a surname or only look like one.

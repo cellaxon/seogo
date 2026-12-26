@@ -145,6 +145,19 @@ fn filled(template: &str, n: &Node) -> Option<String> {
     Some(out + rest)
 }
 
+/// Whether the label says this beside the name already: `[designer]`, `(designer)`.
+fn in_label(label: &str, line: &str) -> bool {
+    let parts = label.split(['[', ']', '(', ')', '|', '/', '\u{B7}', '\u{2014}', '\u{2013}', ',']);
+    parts.map(|p| p.trim().to_lowercase()).any(|p| p == line.trim().to_lowercase())
+}
+
+/// The letter for somebody without a picture: the first one of the name, not of what the label has
+/// before it. Empty where the name has none.
+fn letter(cfg: &Config, n: &Node) -> String {
+    let name = call::written_name(cfg, n).unwrap_or_else(|| util::nfc(&n.label).into_owned());
+    name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default()
+}
+
 /// The registered portrait of everybody who has one, by the id of the person.
 fn portraits(cfg: &Config, g: &Graph) -> BTreeMap<(String, String), String> {
     let mut out = BTreeMap::new();
@@ -186,12 +199,12 @@ pub fn people(ws: &Workspace, want: &Want) -> Result<Value, String> {
     };
     let person = |i: usize| {
         let n = &g.nodes[i];
-        let line = cfg.persona.basics.first().map(|f| one_line(&n.get_str(f))).unwrap_or_default();
+        let line = cfg.persona.basics.first().map(|f| one_line(&n.get_str(f))).filter(|l| !in_label(&n.label, l)).unwrap_or_default();
         let file = match &want.picture {
             Some(t) => filled(t, n),
             None => portraits.get(&(n.ty.clone(), n.id.clone())).cloned(),
         };
-        let mut v = json!({"id": n.id, "name": one_line(&n.label), "line": line, "group": one_line(&group(i, n))});
+        let mut v = json!({"id": n.id, "name": one_line(&n.label), "line": line, "letter": letter(cfg, n), "group": one_line(&group(i, n))});
         if let Some(f) = file.filter(|f| picture(&ws.root, f).is_some()) {
             v["file"] = json!(f);
         }

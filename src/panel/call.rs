@@ -332,7 +332,7 @@ fn names_in_ledger(cfg: &Config, n: &Node) -> Vec<String> {
 
 /// The whole name as it is written down, without what else the label has. Nothing is taken off
 /// it: whether the first syllable is a surname only the ledger could say.
-fn written_name(cfg: &Config, n: &Node) -> Option<String> {
+pub(super) fn written_name(cfg: &Config, n: &Node) -> Option<String> {
     let label = util::nfc(&n.label).into_owned();
     let found = names_in_ledger(cfg, n).into_iter().find(|a| *a != label && label.contains(a.as_str()));
     found.or_else(|| {

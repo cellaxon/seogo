@@ -194,7 +194,8 @@ function picture(face, p) {
   }
 }
 
-const letter = (p) => [...p.name].find((c) => /[\p{L}\p{N}]/u.test(c)) ?? ''
+// (a server that is still the one before says no letter)
+const letter = (p) => p.letter ?? [...p.name].find((c) => /[\p{L}\p{N}]/u.test(c)) ?? ''
 
 /** Ask for the pictures of those who can be seen and have none yet, some at a time. */
 let looking = false
