@@ -1,6 +1,6 @@
 # Examples
 
-Two small workspaces that pass `seogo check`. Every name in them is fictional.
+Two small workspaces that pass `seogo check`, and a [pack](#pack). Every name in them is fictional.
 The configuration keys are described in [docs/config.md](../docs/config.md).
 
 Try one from the repository root:
@@ -56,3 +56,12 @@ off, git blocks missing); `seogo setup --apply` would create the tokens under
 `%APPDATA%/seogo-example/`, outside the repository. Commands that write (for
 example `memory add`) create `.seogo/local/` with the audit log; it is per-PC
 state and is not part of the example.
+
+## pack
+
+Not a workspace: a world, two people and two rooms to give to others
+([docs/pack-format.md](../docs/pack-format.md)).
+
+```sh
+cargo run -- pack check examples/pack
+```
