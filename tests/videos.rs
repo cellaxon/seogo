@@ -329,6 +329,54 @@ fn a_video_whose_file_is_not_here() {
     assert_eq!(register(&fx, args())["already"]["id"], new["id"]);
 }
 
+/// A preview that a call has is used, or the answer says that it is not.
+#[test]
+fn what_becomes_of_the_preview_of_a_video_that_is_registered() {
+    let fx = place();
+    put(&fx, "inbox/sea.mp4", &mp4(9));
+    put(&fx, "inbox/one.jpg", &thumb(1));
+    put(&fx, "inbox/two.jpg", &thumb(2));
+    let args = |preview: Option<&str>| {
+        let mut v = json!({"kind": "video", "source": "inbox/sea.mp4", "text": "The sea"});
+        if let Some(p) = preview {
+            v["preview"] = json!(p);
+        }
+        v
+    };
+    let v = register(&fx, args(Some("inbox/one.jpg")));
+    let (path, preview) = (v["path"].as_str().unwrap(), v["preview"]["path"].as_str().unwrap());
+    let small = std::fs::read(fx.root().join(preview)).unwrap();
+    let gone = || std::fs::remove_dir_all(fx.root().join("videos")).unwrap();
+    // both are missing: the same preview goes back with it
+    gone();
+    let again = register(&fx, args(Some("inbox/one.jpg")));
+    assert!(again["restored"] == true && again["preview"]["path"] == preview && again["preview_note"].is_null(), "{again}");
+    assert!(std::fs::read(fx.root().join(preview)).unwrap() == small && files(&fx, ".seogo/local/incoming").is_empty());
+    assert_eq!(one(&fx, id(&v))["preview"]["exists"], true);
+    // another one, and none
+    for (given, says) in [(Some("inbox/two.jpg"), "was not used, and the registered one is not on this PC"), (None, "its preview is not on this PC")] {
+        gone();
+        let again = register(&fx, args(given));
+        let note = again["preview_note"].as_str().unwrap();
+        assert!(again["restored"] == true && note.contains(says) && note.contains("resource_update"), "{again}");
+        assert!(!fx.root().join(preview).exists());
+    }
+    // the video is here
+    let again = register(&fx, args(Some("inbox/two.jpg")));
+    assert!(again["already"]["id"] == v["id"] && again["preview_note"].as_str().unwrap().contains("was not used"), "{again}");
+    update(&fx, json!({"id": v["id"], "preview": "inbox/two.jpg"}));
+    assert!(register(&fx, args(None))["preview_note"].is_null());
+    // another video in its place, without a preview: said, and what else there is to do too
+    put(&fx, "inbox/new.mp4", &mp4(5));
+    let new = update(&fx, json!({"id": v["id"], "replace_with": "inbox/new.mp4"}));
+    let next = new["next"].as_str().unwrap();
+    assert!(new["preview_note"].as_str().unwrap().contains("had a preview") && next.contains("preview=") && next.contains("from before"), "{new}");
+    let new = update(&fx, json!({"id": new["id"], "replace_with": "inbox/sea.mp4"}));
+    assert!(new["preview_note"].is_null(), "the one before had none: {new}");
+    assert!(fx.root().join(path).exists());
+    sound(&fx);
+}
+
 /// A big copy cannot be purged: said at once, with the way that is left.
 #[test]
 fn a_big_copy_is_not_purged() {
