@@ -760,6 +760,38 @@ fn names_that_git_does_not_have_stay_out_of_the_record() {
     }
 }
 
+/// The other PC has a registry of its own then, and nobody else can put the new paths into it.
+#[test]
+fn a_registry_that_git_does_not_have_follows_its_photos() {
+    let w = pair(&[("assets/people/0002-yun-haram/yun-haram-summer.webp", "summer", "0002")], &[]);
+    let list = w.a.read("resources.jsonl");
+    w.a.write(".gitignore", &(w.a.read(".gitignore") + "/resources.jsonl\n"));
+    git(w.a.root(), &["rm", "-q", "--cached", "resources.jsonl"]);
+    git(w.a.root(), &["commit", "-qam", "the registry stays here"]);
+    git(w.a.root(), &["push", "-q"]);
+    git(&w.b, &["pull", "-q"]);
+    std::fs::write(w.b.join("resources.jsonl"), &list).unwrap();
+    let before = registered(&w.b);
+    assert!(before.len() > 3 && before.values().all(|t| t != "not there"), "{before:#?}");
+    done(&w.a.ws, &yun());
+    sync(w.a.root());
+    sync(&w.b);
+    let after = registered(&w.b);
+    assert_eq!(after, registered(w.a.root()));
+    assert!(after.values().all(|t| t != "not there") && after.keys().any(|k| k.ends_with("yun-gaon-summer.webp")), "{after:#?}");
+    assert_eq!(errors(&open(&w.b)), json!([]));
+    // once is enough
+    let list = std::fs::read_to_string(w.b.join("resources.jsonl")).unwrap();
+    sync(&w.b);
+    assert_eq!(std::fs::read_to_string(w.b.join("resources.jsonl")).unwrap(), list);
+    // whoever was stopped after the files moved goes on with the registry
+    std::fs::write(w.b.join("resources.jsonl"), &w.a.read("resources.jsonl").split_inclusive('\n').take(before.len()).collect::<String>()).unwrap();
+    assert!(registered(&w.b).values().any(|t| t == "not there"));
+    std::fs::write(w.b.join(".seogo/local/moves-registry"), "").unwrap();
+    seogo::moves::tidy(&open(&w.b), std::time::Duration::ZERO);
+    assert_eq!(registered(&w.b), after);
+}
+
 const FACES: [(&str, &str, &str); 2] = [("assets/faces/yun-haram/1.webp", "of 0002", "0002"), ("assets/faces/no-bada/1.webp", "of 0004", "0004")];
 
 /// A folder without a number that two people would have one after the other: another PC

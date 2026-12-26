@@ -186,7 +186,13 @@ pub(crate) fn bring(ws: &Workspace, next: Next, tool: &str, up: &str, tracking: 
     if let Ok(d) = &mut done {
         // files that git does not have go after a folder that got another name
         d.follow = match ws.config().and_then(|cfg| crate::moves::settle(root, &cfg)) {
-            Ok(s) => crate::moves::said(ws, &s),
+            Ok(s) => {
+                ws.invalidate();
+                match crate::moves::follow(ws) {
+                    Ok(_) => crate::moves::said(ws, &s),
+                    Err(e) => Some(e),
+                }
+            }
             Err(e) => Some(e),
         };
         ws.invalidate();

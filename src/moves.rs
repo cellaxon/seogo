@@ -37,6 +37,8 @@ const MAX_FILES: usize = 2000;
 const DAYS: i64 = 90;
 const DONE: &str = "moves-done.json";
 const ASIDE: &str = "moved-aside";
+/// Here while the registry may still have old paths ([`follow`]).
+const FOLLOW: &str = "moves-registry";
 /// What folders of each node were called in the changes that this PC made or followed:
 /// `<type>:<id>` -> names. The ledger may have lost one, when two PCs gave different names and
 /// a person took out a line. A record that was refused gets none in here.
@@ -686,6 +688,10 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
             out.new.push(n.clone());
         }
     }
+    if cfg.resources.is_some() {
+        // noted before the first file moves: whoever is stopped here has done half of it
+        util::replace_file(&txn::local_folder(root, &[], true)?.join(FOLLOW), b"")?;
+    }
     let now = now(cfg, root);
     let lines = lines(&all, &|| now.of.clone());
     let old = long_ago(root, &all);
@@ -799,6 +805,73 @@ pub fn settle_now(root: &Path, cfg: &Config, wait: std::time::Duration) -> Resul
     }
     let _writer = crate::writer::hold(root, wait)?;
     settle(root, cfg)
+}
+
+/// After [`settle`]: a registry that git does not have is this PC's own, so nobody else put the
+/// new paths into it. A file that is gone from its old place and is in the new one gets a line. The
+/// caller has the writer lock. Doing it again does no harm. Returns how many files.
+pub(crate) fn follow(ws: &crate::store::Workspace) -> Result<usize, String> {
+    let root = &*ws.root;
+    let noted = txn::local_dir(root).join(FOLLOW);
+    if !noted.exists() {
+        return Ok(0);
+    }
+    let end = |n: usize| std::fs::remove_file(&noted).map(|()| n).map_err(|e| format!("{}: {e}", util::display_path(&noted)));
+    let cfg = ws.config()?;
+    let Some(rc) = &cfg.resources else { return end(0) };
+    if !root.join(&rc.registry).is_file() || !tracked(root, &rc.registry)?.is_empty() {
+        return end(0);
+    }
+    let protected = write::protected_paths(ws, &cfg);
+    txn::recover_locked(root, &cfg.write.audit_log, &protected)?;
+    ws.recheck();
+    let s = ws.snapshot()?;
+    let (all, now) = (all(root), now(&cfg, root));
+    let lines = lines(&all, &|| now.of.clone());
+    let nodes: Vec<_> = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") != "purged").collect();
+    let known: HashSet<String> = nodes.iter().flat_map(|n| crate::parts::paths_of(n)).collect();
+    let there = |p: &str| txn::safe_path(root, p).is_ok_and(|p| p.is_file());
+    let went = |path: &str| {
+        let ways = lines.iter().flat_map(|l| l.old().into_iter().chain([l.now.clone()]).map(move |place| (l, place)));
+        let news = ways.filter_map(|(l, place)| {
+            let rel = path.strip_prefix(&place)?.strip_prefix('/')?;
+            let rel = l.changes(&all, &now.others, &place).iter().fold(rel.to_string(), |rel, c| c.go(&rel));
+            (!now.refuses(l.node, &place, &l.now)).then(|| format!("{}/{rel}", l.now))
+        });
+        news.into_iter().find(|new| new != path && !known.contains(new) && there(new)).filter(|_| !there(path))
+    };
+    let mut events = Vec::new();
+    for n in nodes {
+        let mut line = Map::new();
+        if let Some(to) = went(&n.get_str("path")) {
+            line.insert("path".into(), json!(to));
+        }
+        if let Some(parts) = crate::parts::moved(n, went) {
+            line.insert(crate::parts::PARTS.into(), parts);
+        }
+        if !line.is_empty() {
+            let (date, at) = crate::resources::after(&s, [&n.id]);
+            let mut e = json!({"date": date, "recorded": at, "op": "update", "id": n.id}).as_object().cloned().unwrap_or_default();
+            e.extend(line);
+            events.push(write::event_line(&e));
+        }
+    }
+    if !events.is_empty() {
+        let mut plan = txn::Plan::default();
+        write::add_timed_events(ws, &mut plan, &rc.registry, &events, "")?;
+        let ctx = txn::Context {
+            root,
+            audit_log: &cfg.write.audit_log,
+            actor: "seogo",
+            room: "",
+            tool: "node_rename",
+            targets: vec![rc.registry.clone()],
+            protected: &protected,
+        };
+        plan.apply_locked(&ctx, || Ok(()))?;
+        ws.invalidate();
+    }
+    end(events.len())
 }
 
 /// The files under `dir` that git has: they are git's to move.
@@ -948,6 +1021,10 @@ pub fn tidy(ws: &crate::store::Workspace, wait: std::time::Duration) -> Option<S
         let s = settle_now(&ws.root, &*ws.config()?, wait)?;
         if s.moved > 0 {
             ws.recheck();
+        }
+        if txn::local_dir(&ws.root).join(FOLLOW).exists() && !crate::swap::pending(&ws.root) {
+            let _writer = crate::writer::hold(&ws.root, wait)?;
+            follow(ws)?;
         }
         Ok(said(ws, &s))
     };
