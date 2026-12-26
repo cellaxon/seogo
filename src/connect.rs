@@ -205,11 +205,22 @@ pub struct Host<'a> {
     run: Run<'a>,
     /// The programs that did not answer in time: they are not asked again.
     silent: RefCell<BTreeSet<String>>,
+    /// Whether the server of the workspace answers, where that is known without asking it.
+    server: Option<crate::setup::ServerIs>,
 }
 
 impl<'a> Host<'a> {
     pub fn new(home: PathBuf, run: Run<'a>) -> Host<'a> {
-        Host { home, run, silent: RefCell::default() }
+        Host { home, run, silent: RefCell::default(), server: None }
+    }
+
+    /// The same host with a server that is like this. (For tests: no server runs there.)
+    pub fn with_server(self, is: crate::setup::ServerIs) -> Host<'a> {
+        Host { server: Some(is), ..self }
+    }
+
+    fn server_is(&self, ws: &Workspace) -> Result<crate::setup::ServerIs, String> {
+        self.server.map_or_else(|| crate::setup::server_is(ws), Ok)
     }
 
     pub(crate) fn run(&self, argv: &[String], timeout: Duration) -> Result<String, Fail> {
@@ -639,6 +650,16 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             if r.none { Ok(said) } else { Err(still_connected(&r.connections)) }
         }
         Act::Run(cmds) => {
+            // looked at before the first command, which may take the old tools away
+            match host.server_is(ws)? {
+                crate::setup::ServerIs::On => {}
+                crate::setup::ServerIs::Reading => {
+                    return Err("the server is starting and does not answer yet; when `seogo status` says that it does, run the same command again".into());
+                }
+                crate::setup::ServerIs::Off => {
+                    return Err("the server of this folder does not run, so the tools were not registered: start it with `seogo serve --http`, then run the same command again".into());
+                }
+            }
             let token = crate::server::load_or_create_token(&cfg.server.token_file)?;
             for c in cmds {
                 let c: Vec<String> = c.iter().map(|a| a.replace("{url}", &url(cfg, &token))).collect();
@@ -659,6 +680,13 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             let chatting = chatting.as_ref().ok_or("no lock")?;
             // others may have been opened before this one, and that takes time
             let a = adapters().into_iter().find(|a| a.client == o.c.client).ok_or("no adapter")?;
+            // a chat has the tools that are there when it begins
+            if !matches!(tools(cfg, host, &a, &o.c)?, Registered::Yes) {
+                return Err(format!(
+                    "not opened: {} {} does not have the tools of this folder, and a chat that is opened now would never have them. First `seogo setup --apply`, then the same command again",
+                    a.title, o.c.target
+                ));
+            }
             match look(cfg, &ws.snapshot()?.graph, &chats(host, &a, &o.c)?, &o.room, &o.title) {
                 Found::Open(t) => return Ok(Did::Done(format!("the chat {t:?} is open by now"))),
                 Found::Near(t) => return Err(format!("a chat {t:?} is open by now; if it is meant for this room, give it the title {:?}", o.title)),
@@ -883,7 +911,14 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
         out.hold(first, "not connected: the instructions cannot get their section yet");
         return Ok(out);
     }
+    let chats = out.steps.len();
     open_asked(&mut out, ws, cfg, host, a, &c, ask)?;
+    if out.steps[first..chats]
+        .iter()
+        .any(|s| s.shown["step"].as_str().is_some_and(|n| n.ends_with(" tools")) && matches!(s.shown["status"].as_str(), Some("manual" | "failed")))
+    {
+        out.hold(chats, "not opened before the tools are registered: a chat has those that are there when it begins");
+    }
     if before.is_none() && ask.open_chat.is_none() && !ask.open_chats {
         rooms_wait(&mut out, ws, cfg, host, a, &c)?;
     }
@@ -1098,6 +1133,8 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
     match tools(cfg, host, a, c) {
         Err(e) => out.say(step("tools"), "failed", crate::calllog::scrub(&e, &crate::setup::secrets(cfg))),
         Ok(Registered::Yes) => out.say(step("tools"), "ok", "registered with the address of this workspace"),
+        // the client asks the server for its tools, so without one it would refuse them
+        Ok(_) if server_waits(ws, host) => out.say(step("tools"), "manual", format!("{START_FIRST} and this folder does not start it at login (`autostart` in .seogo/setup.toml), so {} could not take the tools. Then run the same command again", a.title)),
         Ok(other) => {
             let mut cmds = vec![command(&a.tools.add)];
             let detail = if matches!(other, Registered::Other) {
@@ -1151,6 +1188,14 @@ fn connection(out: &mut Plan, ws: &Workspace, cfg: &Config, host: &Host, a: &Ada
         }
     }
     Ok(())
+}
+
+const START_FIRST: &str = "first start the server with `seogo serve --http`: it does not run,";
+
+/// Whether the server is off and no step of `seogo setup` starts it.
+fn server_waits(ws: &Workspace, host: &Host) -> bool {
+    let off = host.server_is(ws).is_ok_and(|s| s == crate::setup::ServerIs::Off);
+    off && !crate::setup::load(&ws.root).ok().flatten().is_some_and(|s| s.server.autostart)
 }
 
 /// A part of the instructions to show: whole, but without a token somebody wrote there.
@@ -1652,12 +1697,12 @@ fn not_ready(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connect
     let why = match tools(cfg, host, a, c).ok()? {
         Registered::No => format!("{} {} does not have the tools of this folder", a.title, c.target),
         Registered::Other => format!("the tools of {} {} have another address than this server", a.title, c.target),
-        Registered::Yes => match crate::setup::server_is(ws).ok()? {
+        Registered::Yes => match host.server_is(ws).ok()? {
             ServerIs::On => return None,
             ServerIs::Reading => return Some("the server of this folder is starting and does not answer yet; wait until `seogo status` says that it does, or the agent of a new chat cannot prepare its room".into()),
             // `seogo setup --apply` would not start it
             ServerIs::Off if !crate::setup::load(&ws.root).ok()?.is_some_and(|s| s.server.autostart) => {
-                return Some("first start the server with `seogo serve --http`: it does not run, and this folder does not start it at login (`autostart` in .seogo/setup.toml), so the agent of a new chat could not prepare its room".into());
+                return Some(format!("{START_FIRST} and this folder does not start it at login (`autostart` in .seogo/setup.toml), so the agent of a new chat could not prepare its room"));
             }
             ServerIs::Off => "the server of this folder does not run".to_string(),
         },

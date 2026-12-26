@@ -1530,7 +1530,8 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 | `--nightly commit\|push\|off` | A daily job of the client: `seogo commit`, with `push` also `seogo sync --push --yes`, then the text of `seogo summary` in its main chat. **`push` sends every commit of this branch that is not on the remote yet, also those people made**, every day without asking again. Refused while `[commit.schedule]` or `[schedule]` commits the folder already, or the job of another connection does. A job that somebody edited is neither changed nor removed. |
 | `--nightly-at HH:MM` | When it runs, by the clock of the client. Default `23:30`. |
 
-With one connection the other options work without `--connect`.
+With one connection the other options work without `--connect`. The client asks the server for its tools: where the folder does not start the server at login
+(`autostart = false`), start it with `seogo serve --http` before `--connect`. Without it nothing is registered and no chat is opened, and the plan says so.
 
 ### Receiving from other PCs
 
@@ -1564,7 +1565,7 @@ The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of t
 `git pull` deletes both.
 
 One seogo at a time opens chats of a folder; another one says so and opens nothing. A chat that was opened less than two minutes ago is not opened again, also when the client does
-not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. The chats can be opened all the same.
+not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. Without a server the chats can be opened all the same; without the tools none is opened, as a chat keeps those it began with.
 
 `--open-chat`, `--open-chats` and `--tell-chats` alone do nothing but that: the other steps of `seogo setup` are not in that plan. seogo
 never closes a chat, and opens none by itself: `seogo doctor` only says which rooms have none, as somebody may have closed one on purpose.

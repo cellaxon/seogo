@@ -4,7 +4,7 @@ mod common;
 use seogo::connect::{self, Ask, Host};
 use seogo::fail::{Fail, Kind};
 use seogo::server;
-use seogo::setup::{Go, setup_connected};
+use seogo::setup::{Go, ServerIs, setup_connected};
 use seogo::store::Workspace;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -199,7 +199,7 @@ impl Fx {
 
     fn setup(&self, go: Go, ask: &Ask) -> Result<Value, String> {
         let run = |argv: &[String], _| self.client.answer(argv);
-        setup_connected(&self.ws, go, false, ask, &Host::new(self.client.home.clone(), &run))
+        setup_connected(&self.ws, go, false, ask, &on(self.client.home.clone(), &run))
     }
 
     fn ask(&self, bot: &str) -> Ask {
@@ -225,6 +225,11 @@ impl Fx {
 
 fn status(v: &Value) -> &str {
     v["status"].as_str().unwrap()
+}
+
+/// What answers for the client, with a server of the workspace that runs.
+fn on<'a>(home: PathBuf, run: connect::Run<'a>) -> Host<'a> {
+    Host::new(home, run).with_server(ServerIs::On)
 }
 
 /// First the plan, which changes nothing, then exactly that plan.
@@ -494,7 +499,7 @@ fn a_client_that_hangs_is_asked_once() {
         fx.client.answer(argv)
     };
     fx.client.tools.borrow_mut().clear();
-    setup_connected(&fx.ws, Go::Apply, false, &Ask::default(), &Host::new(fx.client.home.clone(), &run)).unwrap();
+    setup_connected(&fx.ws, Go::Apply, false, &Ask::default(), &on(fx.client.home.clone(), &run)).unwrap();
     assert_eq!(*limits.borrow(), [(true, 5), (true, 5), (false, 30)]);
 }
 
@@ -561,7 +566,7 @@ fn a_name_is_only_a_name() {
         }
     };
     let run = |argv: &[String], _| client.answer(argv);
-    let host = Host::new(client.home.clone(), &run);
+    let host = on(client.home.clone(), &run);
     assert_eq!(connect::targets(&connect::adapters()[0], &host).unwrap(), ["Helper"]);
     for (wish, says) in
         [("nobody=x", "no adapter"), ("x", "takes"), (&*format!("{}=../up", client.name), "has no"), (&*format!("{}=Other", client.name), "there are Helper")]
@@ -612,7 +617,7 @@ fn tools_with_another_address_are_replaced() {
 fn the_questions_on_a_terminal() {
     let fx = Fx::new(&["Helper", "Other"]);
     let run = |argv: &[String], _| fx.client.answer(argv);
-    let host = Host::new(fx.client.home.clone(), &run);
+    let host = on(fx.client.home.clone(), &run);
     let cfg = fx.ws.config().unwrap();
     let with = |answers: &[&str]| {
         let mut left = answers.iter().map(|a| a.to_string()).collect::<Vec<_>>().into_iter();
@@ -640,7 +645,7 @@ fn a_client_without_a_target_says_how_to_make_one() {
     let fx = Fx::new(&[]);
     std::fs::create_dir_all(fx.client.home.join(format!(".{}/bots", fx.client.name))).unwrap();
     let run = |argv: &[String], _| fx.client.answer(argv);
-    let host = Host::new(fx.client.home.clone(), &run);
+    let host = on(fx.client.home.clone(), &run);
     let cfg = fx.ws.config().unwrap();
     // "" is the end of the input: nobody is there to make one
     for (answers, times) in [(&["\n", "\n", "n\n"][..], 3), (&["\n"], 2), (&[], 1)] {
@@ -779,7 +784,7 @@ fn a_title_with_the_name_of_a_bot_before_it_is_that_of_the_room() {
     // doctor counts it for the room
     *fx.client.chats.borrow_mut() = vec![("Garden: Design".into(), false, false)];
     let run = |argv: &[String], _| fx.client.answer(argv);
-    let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), &run));
+    let v = seogo::setup::doctor_connected(&fx.ws, &on(fx.client.home.clone(), &run));
     let item = v["items"].as_array().unwrap().iter().find(|i| i["code"] == "rooms_without_chat").unwrap();
     assert!(item["count"] == 3 && !item["detail"].as_str().unwrap().contains("Design"), "{v}");
 }
@@ -807,12 +812,13 @@ fn every_room_without_a_chat_gets_one() {
     fx.client.ran.borrow_mut().clear();
     fx.client.chats.borrow_mut().extend([("Hi".into(), true, false), ("Garden".into(), false, false)]);
     // something else to do on this PC is no part of it
+    let token = fx.token();
     std::fs::remove_file(fx.dir.path().join("secret/token")).unwrap();
     fx.write("Helper", SOUL);
     let plan = fx.setup(Go::Plan, &all_chats()).unwrap();
     let steps: Vec<(&str, &str)> = plan["actions"].as_array().unwrap().iter().map(|a| (a["step"].as_str().unwrap(), status(a))).collect();
     let chat = |t: &str| format!("{} Helper chat {t}", fx.client.name);
-    // (the token is gone, and with it the tools: that comes first, and holds up nothing)
+    // (the token is gone, and with it the tools: that comes first)
     assert!(plan["actions"][0]["detail"].as_str().unwrap().starts_with("first run `seogo setup --apply`"), "{plan}");
     assert_eq!(steps[0], ("before the chats", "manual"));
     assert_eq!(steps[1..], [(chat("").replace("chat ", "chats").as_str(), "info"), (&chat("Design"), "would"), (&chat("Kitchen"), "would")]);
@@ -821,6 +827,13 @@ fn every_room_without_a_chat_gets_one() {
         "{plan}"
     );
     assert!(fx.client.ran.borrow().is_empty());
+
+    // a chat keeps the tools it began with, so without them none is opened
+    let v = fx.setup(Go::Code(plan["plan"].as_str().unwrap()), &all_chats()).unwrap();
+    let (design, kitchen) = (fx.step(&v, "Design"), fx.step(&v, "Kitchen"));
+    assert!((status(&design), status(&kitchen)) == ("failed", "skipped") && design["detail"].as_str().unwrap().contains("does not have the tools"), "{v}");
+    assert!(titles(&fx).len() == 2 && fx.client.ran.borrow().is_empty());
+    std::fs::write(fx.dir.path().join("secret/token"), token).unwrap();
 
     // it breaks at the first: the others are not tried, and the same command goes on
     *fx.client.broken.borrow_mut() = Some(("send", "no answer"));
@@ -860,6 +873,38 @@ fn every_room_without_a_chat_gets_one() {
     assert!(v["ok"] == false && status(&v["actions"][0]) == "failed" && titles(&fx).len() == 4, "{v}");
 }
 
+/// The client asks the server for its tools, so without one it refuses them.
+#[test]
+fn without_a_server_no_tools_are_registered_and_no_chat_is_opened() {
+    let fx = Fx::new(&["Helper"]);
+    add_room(&fx, "02", "Design");
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let ask = Ask { home_room: Some("Home".into()), open_chat: Some("Design".into()), ..fx.ask("Helper") };
+    let with = |is: ServerIs, go: Go| setup_connected(&fx.ws, go, false, &ask, &Host::new(fx.client.home.clone(), &run).with_server(is)).unwrap();
+    for go in [Go::Plan, Go::Apply] {
+        let v = with(ServerIs::Off, go);
+        let tools = fx.step(&v, " tools");
+        assert!(status(&tools) == "manual" && tools["detail"].as_str().unwrap().contains("`seogo serve --http`"), "{v}");
+        assert_eq!(status(&fx.step(&v, "chat Design")), "skipped", "{v}");
+        assert!(fx.client.ran.borrow().is_empty() && titles(&fx).is_empty(), "{v}");
+    }
+    // a folder that starts it itself does that first; when it does not answer then, nothing is registered
+    let setup = fx.ws.root.join(".seogo/setup.toml");
+    let before = std::fs::read_to_string(&setup).unwrap();
+    std::fs::write(&setup, "schema_version = 1\n[server]\nautostart = true\n").unwrap();
+    let v = with(ServerIs::Off, Go::Plan);
+    assert_eq!((status(&fx.step(&v, " tools")), status(&fx.step(&v, "chat Design"))), ("would", "would"), "{v}");
+    std::fs::write(&setup, before).unwrap();
+    // it starts and does not answer yet
+    let v = with(ServerIs::Reading, Go::Apply);
+    assert!(status(&fx.step(&v, " tools")) == "failed" && status(&fx.step(&v, "chat Design")) == "failed", "{v}");
+    assert!(fx.client.ran.borrow().is_empty() && titles(&fx).is_empty(), "{v}");
+    // the same command again, with the server
+    let v = with(ServerIs::On, Go::Apply);
+    assert_eq!((status(&fx.step(&v, " tools")), status(&fx.step(&v, "chat Design"))), ("done", "done"), "{v}");
+    assert_eq!(titles(&fx), ["Design"]);
+}
+
 /// Two commands at once, and a client whose list shows a new chat late.
 #[test]
 fn a_chat_is_not_opened_twice_by_two_commands() {
@@ -878,7 +923,7 @@ fn a_chat_is_not_opened_twice_by_two_commands() {
         }
         fx.client.answer(argv)
     };
-    let host = Host::new(fx.client.home.clone(), &late);
+    let host = Host::new(fx.client.home.clone(), &late).with_server(ServerIs::Off);
     let go = |go: Go| setup_connected(&fx.ws, go, false, &Ask { open_chat: Some("--nightly".into()), ..Ask::default() }, &host).unwrap();
     let plan = go(Go::Plan);
     assert!(plan["next"].as_str().unwrap().contains("--open-chat \"02\" --plan"), "{plan}");
@@ -925,7 +970,7 @@ fn a_chat_is_not_tried_again_right_after_a_client_that_did_not_answer() {
     };
     // each time another command
     let ask = Ask { open_chat: Some("Design".into()), ..Ask::default() };
-    let go = || setup_connected(&fx.ws, Go::Apply, false, &ask, &Host::new(fx.client.home.clone(), &slow)).unwrap();
+    let go = || setup_connected(&fx.ws, Go::Apply, false, &ask, &on(fx.client.home.clone(), &slow)).unwrap();
     assert!(fx.step(&go(), "chat Design")["detail"].as_str().unwrap().contains("stopped after"));
     let v = go();
     assert!(v["ok"] == false && fx.step(&v, "chat Design")["detail"].as_str().unwrap().contains("may have opened a chat"), "{v}");
@@ -946,7 +991,7 @@ fn a_chat_that_is_there_by_then_is_not_opened_twice() {
         }
         r
     };
-    let v = setup_connected(&fx.ws, Go::Apply, false, &all_chats(), &Host::new(fx.client.home.clone(), &run)).unwrap();
+    let v = setup_connected(&fx.ws, Go::Apply, false, &all_chats(), &on(fx.client.home.clone(), &run)).unwrap();
     assert!(v["ok"] == true && fx.step(&v, "Garden")["detail"].as_str().unwrap().contains("open by now"), "{v}");
     assert_eq!(titles(&fx), ["Design", "Garden"]);
 }
@@ -1039,7 +1084,7 @@ fn rooms_with_nearly_the_same_name_each_get_a_chat() {
     // a chat of no room, with another number: nothing to correct
     fx.client.chats.borrow_mut().push(("Team 3".into(), false, false));
     let run = |argv: &[String], _| fx.client.answer(argv);
-    let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), &run));
+    let v = seogo::setup::doctor_connected(&fx.ws, &on(fx.client.home.clone(), &run));
     let chats: Vec<&Value> = v["items"].as_array().unwrap().iter().filter(|i| i["check"].as_str().unwrap().ends_with(" chats")).collect();
     assert!(chats.len() == 1 && chats[0]["status"] == "info" && chats[0]["detail"].as_str().unwrap().contains("belong to no room"), "{chats:?}");
 }
@@ -1050,7 +1095,7 @@ fn doctor_looks_at_the_connection() {
     let fx = Fx::new(&["Helper"]);
     add_room(&fx, "02", "Design");
     let doctor = |run: connect::Run| -> Vec<(String, String, String)> {
-        let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), run));
+        let v = seogo::setup::doctor_connected(&fx.ws, &on(fx.client.home.clone(), run));
         let s = |x: &Value| x.as_str().unwrap().to_string();
         let ours = |i: &&Value| i["check"].as_str().unwrap().contains(&fx.client.name);
         v["items"].as_array().unwrap().iter().filter(ours).map(|i| (s(&i["check"]), s(&i["status"]), s(&i["detail"]))).collect()
@@ -1312,7 +1357,7 @@ fn a_job_of_the_settings_with_another_text_is_said() {
     std::fs::write(fx.ws.root.join(".seogo/setup.toml"), toml).unwrap();
     let run = |argv: &[String], _| fx.client.answer(argv);
     let said = || {
-        let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), &run));
+        let v = seogo::setup::doctor_connected(&fx.ws, &on(fx.client.home.clone(), &run));
         v["items"].as_array().unwrap().iter().find(|i| i["code"] == "schedule_text").cloned()
     };
     assert_eq!(said(), None, "no job of that name");
