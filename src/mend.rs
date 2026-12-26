@@ -335,7 +335,7 @@ mod tests {
         let names = util::regex(r#"(?s)\b(?:item|waits)\(\s*"([^"]+)",\s*"?(\w+)"#).unwrap();
         let own = util::regex(r#"(?:coded\(.*"|"code": ")(\w+)"[),]"#).unwrap();
         let arm = util::regex(r#"=> "(\w+)","#).unwrap();
-        let (setup, connect, agents) = (include_str!("setup.rs"), include_str!("connect.rs"), include_str!("agents.rs"));
+        let (setup, connect, agents) = (include_str!("setup/doctor.rs"), include_str!("connect.rs"), include_str!("agents.rs"));
         let mut codes: Vec<String> = names.captures_iter(setup).filter(|c| !matches!(&c[2], "ok" | "info")).map(|c| code_of(&c[1])).collect();
         for t in [setup, connect, agents] {
             codes.extend(own.captures_iter(t).map(|c| c[1].to_string()));
