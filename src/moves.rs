@@ -277,8 +277,11 @@ struct Now {
     others: Vec<String>,
     /// `<type>:<id>`: name and folder.
     of: HashMap<String, (String, String)>,
-    /// `<type>:<id>`: every name and folder that the log ever gave them, and what [`learned`] has.
+    /// `<type>:<id>`: every name and folder that the log ever gave them.
     ever: HashMap<String, Vec<String>>,
+    /// What [`learned`] has. A record of another PC may have brought these, so they are only
+    /// whole names of folders: "secret" is not theirs because "0002-secret" was.
+    learned: BTreeMap<String, Vec<String>>,
 }
 
 impl Now {
@@ -293,6 +296,7 @@ impl Now {
             })
         };
         !name.is_empty() && !id.is_empty() && within(&name, &id)
+            || self.learned.get(node).is_some_and(|known| known.contains(&name))
             || self.ever.get(node).into_iter().flatten().any(|known| name == *known || name.chars().count() > 1 && within(known, &name))
     }
 
@@ -316,7 +320,7 @@ fn guarded(cfg: &Config) -> Vec<String> {
 }
 
 fn now(cfg: &Config, root: &Path) -> Now {
-    let mut now = Now { names: HashSet::new(), others: Vec::new(), of: HashMap::new(), ever: learned(root).into_iter().collect() };
+    let mut now = Now { names: HashSet::new(), others: Vec::new(), of: HashMap::new(), ever: HashMap::new(), learned: learned(root) };
     for t in &cfg.types {
         for s in &t.sources {
             let SourceDef::Events(ev) = s else { continue };

@@ -556,6 +556,23 @@ fn a_record_of_another_pc_moves_only_what_is_of_whom_it_is_about() {
         }
         assert!(!w.b.join("yun-gaon").exists());
     }
+    // a record that is allowed brings a folder with their number and another word in it: that
+    // word is no name of theirs in the next one, whether they come together or not
+    let mut step = |id: &str, from: &str, to: &str| {
+        r["folders"] = json!([{"who": 0, "from": from, "to": to, "files": {}}]);
+        std::fs::write(records.join(format!("01ZZZZZZZZZZZZZZZZZZZZZZ{id}.json")), r.to_string()).unwrap();
+        git(w.a.root(), &["add", "-A"]);
+        git(w.a.root(), &["commit", "-qm", id]);
+        sync(w.a.root());
+        sync(&w.b).to_string()
+    };
+    step("AA", "zz/0002-haram", "zz/0002-secret");
+    assert!(std::fs::read_to_string(w.b.join(".seogo/local/moves-names.json")).unwrap().contains("0002-secret"));
+    step("AB", "secret", "0002-open");
+    for _ in 0..2 {
+        let v = sync(&w.b).to_string();
+        assert!(v.contains("left where they are") && w.b.join("secret/a.key").is_file() && !w.b.join("0002-open").exists(), "{v}");
+    }
 }
 
 /// a -> b -> a while the other PC sleeps, a -> b -> c, and the old name used by somebody new.
