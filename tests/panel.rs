@@ -993,6 +993,8 @@ fn a_bot_with_a_drawing_can_get_the_portrait_of_the_first_person() {
     let plan = fx.setup(Go::Plan, &ask).unwrap();
     assert!(hint(&plan) && links().is_empty(), "{plan:#}");
     assert!(!hint(&fx.setup(Go::Plan, &Ask::default()).unwrap()));
+    // a person who is asked about it afterwards does not read it in the plan too
+    assert!(!hint(&fx.setup(Go::Plan, &Ask { picture_later: true, ..ask.clone() }).unwrap()));
     // a person who asks for it
     assert_eq!(command(true)["state"], "opened");
     one(links());

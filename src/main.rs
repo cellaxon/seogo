@@ -1147,6 +1147,7 @@ fn run(cli: Cli) -> Result<i32, String> {
                 panel,
                 panel_group,
                 panel_picture,
+                picture_later: false,
             };
             if let Some(code) = code {
                 let run = |argv: &[String], timeout| connect::run(&ws.root, argv, timeout);
@@ -1316,6 +1317,7 @@ fn setup_this_pc(ws: &Workspace, apply: bool, yes: bool, recheck: bool, mut ask:
     if person && ask.pc_name.is_none() && !ask.only_chats() && !ask.only_receive() && seogo::pcs::to_ask(&ws.root) {
         ask.pc_name = pc_name(&ws.root)?;
     }
+    ask.picture_later = person;
     // the plan runs nothing; the commands it lists run only after confirmation
     let plan = seogo::setup::setup_connected(ws, Go::Plan, recheck, &ask, &host)?;
     let pending = plan["actions"].as_array().is_some_and(|a| a.iter().any(|x| x["status"] == "would"));

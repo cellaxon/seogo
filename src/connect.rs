@@ -408,6 +408,8 @@ pub struct Ask {
     pub panel: Option<String>,
     pub panel_group: Option<String>,
     pub panel_picture: Option<String>,
+    /// A person is asked about the picture of the bot after all of it, so the plan leaves it out.
+    pub picture_later: bool,
 }
 
 impl Ask {
@@ -969,7 +971,9 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
     if before.is_none() && ask.open_chat.is_none() && !ask.open_chats {
         rooms_wait(&mut out, ws, cfg, host, a, &c)?;
     }
-    picture::step(&mut out, ws, host, a, &c);
+    if !ask.picture_later {
+        picture::step(&mut out, ws, host, a, &c);
+    }
     Ok(out)
 }
 
