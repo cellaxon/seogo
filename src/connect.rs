@@ -1771,10 +1771,10 @@ pub(crate) struct Chat {
 }
 
 impl Chat {
-    /// The title to look for a room with. One that names a room as it is counts as it is:
-    /// a room may have a colon in its name.
+    /// The title to look for a room with. One that names a room as it is counts as it is: a room
+    /// may have a colon in its name. So does one that names several, which leaves it open.
     pub(crate) fn called(&self, cfg: &Config, g: &crate::graph::Graph) -> &str {
-        self.short.as_deref().filter(|_| room_of(cfg, g, &self.title).is_none()).unwrap_or(&self.title)
+        self.short.as_deref().filter(|_| !names_a_room(cfg, g, &self.title)).unwrap_or(&self.title)
     }
 
     /// The room it belongs to by its title.
@@ -1839,6 +1839,12 @@ fn alike(a: &str, b: &str) -> bool {
 pub(crate) fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Option<String> {
     let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
     crate::bundle::resolve_former(g, title, &types).map(|i| g.nodes[i].id.clone())
+}
+
+/// Whether this is a name of a room, or of several.
+fn names_a_room(cfg: &Config, g: &crate::graph::Graph, title: &str) -> bool {
+    let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
+    !matches!(g.lookup_exact(title, &types), crate::graph::Lookup::Missing) || !g.formerly(title, &types).is_empty()
 }
 
 /// Other rooms that had this title as their name before: the chat may still be theirs.

@@ -460,6 +460,13 @@ fn nothing_is_sent_where_it_is_not_certain_whom_and_where() {
     let v = fx.open("03");
     assert!(v["state"] == "opened" && *fx.client.opened.borrow() == ["c1"], "{v}");
     fx.client.opened.borrow_mut().clear();
+    // but not when the whole title is the name of two rooms: then nobody knows
+    let two = CONFIG.replace("\"\u{ACF5}\u{BC29}\"", "\"helper: \u{C628}\u{C2E4}\"").replace("\"\u{BD80}\u{B450}\"", "\"helper: \u{C628}\u{C2E4}\"");
+    assert_eq!(two.matches("\"helper: ").count(), 2);
+    let other = Fx::with(&two, Some("01"));
+    other.chats(&[("Home", true, false), ("helper: \u{C628}\u{C2E4}", false, false)]);
+    let v = other.open("03");
+    assert!(v["state"] == "no_chat" && other.client.opened.borrow().is_empty(), "{v}");
     fx.chats(&[("Home", true, false)]);
     // no chat, one that is closed, one that is only nearly called so
     nothing(&fx.call("03", "0002"), "no_chat");
