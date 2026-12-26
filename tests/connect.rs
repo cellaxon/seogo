@@ -908,6 +908,20 @@ fn without_a_server_no_tools_are_registered_and_no_chat_is_opened() {
     let v = with(ServerIs::On, Go::Apply);
     assert_eq!((status(&fx.step(&v, " tools")), status(&fx.step(&v, "chat Design"))), ("done", "done"), "{v}");
     assert_eq!(titles(&fx), ["Design"]);
+    assert!(connect::server_first(&fx.ws, &v).is_none());
+}
+
+/// The bot finds its room in the order in which seogo does: the whole title first.
+#[test]
+fn the_section_says_that_the_whole_title_comes_first() {
+    let fx = Fx::new(&["Helper"]);
+    for (lang, whole, name) in
+        [("en", "the whole title", "the name of a bot"), ("ko", "\u{C81C}\u{BAA9} \u{C804}\u{CCB4}", "\u{BD07}\u{C758} \u{C774}\u{B984}")]
+    {
+        let v = fx.setup(Go::Plan, &Ask { lang: Some(lang.into()), ..fx.ask("Helper") }).unwrap().to_string();
+        let at = |s: &str| v.find(s).unwrap_or_else(|| panic!("{s}: {v}"));
+        assert!(at(whole) < at(name), "{v}");
+    }
 }
 
 /// Two commands at once, and a client whose list shows a new chat late.
