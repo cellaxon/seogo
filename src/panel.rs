@@ -83,6 +83,12 @@ const LABELS: [&str; 18] = [
     "nobody-here",
 ];
 
+/// What a person typed after a question that takes Enter for a yes. None: no line at all, the input is over.
+pub(crate) fn is_yes(line: &str) -> Option<bool> {
+    let said = line.trim().to_lowercase();
+    (!line.is_empty()).then(|| ["", "y", "yes", "\u{C608}", "\u{B124}", "\u{3147}"].contains(&said.as_str()))
+}
+
 fn labels(lang: &str) -> Value {
     LABELS.iter().map(|l| (l.to_string(), Value::String(say(lang, l, &[])))).collect::<Map<_, _>>().into()
 }
@@ -221,6 +227,14 @@ pub fn people(ws: &Workspace, want: &Want) -> Result<Value, String> {
         "left_out": all.len() - shown.len(),
         "rooms": rooms.iter().map(room).collect::<Vec<_>>(),
     }))
+}
+
+/// The first person of a room who works now: the name, and the file of the registered portrait.
+pub(crate) fn first_portrait(root: &Path, cfg: &Config, g: &Graph, room: &str) -> Option<(String, PathBuf)> {
+    let i = *rooms(cfg, g).iter().find(|r| r.id == room)?.people.first()?;
+    let n = &g.nodes[i];
+    let file = picture(root, portraits(cfg, g).get(&(n.ty.clone(), n.id.clone()))?)?;
+    Some((call::written_name(cfg, n).unwrap_or_else(|| one_line(&n.label)), file))
 }
 
 /// The file of a picture, when it is a file of the workspace.

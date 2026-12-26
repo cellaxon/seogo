@@ -26,6 +26,7 @@ use std::time::Duration;
 
 #[path = "../adapters/embedded.rs"]
 mod embedded;
+pub mod picture;
 
 /// The version of the section; raise it when its text changes.
 const SECTION_VERSION: u32 = 3;
@@ -60,6 +61,9 @@ pub struct Adapter {
     chats: Chats,
     nightly: Jobs,
     pub(crate) panel: Panel,
+    picture: Picture,
+    /// What opens a link.
+    pub(crate) link: Openers,
     #[serde(skip)]
     texts: &'static [embedded::Texts],
     #[serde(skip)]
@@ -98,9 +102,23 @@ pub(crate) struct Panel {
     pub open: Vec<String>,
     /// Show the panel itself, once it is turned on.
     pub show: Vec<String>,
-    /// The link to the place where a person turns it on, and what opens a link.
+    /// The link to the place where a person turns it on.
     pub settings: String,
-    pub link: Openers,
+}
+
+/// The picture of a target ([`picture`]).
+#[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+struct Picture {
+    /// The file that says which picture it has; only read.
+    file: String,
+    /// Its fields with the id of the target and with the picture.
+    id: String,
+    now: String,
+    /// How the picture begins while it is a drawing of the client.
+    drawing: String,
+    /// The link to the chat of the target.
+    page: String,
 }
 
 /// The command that opens a link, on each system.
@@ -951,6 +969,7 @@ fn plan_connections(ws: &Workspace, cfg: &Config, host: &Host, ask: &Ask) -> Res
     if before.is_none() && ask.open_chat.is_none() && !ask.open_chats {
         rooms_wait(&mut out, ws, cfg, host, a, &c)?;
     }
+    picture::step(&mut out, ws, host, a, &c);
     Ok(out)
 }
 

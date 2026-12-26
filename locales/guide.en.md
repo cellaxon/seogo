@@ -222,6 +222,7 @@ This workspace has no such kind of node. `seogo.toml` says what it holds; see ht
 6. To connect another agent, take the example for its program from https://github.com/cellaxon/seogo/tree/main/adapters. A step that needs a token, or an address that holds one, is for the user in a terminal of their own: say which command to run there and where its output goes. It never comes into the chat.
 7. An agent that was just connected may show the new tools only in a new chat.
 8. A panel of the people is turned on by the user, in the settings of the agent program. Ask whether to open that page, and after a yes run `seogo panel settings`. Never turn the panel on yourself.
+9. When the answer says that the bot still has a drawing, ask whether it should have the picture of the person named there. After a yes give the user the steps and the path from the answer. Never change the files of the agent program.
 <!-- nightly -->
 ## Commit every day
 

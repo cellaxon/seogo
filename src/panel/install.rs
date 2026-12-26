@@ -530,7 +530,7 @@ pub fn settings(ws: &Workspace, host: &Host, lang: Option<&str>) -> Result<Value
         },
         Client::Panels(Some(_)) => {
             let link = a.panel.settings.replace("{key}", &key(&a, &ws.root));
-            match a.panel.link.command(&link).map(|c| host.run(&c, LIST)) {
+            match a.link.command(&link).map(|c| host.run(&c, LIST)) {
                 Some(Ok(_)) => answer("settings", says("settings-opened")),
                 _ => answer("not_opened", says("settings-by-hand")),
             }
@@ -564,9 +564,7 @@ pub fn after_setup(ws: &Workspace, host: &Host, ask: &mut dyn FnMut(&str) -> Res
         Client::Panels(Some(s)) if is_on(&s) => {}
         Client::Panels(Some(s)) if s == "pending" => {
             let line = ask(&format!("{} ", say(&r.language(), "ask-settings", &[("client", a.title.clone()), ("name", r.name.clone())])))?;
-            // (no line at all: the input is over, and that is no yes)
-            let yes = ["y", "yes", "\u{C608}", "\u{B124}", "\u{3147}"].contains(&line.trim().to_lowercase().as_str());
-            if line.is_empty() || !(line.trim().is_empty() || yes) {
+            if super::is_yes(&line) != Some(true) {
                 return Ok(None);
             }
         }

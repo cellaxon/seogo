@@ -70,7 +70,7 @@ impl Client {
         }
         let list = |k: &str, v: Vec<Value>| Ok(json!({"ok": true, "result": {k: v}}).to_string());
         // what opens a link is another program on each system
-        if let Some(link) = argv.last().filter(|a| a.contains("://plugins/")) {
+        if let Some(link) = argv.last().filter(|a| a.contains("://plugins/") || a.contains("://bot/")) {
             self.links.borrow_mut().push(link.clone());
             return if self.broken.borrow().is_some_and(|(word, _)| word == "link") { Err(failed("exited 1: nothing opens this")) } else { Ok(String::new()) };
         }
@@ -127,7 +127,11 @@ impl Fx {
         let token = dir.path().join("token").to_string_lossy().replace('\\', "/");
         std::fs::write(root.join("seogo.toml"), config.replace("@TOKEN@", &token)).unwrap();
         std::fs::write(root.join(".seogo/setup.toml"), "schema_version = 1\n").unwrap();
-        let ws = Workspace::open(&root, None).unwrap();
+        Fx::connected(dir, Workspace::open(&root, None).unwrap(), home_room)
+    }
+
+    /// A folder with a bot, whose main chat is this room.
+    fn connected(dir: tempfile::TempDir, ws: Workspace, home_room: Option<&str>) -> Fx {
         let fx = Fx { dir, ws, client: Client::default() };
         let soul = fx.home().join(format!(".{}/bots/helper/SOUL.md", client_name()));
         std::fs::create_dir_all(soul.parent().unwrap()).unwrap();
@@ -915,6 +919,116 @@ fn the_page_where_a_person_turns_the_panel_on_is_opened_after_a_yes() {
     assert_eq!(fx.client.ran.borrow().iter().filter(|r| r.starts_with(&show)).count(), 2);
     *fx.client.broken.borrow_mut() = Some(("open", "{\"ok\": false}"));
     assert_eq!(settings()["state"], "not_shown");
+}
+
+/// A folder whose first person has a picture, with a bot that has this one.
+fn with_a_portrait(avatar: &str) -> (Fx, PathBuf) {
+    common::isolate_state();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("my team");
+    std::fs::create_dir_all(&root).unwrap();
+    let some = |s: &str| Some(s.to_string());
+    let o = seogo::server::InitOptions {
+        preset: some("personas"),
+        starter: some("yes"),
+        lang: some("en"),
+        access: some("full"),
+        personal: some("ask"),
+        ..Default::default()
+    };
+    seogo::server::init_options(&root, &o, &mut std::io::empty(), &mut Vec::new()).unwrap();
+    let ws = Workspace::open(&root, None).unwrap();
+    let v = panel::people(&ws, &Want::default()).unwrap();
+    let room = v["rooms"][0]["id"].as_str().unwrap_or_else(|| panic!("{v}"));
+    let fx = Fx::connected(dir, ws, Some(room));
+    let bot = fx.home().join(format!(".{}/bots/helper/bot.json", client_name()));
+    std::fs::write(&bot, json!({"id": "made-up_1", "name": "helper", "avatar": avatar}).to_string()).unwrap();
+    (fx, bot)
+}
+
+#[test]
+fn a_bot_with_a_drawing_can_get_the_portrait_of_the_first_person() {
+    use seogo::connect::picture;
+    let (fx, bot) = with_a_portrait("mascot:Made-up");
+    let before = std::fs::read(&bot).unwrap();
+    let end = |line: &str| {
+        let mut asked = 0;
+        let mut ask = |_: &str| {
+            asked += 1;
+            Ok(line.to_string())
+        };
+        (fx.at(|h| picture::after_setup(&fx.ws, h, &mut ask)).unwrap(), asked)
+    };
+    let command = |person: bool| fx.at(|h| picture::command(&fx.ws, h, Some("en"), person)).unwrap();
+    let links = || std::mem::take(&mut *fx.client.links.borrow_mut());
+    let one = |l: Vec<String>| assert!(l.len() == 1 && l[0].ends_with("://bot/made-up_1"), "{l:?}");
+    // the path is a line of its own, to be copied as it is
+    let path = |text: &Value| {
+        let line = text.as_str().unwrap().lines().last().unwrap().to_string();
+        assert!(line.ends_with(".webp") && line.contains("my team") && PathBuf::from(&line).is_file(), "{line}");
+        assert!(!cfg!(windows) || !line.contains('/'), "{line}");
+        line
+    };
+    // the end of the input is no answer
+    assert_eq!((end(""), links().len()), ((vec![], 1), 0));
+    let (said, asked) = end("\n");
+    assert!(asked == 1 && said.len() == 1, "{said:?}");
+    path(&json!(said[0]));
+    one(links());
+    // an agent, or a script: only what to do
+    let v = command(false);
+    assert!(v["state"] == "by_hand" && v["picture"] == path(&v["text"]) && links().is_empty(), "{v}");
+    let ask = Ask { connect: Some(format!("{}=helper", client_name())), ..Ask::default() };
+    let hint = |v: &Value| v["actions"].as_array().unwrap().iter().any(|a| a["picture"].is_string() && a["picture"] == path(&a["detail"]));
+    let plan = fx.setup(Go::Plan, &ask).unwrap();
+    assert!(hint(&plan) && links().is_empty(), "{plan:#}");
+    assert!(!hint(&fx.setup(Go::Plan, &Ask::default()).unwrap()));
+    // a person who asks for it
+    assert_eq!(command(true)["state"], "opened");
+    one(links());
+    *fx.client.broken.borrow_mut() = Some(("link", ""));
+    let v = command(true);
+    assert_eq!(v["state"], "not_opened");
+    path(&v["text"]);
+    *fx.client.broken.borrow_mut() = None;
+    links();
+    // a no is not asked about again, and only the person takes it back
+    assert_eq!((end("n\n"), end("\n"), links().len()), ((vec![], 1), (vec![], 0), 0));
+    assert!(!hint(&fx.setup(Go::Plan, &ask).unwrap()));
+    assert_eq!(command(true)["state"], "opened");
+    assert_eq!(std::fs::read(&bot).unwrap(), before);
+    assert_eq!(std::fs::read_dir(bot.parent().unwrap()).unwrap().count(), 2);
+}
+
+#[test]
+fn nobody_is_asked_about_a_picture_that_is_there_or_cannot_be_given() {
+    use seogo::connect::picture;
+    let quiet = |fx: &Fx, why: &str| {
+        let said = fx.at(|h| picture::after_setup(&fx.ws, h, &mut |q| panic!("{why}: {q}"))).unwrap();
+        assert!(said.is_empty() && fx.client.links.borrow().is_empty(), "{why}");
+    };
+    let state = |fx: &Fx| fx.at(|h| picture::command(&fx.ws, h, None, true)).unwrap()["state"].clone();
+    let (fx, bot) = with_a_portrait("upload:2");
+    quiet(&fx, "a picture of their own");
+    for (text, why) in [("{", "half a file"), ("{\"id\": \"x\"}", "no field"), ("{\"id\": \"x\", \"avatar\": 3}", "another kind")] {
+        std::fs::write(&bot, text).unwrap();
+        quiet(&fx, why);
+        assert_eq!(state(&fx), "no_picture", "{why}");
+    }
+    // the client could have put anything there
+    std::fs::write(&bot, "{\"id\": \"x&calc\", \"avatar\": \"mascot:X\"}").unwrap();
+    assert_eq!(state(&fx), "not_opened");
+    assert!(fx.client.links.borrow().is_empty());
+    std::fs::remove_file(&bot).unwrap();
+    quiet(&fx, "no bot");
+    // no picture in the ledger
+    let fx = Fx::new();
+    let bot = fx.home().join(format!(".{}/bots/helper/bot.json", client_name()));
+    std::fs::write(&bot, "{\"id\": \"x\", \"avatar\": \"mascot:X\"}").unwrap();
+    quiet(&fx, "nobody has a picture");
+    std::fs::remove_file(connect::record_path(&fx.ws.root)).unwrap();
+    quiet(&fx, "no connection");
+    assert_eq!(state(&fx), "no_picture");
 }
 
 #[test]

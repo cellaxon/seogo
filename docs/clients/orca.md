@@ -25,6 +25,10 @@ On a new PC `seogo setup --open-chats` does this for every room without a chat; 
 After a [changed name](../config.md#changing-a-name) `seogo setup --tell-chats <number>` tells the open chats of its rooms; in each the bot prepares the room again and answers once.
 `seogo doctor` names chats whose title is nearly the name of a room.
 
+A new bot has one of Orca's drawings. While it has, `seogo setup --apply` asks once whether it should have the picture of the first person of its home room.
+Orca has no command for that, so seogo opens the bot's chat, says what to select and shows the path of the picture to paste; it reads `bot.json` and changes nothing
+there. `seogo panel bot-picture` does the same later. Without a terminal, so also when an agent runs it, it opens nothing and only says how. (Tried on Windows only.)
+
 By hand:
 
 ```sh
