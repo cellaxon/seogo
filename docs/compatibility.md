@@ -19,6 +19,7 @@ seogo is pre-1.0. Until 1.0:
     fields are added, existing ones keep their meaning. Ids are never reused.
   - the files of the PCs, `.seogo/pcs/<number>.toml`: `format = "seogo-pc/1"`. Unknown keys
     are ignored there, and versions before 0.5.0 do not read or write these files.
+  - `<folder>-<hash>.panel.toml` in the config folder of a PC (the panel of people): `schema_version = 1`. Versions before 0.5.0 do not read it.
   - per-PC state under `.seogo/local/` (audit log, commit position, runs, journals,
     approvals) may change between versions; seogo migrates or rebuilds it.
 - **Unknown keys are errors** in every configuration file and every tool

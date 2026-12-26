@@ -1591,6 +1591,8 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   text). When there are several, none is removed: the step is `failed` and names them.
 - **A job for a folder that is not there** (moved, renamed) is removed only when you choose `--nightly commit` or `push` for the new folder, nobody edited
   it, and the folder above is there and not empty. Otherwise the plan only names it, as the folder may be on a drive that is not connected now.
+- **The people beside the chats** (`--panel "<name>"`, `--panel-group <field>`, `--panel-picture <path>`; `none` takes it away): [orca.md](clients/orca.md#the-people-beside-the-chats).
+  The choice is in `<folder>-<hash>.panel.toml` there, and 0.4.0 does not read it.
 - **What was chosen** is in `<config dir>/workspaces/<folder>-<hash>.clients.toml` on this PC, never in the workspace. Nothing in a workspace
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.

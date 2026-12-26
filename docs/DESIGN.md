@@ -358,6 +358,8 @@ database file while the server runs.
 - `GET /bundle/<token>?name=&target=&people=&include=&workspace=` returns a bundle as text; the
   `seogo bundle` CLI asks it first and reads the files itself when no server answers (the
   output is identical either way).
+- `GET /panel?workspace=&group=&picture=` returns the people who work now and the rooms as JSON, for `seogo panel`. Only with the bearer header: there is no address
+  with the token in it.
 - `GET /hello?nonce=...` (no token) answers `{"proof"}`: an HMAC-SHA256 of the nonce and the port
   under the server token. A command (also `status`, `bundle` and `doctor`) asks this first and sends its token and request, on the same
   connection, only when the proof fits: the port in the state file may be that of a server that
@@ -582,6 +584,11 @@ seogo knows no client by name: everything client-specific is an argv list in thi
 in `adapters/`) or an `adapters/*/adapter.toml` that is compiled into the program (`seogo setup --connect`). The workspace never
 chooses what such an adapter writes or where: the choice is kept per PC in the config folder
 ([connections](config.md#connections)).
+
+The panel of people (`seogo setup --panel`, `src/panel.rs`) is code that the client runs as the user, so its files are part of the program and lie in the config folder,
+never in the workspace: a pull must not change what runs here. They hold no token, address or name, ask for no right of the client but to start a process, and only
+run the `seogo` that made them. seogo decides which chat a click goes to and what it says: it sends the first words that `speaker::called` takes for a call of exactly
+that person, to the one open chat of the room, and nothing when there is not exactly one. The client's number that would turn the plugin on without a person is neither used nor shown.
 
 - setup.toml arrives with a clone or a pull, so its commands are untrusted until a person looks
   at them: `seogo doctor` and the `seogo setup` plan never run them (nor the OS scheduler
@@ -852,6 +859,7 @@ identity (room/session), scheduling.
 | Memory | memory tools, two backends | `seogo import/export/migrate`, `memory review` | weekly review in an automation | OS scheduler or by hand | yes |
 | Daily commit | `seogo commit` | `[commit.schedule]`, OS scheduler | Orca automation (schedule off) | Task Scheduler, cron, launchd | yes |
 | Notifications | — | local config `[hooks] on_commit`, `on_change` (argv) | automation posts the result to a chat | any command (notify-send, mail script) | yes |
+| People beside the chats | `seogo panel` | `[panel]` of an adapter: how plugins are listed and loaded, and a message sent | plugin in the right sidebar (`seogo setup --panel`) | none has a place for it | yes, without it |
 | Autostart | — | `seogo setup --apply` registers it; `seogo service install` prints it | same (systemd user unit) | same (not tested) | yes |
 | Protected folders | `settings.protected_paths` | config | lists the client's own state folders | same | yes |
 

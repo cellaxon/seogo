@@ -44,6 +44,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **The people of a folder beside the chats, in Orca's right sidebar.** Choose a room and click a face: that person is called in the chat of the room, which comes to the front. `seogo setup`
+  asks once what the panel is to be called; a person turns it on in Orca. Nothing is sent when it is not certain whom or where. [orca.md](docs/clients/orca.md#the-people-beside-the-chats).
+- "Call Sora", and the same in Korean, calls Sora: whoever is asked for like that speaks. Before, it was only a guess, and whoever leads the room answered.
 - **Another name for a person or a room, everywhere at once** (`node_rename`, `seogo rename`): the fields, the folder and the photos in it, the texts, the registry and the memories. It shows
   every place first and asks about the ones that may mean somebody else. All of it is done or nothing, also when it is ended in the middle, and `workspace_undo` takes it back. A whole name that is one word ("Home")
   is asked about where it may be just that word. Other PCs move the photos that git does not have by themselves, by a list of the old and new paths, and never over another file. [config.md](docs/config.md#changing-a-name).
