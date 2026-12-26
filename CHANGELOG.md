@@ -29,7 +29,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - A big file is read before the write when it is registered by its path, so it no longer fails after five seconds while others write.
 - An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
 - `node_related` with a relation that goes the other way, or that there is not, said only that there are none. Now `hint` has the call to make, or the names there are.
-- A search in a type that there is not (`node_search`) names the types there are; it answered that nothing was found.
+- A search in a type that there is not (`node_search`) names the types there are; it answered that nothing was found. `seogo search --type` with such a type ends with an error (exit code 1) too; it ended with 0.
 - A write right after a change of `seogo.toml` read the files with the settings from before it.
 - `seogo setup --connect` without a running server left a bot whose tools were refused. Now it says to start the server first, and opens no chat before the tools are there.
 - A chat that another bot opened, with the name of that bot before the name of the room, was taken for a chat of no room.
