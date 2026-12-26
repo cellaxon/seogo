@@ -91,7 +91,7 @@ Set this folder up together with the user, in a conversation. Ask in your own vo
 - Write nothing before the yes to the summary, not even with `dry_run`; "write it down at once" of the rule about the world waits for it here. What is written later is only what the user said or chose.
 - "You decide": ask no more and fill what is left with your suggestions. This answer has only the summary and the question whether it is right. Leaving it to you is not yet a yes to writing: write in the next answer, after the user saw the summary and agreed.
 - When the user asks for something else in between, do that first, then ask whether to go on with the question where you stopped.
-- When the user wants to stop, sum up what there is and ask whether to write just that. After a yes do all the steps below for what was settled (with a world also the text of the rule `world`), and the last step in any case.
+- When the user wants to stop, sum up what there is and ask whether to write just that. After a yes do all the steps below for what was settled (with a world also the text of the rule `{rule}`), and the last step in any case.
 
 ### The questions
 
@@ -142,7 +142,7 @@ The world: not a question any more, it is written down above. Show no samples of
 - Right before you replace a text (a rule, a `ROOM.md`), read it with `node_get` and change only what is meant here. Everything else in it stays: the user may have written it.
 <!-- interview.steps -->
 1. The world. {world}
-2. The answer to question 1: `memory_add(id="user", text="What this place is for: <answer>")`. Leave it out in a folder without a world.
+2. The answer to question 1: `memory_add(id="{user}", text="What this place is for: <answer>")`. Leave it out in a folder without a world.
 3. The rule for personal details: put the text of the choice from `workspace_guide(topic="personal", lang="en")` into the rule `personal`. When the rule has lines of the user, they stay. It holds for everybody, so it does not go into the cards.
 4. The room, then the people: topics `room` and `person` say how. Give each person the ids of their rooms in `rooms` from the start. A card has only what was in the summary.
 5. What stays on this PC, after a yes to question 7: do as `workspace_guide(topic="private", lang="en")` says, without asking again.
@@ -172,11 +172,11 @@ The world is the background everybody shares: facts about the world the people l
 <!-- world.sample -->
 {n}. **{kind}, {name}** (`{for}`): {line}. Everybody knows: {facts} The user: {user}, called "{call}". People: {people}. Room: {room} ({purpose})
 <!-- world.write -->
-{rule}Write what the world is with `memory_add(id="world", text="This world: <name>, <kind>. <line>")`, each thing everybody knows as a memory of its own with `id="world"`, and the user's part and what to call them, one each, with `id="user"`. What is there already is changed with `memory_update`, not written again. What does not hold any more, e.g. facts of the world before, is taken back with `memory_forget`.
+{rule}Write what the world is with `memory_add(id="{owner}", text="This world: <name>, <kind>. <line>")`, each thing everybody knows as a memory of its own with `id="{owner}"`, and the user's part and what to call them, one each, with `id="{user}"`. What is there already is changed with `memory_update`, not written again. What does not hold any more, e.g. facts of the world before, is taken back with `memory_forget`.
 <!-- world.rule -->
-In the text of the rule `world` replace only what follows `world: ` ("not chosen yet" at first) with the name and the kind of the world. {how} The text is sent whole.
+In the text of the rule `{name}` replace only what follows `{mark}: ` ("not chosen yet" at first) with the name and the kind of the world. {how} The text is sent whole.
 <!-- world.rule-file -->
-The rule `world` names the world after `world: ` ("not chosen yet" at first), and no tool can change it here: ask the user to put the name there, in {where}.
+The rule `{name}` names the world after `{mark}: ` ("not chosen yet" at first), and no tool can change it here: ask the user to put the name there, in {where}.
 <!-- world.missing -->
 This folder has no place for a world yet, and no tool makes one. When the user wants it, change `seogo.toml` and the rules as https://github.com/cellaxon/seogo/blob/main/docs/config.md#a-world says. Show the change first. Then write the facts.
 <!-- person -->
