@@ -94,6 +94,9 @@ enum Outcome {
     Ready(Box<Ready>),
     /// There is one already, in use or taken out: what the answer says.
     Known(Value),
+    /// It is registered, and its file is not on this PC: this is the very same one, and goes
+    /// back to its place. (The number, the owner, the copy.)
+    Back(String, (String, String), Box<Copy>),
     Failed(String),
     /// There was no time for it.
     Left,
@@ -172,6 +175,22 @@ fn known<'s>(s: &'s Snapshot, rc: &'s ResourcesConfig, kind: &ResourceKind, (ty,
     all().find(|n| n.get_str("status") == "active").or_else(|| all().next())
 }
 
+/// It is in use, and its file is not on this PC.
+fn is_gone(ws: &Workspace, n: &Node) -> bool {
+    n.get_str("status") == "active" && std::fs::symlink_metadata(ws.root.join(n.get_str("path"))).is_err()
+}
+
+/// Its file is not here, and what was made now is not the same file: nothing here may
+/// sound as if the picture were safe.
+fn say_gone(n: &Node) -> String {
+    format!(
+        "NOT kept: this picture is registered already as {} ({}), but that file is NOT on this PC, and the copy made of it now is not the same file, so nothing was written. Tell the user, and that the original must not be deleted. The file is on the PC that kept it: get it from there (`seogo mirror`, or copy it to that path). When it is nowhere any more, resource_update with id = \"{}\" and replace_with puts this one in its place",
+        n.id,
+        n.get_str("path"),
+        n.id
+    )
+}
+
 fn say_known(ws: &Workspace, n: &Node) -> Value {
     let path = n.get_str("path");
     let abs = ws.root.join(&path);
@@ -180,8 +199,9 @@ fn say_known(ws: &Workspace, n: &Node) -> Value {
         return json!({"already": one, "note": "this file is kept already; nothing was written, and its description is the one from before"});
     }
     one["reason"] = json!(n.get_str("reason"));
+    let gone = if abs.is_file() { "" } else { ". Its file is NOT on this PC, so the original must not be deleted" };
     let note = format!(
-        "this file was kept before and then taken out; nothing was written. Tell the user the reason. resource_update with id = \"{}\" and status = \"active\" brings it back",
+        "this file was kept before and then taken out; nothing was written. Tell the user the reason. resource_update with id = \"{}\" and status = \"active\" brings it back{gone}",
         n.id
     );
     json!({"removed_before": one, "note": note})
@@ -248,7 +268,7 @@ impl Work<'_> {
             return Err("preview is for a video; of a picture leave it out".into());
         }
         let (from, was, _) = resources::read(&source, rc.max_bytes)?;
-        if let Some(n) = known(s, rc, kind, &who, &[&from]) {
+        if let Some(n) = known(s, rc, kind, &who, &[&from]).filter(|n| !is_gone(ws, n)) {
             return Ok(Outcome::Known(say_known(ws, n)));
         }
         // before the work: whether there is a place for it at all
@@ -258,12 +278,21 @@ impl Work<'_> {
         if made.from != from {
             return Err(resources::CHANGED.into());
         }
-        if let Some(n) = known(s, rc, kind, &who, &[&made.sha256]) {
-            return Ok(Outcome::Known(say_known(ws, n)));
+        if let Some(n) = known(s, rc, kind, &who, &[&made.sha256, &from]) {
+            return Ok(self.again(n, who, file, made));
         }
         let (to, pattern) = place(kind, owner, &file_name(&self.date, &name, &kind.name, &made))?;
         self.stays_out(&to, &pattern)?;
         Ok(Outcome::Ready(Box::new(Ready { copy: Copy { file, made, to }, owner: who, was, video: false, media: None, preview: None })))
+    }
+
+    /// What to do with a file that is registered already, now that there is a copy of it.
+    fn again(&self, n: &Node, who: (String, String), file: Incoming, made: Made) -> Outcome {
+        match is_gone(self.ws, n) {
+            false => Outcome::Known(say_known(self.ws, n)),
+            true if n.get_str("sha256") != made.sha256 => Outcome::Failed(say_gone(n)),
+            true => Outcome::Back(n.id.clone(), who, Box::new(Copy { file, made, to: n.get_str("path") })),
+        }
     }
 
     /// Whether a file with this ending may go where the kind keeps those of the owner.
@@ -286,17 +315,17 @@ impl Work<'_> {
         }
         self.may_go(owner, name, &ext)?;
         let who = (owner.ty.clone(), owner.id.clone());
-        let known = |hash: &str| known(s, rc, kind, &who, &[hash]).map(|n| Outcome::Known(say_known(ws, n)));
-        if let Some(known) = resources::read_before(source).and_then(|(hash, ..)| known(&hash)) {
-            return Ok(known);
+        let known = |hash: &str| known(s, rc, kind, &who, &[hash]);
+        if let Some(n) = resources::read_before(source).and_then(|(hash, ..)| known(&hash)).filter(|n| !is_gone(ws, n)) {
+            return Ok(Outcome::Known(say_known(ws, n)));
         }
         let preview = p.preview.filter(|p| !p.is_empty()).map(|p| self.preview(p, owner, name)).transpose().map_err(|e| format!("preview: {e}"))?;
         let (file, sha256, bytes) = parts::copy_in(ws, source, rc.max_bytes)?;
-        if let Some(known) = known(&sha256) {
-            return Ok(known);
-        }
-        let media = media::probe(&file.abs).and_then(|m| m.note(&sha256));
         let made = Made { from: sha256.clone(), sha256, bytes, ext, converted: false, kept_metadata: true };
+        if let Some(n) = known(&made.sha256) {
+            return Ok(self.again(n, who, file, made));
+        }
+        let media = media::probe(&file.abs).and_then(|m| m.note(&made.sha256));
         let (to, pattern) = place(kind, owner, &file_name(&self.date, name, &kind.name, &made))?;
         self.stays_out(&to, &pattern)?;
         let preview = preview.map(|(file, made)| {
@@ -344,8 +373,11 @@ pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, m
     }
     let places: Vec<&str> = outcomes
         .iter()
-        .filter_map(|o| if let Outcome::Ready(r) = o { Some(r) } else { None })
-        .flat_map(|r| [Some(&r.copy), r.preview.as_ref()])
+        .flat_map(|o| match o {
+            Outcome::Ready(r) => [Some(&r.copy), r.preview.as_ref()],
+            Outcome::Back(_, _, copy) => [Some(&**copy), None],
+            _ => [None, None],
+        })
         .flatten()
         .map(|c| c.to.as_str())
         .collect();
@@ -366,6 +398,9 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
     let mut chosen: HashSet<&(String, String)> = HashSet::new();
     let mut archived: Vec<String> = Vec::new();
     let mut silent = false;
+    // what goes back to its place, and the place of every file of this call
+    let mut back = 0;
+    let mut places: HashMap<String, String> = HashMap::new();
     for (p, outcome) in all.iter().zip(outcomes) {
         let failed = |why: &str| json!({"source": p.source, "ok": false, "error": why});
         let r = match outcome {
@@ -373,6 +408,35 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
             Outcome::Known(v) => {
                 let mut v = v.clone();
                 (v["source"], v["ok"]) = (json!(p.source), json!(true));
+                told.push(v);
+                continue;
+            }
+            Outcome::Back(id, owner, copy) => {
+                // (it may have come in since, or another one took its place)
+                let n = known(&s, rc, kind, owner, &[&copy.made.sha256]).filter(|n| n.id == *id && n.get_str("path") == copy.to);
+                let v = match n {
+                    None => failed("what is registered was changed meanwhile; call again"),
+                    Some(_) if txn::protected(&copy.to, &write::protected_paths(ws, cfg)).is_some() => {
+                        failed(&format!("{} is inside a protected path", copy.to))
+                    }
+                    Some(n) if !is_gone(ws, n) => {
+                        let mut v = say_known(ws, n);
+                        (v["source"], v["ok"]) = (json!(p.source), json!(true));
+                        v
+                    }
+                    Some(_) if places.contains_key(&copy.to.to_lowercase()) => failed("the same picture is in this call twice"),
+                    Some(n) => match copy.put(ws, &mut plan)? {
+                        Err(why) => failed(&why),
+                        Ok(()) => {
+                            places.insert(copy.to.to_lowercase(), copy.made.sha256.clone());
+                            back += 1;
+                            json!({
+                                "source": p.source, "ok": true, "id": n.id, "path": copy.to, "absolute_path": util::slash_path(&ws.root.join(&copy.to)), "restored": true,
+                                "note": "this was registered already, but its file was not on this PC: it is back at its place now. Nothing new was registered, and the description is the one from before"
+                            })
+                        }
+                    },
+                };
                 told.push(v);
                 continue;
             }
@@ -388,6 +452,10 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
         let Copy { made, to, .. } = &r.copy;
         // it may have come in since, and the owner may have another name
         if let Some(n) = known(&s, rc, kind, &r.owner, &[&made.from, &made.sha256]) {
+            if is_gone(ws, n) {
+                told.push(failed(&say_gone(n)));
+                continue;
+            }
             let mut v = say_known(ws, n);
             (v["source"], v["ok"]) = (json!(p.source), json!(true));
             told.push(v);
@@ -408,9 +476,21 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
             told.push(failed("where it goes was changed meanwhile; call again"));
             continue;
         }
-        if let Err(why) = r.copy.put(ws, &mut plan)?.and(r.preview.as_ref().map_or(Ok(Ok(())), |p| p.put(ws, &mut plan))?) {
-            told.push(failed(&why));
-            continue;
+        // two people in one picture, where the place says nothing of the owner: one file
+        // for both, as when they come one after the other
+        match places.get(&to.to_lowercase()) {
+            Some(sha256) if *sha256 == made.sha256 && r.preview.is_none() => {}
+            Some(_) => {
+                told.push(failed(&format!("another picture of this call goes to {to}; give one of them another name")));
+                continue;
+            }
+            None => {
+                if let Err(why) = r.copy.put(ws, &mut plan)?.and(r.preview.as_ref().map_or(Ok(Ok(())), |p| p.put(ws, &mut plan))?) {
+                    told.push(failed(&why));
+                    continue;
+                }
+                places.insert(to.to_lowercase(), made.sha256.clone());
+            }
         }
         let new = format!("r-{}", util::ulid());
         let old = resources::archive_others(&s, rc, kind, owner, std::slice::from_ref(&new));
@@ -468,7 +548,10 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
         }
         says.extend(one.as_object().expect("an object").iter().filter(|(k, _)| !["ok", "source"].contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())));
     }
-    if kept > 0 {
+    if back > 0 && many {
+        says.insert("restored".into(), json!(back));
+    }
+    if kept + back > 0 {
         says.insert(
             "originals".into(),
             json!("the original is where it was and unchanged; what is kept is a copy, smaller and with a little less detail where converted is true"),
@@ -483,15 +566,17 @@ fn write_down(ws: &Workspace, kind: &str, all: &[Picture], outcomes: &[Outcome],
     if !archived.is_empty() {
         says.insert("archived".into(), json!(archived));
     }
-    if let Some(note) = git.filter(|_| kept > 0) {
+    if let Some(note) = git.filter(|_| kept + back > 0) {
         says.insert("git".into(), json!(note));
     }
-    if kept == 0 {
+    if kept + back == 0 {
         let mut v = json!({"ok": true, "changed": []});
         v.as_object_mut().expect("an object").extend(says);
         return Ok(v);
     }
-    write::add_timed_events(ws, &mut plan, &rc.registry, &lines, &same.join("\n"))?;
+    if !lines.is_empty() {
+        write::add_timed_events(ws, &mut plan, &rc.registry, &lines, &same.join("\n"))?;
+    }
     plan.says.extend(says);
     write::finish(ws, cfg, plan, o, "resource_register", ids, None)
 }

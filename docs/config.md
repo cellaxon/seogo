@@ -978,14 +978,17 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 
 | the file | what is kept |
 |---|---|
-| JPEG, PNG | A webp of the same size that looks the same, or for a PNG one without any loss when that is smaller, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, the file as it is. |
+| JPEG, PNG | A webp of the same size that looks the same, or for a PNG one without any loss when that is smaller, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, a JPEG stays the same picture without this metadata, and a PNG stays as it is unless it has a place in it. |
 | webp, GIF, HEIC, AVIF, a PNG that moves, a CMYK JPEG | The file as it is, with all that is in it (`metadata: "kept"`). |
-| cut off or damaged, no picture, a side over 16,383 or more than 100 million pixels | Nothing. |
+| cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory) | Nothing. |
 
-- **Where it was taken.** Unless the kind has `local_only = true`, others may see the file in git. So a file that says where it was taken, or where that cannot be read (HEIC, AVIF), is refused when it
+- **Where it was taken.** Unless the kind has `local_only = true`, others may see the file in git. So a file that says where it was taken, or where that cannot be read (HEIC, AVIF, a file whose parts do not go on to its end), is refused when it
   cannot be converted. With `local_only = true` it is kept as it is.
+  seogo looks for coordinates. The name of a place that somebody wrote into a webp or a GIF as text (a city, a caption) is not looked at.
 - **Git.** With `local_only = true` nothing is written while git would take the file; the answer has the rule for `.seogo/setup.toml`.
-- **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`). To know it again the registry has
+- **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`).
+  When it is registered but its file is not on this PC (a photo that git does not have, kept on another PC, or deleted by mistake), the same copy goes back to its place (`restored`). A copy that turns out different, as another version of seogo makes it,
+  is not written: the answer is an error that says the file is not here and the original must not be deleted. To know it again the registry has
   the hash of the original (`_from`). A copy that another program made earlier is another file, so its original is not known.
 - A picture from outside the workspace has to lie in one of the `import_roots`.
 
@@ -1003,7 +1006,7 @@ does not play a video and makes no pictures of it.
 {"id": "0001", "kind": "video", "source": "inbox/sea.mp4", "preview": "inbox/sea.jpg", "text": "Ada runs to the water, then she swims", "checked": true}
 ```
 
-`replace_with` takes files of up to 64 MiB; register a bigger one anew. An agent shows a video as its preview and a link: chat programs show no video in `![]()`.
+`replace_with` takes files of up to 64 MiB, and `purge` deletes such; register a bigger one anew, and archive the old one. An agent shows a video as its preview and a link: chat programs show no video in `![]()`.
 
 A script that has to know of new photos is a hook of this PC: [`on_change`](#local-config) gets their number, kind and path under `resources`.
 

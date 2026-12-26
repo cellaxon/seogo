@@ -29,6 +29,8 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - A big file is read before the write when it is registered by its path, so it no longer fails after five seconds while others write.
 - An answer after an error says when its `request_id` could not be made free again; the next try with it was refused without a reason.
 - `node_related` with a relation that goes the other way, or that there is not, said only that there are none. Now `hint` has the call to make, or the names there are.
+- A full disk is said as that. The hint was to look for another name.
+- `purge` of a copy over 64 MiB is refused at once, with what to do instead. It took three times its size in memory and failed.
 - The documented `gh attestation verify` had a `--repo` that current versions of `gh` refuse.
 
 ### Changed
@@ -48,7 +50,7 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 - **Open chats hear of a changed name.** `next` in the answer of `node_rename` is a command that tells the open chats of its rooms to prepare the room again; the yes to the new name counts
   for that too. `seogo summary` names what is left, also on the other PCs. [config.md](docs/config.md#changing-a-name).
 - **"Keep this photo" in one call.** `resource_register` with `source` makes a smaller copy (webp) of a photo, also of one from the chat, gives it a name and a folder, registers it and writes down
-  what it shows. The place where it was taken and the camera are left out, a damaged picture is refused, and the same photo is not kept twice. The original stays where it is. Up to 20 at once
+  what it shows. The place where it was taken and the camera are left out, a damaged picture is refused, and the same photo is not kept twice. When it is registered but its file is not on this PC, it goes back to its place, or the answer says that it is not kept. The original stays where it is. Up to 20 at once
   (`pictures`). It needs a `store` in the kind. [config.md](docs/config.md#keeping-a-photo).
 - **Videos.** A folder of videos is registered as videos (`media="video"`; before, only the pictures in it got in), with their length and size (mp4, m4v, mov, webm; `where` takes `media.seconds`), a description that is
   checked like that of a picture, and `preview`, a small picture that others made of the file. The preview goes along when a name changes and stays out of git with its video. "Keep this video" copies one in one call.

@@ -1754,7 +1754,17 @@ fn delete_resource(ws: &Workspace, id: &str, reason: &str, purge: bool, o: &Opts
             return Err("only copied resources can be purged; linked files belong to their owner".into());
         }
         if shared.is_none() {
-            plan.put(ws, &n.get_str("path"), None)?;
+            let path = n.get_str("path");
+            // (it would be read into the memory for the undo)
+            let len = Some(util::stamp(&ws.root.join(&path)).1).filter(|l| (MOST_REPLACED + 1..u64::MAX).contains(l));
+            if let Some(len) = len {
+                return Err(format!(
+                    "{path} has {}, and purge deletes files of up to {}; nothing was written. Call again without purge, which takes it out of all lists and keeps the file; then a person can delete the file by hand",
+                    util::size_text(len),
+                    util::size_text(MOST_REPLACED)
+                ));
+            }
+            plan.put(ws, &path, None)?;
         }
     }
     // without this one, those that only count as archived would be back

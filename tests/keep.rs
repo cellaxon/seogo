@@ -137,6 +137,65 @@ fn the_same_photo_again() {
     assert_eq!(lines(&fx).len(), 3);
 }
 
+/// It is registered, but this PC does not have the file: git brought only the line, or it
+/// was deleted. The answer never sounds as if the photo were safe when it is not.
+#[test]
+fn one_whose_file_is_not_here() {
+    let fx = photos();
+    put(&fx, "inbox/a.jpg", &jpeg(0));
+    let first = keep(&fx, "0001", "inbox/a.jpg").unwrap();
+    let (id, path) = (first["id"].as_str().unwrap(), first["path"].as_str().unwrap());
+    let (hash, log) = (sha(&fx, path), fx.read(REGISTRY));
+    let file = fx.root().join(path);
+    for alone in [true, false] {
+        // the whole folder is not there on another PC
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let look = keep::keep(&fx.ws, "photo", &[picture("0001", "inbox/a.jpg", &Map::new())], false, &Opts { dry_run: true, ..o(&hr()) }, LONG).unwrap();
+        assert!(look["restored"] == true && !file.exists(), "{look}");
+        let (none, mut all) = (Map::new(), vec!["inbox/a.jpg"]);
+        if !alone {
+            put(&fx, "inbox/new.jpg", &jpeg(1));
+            all.push("inbox/new.jpg");
+        }
+        let all: Vec<Picture> = all.into_iter().map(|f| picture("0001", f, &none)).collect();
+        let v = keep::keep(&fx.ws, "photo", &all, !alone, &o(&hr()), LONG).unwrap();
+        let one = if alone { &v } else { &v["pictures"][0] };
+        assert!(one["ok"] == true && one["restored"] == true && one["id"] == id && one["path"] == path, "{v}");
+        assert_eq!(sha(&fx, path), hash);
+        assert_eq!(lines(&fx).len(), if alone { 1 } else { 2 }, "{v}");
+        assert!(fx.read(REGISTRY).starts_with(&log) && incoming(&fx).is_empty());
+    }
+    assert_eq!(seogo::tools::check(&fx.ws).unwrap()["ok"], true);
+    // another version of seogo made it, so the copy of now is another file
+    std::fs::remove_file(&file).unwrap();
+    fx.write(REGISTRY, &fx.read(REGISTRY).replace(&hash, &"0".repeat(64)));
+    let ws = seogo::store::Workspace::open(fx.root(), None).unwrap();
+    let before = fx.read(REGISTRY);
+    let r = keep::keep(&ws, "photo", &[picture("0001", "inbox/a.jpg", &Map::new())], false, &o(&hr()), LONG);
+    let said = r.map_or_else(|e| e, |v| v.to_string());
+    assert!(said.contains("NOT kept") && said.contains("must not be deleted") && !said.contains("kept already"), "{said}");
+    assert!(!file.exists() && fx.read(REGISTRY) == before && incoming(&fx).is_empty());
+    // taken out, and its file is not here either
+    write::resource_delete(&ws, id, "Ada does not like it", false, &Opts { tool: "resource_delete", ..o(&hr()) }).unwrap();
+    let v = keep::keep(&ws, "photo", &[picture("0001", "inbox/a.jpg", &Map::new())], false, &o(&hr()), LONG).unwrap();
+    assert!(v["note"].as_str().unwrap().contains("must not be deleted"), "{v}");
+}
+
+/// Two people in one picture, where the place says nothing of the owner, in one call.
+#[test]
+fn two_people_in_one_picture() {
+    let fx = fx(", local_only = true, store = \"flat/{file}\"");
+    put(&fx, "inbox/a.jpg", &jpeg(0));
+    put(&fx, "inbox/b.jpg", &jpeg(1));
+    let none = Map::new();
+    let all = [picture("0001", "inbox/a.jpg", &none), picture("0002", "inbox/a.jpg", &none), picture("0001", "inbox/b.jpg", &none)];
+    let v = keep::keep(&fx.ws, "photo", &all, true, &o(&hr()), LONG).unwrap();
+    let p = v["pictures"].as_array().unwrap();
+    assert!(p.iter().all(|p| p["ok"] == true) && p[0]["path"] == p[1]["path"] && p[0]["id"] != p[1]["id"], "{v}");
+    assert_eq!((lines(&fx).len(), files(&fx, "flat").len()), (3, 2));
+    assert_eq!(seogo::tools::check(&fx.ws).unwrap()["ok"], true);
+}
+
 #[test]
 fn photos_from_before_and_lines_of_an_older_seogo() {
     let fx = photos();

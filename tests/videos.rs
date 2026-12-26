@@ -299,6 +299,49 @@ fn keep_this_video() {
     sound(&fx);
 }
 
+/// The video that another PC kept, and one that was deleted here.
+#[test]
+fn a_video_whose_file_is_not_here() {
+    let fx = place();
+    put(&fx, "inbox/sea.mp4", &mp4(9));
+    let args = || json!({"kind": "video", "source": "inbox/sea.mp4", "text": "The sea"});
+    let v = register(&fx, args());
+    let path = v["path"].as_str().unwrap();
+    let log = lines(&fx).len();
+    std::fs::remove_dir_all(fx.root().join(path).parent().unwrap()).unwrap();
+    let again = register(&fx, args());
+    assert!(again["restored"] == true && again["path"] == path && again["id"] == v["id"], "{again}");
+    assert_eq!(std::fs::read(fx.root().join(path)).unwrap(), mp4(9));
+    assert_eq!(lines(&fx).len(), log);
+    let again = register(&fx, args());
+    assert!(again["already"]["id"] == v["id"] && again["restored"].is_null(), "{again}");
+}
+
+/// A big copy cannot be purged: said at once, with the way that is left.
+#[test]
+fn a_big_copy_is_not_purged() {
+    let fx = common::fixture();
+    let v = {
+        let f = std::fs::File::create(fx.root().join("big.bin")).unwrap();
+        f.set_len((64 << 20) + 1).unwrap();
+        fx.write(
+            "seogo.toml",
+            &fx.read("seogo.toml").replacen(
+                "kinds = [\n",
+                "kinds = [\n  { name = \"big\", mode = \"copy\", owner_types = [\"person\"], store = \"big/{_name}/{file}\" },\n",
+                1,
+            ),
+        );
+        register(&fx, json!({"kind": "big", "source": "big.bin", "text": "zeros"}))
+    };
+    let line = lines(&fx).pop().unwrap();
+    let (path, args) = (line["path"].as_str().unwrap(), |purge: bool| hr(&fx, json!({"id": id(&v), "reason": "old", "purge": purge})));
+    let said = no(&fx, "resource_delete", args(true));
+    assert!(said.contains("without purge") && fx.root().join(path).is_file(), "{said}");
+    ok(&fx, "resource_delete", args(false));
+    assert!(fx.root().join(path).is_file());
+}
+
 #[test]
 fn a_kind_that_may_get_into_git_keeps_no_video() {
     let fx = fx(", store = \"videos/{_name}/{file}\"");

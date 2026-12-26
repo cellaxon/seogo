@@ -29,7 +29,11 @@ fn part(marker: u8, data: &[u8]) -> Vec<u8> {
 
 /// `parts`: marker and content of what comes before the picture. `four`: CMYK.
 pub fn jpeg_with(px: &[[u8; 3]], w: usize, h: usize, parts: &[(u8, Vec<u8>)], four: bool) -> Vec<u8> {
-    let step = 3.0;
+    jpeg_steps(px, w, h, parts, four, 3.0)
+}
+
+/// The same. `step`: how coarse; the higher, the smaller the file.
+pub fn jpeg_steps(px: &[[u8; 3]], w: usize, h: usize, parts: &[(u8, Vec<u8>)], four: bool, step: f32) -> Vec<u8> {
     let zigzag: Vec<usize> = {
         let mut v: Vec<usize> = (0..64).collect();
         v.sort_by_key(|i| (i / 8 + i % 8, if (i / 8 + i % 8) % 2 == 0 { i % 8 } else { i / 8 }));

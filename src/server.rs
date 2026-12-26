@@ -805,6 +805,8 @@ pub fn error_json(message: &str) -> String {
         ("conflict", "the target changed since it was read; read it again and retry")
     } else if has(&[crate::txn::HELD]) {
         ("busy", "close the file in the program that has it open (an editor, a backup, a viewer), then send the same request again")
+    } else if has(&["no space left", "not enough space", "os error 112)", "disk full", "database or disk is full"]) {
+        ("unavailable", "the disk of this PC is full and nothing was written: tell the user, free some space, then send the same request again")
     } else if has(&["protected path"]) {
         ("forbidden_path", "this path is never written by seogo tools")
     } else if has(&["timed out"]) {

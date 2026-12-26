@@ -60,8 +60,11 @@ enum Form {
 
 fn form(head: &[u8]) -> Option<Form> {
     match (head.get(4..8), head.get(8..12)) {
-        // sound, or a picture
-        (Some(b"ftyp"), Some(b"M4A " | b"M4B " | b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1" | b"avif" | b"avis")) => None,
+        // sound, or a picture (`crx ` is a raw one of a camera)
+        (
+            Some(b"ftyp"),
+            Some(b"M4A " | b"M4B " | b"crx " | b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"mif1" | b"msf1" | b"avif" | b"avis"),
+        ) => None,
         (Some(b"ftyp"), Some(_)) => Some(Form::Boxes),
         // a mov of before there was `ftyp`
         (Some(b"moov" | b"mdat" | b"wide" | b"free" | b"skip"), _) => Some(Form::Boxes),
@@ -69,6 +72,13 @@ fn form(head: &[u8]) -> Option<Form> {
         _ if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) => Some(Form::Ebml),
         _ => None,
     }
+}
+
+/// Such a mov begins with four letters that a text may have there too: only one that has
+/// its head as well is one.
+fn has_head<R: Read + Seek>(s: &mut Source<R>, head: &[u8]) -> bool {
+    let len = s.len;
+    head.get(4..8) == Some(b"ftyp") || find(s, b"moov", 0, len).is_some()
 }
 
 /// The file, of which only so much is read.
@@ -240,7 +250,7 @@ fn of<R: Read + Seek>(r: R) -> Option<(Form, Media)> {
     let mut s = Source::new(r)?;
     let head = s.at(0, 12)?;
     let sound = head.get(4..8) == Some(b"ftyp") && matches!(head.get(8..12), Some(b"M4A " | b"M4B "));
-    let form = form(&head).or(sound.then_some(Form::Boxes))?;
+    let form = form(&head).or(sound.then_some(Form::Boxes)).filter(|f| *f != Form::Boxes || has_head(&mut s, &head))?;
     let m = match form {
         Form::Boxes => boxes(&mut s),
         Form::Ebml => ebml(&mut s),
@@ -265,7 +275,8 @@ pub(crate) fn video(path: &Path) -> Option<String> {
     let mut head = Vec::new();
     std::fs::File::open(path).ok()?.take(64).read_to_end(&mut head).ok()?;
     let has = path.extension().and_then(|e| e.to_str()).map(str::to_lowercase).unwrap_or_default();
-    let ext = match form(&head)? {
+    let whole = || Source::new(std::fs::File::open(path).ok()?).map(|mut s| has_head(&mut s, &head));
+    let ext = match form(&head).filter(|f| *f != Form::Boxes || whole() == Some(true))? {
         Form::Boxes if ["mp4", "m4v", "mov"].contains(&has.as_str()) => return Some(has),
         Form::Boxes if head.get(4..12) == Some(b"ftypM4V ") => "m4v",
         Form::Boxes if head.get(4..8) != Some(b"ftyp") || head.get(8..12) == Some(b"qt  ") => "mov",
@@ -419,9 +430,17 @@ mod tests {
         assert_eq!(of("a", &is(b"isom")).as_deref(), Some("mp4"));
         assert_eq!(of("a.jpg", &is(b"qt  ")).as_deref(), Some("mov"));
         assert_eq!(of("a.MOV", &is(b"isom")).as_deref(), Some("mov"));
+        assert_eq!(of("old", &[b(b"wide", &[]), b(b"mdat", &[1; 40]), b(b"moov", &mvhd(false, 600, 600))].concat()).as_deref(), Some("mov"));
         assert_eq!(of("b", &webm(&[], true)).as_deref(), Some("webm"));
         assert_eq!(of("b.mp4", b"RIFF\0\0\0\0AVI LIST").as_deref(), Some("avi"));
-        for (name, data) in [("c.mp4", &b"a text with the wrong name"[..]), ("d.mp4", b""), ("e.m4a", &is(b"M4A ")), ("f.heic", &is(b"heic"))] {
+        for (name, data) in [
+            ("c.mp4", &b"a text with the wrong name"[..]),
+            ("d.mp4", b""),
+            ("t.mov", b"The free lunch is over, and so on."),
+            ("r.cr3", &is(b"crx ")),
+            ("e.m4a", &is(b"M4A ")),
+            ("f.heic", &is(b"heic")),
+        ] {
             assert_eq!(of(name, data), None, "{name}");
         }
     }

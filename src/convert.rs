@@ -20,7 +20,8 @@ use std::time::Duration;
 const MOST_SIDE: usize = 16_383;
 
 /// Most pixels that are decoded.
-const MOST_PIXELS: usize = 100_000_000;
+/// (12000x9000, as phones take them: half a minute and 1 GB here.)
+const MOST_PIXELS: usize = 108_000_000;
 
 /// Quality of the webp: hardly to be told from the original, at a fraction of the size.
 /// Its numbers are not those of libwebp: 97 is like 88 there. At 95 fine hair is gone.
@@ -105,6 +106,23 @@ fn webp_chunks(b: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
     })
 }
 
+/// Whether the parts of a PNG or a webp go on to the very end of the file. Where they do
+/// not, one may be there that is not seen.
+fn to_the_end(format: Format, b: &[u8]) -> bool {
+    let webp = format == Format::Webp;
+    let mut at = if webp { 12 } else { PNG.len() };
+    let mut last: &[u8] = b"";
+    while at < b.len() {
+        let Some(head) = b.get(at..at + 8) else { return false };
+        let four = |i: usize| [head[i], head[i + 1], head[i + 2], head[i + 3]];
+        let len = if webp { u32::from_le_bytes(four(4)) } else { u32::from_be_bytes(four(0)) } as usize;
+        last = if webp { &head[..4] } else { &head[4..] };
+        at += if webp { 8 + len + len % 2 } else { 12 + len };
+    }
+    let says = b.get(4..8).map(|l| u32::from_le_bytes([l[0], l[1], l[2], l[3]]) as usize + 8);
+    at == b.len() && if webp { says == Some(b.len()) } else { last == b"IEND" }
+}
+
 /// Whether a file says where it was taken.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -158,7 +176,7 @@ struct Beside {
 fn beside(format: Format, b: &[u8]) -> Beside {
     // each part that may have it: whether it is EXIF, and its content
     let mut parts: Vec<(bool, Vec<u8>)> = Vec::new();
-    let mut unknown = false;
+    let mut unknown = matches!(format, Format::Png | Format::Apng | Format::Webp) && !to_the_end(format, b);
     match format {
         Format::Jpeg => {
             for (marker, data) in jpeg_segments(b).0 {
@@ -251,6 +269,43 @@ fn jpeg_segments(b: &[u8]) -> (Vec<(u8, &[u8])>, bool) {
     }
 }
 
+/// The same JPEG, bit for bit, with nothing in it but the picture, how it is to be turned
+/// and the colour profile. None: it has no end.
+fn bare(b: &[u8], turned: Option<u16>) -> Option<Vec<u8>> {
+    let mut out = b.get(..2)?.to_vec();
+    if let Some(turned @ 2..=8) = turned {
+        out.extend(b"\xFF\xE1\0\x22Exif\0\0MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0");
+        out.extend([turned as u8, 0, 0, 0, 0, 0, 0]);
+    }
+    let mut at = 2;
+    loop {
+        let from = at;
+        while !matches!((b.get(at)?, b.get(at + 1)?), (0xFF, m) if !matches!(m, 0 | 0xFF | 0xD0..=0xD7)) {
+            at += 1;
+        }
+        out.extend_from_slice(&b[from..at]);
+        let marker = b[at + 1];
+        if marker == 0xD9 {
+            out.extend([0xFF, 0xD9]);
+            return Some(out);
+        }
+        let len = usize::from(u16::from_be_bytes([*b.get(at + 2)?, *b.get(at + 3)?]));
+        let whole = b.get(at..at + 2 + len.max(2))?;
+        let stays = match marker {
+            0xE0 => whole[4..].starts_with(b"JFIF\0"),
+            0xE2 => whole[4..].starts_with(b"ICC_PROFILE\0"),
+            // how the colours are meant
+            0xEE => whole[4..].starts_with(b"Adobe"),
+            0xE1..=0xEF | 0xFE => false,
+            _ => true,
+        };
+        if stays {
+            out.extend_from_slice(whole);
+        }
+        at += whole.len();
+    }
+}
+
 /// Decoded pixels, 3 or 4 bytes each.
 struct Pixels {
     data: Vec<u8>,
@@ -310,9 +365,23 @@ impl Pixels {
         }
         sum.iter().enumerate().map(|(i, s)| s / count[i / 4]).collect()
     }
+
+    /// The mean brightness of each line and each column, where there are enough pixels in it.
+    /// (Colours of single lines are not: webp has one for four pixels.)
+    fn lines(&self) -> Vec<f64> {
+        let (mut rows, mut columns) = (vec![0.0; self.height], vec![0.0; self.width]);
+        for (i, p) in self.data.chunks_exact(self.step()).enumerate() {
+            let light = 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+            let light = light * p.get(3).map_or(1.0, |a| f64::from(*a) / 255.0);
+            rows[i / self.width] += light / self.width as f64;
+            columns[i % self.width] += light / self.height as f64;
+        }
+        let long = |side: usize| if side >= 8 { usize::MAX } else { 0 };
+        rows.into_iter().take(long(self.width)).chain(columns.into_iter().take(long(self.height))).collect()
+    }
 }
 
-/// How far the mean colour of a field may be off, of 255.
+/// How far the mean colour of a field, or the brightness of a line, may be off, of 255.
 const OFF: f64 = 24.0;
 
 const BROKEN: &str = "the picture is cut off or damaged, so it is not kept";
@@ -483,9 +552,10 @@ fn back(webp: &[u8]) -> Option<Pixels> {
     Some(Pixels { data, width: width as usize, height: height as usize, alpha: d.has_alpha(), icc: None })
 }
 
-/// Whether it shows what these pixels do.
+/// Whether it shows what these pixels do, up to the last line.
 fn same(webp: &[u8], p: &Pixels) -> bool {
-    back(webp).is_some_and(|b| (b.width, b.height) == (p.width, p.height) && b.coarse().iter().zip(p.coarse()).all(|(a, b)| (a - b).abs() <= OFF))
+    let near = |a: Vec<f64>, b: Vec<f64>| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= OFF);
+    back(webp).is_some_and(|b| (b.width, b.height) == (p.width, p.height) && near(b.coarse(), p.coarse()) && near(b.lines(), p.lines()))
 }
 
 /// What became of a picture.
@@ -498,7 +568,7 @@ pub struct Made {
     pub bytes: u64,
     /// The ending that its name gets.
     pub ext: String,
-    /// It is a webp made from it, else the same file.
+    /// It is a webp made from it, or the same JPEG without its metadata; else the same file.
     pub converted: bool,
     /// The place and the camera are still in it, as far as they were.
     pub kept_metadata: bool,
@@ -513,7 +583,8 @@ fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
         Format::Png => Some(png(b)?),
         _ => None,
     };
-    let mut webp = None;
+    // what is kept in its place, and its ending
+    let mut copy: Option<(Vec<u8>, &str)> = None;
     if let Some(p) = pixels {
         let p = p.upright(beside.exif.turned);
         let mut made = lossy(&p)?;
@@ -524,10 +595,18 @@ fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
         if !same(&made, &p) {
             return Err("the smaller copy does not look like the original, so nothing is kept".into());
         }
-        // a bigger one is only worth it without the place
-        webp = Some(made).filter(|m| m.len() < b.len() || open && beside.place != Place::No);
+        // One that is no smaller is no gain: a JPEG stays the same picture then, but without
+        // the place and the camera. Of a PNG the webp is taken all the same to be rid of a place
+        if made.len() >= b.len() && format == Format::Jpeg {
+            let shows = |j: &Vec<u8>| jpeg(j).is_ok_and(|q| q.is_some_and(|q| q.upright(beside.exif.turned).data == p.data));
+            copy = bare(b, beside.exif.turned).filter(shows).map(|j| (j, "jpg"));
+        }
+        if copy.is_none() && (made.len() < b.len() || beside.place != Place::No) {
+            copy = Some((made, "webp"));
+        }
+        copy = copy.filter(|(c, _)| c != b);
     }
-    if webp.is_none() && open && beside.place != Place::No {
+    if copy.is_none() && open && beside.place != Place::No {
         let what = if beside.place == Place::Yes {
             "the picture says where it was taken"
         } else {
@@ -537,16 +616,16 @@ fn make(b: &[u8], open: bool) -> Result<(Made, Option<Vec<u8>>), String> {
             "{what}, and files of this kind get into git, where others see it. Save it as a JPEG or PNG and give that: its smaller copy has no place in it. Or use a kind with local_only = true"
         ));
     }
-    let kept = webp.as_deref().unwrap_or(b);
+    let kept = copy.as_ref().map_or(b, |(c, _)| c);
     let made = Made {
         from: crate::txn::sha256(b),
         sha256: crate::txn::sha256(kept),
         bytes: kept.len() as u64,
-        ext: if webp.is_some() { "webp" } else { format.ext(b) }.into(),
-        converted: webp.is_some(),
-        kept_metadata: webp.is_none(),
+        ext: copy.as_ref().map_or(format.ext(b), |(_, ext)| ext).into(),
+        converted: copy.is_some(),
+        kept_metadata: copy.is_none(),
     };
-    Ok((made, webp))
+    Ok((made, copy.map(|(c, _)| c)))
 }
 
 /// The command: read `source`, write what is to be kept to the new file `out`, and
@@ -560,8 +639,8 @@ pub fn work(source: &Path, out: &Path, open: bool, most: u64) -> Result<String, 
         return Err(format!("the file is {len} bytes, over [resources] max_bytes = {most}"));
     }
     let b = std::fs::read(source).map_err(|e| e.to_string())?;
-    let (made, webp) = make(&b, open)?;
-    crate::util::write_new_file(out, webp.as_deref().unwrap_or(&b)).map_err(|e| e.to_string())?;
+    let (made, copy) = make(&b, open)?;
+    crate::util::write_new_file(out, copy.as_deref().unwrap_or(&b)).map_err(|e| e.to_string())?;
     serde_json::to_string(&made).map_err(|e| e.to_string())
 }
 
@@ -736,11 +815,44 @@ mod tests {
         // two colours in a pattern: a few bytes as PNG
         let px: Vec<[u8; 3]> = (0..128 * 128).map(|i| if (i / 128 + i % 128) % 2 == 0 { [0; 3] } else { [255; 3] }).collect();
         let png = |place| drawn::png(&px, 128, 128, false, place, None);
-        for (place, open, converted) in [(false, false, false), (false, true, false), (true, false, false), (true, true, true)] {
+        for (place, open, converted) in [(false, false, false), (false, true, false), (true, false, true), (true, true, true)] {
             let (m, w) = make(&png(place), open).unwrap();
             assert_eq!((m.converted, m.kept_metadata), (converted, !converted), "{place} {open}");
             assert!(w.is_none_or(|w| w.len() > png(place).len() && !has(&w, b"EXIF")));
         }
+    }
+
+    /// The webp of a JPEG that is small for what it shows would be bigger: the JPEG stays,
+    /// but not what the camera wrote into it.
+    #[test]
+    fn a_jpeg_that_stays_loses_the_place_too() {
+        let icc = drawn::profile(b"RGB ");
+        let mut kept = 0;
+        for turned in 1..=8 {
+            let b = drawn::jpeg_steps(
+                &drawn::noise(96, 64),
+                96,
+                64,
+                &[drawn::app1(turned, true), drawn::xmp(), drawn::app2(&icc), (0xFE, b"a word".to_vec())],
+                false,
+                60.0,
+            );
+            let b = [&b[..], b"and more behind it"].concat();
+            let j = bare(&b, Some(turned)).unwrap();
+            let (old, new) = (jpeg(&b).unwrap().unwrap(), jpeg(&j).unwrap().unwrap());
+            assert!(old.data == new.data && new.icc.as_deref() == Some(&icc[..]));
+            let beside = beside(Format::Jpeg, &j);
+            assert_eq!((beside.place, beside.exif.turned.unwrap_or(1)), (Place::No, turned));
+            for gone in [&b"GPS"[..], b"CAM", b"http", b"a word", b"behind"] {
+                assert!(!has(&j, gone), "{gone:?}");
+            }
+            let (m, c) = make(&b, true).unwrap();
+            assert!(m.converted && !m.kept_metadata && m.ext == if c.as_ref() == Some(&j) { "jpg" } else { "webp" }, "{m:?}");
+            kept += usize::from(m.ext == "jpg");
+            // and once more it is the same file
+            assert!(m.ext == "webp" || make(&j, true).unwrap().0.sha256 == m.sha256);
+        }
+        assert_eq!(kept, 8, "the webp got smaller");
     }
 
     #[test]
@@ -753,8 +865,19 @@ mod tests {
             w.extend(name);
             w.extend((data.len() as u32).to_le_bytes());
             w.extend(data);
+            w.resize(w.len().next_multiple_of(2), 0);
+            let len = w.len() as u32 - 8;
+            w[4..8].copy_from_slice(&len.to_le_bytes());
             w
         };
+        // one whose parts do not go on to the end may hide it
+        let placed = with(b"EXIF", &drawn::exif(1, true));
+        let uneven = [&own[..], b"JUNK\x03\0\0\0abc", &placed[own.len()..]].concat();
+        let moves = drawn::png(&drawn::colours(8, 8), 8, 8, true, false, None);
+        for broken in [&placed[..placed.len() - 1], &uneven, &[&own[..], b"x"].concat(), &[&moves[..], b"more"].concat()] {
+            assert!(make(broken, true).unwrap_err().contains("where it was taken"));
+            assert!(make(broken, false).is_ok());
+        }
         for (b, says) in [
             (with(b"EXIF", &drawn::exif(1, true)), Some("says where")),
             (with(b"XMP ", b"<exif:GPSLatitude>"), Some("says where")),
@@ -790,6 +913,33 @@ mod tests {
             let (m, _) = make(&p, true).unwrap_or_else(|e| panic!("{w}x{h}: {e}"));
             assert!(m.bytes > 0);
         }
+    }
+
+    #[test]
+    fn one_wrong_line_is_seen() {
+        let p = |w: usize, h: usize| Pixels { data: [200, 220, 240].repeat(w * h), width: w, height: h, alpha: false, icc: None };
+        for line in ["top", "bottom", "left", "right"] {
+            let (w, h) = (320, 200);
+            let mut bad = p(w, h);
+            for i in 0..w * h {
+                let (x, y) = (i % w, i / w);
+                let hit = match line {
+                    "top" => y == 0,
+                    "bottom" => y == h - 1,
+                    "left" => x == 0,
+                    _ => x == w - 1,
+                };
+                if hit {
+                    bad.data[i * 3..i * 3 + 3].fill(0);
+                }
+            }
+            assert!(!same(&lossless(&bad).unwrap(), &p(w, h)), "{line}");
+        }
+        assert!(same(&lossless(&p(33, 7)).unwrap(), &p(33, 7)));
+        // lines of one pixel are fine
+        let data = (0..64 * 64).flat_map(|i| [[250u8, 250, 250], [10, 10, 10]][i / 64 % 2]).collect();
+        let lines = Pixels { data, width: 64, height: 64, alpha: false, icc: None };
+        assert!(same(&lossy(&lines).unwrap(), &lines));
     }
 
     /// `image-webp` alone leaves the last line of an odd side black.
