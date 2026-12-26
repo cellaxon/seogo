@@ -250,6 +250,12 @@ fn from_server(ws: &Workspace, want: &Want) -> Option<Value> {
     (status == 200 && v["v"] == VERSION).then_some(v)
 }
 
+/// That the server is off, with the command that starts it in this folder.
+fn no_server(ws: &Workspace, lang: &str) -> String {
+    let itself = crate::setup::load(&ws.root).ok().flatten().is_some_and(|s| s.server.autostart);
+    say(lang, if itself { "no-server" } else { "no-server-by-hand" }, &[])
+}
+
 /// `seogo panel show`: everything the panel needs but the pictures.
 pub fn show(ws: &Workspace, host: &crate::connect::Host, lang: Option<&str>) -> Result<Value, String> {
     let chosen = install::chosen(&ws.root)?;
@@ -277,7 +283,7 @@ pub fn show(ws: &Workspace, host: &crate::connect::Host, lang: Option<&str>) -> 
         Err(e) => notes.push(e.say(&lang)),
     }
     if !server {
-        notes.push(say(&lang, "no-server", &[]));
+        notes.push(no_server(ws, &lang));
     }
     if let Some(n) = v["left_out"].as_u64().filter(|n| *n > 0) {
         notes.push(say(&lang, "left-out", &[("n", n.to_string())]));

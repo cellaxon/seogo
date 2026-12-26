@@ -223,6 +223,12 @@ fn the_list_has_who_works_now_and_no_text_or_path() {
         assert!(!t.as_str().unwrap().contains("panel."), "{k}");
     }
     assert_eq!(v["notes"].as_array().unwrap().len(), 1, "no server: {v}");
+    // with the command that starts it: this folder does not do that by itself. A click says it too
+    assert!(v["notes"][0].as_str().unwrap().contains("`seogo serve --http`"), "{v}");
+    let sent = fx.call("01", "0003");
+    assert!(sent["state"] == "sent" && sent["server"] == false && sent["text"].as_str().unwrap().contains("`seogo serve --http`"), "{sent}");
+    std::fs::write(fx.ws.root.join(".seogo/setup.toml"), "schema_version = 1\n[server]\nautostart = true\n").unwrap();
+    assert!(fx.show()["notes"][0].as_str().unwrap().contains("`seogo setup --apply`"));
     // a field with names of its own
     let want = Want { group: Some("team".into()), picture: None };
     let v = panel::people(&fx.ws, &want).unwrap();

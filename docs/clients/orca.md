@@ -60,7 +60,7 @@ right; seogo never turns it on for you.
   shown from a small copy in `.seogo/local/faces`, a WebP that large only up to 700 KB.
 - **Groups** in the list of everybody are the first room of each person, or a field: `--panel-group team`. Names for its values come from `[maps.team]`.
 - **Several bots** in one folder: the panel looks at the chats of the first one that was connected, and a room whose chat is with another bot counts as one without a chat.
-- **Without the server** the panel shows what is in the files and says that the server is off.
+- **Without the server** the panel shows what is in the files and says that the server is off and how to start it, also after a click on a face.
 
 The choice and the files are only on this PC, in the [config folder](../config.md): `workspaces/<folder>-<hash>.panel.toml` and `panels/<folder>-<hash>/`. An update of seogo brings
 the new files when the server starts. One that you edited stays as it is; `seogo doctor` names it, and deleting it before `seogo setup --apply` brings the one of seogo back.

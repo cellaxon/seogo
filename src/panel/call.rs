@@ -242,6 +242,11 @@ pub fn call(ws: &Workspace, host: &Host, room: &str, ids: &[String], lang: Optio
     };
     called.again();
     v["sent"] = json!(message);
+    // the panel may have been open since before the server ended
+    if matches!(crate::server::running(ws), crate::server::Running::No) {
+        v["text"] = json!(format!("{} {}", util::value_str(&v["text"]), super::no_server(ws, &lang)));
+        v["server"] = json!(false);
+    }
     Ok(v)
 }
 
