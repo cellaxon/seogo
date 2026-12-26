@@ -1093,3 +1093,61 @@ fn lines_that_could_not_be_read_go_nowhere_and_are_named() {
     assert!(v["left"].to_string().contains("damaged.jsonl") && v["notes"].to_string().contains("delete it"), "{v}");
     assert!(fx.root().join(damaged).exists());
 }
+
+/// A store of another PC, where an entry was deleted for good that is alive here. Its file may
+/// still lie there, with a newer text.
+fn deleted_there_alive_here(store: Store) -> (common::Fx, String, [String; 2]) {
+    let fx = world(store);
+    fx.write(".gitignore", &(std::fs::read_to_string(fx.root().join(".gitignore")).unwrap_or_default() + "\n/mem.db*\n"));
+    let id = add(&fx, OWNER, "The Zanzibar matter.");
+    add(&fx, OWNER, "Something else.");
+    let copy = fx.dir.path().join("copy");
+    let from = format!("markdown:{}", copy.to_string_lossy());
+    cli(&fx, &["export", "--private-only", "--to", &from]);
+    std::fs::create_dir_all(copy.join(".locks")).unwrap();
+    std::fs::write(copy.join(".locks/purged"), format!("{id}\n")).unwrap();
+    let to = match store {
+        Sqlite => format!("sqlite:{}", fx.root().join("mem.db").display()),
+        _ => format!("markdown:{}", fx.root().join("memories").display()),
+    };
+    (fx, id, [from, to])
+}
+
+/// Taking in what that store has neither deletes the one here nor closes it, and says so.
+#[test]
+fn a_list_from_elsewhere_deletes_nothing_that_is_alive_here() {
+    for (store, file_left) in [(Markdown, false), (Markdown, true), (Sqlite, false), (Sqlite, true)] {
+        let (fx, id, [from, to]) = deleted_there_alive_here(store);
+        let file = fx.dir.path().join("copy").join(OWNER).join(format!("{id}.md"));
+        if file_left {
+            let t = std::fs::read_to_string(&file).unwrap();
+            let line = t.lines().find(|l| l.contains("updated")).unwrap();
+            std::fs::write(&file, t.replace(line, &line.replace("202", "209")).replace("matter", "newer matter")).unwrap();
+        } else {
+            std::fs::remove_file(&file).unwrap();
+        }
+        let v = cli(&fx, &["migrate", "--from", &from, "--to", &to, "--merge"]);
+        assert_eq!((&v["target_entries_after"], &v["deleted_elsewhere"]), (&json!(2), &json!([id])), "{store:?} {file_left}: {v}");
+        assert!(v["next"].as_str().is_some_and(|n| n.contains("still here")), "{v}");
+        let now = ok(&fx, "memory_list", json!({"id": OWNER})).to_string();
+        assert!(now.contains("The Zanzibar matter."), "{store:?} {file_left}: {now}");
+        ok(&fx, "memory_update", hr(&fx, json!({"id": id, "text": "The Zanzibar matter, again."})));
+        // with --force the target gets what the source has, and with it the word of the deletion
+        let v = cli(&fx, &["migrate", "--from", &from, "--to", &to, "--force"]);
+        assert_eq!((&v["target_entries_after"], &v["deleted_elsewhere"]), (&json!(1), &Value::Null), "{v}");
+        std::fs::remove_file(fx.dir.path().join("copy/.locks/purged")).unwrap();
+        let v = cli(&fx, &["migrate", "--from", &from, "--to", &to, "--merge"]);
+        assert_eq!(v["target_entries_after"], 1, "it is back: {v}");
+    }
+}
+
+/// Ended before the target was written: what is alive here is not closed.
+#[test]
+fn a_migration_that_was_ended_closes_nothing_that_is_alive_here() {
+    for (store, how) in [(Markdown, "--merge"), (Markdown, "--force"), (Sqlite, "--merge"), (Sqlite, "--force")] {
+        let (fx, id, [from, to]) = deleted_there_alive_here(store);
+        let o = command(&fx).args(["migrate", "--from", &from, "--to", &to, how]).env("SEOGO_TEST_DIE", "migrate_read@0").output().unwrap();
+        assert!(!o.status.success(), "{store:?} {how}: it was not ended");
+        ok(&fx, "memory_update", hr(&fx, json!({"id": id, "text": "The Zanzibar matter, again."})));
+    }
+}

@@ -495,6 +495,9 @@ pub(crate) fn refuse_unkept(cfg: &Config, n: &crate::graph::Node) -> Result<(), 
 /// runs, an import) must not bring it back. It has no text.
 const GONE: &str = "purged";
 
+/// What a person has to know of entries that only another store has in its list.
+pub(crate) const STILL_HERE: &str = "these were deleted for good on another PC and are still here; memory_forget with purge deletes them here too";
+
 /// [`gone`] of the store at `store`.
 pub(crate) fn gone_in(kind: &str, store: &Path) -> Result<HashSet<String>, String> {
     gone(&if kind == "sqlite" { crate::memory::sqlite_mem::state_dir(store) } else { store.join(".locks") })
@@ -883,7 +886,7 @@ pub(crate) fn mirror(ws: &Workspace, dir: &Path, dry_run: bool) -> Result<Option
     if !elsewhere.is_empty() {
         elsewhere.sort();
         v["deleted_elsewhere"] = json!(elsewhere);
-        v["next"] = json!("these were deleted for good on another PC and are still here; memory_forget with purge deletes them here too");
+        v["next"] = json!(STILL_HERE);
     }
     if !problems.is_empty() {
         v["problems"] = json!(problems);

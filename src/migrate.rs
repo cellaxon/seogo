@@ -334,6 +334,18 @@ fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option
     if !bad.is_empty() {
         return Err(format!("target {to} has entries that could not be read ({}); nothing changed", bad.join("; ")));
     }
+    // an entry that was deleted for good on this PC does not come back with a copy
+    let fence = match workspace_of(&tp).or_else(|| workspace_of(&sp)).filter(|r| r.join("seogo.toml").is_file()) {
+        Some(root) => crate::private::Fence::at(&root, &crate::config::Config::load_for(&root, &root.join("seogo.toml"))?, &tk, &tp),
+        None => None,
+    };
+    // (nor with one that comes to the new store later)
+    let there = if fence.is_some() { crate::private::gone_in(&fk, &fp)? } else { Default::default() };
+    let taken = items.len();
+    items.retain(|m| !there.contains(&m.id));
+    // one that is alive in the target was not deleted there: with --merge it stays, and a person
+    // decides. With --force it goes, but it is not in the list before it has gone
+    let (alive, there): (std::collections::HashSet<_>, _) = there.into_iter().partition(|id| current.iter().any(|m| m.id == *id));
     let mut conflicts = Vec::new();
     let mut result: Vec<MemoryItem> = if current.is_empty() || force {
         items.clone()
@@ -360,19 +372,12 @@ fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option
     } else {
         return Ok(json!({"ok": false, "error": format!("target {to} is not empty ({} entries); use --merge or --force", current.len())}));
     };
-    // an entry that was deleted for good on this PC does not come back with a copy
-    let fence = match workspace_of(&tp).or_else(|| workspace_of(&sp)).filter(|r| r.join("seogo.toml").is_file()) {
-        Some(root) => crate::private::Fence::at(&root, &crate::config::Config::load_for(&root, &root.join("seogo.toml"))?, &tk, &tp),
-        None => None,
-    };
-    // (nor with one that comes to the new store later)
-    let there = if fence.is_some() { crate::private::gone_in(&fk, &fp)? } else { Default::default() };
     let (gone, before) = (fence.as_ref().map(|f| f.gone()).transpose()?.unwrap_or_default(), result.len());
-    result.retain(|m| !gone.contains(&m.id) && !there.contains(&m.id));
-    let purged = before - result.len();
+    result.retain(|m| !gone.contains(&m.id));
+    let purged = taken - items.len() + before - result.len();
     let mut report = json!({
         "ok": true, "dry_run": dry_run, "from": from, "to": to,
-        "source_entries": items.len(), "target_entries_before": current.len(), "target_entries_after": result.len(),
+        "source_entries": taken, "target_entries_before": current.len(), "target_entries_after": result.len(),
         "conflicts": conflicts,
     });
     if left_out > 0 {
@@ -380,6 +385,10 @@ fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option
     }
     if purged > 0 {
         report["purged_before"] = json!(purged);
+    }
+    if !force && !alive.is_empty() {
+        report["deleted_elsewhere"] = json!(alive.iter().collect::<std::collections::BTreeSet<_>>());
+        report["next"] = json!(crate::private::STILL_HERE);
     }
     if dry_run {
         return Ok(report);
@@ -416,6 +425,9 @@ fn copy(from: &str, to: &str, how: How, protected: &[String], owner_type: Option
             Ok(()) => format!("{e}; the target was put back to its {} earlier entries", current.len()),
             Err(r) => format!("{e}; putting the target back also failed ({r})"),
         });
+    }
+    if let Some(fence) = fence.as_ref().filter(|_| force) {
+        fence.take_gone(&alive).map_err(|e| format!("the entries are in {to}, but not which ones were deleted for good: {e}; run it again"))?;
     }
     let mut r = report;
     r["verified"] = json!(true);

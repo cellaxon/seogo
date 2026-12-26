@@ -150,6 +150,7 @@ The formats of the workspace files stay as they are, and no setting has to chang
 - The code of an error goes by how its text begins: a wrong argument was `permission_denied`, and a conflict, a failed check or a search without a result had the code of a word in a file name, a title or a value.
 - A list of private memories deleted for good that was damaged, or open in another program for a moment, counted as empty: `seogo mirror`, an import or the next deletion could forget or bring back what was deleted.
 - `seogo migrate` to another store takes along which private memories were deleted for good; an old copy could bring them back there.
+  With `--merge` one that is alive in the target stays there and is named in `deleted_elsewhere`.
 - After a server with SQLite memory was ended, a line of its pending file that could not be read took the ones behind it along. All others are written now; that line is kept in `.locks/<db>.damaged.jsonl`, and `seogo doctor` says so.
 - A write right after a change of `seogo.toml` read the files with the settings from before it.
 - `seogo setup --connect` without a running server left a bot whose tools were refused. Now it says to start the server first, and opens no chat before the tools are there.
