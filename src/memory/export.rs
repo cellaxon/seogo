@@ -236,7 +236,7 @@ impl Exported {
         if let Some(d) = self.state_path.parent() {
             super::lock_dir(d)?;
         }
-        crate::txn::lock_file(&self.state_path.with_extension("lock"), wait)
+        Ok(crate::txn::lock_file(&self.state_path.with_extension("lock"), wait)?)
     }
 
     /// Take changed files into the store. A failure is kept for `check` and

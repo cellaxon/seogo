@@ -10,6 +10,7 @@
 //! takes the same way ([`prepare`]).
 
 use crate::copy::{Copy, Rebased};
+use crate::fail::{Fail, Kind};
 use crate::git::{self, git, git_input};
 use crate::store::Workspace;
 use crate::swap::{self, No, Ready, Tracking};
@@ -42,8 +43,8 @@ const OTHER: &str = "another sync of this folder runs now";
 pub(crate) fn turn(root: &Path, wait: bool) -> Result<txn::Locked, String> {
     let file = txn::local_folder(root, &[], true)?.join("receive.lock");
     match txn::lock_file(&file, Duration::ZERO) {
-        Err(e) if e.contains("timed out") => {}
-        r => return r,
+        Err(e) if e.is(Kind::Locked) => {}
+        r => return Ok(r?),
     }
     if !wait {
         return Err(OTHER.into());
@@ -52,7 +53,7 @@ pub(crate) fn turn(root: &Path, wait: bool) -> Result<txn::Locked, String> {
     // (tests of a debug build may set less)
     let limit = if txn::command_wait() < txn::LOCK_TIMEOUT { txn::command_wait() } else { LIMIT + 2 * txn::LOCK_TIMEOUT };
     txn::lock_file(&file, limit)
-        .map_err(|e| if e.contains("timed out") { format!("another sync of this folder still runs; nothing was done ({e})") } else { e })
+        .map_err(|e| if e.is(Kind::Locked) { format!("another sync of this folder still runs; nothing was done ({e})") } else { e.text })
 }
 
 // ------------------------------------------------------------ the new commit
@@ -327,6 +328,12 @@ struct Refused {
     why: String,
     /// It would end the same way until one side has another commit.
     lasts: Option<(String, String)>,
+}
+
+impl From<Fail> for Refused {
+    fn from(e: Fail) -> Refused {
+        Refused::from(e.text)
+    }
 }
 
 impl From<String> for Refused {

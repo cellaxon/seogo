@@ -14,6 +14,7 @@
 //! after that `begin` fails, so a request answered with `not_accepted` is never
 //! written later.
 
+use crate::fail::{Fail, Kind};
 use crate::store::{Snapshot, Workspace};
 use crate::{saver, txn, writer};
 use std::cell::RefCell;
@@ -203,8 +204,13 @@ pub(crate) fn look_until(part: f64) -> Option<Instant> {
 /// (the command line, the queue of waiting memory entries, which is tried
 /// again) it waits as long as other commands do.
 pub(crate) fn lock_file(path: &Path) -> Result<txn::Locked, String> {
-    let Some(g) = gate() else { return txn::lock_file(path, txn::LOCK_TIMEOUT) };
-    txn::lock_file(path, g.until().saturating_duration_since(Instant::now())).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })
+    let Some(g) = gate() else { return Ok(txn::lock_file(path, txn::LOCK_TIMEOUT)?) };
+    txn::lock_file(path, g.until().saturating_duration_since(Instant::now())).map_err(refused)
+}
+
+/// Of a request that waited for a lock in vain nothing is written.
+fn refused(e: Fail) -> String {
+    if e.is(Kind::Locked) { not_accepted(&e.text) } else { e.text }
 }
 
 /// Become the writer of the workspace for a plan, once no other program has its
@@ -229,7 +235,7 @@ pub(crate) fn writer(ws: &Workspace, alone: bool) -> Result<writer::Held, String
     let held = match left() {
         None => txn::write_lock(&ws.root)?,
         Some(left) => {
-            let held = writer::hold(&ws.root, left).map_err(|e| if e.contains("timed out") { not_accepted(&e) } else { e })?;
+            let held = writer::hold(&ws.root, left).map_err(refused)?;
             crate::accept_place::nobody_left(&ws.root).map_err(|e| not_accepted(&e))?;
             held
         }

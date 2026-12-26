@@ -156,7 +156,7 @@ pub fn memory_add(ws: &Workspace, a: &Add) -> Result<(i32, Value), String> {
     let date = a.date.clone().unwrap_or_else(|| ticket.date.clone());
     let until = Instant::now() + Duration::from_secs(a.lock_wait);
     let wait = Duration::from_secs(a.lock_wait);
-    let written = seogo::accept::settled(ws, wait).and_then(|_| writer::hold(&ws.root, wait)).and_then(|_writer| {
+    let written = seogo::accept::settled(ws, wait).and_then(|_| Ok(writer::hold(&ws.root, wait)?)).and_then(|_writer| {
         tools::memory_lock_free(ws, owner, until.saturating_duration_since(Instant::now()))?;
         add(ws, a, Some(&date), Some(&caller))
     });

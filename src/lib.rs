@@ -18,6 +18,7 @@ pub mod connect;
 pub mod convert;
 mod copy;
 pub mod everyone;
+pub mod fail;
 pub mod files;
 pub mod filter;
 mod git;

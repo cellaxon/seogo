@@ -515,7 +515,7 @@ pub(crate) fn flush_here(ws: &Workspace, stop: bool, part_of: Option<Option<Furt
         // with the lock no try is on its way
         match writer::hold(&ws.root, txn::command_wait()) {
             Ok(_held) => ws.set_starts_later(None),
-            Err(e) => return json!({"ok": false, "saved": 0, "error": e}),
+            Err(e) => return json!({"ok": false, "saved": 0, "error": e.text}),
         }
     }
     let Some(s) = ws.saver() else {
@@ -878,7 +878,7 @@ impl Saver {
                     drop(held);
                     return then(&ws);
                 }
-                match held.and_then(|_held| Saver::start(&ws, settings.clone(), accepting)) {
+                match held.map_err(String::from).and_then(|_held| Saver::start(&ws, settings.clone(), accepting)) {
                     Ok(s) => {
                         ws.set_starts_later(None);
                         eprintln!("seogo: the log of answered writes is this server's now: {}", util::display_path(&s.mark.log));
@@ -1399,7 +1399,7 @@ impl Saver {
     /// left half done. `save`: to put writes into the files, not only to look.
     fn enter(&self, ws: &Workspace, save: bool) -> Result<(writer::Held, Arc<crate::config::Config>), Failed> {
         let cfg = ws.config().map_err(Failed::All)?;
-        let held = writer::hold(&ws.root, LOCK_WAIT).map_err(Failed::All)?;
+        let held = writer::hold(&ws.root, LOCK_WAIT).map_err(|e| Failed::All(e.text))?;
         // a git that was ended while it changed the files leaves only this: what is
         // saved now would be gone when a person takes that back. Most are there
         // for a moment

@@ -1381,7 +1381,7 @@ fn a_write_during_a_sync_is_told_to_come_back() {
     let (fx, _b, _t) = two_pcs();
     assert_eq!(nightly(fx.root()).0, 0);
     let _sync = seogo::txn::lock_file(&fx.root().join(".seogo/local/write.lock"), std::time::Duration::ZERO).unwrap();
-    let e = seogo::writer::hold(fx.root(), std::time::Duration::from_millis(50)).err().unwrap();
+    let e = seogo::writer::hold(fx.root(), std::time::Duration::from_millis(50)).err().unwrap().text;
     assert!(e.contains("held by seogo sync (pid ") && e.ends_with("A sync is running; try again in a moment"), "{e}");
 }
 

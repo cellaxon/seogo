@@ -14,6 +14,7 @@
 
 use crate::agents::{self, Doc, Section};
 use crate::config::Config;
+use crate::fail::Kind;
 use crate::store::Workspace;
 use crate::{persona, util};
 use serde::{Deserialize, Serialize};
@@ -1612,10 +1613,10 @@ impl Chatting {
     pub(crate) fn begin(root: &Path) -> Result<Chatting, String> {
         let dir = crate::txn::local_folder(root, &[], true)?;
         let lock = crate::txn::lock_file(&dir.join("chats.lock"), Duration::ZERO).map_err(|e| {
-            if e.contains("timed out") {
+            if e.is(Kind::Locked) {
                 "another seogo is opening chats of this folder now; when it is done, run the same command again: it leaves out what is open".into()
             } else {
-                e
+                e.text
             }
         })?;
         Ok(Chatting { _lock: lock, noted: dir.join("chats-opened.json") })

@@ -1317,7 +1317,8 @@ pub fn memory_lock_free(ws: &Workspace, owner: &str, wait: std::time::Duration) 
     }
     let d = svc.backend.location().join(".locks");
     crate::memory::lock_dir(&d)?;
-    crate::txn::lock_file(&d.join(format!("{owner}.lock")), wait).map(drop)
+    crate::txn::lock_file(&d.join(format!("{owner}.lock")), wait)?;
+    Ok(())
 }
 
 pub fn memory_update(ws: &Workspace, id: &str, text: &str, dry_run: bool, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {

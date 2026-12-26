@@ -135,12 +135,12 @@ pub fn apply(ws: &Workspace) -> Value {
     if files.is_empty() {
         return json!({"applied": [], "duplicates": [], "failed": [], "left": 0});
     }
-    let lock = txn::local_folder(&ws.root, &[], true).and_then(|d| txn::lock_file(&d.join("pending.lock"), std::time::Duration::from_secs(1)));
+    let lock = txn::local_folder(&ws.root, &[], true).and_then(|d| Ok(txn::lock_file(&d.join("pending.lock"), std::time::Duration::from_secs(1))?));
     let Ok(_lock) = lock else {
         return json!({"busy": true, "applied": [], "duplicates": [], "failed": [], "left": files.len(), "note": "another seogo is applying the pending entries"});
     };
     // an entry that only finds the workspace taken keeps its count of attempts
-    if let Err(e) = crate::accept::settled(ws, crate::accept::LIMIT).and_then(|_| crate::writer::hold(&ws.root, crate::accept::LIMIT).map(drop)) {
+    if let Err(e) = crate::accept::settled(ws, crate::accept::LIMIT).and_then(|_| Ok(crate::writer::hold(&ws.root, crate::accept::LIMIT)?)) {
         return json!({"busy": true, "applied": [], "duplicates": [], "failed": [], "left": files.len(), "note": e});
     }
     let (mut applied, mut duplicates, mut failed) = (Vec::new(), Vec::new(), Vec::new());

@@ -1099,7 +1099,7 @@ impl Job<'_> {
             }
         }
         log.say(format!("{title}: stopping"));
-        writer::hold(&s.root(), write_wait()).map(Some)
+        Ok(Some(writer::hold(&s.root(), write_wait())?))
     }
 
     /// Until the server that was started at `since` or later answers as it should.
