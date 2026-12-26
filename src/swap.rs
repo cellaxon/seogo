@@ -111,8 +111,9 @@ pub(crate) fn changes(top: &Path, from: &str, to: &str) -> Result<Vec<Change>, S
 /// Why this cannot be done file by file, if so. Asked before anything is changed.
 pub(crate) fn unfit(root: &Path, top: &Path, changes: &[Change], to: &str) -> Result<Option<String>, String> {
     // what seogo keeps for itself on each PC, and believes
-    let own = format!("{}.seogo/local", git(root, &["rev-parse", "--show-prefix"])?);
-    if let Some(c) = changes.iter().find(|c| c.new.is_some() && private::below(&own, &c.path)) {
+    // (on Linux too: another PC of theirs may take capitals for the same)
+    let own = format!("{}.seogo/local", git(root, &["rev-parse", "--show-prefix"])?).to_lowercase();
+    if let Some(c) = changes.iter().find(|c| c.new.is_some() && private::below(&own, &c.path.to_lowercase())) {
         return Ok(Some(format!("{} is in the folder that seogo keeps for this PC alone", c.path)));
     }
     for c in changes {

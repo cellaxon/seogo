@@ -271,6 +271,7 @@ receive_theirs = "Look at the difference, and commit your own version or take th
 # A sentence counts that matches a line of `asks` and none of `not`, when quoted text and `here` are left out.
 # Several lines are one expression with "or" between them. {people} and the like stand for the text of that name, and
 # {who} for `who` with the `people`, the `others` or the number of the people as its {names}.
+# `quoted`: how a sentence goes on after a question that it only quotes, when the quotation marks are missing.
 # `alone`: when a sentence only calls everyone, the one beside it counts if it has an `opinion`.
 # `no_subject`: words that are no subject. When you add a line, add sentences that must not match to
 # tests/fixtures/speaker/everyone.txt too.
@@ -316,5 +317,6 @@ not = '''
 \bdid\s+(?:everyone|everybody)\b
 \b(?:i|you|we|they|he|she)\s+(?:already\s+)?know\s+(?:what|how)\b
 '''
+quoted = '(?-i)^\s*(?:in|into|to|as|is|sounds)\s'
 alone = '(?i)^(?:(?:hey|hi|hello|good morning)[, ]+)?(?:everyone|everybody|all of you|you all|all|guys|folks)[.,!?\s]*$'
 no_subject = '^(everyone|everybody|each|both|three|four|five|others?|else|rest|room|what|does|would|which|think|thinks|thoughts?|opinions?|views?|takes?|feel|feels|agree|prefer|like|hear|know|wonder|curious|tell|feedback|line|sentence|word|weigh|about|please|your|want|with|have|there|same|should|could|when|where|some|more|most|very|just|than|then|they|them|that|this|from|guys|folks|hello|morning|recommend|suggest)$'

@@ -49,6 +49,7 @@ struct Words {
     numbers: Vec<Regex>,
     opinion: Regex,
     not: Regex,
+    quoted: Regex,
     alone: Regex,
     no_subject: Regex,
 }
@@ -78,6 +79,7 @@ impl Words {
             numbers: ["two", "three", "four", "five"].into_iter().map(of_some).collect::<Result<_, _>>()?,
             opinion: make("opinion", opinion)?,
             not: make("not", get("not")?)?,
+            quoted: make("quoted", get("quoted")?)?,
             alone: make("alone", get("alone")?)?,
             no_subject: make("no_subject", get("no_subject")?)?,
         })
@@ -114,7 +116,14 @@ fn unquoted(line: &str) -> String {
 fn sentences(message: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in speaker::own_text(message).lines() {
-        out.extend(unquoted(line).split_inclusive(['.', '?', '!', '\u{2026}', '\u{3002}', '\u{FF1F}', '\u{FF01}']).map(|s| s.trim().to_string()));
+        let from = out.len();
+        for s in unquoted(line).split_inclusive(['.', '?', '!', '\u{2026}', '\u{3002}', '\u{FF1F}', '\u{FF01}']) {
+            // a client may pass the message on without its quotation marks: What does everyone think? in Korean
+            if out.len() > from && WORDS.iter().any(|w| w.quoted.is_match(s)) {
+                out.pop();
+            }
+            out.push(s.trim().to_string());
+        }
     }
     out.retain(|s| !s.is_empty());
     out

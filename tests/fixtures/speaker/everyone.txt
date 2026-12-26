@@ -211,3 +211,11 @@ others | How does everyone else see it?
  | Tell everyone else how to feel better.
  | The others are fine, but change this one.
  | ```\n다들 어떻게 생각해?\n```\n이 글 고쳐 줘.
+# a quoted question whose marks are gone
+ | 다들 어떻게 생각해?를 영어로 번역해 줘.
+ | 다들 어떻게 생각해? 를 영어로 번역해 줘.
+ | 모두 의견 줘!라는 제목이 어색해?
+ | 다들 어떻게 생각해?는 높임말로 어떻게 써?
+ | How do you say What does everyone think? in Korean?
+all | 다들 어떻게 생각해? 이 화면 말이야.
+all | What does everyone think? Is it too long?
