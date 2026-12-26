@@ -37,8 +37,10 @@ const MAX_FILES: usize = 2000;
 const DAYS: i64 = 90;
 const DONE: &str = "moves-done.json";
 const ASIDE: &str = "moved-aside";
-/// Here while the registry may still have old paths ([`follow`]).
+/// Here while the registry may still have old paths ([`follow`]); with [`LEFT`] in it when it
+/// was looked at and a person has to do something first.
 const FOLLOW: &str = "moves-registry";
+const LEFT: &str = "left";
 /// What folders of each node were called in the changes that this PC made or followed:
 /// `<type>:<id>` -> names. The ledger may have lost one, when two PCs gave different names and
 /// a person took out a line. A record that was refused gets none in here.
@@ -593,10 +595,14 @@ pub struct Settled {
     pub(crate) new: Vec<String>,
 }
 
+/// The first few of them.
+fn some(v: &[String]) -> String {
+    v.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if v.len() > 3 { ", ..." } else { "" }
+}
+
 impl Settled {
     /// For a person; None when there is nothing to say.
     pub fn note(&self) -> Option<String> {
-        let some = |v: &[String]| v.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if v.len() > 3 { ", ..." } else { "" };
         let mut out = Vec::new();
         if self.moved > 0 {
             let places: Vec<String> = self.places.iter().map(|(a, b)| format!("{a} -> {b}")).collect();
@@ -809,18 +815,19 @@ pub fn settle_now(root: &Path, cfg: &Config, wait: std::time::Duration) -> Resul
 
 /// After [`settle`]: a registry that git does not have is this PC's own, so nobody else put the
 /// new paths into it. A file that is gone from its old place and is in the new one gets a line. The
-/// caller has the writer lock. Doing it again does no harm. Returns how many files.
-pub(crate) fn follow(ws: &crate::store::Workspace) -> Result<usize, String> {
+/// caller has the writer lock. Doing it again does no harm. Returns what a person should know:
+/// the lines that did not follow, as nothing says that the file in the new place is theirs.
+fn follow(ws: &crate::store::Workspace) -> Result<Option<String>, String> {
     let root = &*ws.root;
     let noted = txn::local_dir(root).join(FOLLOW);
     if !noted.exists() {
-        return Ok(0);
+        return Ok(None);
     }
-    let end = |n: usize| std::fs::remove_file(&noted).map(|()| n).map_err(|e| format!("{}: {e}", util::display_path(&noted)));
+    let end = || std::fs::remove_file(&noted).map(|()| None).map_err(|e| format!("{}: {e}", util::display_path(&noted)));
     let cfg = ws.config()?;
-    let Some(rc) = &cfg.resources else { return end(0) };
+    let Some(rc) = &cfg.resources else { return end() };
     if !root.join(&rc.registry).is_file() || !tracked(root, &rc.registry)?.is_empty() {
-        return end(0);
+        return end();
     }
     let protected = write::protected_paths(ws, &cfg);
     txn::recover_locked(root, &cfg.write.audit_log, &protected)?;
@@ -831,22 +838,55 @@ pub(crate) fn follow(ws: &crate::store::Workspace) -> Result<usize, String> {
     let nodes: Vec<_> = s.graph.of_type(&rc.node_type).map(|(_, n)| n).filter(|n| n.get_str("status") != "purged").collect();
     let known: HashSet<String> = nodes.iter().flat_map(|n| crate::parts::paths_of(n)).collect();
     let there = |p: &str| txn::safe_path(root, p).is_ok_and(|p| p.is_file());
-    let went = |path: &str| {
-        let ways = lines.iter().flat_map(|l| l.old().into_iter().chain([l.now.clone()]).map(move |place| (l, place)));
-        let news = ways.filter_map(|(l, place)| {
-            let rel = path.strip_prefix(&place)?.strip_prefix('/')?;
-            let rel = l.changes(&all, &now.others, &place).iter().fold(rel.to_string(), |rel, c| c.go(&rel));
-            (!now.refuses(l.node, &place, &l.now)).then(|| format!("{}/{rel}", l.now))
-        });
-        news.into_iter().find(|new| new != path && !known.contains(new) && there(new)).filter(|_| !there(path))
+    let news = |path: &str| -> Vec<String> {
+        let mut out = Vec::new();
+        for l in &lines {
+            for place in l.old().into_iter().chain([l.now.clone()]) {
+                let Some(rel) = path.strip_prefix(&place).and_then(|p| p.strip_prefix('/')) else { continue };
+                if now.refuses(l.node, &place, &l.now) {
+                    continue;
+                }
+                let mut go = |changes: &[Names]| out.push(format!("{}/{}", l.now, changes.iter().fold(rel.to_string(), |rel, c| c.go(&rel))));
+                if place != l.now {
+                    go(&l.changes(&all, &now.others, &place));
+                    continue;
+                }
+                // the folder kept its name; the line may have the name from before any of the changes
+                let here = l.steps.iter().filter(|(_, s)| s.from == s.to && s.to == l.now);
+                let changes: Vec<Names> = here.map(|(i, s)| Names::of(&all[*i], s, &now.others, true)).collect();
+                (0..changes.len()).for_each(|first| go(&changes[first..]));
+            }
+        }
+        out.retain(|new| new != path && there(new));
+        out
     };
-    let mut events = Vec::new();
+    // What the line knows of its file decides, and not what lies in the new place: that may be
+    // somebody else's, for whom the file was put aside. A folder [`ASIDE`] may be from another
+    // time, so it is only asked where the line has no hash
+    let aside: Vec<PathBuf> = std::fs::read_dir(txn::local_dir(root).join(ASIDE)).into_iter().flatten().flatten().map(|d| d.path()).collect();
+    let is_it = |hashes: &[String], path: &str, new: &str| match hashes {
+        [] => !aside.iter().any(|d| d.join(path).exists()),
+        some => txn::safe_path(root, new).and_then(|p| txn::sha256_file(&p, u64::MAX)).is_ok_and(|(h, _)| some.contains(&h)),
+    };
+    let (mut events, mut left) = (Vec::new(), Vec::new());
     for n in nodes {
+        let mut to: HashMap<String, String> = HashMap::new();
+        for (k, e) in crate::parts::entries_of(n).into_iter().enumerate().filter(|(_, e)| !there(&e.path)) {
+            // (a photo that was changed and looked at since)
+            let looked = crate::pictures::checked(n).filter(|_| k == 0).and_then(|c| c.get("sha256")).map(util::value_str);
+            let hashes: Vec<String> = [e.sha256].into_iter().chain(looked).filter(|h| !h.is_empty()).collect();
+            let news = news(&e.path);
+            match news.iter().find(|new| !known.contains(*new) && is_it(&hashes, &e.path, new)) {
+                Some(new) => drop(to.insert(e.path, new.clone())),
+                None if !news.is_empty() && n.get_str("status") != "archived" => left.push(format!("{} ({})", n.id, e.path)),
+                None => {}
+            }
+        }
         let mut line = Map::new();
-        if let Some(to) = went(&n.get_str("path")) {
+        if let Some(to) = to.get(&n.get_str("path")) {
             line.insert("path".into(), json!(to));
         }
-        if let Some(parts) = crate::parts::moved(n, went) {
+        if let Some(parts) = crate::parts::moved(n, |path| to.get(path).cloned()) {
             line.insert(crate::parts::PARTS.into(), parts);
         }
         if !line.is_empty() {
@@ -871,7 +911,26 @@ pub(crate) fn follow(ws: &crate::store::Workspace) -> Result<usize, String> {
         plan.apply_locked(&ctx, || Ok(()))?;
         ws.invalidate();
     }
-    end(events.len())
+    if left.is_empty() {
+        return end();
+    }
+    util::replace_file(&noted, LEFT.as_bytes())?;
+    Ok(Some(format!(
+        "the registry still has the old path of {} file(s), as the file in the new place is another one, was changed since, or has a line of its own: {}. Look at both with the user. When the right file is in the new place, the next sync writes its path; the one that was there before may be in .seogo/local/{ASIDE}",
+        left.len(),
+        some(&left)
+    )))
+}
+
+/// What a person should know after [`settle`], with the registry done ([`follow`]). The caller has
+/// the writer lock. An error of the one does not take the words of the other away.
+pub(crate) fn followed(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
+    both(said(ws, s), follow(ws).unwrap_or_else(Some))
+}
+
+fn both(a: Option<String>, b: Option<String>) -> Option<String> {
+    let all: Vec<String> = a.into_iter().chain(b).collect();
+    (!all.is_empty()).then(|| all.join("; "))
 }
 
 /// The files under `dir` that git has: they are git's to move.
@@ -989,7 +1048,7 @@ pub(crate) fn settle_mirror(root: &Path, cfg: &Config, mirror: &Path) -> usize {
 
 /// What a person should know after [`settle`]: also of the memories that did not come
 /// with git.
-pub(crate) fn said(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
+fn said(ws: &crate::store::Workspace, s: &Settled) -> Option<String> {
     let memories = crate::rename::memories_left(ws, &s.new).unwrap_or(0);
     let who: Vec<&str> = s.new.iter().filter_map(|n| Some(n.split_once(':')?.1)).collect();
     let more = (memories > 0).then(|| {
@@ -1022,11 +1081,15 @@ pub fn tidy(ws: &crate::store::Workspace, wait: std::time::Duration) -> Option<S
         if s.moved > 0 {
             ws.recheck();
         }
-        if txn::local_dir(&ws.root).join(FOLLOW).exists() && !crate::swap::pending(&ws.root) {
-            let _writer = crate::writer::hold(&ws.root, wait)?;
-            follow(ws)?;
+        // (what waits for a person is looked at again by a sync, not by every command)
+        let noted = std::fs::read(txn::local_dir(&ws.root).join(FOLLOW)).is_ok_and(|t| t != LEFT.as_bytes() || !wait.is_zero());
+        if !noted || crate::swap::pending(&ws.root) {
+            return Ok(said(ws, &s));
         }
-        Ok(said(ws, &s))
+        Ok(match crate::writer::hold(&ws.root, wait) {
+            Ok(_writer) => followed(ws, &s),
+            Err(e) => both(said(ws, &s), Some(e.to_string())),
+        })
     };
     after().unwrap_or_else(Some)
 }

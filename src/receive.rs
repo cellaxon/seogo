@@ -188,10 +188,7 @@ pub(crate) fn bring(ws: &Workspace, next: Next, tool: &str, up: &str, tracking: 
         d.follow = match ws.config().and_then(|cfg| crate::moves::settle(root, &cfg)) {
             Ok(s) => {
                 ws.invalidate();
-                match crate::moves::follow(ws) {
-                    Ok(_) => crate::moves::said(ws, &s),
-                    Err(e) => Some(e),
-                }
+                crate::moves::followed(ws, &s)
             }
             Err(e) => Some(e),
         };
