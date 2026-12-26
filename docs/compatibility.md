@@ -20,10 +20,12 @@ seogo is pre-1.0. Until 1.0:
   - the files of the PCs, `.seogo/pcs/<number>.toml`: `format = "seogo-pc/1"`. Unknown keys
     are ignored there, and versions before 0.5.0 do not read or write these files.
   - `<folder>-<hash>.panel.toml` in the config folder of a PC (the panel of people): `schema_version = 1`. Versions before 0.5.0 do not read it.
+  - packs: `format = "seogo-pack/1"` in `pack.toml`, `seogo-checksums/1` in `checksums.json`. Every later seogo reads them, and an older one leaves out what it
+    does not know and names it: [pack-format.md](pack-format.md#versions). Versions before 0.6.0 know no packs.
   - per-PC state under `.seogo/local/` (audit log, commit position, runs, journals,
     approvals) may change between versions; seogo migrates or rebuilds it.
 - **Unknown keys are errors** in every configuration file and every tool
-  request, so a typo or a key from a newer version is reported instead of
+  request (not in `pack.toml`), so a typo or a key from a newer version is reported instead of
   being ignored.
 - **Minimum supported Rust version (MSRV): 1.100**, checked in CI. Raising it
   is a minor-version change.

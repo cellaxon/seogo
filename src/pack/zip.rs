@@ -1,0 +1,285 @@
+//! Reading a zip that somebody else made. Only the plain form is read: files as they are or
+//! deflated, one after the other, and behind them a list that says the same as they do. Anything
+//! else is refused, because another program could see other files in it than this one does.
+//!
+//! No size that is written in the zip is believed: memory grows with what really comes out, and
+//! reading ends at the size that was announced or at the limit of the caller.
+
+use super::check::{Found, Rule};
+use std::io::{Read, Seek, SeekFrom};
+
+const END: [u8; 4] = *b"PK\x05\x06";
+const LISTED: [u8; 4] = *b"PK\x01\x02";
+const FILE: [u8; 4] = *b"PK\x03\x04";
+const BEHIND: [u8; 4] = *b"PK\x07\x08";
+/// The length of each of these, without names.
+const END_LEN: usize = 22;
+const LISTED_LEN: usize = 46;
+const FILE_LEN: usize = 30;
+
+/// A file or a folder of the list.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// As the zip has it, with `/`; a folder has one at its end.
+    pub name: String,
+    /// The name as bytes: what stands before the file has to be the same.
+    raw: Vec<u8>,
+    pub folder: bool,
+    /// A link, a device or another special file.
+    pub special: bool,
+    flags: u16,
+    method: u16,
+    crc: u32,
+    /// Packed, and what is announced for it unpacked.
+    packed: u64,
+    pub bytes: u64,
+    at: u64,
+}
+
+pub struct Zip<R> {
+    from: R,
+    pub entries: Vec<Entry>,
+}
+
+fn broken(what: &str) -> Found {
+    Found::new(Rule::ZipBroken, "", what)
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    b.get(at..at + 2).map_or(0, |x| u16::from_le_bytes([x[0], x[1]]))
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    b.get(at..at + 4).map_or(0, |x| u32::from_le_bytes([x[0], x[1], x[2], x[3]]))
+}
+
+impl<R: Read + Seek> Zip<R> {
+    /// Read the list, and see that the files lie as it says. `most`: entries, folders too.
+    pub fn open(mut from: R, most: usize) -> Result<Zip<R>, Found> {
+        let len = from.seek(SeekFrom::End(0)).map_err(|_| broken("the file cannot be read"))?;
+        // the end of the list is at the end of the file, behind it only a comment
+        let tail_at = len.saturating_sub((END_LEN + usize::from(u16::MAX)) as u64);
+        let tail = part(&mut from, tail_at, len - tail_at)?;
+        let fits = |at: &usize| tail[*at..].starts_with(&END) && tail.len() - at >= END_LEN && usize::from(u16_at(&tail, at + 20)) == tail.len() - at - END_LEN;
+        let mut ends = (0..tail.len()).filter(fits);
+        let end = match (ends.next(), ends.next()) {
+            (Some(e), None) => e,
+            (None, _) => return Err(broken("this is no zip, or a part of it is missing")),
+            _ => return Err(Found::new(Rule::ZipMismatch, "", "the zip has two ends, so programs may see different files in it")),
+        };
+        let e = &tail[end..];
+        let (here, all) = (u16_at(e, 8), u16_at(e, 10));
+        if u16_at(e, 4) != 0 || u16_at(e, 6) != 0 || here != all {
+            return Err(Found::new(Rule::ZipKind, "", "the zip is in several parts"));
+        }
+        let (size, at) = (u64::from(u32_at(e, 12)), u64::from(u32_at(e, 16)));
+        if all == u16::MAX || size == u64::from(u32::MAX) || at == u64::from(u32::MAX) {
+            return Err(Found::new(Rule::ZipKind, "", "the zip has the form for very large files (zip64), which no pack needs"));
+        }
+        if usize::from(all) > most {
+            return Err(Found::new(Rule::Limit, "", format!("the zip has {all} files and folders, and at most {most} may be there")));
+        }
+        if at + size != tail_at + end as u64 {
+            return Err(Found::new(Rule::ZipMismatch, "", "there is something before or behind the list of the zip that does not belong to it"));
+        }
+        let list = part(&mut from, at, size)?;
+        let mut entries = Vec::new();
+        let mut rest = &list[..];
+        for _ in 0..all {
+            let (entry, len) = Entry::of(rest)?;
+            entries.push(entry);
+            rest = &rest[len..];
+        }
+        if !rest.is_empty() {
+            return Err(Found::new(Rule::ZipMismatch, "", "the list of the zip is longer than it says"));
+        }
+        let mut zip = Zip { from, entries };
+        zip.lie_in_a_row(at)?;
+        Ok(zip)
+    }
+
+    /// Each file has to say the same as the list, and they have to lie one after the other, from
+    /// the beginning to the list: neither in each other nor with something between them.
+    fn lie_in_a_row(&mut self, end: u64) -> Result<(), Found> {
+        let mut order: Vec<usize> = (0..self.entries.len()).collect();
+        order.sort_by_key(|i| self.entries[*i].at);
+        let mut at = 0;
+        for i in order {
+            let e = &self.entries[i];
+            if e.at != at {
+                return Err(Found::new(
+                    Rule::ZipMismatch,
+                    &e.name,
+                    "the files in the zip lie in each other, or there is something between them that the list does not have",
+                ));
+            }
+            let start = at + e.start(&mut self.from)?;
+            at = start + e.packed;
+            if at > end {
+                return Err(broken("a file goes on behind the end").of(&e.name));
+            }
+            at += e.behind(&mut self.from, at, end)?;
+        }
+        if at != end {
+            return Err(Found::new(Rule::ZipMismatch, "", "there is something in the zip that its list does not have"));
+        }
+        Ok(())
+    }
+
+    /// The content of an entry. `most`: more is over a limit.
+    pub fn read(&mut self, i: usize, most: u64) -> Result<Vec<u8>, Found> {
+        let e = &self.entries[i];
+        let over = || Found::new(Rule::Limit, &e.name, "there is more in the zip than a pack may have");
+        if e.bytes > most {
+            return Err(over());
+        }
+        let start = e.at + e.start(&mut self.from)?;
+        self.from.seek(SeekFrom::Start(start)).map_err(|_| broken("the file cannot be read"))?;
+        let packed = std::io::BufReader::new((&mut self.from).take(e.packed));
+        let mut out = Vec::new();
+        // one more than announced is enough to see that it is wrong
+        let stop = e.bytes + 1;
+        let whole = if e.method == 0 {
+            packed.take(stop).read_to_end(&mut out).is_ok()
+        } else {
+            let mut d = flate2::bufread::DeflateDecoder::new(packed);
+            // (all that was packed belongs to it)
+            (&mut d).take(stop).read_to_end(&mut out).is_ok() && (out.len() as u64 != e.bytes || d.total_in() == e.packed)
+        };
+        if out.len() as u64 > e.bytes {
+            return Err(Found::new(Rule::ZipMismatch, &e.name, "more comes out of it than the zip says"));
+        }
+        let mut crc = flate2::Crc::new();
+        crc.update(&out);
+        if !whole || out.len() as u64 != e.bytes || crc.sum() != e.crc {
+            return Err(broken("it is damaged").of(&e.name));
+        }
+        Ok(out)
+    }
+}
+
+impl Found {
+    fn of(self, file: &str) -> Found {
+        Found { file: file.into(), ..self }
+    }
+}
+
+/// So many bytes from there on. All of them have to be there.
+fn part<R: Read + Seek>(from: &mut R, at: u64, len: u64) -> Result<Vec<u8>, Found> {
+    let mut out = Vec::new();
+    let read = from.seek(SeekFrom::Start(at)).and_then(|_| from.take(len).read_to_end(&mut out));
+    if read.is_err() || out.len() as u64 != len { Err(broken("a part of the zip is missing")) } else { Ok(out) }
+}
+
+impl Entry {
+    /// The first entry of a list, and how long it is there.
+    fn of(b: &[u8]) -> Result<(Entry, usize), Found> {
+        if !b.starts_with(&LISTED) || b.len() < LISTED_LEN {
+            return Err(broken("the list of the zip is damaged"));
+        }
+        let (name, extra, comment) = (usize::from(u16_at(b, 28)), usize::from(u16_at(b, 30)), usize::from(u16_at(b, 32)));
+        let len = LISTED_LEN + name + extra + comment;
+        if b.len() < len {
+            return Err(broken("the list of the zip is damaged"));
+        }
+        let raw = b[LISTED_LEN..LISTED_LEN + name].to_vec();
+        let flags = u16_at(b, 8);
+        let name = name_of(&raw, flags, &b[LISTED_LEN + name..LISTED_LEN + name + extra]);
+        let (method, packed, bytes, at) = (u16_at(b, 10), u32_at(b, 20), u32_at(b, 24), u32_at(b, 42));
+        let kind = |what: &str| Err(Found::new(Rule::ZipKind, &name, what));
+        // (bit 0: with a password; 6 and 13: other ways to hide it; 5: a change to another file)
+        if flags & (1 | 1 << 6 | 1 << 13) != 0 {
+            return kind("the zip has a password");
+        }
+        if flags & (1 << 5) != 0 || !matches!(method, 0 | 8) {
+            return kind("it is stored in a way that seogo does not read; make the zip with the usual settings");
+        }
+        if u16_at(b, 34) != 0 {
+            return kind("the zip is in several parts");
+        }
+        if [packed, bytes, at].contains(&u32::MAX) {
+            return kind("it has the form for very large files (zip64), which no pack needs");
+        }
+        let folder = name.ends_with('/');
+        // what Unix says that it is, and the mark of Windows for links
+        let (unix, dos) = (u32_at(b, 38) >> 28, u32_at(b, 38) & 0xFFFF);
+        let special = !matches!(unix, 0 | 0o4 | 0o10) || dos & 0x400 != 0;
+        if (method == 0 && packed != bytes) || (folder && bytes != 0) || (!folder && unix == 0o4) {
+            return Err(Found::new(Rule::ZipMismatch, &name, "the list of the zip contradicts itself"));
+        }
+        let entry = Entry { name, raw, folder, special, flags, method, crc: u32_at(b, 16), packed: packed.into(), bytes: bytes.into(), at: at.into() };
+        Ok((entry, len))
+    }
+
+    /// Whether its size and its hash stand behind it.
+    fn told_behind(&self) -> bool {
+        self.flags & (1 << 3) != 0
+    }
+
+    /// Where its content begins, counted from its place. What stands there has to be what the
+    /// list says.
+    fn start<R: Read + Seek>(&self, from: &mut R) -> Result<u64, Found> {
+        let b = part(from, self.at, FILE_LEN as u64)?;
+        if !b.starts_with(&FILE) {
+            return Err(broken("the zip has no file where its list says").of(&self.name));
+        }
+        let (name, extra) = (u64::from(u16_at(&b, 26)), u64::from(u16_at(&b, 28)));
+        let raw = part(from, self.at + FILE_LEN as u64, name)?;
+        let says = [u32_at(&b, 14).into(), u32_at(&b, 18).into(), u32_at(&b, 22).into()];
+        let numbers = [u64::from(self.crc), self.packed, self.bytes];
+        let same = says.iter().zip(numbers).all(|(a, b): (&u64, u64)| *a == b || (self.told_behind() && *a == 0));
+        // (how it looks for the best way to pack may be written differently: bits 1 and 2)
+        if raw != self.raw || u16_at(&b, 8) != self.method || (u16_at(&b, 6) ^ self.flags) & !0b110 != 0 || !same {
+            return Err(Found::new(Rule::ZipMismatch, &self.name, "the zip says different things about it in its list and in front of the file"));
+        }
+        Ok(FILE_LEN as u64 + name + extra)
+    }
+
+    /// How long the part is that says its size and hash behind it.
+    fn behind<R: Read + Seek>(&self, from: &mut R, at: u64, end: u64) -> Result<u64, Found> {
+        if !self.told_behind() {
+            return Ok(0);
+        }
+        let b = part(from, at, (end - at).min(24))?;
+        let marked = if b.starts_with(&BEHIND) { 4 } else { 0 };
+        let says = |b: &[u8]| u32_at(b, 0) == self.crc && u64::from(u32_at(b, 4)) == self.packed && u64::from(u32_at(b, 8)) == self.bytes;
+        let wide = |b: &[u8]| {
+            let long = |at: usize| u64::from(u32_at(b, at)) | u64::from(u32_at(b, at + 4)) << 32;
+            u32_at(b, 0) == self.crc && long(4) == self.packed && long(12) == self.bytes
+        };
+        // (a program that does not know the size beforehand may write it with 8 bytes)
+        let ends = |len: u64| {
+            let next = at + len;
+            next == end || part(from, next, 4).is_ok_and(|n| n == FILE)
+        };
+        let mut ends = ends;
+        for (len, fits) in [(12, b.len() >= marked + 12 && says(&b[marked..])), (20, b.len() >= marked + 20 && wide(&b[marked..]))] {
+            if fits && ends(marked as u64 + len) {
+                return Ok(marked as u64 + len);
+            }
+        }
+        Err(Found::new(Rule::ZipMismatch, &self.name, "the zip says different things about it in its list and behind the file"))
+    }
+}
+
+/// The name of an entry. Without the mark for UTF-8 it may still be that (macOS), stand beside
+/// it (Info-ZIP), or be in the letters of an old PC; those are only shown, for nothing that a
+/// pack has is called so.
+fn name_of(raw: &[u8], flags: u16, mut extra: &[u8]) -> String {
+    if let Ok(t) = std::str::from_utf8(raw) {
+        return t.into();
+    }
+    while flags & (1 << 11) == 0 && extra.len() >= 4 {
+        let len = usize::from(u16_at(extra, 2)).min(extra.len() - 4);
+        let (field, rest) = extra[4..].split_at(len);
+        if u16_at(extra, 0) == 0x7075 && field.len() > 5 && field[0] == 1 {
+            let mut crc = flate2::Crc::new();
+            crc.update(raw);
+            if let (true, Ok(t)) = (crc.sum() == u32_at(field, 1), std::str::from_utf8(&field[5..])) {
+                return t.into();
+            }
+        }
+        extra = rest;
+    }
+    raw.iter().map(|b| if b.is_ascii() { char::from(*b) } else { '\u{FFFD}' }).collect()
+}

@@ -33,6 +33,11 @@ pub fn refuse_secrets(text: &str, settings: &crate::config::Settings) -> Result<
     }
 }
 
+/// The first one: the name of the pattern, and where.
+pub(crate) fn look(text: &str, settings: &crate::config::Settings) -> Option<(String, usize)> {
+    secrets(text, settings, false).into_iter().next().map(|(name, at)| (name, at.start))
+}
+
 /// What looks like a secret in a text: the name of the pattern and where. Only
 /// the first one unless `all`.
 fn secrets(text: &str, settings: &crate::config::Settings, all: bool) -> Vec<(String, std::ops::Range<usize>)> {
