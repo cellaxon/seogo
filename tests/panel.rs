@@ -389,6 +389,37 @@ fn nothing_is_sent_where_it_is_not_certain_whom_and_where() {
     nothing(&fx.call("01", "0003"), "no_client");
 }
 
+/// A room has the name now that another one had before: the chat with it may be of either.
+#[test]
+fn a_chat_with_the_former_name_of_another_room() {
+    let (start, rest) = CONFIG.split_once("[[types]]\nname = \"room\"").unwrap();
+    let (_, rest) = rest.split_once("[[relations]]").unwrap();
+    let room = "[[types]]\nname = \"room\"\nlabel = \"{name}\"\naliases = [\"name\"]\n[[types.sources]]\nkind = \"events\"\npath = \"rooms.jsonl\"\nkey = \"id\"\norder = \"date\"\ncreate = [\"open\"]\nupdate = [\"change\"]\n\n[[relations]]";
+    let fx = Fx::with(&format!("{start}{room}{rest}"), Some("01"));
+    let line = |date: &str, op: &str, id: &str, name: &str| json!({"date": date, "op": op, "id": id, "name": name}).to_string() + "\n";
+    let first = [("01", "\u{D648}"), ("02", "\u{ACF5}\u{BC29}"), ("03", "\u{C628}\u{C2E4}"), ("04", "\u{BD80}\u{B450}")]
+        .map(|(id, name)| line("2026-01-01", "open", id, name))
+        .concat();
+    let log = fx.ws.root.join("rooms.jsonl");
+    std::fs::write(&log, &first).unwrap();
+    assert_eq!(fx.call("02", "0003")["state"], "sent");
+    // 02 has another name and its chat the old one: still certain
+    let changed = first + &line("2026-01-02", "change", "02", "\u{BAA9}\u{ACF5}\u{C18C}");
+    std::fs::write(&log, &changed).unwrap();
+    assert_eq!(fx.call("02", "0005")["state"], "sent");
+    // now 03 has it
+    std::fs::write(&log, changed + &line("2026-01-03", "change", "03", "\u{ACF5}\u{BC29}")).unwrap();
+    let (sent, opened) = (fx.client.sent.borrow().len(), fx.client.opened.borrow().len());
+    for v in [fx.call("03", "0002"), fx.call("02", "0001"), fx.open("02"), fx.open("03")] {
+        assert_eq!(v["state"], "unclear_chat", "{v}");
+        assert!(v["text"].as_str().unwrap().contains("03, 02"), "{v}");
+    }
+    assert_eq!((fx.client.sent.borrow().len(), fx.client.opened.borrow().len()), (sent, opened));
+    // the number as the title makes it certain
+    fx.chats(&[("Home", true, false), ("03", false, false)]);
+    assert_eq!(fx.call("03", "0002")["state"], "sent");
+}
+
 #[test]
 fn it_is_never_sent_twice_by_itself() {
     let fx = Fx::new();

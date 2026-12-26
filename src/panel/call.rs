@@ -46,6 +46,9 @@ pub(crate) struct Chats {
     c: Connection,
     /// The room of each one, and its number.
     open: Vec<(Option<String>, String)>,
+    /// The title of a chat that has the name of one room, which was that of others before, and
+    /// all these rooms.
+    unclear: Vec<(String, Vec<String>)>,
 }
 
 impl Chats {
@@ -58,8 +61,15 @@ impl Chats {
         let s = ws.snapshot().map_err(silent)?;
         let room = |x: &Chat| if x.main { c.home_room.clone() } else { connect::room_of(&s.cfg, &s.graph, &x.title) };
         // a chat that belongs to no room is none that could be meant; without rooms there is only the main one
-        let open = all.iter().filter(|x| x.main || room(x).is_some()).map(|x| (room(x), x.id.clone())).collect();
-        Ok(Chats { adapter, c, open })
+        let (mut open, mut unclear) = (Vec::new(), Vec::new());
+        for x in all.iter().filter(|x| x.main || room(x).is_some()) {
+            let before = if x.main { Vec::new() } else { connect::rooms_before(&s.cfg, &s.graph, &x.title) };
+            match before.is_empty() {
+                true => open.push((room(x), x.id.clone())),
+                false => unclear.push((x.title.clone(), room(x).into_iter().chain(before).collect())),
+            }
+        }
+        Ok(Chats { adapter, c, open, unclear })
     }
 
     pub(crate) fn home_room(&self) -> &str {
@@ -85,7 +95,12 @@ fn answer(state: &str, text: String) -> Value {
 /// The one chat of a room, or why there is not exactly one.
 fn one<'c>(chats: &'c Chats, room: &Room, lang: &str) -> Result<&'c str, Value> {
     let name = [("room", room.label.clone())];
+    let unclear = chats.unclear.iter().find(|(_, rooms)| rooms.contains(&room.id));
     match chats.of_room(&room.id).as_slice() {
+        [] if unclear.is_some() => {
+            let (title, rooms) = unclear.cloned().unwrap_or_default();
+            Err(answer("unclear_chat", say(lang, "unclear-chat", &[("title", super::one_line(&title)), ("rooms", rooms.join(", "))])))
+        }
         [] => Err(answer("no_chat", say(lang, "no-chat-in", &[&name[..], &[("command", open_command(&room.id, &room.label))]].concat()))),
         [""] => Err(answer("old_client", say(lang, "old-client", &[("client", chats.adapter.title.clone())]))),
         [id] => Ok(id),

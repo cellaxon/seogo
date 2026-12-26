@@ -1711,6 +1711,13 @@ pub(crate) fn room_of(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Opt
     crate::bundle::resolve_former(g, title, &types).map(|i| g.nodes[i].id.clone())
 }
 
+/// Other rooms that had this title as their name before: the chat may still be theirs.
+pub(crate) fn rooms_before(cfg: &Config, g: &crate::graph::Graph, title: &str) -> Vec<String> {
+    let types: Vec<String> = persona::bundles(cfg).iter().map(|b| b.target.clone()).collect();
+    let now = room_of(cfg, g, title);
+    g.formerly(title, &types).into_iter().map(|i| g.nodes[i].id.clone()).filter(|id| now.as_ref().is_some_and(|n| n != id)).collect()
+}
+
 /// The chat of a room among the open ones.
 enum Found {
     Open(String),
