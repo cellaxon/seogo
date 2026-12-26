@@ -985,7 +985,7 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 
 - **Where it was taken.** Unless the kind has `local_only = true`, others may see the file in git. So a file that says where it was taken, or where that cannot be read (HEIC, AVIF, a file whose parts do not go on to its end), is refused when it
   cannot be converted. With `local_only = true` it is kept as it is.
-  seogo looks for coordinates. The name of a place that somebody wrote into a webp or a GIF as text (a city, a caption) is not looked at.
+  seogo looks for coordinates and for the fields that name a city, a state or a place (XMP, and IPTC in a JPEG). A place in a caption or a title is not looked at.
 - **Git.** With `local_only = true` nothing is written while git would take the file; the answer has the rule for `.seogo/setup.toml`.
 - **The same photo again**, of the same person and kind, is not kept twice: `already` names the one that is there. One that was taken out is told with its reason (`removed_before`).
   When it is registered but its file is not on this PC (a photo that git does not have, kept on another PC, or deleted by mistake), the same copy goes back to its place (`restored`). A copy that turns out different, as another version of seogo makes it,

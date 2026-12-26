@@ -173,6 +173,33 @@ fn has(b: &[u8], what: &[u8]) -> bool {
     b.windows(what.len()).any(|w| w == what)
 }
 
+/// Whether an XMP text names the place in words. An entry without a value does not.
+fn names_a_place(xmp: &[u8]) -> bool {
+    const WORDS: [&str; 7] = [
+        "photoshop:City",
+        "photoshop:State",
+        "Iptc4xmpCore:Location",
+        "Iptc4xmpExt:City",
+        "Iptc4xmpExt:Sublocation",
+        "Iptc4xmpExt:LocationName",
+        "Iptc4xmpExt:ProvinceState",
+    ];
+    WORDS.iter().any(|w| {
+        xmp.windows(w.len()).enumerate().filter(|(_, x)| *x == w.as_bytes()).any(|(at, _)| {
+            let rest = &xmp[at + w.len()..];
+            let closes = at > 0 && xmp[at - 1] == b'/';
+            let longer = rest.first().is_some_and(u8::is_ascii_alphanumeric);
+            let empty = [&b"=\"\""[..], b"=''", b"/>", b"></"].iter().any(|e| rest.starts_with(e));
+            !closes && !longer && !empty
+        })
+    })
+}
+
+/// The same of the older form (IPTC), in the part of Photoshop: city, part of it, state.
+fn iptc_names_a_place(b: &[u8]) -> bool {
+    has(b, b"8BIM\x04\x04") && b.windows(5).any(|w| matches!(w, [0x1C, 2, 90 | 92 | 95, high, low] if (*high, *low) != (0, 0) && *high < 8))
+}
+
 /// What the parts of a file beside its picture say.
 struct Beside {
     exif: Exif,
@@ -182,6 +209,7 @@ struct Beside {
 fn beside(format: Format, b: &[u8]) -> Beside {
     // each part that may have it: whether it is EXIF, and its content
     let mut parts: Vec<(bool, Vec<u8>)> = Vec::new();
+    let mut named = false;
     let mut unknown = matches!(format, Format::Png | Format::Apng | Format::Webp) && !to_the_end(format, b);
     match format {
         Format::Jpeg => {
@@ -190,7 +218,10 @@ fn beside(format: Format, b: &[u8]) -> Beside {
                     0xE1 if data.starts_with(b"Exif\0\0") => parts.push((true, data.to_vec())),
                     0xE1 => parts.push((false, data.to_vec())),
                     // of Photoshop, which may hold another copy of either
-                    0xED => parts.push((false, data.to_vec())),
+                    0xED => {
+                        named |= iptc_names_a_place(data);
+                        parts.push((false, data.to_vec()));
+                    }
                     _ => {}
                 }
             }
@@ -222,7 +253,7 @@ fn beside(format: Format, b: &[u8]) -> Beside {
         Format::Heif => unknown = true,
     }
     let mut all = Exif::default();
-    let mut place = false;
+    let mut place = named;
     for (is_exif, data) in &parts {
         if *is_exif {
             match exif(data) {
@@ -233,7 +264,7 @@ fn beside(format: Format, b: &[u8]) -> Beside {
                 None => unknown = true,
             }
         } else {
-            place |= [&b"GPSLatitude"[..], b"GPSLongitude", b"GPSPosition"].iter().any(|w| has(data, w));
+            place |= [&b"GPSLatitude"[..], b"GPSLongitude", b"GPSPosition"].iter().any(|w| has(data, w)) || names_a_place(data);
         }
     }
     let place = if place {
@@ -918,6 +949,16 @@ mod tests {
         let (m, _) = make(&four, false).unwrap();
         assert!(!m.converted && m.ext == "jpg", "{m:?}");
         assert!(make(&four[..four.len() / 2], false).is_err());
+        // it keeps what was written into it, so not in git when that is a place
+        let xmp = |text: &str| (0xE1, format!("http://ns.adobe.com/xap/1.0/\0{text}").into_bytes());
+        let iptc = |id: u8| (0xED, [&b"Photoshop 3.0\x008BIM\x04\x04\0\0\0\0\0\x10\x1C\x02"[..], &[id], b"\0\x0BSpringfield"].concat());
+        for (part, is) in
+            [(xmp("<photoshop:City>Springfield</photoshop:City>"), true), (iptc(90), true), (xmp("<dc:title>x</dc:title>"), false), (iptc(105), false)]
+        {
+            let four = drawn::jpeg_with(&drawn::colours(64, 64), 64, 64, &[part], true);
+            assert_eq!(make(&four, true).is_err_and(|e| e.contains("says where")), is);
+            assert!(make(&four, false).is_ok());
+        }
     }
 
     #[test]
@@ -1023,6 +1064,10 @@ mod tests {
         for (b, says) in [
             (with(b"EXIF", &drawn::exif(1, true)), Some("says where")),
             (with(b"XMP ", b"<exif:GPSLatitude>"), Some("says where")),
+            // in words
+            (with(b"XMP ", b"<photoshop:City>Springfield</photoshop:City>"), Some("says where")),
+            (with(b"XMP ", b"<x Iptc4xmpCore:Location=\"By the river\"/>"), Some("says where")),
+            (with(b"XMP ", b"<photoshop:City></photoshop:City><x photoshop:State=\"\" photoshop:CityOf=\"x\"/><Iptc4xmpCore:Location/>"), None),
             (with(b"EXIF", b"something else"), Some("may say where")),
             (with(b"EXIF", &drawn::exif(1, false)), None),
         ] {
