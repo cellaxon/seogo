@@ -235,6 +235,14 @@ More: [seogo with Orca](docs/clients/orca.md) (daily commit, disconnecting, by h
 - **Pictures of your people** — one portrait each, references for new pictures, and all other photos with a
   scene and a description. Ask your agent to sort the pictures; it goes one question at a time and goes on where you
   stopped. seogo keeps the list, finds photos by person or scene, and picks one at random. Your files are not moved or deleted.
+- **Keep a photo or a video** — say "keep this photo" in a chat. seogo stores a smaller copy without the place it was taken,
+  or a video as it is, with your description. The original stays where it is. Needs a place for new files in `seogo.toml`. [How](docs/config.md#keeping-a-photo).
+- **A new name, everywhere** — give a person or a room another name, and it changes in the texts, folders, photos and memories
+  at once. You see every place first, and it can be undone. [How](docs/config.md#changing-a-name).
+- **Call by face** — in Orca, the people of your folder can be in the right sidebar. A click on a face calls that person in the
+  chat of the room you chose. [How](docs/clients/orca.md#the-people-beside-the-chats).
+- **Several PCs** — the server can fetch what your other PCs pushed, every 30 minutes for example. It is off until you turn it on,
+  and it leaves work that you have not pushed alone. [How](docs/config.md#receiving-from-other-pcs).
 - **Search and relations** — full-text search, aliases, `node_related` traversal, structured filters.
 - **Safe writes** — read-only unless the configuration allows more; dry runs with diffs, allow-lists, atomic multi-file
   transactions, conflict detection, audit log, archive instead of delete.
