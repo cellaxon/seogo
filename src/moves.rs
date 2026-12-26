@@ -37,10 +37,8 @@ const MAX_FILES: usize = 2000;
 const DAYS: i64 = 90;
 const DONE: &str = "moves-done.json";
 const ASIDE: &str = "moved-aside";
-/// Here while the registry may still have old paths ([`follow`]); with [`LEFT`] in it when it
-/// was looked at and a person has to do something first.
+/// Here while the registry may still have old paths: a [`Behind`].
 const FOLLOW: &str = "moves-registry";
-const LEFT: &str = "left";
 /// What folders of each node were called in the changes that this PC made or followed:
 /// `<type>:<id>` -> names. The ledger may have lost one, when two PCs gave different names and
 /// a person took out a line. A record that was refused gets none in here.
@@ -679,6 +677,44 @@ pub(crate) fn left_behind(root: &Path, cfg: &Config) -> HashSet<String> {
     out
 }
 
+/// What [`follow`] has to do.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Behind {
+    /// It was looked at, and a person has to do something first.
+    left: bool,
+    /// The files that [`settle`] moved, or was about to: the old path, and the [`stamp`] the file
+    /// had there. It keeps that when it moves, so whoever is in the new place with the same one is
+    /// this file, whatever is in it by now. That holds when it was stopped at any point.
+    was: BTreeMap<String, String>,
+}
+
+impl Behind {
+    /// (what cannot be read says only that there is something to do)
+    fn read(root: &Path) -> Option<Behind> {
+        let t = std::fs::read(txn::local_dir(root).join(FOLLOW)).ok()?;
+        Some(serde_json::from_slice(&t).unwrap_or_default())
+    }
+
+    fn write(&self, root: &Path) -> Result<(), String> {
+        let text = serde_json::to_string(self).map_err(|e| e.to_string())?;
+        util::replace_file(&txn::local_folder(root, &[], true)?.join(FOLLOW), text.as_bytes())
+    }
+
+    /// Before these files go: one that waits for a person keeps what was noted first, as another
+    /// file may have come to its old path.
+    fn note<'a>(root: &Path, files: impl Iterator<Item = &'a String>) -> Result<(), String> {
+        let mut b = Behind::read(root).unwrap_or_default();
+        b.left = false;
+        for f in files {
+            if let Some(now) = stamp(root, f) {
+                b.was.entry(f.clone()).or_insert(now);
+            }
+        }
+        b.write(root)
+    }
+}
+
 /// Move what lies in a folder with an old name to where the folder is now. The caller
 /// has the writer lock. Doing it again does no harm.
 pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
@@ -696,7 +732,7 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
     }
     if cfg.resources.is_some() {
         // noted before the first file moves: whoever is stopped here has done half of it
-        util::replace_file(&txn::local_folder(root, &[], true)?.join(FOLLOW), b"")?;
+        Behind::note(root, std::iter::empty())?;
     }
     let now = now(cfg, root);
     let lines = lines(&all, &|| now.of.clone());
@@ -768,6 +804,7 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
             }
             let id = about.last().map_or("", |i| all[*i].id.as_str());
             let before = out.moved;
+            let mut go: Vec<(&String, String)> = Vec::new();
             for f in &files {
                 let rel = &f[from.len() + 1..];
                 let new = format!("{to}/{}", changes.iter().fold(rel.to_string(), |rel, c| c.go(&rel)));
@@ -778,6 +815,12 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
                     out.kept.push(f.clone());
                     continue;
                 }
+                go.push((f, new));
+            }
+            if cfg.resources.is_some() && !go.is_empty() {
+                Behind::note(root, go.iter().map(|(f, _)| *f))?;
+            }
+            for (f, new) in go {
                 match put(root, id, f, &new) {
                     Ok(true) => out.moved += 1,
                     Ok(false) => out.aside.push(f.clone()),
@@ -820,9 +863,7 @@ pub fn settle_now(root: &Path, cfg: &Config, wait: std::time::Duration) -> Resul
 fn follow(ws: &crate::store::Workspace) -> Result<Option<String>, String> {
     let root = &*ws.root;
     let noted = txn::local_dir(root).join(FOLLOW);
-    if !noted.exists() {
-        return Ok(None);
-    }
+    let Some(Behind { mut was, .. }) = Behind::read(root) else { return Ok(None) };
     let end = || std::fs::remove_file(&noted).map(|()| None).map_err(|e| format!("{}: {e}", util::display_path(&noted)));
     let cfg = ws.config()?;
     let Some(rc) = &cfg.resources else { return end() };
@@ -860,15 +901,17 @@ fn follow(ws: &crate::store::Workspace) -> Result<Option<String>, String> {
         out.retain(|new| new != path && there(new));
         out
     };
-    // What the line knows of its file decides, and not what lies in the new place: that may be
-    // somebody else's, for whom the file was put aside. A folder [`ASIDE`] may be from another
-    // time, so it is only asked where the line has no hash
+    // What is known of the file decides, and not that something lies in the new place: that may be
+    // somebody else's, for whom the file was put aside. First whether it is the one that was moved,
+    // then the hash of the line. A folder [`ASIDE`] may be from another time, so it is only asked
+    // where the line has no hash
     let aside: Vec<PathBuf> = std::fs::read_dir(txn::local_dir(root).join(ASIDE)).into_iter().flatten().flatten().map(|d| d.path()).collect();
     let is_it = |hashes: &[String], path: &str, new: &str| match hashes {
+        _ if was.get(path).is_some_and(|w| stamp(root, new).as_ref() == Some(w)) => true,
         [] => !aside.iter().any(|d| d.join(path).exists()),
         some => txn::safe_path(root, new).and_then(|p| txn::sha256_file(&p, u64::MAX)).is_ok_and(|(h, _)| some.contains(&h)),
     };
-    let (mut events, mut left) = (Vec::new(), Vec::new());
+    let (mut events, mut left, mut waits) = (Vec::new(), Vec::new(), HashSet::new());
     for n in nodes {
         let mut to: HashMap<String, String> = HashMap::new();
         for (k, e) in crate::parts::entries_of(n).into_iter().enumerate().filter(|(_, e)| !there(&e.path)) {
@@ -878,7 +921,10 @@ fn follow(ws: &crate::store::Workspace) -> Result<Option<String>, String> {
             let news = news(&e.path);
             match news.iter().find(|new| !known.contains(*new) && is_it(&hashes, &e.path, new)) {
                 Some(new) => drop(to.insert(e.path, new.clone())),
-                None if !news.is_empty() && n.get_str("status") != "archived" => left.push(format!("{} ({})", n.id, e.path)),
+                None if !news.is_empty() && n.get_str("status") != "archived" => {
+                    left.push(format!("{} ({})", n.id, e.path));
+                    waits.insert(e.path);
+                }
                 None => {}
             }
         }
@@ -914,9 +960,10 @@ fn follow(ws: &crate::store::Workspace) -> Result<Option<String>, String> {
     if left.is_empty() {
         return end();
     }
-    util::replace_file(&noted, LEFT.as_bytes())?;
+    was.retain(|path, _| waits.contains(path));
+    Behind { left: true, was }.write(root)?;
     Ok(Some(format!(
-        "the registry still has the old path of {} file(s), as the file in the new place is another one, was changed since, or has a line of its own: {}. Look at both with the user. When the right file is in the new place, the next sync writes its path; the one that was there before may be in .seogo/local/{ASIDE}",
+        "the registry still has the old path of {} file(s), as the file in the new place is another one, was changed since, or has a line of its own: {}. Look at them with the user. Where it is another file, put the right one in the new place (it may be in .seogo/local/{ASIDE}), and the next sync writes its path. Where it is the right one, changed since: resource_register with its new path, then resource_delete with the old id",
         left.len(),
         some(&left)
     )))
@@ -1082,7 +1129,7 @@ pub fn tidy(ws: &crate::store::Workspace, wait: std::time::Duration) -> Option<S
             ws.recheck();
         }
         // (what waits for a person is looked at again by a sync, not by every command)
-        let noted = std::fs::read(txn::local_dir(&ws.root).join(FOLLOW)).is_ok_and(|t| t != LEFT.as_bytes() || !wait.is_zero());
+        let noted = Behind::read(&ws.root).is_some_and(|b| !b.left || !wait.is_zero());
         if !noted || crate::swap::pending(&ws.root) {
             return Ok(said(ws, &s));
         }
