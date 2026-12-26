@@ -29,26 +29,46 @@ struct Portrait {
     file: PathBuf,
 }
 
-/// None: the home room has nobody with a portrait, or the client does not say what the target has.
-fn portrait(ws: &Workspace, host: &Host, a: &Adapter, c: &Connection) -> Option<Portrait> {
+/// Why a target cannot be helped to a picture.
+enum No {
+    /// The client says nothing about it that can be read; what to do by hand is known all the same.
+    Unread(Box<Portrait>),
+    /// The client does not have it.
+    Target,
+    /// The home room has nobody with a portrait.
+    Portrait,
+}
+
+fn portrait(ws: &Workspace, host: &Host, a: &Adapter, c: &Connection) -> Result<Portrait, No> {
+    let room = c.home_room.as_deref().ok_or(No::Portrait)?;
+    let s = ws.snapshot().map_err(|_| No::Portrait)?;
+    let (person, file) = panel::first_portrait(&ws.root, &s.cfg, &s.graph, room).ok_or(No::Portrait)?;
     if !safe_target(&c.target) {
-        return None;
+        return Err(No::Target);
     }
     let path = in_home(host, &a.picture.file.replace("{target}", &c.target));
-    std::fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= MOST)?;
-    let of: Value = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-    let (id, now) = (of[&a.picture.id].as_str()?, of[&a.picture.now].as_str()?);
-    let s = ws.snapshot().ok()?;
-    let (person, file) = panel::first_portrait(&ws.root, &s.cfg, &s.graph, c.home_room.as_deref()?)?;
-    let page = a.picture.page.replace("{id}", id);
-    Some(Portrait { a: a.clone(), c: c.clone(), drawing: now.starts_with(&a.picture.drawing), page, person, file })
+    let p = Portrait { a: a.clone(), c: c.clone(), drawing: false, page: String::new(), person, file };
+    match std::fs::metadata(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(No::Target),
+        Ok(m) if m.is_file() && m.len() <= MOST => {}
+        _ => return Err(No::Unread(Box::new(p))),
+    }
+    let of: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let id = of[&a.picture.id].as_str().filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
+    let (Some(id), Some(now)) = (id, of[&a.picture.now].as_str()) else { return Err(No::Unread(Box::new(p))) };
+    Ok(Portrait { drawing: now.starts_with(&a.picture.drawing), page: a.picture.page.replace("{id}", id), ..p })
 }
 
 /// Of every connection of this folder.
-fn portraits(ws: &Workspace, host: &Host) -> Result<Vec<Portrait>, String> {
+type Found = (Connection, Result<Portrait, No>);
+
+fn portraits(ws: &Workspace, host: &Host) -> Result<Vec<Found>, String> {
     let all = adapters();
-    let of = |c: &Connection| portrait(ws, host, all.iter().find(|a| a.client == c.client)?, c);
-    Ok(record(&ws.root)?.unwrap_or_default().connections.iter().filter_map(of).collect())
+    let of = |c: Connection| {
+        let found = portrait(ws, host, all.iter().find(|a| a.client == c.client)?, &c);
+        Some((c, found))
+    };
+    Ok(record(&ws.root)?.unwrap_or_default().connections.into_iter().filter_map(of).collect())
 }
 
 fn key(c: &Connection) -> String {
@@ -97,7 +117,7 @@ impl Portrait {
 
 /// `seogo setup --connect`: what an agent can tell the user. Nothing is opened here.
 pub(super) fn step(out: &mut Plan, ws: &Workspace, host: &Host, a: &Adapter, c: &Connection) {
-    let Some(p) = portrait(ws, host, a, c).filter(|p| p.is_open(&ws.root)) else { return };
+    let Some(p) = portrait(ws, host, a, c).ok().filter(|p| p.is_open(&ws.root)) else { return };
     let first = format!(
         "this {} still has a drawing of {}. Ask the user whether it should have the picture of {} instead, and after a yes give them all of this. {}",
         a.target,
@@ -114,27 +134,42 @@ pub(super) fn step(out: &mut Plan, ws: &Workspace, host: &Host, a: &Adapter, c: 
 pub fn command(ws: &Workspace, host: &Host, lang: Option<&str>, person: bool) -> Result<Value, String> {
     let mut all = portraits(ws, host)?;
     // one at a time, first the one that has no picture yet
-    all.sort_by_key(|p| !p.drawing);
-    let lang = |of: &str| lang.unwrap_or(of).to_string();
+    all.sort_by_key(|(_, p)| match p {
+        Ok(p) => u8::from(!p.drawing),
+        Err(No::Unread(_)) => 2,
+        Err(No::Target) => 3,
+        Err(No::Portrait) => 4,
+    });
     let answer = |state: &str, text: String| json!({"v": VERSION, "state": state, "text": text});
-    let Some(p) = all.first() else {
-        let of = record(&ws.root)?.unwrap_or_default().connections.first().map_or_else(|| "en".into(), |c| c.lang.clone());
-        return Ok(answer("no_picture", panel::say(&lang(&of), "no-picture", &[])));
+    let Some((c, found)) = all.first() else { return Ok(answer("no_bot", panel::say(lang.unwrap_or("en"), "picture-no-bot", &[]))) };
+    let lang = lang.unwrap_or(&c.lang);
+    let none = |state: &str, sentence: &str| {
+        let title = adapters().into_iter().find(|a| a.client == c.client).map(|a| a.title).unwrap_or_default();
+        Ok(answer(state, panel::say(lang, sentence, &[("client", title), ("target", c.target.clone())])))
     };
-    let lang = lang(&p.c.lang);
+    let p = match found {
+        Ok(p) => p,
+        Err(No::Unread(p)) => {
+            let mut v = answer("unreadable", p.how(lang, &p.say(lang, "picture-unreadable")));
+            v["picture"] = json!(p.path());
+            return Ok(v);
+        }
+        Err(No::Target) => return none("no_bot", "picture-bot-gone"),
+        Err(No::Portrait) => return none("no_picture", "no-picture"),
+    };
     if !person {
-        let mut v = answer("by_hand", p.how(&lang, &p.say(&lang, "picture-in-terminal")));
+        let mut v = answer("by_hand", p.how(lang, &p.say(lang, "picture-in-terminal")));
         v["picture"] = json!(p.path());
         return Ok(v);
     }
-    let (state, text) = p.open(host, &lang);
+    let (state, text) = p.open(host, lang);
     Ok(answer(state, text))
 }
 
 /// After `seogo setup --apply` on a terminal: ask once for each target with a drawing. A no is remembered.
 pub fn after_setup(ws: &Workspace, host: &Host, ask: &mut dyn FnMut(&str) -> Result<String, String>) -> Result<Vec<String>, String> {
     let mut said = Vec::new();
-    for p in portraits(ws, host)?.iter().filter(|p| p.is_open(&ws.root)) {
+    for p in portraits(ws, host)?.into_iter().filter_map(|(_, p)| p.ok()).filter(|p| p.is_open(&ws.root)) {
         match panel::is_yes(&ask(&format!("{} ", p.say(&p.c.lang, "ask-picture")))?) {
             Some(true) => said.push(p.open(host, &p.c.lang).1),
             Some(false) => keep(&ws.root, &p.c)?,

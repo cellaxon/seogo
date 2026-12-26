@@ -1025,22 +1025,29 @@ fn nobody_is_asked_about_a_picture_that_is_there_or_cannot_be_given() {
     for (text, why) in [("{", "half a file"), ("{\"id\": \"x\"}", "no field"), ("{\"id\": \"x\", \"avatar\": 3}", "another kind")] {
         std::fs::write(&bot, text).unwrap();
         quiet(&fx, why);
-        assert_eq!(state(&fx), "no_picture", "{why}");
+        assert_eq!(state(&fx), "unreadable", "{why}");
     }
     // the client could have put anything there
-    std::fs::write(&bot, "{\"id\": \"x&calc\", \"avatar\": \"mascot:X\"}").unwrap();
-    assert_eq!(state(&fx), "not_opened");
-    assert!(fx.client.links.borrow().is_empty());
+    for id in ["x&calc", "../../plugins/x", "a.b", ""] {
+        std::fs::write(&bot, json!({"id": id, "avatar": "mascot:X"}).to_string()).unwrap();
+        quiet(&fx, id);
+        // what a person can do by hand is said all the same
+        let v = fx.at(|h| picture::command(&fx.ws, h, Some("en"), true)).unwrap();
+        assert!(v["state"] == "unreadable" && v["text"].as_str().unwrap().contains(".webp"), "{id:?}: {v}");
+        assert!(fx.client.links.borrow().is_empty(), "{id:?}");
+    }
     std::fs::remove_file(&bot).unwrap();
     quiet(&fx, "no bot");
+    assert_eq!(state(&fx), "no_bot");
     // no picture in the ledger
     let fx = Fx::new();
     let bot = fx.home().join(format!(".{}/bots/helper/bot.json", client_name()));
     std::fs::write(&bot, "{\"id\": \"x\", \"avatar\": \"mascot:X\"}").unwrap();
     quiet(&fx, "nobody has a picture");
+    assert_eq!(state(&fx), "no_picture");
     std::fs::remove_file(connect::record_path(&fx.ws.root)).unwrap();
     quiet(&fx, "no connection");
-    assert_eq!(state(&fx), "no_picture");
+    assert_eq!(state(&fx), "no_bot");
 }
 
 #[test]
