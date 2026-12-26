@@ -125,3 +125,57 @@
  | | 너랑 아까 본 거
  | | 명랑아동
  | | 서랑 근처에서 만나.
+# a list of names at the start of a sentence: every one is called
+0012 0025 0026 |  | 소라, 벤, 서랑이. 새 가입 화면 어때?
+0012 0025 0026 |  | Sora, Ben, Seorangi. What do you think of the new sign-up screen?
+0012 0025 0026 |  | 소라야, 벤아, 서랑아. 새 가입 화면 어때?
+0012 0025 0026 |  | 소라님, 벤님, 서랑이님. 새 가입 화면 어때요?
+0012 0025 0026 |  | 소라 씨, 벤 씨, 서랑이 씨! 새 가입 화면 어때요?
+0012 0025 0026 |  | Sora, Ben, Seorangi: what do you think?
+0012 0025 0026 |  | Sora, Ben and Seorangi, what do you think?
+0012 0025 0026 |  | Sora, Ben, and Seorangi, what do you think?
+0025 0026 |  | Hi Sora and Ben, what do you think?
+0025 0026 |  | Hey Sora & Ben! Look at this.
+0025 0026 |  | sora and ben, what do you think?
+0025 0026 |  | 소라랑 벤, 새 가입 화면 어때?
+0025 0026 |  | 소라와 벤, 어떻게 생각해?
+0025 0026 |  | 소라 그리고 벤, 새 가입 화면 어때?
+0025 0026 |  | 소라하고 벤이랑, 새 가입 화면 어때?
+0025 0026 |  | 안녕 소라야, 벤아! 이거 봐 줘.
+0025 0026 |  | 소라야 벤아 이거 봐 줘.
+0025 0026 |  | 소라야, 벤아 이거 봐 줘.
+0025 0026 |  | 소라 벤, 새 가입 화면 어때?
+0012 0025 0026 |  | 새 가입 화면 어때? 소라, 벤, 서랑이.
+0002 0005 |  | 보라 팀장님, 지훈 선생님. 이것 좀 봐 주세요.
+0002 0005 |  | 김보라, 박지훈. 이것 좀 봐 줘.
+0001 0009 |  | Hope and Ada, please look.
+0003 0009 |  | Hope, Will. Who takes this?
+0001 | 0006 0007 | Ada and Grace, please look.
+# names in a row that are no list of calls (some of them are called alone)
+ | 0025 0026 | 소라랑 벤은 어떻게 봐?
+ | 0025 0026 | What do Sora and Ben think?
+ | 0025 0026 | Sora and Ben agree.
+ | 0025 0026 | 소라와 벤이 정했어.
+0025 | 0026 | 소라, 벤은 어떻게 생각할까?
+0012 | 0025 0026 | 소라 벤 서랑이 새 가입 화면 어때?
+ | 0002 | 보라, 노랑, 파랑. 어느 색이 좋아?
+ | 0004 | 지수, 환율, 금리. 셋 다 올랐다.
+ | 0009 | Hope, faith, love.
+ | 0001 0003 0006 0007 | Will Ada, or Grace, do it?
+ | 0025 0026 | We asked Sora and Ben.
+ | 0025 0026 | Sora or Ben, who is free?
+ | 0002 0004 | 보라 지수가 올랐다.
+ |  | 미나, 새 가입 화면 어때?
+0001 | 0003 | Ada, Will you check this?
+ | 0002 0005 | 보라님 지훈님 사이에 앉아.
+# after two names with a comma the third needs no mark
+0012 0025 0026 |  | 소라, 벤, 서랑이 어떻게 생각해?
+0012 0025 0026 |  | Sora, Ben, Seorangi what do you think?
+0012 0025 0026 |  | 새 가입 화면 봤어? 소라, 벤, 서랑이 어때?
+0025 | 0026 | 소라, 벤 이거 어떻게 생각해?
+0001 0009 | 0003 | Hope, Ada, Will you check this?
+ | 0012 0025 0026 | We asked Sora, Ben, Seorangi about it.
+# quoted lines and code are of somebody else
+ |  | > 소라야, 이거 봐 줘.\n답장 써 줘.
+ |  | ```\n@Sora look\n```\nWhat does this do?
+0026 |  | > Sora, look at this.\nBen, what do you think?

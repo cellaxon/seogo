@@ -245,9 +245,9 @@ pub fn export(ws: &Workspace, to: &str, merge: bool, force: bool, dry_run: bool,
     if private_only && private.is_empty() {
         return Err("no owner has memory = \"private\" in seogo.toml".into());
     }
-    crate::kept::recover_now(&ws.root);
+    let waits = crate::swap::go_on(&ws.root, std::time::Duration::ZERO);
     // a copy that is not whole looks like one that is
-    if private_only && let Some(w) = crate::kept::waiting(&ws.root) {
+    if private_only && let Some(w) = waits {
         return Err(format!("nothing was exported: {w}"));
     }
     // after a clone or pull the entries may be in the exported files only

@@ -587,10 +587,12 @@ fn pushes(dir: &Path, file: &str, text: &str) {
 }
 
 fn nothing_set_aside(root: &Path) {
-    assert!(!root.join(".seogo/local/private-kept").exists());
+    for f in ["receive.json", "receive"] {
+        assert!(!root.join(".seogo/local").join(f).exists(), "{f}");
+    }
 }
 
-/// A rebase writes the old files over the ignored ones and then deletes them. All
+/// git would write the old files over the ignored ones and then delete them. All
 /// stay, with the newest text, also what is written while the sync runs.
 #[test]
 fn entries_taken_out_of_git_stay_over_a_sync() {
@@ -659,8 +661,8 @@ fn a_pc_that_gets_the_commit_keeps_the_entries() {
     nothing_set_aside(&other);
 }
 
-/// The sync ends in the middle: whatever comes next puts them back, but nothing that
-/// was deleted for good since.
+/// The sync ends in the middle: whatever comes next goes on with it. The entries are
+/// there all the time, but nothing that was deleted for good comes back.
 #[test]
 fn an_ended_sync_is_gone_on_with() {
     std::thread::scope(|s| {
@@ -676,19 +678,13 @@ fn ended(next: &str) {
     ok(&fx, "memory_update", hr(&fx, json!({"id": ids[0], "text": "Zanzibar, the newest."})));
     let mut want = texts(fx.root());
     pushes(&other, "notes.md", "x\n");
-    let dies = |step: &str| {
+    // before the folder changes, in the middle of it, and after it
+    for step in if next == "write" { vec!["sync_rebase", "receive_file"] } else { vec!["receive_files"] } {
         let o = command(&fx).arg("sync").env("SEOGO_TEST_DIE", format!("{step}@0")).output().unwrap();
-        assert!(!o.status.success() && fx.root().join(".seogo/local/private-kept/list.json").is_file(), "{next} {step}: {o:?}");
-    };
-    if next == "write" {
-        // before git began, and then git by hand
-        dies("sync_rebase");
-        assert_eq!(texts(fx.root()), want);
-        git(fx.root(), &["rebase", "-q", "origin/main"]);
-    } else {
-        dies("sync_rebased");
+        assert!(!o.status.success() && fx.root().join(".seogo/local/receive").is_dir(), "{next} {step}: {o:?}");
+        assert_eq!(texts(fx.root()), want, "{next} {step}");
     }
-    assert!(texts(fx.root()).is_empty(), "{next}: git does not delete them, so this tests nothing");
+    assert!(fx.root().join(".seogo/local/receive.json").is_file() && !git(fx.root(), &["log", "--format=%s"]).contains("from there"), "{next}");
     match next {
         "sync" => drop(cli(&fx, &["sync"])),
         "list" => assert_eq!(ok(&fx, "memory_list", json!({"id": OWNER}))["count"], 3),
@@ -779,21 +775,24 @@ fn a_slow_purge_says_that_it_was_made() {
     }
 }
 
-/// A sync of another process has its files set aside: a server starts meanwhile.
+/// A sync of another process is just changing the folder: a server starts meanwhile.
 #[test]
 fn a_server_does_not_wait_for_a_sync_that_runs() {
-    let fx = world(Markdown);
-    let kept = fx.root().join(".seogo/local/private-kept");
-    std::fs::create_dir_all(&kept).unwrap();
-    let held = seogo::writer::hold(fx.root(), std::time::Duration::from_secs(5)).unwrap();
+    let (fx, other, _) = from_before();
+    pushes(&other, "notes.md", "x\n");
+    let o = command(&fx).arg("sync").env("SEOGO_TEST_DIE", "receive_file@0").output().unwrap();
+    let under_way = fx.root().join(".seogo/local/receive.json");
+    assert!(!o.status.success() && under_way.exists(), "{o:?}");
+    // (who takes the lock goes on with it)
+    let lock = seogo::txn::lock_file(&fx.root().join(".seogo/local/write.lock"), std::time::Duration::from_secs(5)).unwrap();
     let begun = std::time::Instant::now();
     // (a server that would wait does so for this long)
     let (_server, _) = serve_as(&fx, "state", |s| s.env("SEOGO_TEST_LOCK_SECS", "60").spawn().unwrap());
     assert!(begun.elapsed() < std::time::Duration::from_secs(40), "{:?}", begun.elapsed());
-    assert!(kept.exists());
-    drop(held);
-    ok(&fx, "memory_list", json!({"id": OWNER}));
-    assert!(!kept.exists());
+    assert!(under_way.exists());
+    drop(lock);
+    assert_eq!(ok(&fx, "memory_list", json!({"id": OWNER}))["count"], 3);
+    assert!(!under_way.exists() && fx.read("notes.md") == "x\n");
 }
 
 /// An owner that is private no longer: its folder still keeps new entries out of git,
@@ -826,33 +825,69 @@ fn doctor_on_another_pc_says_how_private_memory_gets_there() {
     assert!(!says(&fx));
 }
 
-/// While a rebase that was ended has private files set aside, nobody is told that
-/// they are not there; an export brings them back first.
+/// A sync was ended and cannot go on: an export that may miss the newest texts is not
+/// made, and nothing is deleted for good.
 #[test]
-fn files_that_are_set_aside_are_not_passed_over() {
+fn a_sync_that_cannot_go_on_is_not_passed_over() {
     let (fx, other, ids) = from_before();
     made_private(&fx);
     let want = texts(fx.root());
     pushes(&other, "notes.md", "x\n");
-    let o = command(&fx).arg("sync").env("SEOGO_TEST_DIE", "sync_rebased@0").output().unwrap();
-    assert!(!o.status.success() && texts(fx.root()).is_empty(), "{o:?}");
-    let warned = || cli(&fx, &["check"])["warnings"].to_string().contains("3 file(s) of private memory are set aside");
-    assert!(warned());
+    let o = command(&fx).arg("sync").env("SEOGO_TEST_DIE", "receive_files@0").output().unwrap();
+    assert!(!o.status.success() && texts(fx.root()) == want, "{o:?}");
     let out = fx.dir.path().join("copy");
     let to = format!("markdown:{}", out.display());
     let export = || run(&fx, &["export", "--private-only", "--to", &to], "");
-    // git still has it
+    let warned = || cli(&fx, &["check"])["warnings"].to_string().contains("did not end");
+    // git is at work
     let git_works = fx.root().join(".git/rebase-merge");
     std::fs::create_dir(&git_works).unwrap();
+    assert!(warned());
     let (code, v, err) = export();
-    assert!(code != 0 && format!("{v}{err}").contains("nothing was exported: 3 file(s)"), "{v} {err}");
+    assert!(code != 0 && format!("{v}{err}").contains("nothing was exported: this folder is just being put"), "{v} {err}");
     let (code, v, err) = call(&fx, "memory_forget", &hr(&fx, json!({"id": ids[0], "purge": true, "reason": "a test"})), &[]);
-    assert!(code != 0 && format!("{v}{err}").contains("was not deleted: 3 file(s)"), "{v} {err}");
+    assert!(code == 0 || format!("{v}{err}").contains("nothing was written"), "{v} {err}");
+    let mut args = hr(&fx, json!({"id": ids[0], "purge": true, "reason": "a test"}));
+    if let Some(c) = v["confirm"].as_str() {
+        args["confirm"] = json!(c);
+        let (code, v, err) = call(&fx, "memory_forget", &args, &[]);
+        assert!(code != 0 && format!("{v}{err}").contains("nothing was written"), "{v} {err}");
+    }
     std::fs::remove_dir(&git_works).unwrap();
     let (code, v, err) = export();
     assert!(code == 0 && v["target_entries_after"] == 3, "{v} {err}");
     assert_eq!(texts(fx.root()), want);
     assert!(!warned());
+    nothing_set_aside(fx.root());
+}
+
+/// What comes from another PC is in no commit yet that `check` could look at here: a
+/// file in the place of private memory, or an entry with the id of a private one.
+#[test]
+fn a_private_place_or_id_from_another_pc_does_not_come() {
+    let (fx, other, ids) = from_before();
+    made_private(&fx);
+    git(fx.root(), &["push", "-q"]);
+    let entry = std::fs::read_to_string(other.join(format!("memories/{OWNER}/{}.md", ids[0]))).unwrap();
+    git(&other, &["pull", "-q"]);
+    let want = texts(fx.root());
+    let receives = || run(&fx, &["sync", "--receive"], "").1;
+    let sends = |file: &str, text: &str| {
+        std::fs::create_dir_all(other.join(file).parent().unwrap()).unwrap();
+        std::fs::write(other.join(file), text).unwrap();
+        git(&other, &["add", "-f", file]);
+        git(&other, &["commit", "-q", "-m", "from there"]);
+        git(&other, &["push", "-q"]);
+    };
+    sends(&format!("memories/{OWNER}/m-new.md"), &entry.replace(&ids[0], "m-new"));
+    let v = receives();
+    assert!(v["ok"] == false && v["message"].as_str().unwrap().contains("a place of private memory here"), "{v}");
+    git(&other, &["rm", "-q", "-f", &format!("memories/{OWNER}/m-new.md")]);
+    let public = entry.replace(OWNER, "me");
+    sends(&format!("memories/me/{}.md", ids[1]), &public.replace(&ids[0], &ids[1]));
+    let v = receives();
+    assert!(v["ok"] == false && v["message"].as_str().unwrap().contains("another one comes with the same id"), "{v}");
+    assert_eq!((texts(fx.root()), git(fx.root(), &["status", "--porcelain"])), (want, String::new()));
 }
 
 /// The daily summary is posted in a chat. It has no name of a private owner or of
@@ -895,4 +930,14 @@ fn a_summary_names_nothing_private() {
     let (_, v, _) = run(&fx, &["check"], "");
     assert!(v["errors"].to_string().contains("Qarnixol"), "{v}");
     drop(server);
+    // the error about broken settings shows a line of them
+    let cfg = fx.read("seogo.toml");
+    let line = cfg.lines().position(|l| l.contains(OWNER)).unwrap();
+    let broken: Vec<String> = cfg.lines().enumerate().map(|(n, l)| if n == line { format!("{l} , \"") } else { l.to_string() }).collect();
+    fx.write("seogo.toml", &broken.join("\n"));
+    let (code, v, err) = run(&fx, &["summary"], "");
+    assert!(code != 0 && err.contains(&format!("(line {})", line + 1)) && err.contains("`seogo check`"), "{err}");
+    assert!(!err.contains(OWNER) && !v.to_string().contains(OWNER), "{err}");
+    let (_, v, err) = run(&fx, &["check"], "");
+    assert!(format!("{v}{err}").contains(OWNER), "{err}");
 }

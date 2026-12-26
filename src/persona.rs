@@ -250,6 +250,10 @@ pub struct Speakers<'a> {
     pub has_room: bool,
     /// seogo chose them.
     pub choice: Option<&'a Choice>,
+    /// A question to everyone counts here ([`crate::everyone`]).
+    pub everyone: bool,
+    /// The caller said what the conversation has.
+    pub had: bool,
     /// What the text leaves out, a line each.
     pub notes: &'a [String],
 }
@@ -450,7 +454,12 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
     let call = |ids: &str| format!("context_bundle(name={}, id={}, {ids})", q(bundle), q(&target.id));
     let names = |list: &[usize]| names(g, list);
     let n = s.here.len();
+    let few = format!("{} of the {n} people in this room", s.chosen.len());
     let why = match s.choice.map(|c| c.why) {
+        Some(Why::Everyone) => "everyone in this room, for the message asks everyone",
+        Some(Why::Some) => &format!("{few}, for the message asks everyone"),
+        Some(Why::Others) if s.chosen.len() < n => &format!("{few}, for the message asks the others"),
+        Some(Why::Others) => "everyone in this room, for the message asks the others",
         Some(Why::Called) => "called in the message",
         Some(Why::Random) => "picked at random",
         Some(Why::AskedAndRandom) => "those asked for with ids first, then picked at random",
@@ -473,7 +482,25 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         c => format!("{}, {why}", names(c)),
     };
     let other = call(&format!("ids=[\"<id or name>\"], have=[{}]", q(s.room)));
-    let next = match s.chosen {
+    let again = |when: &str| {
+        let call = call(&format!("for=\"<that message>\", have=[{}, \"<ids of the people whose texts you have>\"]", q(s.room)));
+        format!(" When a later message asks {when}, call {call} first: seogo says who answers.")
+    };
+    let mut next = match s.chosen {
+        c if matches!(s.choice.map(|c| c.why), Some(Why::Everyone | Why::Some | Why::Others)) => {
+            let mut next = "answer as each of the speakers, one after another, each with an opinion of their own".to_string();
+            if s.choice.is_some_and(|c| c.why == Why::Everyone) {
+                next.push_str(", also those who have answered before");
+            }
+            next.push_str(". When this room's document has a rule of its own for who answers then, that rule wins.");
+            if crate::everyone::large(n) {
+                next.push_str(" End with one line that says: to hear more, call somebody by name or ask what the others think.");
+            }
+            if c.len() < n {
+                next.push_str(&again("everyone or the others"));
+            }
+            next
+        }
         [] if s.choice.is_some() => {
             format!(
                 "the message calls nobody for certain, so take the person this room's document asks for. Before you write as them, load their texts: {other}."
@@ -487,6 +514,16 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         c if c.len() < n => format!("answer. Before you write as someone else, load their texts: {other}."),
         _ => "answer as the one the message is for, or as this room's document says.".to_string(),
     };
+    if s.everyone {
+        match s.choice {
+            Some(Choice { why: Why::Everyone | Why::Some | Why::Others, .. }) => {}
+            None if s.named && s.had => next.push_str(" When the message asks everyone, those who have answered before answer again too."),
+            _ => next.push_str(&again("everyone")),
+        }
+    }
+    if let Some(c) = s.choice.filter(|c| !c.absent.is_empty()) {
+        next.push_str(&format!(" End with one line that says who was called too and is not in this room: {}.", names(&c.absent)));
+    }
     let text = util::render_template(cfg.persona.card.as_deref().unwrap_or(CARD), |k| match k {
         "room" => Some(target.label.clone()),
         "speakers" => Some(speakers.clone()),
@@ -499,6 +536,9 @@ pub fn card(cfg: &Config, g: &Graph, bundle: &str, target: &Node, s: &Speakers) 
         notes.push_str("\n- This room is closed. Tell the user.");
     }
     if let Some(c) = s.choice {
+        if !c.absent.is_empty() {
+            notes.push_str(&format!("\n- Also called, but not in this room: {}. Do not answer as them.", names(&c.absent)));
+        }
         if !c.maybe.is_empty() {
             notes.push_str(&format!("\n- Perhaps the message means: {}. If so, load their texts with ids.", names(&c.maybe)));
         }

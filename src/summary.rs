@@ -48,6 +48,21 @@ pub fn period(date: Option<&str>, days: Option<u32>, utc_offset_hours: i32, now:
     if day > now { Err(format!("{date} has not begun yet")) } else { Ok((day, day + DAY)) }
 }
 
+/// Why there is no summary, when the settings `file` cannot be used. Its error shows a
+/// line of the file, which may be about somebody private, and a daily job posts what it is told.
+pub fn no_settings(root: &Path, file: &Path, error: String) -> String {
+    if !file.is_file() {
+        return error;
+    }
+    if let Some(why) = crate::setup::too_old(root) {
+        return why;
+    }
+    let line = error.split_once("at line ").map(|(_, r)| r.chars().take_while(char::is_ascii_digit).collect::<String>()).unwrap_or_default();
+    let at = if line.is_empty() { String::new() } else { format!(" (line {line})") };
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    format!("{name} cannot be used{at}, so there is no summary; run `seogo check` on this PC to see what is wrong")
+}
+
 /// The summary as JSON.
 pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     let cfg = ws.config()?;
@@ -122,6 +137,9 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     }
     attention.extend(look_at(&left, &git, now));
     attention.extend(mirror(root));
+    let (received, look) = crate::receive::summary(root, within);
+    out["received"] = received;
+    attention.extend(look);
     let check = check(ws);
     for (code, n, first, hidden) in
         [("check_errors", "errors", "first_errors", "private_errors"), ("check_warnings", "warnings", "first_warnings", "private_warnings")]
@@ -172,7 +190,7 @@ pub fn collect(ws: &Workspace, (from, to): Period) -> Result<Value, String> {
     out["unknown"] = json!(unknown.0);
     // the summary is posted where others read it: whatever an error names, it is nothing private
     if let Some(names) = crate::private::Names::of(root, &cfg) {
-        ["attention", "skipped", "unknown", "check"].iter().for_each(|k| names.leave_out(&mut out[*k]));
+        ["attention", "skipped", "unknown", "check", "received"].iter().for_each(|k| names.leave_out(&mut out[*k]));
     }
     Ok(out)
 }
@@ -216,7 +234,7 @@ fn at(e: &Value) -> Option<i64> {
 
 /// An entry that seogo made about its own work, not a write of a room.
 fn own(e: &Value) -> bool {
-    !e["pulled"].is_null() || matches!(e["tool"].as_str(), None | Some("scheduled_commit" | "sync"))
+    !e["pulled"].is_null() || matches!(e["tool"].as_str(), None | Some("scheduled_commit" | "sync" | "receive"))
 }
 
 /// Who wrote how much, and which pages and memory entries.

@@ -193,6 +193,13 @@ impl Log {
 
 // ------------------------------------------------------------------ the command
 
+/// Whether an update of the program that runs here is at work now.
+pub(crate) fn under_way() -> bool {
+    let dir = std::env::current_exe().ok().and_then(|p| Some(p.parent()?.join(".seogo-update")));
+    // (a look must not make the folder)
+    dir.is_some_and(|d| d.join("lock").exists() && txn::lock_file(&d.join("lock"), Duration::ZERO).is_err())
+}
+
 /// `seogo update`
 pub fn command(a: &Args, confirm: Confirm) -> Result<i32, String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;

@@ -540,7 +540,7 @@ fn sync_in_a_subfolder_workspace() {
     git(&b, &["push", "-q"]);
     let r = sync::sync(&ws, false).unwrap();
     let m = r["message"].as_str().unwrap();
-    assert!(r["ok"] == false && m.contains("could not rebase") && !m.contains("conflict with local commits"), "{r}");
+    assert!(r["ok"] == false && m.contains("outside this workspace: README.md") && !m.contains("conflict with local commits"), "{r}");
     assert_eq!(std::fs::read_to_string(repo.join("README.md")).unwrap(), "outside, edited\n");
 }
 
@@ -1074,7 +1074,7 @@ fn a_log_that_git_cannot_read_is_not_put_right() {
         log.matches("create [").count() == 6 && log.contains("[from-a]") && log.contains("[from-b]")
     };
     let mut c = common::seogo();
-    c.args(["--workspace", b.to_str().unwrap(), "sync", "--push", "--yes"]).env("SEOGO_TEST_GIT_SECS", "cat-file 0").stdin(std::process::Stdio::null());
+    c.args(["--workspace", b.to_str().unwrap(), "sync", "--push", "--yes"]).env("SEOGO_TEST_GIT_SECS", "cat-file blob 0").stdin(std::process::Stdio::null());
     let o = c.output().unwrap();
     let r: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&o.stderr)));
     let m = r["message"].as_str().unwrap_or_default();
@@ -1783,7 +1783,7 @@ fn a_commit_made_after_the_check_is_not_pushed() {
 #[test]
 fn an_old_copy_is_removed_and_doctor_says_when_there_is_no_audit_log() {
     let (fx, _b, _t) = two_pcs();
-    let copy = common::isolate_state().join("state/sync-check").join(seogo::server::instance_key(fx.root()));
+    let copy = common::isolate_state().join("state/copies").join(seogo::server::instance_key(fx.root())).join("0123abcd");
     std::fs::create_dir_all(copy.join("files/rooms")).unwrap();
     std::fs::write(copy.join("files/rooms/x.md"), "old\n").unwrap();
     assert_eq!(sync::sync(&fx.ws, false).unwrap()["ok"], true);
@@ -2334,10 +2334,10 @@ fn looking_at_the_files_does_not_lock_the_index() {
     assert!(index() != before, "git had nothing to note: this test shows nothing");
 }
 
-/// seogo is ended while its rebase changes the files: git goes on to the end, and
-/// the next sync finds nothing to put right.
+/// seogo is ended while git puts the commits together: that is in a copy, so the
+/// folder is as it was, and the next sync goes through, also beside a git that is not done.
 #[test]
-fn a_rebase_goes_on_when_seogo_is_ended() {
+fn a_rebase_that_runs_when_seogo_is_ended_does_not_touch_the_folder() {
     let (fx, b, _t) = two_pcs();
     let a = fx.root();
     assert_eq!(nightly(a).0, 0);
@@ -2348,11 +2348,14 @@ fn a_rebase_goes_on_when_seogo_is_ended() {
     git(&b, &["add", "-A"]);
     git(&b, &["commit", "-q", "-m", "from B"]);
     git(&b, &["push", "-q"]);
-    // writing the second file waits until seogo is gone
+    // writing the second file waits until it may go on
     std::fs::create_dir_all(a.join(".git/info")).unwrap();
     std::fs::write(a.join(".git/info/attributes"), "*.slow filter=slow\n").unwrap();
-    git(a, &["config", "filter.slow.smudge", "touch .git/writing; i=0; while [ ! -f .git/go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; cat"]);
+    let at = a.join(".git").to_string_lossy().replace('\\', "/");
+    let slow = format!("touch '{at}/writing'; i=0; while [ ! -f '{at}/go' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; cat");
+    git(a, &["config", "filter.slow.smudge", &slow]);
     remember(&fx.ws, "0001", "Seogo's own.");
+    let ops = fx.read("rooms/02-ops.md");
     let mut seogo = common::seogo()
         .args(["--workspace", a.to_str().unwrap()])
         .args(PUSH)
@@ -2365,21 +2368,19 @@ fn a_rebase_goes_on_when_seogo_is_ended() {
     seogo.kill().unwrap();
     seogo.wait().unwrap();
     assert!(started, "the rebase did not start");
-    let under_way = || a.join(".git/rebase-merge").exists() || a.join(".git/rebase-apply").exists() || a.join(".git/index.lock").exists();
-    assert!(under_way(), "the rebase was over: this test shows nothing");
+    assert!(!a.join(".git/rebase-merge").exists() && !a.join(".git/index.lock").exists());
+    assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
+    assert_eq!((fx.read("rooms/02-ops.md"), a.join("zz.slow").exists()), (ops, false));
     std::fs::write(a.join(".git/go"), "").unwrap();
-    assert!(soon(|| !under_way()), "the rebase was left in the middle");
-    assert_eq!(git(a, &["status", "--porcelain"]), "");
-    assert_eq!(git(a, &["log", "-1", "--format=%s", "HEAD~1"]), "from B", "seogo's commit is on top");
     let (code, r) = nightly(a);
+    assert_eq!(git(a, &["log", "-1", "--format=%s", "HEAD~1"]), "from B", "seogo's commit is on top");
     assert_eq!((code, &r["push"]["pushed"]), (0, &json!(true)), "{r}");
     assert_eq!((fx.read("rooms/02-ops.md"), fx.read("zz.slow")), (from_b, "slow\n".into()));
 }
 
-/// git is ended while a rebase changes the files. Where it could not clean up
-/// (Windows), seogo says what is how and what to do, and that works.
+/// git is ended while it puts the commits together: nothing of the folder has changed.
 #[test]
-fn a_rebase_that_is_stopped_is_taken_back_or_explained() {
+fn a_rebase_that_is_stopped_changes_nothing() {
     let (fx, b, _t) = two_pcs();
     let a = fx.root();
     assert_eq!(nightly(a).0, 0);
@@ -2406,17 +2407,7 @@ fn a_rebase_that_is_stopped_is_taken_back_or_explained() {
     let m = r["message"].as_str().unwrap();
     assert!(r["ok"] == false && r.get("push").is_none() && m.contains("stopped after 10s"), "{r}");
     let own = r["commit"]["commit"].as_str().unwrap().to_string();
-    if r["rebase_aborted"] == true {
-        assert!(m.contains("nothing was changed"), "{m}");
-    } else {
-        let lock = a.join(".git/index.lock");
-        assert!(!m.contains("nothing was changed") && m.contains("partly new and partly old"), "{m}");
-        assert_eq!(m.contains("index.lock"), lock.exists(), "{m}");
-        let _ = std::fs::remove_file(lock);
-        // the command it names
-        let undo = m.split("run `git ").nth(1).unwrap().split('`').next().unwrap();
-        git(a, &undo.split(' ').collect::<Vec<_>>());
-    }
+    assert!(r["rebase_aborted"] == true && m.contains("nothing was changed"), "{m}");
     assert_eq!(git(a, &["status", "--porcelain", "--untracked-files=no"]), "");
     assert_eq!(fx.read("rooms/02-ops.md"), ops);
     assert!(git(a, &["rev-parse", "HEAD"]).starts_with(&own));

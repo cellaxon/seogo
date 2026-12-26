@@ -250,7 +250,8 @@ pub struct ContextBundleReq {
     /// Target node id or alias (e.g. a room name).
     pub id: String,
     /// The message you are about to answer: the person it calls speaks, and their
-    /// texts come with the room. When it calls nobody: whom the workspace has for that.
+    /// texts come with the room. When it asks everyone: several people, where the
+    /// room allows it. When it calls nobody: whom the workspace has for that.
     #[serde(default, rename = "for")]
     pub message: Option<String>,
     /// The people who will speak, when you know them (then `for` is not looked at).

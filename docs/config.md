@@ -397,9 +397,10 @@ prepares the room and brings the texts of the person who answers. The first that
 
 1. `ids`: the people the caller names. `pick=N` adds N members at random.
 2. The people the message calls.
-3. `pick=N`, or `pick_random` of the case: members at random who work now.
-4. The members whom the room itself names (`lead_from`), else those of `lead_where`.
-5. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
+3. Everyone, when the message asks them all and the room allows it (below).
+4. `pick=N`, or `pick_random` of the case: members at random who work now.
+5. The members whom the room itself names (`lead_from`), else those of `lead_where`.
+6. Nobody: the agent chooses from the card and the basics, and calls again with `ids`.
 
 Without `ids`, `for` and `pick` there are only basics.
 
@@ -409,6 +410,16 @@ Without `ids`, `for` and `pick` there are only basics.
   ordinary word ("Will you check this?"), also a piece of a label (`alias_split`: a team, a role) and a nickname; the card then
   says "Perhaps the message means: ...". So it does when several people have the name. A name that six or more members or all of
   them share is not looked at.
+- **A list of names at the start of a sentence** calls everyone in it: "Sora, Ben, Seorangi. What do you think?", "Hi Sora and Ben,". The sentence
+  has nothing before the mark but names, with commas, `and` or Korean particles and titles between them. After two names with a comma the last one needs no mark ("Sora, Ben, Seorangi what do you think?"). "What do Sora and Ben think?" is no such list. When a person of the
+  workspace who is not in the room is in the list, the card says so: "Also called, but not in this room: ...".
+- **A question to everyone** ("What does everyone think?") is answered by everyone who works in the room, in a room of more than five by three: up to two whose
+  texts mention the subject, each for other words of it, and the rest at random. "What do the others think?" leaves out the people in `have`. This counts only in a room whose
+  document (`target_doc`) has the comment `<!-- seogo:everyone -->`; the rooms of a new folder have it at the end of the line "Who answers". `pick_random` and `people = "full"` win over it, and so
+  does `pick` of the caller. When the message calls somebody by name ("Sora, what does everyone think?"), that person answers. It is known by its words, in English or Korean
+  (`[everyone]` in `locales/*.toml`). "Delete all of them", "translate everyone's comments" and "do you think everyone will like it?" are no such questions: one person answers a task. When
+  seogo misses one, one person answers as before; call the others by name then.
+- **What is quoted is not looked at**: lines that begin with `>` and code blocks, for names and for a question to everyone, and for the latter also what stands in quotation marks.
 - In a **large room** (more than `max_basics` members) where nobody is called, the card also names up to five people whose texts
   mention what the message is about.
 - An answer in parts names the chosen `ids` in its last line. The next part is asked for with those, not with `for` or `pick`.
@@ -779,10 +790,8 @@ in `seogo.toml`. Where it comes from a file or an event log, seogo writes no mem
    of another PC fails, or its new entries of that owner go into git.
 3. Get the commit on the other PCs with `seogo sync`. The files stay there too, with the last text that was in git.
 
-git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. So `seogo sync` sets the private
-files aside in `.seogo/local/` before the rebase and puts them back after it. If a sync is ended in the middle, the next sync, write or start of the server does
-that. A plain `git pull` is without this care: it deletes the files, and only git's history has them then. While they
-are set aside, `seogo check` says so, `memory_forget` does not call an entry deleted that is only away, and `seogo export` brings them back first.
+git deletes a file on every PC that gets such a commit, and on the first PC as well when a rebase makes the commit again. `seogo sync` leaves the private
+files where they are ([the same for other files that go out of git](#receiving-from-other-pcs)). A plain `git pull` is without this care: it deletes the files, and only git's history has them then.
 
 ### `[permissions]`
 
@@ -1437,8 +1446,39 @@ part of seogo ([`adapters/`](../adapters/README.md)); now that is Orca, where `<
 
 With one connection the other options work without `--connect`.
 
+### Receiving from other PCs
+
+| command | meaning |
+|---|---|
+| `seogo setup --receive 30` | Every 30 minutes (5 to 1440) the HTTP server of this folder looks whether other PCs pushed something, and puts it into the folder. Shows what it means and asks, like the rest of `seogo setup`; alone it does only this. |
+| `seogo setup --receive off` | It does not (the default). |
+| `seogo sync --receive` | Once, now, by the same rules. |
+
+The choice is kept on this PC, in `workspaces/<folder>-<hash>.receive.toml` of the config folder, so a `git pull` cannot turn it on.
+
+- **It asks nothing.** Rules, rooms and settings that other PCs push come in too. What is in `[server]` counts after the server is started again; the answer and the summary say so.
+- **It does not push.** What is written on this PC gets to the others with `seogo sync --push`, by hand or by a [daily job](clients/scheduling.md).
+- **It needs a running HTTP server**, and waits while somebody writes or calls tools (two minutes of quiet; after a day it does it anyway).
+- **It takes nothing from a person.** Nothing is received, and nothing is changed, when there is: a commit of a person that is not pushed (it would get another id; push it, or run `seogo sync`); a
+  change of a tracked file that seogo did not write, staged or not; a new file where one of the others would go; a merge or rebase in progress; `commit.gpgsign` with commits that would have to be
+  signed again; a conflict; an error that `seogo check` did not find before; a file that a program has open; a server of another version, or an update that runs. The reason is in `seogo doctor` and in the summary until it is gone.
+  `seogo doctor` also warns when no server runs, or when it has not looked for three times as long as it should.
+- **What somebody took out of the remote does not come back.** When commits that this folder has were on the remote and are gone there (`git push --force`, maybe because of a password in one of them),
+  neither `seogo sync` nor `--receive` puts them on top of the new ones, also after a `git fetch`. The message says how to look at them, and the command for either decision.
+- **It needs free space in the state folder of this PC** for a copy of all files that git has, plus 500 MB: the new commit is made and checked there each time, and the copy is deleted. `seogo sync` does the same.
+- **Others can write meanwhile.** Only while the files are put in their places a write waits. That took about 2 seconds with 20 changed files, and 6 seconds with 1,000 (a folder of 3,000 notes, on a PC
+  with an SSD). **A write waits 5 seconds and then answers that nothing was written**, so with several hundred files at once, or on a slow disk, a write in that moment may have to be called again.
+- Symbolic links, submodules, files in `.seogo/local/`, names that differ only in capitals, names that Windows cannot have (on Windows: rename them on the PC that made them), and a folder without all files of the repository (sparse checkout) are left to `git pull --rebase` by hand, with `seogo sync` too.
+- A program that asks for a password or a key is never opened. Set up a credential helper or an SSH key that works without a question.
+
+`seogo summary` says what came. Open the files again in an editor that has them open.
+
+**A file that others took out of git stays here**, with `seogo sync` too, when it belongs to this PC: a `.gitignore` leaves it out, it is private memory, or it is registered with
+`local_only = true`. The answer names it under `left`. git does not say whether somebody meant to delete it everywhere: then delete it here as well. A file that was simply deleted is deleted here.
+`git pull` deletes both.
+
 One seogo at a time opens chats of a folder; another one says so and opens nothing. A chat that was opened less than two minutes ago is not opened again, also when the client does
-not list it yet. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first. The chats can be opened all the same.
+not list it: the step is `skipped`, and `again_in_seconds` says when it can be opened again. When the agent does not have the tools, or no server answers, the plan begins with that: run `seogo setup --apply` first, or `seogo serve --http` where the folder does not start its server at login. The chats can be opened all the same.
 
 `--open-chat` and `--open-chats` alone do nothing but open chats: the other steps of `seogo setup` are not in that plan. seogo
 never closes a chat, and opens none by itself: `seogo doctor` only says which rooms have none, as somebody may have closed one on purpose.

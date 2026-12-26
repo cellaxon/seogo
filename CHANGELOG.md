@@ -4,6 +4,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ## Unreleased
 
+**On the upgrade from 0.4.0** (also for `seogo sync` in a daily job; [more](docs/compatibility.md#upgrading-from-040-to-050)):
+
+- **A folder with a sparse checkout (`skip-worktree`) cannot be synced any more** when the remote has something new: check it out completely, or `git pull --rebase` by hand.
+- `seogo sync` also leaves symbolic links, submodules and names that differ only in capitals to `git pull --rebase`, and needs free space on this PC for a copy of all files that git has, plus 500 MB.
+
 ### Fixed
 
 - **The HTTP server ends within seconds after it has saved.** An MCP client keeps a stream open for as long as it runs, and a server that was asked to end
@@ -12,6 +17,11 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   after a failure.
 - `install.ps1` leaves entries such as `%USERPROFILE%\bin` in the PATH of the user as they are written.
 - `min_seogo` of a new folder is the oldest version that can read it, not the one that made it.
+- **A file that somebody takes out of git is no longer deleted by `seogo sync`**, neither on that PC nor on the others, when a `.gitignore` leaves it out or it is registered with `local_only = true`. The
+  answer names such files (`left`). `git pull` still deletes them.
+- **A `seogo sync` that is ended in the middle leaves no half changed folder.** It puts the commits together and checks them in a copy, then renames the files into place; the next write, sync
+  or start of the server does what is left. There is no moment without a `seogo.toml` any more, others can write while it copies and checks, and a file that somebody saves at the last moment stays theirs.
+- **`seogo sync` does not bring back what was taken out of the remote.** Commits of this folder that a push with force removed there stopped nothing: they went on top of the new ones and were pushed again. Now a person decides, and the message has the commands.
 - When another git held the index just as `seogo sync` committed a file of its own, that file looked changed and the next sync pulled nothing. Sync now
   says so, and the next one puts it right.
 - `seogo summary` and `seogo commit` are faster on a slow disk: to learn which registered files stay out of git they read only the registry, not every page and memory.
@@ -28,6 +38,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
 
 ### Added
 
+- **Several people answer one message.** "Sora, Ben, Seorangi. What do you think?" calls all three; before, the last name was missed. In a new
+  folder a question to everyone ("What does everyone think?", "What do you guys think?") brings everyone in the room, and three people in a room of more than five. A task ("translate all comments") is still done by one. Rooms you have stay as they are; one line in the
+  room's document turns it on. [config.md](docs/config.md#who-speaks).
 - **A new room with its chat after one question, and all chats of a new PC at once.** On a PC with a connected agent program the answer of `node_create` holds
   the command that opens the chat of the new room, with a code for this one chat. `seogo setup --open-chats` opens a chat for every room that has none.
   `seogo setup --open-chat` alone now does only that, not the other steps of the setup. Two commands at once do not open a chat twice.
@@ -69,6 +82,9 @@ All notable changes. Versions follow [docs/compatibility.md](docs/compatibility.
   - Orca without a bot is no longer passed over: seogo says how to make one and looks again.
   - The proposed port is the next free one when 47821 is used on this PC.
   - The installers: seogo works in the same window at once (Windows), or after one line to paste (macOS, Linux).
+- **What your other PCs push comes by itself.** `seogo setup --receive 30`: every 30 minutes the server of the folder looks at the remote and puts what is new into the
+  folder, also rules and settings, without a question. Off by default, and it never pushes. Commits and changes of a person are not touched: then nothing comes, and `seogo doctor` and the summary say why.
+  `seogo sync --receive` does it once. [config.md](docs/config.md#receiving-from-other-pcs).
 - `.seogo/local/` has a `.gitignore` of its own, so git leaves it out also where the rule of the workspace is missing.
 - **Which seogo do the other PCs have?** `seogo sync` writes a small file for this PC, `.seogo/pcs/<number>.toml` (a random number, the version, the day, and
   a name if you gave one), when the version changed and it sends other commits anyway. `seogo doctor` lists the `other PCs` and warns about one that is

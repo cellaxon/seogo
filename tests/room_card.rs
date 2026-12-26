@@ -322,3 +322,51 @@ fn a_bundle_that_shows_a_person_is_no_room() {
     let t = tools::bundle(&fx.ws, "person", "0001", &[], &[]).unwrap();
     assert!(t.contains("Voice: short and direct.") && !t.contains("Room card"), "{t}");
 }
+
+/// Only a room whose document lets everyone answer has the sentence about that.
+#[test]
+fn a_card_says_what_to_do_when_everyone_is_asked() {
+    use seogo::{everyone::MARK, speaker::Ask};
+    let ask = |fx: &Fx, ids: &[&str], have: &[&str], message: Option<&str>| {
+        let own = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let (people, have) = (own(ids), own(have));
+        let req = bundle::Request { name: "session", target: "01", people: &people, have: &have, ..Default::default() };
+        card(&tools::bundle_chosen(&fx.ws, &req, &Ask { message, pick: None }).unwrap().text).to_string()
+    };
+    // the code of the room is another one with another document
+    let code = |t: &str| t[t.find("room:").unwrap()..][..13].to_string();
+    let plain = fx(|c| c);
+    let marked = fx(|c| c);
+    marked.write("rooms/01-dev.md", &format!("{}\n- Who answers: as asked {MARK}\n", marked.read("rooms/01-dev.md")));
+    let marked = reopen(marked);
+    for (ids, have, message) in [
+        (&[][..], &[][..], None),
+        (&["0001"], &[], None),
+        (&["0001", "0002"], &[], None),
+        (&[], &[], Some("Ada Lovelace, look.")),
+        (&[], &[], Some("How is the weather?")),
+        (&["0002"], &["0001"], None),
+    ] {
+        let (old, new) = (ask(&plain, ids, have, message), ask(&marked, ids, have, message));
+        let next = new.lines().find(|l| l.starts_with("- Next: ")).unwrap();
+        let more = if have.is_empty() {
+            let have = next[next.rfind("have=").unwrap()..].split_once(')').unwrap().0;
+            assert!(have.starts_with("have=[\"room:"), "{new}");
+            format!(
+                " When a later message asks everyone, call context_bundle(name=\"session\", id=\"01\", for=\"<that message>\", {have}) first: seogo says who answers."
+            )
+        } else {
+            " When the message asks everyone, those who have answered before answer again too.".to_string()
+        };
+        assert!(next.ends_with(&more), "{new}");
+        let new = new.replacen(&more, "", 1);
+        assert!(!new.contains("asks everyone"), "{new}");
+        if old.contains("room:") {
+            assert_eq!(new.replace(&code(&new), &code(&old)), old);
+        } else {
+            assert_eq!(new, old);
+        }
+    }
+    let q = Some("What does everyone think?");
+    assert!(ask(&marked, &[], &[], q).contains("for the message asks everyone") && !ask(&plain, &[], &[], q).contains("everyone"));
+}

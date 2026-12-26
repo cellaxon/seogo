@@ -144,6 +144,18 @@ pub fn portable_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Why Windows cannot have a file or folder of this name, beside what [`portable_name`]
+/// says. On the other systems such files are there, and are left alone.
+pub(crate) fn not_on_windows(name: &str) -> Option<String> {
+    if let Some(c) = name.chars().find(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*' | ':' | '\\') || (*c as u32) < 32) {
+        return Some(format!("{c:?} is in its name"));
+    }
+    // it takes the small digits for 1, 2 and 3
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    port.is_some_and(|n| matches!(n, "\u{B9}" | "\u{B2}" | "\u{B3}")).then(|| "that is the name of a device".into())
+}
+
 /// A name that can be a second spelling of another name: a Windows 8.3
 /// short name (`GIT~1`, `SEOGO~1.TOM`: `~` and a digit) or a name with a
 /// character that some file systems ignore (zero-width and direction marks,
@@ -706,6 +718,45 @@ pub(crate) fn sync_name(path: &Path) -> Result<(), String> {
     path.parent().map_or(Ok(()), sync_folder).map_err(|e| format!("{}: {e}", util::display_path(path)))
 }
 
+/// [`sync_name`] of many files. Where each file is flushed by itself, some at a
+/// time: the disk then writes down the names of all of them at once.
+pub(crate) fn sync_names(paths: &[PathBuf]) -> Result<(), String> {
+    if !by_file() {
+        let folders: std::collections::BTreeSet<&Path> = paths.iter().filter_map(|p| p.parent()).collect();
+        return folders.into_iter().try_for_each(|d| sync_folder(d).map_err(|e| format!("{}: {e}", util::display_path(d))));
+    }
+    at_once(paths, 2, |p| sync_file(p)).into_iter().collect()
+}
+
+/// Do something with each of these, some at a time when there are `many`: a file is
+/// mostly waited for. The answers are in the order of the items. (What a test does at
+/// a fault point is done on the thread that asked for it alone.)
+pub(crate) fn at_once<T: Sync, R: Send>(items: &[T], many: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if items.len() < many {
+        return items.iter().map(work).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let some = || {
+        let mut done = Vec::new();
+        loop {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(n) else { return done };
+            done.push((n, work(item)));
+        }
+    };
+    let mut all = std::thread::scope(|s| {
+        let others: Vec<_> = (1..items.len().min(16)).map(|_| s.spawn(some)).collect();
+        let mine = some();
+        let ended = |e| std::panic::resume_unwind(e);
+        others.into_iter().map(|t| t.join().unwrap_or_else(ended)).fold(mine, |mut all, more| {
+            all.extend(more);
+            all
+        })
+    });
+    all.sort_by_key(|(n, _)| *n);
+    all.into_iter().map(|(_, r)| r).collect()
+}
+
 /// Bring what a transaction renamed, made and removed to disk: each folder once.
 /// `flushed`: the contents were, here and now, before they got their names.
 fn keep_names<'a>(root: &Path, changed: impl Iterator<Item = &'a str>, new_dirs: &[PathBuf], flushed: bool) -> Result<(), String> {
@@ -766,7 +817,7 @@ fn open_elsewhere(path: &Path, e: &std::io::Error) -> bool {
 }
 
 /// Do `f`, again and again until `until` while another program has `path` open.
-fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+pub(crate) fn while_busy<T>(path: &Path, until: std::time::Instant, mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let mut longest = 2;
     let mut once_more = true;
     loop {
@@ -838,19 +889,19 @@ fn content_now(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 }
 
 /// A file as it is now, and on Windows held open.
-struct Now {
+pub(crate) struct Now {
     /// None: there is no such file.
-    data: Option<Vec<u8>>,
+    pub data: Option<Vec<u8>>,
     /// While this is open, other programs can read the file, but not write into
     /// it, nor replace it (except with a rename of the newer, POSIX kind).
-    held: Option<std::fs::File>,
+    pub held: Option<std::fs::File>,
 }
 
 /// Read a file to compare and then replace it, on Windows holding it from before
 /// the comparison on ([`Now::held`]). A program that has it open for writing
 /// makes this busy (like a file that is [`held`]) until `until`; after that the
 /// file is only read.
-fn hold(path: &Path, until: std::time::Instant) -> std::io::Result<Now> {
+pub(crate) fn hold(path: &Path, until: std::time::Instant) -> std::io::Result<Now> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt as _;
@@ -869,10 +920,25 @@ fn hold(path: &Path, until: std::time::Instant) -> std::io::Result<Now> {
     Ok(Now { data: content_now(path)?, held: None })
 }
 
-/// Rename `from` over `path` (None: remove `path`), which is what it was when it
-/// was compared; `held` is let go only after that.
-fn swap(from: Option<&Path>, path: &Path, held: Option<std::fs::File>) -> std::io::Result<()> {
+/// Put `from` in the place of `path` (None: remove `path`), which was `now` when it
+/// was compared. False: somebody saved it since, and theirs is there.
+///
+/// On Windows `now` holds the file until it is replaced. Elsewhere the two files
+/// take each other's place in one step, and what came out is looked at. What is left:
+/// a file system that cannot do that, a file that is removed, and a program that
+/// still writes into the file it opened before.
+pub(crate) fn swap(from: Option<&Path>, path: &Path, now: Now) -> std::io::Result<bool> {
     fault::run("txn_swap");
+    let Now { data, held } = now;
+    match (from, &data) {
+        (Some(new), None) => return put_new(new, path),
+        (Some(new), Some(was)) if held.is_none() => {
+            if let Some(done) = exchange(new, path, was) {
+                return done;
+            }
+        }
+        _ => {}
+    }
     let go = || match from {
         Some(t) => std::fs::rename(t, path),
         None => std::fs::remove_file(path),
@@ -885,6 +951,136 @@ fn swap(from: Option<&Path>, path: &Path, held: Option<std::fs::File>) -> std::i
         }
         r => r,
     }
+    .map(|()| true)
+}
+
+/// Give `new` the name `path` that no file has. False: one has it by now.
+pub(crate) fn put_new(new: &Path, path: &Path) -> std::io::Result<bool> {
+    let done = match rename_new(new, path) {
+        Some(r) => r,
+        // a file system that cannot do it in one step
+        None => link_new(new, path),
+    };
+    fault::run("txn_put");
+    match done {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The same in two steps, of which none can replace a file. One that ends between
+/// them leaves a file with both names ([`one_file`]).
+fn link_new(new: &Path, path: &Path) -> std::io::Result<()> {
+    match std::fs::hard_link(new, path) {
+        Ok(()) => {
+            fault::run("txn_linked");
+            // (a scanner may look at it; one that stays is removed with the rest)
+            let _ = while_busy(new, std::time::Instant::now() + BUSY_LOCKED, || std::fs::remove_file(new));
+            Ok(())
+        }
+        // or one without a second name for a file
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists && std::fs::symlink_metadata(path).is_err() => std::fs::rename(new, path),
+        Err(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+    }
+}
+
+/// Whether these are two names of one file.
+fn one_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let id = |p: &Path| std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        id(a).is_some_and(|x| Some(x) == id(b))
+    }
+    // ([`link_new`] is never needed on Windows)
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
+}
+
+/// Rename a file, but not over another one, in one step. None: that cannot be done here.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn rename_new(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
+    use rustix::{
+        fs::{CWD, RenameFlags, renameat_with},
+        io::Errno,
+    };
+    if fault::hit("no_rename_new") {
+        return None;
+    }
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => None,
+        r => Some(r.map_err(Into::into)),
+    }
+}
+
+#[cfg(windows)]
+fn rename_new(from: &Path, to: &Path) -> Option<std::io::Result<()>> {
+    use std::os::windows::ffi::OsStrExt as _;
+    // as std does it: a long path needs its full form
+    let wide = |p: &Path| -> std::io::Result<Vec<u16>> {
+        let p = std::path::absolute(p)?;
+        let text = p.as_os_str().to_string_lossy();
+        let full = if text.starts_with(r"\\?\") {
+            p.clone()
+        } else if let Some(share) = text.strip_prefix(r"\\") {
+            PathBuf::from(format!(r"\\?\UNC\{share}"))
+        } else {
+            let mut full = std::ffi::OsString::from(r"\\?\");
+            full.push(&p);
+            full.into()
+        };
+        Ok(full.as_os_str().encode_wide().chain([0]).collect())
+    };
+    let (from, to) = match (wide(from), wide(to)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+    };
+    // SAFETY: both end with a zero and live until the call is over. Without
+    // MOVEFILE_REPLACE_EXISTING a name that is taken is an error.
+    let done = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+    Some(if done != 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) })
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn rename_new(_from: &Path, _to: &Path) -> Option<std::io::Result<()>> {
+    None
+}
+
+/// Let `new` and `path` take each other's place, and back again when what was at
+/// `path` is not `was`. None: this file system cannot do that.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exchange(new: &Path, path: &Path, was: &[u8]) -> Option<std::io::Result<bool>> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let turn = || renameat_with(CWD, new, CWD, path, RenameFlags::EXCHANGE);
+    let ours = std::fs::read(new).ok()?;
+    match turn() {
+        Ok(()) => {}
+        // deleted just now
+        Err(rustix::io::Errno::NOENT) => return Some(Ok(false)),
+        Err(_) => return None,
+    }
+    if std::fs::read(new).is_ok_and(|d| d == was) {
+        return Some(std::fs::remove_file(new).map(|()| true));
+    }
+    // and if it is saved once more meanwhile, the newest one goes back
+    for _ in 0..5 {
+        if let Err(e) = turn() {
+            return Some(Err(e.into()));
+        }
+        if std::fs::read(new).is_ok_and(|d| d == ours) {
+            break;
+        }
+    }
+    Some(Ok(false))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn exchange(_new: &Path, _path: &Path, _was: &[u8]) -> Option<std::io::Result<bool>> {
+    None
 }
 
 /// Put the new content of one file in place, unless someone changed the file
@@ -899,7 +1095,7 @@ fn replace(root: &Path, f: &FileChange, tmp: Option<&str>, until: std::time::Ins
         if now.data != f.before {
             return Ok(false);
         }
-        swap(tmp.map(|t| root.join(t)).as_deref(), &path, now.held).map(|()| true)
+        swap(tmp.map(|t| root.join(t)).as_deref(), &path, now)
     });
     match done {
         Ok(true) => Ok(()),
@@ -1140,7 +1336,13 @@ pub mod fault {
         v.iter().filter(|a| **a == name).count() as u64 > n
     }
     pub(crate) fn dies_at(point: &str) -> bool {
-        DIES.lock().unwrap().as_deref() == Some(point)
+        static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let told = DIES.lock().unwrap().clone();
+        // `<step>#<n>`: only the n-th time it comes there
+        match told.as_deref().map(|t| t.split_once('#').unwrap_or((t, "1"))) {
+            Some((p, n)) if p == point => SEEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1 >= n.parse().unwrap_or(1),
+            _ => false,
+        }
     }
     /// Run `f` once when the named step is reached on this thread.
     pub fn on(point: &'static str, f: impl FnOnce() + 'static) {
@@ -1372,13 +1574,14 @@ fn undo_of(root: &Path, dir: &Path, f: &JournalFile) -> std::io::Result<Undo> {
     undo_read(root, dir, f, |p| Ok(Now { data: content_now(p)?, held: None })).map(|(undo, _)| undo)
 }
 
-/// The same with the file read by `read`, and still held if that holds it.
-fn undo_read(root: &Path, dir: &Path, f: &JournalFile, read: impl Fn(&Path) -> std::io::Result<Now>) -> std::io::Result<(Undo, Option<std::fs::File>)> {
+/// The same with the file read by `read`, and what that gave.
+fn undo_read(root: &Path, dir: &Path, f: &JournalFile, read: impl Fn(&Path) -> std::io::Result<Now>) -> std::io::Result<(Undo, Now)> {
+    const NOT_READ: Now = Now { data: None, held: None };
     let path = safe_path(root, &f.path).map_err(std::io::Error::other)?;
     // the staged file is still there: it never took the place of this one
-    let staged = |t: &String| safe_path(root, t).is_ok_and(|p| std::fs::read(p).is_ok_and(|d| Some(sha256(&d)) == f.after));
+    let staged = |t: &String| safe_path(root, t).is_ok_and(|p| !one_file(&p, &path) && std::fs::read(p).is_ok_and(|d| Some(sha256(&d)) == f.after));
     if f.settled || f.tmp.as_ref().is_some_and(staged) {
-        return Ok((Undo::Nothing, None));
+        return Ok((Undo::Nothing, NOT_READ));
     }
     // the backup must be a plain file in the journal folder, not a link
     let old = match &f.backup {
@@ -1386,15 +1589,15 @@ fn undo_read(root: &Path, dir: &Path, f: &JournalFile, read: impl Fn(&Path) -> s
         None => None,
     };
     if path.is_dir() {
-        return Ok((Undo::Changed, None));
+        return Ok((Undo::Changed, NOT_READ));
     }
-    let Now { data, held } = read(&path)?;
-    let undo = match data {
-        now if now == old => Undo::Nothing,
-        now if now.as_ref().map(|d| sha256(d)) == f.after => Undo::Restore(old),
+    let now = read(&path)?;
+    let undo = match &now.data {
+        data if *data == old => Undo::Nothing,
+        data if data.as_ref().map(|d| sha256(d)) == f.after => Undo::Restore(old),
         _ => Undo::Changed,
     };
-    Ok((undo, held))
+    Ok((undo, now))
 }
 
 /// Why a rollback did not finish.
@@ -1422,8 +1625,8 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
                 Undo::Nothing => {}
                 Undo::Changed => return Ok(false),
                 Undo::Restore(None) => match undo_read(root, dir, f, |p| hold(p, writers))? {
-                    (Undo::Restore(_), held) => swap(None, &path, held)?,
-                    (now, _) => return Ok(matches!(now, Undo::Nothing)),
+                    (Undo::Restore(_), now) => return swap(None, &path, now),
+                    (undo, _) => return Ok(matches!(undo, Undo::Nothing)),
                 },
                 // through a fresh random name next to the target: the target is
                 // replaced atomically, and an existing file (or a hard link to
@@ -1434,8 +1637,8 @@ fn roll_back(root: &Path, audit_log: &str, dir: &Path, j: &mut Journal, recovere
                     fault::run("txn_restore");
                     // an edit while that was written
                     let r = match undo_read(root, dir, f, |p| hold(p, writers)) {
-                        Ok((Undo::Restore(_), held)) => swap(Some(&t), &path, held).map(|()| true),
-                        Ok((now, _)) => Ok(matches!(now, Undo::Nothing)),
+                        Ok((Undo::Restore(_), now)) => swap(Some(&t), &path, now),
+                        Ok((undo, _)) => Ok(matches!(undo, Undo::Nothing)),
                         Err(e) => Err(e),
                     };
                     if !matches!(r, Ok(true)) || t.exists() {
@@ -1537,15 +1740,11 @@ pub fn recover(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec
     check_local_chain(root)?;
     let nothing = || !txn_root(root).exists() || std::fs::read_dir(txn_root(root)).is_ok_and(|d| d.flatten().all(|e| is_mark(&e)));
     if nothing() {
-        if !crate::kept::waits(root) {
-            return Ok(Vec::new());
+        // files that were just being replaced, by a seogo that is at it or was ended
+        if let Some(why) = crate::swap::go_on(root, std::time::Duration::from_secs(10)) {
+            eprintln!("seogo: {why}");
         }
-        // a sync that still runs puts its files back itself, and after one that was
-        // ended every read of private entries tries again: a server does not wait
-        return match writer::hold(root, std::time::Duration::ZERO) {
-            Ok(_lock) => recover_locked(root, audit_log, protected),
-            Err(_) => Ok(Vec::new()),
-        };
+        return Ok(Vec::new());
     }
     // also while answered writes wait: they start from what was there before
     let _lock = writer::hold(root, command_wait())?;
@@ -1560,12 +1759,6 @@ fn is_mark(e: &std::fs::DirEntry) -> bool {
 pub(crate) fn recover_locked(root: &Path, audit_log: &str, protected: &[String]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     check_local_chain(root)?;
-    match crate::kept::recover(root) {
-        Ok(0) => {}
-        Ok(n) => out.push(format!("a sync that was ended: {n} file(s) that are not in git are back in the folder")),
-        // no reason to stop a write: they are safe where they are
-        Err(e) => out.push(format!("a sync that was ended: files that are not in git could not be put back yet ({e})")),
-    }
     let txns = txn_root(root);
     let rd = match std::fs::read_dir(&txns) {
         Ok(rd) => rd,

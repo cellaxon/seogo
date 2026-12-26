@@ -287,6 +287,8 @@ pub struct Ask {
     pub nightly_at: Option<String>,
     /// How the other PCs of the workspace see this one ([`crate::pcs`]).
     pub pc_name: Option<String>,
+    /// Minutes, or `off` ([`crate::receive`]).
+    pub receive: Option<String>,
 }
 
 impl Ask {
@@ -302,7 +304,12 @@ impl Ask {
 
     /// Nothing but chats was asked for.
     pub fn only_chats(&self) -> bool {
-        (self.open_chat.is_some() || self.open_chats) && !self.changes() && self.pc_name.is_none()
+        (self.open_chat.is_some() || self.open_chats) && !self.changes() && self.pc_name.is_none() && self.receive.is_none()
+    }
+
+    /// Nothing but `--receive` was asked for.
+    pub fn only_receive(&self) -> bool {
+        self.receive.is_some() && self.connect.is_none() && self.pc_name.is_none() && !self.more()
     }
 
     /// The options again, for the command that carries the plan out.
@@ -320,6 +327,7 @@ impl Ask {
         add("nightly-at", &self.nightly_at);
         add("open-chat", &self.open_chat);
         add("pc-name", &self.pc_name);
+        add("receive", &self.receive);
         if self.open_chats {
             out.push_str(" --open-chats");
         }
@@ -452,6 +460,7 @@ impl Plan {
         for s in &self.steps {
             let mut v = s.shown.clone();
             if let Some(act) = s.act.as_ref().filter(|_| apply) {
+                let mut again_in = None;
                 let (status, detail) = match act {
                     // what is not noted could not be found again
                     _ if !kept => ("skipped", "the choice could not be kept on this PC".into()),
@@ -459,7 +468,11 @@ impl Plan {
                         ("skipped", "not tried, as the one before was not opened. The same command again goes on, and leaves out what is open".into())
                     }
                     _ => match carry_out(ws, cfg, host, act, &failed, &mut chatting) {
-                        Ok(d) => ("done", d),
+                        Ok(Did::Done(d)) => ("done", d),
+                        Ok(Did::NotAgain(d, secs)) => {
+                            again_in = Some(secs);
+                            ("skipped", d)
+                        }
                         Err(e) => {
                             kept &= !matches!(act, Act::Record(_));
                             opens &= !matches!(act, Act::Open(_));
@@ -469,6 +482,9 @@ impl Plan {
                     },
                 };
                 v = json!({"step": v["step"], "status": status, "detail": detail});
+                if let Some(secs) = again_in {
+                    v["again_in_seconds"] = json!(secs);
+                }
             }
             out.push(v);
         }
@@ -486,9 +502,16 @@ fn of(c: &Connection) -> Of {
     (c.client.clone(), c.target.clone())
 }
 
+/// What became of a step that did not fail.
+enum Did {
+    Done(String),
+    /// Nothing was done, because it was done a moment ago; it can be done again in so many seconds.
+    NotAgain(String, i64),
+}
+
 /// `failed`: the connections of which a step was not done.
-fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTreeSet<Of>, chatting: &mut Option<Chatting>) -> Result<String, String> {
-    match act {
+fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTreeSet<Of>, chatting: &mut Option<Chatting>) -> Result<Did, String> {
+    let done = match act {
         Act::Record(r) => write_record(&ws.root, r),
         Act::Forget(done) => {
             let mut r = record(&ws.root)?.ok_or("the choice of this PC is gone")?;
@@ -513,13 +536,20 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             // others may have been opened before this one, and that takes time
             let a = adapters().into_iter().find(|a| a.client == o.c.client).ok_or("no adapter")?;
             match look(cfg, &ws.snapshot()?.graph, &chats(host, &a, &o.c)?, &o.room, &o.title) {
-                Found::Open(t) => return Ok(format!("the chat {t:?} is open by now")),
+                Found::Open(t) => return Ok(Did::Done(format!("the chat {t:?} is open by now"))),
                 Found::Near(t) => return Err(format!("a chat {t:?} is open by now; if it is meant for this room, give it the title {:?}", o.title)),
                 Found::None => {}
             }
             let key = format!("{} {} {}", o.c.client, o.c.target, o.room);
             match chatting.lately(&key) {
-                Some((ago, true)) => return Ok(format!("opened {ago} s ago; the list of {} does not show it yet, so it is not opened again", a.title)),
+                Some((ago, true)) => {
+                    let again = OPENED - ago;
+                    let why = format!(
+                        "not opened: this chat was opened {ago} s ago, and the list of {} does not show it, or not yet. If it was closed meanwhile, the same command opens it again in {again} s",
+                        a.title
+                    );
+                    return Ok(Did::NotAgain(why, again));
+                }
                 Some((ago, false)) => {
                     return Err(format!(
                         "this was tried {ago} s ago and may have opened a chat that the list of {} does not show yet; run the same command again in {} s",
@@ -531,7 +561,11 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             }
             // noted before: whoever is stopped here may have opened it
             chatting.note(&key, false)?;
-            host.run(&o.cmd, TIMEOUT)?;
+            if let Err(e) = host.run(&o.cmd, TIMEOUT) {
+                // it may have waited as long as the note counts, and open the chat only now
+                chatting.note(&key, false)?;
+                return Err(e);
+            }
             chatting.note(&key, true)?;
             Ok("opened".into())
         }
@@ -554,7 +588,8 @@ fn carry_out(ws: &Workspace, cfg: &Config, host: &Host, act: &Act, failed: &BTre
             util::replace_file(path, new.as_bytes())?;
             Ok(format!("written; the text before is in {}", util::display_path(backup)))
         }
-    }
+    };
+    done.map(Did::Done)
 }
 
 fn url(cfg: &Config, token: &str) -> String {
@@ -1460,6 +1495,10 @@ fn not_ready(ws: &Workspace, cfg: &Config, host: &Host, a: &Adapter, c: &Connect
         Registered::Yes => match crate::setup::server_is(ws).ok()? {
             ServerIs::On => return None,
             ServerIs::Reading => return Some("the server of this folder is starting and does not answer yet; wait until `seogo status` says that it does, or the agent of a new chat cannot prepare its room".into()),
+            // `seogo setup --apply` would not start it
+            ServerIs::Off if !crate::setup::load(&ws.root).ok()?.is_some_and(|s| s.server.autostart) => {
+                return Some("first start the server with `seogo serve --http`: it does not run, and this folder does not start it at login (`autostart` in .seogo/setup.toml), so the agent of a new chat could not prepare its room".into());
+            }
             ServerIs::Off => "the server of this folder does not run".to_string(),
         },
     };

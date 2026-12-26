@@ -1,5 +1,5 @@
-//! seogo, a shared library for a team of AI agents: plain files that give every
-//! session its context and keep what it learns, served over MCP.
+//! seogo, a place to hear from several AI personas: plain files that give each a
+//! role, a voice and a memory, served over MCP.
 
 pub mod accept;
 pub mod accept_log;
@@ -15,6 +15,8 @@ pub mod client;
 pub mod commit;
 pub mod config;
 pub mod connect;
+mod copy;
+pub mod everyone;
 pub mod files;
 pub mod filter;
 mod git;
@@ -27,12 +29,12 @@ pub mod incident;
 mod ingit;
 pub mod inputs;
 pub mod keeper;
-mod kept;
 pub mod local;
 pub mod memory;
 pub mod mend;
 pub mod merge;
 pub mod migrate;
+mod own;
 pub mod page;
 pub mod pc;
 pub mod pcs;
@@ -43,6 +45,7 @@ mod pictures;
 mod places;
 pub mod priority;
 mod private;
+pub mod receive;
 pub mod requests;
 pub mod resolve;
 pub mod resources;
@@ -57,6 +60,7 @@ pub mod speaker;
 pub mod starter;
 pub mod store;
 pub mod summary;
+pub mod swap;
 pub mod sync;
 pub mod tools;
 mod touched;

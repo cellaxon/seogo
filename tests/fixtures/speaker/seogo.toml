@@ -24,6 +24,8 @@ records = [
   { id = "0012", name = "서랑이", team = "Crew", nick = ["랑이", "Seorangi"] },
   { id = "0013", name = "다솜이", team = "Crew" },
   { id = "0014", name = "다솜", team = "Crew" },
+  { id = "0025", name = "소라", team = "Crew", nick = ["Sora"] },
+  { id = "0026", name = "벤", team = "Crew", nick = ["Ben"] },
 ]
 
 # names inside a label that has a team and a role too, and nicknames that are words
@@ -40,3 +42,15 @@ records = [
   { id = "0024", name = "나하린", tag = "Harin Na" },
   { id = "0023", tag = "[Sales/Rep] Dee Park" },
 ]
+
+# not in the room of the test
+[[types]]
+name = "guest"
+label = "{name}"
+aliases = ["name", "nick"]
+[[types.sources]]
+kind = "inline"
+records = [{ id = "0090", name = "미나", nick = ["Mina"] }]
+
+[persona]
+types = ["person", "mate", "guest"]

@@ -181,7 +181,7 @@ impl Text {
                 let s = self.say(&what, &[("n", number(&a["count"]).to_string()), ("list", names)]);
                 if private > 0 { format!("{s} {}", self.n("check_private", private)) } else { s }
             }
-            "mirror_failed" => self.say(&what, &[time(), ("detail", self.cite(&a["detail"]))]),
+            "mirror_failed" | "receive_refused" => self.say(&what, &[time(), ("detail", self.cite(&a["detail"]))]),
             _ => self.say(&what, &[time(), ("n", number(&a["count"]).to_string())]),
         }
     }
@@ -221,6 +221,31 @@ impl Text {
         out.push(format!("- **{head}**"));
         for (name, l) in lines.into_iter().filter(|(_, l)| !l.is_empty()) {
             out.push(format!("  - {}", self.say(name, &[("list", self.names(l))])));
+        }
+    }
+
+    /// What came from other PCs.
+    fn received(&self, r: &Value, out: &mut Vec<String>) {
+        if r.is_null() {
+            return;
+        }
+        let n = |k: &str| number(&r[k]).to_string();
+        out.push(format!("- {}", self.say("received", &[("commits", n("commits")), ("n", n("files"))])));
+        let first = list(&r["first"]);
+        if !first.is_empty() {
+            let mut names = first.iter().take(MAX_NAMES).map(|p| self.cite(p)).collect::<Vec<_>>().join(", ");
+            let more = number(&r["files"]).saturating_sub(first.len().min(MAX_NAMES) as u64);
+            if more > 0 {
+                names = self.say("more", &[("list", names), ("n", more.to_string())]);
+            }
+            out.push(format!("  - {names}. {}", self.say("received_open", &[])));
+        }
+        let left = list(&r["left"]);
+        if !left.is_empty() {
+            out.push(format!("  - {}", self.say("received_left", &[("list", self.names(left.iter().map(|p| self.cite(p)).collect()))])));
+        }
+        if r["restart"] == true {
+            out.push(format!("  - {}", self.say("received_restart", &[])));
         }
     }
 
@@ -348,6 +373,7 @@ pub fn markdown(v: &Value, language: &str) -> String {
         let apart = if m["in_rooms"] == false { format!(" {}", t.say("memory_apart", &[])) } else { String::new() };
         out.push(format!("- {}{apart}", t.say("memory", &values)));
     }
+    t.received(&v["received"], &mut out);
     t.git(v, &mut out);
     t.calls(v, &mut out);
     t.check(v, &mut out);

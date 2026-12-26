@@ -2,7 +2,9 @@
 
 **English** | [한국어](README.ko.md)
 
-**seogo is a shared library for a team of AI agents: it keeps rules, personas, memory and research as plain files and serves them, so every session starts from the same context and leaves behind what it learned.**
+**Ask one question. Hear several points of view.**
+
+seogo is a place to hear from several AI personas (MCP server). Each has a role, a voice and a memory of its own. Call several by name ("Sora, Ben, Seorangi, what do you think of the new sign-up screen?") or ask everyone ("What does everyone think?"). Rules, memories and research are kept as plain files, so what was decided still holds in a new conversation.
 
 > Status: pre-release (0.x). Interfaces may still change.
 
@@ -239,9 +241,9 @@ More: [seogo with Orca](docs/clients/orca.md) (daily commit, disconnecting, by h
 - **Configuration, not code** — node types, folder layout, relations, checks, bundles and
   templates are defined in `seogo.toml`.
 - **Local and private** — one shared server per workspace on `127.0.0.1` (Streamable HTTP) or
-  stdio; the server makes no outbound connections. Commits are made only by `seogo commit` (by
+  stdio; the server makes no outbound connections, unless you let it fetch what your other PCs pushed (`seogo setup --receive 30`). Commits are made only by `seogo commit` (by
   hand, from an OS scheduler, or from the opt-in built-in daily schedule) and by `seogo sync` (by
-  hand), which also fetches, rebases and, only when confirmed, pushes (never tags); notification
+  hand), which also fetches, puts them on top of the others' and, only when confirmed, pushes (never tags); notification
   hooks are opt-in commands from a per-PC file outside the workspace, never from the repository.
 - **Client-neutral** — the core knows no client; integrations are templates in `adapters/`.
 
@@ -253,8 +255,8 @@ seogo [--workspace DIR] [--config FILE] <command>
   bundle [name] [target] [--room R] [--format markdown|json] [--direct] [--size]
   get <id>   search <text>   aliases
   import [--dry-run]   export --to <b:path> [--private-only]   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
-  memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
-  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run] [--private yes|no]
+  memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]] [--receive]
+  setup [--apply [--yes | --plan <code>]] [--recheck] [--receive <minutes>|off]   doctor   mirror [--dry-run] [--private yes|no]
   update [--to VERSION | --from DIR | --back] [--plan <code>]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```

@@ -160,7 +160,7 @@ const HOW_TO_UPGRADE: &str = "upgrade seogo: install the latest release (https:/
 
 /// Why this seogo is too old for the workspace, from `min_seogo` alone: the
 /// rest of setup.toml may hold settings only a newer version knows.
-fn too_old(root: &Path) -> Option<String> {
+pub(crate) fn too_old(root: &Path) -> Option<String> {
     let t: toml::Table = std::fs::read_to_string(root.join(SETUP_FILE)).ok()?.parse().ok()?;
     older_than(t.get("min_seogo")?.as_str()?)
 }
@@ -1571,6 +1571,7 @@ fn doctor_as(ws: &Workspace, host: Option<&connect::Host>) -> Value {
     if let Some((status, detail)) = crate::pcs::doctor_item(&ws.root, setup.as_ref().and_then(|s| s.min_seogo.as_deref())) {
         items.push(item("other PCs", status, detail));
     }
+    items.extend(crate::receive::doctor(ws).into_iter().map(|(name, status, detail)| item(name, status, detail)));
     // agent instructions: the [agents] file, else an AGENTS.md that is there
     let (agents_file, managed) = match setup.as_ref().and_then(|s| s.agents.as_ref()) {
         Some(a) => (a.file.clone(), true),
@@ -2137,11 +2138,21 @@ fn finish_doctor(mut items: Vec<Value>) -> Value {
 }
 
 /// Whether what this PC noted as set up is there: somebody may have deleted the
-/// task since. The check of the step only looks. One that cannot be asked says
-/// nothing against the note.
+/// task since. The check of the step only looks. One that cannot be asked, or
+/// not soon, says nothing against the note.
 fn is_there(ws: &Workspace, s: &CmdStep) -> bool {
-    !matches!(run(&ws.root, &s.check, &[]), Ok((code, _)) if code != 0)
+    let Some((prog, args)) = s.check.split_first() else { return true };
+    let mut cmd = std::process::Command::new(prog);
+    // with it a task that is not there has another code than a refusal
+    cmd.args(args).arg("/HRESULT").current_dir(&ws.root);
+    !crate::util::run_command(cmd, LOOK_TIMEOUT).is_ok_and(|out| out.code == Some(NO_SUCH_TASK))
 }
+
+/// Longest a look at the tasks of Windows may take: the daily summary waits for it.
+const LOOK_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 0x80070002, the file was not found.
+const NO_SUCH_TASK: i32 = -2_147_024_894;
 
 /// The steps of `seogo setup` that let the server start at login, and start it
 /// now; with `apply` they are done. None when the folder does not ask for them;
@@ -2291,6 +2302,9 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
     if let Some(c) = conn.filter(|c| c.plan.alone) {
         return Ok(answer(ws, c.plan.actions(ws, cfg, c.host, apply), apply, recheck, conn));
     }
+    if let Some(c) = conn.filter(|c| c.ask.only_receive()) {
+        return Ok(answer(ws, receive_action(ws, c.ask, apply)?.into_iter().collect(), apply, recheck, conn));
+    }
     let v = Vars::of(ws, cfg, setup);
     let mut actions: Vec<Value> = Vec::new();
     // managed blocks
@@ -2342,6 +2356,9 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
         let what = if n.trim().is_empty() { "the other PCs see only a number".into() } else { format!("the other PCs see this one as {:?}", n.trim()) };
         let detail = format!("{what}, after the next `seogo sync` that sends something. In a public repository everybody sees it");
         act(&mut actions, apply, "PC name", now != n.trim(), detail, &mut || crate::pcs::set_name(&ws.root, n).map(|()| String::new()));
+    }
+    if let Some(c) = conn {
+        actions.extend(receive_action(ws, c.ask, apply)?);
     }
     let taken = if setup.server.autostart { port_problem(ws, cfg) } else { None };
     // what starts the server now, once it is registered
@@ -2410,6 +2427,15 @@ fn setup_as(ws: &Workspace, cfg: &Config, setup: &Setup, apply: bool, recheck: b
 }
 
 /// The actions as the answer of `seogo setup`, with the code of the plan.
+/// The step of `--receive`; None: it was not asked for.
+fn receive_action(ws: &Workspace, ask: &connect::Ask, apply: bool) -> Result<Option<Value>, String> {
+    let Some(value) = ask.receive.as_deref() else { return Ok(None) };
+    let (needed, detail) = crate::receive::step(ws, value)?;
+    let mut out = Vec::new();
+    act(&mut out, apply, "receive", needed, detail, &mut || crate::receive::set(&ws.root, value));
+    Ok(out.pop())
+}
+
 fn answer(ws: &Workspace, actions: Vec<Value>, apply: bool, recheck: bool, conn: Option<Connect>) -> Value {
     let failed = actions.iter().any(|a| a["status"] == "failed");
     let code = if apply { None } else { plan_code(&ws.root, actions.iter()) };

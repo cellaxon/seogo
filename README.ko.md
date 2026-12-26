@@ -2,7 +2,9 @@
 
 [English](README.md) | **한국어**
 
-**seogo는 AI 에이전트 팀이 매 세션을 같은 맥락에서 시작하고 배운 것을 남길 수 있게, 규칙·인물·기억·자료를 평범한 파일로 보관하고 내어 주는 공용 서고다.**
+**하나를 물으면, 여러 인물이 저마다의 눈으로 답합니다.**
+
+seogo는 여러 AI 인물에게 의견을 듣는 곳입니다 (MCP 서버). 인물마다 역할과 말투, 기억이 따로 있습니다. 이름을 여럿 부르거나("소라, 벤, 서랑이, 새 가입 화면 어때?") 모두에게 물어보세요("다들 어떻게 생각해?"). 규칙과 기억, 자료를 평범한 파일로 보관하므로 한번 정한 것은 새 대화에서도 이어집니다.
 
 > 상태: 정식 출시 전(0.x). 인터페이스가 아직 바뀔 수 있습니다.
 
@@ -240,9 +242,9 @@ systemd가 답하지 않는다고 나오면 `my-team`에서 터미널을 하나 
 - **코드가 아니라 설정** — 노드 타입, 폴더 구조, 관계, 검사, 번들, 템플릿을 `seogo.toml`에서
   정의합니다.
 - **로컬, 비공개** — 워크스페이스당 하나의 공유 서버가 `127.0.0.1`(Streamable HTTP) 또는
-  stdio로 동작하며, 서버는 외부로 연결하지 않습니다. 커밋은 `seogo commit`(직접,
+  stdio로 동작하며, 서버는 외부로 연결하지 않습니다. 다른 PC가 올린 것을 받도록 켰을 때(`seogo setup --receive 30`)만 원격 저장소에서 가져옵니다. 커밋은 `seogo commit`(직접,
   OS 스케줄러에서, 또는 선택적으로 켜는 내장 일일 스케줄에서)만 합니다. `seogo sync`(직접 실행)는
-  여기에 더해 fetch와 rebase를 하고, 확인했을 때만 push합니다(태그는 절대 push하지 않음). 알림 훅은 선택 사항이며,
+  여기에 더해 fetch를 하고 이 PC의 커밋을 다른 PC의 것 위에 얹으며, 확인했을 때만 push합니다(태그는 절대 push하지 않음). 알림 훅은 선택 사항이며,
   저장소가 아니라 워크스페이스 밖의 PC별 파일에 적힌 명령만 실행합니다.
 - **클라이언트 중립** — 코어는 특정 클라이언트를 모릅니다. 연동은 `adapters/`의 템플릿입니다.
 
@@ -254,8 +256,8 @@ seogo [--workspace DIR] [--config FILE] <command>
   bundle [name] [target] [--room R] [--format markdown|json] [--direct] [--size]
   get <id>   search <text>   aliases
   import [--dry-run]   export --to <b:path> [--private-only]   migrate --from <b:path> --to <b:path> [--merge|--force] [--dry-run]
-  memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]]
-  setup [--apply [--yes | --plan <code>]] [--recheck]   doctor   mirror [--dry-run] [--private yes|no]
+  memory add|list|search|review|upgrade   commit [--dry-run]   sync [--dry-run] [--push [--yes | --plan <code>]] [--receive]
+  setup [--apply [--yes | --plan <code>]] [--recheck] [--receive <minutes>|off]   doctor   mirror [--dry-run] [--private yes|no]
   update [--to VERSION | --from DIR | --back] [--plan <code>]
   approve <code>   call <tool> --json ARGS [--direct]   init   service install|uninstall
 ```

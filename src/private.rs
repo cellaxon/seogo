@@ -180,12 +180,13 @@ impl Names {
         !last.is_empty() && self.words.iter().chain(&self.others).any(|n| n.starts_with(last))
     }
 
-    /// Leave out every text of `v` that names one.
+    /// Leave out every text of `v` that names one. What a program reads (a code, a
+    /// time) is none: a file may be called `check.md` or `2026.md`.
     pub(crate) fn leave_out(&self, v: &mut Value) {
         match v {
-            Value::String(s) if self.in_text(s) || self.cut(s) => *s = LEFT_OUT.into(),
+            Value::String(s) if util::rfc3339_secs(s).is_none() && (self.in_text(s) || self.cut(s)) => *s = LEFT_OUT.into(),
             Value::Array(a) => a.iter_mut().for_each(|v| self.leave_out(v)),
-            Value::Object(o) => o.values_mut().for_each(|v| self.leave_out(v)),
+            Value::Object(o) => o.iter_mut().filter(|(k, _)| !["code", "what", "why", "state"].contains(&k.as_str())).for_each(|(_, v)| self.leave_out(v)),
             _ => {}
         }
     }
@@ -415,7 +416,6 @@ pub(crate) fn problems(s: &Snapshot, ws: &Workspace) -> (Vec<String>, Vec<String
         warnings.extend(open_places(&ws.root, cfg));
     }
     warnings.extend(still_closed(&ws.root, cfg));
-    warnings.extend(crate::kept::waiting(&ws.root));
     (errors, warnings)
 }
 
@@ -537,7 +537,7 @@ const NOT_REACHED: &str = "seogo does not delete what is not its own: the chat i
 /// and every copy seogo made. Without the right code it only says what would go.
 pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&str>, caller: Option<&crate::perms::Caller>) -> Result<Value, String> {
     let cfg = ws.config()?;
-    crate::kept::recover_now(&ws.root);
+    let waits = crate::swap::go_on(&ws.root, std::time::Duration::ZERO);
     let svc = ws.memory()?.ok_or("no [memory] store configured")?;
     if svc.read_only {
         return Err("memory store is read-only (set memory.read_only = false to allow writes)".into());
@@ -552,7 +552,7 @@ pub(crate) fn purge(ws: &Workspace, id: &str, dry_run: bool, confirm: Option<&st
     let Some(first) = items.first() else {
         if dry_run || !gone(&locks).contains(id) {
             // "not found" would be read as "deleted"
-            return Err(match crate::kept::waiting(&ws.root) {
+            return Err(match waits {
                 Some(w) => format!("memory {id} is not in the folder now, and was not deleted: {w}. Then call again"),
                 None => format!("memory {id} not found"),
             });
@@ -626,7 +626,6 @@ fn clean(ws: &Workspace, cfg: &Config, svc: &MemoryService, owners: &[String], i
     let mut notes = Vec::new();
     let mut left = crate::undo::forget(root, ids);
     left.extend(crate::requests::forget(root, ids));
-    left.extend(crate::kept::forget(root, ids));
     // an entry that waits to be added would come back under another id
     let waits = |p: &PathBuf| -> bool {
         let v: Value = std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
@@ -880,5 +879,10 @@ mod tests {
         let mut v = json!({"a": ["ann", "bob"], "n": 1});
         n.leave_out(&mut v);
         assert_eq!(v, json!({"a": [LEFT_OUT, "bob"], "n": 1}));
+        // a file with the name of a code or a year
+        ["check", "2026"].iter().for_each(|x| n.add(x));
+        let mut v = json!([{"code": "check", "time": "2026-01-05T00:00:00.000Z", "detail": "memories/2026.md: no id", "first": ["check.md"]}]);
+        n.leave_out(&mut v);
+        assert_eq!(v, json!([{"code": "check", "time": "2026-01-05T00:00:00.000Z", "detail": LEFT_OUT, "first": [LEFT_OUT]}]));
     }
 }

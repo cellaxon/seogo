@@ -156,7 +156,7 @@ impl Wrong<'_> {
         let mut out = Vec::new();
         if !self.tracked.is_empty() {
             out.push(format!(
-                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this PC (other PCs lose theirs with the next pull); older commits still have it. That is for a person to decide",
+                "{} file(s) with local_only = true are in git already: {}. `git rm --cached <file>` takes one out and keeps it on this PC (other PCs keep theirs when they get it with `seogo sync`; `git pull` deletes them there); older commits still have it. That is for a person to decide",
                 self.tracked.len(),
                 some(&self.tracked)
             ));
@@ -315,10 +315,12 @@ pub(crate) fn gone(ws: &Workspace, cfg: &Config, written: bool) -> Option<String
     let paths = [file.as_str()];
     let in_git = || {
         let has = |r: Result<HashMap<String, git::Entry>, String>| r.is_ok_and(|m| !m.is_empty());
-        has(git::index_blobs(&ws.root, &paths, &[])) || has(git::tree_blobs(&ws.root, "HEAD", &paths))
+        (has(git::index_blobs(&ws.root, &paths, &[])), has(git::tree_blobs(&ws.root, "HEAD", &paths)))
     };
-    (written || in_git()).then(|| {
-        format!("the list of the registered files ({file}) was there and is gone, {OPEN}. Put it back (`git checkout HEAD -- {file}`, or from a copy); if this folder has no registered files any more, an empty file says so")
+    let (index, head) = in_git();
+    (written || index || head).then(|| {
+        let back = if head { format!("`git checkout HEAD -- {file}`, or from a copy") } else { "from a copy, or from an older commit".into() };
+        format!("the list of the registered files ({file}) was there and is gone, {OPEN}. Put it back ({back}); if this folder has no registered files any more, an empty file says so")
     })
 }
 

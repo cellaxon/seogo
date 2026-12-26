@@ -16,6 +16,9 @@
 //! `.seogo/local/writer.json` only says who took it last, for the error of a
 //! process that waited in vain.
 //!
+//! Whoever takes it first does what a stopped seogo left half done in the folder
+//! ([`crate::swap`]); until that is done nobody gets it.
+//!
 //! Lock order: request number, writer, then the locks of the memory store.
 
 use crate::{txn, util};
@@ -104,6 +107,15 @@ impl Drop for Keep {
 /// Become the writer of the workspace, waiting at most `wait`. The error of a
 /// wait in vain names the lock file and who has it.
 pub fn hold(root: &Path, wait: Duration) -> Result<Held, String> {
+    let (held, first) = take(root, wait)?;
+    if first && crate::swap::pending(root) {
+        crate::swap::finish(root)?;
+    }
+    Ok(held)
+}
+
+/// Also whether this thread did not have it yet.
+fn take(root: &Path, wait: Duration) -> Result<(Held, bool), String> {
     let until = Instant::now() + wait;
     let path = lock_path(root)?;
     let slot = SLOTS.lock().unwrap_or_else(|e| e.into_inner()).entry(path.clone()).or_default().clone();
@@ -114,7 +126,7 @@ pub fn hold(root: &Path, wait: Duration) -> Result<Held, String> {
         match &mut s.owner {
             Some((t, n)) if *t == me => {
                 *n += 1;
-                return Ok(held());
+                return Ok((held(), false));
             }
             None => break,
             Some(_) => {}
@@ -129,7 +141,7 @@ pub fn hold(root: &Path, wait: Duration) -> Result<Held, String> {
     s.owner = Some((me, 1));
     let held = held();
     if s.file.is_some() {
-        return Ok(held);
+        return Ok((held, true));
     }
     drop(s);
     let file = txn::lock_file(&path, until.saturating_duration_since(Instant::now()))
@@ -137,7 +149,7 @@ pub fn hold(root: &Path, wait: Duration) -> Result<Held, String> {
     let info = json!({"pid": std::process::id(), "what": ROLE.get().unwrap_or(&"seogo"), "since": util::now_rfc3339()});
     let _ = std::fs::write(info_path(&path), info.to_string());
     slot.state().file = Some(file);
-    Ok(held)
+    Ok((held, true))
 }
 
 /// Whether this thread is the writer now.
