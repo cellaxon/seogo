@@ -250,15 +250,57 @@ struct Now {
     others: Vec<String>,
     /// `<type>:<id>`: name and folder.
     of: HashMap<String, (String, String)>,
+    /// `<type>:<id>`: every name and folder that the log ever gave them.
+    ever: HashMap<String, Vec<String>>,
+}
+
+impl Now {
+    /// Whether a folder has the name of this node: its id, or a name, folder or slug that
+    /// the log knows of it. What the record itself says of names does not count.
+    fn is_of(&self, node: &str, path: &str) -> bool {
+        let (name, id) = (util::norm(last(path)), util::norm(node.split_once(':').map_or(node, |(_, id)| id)));
+        let within = |whole: &str, part: &str| {
+            whole.match_indices(part).any(|(at, _)| {
+                let free = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+                free(whole[..at].chars().next_back()) && free(whole[at + part.len()..].chars().next())
+            })
+        };
+        !name.is_empty() && !id.is_empty() && within(&name, &id)
+            || self.ever.get(node).into_iter().flatten().any(|known| name == *known || name.chars().count() > 1 && within(known, &name))
+    }
+
+    /// Whether no new name makes this change: a folder with a new name lies where it lay.
+    fn refuses(&self, node: &str, from: &str, to: &str) -> bool {
+        let above = |p: &str| p.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
+        above(from) != above(to) || !self.is_of(node, from) || !self.is_of(node, to)
+    }
+}
+
+/// What a record of another PC must not touch, whoever's folder it is in: files that seogo
+/// writes in another way, the memories, and what the config protects.
+fn guarded(cfg: &Config) -> Vec<String> {
+    let mut out = write::protected_in(cfg);
+    if let Some(m) = &cfg.memory {
+        out.extend(["", "-wal", "-shm", "-journal"].map(|end| format!("{}{end}", m.path.trim_end_matches(['/', '\\']))));
+    }
+    out.extend(cfg.resources.iter().map(|r| r.registry.clone()));
+    out.push(cfg.write.audit_log.clone());
+    out
 }
 
 fn now(cfg: &Config, root: &Path) -> Now {
-    let mut now = Now { names: HashSet::new(), others: Vec::new(), of: HashMap::new() };
+    let mut now = Now { names: HashSet::new(), others: Vec::new(), of: HashMap::new(), ever: HashMap::new() };
     for t in &cfg.types {
         for s in &t.sources {
             let SourceDef::Events(ev) = s else { continue };
             let Ok((records, _)) = graph::replay(cfg, root, t, ev) else { continue };
             let folder = ev.write.as_ref().and_then(|w| w.folder_field.as_deref());
+            let log = std::fs::read_to_string(root.join(&ev.path)).unwrap_or_default();
+            for line in log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+                let Some(id) = line.get(&ev.key).map(util::value_str) else { continue };
+                let said = graph::name_field(t).into_iter().chain(folder).chain(["slug"]).filter_map(|k| line.get(k)).map(|v| util::norm(&util::value_str(v)));
+                now.ever.entry(format!("{}:{id}", t.name)).or_default().extend(said.filter(|v| !v.is_empty()));
+            }
             for (id, f) in records {
                 let of = |k: &str| f.get(k).map(util::value_str).filter(|v| !v.is_empty());
                 let (name, folder) = (graph::name_field(t).and_then(of), folder.and_then(of));
@@ -461,6 +503,10 @@ pub(crate) fn settled_everywhere(root: &Path, at: &str) -> bool {
 #[derive(Debug, Default)]
 pub struct Settled {
     pub moved: usize,
+    /// The folders they were in, and where they are now.
+    pub places: Vec<(String, String)>,
+    /// Files and folders that a new record names and that it may not move.
+    pub kept: Vec<String>,
     /// Files whose place was taken: they are in `.seogo/local/moved-aside/`.
     pub aside: Vec<String>,
     /// Files that another program has open: tried again later.
@@ -479,7 +525,15 @@ impl Settled {
         let some = |v: &[String]| v.iter().take(3).cloned().collect::<Vec<_>>().join(", ") + if v.len() > 3 { ", ..." } else { "" };
         let mut out = Vec::new();
         if self.moved > 0 {
-            out.push(format!("{} file(s) that git does not have went to the folder with the new name", self.moved));
+            let places: Vec<String> = self.places.iter().map(|(a, b)| format!("{a} -> {b}")).collect();
+            out.push(format!("{} file(s) that git does not have went to the folder with the new name: {}", self.moved, some(&places)));
+        }
+        if !self.kept.is_empty() {
+            out.push(format!(
+                "a change of a name on another PC (.seogo/moves) also names {} folder(s) or file(s) that are not of whoever it is about, or are protected; seogo left them where they are. Tell the user, as seogo itself writes no such change: {}",
+                self.kept.len(),
+                some(&self.kept)
+            ));
         }
         if !self.aside.is_empty() {
             out.push(format!("{} file(s) had their new place taken and are in .seogo/local/{ASIDE}: {}", self.aside.len(), some(&self.aside)));
@@ -563,7 +617,7 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
     let now = now(cfg, root);
     let lines = lines(&all, &|| now.of.clone());
     let old = long_ago(root, &all);
-    let protected = write::protected_in(cfg);
+    let guarded = guarded(cfg);
     let mut stuck: HashSet<usize> = HashSet::new();
     let mut stays: HashMap<usize, Stays> = HashMap::new();
     for (i, r) in all.iter().enumerate() {
@@ -589,11 +643,14 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
         }
         for (from, changes, about) in work {
             let to = &line.now;
-            if [&from, to].into_iter().any(|p| txn::protected(p, &protected).is_some()) {
+            let news = about.iter().any(is_new);
+            if now.refuses(line.node, &from, to) || [&from, to].into_iter().any(|p| txn::protected(p, &guarded).is_some()) {
+                if news {
+                    out.kept.push(from.clone());
+                }
                 continue;
             }
             let theirs = from != *to && (now.names.contains(last(&from)) || lines.iter().any(|l| l.now == from));
-            let news = about.iter().any(is_new);
             if theirs && !news {
                 continue;
             }
@@ -623,10 +680,17 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
                 out.in_git.extend(git);
             }
             let id = about.last().map_or("", |i| all[*i].id.as_str());
+            let before = out.moved;
             for f in &files {
                 let rel = &f[from.len() + 1..];
                 let new = format!("{to}/{}", changes.iter().fold(rel.to_string(), |rel, c| c.go(&rel)));
                 if *f == new {
+                    continue;
+                }
+                if [f, &new].into_iter().any(|p| txn::protected(p, &guarded).is_some()) {
+                    if news {
+                        out.kept.push(f.clone());
+                    }
                     continue;
                 }
                 match put(root, id, f, &new) {
@@ -637,6 +701,9 @@ pub(crate) fn settle(root: &Path, cfg: &Config) -> Result<Settled, String> {
                         stuck.extend(about.iter().copied());
                     }
                 }
+            }
+            if out.moved > before {
+                out.places.push((from.clone(), to.clone()));
             }
             if from != *to {
                 txn::remove_empty(root, &dirs);
@@ -740,15 +807,19 @@ pub(crate) fn settle_mirror(root: &Path, cfg: &Config, mirror: &Path) -> usize {
     let now = now(cfg, root);
     let lines = lines(&all, &|| now.of.clone());
     let behind = left_behind(root, cfg);
+    let guarded = guarded(cfg);
     let mut moved = 0;
     let mut go = |from: &str, to: &str| {
+        if [from, to].into_iter().any(|p| txn::protected(p, &guarded).is_some()) {
+            return;
+        }
         let (Ok(a), Ok(b)) = (txn::safe_path(mirror, from), txn::safe_path(mirror, to)) else { return };
         if b.parent().is_none_or(|d| std::fs::create_dir_all(d).is_ok()) && txn::put_new(&a, &b).is_ok_and(|done| done) {
             moved += 1;
         }
     };
     for line in &lines {
-        for from in line.old().iter().filter(|f| behind.contains(*f) && mirror.join(f).is_dir()) {
+        for from in line.old().iter().filter(|f| behind.contains(*f) && !now.refuses(line.node, f, &line.now) && mirror.join(f).is_dir()) {
             let Ok((files, dirs)) = crate::rename::walk(mirror, from) else { continue };
             let changes = line.changes(&all, &now.others, from);
             for f in &files {
@@ -758,7 +829,7 @@ pub(crate) fn settle_mirror(root: &Path, cfg: &Config, mirror: &Path) -> usize {
             txn::remove_empty(mirror, &dirs);
         }
         // the folder kept its name: only what a record names, when it went that way here
-        for (_, s) in line.steps.iter().filter(|(_, s)| s.from == s.to && s.to == line.now) {
+        for (_, s) in line.steps.iter().filter(|(_, s)| s.from == s.to && s.to == line.now && !now.refuses(line.node, &s.from, &s.to)) {
             for (a, b) in s.files.iter().filter(|(a, b)| a != b) {
                 let (from, to) = (format!("{}/{a}", s.from), format!("{}/{b}", s.to));
                 if !root.join(&from).exists() && root.join(&to).exists() && mirror.join(&from).is_file() {

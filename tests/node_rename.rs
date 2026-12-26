@@ -455,7 +455,8 @@ fn another_pc_moves_what_git_does_not_have() {
     done(&w.a.ws, &yun());
     sync(w.a.root());
     let v = sync(&w.b);
-    assert!(v.to_string().contains("went to the folder with the new name"), "{v:#}");
+    let said = v.to_string();
+    assert!(said.contains("went to the folder with the new name") && said.contains("people/0002-yun-haram -> "), "{v:#}");
     // what only that PC remembers is changed there, by a word of its own
     assert!(v.to_string().contains("1 memories that only this PC has"), "{v:#}");
     let b = open(&w.b);
@@ -484,6 +485,67 @@ fn another_pc_moves_what_git_does_not_have() {
     let t = tree(&w.b);
     assert_eq!((text(&t, "assets/people/0002-yun-gaon/gaon-4.webp"), text(&t, NEW_PHOTOS[2])), ("four".into(), "photo 2".into()));
     assert!(!w.b.join("assets/people/0002-yun-haram").exists());
+}
+
+/// A record comes from whoever may push. It moves the folders of the one it is about, and
+/// nothing out of or into a place that the config guards.
+#[test]
+fn a_record_of_another_pc_moves_only_what_is_of_whom_it_is_about() {
+    let w = two();
+    let settings =
+        w.a.read("seogo.toml")
+            .replace("[write]\nenabled = true", "[write]\nenabled = true\nprotected = [\"vault/locked\", \"assets/people/0002-yun-gaon/locked\"]");
+    w.a.write("seogo.toml", &settings);
+    w.a.write(".gitignore", &(w.a.read(".gitignore") + "/secret/\n/vault/\n*.key\n"));
+    git(w.a.root(), &["commit", "-qam", "settings"]);
+    git(w.a.root(), &["push", "-q"]);
+    git(&w.b, &["pull", "-q"]);
+    let theirs = ["secret/a.key", "vault/locked/b.key", "vault/c.key", "memories/me/d.txt", "assets/people/0002-yun-haram/locked/e.key"];
+    for p in theirs {
+        std::fs::create_dir_all(w.b.join(p).parent().unwrap()).unwrap();
+        std::fs::write(w.b.join(p), p).unwrap();
+    }
+    done(&w.a.ws, &yun());
+    let records = w.a.root().join(".seogo/moves");
+    let own = std::fs::read_dir(&records).unwrap().next().unwrap().unwrap().path();
+    let mut r: Value = serde_json::from_slice(&std::fs::read(&own).unwrap()).unwrap();
+    // it may call any word a name of theirs
+    let kind = r["words"][0]["kind"].clone();
+    r["words"].as_array_mut().unwrap().extend([("secret", "open"), ("vault", "open")].map(|(a, b)| json!({"who": 0, "kind": kind, "old": a, "new": b})));
+    let nodes = r["nodes"].clone();
+    for (n, (from, to, files)) in [
+        ("secret", "docs/open", json!({})),
+        ("secret", "secret-open", json!({})),
+        ("memories", "docs/open", json!({})),
+        ("vault", "docs/open", json!({})),
+        ("secret", "vault/locked", json!({"a.key": "new.key"})),
+        ("secret", "docs/0002-yun-gaon", json!({})),
+        ("vault", "0002-yun-gaon", json!({})),
+        ("memories/me", "memories/0002", json!({})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        r["folders"] = json!([{"who": 0, "from": from, "to": to, "files": files}]);
+        std::fs::write(records.join(format!("01ZZZZZZZZZZZZZZZZZZZZZZZ{n}.json")), r.to_string()).unwrap();
+    }
+    assert_eq!(nodes, json!(["person:0002"]));
+    git(w.a.root(), &["add", "-A"]);
+    git(w.a.root(), &["commit", "-qm", "records"]);
+    sync(w.a.root());
+    let v = sync(&w.b).to_string();
+    for p in theirs {
+        assert_eq!(std::fs::read_to_string(w.b.join(p)).unwrap_or_else(|_| panic!("{p} went away: {v}")), p);
+    }
+    assert!(v.contains("left them where they are") && v.contains("secret"), "{v}");
+    assert!(!w.b.join("docs/open").exists() && !w.b.join("0002-yun-gaon").exists() && !w.b.join("vault/locked/new.key").exists());
+    // the photos of the one who has another name go along, those that nobody registered too
+    let t = tree(&w.b);
+    for (n, p) in NEW_PHOTOS.iter().enumerate() {
+        assert_eq!(text(&t, p), format!("photo {n}"));
+    }
+    // it is said once
+    assert!(!sync(&w.b).to_string().contains("left them where they are"));
 }
 
 /// a -> b -> a while the other PC sleeps, a -> b -> c, and the old name used by somebody new.

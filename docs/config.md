@@ -633,7 +633,8 @@ the open chats of the rooms the person is in, and of all rooms when a text that 
 cannot be told and is named instead. The server sends nothing by itself: for 30 days `seogo summary` says how many rooms are left and with which command, on every PC for its own chats.
 
 **Other PCs.** git brings the texts. Files that git does not have, such as photos, are moved there by seogo 0.5.0 after `.seogo/moves/`, which has the old and the new path of each registered file, right after it receives, and later when something turns up
-in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Let every PC sync before you change a name, and upgrade all of them first. Memories that
+in the old folder. Nothing is replaced: a file whose place is taken goes to `.seogo/local/moved-aside/`. Only folders of the one with the new name are moved, by what the ledger says they are and were called, and nothing goes
+out of or into the memories or a `protected` path; what a list names beyond that stays, and the answer says so. Let every PC sync before you change a name, and upgrade all of them first. Memories that
 only one PC has (private ones, a database without export) are changed there with `scope = "memory"` (`seogo rename <id> --memory`).
 
 `seogo rename <id> --left` counts where former names still are. Several at once, also two who swap names: up to 20 in `changes`, or `seogo rename --from names.json`.
