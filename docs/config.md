@@ -1600,7 +1600,7 @@ runs the command again with `--connect`. After that `seogo setup` keeps the sect
   can choose a client, a file or a command: only its folder and the names of a room and a bundle go into the section, and a name with a
   quote, a backtick, `<`, `>`, `$` or a line break is refused. The name of the bundle may have letters, digits, `-` and `_` only.
 - **`seogo doctor`** looks at the connections with the commands that list something: are the tools there with the address of this
-  workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title), which
+  workspace, is the section current, does a chat have nearly the name of a room (a chat belongs to a room by its exact title; the name of a bot of this PC and `: ` before it, which Orca adds when one bot opens a chat of another, do not count), which
   rooms have no chat. When the client does not answer, it says that it cannot tell.
 - **Connect only a folder you trust.** The connected agent reads the rooms and people of the folder and acts on them with its own rights, also
   on texts that come with a later `git pull`.

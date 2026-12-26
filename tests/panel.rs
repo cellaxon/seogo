@@ -414,6 +414,12 @@ fn nothing_is_sent_where_it_is_not_certain_whom_and_where() {
         assert!(!v["text"].as_str().unwrap().contains("panel."), "{v}");
         assert_eq!((fx.client.sent.borrow().len(), fx.client.opened.borrow().len()), (0, 0), "{v}");
     };
+    // a chat that another bot opened has the name of that bot before the title: it is the room's
+    fx.chats(&[("Home", true, false), ("helper: \u{C628}\u{C2E4}", false, false)]);
+    let v = fx.open("03");
+    assert!(v["state"] == "opened" && *fx.client.opened.borrow() == ["c1"], "{v}");
+    fx.client.opened.borrow_mut().clear();
+    fx.chats(&[("Home", true, false)]);
     // no chat, one that is closed, one that is only nearly called so
     nothing(&fx.call("03", "0002"), "no_chat");
     fx.chats(&[("Home", true, false), ("\u{C628}\u{C2E4}", false, true), ("\u{C628}\u{C2E4} \u{C774}\u{C57C}\u{AE30}", false, false)]);

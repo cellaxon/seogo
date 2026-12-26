@@ -60,11 +60,11 @@ impl Chats {
         let silent = |_| NoChats::Silent(adapter.title.clone());
         let all = connect::chats(host, &adapter, &c).map_err(silent)?;
         let s = ws.snapshot().map_err(silent)?;
-        let room = |x: &Chat| if x.main { c.home_room.clone() } else { connect::room_of(&s.cfg, &s.graph, &x.title) };
+        let room = |x: &Chat| if x.main { c.home_room.clone() } else { x.room(&s.cfg, &s.graph) };
         // a chat that belongs to no room is none that could be meant; without rooms there is only the main one
         let (mut open, mut unclear) = (Vec::new(), Vec::new());
         for x in all.iter().filter(|x| x.main || room(x).is_some()) {
-            let before = if x.main { Vec::new() } else { connect::rooms_before(&s.cfg, &s.graph, &x.title) };
+            let before = if x.main { Vec::new() } else { connect::rooms_before(&s.cfg, &s.graph, x.called(&s.cfg, &s.graph)) };
             match before.is_empty() {
                 true => open.push((room(x), x.id.clone())),
                 false => unclear.push((x.title.clone(), room(x).into_iter().chain(before).collect())),

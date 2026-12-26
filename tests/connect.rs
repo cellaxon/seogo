@@ -752,6 +752,38 @@ fn titles(fx: &Fx) -> Vec<String> {
     fx.client.chats.borrow().iter().map(|c| c.0.clone()).collect()
 }
 
+/// The client writes "<name>: <title>" when one bot opens a chat of another.
+#[test]
+fn a_title_with_the_name_of_a_bot_before_it_is_that_of_the_room() {
+    let fx = Fx::new(&["Helper", "Garden"]);
+    for (id, name) in [("02", "Design"), ("03", "Garden: Plans"), ("04", "Plans"), ("05", "Kitchen")] {
+        add_room(&fx, id, name);
+    }
+    fx.setup(Go::Apply, &Ask { home_room: Some("Home".into()), ..fx.ask("Helper") }).unwrap();
+    let missing = |open: &[&str]| -> Vec<String> {
+        *fx.client.chats.borrow_mut() = open.iter().map(|t| (t.to_string(), false, false)).collect();
+        let v = fx.setup(Go::Plan, &all_chats()).unwrap();
+        let would = v["actions"].as_array().unwrap().iter().filter(|a| status(a) == "would");
+        would.map(|a| a["room"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(missing(&["Garden: Design", "Helper: Kitchen"]), ["03", "04"]);
+    // a room with a colon in its name is that room, with a name before it too
+    assert_eq!(missing(&["Garden: Plans"]), ["02", "04", "05"]);
+    assert_eq!(missing(&["Helper: Garden: Plans"]), ["02", "04", "05"]);
+    // nobody here has that name
+    assert_eq!(missing(&["Nobody: Design", "Garden:Kitchen", "Helper: "]), ["02", "03", "04", "05"]);
+    // nearly the name
+    *fx.client.chats.borrow_mut() = vec![("Garden: Kitchn".into(), false, false)];
+    let v = fx.setup(Go::Plan, &all_chats()).unwrap();
+    assert_eq!(status(&fx.step(&v, "chat Kitchen")), "manual", "{v}");
+    // doctor counts it for the room
+    *fx.client.chats.borrow_mut() = vec![("Garden: Design".into(), false, false)];
+    let run = |argv: &[String], _| fx.client.answer(argv);
+    let v = seogo::setup::doctor_connected(&fx.ws, &Host::new(fx.client.home.clone(), &run));
+    let item = v["items"].as_array().unwrap().iter().find(|i| i["code"] == "rooms_without_chat").unwrap();
+    assert!(item["count"] == 3 && !item["detail"].as_str().unwrap().contains("Design"), "{v}");
+}
+
 /// `--open-chats`: only what is missing, one after another, and nothing else of `seogo setup`.
 #[test]
 fn every_room_without_a_chat_gets_one() {

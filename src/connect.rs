@@ -28,7 +28,7 @@ use std::time::Duration;
 mod embedded;
 
 /// The version of the section; raise it when its text changes.
-const SECTION_VERSION: u32 = 2;
+const SECTION_VERSION: u32 = 3;
 /// For a command that changes something, and for one that only lists.
 const TIMEOUT: Duration = Duration::from_secs(30);
 const LIST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1672,6 +1672,28 @@ pub(crate) struct Chat {
     pub id: String,
     /// The one this command runs in.
     this: bool,
+    /// The title without the name of the target that opened it: a client may write
+    /// "<name>: <title>" when one target opens a chat of another.
+    short: Option<String>,
+}
+
+impl Chat {
+    /// The title to look for a room with. One that names a room as it is counts as it is:
+    /// a room may have a colon in its name.
+    pub(crate) fn called(&self, cfg: &Config, g: &crate::graph::Graph) -> &str {
+        self.short.as_deref().filter(|_| room_of(cfg, g, &self.title).is_none()).unwrap_or(&self.title)
+    }
+
+    /// The room it belongs to by its title.
+    pub(crate) fn room(&self, cfg: &Config, g: &crate::graph::Graph) -> Option<String> {
+        room_of(cfg, g, self.called(cfg, g))
+    }
+}
+
+/// `title` after "<name>: ", when one of `names` stands there.
+fn after_a_name(title: &str, names: &[String]) -> Option<String> {
+    let rest = |n: &String| title.strip_prefix(n.as_str())?.strip_prefix(": ").map(str::trim).filter(|r| !r.is_empty());
+    names.iter().filter_map(rest).min_by_key(|r| r.len()).map(str::to_string)
 }
 
 /// The open chats of a target, without those no person opened.
@@ -1679,14 +1701,19 @@ pub(crate) fn chats(host: &Host, a: &Adapter, c: &Connection) -> Result<Vec<Chat
     let skip = util::regex(&a.chats.skip).map_err(|e| e.to_string())?;
     let needs = [(a.chats.name.as_str(), Need::Text), (a.chats.main.as_str(), Need::Flag), (a.chats.closed.as_str(), Need::Flag)];
     let all = list(host, &a.chats.command, &a.chats.at, &needs, &c.target)?;
-    let open = all.iter().filter(|x| x[&a.chats.closed] != true);
+    let open: Vec<&Value> = all.iter().filter(|x| x[&a.chats.closed] != true).collect();
+    // (without an answer no title is taken apart)
+    let colon = open.iter().any(|x| x[&a.chats.main] != true && util::value_str(&x[&a.chats.name]).contains(": "));
+    let targets = if colon { all_targets(a, host).unwrap_or_default() } else { Vec::new() };
+    let names: Vec<String> = targets.iter().map(|t| util::value_str(&t[&a.targets.name])).collect();
     let of = |x: &Value| Chat {
         title: util::value_str(&x[&a.chats.name]),
+        short: after_a_name(&util::value_str(&x[&a.chats.name]), &names),
         main: x[&a.chats.main] == true,
         id: util::value_str(&x[&a.chats.id]),
         this: x[&a.chats.this] == true,
     };
-    Ok(open.map(of).filter(|x| x.main || !skip.is_match(&x.title)).collect())
+    Ok(open.into_iter().map(of).filter(|x| x.main || !skip.is_match(&x.title)).collect())
 }
 
 /// What a title and a name have in common when somebody meant the same:
@@ -1737,11 +1764,11 @@ enum Found {
 }
 
 fn look(cfg: &Config, g: &crate::graph::Graph, open: &[Chat], id: &str, title: &str) -> Found {
-    let others: Vec<(&Chat, Option<String>)> = open.iter().filter(|x| !x.main).map(|x| (x, room_of(cfg, g, &x.title))).collect();
+    let others: Vec<(&Chat, Option<String>)> = open.iter().filter(|x| !x.main).map(|x| (x, x.room(cfg, g))).collect();
     if let Some((x, _)) = others.iter().find(|(x, r)| x.title == title || r.as_deref() == Some(id)) {
         return Found::Open(x.title.clone());
     }
-    match others.iter().find(|(x, r)| r.is_none() && alike(&x.title, title)) {
+    match others.iter().find(|(x, r)| r.is_none() && alike(x.called(cfg, g), title)) {
         Some((x, _)) => Found::Near(x.title.clone()),
         None => Found::None,
     }
@@ -1979,7 +2006,7 @@ fn tell_step(a: &Adapter, c: &Connection) -> String {
 
 /// The chats that have to hear of it: those left the last time, or else all of these rooms.
 fn to_be_told<'a>(cfg: &Config, g: &crate::graph::Graph, open: &'a [Chat], t: &Telling, left: Option<&Vec<String>>) -> Vec<&'a Chat> {
-    let room = |x: &Chat| if x.main { t.c.home_room.clone() } else { room_of(cfg, g, &x.title) };
+    let room = |x: &Chat| if x.main { t.c.home_room.clone() } else { x.room(cfg, g) };
     let wants = |x: &&Chat| left.map_or_else(|| room(x).is_some_and(|r| t.rooms.contains(&r)), |l| l.contains(&x.id));
     open.iter().filter(wants).collect()
 }
@@ -2032,8 +2059,14 @@ fn tell(ws: &Workspace, cfg: &Config, host: &Host, t: &Telling) -> Result<String
     for x in &others {
         // (a title may be the old name of one room and the new one of another: then both
         // numbers, and the chat knows which one it is)
-        let mut of: Vec<String> = if x.main { t.c.home_room.iter().cloned().collect() } else { room_of(cfg, graph, &x.title).into_iter().collect() };
-        of.extend(t.old_titles.iter().filter(|(title, id)| !x.main && *title == x.title && !of.contains(id)).map(|(_, id)| id.clone()).collect::<Vec<_>>());
+        let mut of: Vec<String> = if x.main { t.c.home_room.iter().cloned().collect() } else { x.room(cfg, graph).into_iter().collect() };
+        of.extend(
+            t.old_titles
+                .iter()
+                .filter(|(title, id)| !x.main && title == x.called(cfg, graph) && !of.contains(id))
+                .map(|(_, id)| id.clone())
+                .collect::<Vec<_>>(),
+        );
         of.sort();
         let room = if of.is_empty() { t.rooms.join(" / ") } else { of.join(" / ") };
         let cmd: Vec<String> = t.cmd.iter().map(|w| w.replace("{chat}", &x.id).replace("{room}", &room)).collect();
@@ -2199,9 +2232,9 @@ fn chat_items(ws: &Workspace, cfg: &Config, c: &Connection, chats: &[Chat], item
     let mut found: std::collections::BTreeSet<String> = c.home_room.iter().cloned().collect();
     let (mut wrong, mut none) = (Vec::new(), 0);
     for x in chats.iter().filter(|x| !x.main) {
-        if let Some(id) = room_of(cfg, &s.graph, &x.title) {
+        if let Some(id) = x.room(cfg, &s.graph) {
             found.insert(id);
-        } else if let Some(r) = rooms.iter().find(|r| alike(&x.title, &util::value_str(&r["label"]))) {
+        } else if let Some(r) = rooms.iter().find(|r| alike(x.called(cfg, &s.graph), &util::value_str(&r["label"]))) {
             wrong.push(format!("{:?} is not the name of the room {:?}", x.title, util::value_str(&r["label"])));
             found.insert(util::value_str(&r["id"]));
         } else {
