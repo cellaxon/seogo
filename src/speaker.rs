@@ -292,6 +292,25 @@ fn greeted(text: &[char], at: usize) -> bool {
     end < at && GREETINGS.contains(&word.as_str()) && starts_sentence(text, start)
 }
 
+/// Whether the person is asked for: "call <name>" and "<name> bulleojwo", also with
+/// a title or a particle. "The song that <name> sang" has the same verb and asks for nobody.
+fn summoned(text: &[char], at: usize, end: usize) -> bool {
+    static FORMS: std::sync::OnceLock<[regex::Regex; 3]> = std::sync::OnceLock::new();
+    let [korean, before, behind] = FORMS.get_or_init(|| {
+        [
+            // jom, jigeum, dasi, ppalli, eolleun, yeogi(ro), iri(ro), han beon; then bulleo with
+            // jwo(yo), juseyo, jura, jusipsio, jullae(yo), dao, wa(yo), bwa(yo); not "bulleojworago"
+            r"^ ?(?:\u{B2D8}|\u{C528})?(?:\u{C774}?\u{B97C}|\u{C744}|\u{C774}?\u{B3C4})? +(?:(?:\u{C880}|\u{C9C0}\u{AE08}|\u{B2E4}\u{C2DC}|\u{BE68}\u{B9AC}|\u{C5BC}\u{B978}|\u{C5EC}\u{AE30}\u{B85C}?|\u{C774}\u{B9AC}\u{B85C}?|\u{D55C} ?\u{BC88}) +)*\u{BD88}\u{B7EC} ?(?:\u{C918}\u{C694}?|\u{C8FC}\u{C138}\u{C694}|\u{C8FC}\u{B77C}|\u{C8FC}\u{C2ED}\u{C2DC}\u{C624}|\u{C904}\u{B798}\u{C694}?|\u{B2E4}\u{C624}|\u{C640}\u{C694}?|\u{BD10}\u{C694}?)(?:$|[.!?~,\n)\u{2026}]| +(?:$|[^\u{B77C}\u{ACE0}]))",
+            r"(?:^|[.!?\n] *|(?:^|[^\p{L}])(?:please|(?:can|could|will|would) you(?: please)?|hey|okay|ok),? +)call +$",
+            r"^(?:$|[.!?~\n)\u{2026}]|,? +(?:please|here|over|in) *(?:$|[.!?~\n]))",
+        ]
+        .map(|p| regex::Regex::new(p).expect("a valid pattern"))
+    });
+    let stretch = |from: usize, to: usize| text[from..to.min(text.len())].iter().map(|c| low(*c)).collect::<String>();
+    let next = stretch(end, end + 60);
+    korean.is_match(&next) || (behind.is_match(&next) && before.is_match(&stretch(at.saturating_sub(60), at)))
+}
+
 fn is_comma(c: Option<&char>) -> bool {
     matches!(c, Some(',' | '\u{FF0C}' | '\u{3001}'))
 }
@@ -574,7 +593,7 @@ pub fn called(cfg: &Config, g: &Graph, members: &[usize], message: &str) -> Call
                 && text.get(name_end + 2).is_some_and(|c| c.is_alphabetic());
             let titled = matches!(after, After::Title | After::Job);
             let hello = greeted && (titled || (same && after == After::Word && !is_hangul(text[at]) && !surname));
-            let spoken = tagged || call || hello;
+            let spoken = tagged || call || hello || summoned(&text, at, name_end);
             let person = titled || (k.full && whole);
             let comma = stop.is_some_and(|s| is_comma(text.get(s)));
             let end = stop.unwrap_or(name_end);

@@ -179,3 +179,37 @@
  |  | > 소라야, 이거 봐 줘.\n답장 써 줘.
  |  | ```\n@Sora look\n```\nWhat does this do?
 0026 |  | > Sora, look at this.\nBen, what do you think?
+# someone is asked for
+0025 | | 소라 불러줘
+0025 | | 소라 좀 불러 줘
+0025 | | 소라 좀 불러줘.
+0025 | | 소라님 불러 주세요!
+0025 | | 소라 씨 좀 불러줄래?
+0025 | | 소라를 불러줘
+0025 | | 소라도 불러 줘
+0025 | | 여기 소라 불러줘 물어볼 게 있어
+0026 | | 벤 불러줘
+0026 | | 벤을 이리 불러와
+0026 | | 고마워. 이제 벤 좀 불러줘요~
+0002 | | 보라 불러줘
+0025 | | call Sora
+0025 | | Call Sora.
+0025 | | Please call Sora
+0025 | | Thanks! Can you call Sora over?
+0025 | | could you please call sora?
+0009 | | Call Hope, please.
+0009 | | Call Hope please.
+# the same verb, and nobody is asked for
+ | 0025 | 소라가 부른 노래
+ | 0025 | 소라 노래 불러줘
+ | 0025 | 소라 불러줘서 고마워
+ | 0025 | 소라 불러줘야 할까?
+ | 0025 | 소라가 불러준 이름
+ | | 택시 불러줘
+ | | 택시 좀 불러 줘
+ | 0025 | 소라한테 택시 불러줘
+ | 0025 | What do you call Sora?
+ | 0025 | Call Sora a taxi.
+ | 0025 | I will call Sora tomorrow.
+ | 0025 | They call Sora.
+ | | Call a taxi.
