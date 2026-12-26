@@ -981,7 +981,7 @@ neither moved nor changed. A `store` with a field that the owner does not have i
 |---|---|
 | JPEG, PNG | A webp of the same size that looks the same, or for a PNG one without any loss when that is smaller, the right way up, with the colour profile and without place, camera and other metadata (`converted`, `metadata: "removed"`). When that would be bigger, a JPEG stays the same picture without this metadata, and a PNG stays as it is unless it has a place in it. |
 | webp, GIF, HEIC, AVIF, a PNG that moves, a CMYK JPEG | The file as it is, with all that is in it (`metadata: "kept"`). |
-| cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory) | Nothing. |
+| cut off or damaged, no picture, a side over 16,383 or more than 108 million pixels (12000x9000 takes about half a minute and 1 GB of memory, two minutes when the PC is busy; a picture gets a minute, a big one up to four and a half) | Nothing. |
 
 - **Where it was taken.** Unless the kind has `local_only = true`, others may see the file in git. So a file that says where it was taken, or where that cannot be read (HEIC, AVIF, a file whose parts do not go on to its end), is refused when it
   cannot be converted. With `local_only = true` it is kept as it is.

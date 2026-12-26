@@ -445,7 +445,7 @@ pub fn keep(ws: &Workspace, kind: &str, all: &[Picture], many: bool, o: &Opts, m
     }
     sweep(&ws.root);
     // the last one may begin right before the end
-    let outcomes = accept::reading(most + convert::LIMIT, |stop| -> Result<Vec<Outcome>, String> {
+    let outcomes = accept::reading(most + convert::LONGEST, |stop| -> Result<Vec<Outcome>, String> {
         let s = ws.before_write()?;
         write::writable(&s.cfg)?;
         let (rc, kind) = of_kind(&s, kind)?;

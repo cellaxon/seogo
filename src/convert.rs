@@ -30,8 +30,11 @@ const QUALITY: u8 = 97;
 /// The side of the fields that a webp is made of.
 const FIELD: usize = 16;
 
-/// How long one picture may take.
-pub(crate) const LIMIT: Duration = Duration::from_secs(60);
+/// How long one picture may take, and a big one. On a busy PC 48 million pixels took 36
+/// seconds and 108 million 118.
+const LIMIT: Duration = Duration::from_secs(60);
+const MOST_PER_MILLION: f64 = 2.5;
+pub(crate) const LONGEST: Duration = Duration::from_secs(270);
 
 /// The same for a small picture, which a person waits for.
 const SMALL_LIMIT: Duration = Duration::from_secs(10);
@@ -721,6 +724,36 @@ pub fn work(source: &Path, out: &Path, open: bool, most: u64) -> Result<String, 
     serde_json::to_string(&made).map_err(|e| e.to_string())
 }
 
+/// Width and height, as the head of a JPEG or a PNG says.
+fn size(b: &[u8]) -> Option<(usize, usize)> {
+    match Format::of(b)? {
+        Format::Jpeg => {
+            let head = jpeg_segments(b).0.into_iter().find(|(m, _)| matches!(m, 0xC0..=0xCF) && !matches!(m, 0xC4 | 0xC8 | 0xCC))?.1;
+            let two = |at: usize| Some(usize::from(u16::from_be_bytes(head.get(at..at + 2)?.try_into().ok()?)));
+            Some((two(3)?, two(1)?))
+        }
+        Format::Png => {
+            let four = |at: usize| Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?) as usize);
+            Some((four(16)?, four(20)?))
+        }
+        _ => None,
+    }
+}
+
+/// How long this one may take: more for one that is bigger, and never without an end.
+fn limit(source: &Path) -> Duration {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    // (a JPEG whose size comes later than this has the time of a small one)
+    let read = std::fs::File::open(source).and_then(|f| f.take(4 << 20).read_to_end(&mut head));
+    let pixels = read.ok().and_then(|_| size(&head)).map_or(0, |(w, h)| w.saturating_mul(h));
+    limit_of(pixels)
+}
+
+fn limit_of(pixels: usize) -> Duration {
+    Duration::from_secs_f64(pixels as f64 / 1e6 * MOST_PER_MILLION).clamp(LIMIT, LONGEST)
+}
+
 /// Do that in a process of its own, one at a time: a big picture takes hundreds of
 /// megabytes for a moment.
 pub(crate) fn run(source: &Path, out: &Path, open: bool, most: u64) -> Result<Made, String> {
@@ -731,7 +764,7 @@ pub(crate) fn run(source: &Path, out: &Path, open: bool, most: u64) -> Result<Ma
     if open {
         c.arg("--open");
     }
-    let limit = crate::txn::fault::number("SEOGO_TEST_CONVERT_LIMIT_MS").map_or(LIMIT, Duration::from_millis);
+    let limit = crate::txn::fault::number("SEOGO_TEST_CONVERT_LIMIT_MS").map_or_else(|| limit(source), Duration::from_millis);
     let r = crate::child::run(c, limit, None);
     let failed = |e: String| {
         let _ = std::fs::remove_file(out);
@@ -998,6 +1031,26 @@ mod tests {
             assert!(says.is_none_or(|s| e.unwrap().contains(s)));
             assert!(make(&b, false).is_ok());
         }
+    }
+
+    #[test]
+    fn a_big_picture_gets_more_time() {
+        assert_eq!([0, 12_000_000, 48_000_000, MOST_PIXELS].map(|n| limit_of(n).as_secs()), [60, 60, 120, 270]);
+        assert_eq!(limit_of(usize::MAX), LONGEST);
+        let dir = tempfile::tempdir().unwrap();
+        let of = |b: &[u8]| {
+            let p = dir.path().join("a");
+            std::fs::write(&p, b).unwrap();
+            (size(b), limit(&p).as_secs())
+        };
+        let mut b = drawn::jpeg(16, 24, &[drawn::app1(1, true)]);
+        assert_eq!(of(&b), (Some((16, 24)), 60));
+        // only the head says it
+        let at = b.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+        b[at + 5..at + 9].copy_from_slice(&[6000u16.to_be_bytes(), 8000u16.to_be_bytes()].concat());
+        assert_eq!(of(&b), (Some((8000, 6000)), 120));
+        assert_eq!(of(&drawn::png(&drawn::noise(20, 10), 20, 10, false, false, None)), (Some((20, 10)), 60));
+        assert_eq!(of(b"no picture"), (None, 60));
     }
 
     #[test]
