@@ -23,6 +23,27 @@
  | | Ada-style notes are fine.
  | | Crew, look at this.
  | | 
+# by number, in the words of the panel: no other number is a call
+0002 | | 0002번님, 이야기해요.
+0002 | | number 0002, can we talk?
+0002 0005 | | 0002번님, 0005번님, 이야기해요.
+0002 0005 | | number 0002, number 0005, can we talk?
+0001 | | Ada Lovelace (0001), can we talk?
+0025 | | 소라님(0025), 이야기해요.
+0002 0025 | | 0002번님, 소라님, 이거 봐 줘요.
+ | | number 0002, the login page, is still open.
+ | | Issue number 0002, can we talk?
+ | | number 0002 is broken.
+ | | 0002, 이야기해요.
+ | | 0002번, 이야기해요.
+ | | 0002번님이 뭐래요?
+ | | 10002번님, 이야기해요.
+ | | 00025번님, 이야기해요.
+ | | 2026번님, 이야기해요.
+ | | 010-0000-0002번님, 이야기해요.
+ | | 2026 (0002), can we talk?
+ | | Someone (0002), can we talk?
+ | | > 0002번님, 이야기해요.
 # Korean: full name, title, call, tag, comma at the start
 0002 | | 김보라에게 물어봐 줘.
 0002 | | 보라야, 이거 봐 줘.

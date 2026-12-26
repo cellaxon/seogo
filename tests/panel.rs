@@ -298,12 +298,61 @@ fn nobody_loses_a_part_of_the_name() {
 #[test]
 fn two_with_the_same_label_are_told_apart_by_number() {
     let fx = Fx::with(&CONFIG.replace("emoji = \"🍀\", role = \"\u{C815}\u{C6D0}\u{C0AC}\"", "emoji = \"🌊\", role = \"\u{C548}\u{B0B4}\""), Some("01"));
-    assert_eq!(fx.call("01", "0004")["sent"], "🌊 [\u{C548}\u{B0B4}] \u{C18C}\u{B77C}\u{B2D8}(0004), \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.");
+    let v = fx.call("01", "0004");
+    assert_eq!(v["sent"], "🌊 [\u{C548}\u{B0B4}] \u{C18C}\u{B77C}\u{B2D8}(0004), \u{C774}\u{C57C}\u{AE30}\u{D574}\u{C694}.");
+    assert_eq!(heard(&fx, "01", v["sent"].as_str().unwrap()), ["0004"]);
     // a name that begins like an option is one argument with the rest of the words
     let fx = Fx::with(&CONFIG.replace("name = \"\u{CE74}\u{C774}\"", "name = \"-\u{CE74}\u{C774}\"").replace("{emoji} [{role}] {name}", "{name}"), Some("01"));
     let v = fx.call("04", "0005");
     assert_eq!(v["state"], "sent", "{v}");
     assert_eq!(fx.client.sent.borrow().len(), 1);
+}
+
+/// Whom the sent words call among the people of the room, as it is found when they arrive.
+fn heard(fx: &Fx, room: &str, words: &str) -> Vec<String> {
+    let s = fx.ws.snapshot().unwrap();
+    let members: Vec<usize> = s.graph.of_type("person").filter(|(_, n)| n.get("rooms").unwrap().to_string().contains(room)).map(|(i, _)| i).collect();
+    let c = speaker::called(&s.cfg, &s.graph, &members, words);
+    assert!(c.maybe.is_empty(), "{words}: {c:?}");
+    c.sure.iter().map(|i| s.graph.nodes[*i].id.clone()).collect()
+}
+
+#[test]
+fn whoever_is_called_by_number_is_the_one_who_answers() {
+    let of = |s: &str| toml::Value::String(s.into()).to_string();
+    let long = format!("Maria {}", "Anna ".repeat(9)) + "Lee";
+    let mark = "\u{2068}Mina\u{200C}Rad";
+    // the name, and whether it goes with the message in Korean and in English
+    let names = [
+        ("Kim, Jr.", false, false),
+        ("Wm. Smith", false, false),
+        ("Fr. John", false, false),
+        ("Yahoo!", false, false),
+        ("\u{C18C}\u{B77C}: \u{C57C}\u{AC04}", false, false),
+        (&long, false, false),
+        (mark, false, false),
+        ("Martin Luther King Jr.", true, true),
+        ("Dr. Kim", true, true),
+    ];
+    for id in ["0003", "20260003"] {
+        for (name, korean, english) in names {
+            let config = CONFIG
+                .replace("id = \"0003\", emoji = \"\u{1FA9A}\"", &format!("id = \"{id}\", emoji = \"\u{1FA9A}\""))
+                .replace("name = \"\u{BCA4}\"", &format!("name = {}", of(name)));
+            let fx = Fx::with(&config, Some("01"));
+            for (lang, room, whole) in [("ko", "01", korean), ("en", "02", english)] {
+                let v = fx.at(|h| call::call(&fx.ws, h, room, &[id.to_string()], Some(lang))).unwrap();
+                let words = v["sent"].as_str().unwrap_or_else(|| panic!("{name:?}: {v}"));
+                assert_eq!(words.contains(name), whole, "{words}");
+                assert!(whole || words.contains(id), "{words}");
+                assert_eq!(heard(&fx, room, words), [id], "{words}");
+            }
+        }
+    }
+    // two at once, one of them by number
+    let fx = Fx::with(&CONFIG.replace("name = \"\u{BCA4}\"", "name = \"Yahoo!\""), Some("01"));
+    let v = fx.at(|h| call::call(&fx.ws, h, "01", &["0001".into(), "0003".into()], None)).unwrap();
+    assert_eq!(heard(&fx, "01", v["sent"].as_str().unwrap()), ["0001", "0003"], "{v}");
 }
 
 /// A name comes from the workspace and the message is read as the words of the user.
@@ -512,7 +561,9 @@ fn seogo_that_is_ended_while_it_sends() {
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fx.call("01", "0003"))).is_err());
     *fx.client.slow.borrow_mut() = None;
     std::thread::sleep(std::time::Duration::from_secs(12));
-    assert_eq!((fx.call("01", "0003")["state"].as_str(), fx.client.sent.borrow().len()), (Some("just_called"), 1));
+    // it may have arrived or not: "called a moment ago" would be a guess
+    let v = fx.call("01", "0003");
+    assert_eq!((v["state"].as_str(), fx.client.sent.borrow().len()), (Some("unknown"), 1), "{v}");
 }
 
 #[test]
